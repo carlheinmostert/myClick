@@ -90,10 +90,21 @@ targets:
         # logged, or saved with a photo.
         NSLocationTemporaryUsageDescriptionDictionary:
           PremisesRecognition: "myClick needs your precise location to tell which of your places you're in, so it knows whose faces to recognise — it's used on-device and never leaves your phone."
+        # Custom URL scheme, per build configuration. The scheme carries BOTH the
+        # Click-invite deep-link (`<scheme>://join?code=…`) and the Supabase
+        # magic-link auth callback (`<scheme>://login-callback`). DEV and PROD MUST
+        # NOT share a scheme — otherwise tapping an invite (or a magic link) opens
+        # whichever flavour iOS happens to pick (often the .dev build), so a tester's
+        # link silently routes to the wrong app. URL_SCHEME is a per-config build
+        # setting (defined below): `myclick` for Release/prod, `myclickdev` for the
+        # Debug/.dev build. Xcode resolves the $(URL_SCHEME) substitution while
+        # processing the Info.plist, so each build registers only its own scheme.
+        # CFBundleURLName follows the bundle id so the two flavours' URL-type entries
+        # are also distinct in the registry.
         CFBundleURLTypes:
-          - CFBundleURLName: camera.myclick.ios
+          - CFBundleURLName: "$(PRODUCT_BUNDLE_IDENTIFIER)"
             CFBundleURLSchemes:
-              - myclick
+              - "$(URL_SCHEME)"
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios
@@ -122,9 +133,15 @@ targets:
           PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.dev
           ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon-Dev
           APP_DISPLAY_NAME: "myClick dev"
+          # DEV gets its OWN custom URL scheme so its invite + magic-link deep-links
+          # never collide with the production app on the same phone (see CFBundleURLTypes).
+          URL_SCHEME: myclickdev
         Release:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MYCLICK_DEVELOPER"
           APP_DISPLAY_NAME: "myClick"
+          # PROD keeps the original `myclick` scheme — the one configured on the
+          # production Supabase redirect-URL allow-list and shared in real invites.
+          URL_SCHEME: myclick
     dependencies:
       - package: RecognitionKit
         product: RecognitionKit

@@ -46,13 +46,17 @@ final class AuthService {
 
     /// The deep-link the magic link returns to, reopening the app.
     ///
-    /// Matches the `myclick` URL scheme registered in `project.yml`'s
-    /// `CFBundleURLTypes` and the redirect URL configured on the production Supabase
-    /// project's dashboard (`Authentication > URL Configuration > Redirect URLs`).
-    /// `signIn` passes this by default, so the magic link always comes back to the
-    /// scheme the app actually catches in `onOpenURL`. This is the single place the
-    /// callback URL is spelled out in the app.
-    static let callbackURL = URL(string: "myclick://login-callback")!
+    /// Built from the app's OWN registered URL scheme (`Bundle.appURLScheme`), not a
+    /// hardcoded `myclick`: the production build resolves to `myclick://login-callback`
+    /// and the Debug/.dev build to `myclickdev://login-callback`. That way the magic
+    /// link always comes back to the scheme the running flavour actually catches in
+    /// `onOpenURL` — the .dev build's callback can't open the production app. Each
+    /// flavour's scheme must be on its Supabase project's redirect-URL allow-list
+    /// (`Authentication > URL Configuration > Redirect URLs`); production already lists
+    /// `myclick://login-callback`, and the dev scheme `myclickdev://login-callback`
+    /// must be added there too. `signIn` passes this by default. This is the single
+    /// place the callback URL is spelled out in the app.
+    static let callbackURL = URL(string: "\(Bundle.appURLScheme)://login-callback")!
 
     private let client: SupabaseClient
 

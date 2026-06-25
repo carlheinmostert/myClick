@@ -8,9 +8,12 @@
 #   export ASC_KEY_PATH=/absolute/path/to/AuthKey_XXXXXXXXXX.p8
 #
 # Then, from ios/:
-#   fastlane build_only   # build the signed Release IPA
-#   fastlane upload_only  # upload the built IPA to TestFlight
-#   fastlane beta         # both — production only, must be on main
+#   fastlane build_only       # build the signed Release IPA (production bundle)
+#   fastlane upload_only      # upload the built IPA to TestFlight (production app)
+#   fastlane beta             # both — production only, must be on main
+#   fastlane build_only_dev   # build the signed Release IPA under the .dev bundle
+#   fastlane upload_only_dev  # upload the built .dev IPA to TestFlight (the .dev app)
+#   fastlane beta_dev         # both — DEV flavour, ships from any branch (no main guard)
 #
 # Install fastlane with Homebrew (`brew install fastlane`); the system Ruby is too new
 # for the bundler install. The .xcodeproj is XcodeGen-managed and git-ignored, so every
@@ -24,6 +27,18 @@ IOS_DIR = File.expand_path("..", __dir__)
 PROJECT = File.join(IOS_DIR, "MyClick.xcodeproj")
 APP_ID  = "camera.myclick.ios"
 IPA     = File.join(IOS_DIR, "build", "myClick.ipa")
+
+# DEV flavour — the .dev bundle that never collides with production on a tester's phone
+# (separate keychain/keys, "myClick dev" name, DEV-badged icon, and its OWN `myclickdev://`
+# URL scheme for invite + magic-link deep-links). The .dev bundle is the Debug config's
+# bundle id; for a TestFlight-quality (optimized, non-DEBUG) build we archive the RELEASE
+# config and OVERRIDE the bundle id + URL scheme to the .dev values at build time, rather
+# than adding a parallel Release-dev config (which would duplicate the whole config matrix
+# and risk drift). URL_SCHEME must be overridden alongside the bundle id: Release otherwise
+# resolves `$(URL_SCHEME)` to `myclick`, which would ship the prod scheme inside the .dev app.
+APP_ID_DEV     = "camera.myclick.ios.dev"
+URL_SCHEME_DEV = "myclickdev"
+IPA_DEV        = File.join(IOS_DIR, "build", "myClick-dev.ipa")
 
 def asc_key
   app_store_connect_api_key(
@@ -43,14 +58,14 @@ end
 
 # Register the App ID in the Developer portal via the API key if it's missing
 # (the app_store_connect_api_key action sets the Spaceship token first).
-def ensure_bundle_id
+def ensure_bundle_id(identifier: APP_ID, name: "myClick")
   require "spaceship"
-  exists = Spaceship::ConnectAPI::BundleId.all.any? { |b| b.identifier == APP_ID }
+  exists = Spaceship::ConnectAPI::BundleId.all.any? { |b| b.identifier == identifier }
   if exists
-    UI.message("App ID #{APP_ID} already registered")
+    UI.message("App ID #{identifier} already registered")
   else
-    Spaceship::ConnectAPI::BundleId.create(name: "myClick", identifier: APP_ID, platform: "IOS")
-    UI.success("Registered App ID #{APP_ID}")
+    Spaceship::ConnectAPI::BundleId.create(name: name, identifier: identifier, platform: "IOS")
+    UI.success("Registered App ID #{identifier}")
   end
 end
 
@@ -105,6 +120,76 @@ platform :ios do
     ensure_git_branch(branch: "main")
     build_only
     upload_only
+  end
+
+  # --- DEV flavour (camera.myclick.ios.dev) ----------------------------------
+  # Mirrors build_only/upload_only/beta but for the .dev bundle. Same Release config
+  # (optimized, non-DEBUG TestFlight build) with the bundle id + URL scheme overridden
+  # to the .dev values, so the dev TestFlight app is the SAME real app the closed-beta
+  # testers run — just under the isolated bundle, name, icon, keychain, and the
+  # `myclickdev://` deep-link scheme. No `main` guardrail: dev ships from any branch
+  # (incl. staging), which is the whole point of a parallel dev track.
+
+  desc "Build the signed Release IPA under the .dev bundle (camera.myclick.ios.dev)"
+  lane :build_only_dev do
+    regenerate_project
+    key = asc_key
+    ensure_bundle_id(identifier: APP_ID_DEV, name: "myClick dev")
+    cert(api_key: key) # the Apple Distribution cert is shared across the team's app ids
+    sigh(api_key: key, app_identifier: APP_ID_DEV, platform: "ios") # app-store profile for .dev
+    prof = lane_context[SharedValues::SIGH_NAME]
+    build_app(
+      project: PROJECT,
+      scheme: "MyClick",
+      configuration: "Release",
+      export_method: "app-store",
+      output_directory: File.join(IOS_DIR, "build"),
+      output_name: "myClick-dev.ipa",
+      clean: true,
+      # Override the bundle id AND the URL scheme to the .dev values for both the archive
+      # and the Info.plist `$(...)` substitution. Without the URL_SCHEME override the
+      # Release config would bake `myclick` into the .dev app, re-introducing the very
+      # deep-link collision the .dev scheme exists to prevent.
+      # MYCLICK_STAGING points the dev build at the STAGING Supabase (SupabaseConfig is #if DEBUG ||
+      # MYCLICK_STAGING) — a dev QA build must never touch production data and needs the staging-only RPCs.
+      # We re-state MYCLICK_DEVELOPER (the Release config carries it) because a command-line override
+      # REPLACES the setting, so omitting it would strip the dev tools from the dev build. APP_DISPLAY_NAME
+      # makes the dev app read "myClick dev" on the home screen (Release otherwise sets "myClick").
+      xcargs: "PRODUCT_BUNDLE_IDENTIFIER=#{APP_ID_DEV} " \
+              "URL_SCHEME=#{URL_SCHEME_DEV} " \
+              "SWIFT_ACTIVE_COMPILATION_CONDITIONS='MYCLICK_DEVELOPER MYCLICK_STAGING' " \
+              "APP_DISPLAY_NAME='myClick dev' " \
+              "-allowProvisioningUpdates " \
+              "-authenticationKeyID #{ENV.fetch('ASC_KEY_ID')} " \
+              "-authenticationKeyIssuerID #{ENV.fetch('ASC_ISSUER_ID')} " \
+              "-authenticationKeyPath #{ENV.fetch('ASC_KEY_PATH')}",
+      export_options: {
+        method: "app-store",
+        signingStyle: "manual",
+        teamID: "J9R837QRR6",
+        provisioningProfiles: { APP_ID_DEV => prof }
+      }
+    )
+  end
+
+  desc "Upload the built .dev IPA to TestFlight (the .dev app record must already exist)"
+  lane :upload_only_dev do
+    upload_to_testflight(
+      api_key: asc_key,
+      app_identifier: APP_ID_DEV,
+      app_platform: "ios",
+      ipa: IPA_DEV,
+      skip_waiting_for_build_processing: true,
+      distribute_external: false
+    )
+  end
+
+  desc "Build + upload the DEV flavour to TestFlight — ships from any branch (no main guardrail)"
+  lane :beta_dev do
+    # Deliberately NO ensure_git_branch: the dev track ships from staging / feature
+    # branches, unlike production `beta` which is pinned to main.
+    build_only_dev
+    upload_only_dev
   end
 
   desc "Show TestFlight build processing state"
