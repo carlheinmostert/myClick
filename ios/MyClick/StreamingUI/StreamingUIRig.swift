@@ -191,6 +191,83 @@ struct StreamingLiveRealPocket {
 }
 #endif
 
+// MARK: - StreamingPublishProbe — drive the REAL publish byte path without the flick gesture
+//
+// The simulator cannot drive the publish DragGesture (synthetic swipes emit no intermediate move
+// events; documented gotcha), so this launch-arg-gated probe calls the SAME real `publishStreamBlob`
+// path the flick would — seal the seeded reviewed pocket photo + upload its ciphertext to the
+// `stream-blobs` bucket + `publish_stream_blob` — bypassing only the gesture, never the crypto.
+//
+// It first closes the on-device key-provisioning gap the SQL seed cannot (the demo doc's blocker):
+//   1. `crypto.bootstrap()` mints THIS run's identity keypair (software fallback on the sim) and
+//      `create_account` publishes its public half (publish-if-absent; the stale key was cleared on
+//      staging so the published key now matches the private key this run holds);
+//   2. `GroupKeyService.createAndDistribute` wraps a fresh group key under that identity at version 1
+//      — reusing the seed's existing `group_key_version` row (the RPC upserts on (click_id, version))
+//      so the wrap lands under the SAME version id the publish gate expects. After this, the publisher
+//      HOLDS the Click group key, so `StreamCrypto.seal` (and its own outbound decrypt) succeed.
+//
+// Fail-LOUD: any step that throws is logged to the dev console and the probe stops — it must never
+// silently "succeed" with no blob. Launch arg: `-StreamingPublishProbe`.
+#if DEBUG
+@MainActor
+enum StreamingPublishProbe {
+    static var isActive: Bool {
+        ProcessInfo.processInfo.arguments.contains("-StreamingPublishProbe")
+    }
+
+    /// Provision this run's identity + group key for the demo Click, then publish the seeded capture.
+    /// Returns the published blob id on success (logged), or nil on any failure (also logged).
+    @discardableResult
+    static func run(api: StreamRelayApiClient, clickID: ClickID, capture: StreamCapture) async -> UUID? {
+        do {
+            // 1. Establish + publish THIS run's identity key (idempotent; publish-if-absent server-side).
+            let pub = try Backend.crypto.bootstrap()
+            try await Backend.api.createAccount(
+                authRef: "__ui_demo__@myclick.dev",
+                identityPubkeyBase64: pub.base64EncodedString())
+            print("[PublishProbe] identity published (\(pub.count) bytes)")
+
+            // 2. Distribute the Click group key to self (version 1) so the publisher HOLDS it. Reuses the
+            //    seed's existing group_key_version row (upsert on (click_id, version)).
+            let myID = try await myAccountID()
+            let myPub = try Backend.crypto.ownIdentityPublicKey()
+            let distributed = try await Backend.crypto.groupKeyService().createAndDistribute(
+                clickID: clickID,
+                groupKey: GroupKey.generate(),
+                members: [(accountID: myID, identityPublicKey: myPub)])
+            print("[PublishProbe] group key distributed: versionID=\(distributed.versionID) version=\(distributed.version)")
+
+            // 3. Confirm self now holds the group key (the seal precondition) — log it.
+            let held = try await Backend.crypto.heldGroupKeyVersion(forClick: clickID)
+            print("[PublishProbe] heldGroupKeyVersion(forClick:) = \(held.map { "\($0.versionID) v\($0.version)" } ?? "nil")")
+            guard held != nil else {
+                print("[PublishProbe] ABORT — no held group key after distribute (seal would fail-loud)")
+                return nil
+            }
+
+            // 4. Drive the REAL publish path (seal → upload ciphertext → publish_stream_blob).
+            let blob = try await api.publishStreamBlob(
+                capture: capture, into: clickID, publishBatchID: UUID())
+            print("[PublishProbe] PUBLISHED blob id=\(blob.id) click=\(blob.clickID) expires=\(blob.expiresAt)")
+            return blob.id
+        } catch {
+            print("[PublishProbe] FAILED: \(error)")
+            return nil
+        }
+    }
+
+    /// Wait briefly for the rig's sign-in `.task` to establish the session before provisioning.
+    private static func myAccountID() async throws -> UUID {
+        for _ in 0..<20 {
+            if let id = await Backend.auth.currentAccountID() { return id }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        throw StreamRelayError.notAMember
+    }
+}
+#endif
+
 struct StreamingUIRoot: View {
     enum Route: Hashable { case publish, stream }
     @State private var route: Route?
@@ -207,6 +284,12 @@ struct StreamingUIRoot: View {
 
     /// Blast-radius copy for the first-publish confirm (mock subscriber counts; cosmetic on the live path).
     private let blastRadius: [ClickID: Int]
+
+    /// The publish-probe inputs (the demo Click + the seeded reviewed capture). Non-nil only on the
+    /// live real-pocket path with `-StreamingPublishProbe`, so the probe can drive the real publish
+    /// byte path after sign-in without the flick gesture.
+    private let probeClickID: ClickID?
+    private let probeCapture: StreamCapture?
 
     init(initial: StreamingUIRig.Surface) {
         let lapsed = ProcessInfo.processInfo.arguments.contains("-StreamingUILapsed")
@@ -242,6 +325,10 @@ struct StreamingUIRoot: View {
                     pocket: realPocket.store,
                     captureToPocketID: { $0 },   // StreamCapture.id == pocket id
                     distributeByPerson: { _ in Dictionary(uniqueKeysWithValues: cleared.map { ($0, true) }) })
+                // Publish-probe inputs: the demo Click + the first seeded reviewed capture, so the probe
+                // can drive the real publish byte path after sign-in (the sim can't drive the flick).
+                self.probeClickID = realClickID
+                self.probeCapture = realPocket.captures.first
             } else {
                 // Control-plane-only live path (no real photo source): the metadata-only stub.
                 StreamCapture.subjectsByCapture = cfg.captureSubjects
@@ -249,11 +336,15 @@ struct StreamingUIRoot: View {
                     clickWorld: cfg.clicks,
                     captureWorld: cfg.captures,
                     currentGroupKeyVersionID: { clickID in await cfg.groupKeyVersionID(clickID) })
+                self.probeClickID = nil
+                self.probeCapture = nil
             }
             self.blastRadius = [:]
         } else {
             self.api = mockTemplate
             self.blastRadius = [mockTemplate.familyID: 4, mockTemplate.class3BID: 22, mockTemplate.swimSquadID: 9]
+            self.probeClickID = nil
+            self.probeCapture = nil
         }
 
         // The live path with demo creds must wait for sign-in before the surface fetches; everything
@@ -290,6 +381,13 @@ struct StreamingUIRoot: View {
         .animation(.easeInOut(duration: 0.25), value: route)
         .task {
             await signInLiveDemoIfNeeded()
+            // Publish probe (sim can't drive the flick): after sign-in, seal+upload+publish the seeded
+            // reviewed capture via the SAME real path the gesture would, so the Stream lists a real blob.
+            #if DEBUG
+            if StreamingPublishProbe.isActive, let cid = probeClickID, let cap = probeCapture {
+                await StreamingPublishProbe.run(api: api, clickID: cid, capture: cap)
+            }
+            #endif
             liveAuthReady = true   // mount the surface only now (live+creds path); no-op otherwise
         }
     }
