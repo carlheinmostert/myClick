@@ -110,6 +110,13 @@ final class PendingMembersModel: ObservableObject {
         resolvedNames[accountID]
     }
 
+    /// How many accounts are waiting to join — the call-site row's `[count]` AND its attention badge (a
+    /// pending member is an action the admin owes). `0` while loading / failed (the row is hidden anyway).
+    var count: Int {
+        if case .loaded(let rows) = state { return rows.count }
+        return 0
+    }
+
     /// Admit a pending member — **distribute the group key, then flip the membership active**
     /// (PROTOCOL.md §6.2), in exactly that order. The distribution gives the new member the
     /// Click's current group key; only on its success do we call `admit_member`. If the

@@ -103,6 +103,13 @@ final class PendingApprovalsModel: ObservableObject {
         resolvedNames[optinID]
     }
 
+    /// How many opt-ins are waiting for approval — the call-site row's `[count]` AND its attention badge
+    /// (a pending approval is an action the admin owes). `0` while loading / failed (the row is hidden).
+    var count: Int {
+        if case .loaded(let rows) = state { return rows.count }
+        return 0
+    }
+
     /// Approve one opt-in: the child enters the Click's recognition roster (the guardian already wrote
     /// the `.group` wrap at opt-in, so no crypto here — `approve_optin` flips the state and the roster
     /// fetch starts returning the already-wrapped child). On success the row drops from the list and a
