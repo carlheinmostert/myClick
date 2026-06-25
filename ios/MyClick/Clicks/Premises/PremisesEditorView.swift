@@ -654,10 +654,14 @@ private struct PremisesMapEditorCanvas: View {
         Binding(get: { editor.camera }, set: { editor.camera = $0 })
     }
 
-    /// The active hit-test drag target, decided once on drag-begin and held for the whole gesture.
+    /// The active hit-test drag target, decided once on drag-begin and held for the whole gesture. A drag
+    /// that grabs nothing becomes `.pan` (Fix 1): the custom gesture OWNS panning so it can win the
+    /// single-finger arbitration that MapKit's own `.pan` kept losing on device — `mapInteractionModes`
+    /// is now `[]` always (the custom gestures own pan AND zoom).
     private enum DragTarget: Equatable {
         case corner(Int)
         case centre
+        case pan
     }
     @State private var dragTarget: DragTarget?
     /// The vertex snapshot a whole-boundary (centre) drag translates from, captured on grab so each frame
@@ -667,6 +671,12 @@ private struct PremisesMapEditorCanvas: View {
     /// (current touch coordinate − this), so the shape follows the finger 1:1 without snapping its
     /// centroid to the grab point (the finger may grab slightly off the centroid).
     @State private var dragStartCoordinate: GeoCoordinate?
+    /// Fix 1 — manual pan: the LAST screen point a pan frame handled. A pan moves the camera, so the proxy
+    /// shifts every frame; we can't use a stable delta-from-grab coordinate the way the centre drag does.
+    /// Instead each frame converts the current AND the last screen point against the SAME (current) proxy,
+    /// takes the small coordinate delta between them, and shifts the camera centre by its negative (content
+    /// follows the finger). Both conversions share one proxy per frame, so any camera lag cancels.
+    @State private var lastPanPoint: CGPoint?
 
     /// How near (in points) a touch must land to a handle to grab it instead of panning the map.
     private static let grabRadius: CGFloat = 32
@@ -768,13 +778,14 @@ private struct PremisesMapEditorCanvas: View {
         }
     }
 
-    /// The map pans (single-finger, empty space) UNLESS we're mid-grab of a handle — while a handle is
-    /// grabbed we drop `.pan` so the gesture can't fight the drag. We NEVER enable MapKit's built-in
-    /// `.zoom`: the `MagnifyGesture` (`pinchZoom`) owns zoom entirely, so there's a single source of truth
-    /// for the camera. Leaving `.zoom` on let MapKit drive the camera from the same two fingers, fighting
-    /// the gesture and contributing to the snap-back.
+    /// Fix 1: the custom gestures own BOTH pan and zoom, so MapKit gets NO interaction modes at all. The
+    /// single-finger `handleDrag` drives handles when one is grabbed and pans the camera otherwise (a
+    /// `.pan` target); the `MagnifyGesture` (`pinchZoom`) owns zoom. Leaving MapKit's own `.pan`/`.zoom`
+    /// on let it drive the camera from the same touches, losing the arbitration and double-driving the
+    /// camera (the device-observed "can't pan" and pinch snap-back). Empty `[]` makes the custom gestures
+    /// the single source of truth for the camera.
     private var mapInteractionModes: MapInteractionModes {
-        dragTarget == nil ? [.pan] : []
+        []
     }
 
     // MARK: - The single hit-test drag
@@ -783,32 +794,55 @@ private struct PremisesMapEditorCanvas: View {
         DragGesture(minimumDistance: 4, coordinateSpace: .local)
             .onChanged { value in
                 if dragTarget == nil {
-                    // Decide the target ONCE, on the first move. If nothing is near, leave `dragTarget`
-                    // nil so this gesture is inert and the map pans normally.
-                    guard let target = hitTest(value.startLocation, proxy: proxy) else { return }
-                    // A deliberate grab is real intent — end the full-screen reframe suppression so the
-                    // camera write-back resumes (Bug A).
-                    editor.suppressCameraWriteBack = false
+                    // Decide the target ONCE, on the first move. If a handle is near, drive it; if nothing
+                    // is near, this is a PAN (Fix 1) — the custom gesture owns panning the camera so it can
+                    // win the single-finger arbitration MapKit's own `.pan` kept losing on device.
+                    let target = hitTest(value.startLocation, proxy: proxy) ?? .pan
                     dragTarget = target
-                    if target == .centre {
+                    switch target {
+                    case .centre:
+                        // A deliberate grab is real intent — end the full-screen reframe suppression so the
+                        // camera write-back resumes (Bug A).
+                        editor.suppressCameraWriteBack = false
                         dragBaseVertices = editor.vertices
                         if let start = proxy.convert(value.startLocation, from: .local) {
                             dragStartCoordinate = GeoCoordinate(longitude: start.longitude,
                                                                 latitude: start.latitude)
                         }
+                        Haptics.tap()
+                    case .corner:
+                        editor.suppressCameraWriteBack = false
+                        Haptics.tap()
+                    case .pan:
+                        // A pan writes `camera` directly (like the pinch), so SUPPRESS the continuous
+                        // write-back for the whole pan — otherwise `.onMapCameraChange` fires on the
+                        // lagging on-screen region every frame and fights the pan. Re-opened on `.onEnded`.
+                        editor.suppressCameraWriteBack = true
+                        lastPanPoint = value.startLocation
                     }
-                    Haptics.tap()
                 }
                 drive(dragTarget, to: value.location, proxy: proxy)
             }
             .onEnded { value in
-                if dragTarget != nil {
-                    drive(dragTarget, to: value.location, proxy: proxy)
-                    onCommit()
+                if let target = dragTarget {
+                    drive(target, to: value.location, proxy: proxy)
+                    // A handle edit commits the polygon; a pan only moved the camera (nothing to commit),
+                    // and re-opens the camera write-back AFTER the map settles on the panned region so the
+                    // first post-pan `.onMapCameraChange` captures the settled region as truth (same shape
+                    // as the pinch end).
+                    switch target {
+                    case .corner, .centre:
+                        onCommit()
+                    case .pan:
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+                            editor.suppressCameraWriteBack = false
+                        }
+                    }
                 }
                 dragTarget = nil
                 dragBaseVertices = nil
                 dragStartCoordinate = nil
+                lastPanPoint = nil
             }
     }
 
@@ -930,6 +964,26 @@ private struct PremisesMapEditorCanvas: View {
             let dLat = to.latitude - from.latitude
             editor.vertices = PremisesGeometry.translating(base, byLongitude: dLon, byLatitude: dLat)
             editor.polygonEdited = true
+        case .pan:
+            // Fix 1 — manual pan. The camera moves every frame, so the proxy shifts and a stable
+            // delta-from-grab (the centre-drag trick) would diverge. Instead take the INCREMENTAL delta
+            // between the last screen point and this one, converted against the SAME (current) proxy —
+            // any camera lag cancels across the two conversions — and shift the camera centre by its
+            // NEGATIVE so the content under the finger follows the finger. Works at any zoom because the
+            // conversion is in coordinate space (the span is preserved; only the centre moves).
+            guard let last = lastPanPoint,
+                  let fromC = proxy.convert(last, from: .local),
+                  let toC = proxy.convert(point, from: .local),
+                  let region = editor.camera.region else {
+                lastPanPoint = point
+                return
+            }
+            let dLon = toC.longitude - fromC.longitude
+            let dLat = toC.latitude - fromC.latitude
+            let newCentre = CLLocationCoordinate2D(latitude: region.center.latitude - dLat,
+                                                   longitude: region.center.longitude - dLon)
+            editor.camera = .region(MKCoordinateRegion(center: newCentre, span: region.span))
+            lastPanPoint = point
         }
     }
 
