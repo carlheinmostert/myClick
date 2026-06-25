@@ -3,7 +3,9 @@ import SwiftUI
 /// The Click's **Places** — its own full-space subpage (#438), drilled into from a single "Places ›" row
 /// on `ClickDetailView` (declutters the cramped inline glass card it used to be). A NORMAL grouped-settings
 /// `List`: the unified list of LOCATIONS, a single inline "Add a place", the recognises-everywhere
-/// explanation, and a danger-zone footer. Monochrome throughout; works in both orientations.
+/// explanation, and a danger-zone footer. App colour standard: blue is the ACTION accent, white is DATA —
+/// the place rows (labels, state pills, subtitles) read white; the "Add a place" action reads blue. Works
+/// in both orientations.
 ///
 /// ## One unified list — places, not "place vs event" (#438)
 /// A location is shown as ONE thing. On the row a small badge tags its state: "Always on" (permanent) or
@@ -254,12 +256,12 @@ struct PlacesSubpageView: View {
             mint()
         } label: {
             Label("Add a place", systemImage: "mappin.and.ellipse")
-                .foregroundStyle(.white)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .buttonStyle(.borderless)
-        // Override the link/accent tint so the action renders white (monochrome), not iOS blue.
-        .tint(.white)
+        // App colour standard: blue is the ACTION accent (data stays white). "Add a place" is an action,
+        // so its label + SF Symbol read in the app accent blue — no white override here.
+        .tint(.blue)
         .padding(.vertical, 4)
         .disabled(isMinting)
     }
