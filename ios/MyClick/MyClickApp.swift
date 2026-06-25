@@ -340,6 +340,14 @@ struct MyClickApp: App {
                 // production lacks them, and the sim has no GPS). Pair with `-PremisesRigEmpty` for the
                 // "recognises everywhere" banner. Gated by `-PremisesRig`.
                 PremisesRig()
+            } else if StreamingUIRig.isActive {
+                // The PRODUCTION myClick Streaming surfaces (post-v1.0, gated): the Publish (Light
+                // Table) + Stream (receive) UI built against the swappable `StreamRelayApiClient` seam,
+                // driven by an in-memory `MockStreamRelayApiClient` (no relay, no crypto, no Supabase).
+                // Additive + isolated — it changes nothing about the real Light Table / camera / capture
+                // pipeline. Gated by `-StreamingUI` (chooser), `-StreamingUIPublish`, `-StreamingUIStream`
+                // (deep-launch for screenshots), `-StreamingUILapsed` (the count-only entitlement gate).
+                StreamingUIRig()
             } else {
                 mainScene
             }
