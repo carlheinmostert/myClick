@@ -709,7 +709,12 @@ private struct PremisesMapEditorCanvas: View {
             // ONE map-level hit-test drag. Grabs the nearest handle on begin; otherwise no-op (the map's
             // own pan, enabled only when nothing is grabbed, runs instead). DEVICE-truth: the sim's
             // synthetic drag emits no intermediate moves, so the live tracking is a real-device check.
-            .highPriorityGesture(handleDrag(proxy: proxy))
+            // NORMAL priority (not `.highPriorityGesture`): as a high-priority gesture this single-finger
+            // DragGesture pre-empted MapKit's built-in two-finger pinch (whose centroid moves, which the
+            // drag claimed), killing zoom. At normal priority MapKit's pinch wins zoom, while the
+            // single-finger handle grab still wins (map pan is dropped during a grab via
+            // `mapInteractionModes`, and the hit-test runs on drag-begin).
+            .gesture(handleDrag(proxy: proxy))
             // Tapping EMPTY map clears any corner selection; it never adds a point.
             .onTapGesture { editor.selectedCorner = nil }
         }
@@ -878,7 +883,10 @@ private struct PremisesFullScreenMapEditor: View {
                 .ignoresSafeArea(edges: .bottom)
                 // Fix 2: frame the polygon as full-screen opens — tight bounding-box zoom, not the wide
                 // inline one. One-shot on appear; the camera carries back to inline on dismiss as before.
-                .onAppear { onAppearFrameOnPolygon() }
+                // Deferred to the next main-runloop turn so the reframe lands AFTER the freshly-mounted
+                // Map's first layout — otherwise the Map's own `.onMapCameraChange(.continuous)` fires from
+                // its just-settled (wide) region and stomps the reframe a beat later (the write-back wins).
+                .onAppear { DispatchQueue.main.async { onAppearFrameOnPolygon() } }
                 .safeAreaInset(edge: .bottom) {
                     Picker("Map layer", selection: Binding(
                         get: { mapLayer },
