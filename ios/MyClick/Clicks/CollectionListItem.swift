@@ -48,9 +48,13 @@ struct CollectionRow<Destination: View>: View {
                 destination()
             } label: {
                 HStack(spacing: 12) {
+                    // Leading drill-in icon = the app's BLUE action accent (`Color.accentColor`, the same
+                    // system blue the "Add …" buttons use): tapping the row drills in, so the icon is an
+                    // ACTION affordance, not data (house rule: blue = actions, white = data). It previously
+                    // rendered `.secondary` (muted grey/white), reading as data.
                     Image(systemName: systemImage)
                         .font(.body)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.accentColor)
                         .frame(width: 24)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
