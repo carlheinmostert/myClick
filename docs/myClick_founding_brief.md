@@ -1,12 +1,18 @@
 # myClick — Founding Brief
 
-*Prepared for Cat · By Carl-Hein Mostert · v2.5, 2026-06-23*
+*Prepared for Cat · By Carl-Hein Mostert · v2.6, 2026-06-26*
 
 > A working document, refined through several design sessions on 2026-05-27 — the initial product workshop in the morning, an architecture grilling in the evening that clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user), a billing reframe later that evening that replaced the original Pro-subscription model with a photographer-licence model, a follow-on grilling that clarified why the parent opt-in flow is robust *without* identity verification (the three-layer self-protection model, now captured in §5), and a further revision that added **event premises** so a school's photography can travel with its kids to off-site events (away sports days, camps, eisteddfods) without breaking the consent model. See [Revision history](#revision-history) below for what changed between versions. Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
 
 ## Revision history
 
 Each revision below documents what changed, where, and why. Future revisions append new rows; nothing is deleted.
+
+### v2.6 — 2026-06-26 (enrolment crops survive reinstall — server-stored, E2EE)
+
+| Section | Original | Changed to | Why |
+|---|---|---|---|
+| § Security and E2EE — "E2EE cloud sync" + "Embedding only, never raw" | The owner's enrolment **face crops** ([ADR-0007](adr/0007-encrypted-face-crop-sidecar.md)) were device-only and Enclave-key-bound; "we never store the user's actual enrolment photos." A full uninstall-reinstall or a new device lost the crops, leaving a re-installed roster blind. | The crop's per-file key is re-keyed onto the **person's vault-recoverable content key** (the same key that locks the embeddings and the name), and the crop ciphertext + wrapped key are mirrored to **our servers as opaque blobs we cannot decrypt**, so a parent's roster of faces survives reinstalling the app or getting a new phone. The local crop store and roster become caches rebuilt from the server; names are server-sourced. 1:1 crypto-shred preserved across both copies; the consent boundary (owned family only; no biometric for unconsented faces) is unchanged; no plaintext image reaches the server. Renamed "Embedding only, never raw" to reflect that the only stored image is the owner's own people, encrypted. | Reinstall durability ([#473](https://github.com/carlheinmostert/myClick/issues/473)). Same server-blind E2EE posture the Streaming relay already established for obscured photos; iCloud/CloudKit considered and dropped (our-server E2EE covers reinstall and new device equally). Decision in the [ADR-0007 amendment](adr/0007-encrypted-face-crop-sidecar.md#5-amendment-2026-06-26-473--server-stored-recoverable-crops); storage in [data-model §4.5 / §7.7](data-model.md#45-enrolment-crop-sidecars--server-stored-e2ee-473); normative mechanism PROTOCOL.md §4.8. |
 
 ### v2.5 — 2026-06-23 (unified, identity-free photo provenance)
 
@@ -490,12 +496,13 @@ Both are honest. Both are strong. The two postures are surfaced plainly to users
 - Servers hold opaque ciphertext only — the company has no way to decrypt
 - iCloud Keychain handles key escrow for lost-phone recovery
 - Per-Click group keys (Signal-style ratchet) rotate on every membership change
+- The same posture now also backs the owner's enrolment **face crops**: they are end-to-end encrypted and mirrored to our servers as ciphertext we cannot read, so a parent's roster of faces survives reinstalling the app or getting a new phone — never a face image the company can decrypt (#473; same server-blind posture as the time-limited Streaming photos)
 
-### Embedding only, never raw
+### Crops of your own people only — encrypted, and only yours
 
-- After the 15-second enrolment sweep, the captured frames are processed in-memory to produce the embedding, then zeroed
-- We never store the user's actual enrolment photos
-- This matters legally and morally — face embeddings are biometric data, but they're not reversible to a photo
+- After the enrolment sweep, the captured frames are processed in-memory to produce the embedding, then zeroed
+- We keep **one tight, aligned face crop per enrolment capture** — the exact image the embedding was computed from — so the owner can see what the app actually learned, re-embed it after a model upgrade, and not have to re-enrol. It is encrypted under the owner's own key; the server stores only ciphertext it cannot read. As of #473 that crop is end-to-end encrypted and stored on our servers (server-blind) so it survives a reinstall or a new phone, rather than being lost with the app
+- Crops exist **only for your own consented family** — yourself and the children you enrolled. We still create no persistent biometric, and keep no image, for unconsented faces. This matters legally and morally — face embeddings are biometric data, but they're not reversible to a photo, and the only stored image is the owner's own people, encrypted
 
 ### No persistent biometric for unconsented faces
 
@@ -771,7 +778,7 @@ The minimum-viable product, fully scoped. v2 of the brief expands the v1.0 scope
 - Server E2EE module open-source
 - Protocol spec published
 - `security@myclick.app` + SECURITY.md
-- "What we store" public page — including the identity-free, on-device-only provenance stamp every developed photo carries, stated with its honest survival limits (survives a CMS/DAM upload; absent — never "tampered" — through metadata-stripping resizers and social platforms)
+- "What we store" public page — including the identity-free, on-device-only provenance stamp every developed photo carries, stated with its honest survival limits (survives a CMS/DAM upload; absent — never "tampered" — through metadata-stripping resizers and social platforms); and the honest line that we now hold the owner's enrolment **face crops** as ciphertext we cannot read (encrypted under the owner's own key), so a parent's roster of faces survives reinstalling the app or getting a new phone — the same server-blind posture as the time-limited Streaming photos, and never a face image the company can decrypt (#473)
 - Founder blog with ≥3 launch-day posts (one explicitly on the school workflow)
 - Public commitment to paid audit at R500k MRR
 
