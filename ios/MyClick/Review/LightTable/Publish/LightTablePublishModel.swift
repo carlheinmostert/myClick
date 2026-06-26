@@ -124,8 +124,8 @@ final class LightTablePublishModel: ObservableObject {
     /// channel-rain + chase-comet speeds ÷this (read in PublishBandRack + LightTableView as
     /// `LightTablePublishModel.publishSlowmo`). The real byte-driven upload progress can't be slowed (it's
     /// bytes-on-the-wire) — that's fine. Set >1 for a temporary screenshot slow-mo (build 903/908 used 10);
-    /// restored to 1 in build 905. Build 908: 10 again so the drain-in-place + heal-after read clearly.
-    static let publishSlowmo: Double = 10
+    /// restored to 1 in build 905/909 — real-speed timing (teleport ~1s, Apple Photos 1s/4s, rain/chase normal).
+    static let publishSlowmo: Double = 1
 
     /// The minimum on-band life of a delivered glyph after server ack, so a fast upload still reads as a
     /// flow rather than a flicker. The glyph holds at the right edge (ring full) for this final beat then

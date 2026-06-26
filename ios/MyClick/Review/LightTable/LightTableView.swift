@@ -3530,12 +3530,15 @@ struct TeleportGeometryKey: PreferenceKey {
 // MARK: - TeleportRootOverlay — the build-898/899 publish "teleporter", drawn at ROOT level
 //
 // One `p:0→1` (the model's `teleport.p`) drives BOTH fronts in LOCK STEP (conservation of matter):
-//   - DRAIN: the REAL strip photo (its captured on-screen rect, build 899) clipped so only the TOP (1-p)
-//     fraction remains — the drain front rises bottom→top, a bright scan line at the front. The real strip
-//     negative is hidden for this frame, so the drain IS the photo dissolving in place (no separate copy).
-//   - CHANNEL: a vertical "gravitational" Matrix rain falls from the photo's REAL bottom edge toward each
-//     target lane, FUNNELLING horizontally to that lane's MIDDLE as it descends. So it visibly pours out of
-//     the strip down into the lane.
+//   - DRAIN (GRAVITY-FED, build 909): the REAL strip photo (its captured on-screen rect, build 899) pours out
+//     its OWN BOTTOM under gravity — the BOTTOM edge stays FIXED at the slot bottom (the drain outlet) and the
+//     image slides DOWNWARD, clipped at that fixed line so its content vanishes as it passes below; the photo's
+//     TOP edge descends toward the fixed bottom, collapsing to nothing at the bottom edge, a bright scan line at
+//     the descending surface. The real strip negative is hidden for this frame, so the drain IS the photo
+//     pouring out in place (no separate copy).
+//   - CHANNEL: a vertical "gravitational" Matrix rain falls from the photo's FIXED bottom edge (the drain
+//     outlet) toward each target lane, FUNNELLING horizontally to that lane's MIDDLE as it descends. So it
+//     visibly pours out of the strip down into the lane.
 //   - RECONSTITUTE: the destination glyph reconstitutes BOTTOM-UP at each target lane's captured MIDDLE,
 //     revealed to fraction p in LOCK STEP with the drain, scan line + faint forming glyphs above.
 // Drawn full-screen in `LightTableView.teleportSpace`; a single TimelineView(.animation) Canvas, glyphs
@@ -3578,18 +3581,28 @@ struct TeleportRootOverlay: View {
                 // RECONSTITUTE advance every frame (the sim proved the outer-scope captured `p` was FROZEN).
                 let p = min(max((now - teleport.startedAt) / teleport.duration, 0), 1)
 
-                // (1) DRAIN — the REAL photo, clipped to its TOP (1-p) fraction; the front rises bottom→top.
-                let visibleH = photo.height * CGFloat(1 - p)
-                let drainFrontY = photo.minY + visibleH
-                if let img, visibleH > 1 {
-                    let clipRect = CGRect(x: photo.minX, y: photo.minY, width: photo.width, height: visibleH)
+                // (1) DRAIN — GRAVITY-FED (build 909). The photo pours out its OWN BOTTOM under gravity: the
+                // BOTTOM edge stays FIXED at the slot's bottom (`photo.maxY`, the drain outlet) and the image
+                // slides DOWNWARD, its content vanishing as it passes below that fixed line — so the photo's TOP
+                // edge descends toward the fixed bottom and the image collapses to nothing at the bottom edge.
+                // (Inverse of the old bottom-up dissolve, which fixed the top + rose the front upward.) We clip to
+                // the FIXED `photo` rect and draw the image OFFSET DOWN by `p * height`: at p=0 the image fills the
+                // slot; as p→1 it has slid fully below `photo.maxY` and is gone. The drain front — where the
+                // Matrix-rain channel emanates — is the FIXED bottom edge `photo.maxY`.
+                let dropY = photo.height * CGFloat(p)                 // how far the image has slid down (out the bottom)
+                let drainFrontY = photo.maxY                          // the FIXED bottom drain outlet
+                if let img, p < 1 {
                     ctx.drawLayer { layer in
-                        layer.clip(to: Path(clipRect))
-                        layer.draw(Image(decorative: img, scale: 1, orientation: .up), in: photo)   // full rect; clip keeps the top
+                        layer.clip(to: Path(photo))                   // fixed window: anything past the bottom is cut
+                        let slid = photo.offsetBy(dx: 0, dy: dropY)   // the image, translated DOWN under gravity
+                        layer.draw(Image(decorative: img, scale: 1, orientation: .up), in: slid)
                     }
+                    // The bright scan line sits at the descending TOP edge of the still-visible image (the surface
+                    // dropping toward the fixed outlet), clamped to the slot so it never draws below the bottom.
+                    let surfaceY = min(photo.minY + dropY, photo.maxY)
                     var scan = Path()
-                    scan.move(to: CGPoint(x: photo.minX, y: drainFrontY))
-                    scan.addLine(to: CGPoint(x: photo.maxX, y: drainFrontY))
+                    scan.move(to: CGPoint(x: photo.minX, y: surfaceY))
+                    scan.addLine(to: CGPoint(x: photo.maxX, y: surfaceY))
                     ctx.stroke(scan, with: .color(.white.opacity(Self.scanBright)), lineWidth: 1.5)
                 }
 
@@ -3598,8 +3611,8 @@ struct TeleportRootOverlay: View {
                     ctx.resolve(Text(String($0)).font(.system(size: 11, design: .monospaced)).foregroundColor(.white))
                 }
 
-                // (2) CHANNEL — from the photo's REAL bottom edge (drain front) down to each target lane middle,
-                //     funnelling horizontally toward the lane middle as it descends.
+                // (2) CHANNEL — from the photo's FIXED bottom edge (`drainFrontY == photo.maxY`, the gravity drain
+                //     outlet) down to each target lane middle, funnelling horizontally toward the lane as it falls.
                 for target in targets {
                     let topY = drainFrontY
                     let botY = target.y - Self.glyph / 2
