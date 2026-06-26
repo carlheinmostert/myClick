@@ -15,9 +15,12 @@ import SwiftUI
 // publishes), GREEN when a band is an unarmed candidate (this photo has faces for it). Everything else is
 // the grey-on-frosted-Material standard. The colour is INSTRUCTIVE, never decorative.
 //
-// LAYOUT (INV-6). The bands are THIN (so more streams fit) and the rack docks HARD to the bottom of the
-// screen. FEEL IS DEVICE-ONLY-TRUTH (held): the drift pacing, the catch threshold, the band material are
-// first-pass — Carl tunes them on real glass.
+// LAYOUT (INV-6, build 893 — OPEN LANES). The bands are now full-bleed horizontal LANES: no per-band card,
+// no rounded corners, no inter-band gaps — separated only by a 1px hairline. An ARMED lane gets a very faint
+// white tint and an ambient MATRIX-RAIN animation behind the name (the "it's live" indicator); content + flow
+// run edge to edge. A left-aligned MONOCHROME iOS switch is the arm/disarm affordance (replaces the arm dot).
+// The per-photo upload glyph (border-trace + chase + fail-loud + retract) still rides ON TOP, unchanged. FEEL
+// IS DEVICE-ONLY-TRUTH: speed/density/rows are first-cut constants — Carl tunes them on real glass.
 
 struct PublishBandRack: View {
     @ObservedObject var model: LightTablePublishModel
@@ -28,12 +31,17 @@ struct PublishBandRack: View {
     let thumbnail: (UUID) -> CGImage?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: PublishMetrics.bandSpacing) {
-            SectionLabel("STREAMS", trailing: "tap to arm · flick photo down to publish")
-                .padding(.horizontal, 2)
+        VStack(alignment: .leading, spacing: 0) {
+            SectionLabel("STREAMS", trailing: "toggle to arm · flick photo down to publish")
+                .padding(.horizontal, 12).padding(.bottom, 6)
 
-            VStack(spacing: PublishMetrics.bandSpacing) {
-                ForEach(model.validBands(for: frame)) { band in
+            // OPEN LANES: zero spacing, a hairline divider between each. Full-bleed, edge to edge.
+            let bands = model.validBands(for: frame)
+            VStack(spacing: 0) {
+                ForEach(Array(bands.enumerated()), id: \.element.id) { index, band in
+                    if index > 0 {
+                        Rectangle().fill(StreamingTheme.Palette.hairline2).frame(height: 1)
+                    }
                     PublishBand(
                         band: band,
                         isArmedButEmpty: model.isArmedButEmpty(band, frame: frame),
@@ -41,7 +49,6 @@ struct PublishBandRack: View {
                         pulseTick: model.rejectionPulse,
                         glyphs: model.flowing[band.id] ?? [],
                         coverage: coverageCount(band),
-                        coverageCaption: coverageCaption(band),
                         thumbnail: thumbnail,
                         onArmToggle: {
                             withAnimation(.easeInOut(duration: 0.12)) { model.toggleArm(band.id, for: frame) }
@@ -62,13 +69,10 @@ struct PublishBandRack: View {
                     Spacer()
                 }
                 .padding(.horizontal, 12).frame(height: 34)
-                .background(RoundedRectangle(cornerRadius: StreamingTheme.Metrics.bandCorner, style: .continuous)
-                    .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                    .foregroundStyle(StreamingTheme.Palette.hairline))
                 .accessibilityIdentifier("lt-publish-band-noclick")
             }
         }
-        .padding(.horizontal, 10).padding(.top, 7).padding(.bottom, 8)
+        .padding(.top, 7).padding(.bottom, 8)
         .frame(maxWidth: .infinity)
         .background(.ultraThinMaterial)
         .overlay(Rectangle().fill(StreamingTheme.Palette.hairline).frame(height: 1), alignment: .top)
@@ -80,25 +84,21 @@ struct PublishBandRack: View {
         guard let frame else { return 0 }
         return model.coverage(of: frame, in: band.id)
     }
-
-    /// The band's sub-caption: My Photos says "save to Photos"; a Click shows how many flowing, or — when
-    /// idle — leaves the count to the chip (no redundant "N people clear" prose; the chip carries it).
-    private func coverageCaption(_ band: LightTablePublishBand) -> String {
-        if band.isMyPhotos { return "save to Photos" }
-        return ""
-    }
 }
 
-// MARK: - PublishMetrics — the THIN-band layout (INV-6: thinner bands so more streams fit)
+// MARK: - PublishMetrics — the OPEN-LANE layout (build 893)
 
 private enum PublishMetrics {
-    static let bandHeight: CGFloat = 38      // was StreamingTheme.Metrics.bandHeight (58) — much thinner
-    static let glyph: CGFloat = 28           // was StreamingTheme.Metrics.glyph (40)
-    static let bandSpacing: CGFloat = 5
-    static let labelWidth: CGFloat = 92
+    static let bandHeight: CGFloat = 44      // a touch taller so the matrix rows have room to breathe
+    static let glyph: CGFloat = 28
+    static let labelWidth: CGFloat = 118     // toggle + name + chip column
+    static let lanePadH: CGFloat = 12        // full-bleed content inset
 }
 
-// MARK: - PublishBand — one band (a Click's flowing river, or My Photos)
+// MARK: - PublishBand — one open LANE (a Click's flowing river, or the Apple Photos lane)
+//
+// Build 893: full-bleed lane, no card. Left-aligned monochrome toggle arms/disarms; an armed lane runs an
+// ambient MATRIX-RAIN behind a floating name + coverage chip; the per-photo upload glyph rides on top.
 
 private struct PublishBand: View {
     let band: LightTablePublishBand
@@ -109,23 +109,24 @@ private struct PublishBand: View {
     let pulseTick: Int
     let glyphs: [LightTableFlowingGlyph]
     let coverage: Int
-    let coverageCaption: String
     let thumbnail: (UUID) -> CGImage?
     let onArmToggle: () -> Void
     let onCatch: (LightTableFlowingGlyph) -> Void
 
     @State private var pulse: CGFloat = 1
 
+    /// The lane LABEL: the Apple Photos special lane is a single line "Apple Photos" (no subtitle); a Click
+    /// lane shows its decrypted name.
+    private var laneName: String { band.isMyPhotos ? "Apple Photos" : band.name }
+
     /// The Click NAME is ALWAYS monochrome (build 890): the red/green functional signal moved entirely onto
-    /// the coverage chip, so the name only rides the neutral armed/idle grey ramp — never alert/go. This
-    /// keeps the app monochrome with colour confined to the smallest functional element (the `[# face]` chip).
+    /// the coverage chip, so the name only rides the neutral armed/idle grey ramp — never alert/go.
     private var labelColour: Color {
         band.armed ? Color.primary : Color.secondary
     }
 
-    /// The coverage chip carries the ENTIRE red/green signal now (build 890): RED when armed-but-empty
-    /// (advisory — it still publishes), GREEN when an unarmed candidate (this photo has faces for it), else
-    /// the neutral grey chip. My Photos has no chip, so this never colours it.
+    /// The coverage chip carries the ENTIRE red/green signal (build 890): RED armed-but-empty, GREEN
+    /// candidate, else neutral grey. Apple Photos has no chip, so this never colours it.
     private var chipColour: Color {
         if isArmedButEmpty { return StreamingTheme.Palette.alert }
         if isCandidate { return StreamingTheme.Palette.go }
@@ -133,78 +134,166 @@ private struct PublishBand: View {
     }
 
     var body: some View {
-        HStack(spacing: 9) {
-            VStack(alignment: .leading, spacing: 1) {
+        ZStack(alignment: .leading) {
+            // (1) The ambient armed-flow — a Matrix rain edge to edge, ONLY when armed, BEHIND everything.
+            if band.armed {
+                MatrixFlow()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+
+            // (2) Name + chip float ON TOP of the stream, left-aligned after the toggle, with a dark glow so
+            //     they stay legible over the moving glyphs.
+            HStack(spacing: 9) {
+                MonochromeToggle(isOn: band.armed, onToggle: onArmToggle)
+                    .accessibilityIdentifier("lt-publish-arm-\(laneName)")
+
                 HStack(spacing: 5) {
-                    Text(band.name)
+                    Text(laneName)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(labelColour)
                         .lineLimit(1)
-                    // The per-band coverage chip "[N face]" (INV-7). Build 890: ALWAYS shown for a Click band
-                    // (including "[0 face]") so it is a predictable affordance — an absent chip was ambiguous
-                    // (zero faces vs not-loaded). Still hidden for My Photos (a save, not a recognition
-                    // target). The chip carries the red/green functional signal via `colour`.
                     if !band.isMyPhotos {
                         CoverageChip(count: coverage, colour: chipColour)
                     }
                 }
-                let sub = glyphs.isEmpty ? coverageCaption : "\(glyphs.count) flowing"
-                if !sub.isEmpty {
-                    Text(sub)
-                        .font(.system(size: 9))
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .frame(width: PublishMetrics.labelWidth, alignment: .leading)
+                // The dark glow / shadow that keeps the floating name legible over the Matrix rain.
+                .shadow(color: .black.opacity(0.9), radius: 3, x: 0, y: 0)
 
-            // The river channel — glyph horizontal position = real upload progress (INV-4).
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, PublishMetrics.lanePadH)
+
+            // (3) The per-photo upload glyph rides on TOP (unchanged): horizontal position = real progress.
+            //     It travels from just RIGHT of the floating name column to the lane's right edge, so it never
+            //     sits under the name. Half-glyph insets keep it fully on-lane at both ends.
             GeometryReader { ch in
-                ZStack(alignment: .leading) {
-                    if !band.isMyPhotos {
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 8))
-                            .foregroundStyle(.tertiary)
-                            .frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 2)
-                    }
-                    ForEach(glyphs) { g in
-                        let span = max(0, ch.size.width - PublishMetrics.glyph)
-                        RiverGlyph(image: thumbnail(g.frameID),
-                                   progress: g.progress,
-                                   failed: g.phase == .failed,
-                                   chasing: g.phase == .chasing,
-                                   side: PublishMetrics.glyph,
-                                   onCatch: { onCatch(g) })
-                            .offset(x: CGFloat(g.progress) * span)
-                            // Smoothly interpolate the offset/border between real progress callbacks so the
-                            // motion reads as flow, never a stutter. A failed glyph freezes (no animation).
-                            .animation(g.phase == .failed ? nil : .linear(duration: 0.18), value: g.progress)
-                    }
+                let half = PublishMetrics.glyph / 2
+                let startX = PublishMetrics.labelWidth + half
+                let endX = max(startX, ch.size.width - PublishMetrics.lanePadH - half)
+                ForEach(glyphs) { g in
+                    RiverGlyph(image: thumbnail(g.frameID),
+                               progress: g.progress,
+                               failed: g.phase == .failed,
+                               chasing: g.phase == .chasing,
+                               side: PublishMetrics.glyph,
+                               onCatch: { onCatch(g) })
+                        .position(x: startX + CGFloat(g.progress) * (endX - startX), y: ch.size.height / 2)
+                        // Smoothly interpolate the offset/border between real progress callbacks. Frozen on fail.
+                        .animation(g.phase == .failed ? nil : .linear(duration: 0.18), value: g.progress)
                 }
             }
-            .frame(height: PublishMetrics.glyph)
-            .frame(maxWidth: .infinity)
-
-            ArmDot(armed: band.armed)
         }
-        .padding(.horizontal, 9).frame(height: PublishMetrics.bandHeight)
-        .background(
-            RoundedRectangle(cornerRadius: StreamingTheme.Metrics.bandCorner, style: .continuous)
-                .fill(band.armed ? StreamingTheme.Palette.panel2.opacity(0.6) : StreamingTheme.Palette.panel.opacity(0.4))
-                .overlay(RoundedRectangle(cornerRadius: StreamingTheme.Metrics.bandCorner, style: .continuous)
-                    .strokeBorder(band.armed ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2,
-                                  lineWidth: band.armed ? 1.5 : 1))
-        )
+        .frame(height: PublishMetrics.bandHeight)
+        .frame(maxWidth: .infinity)
+        // An armed lane gets a very faint white tint; un-armed lanes flat. No card, no rounded corners.
+        .background(band.armed ? Color.white.opacity(0.025) : Color.clear)
+        .clipped()
         .scaleEffect(pulse)
         .contentShape(Rectangle())
+        // Whole-row tap still toggles arming (the toggle is the explicit affordance; the row is a convenience).
         .onTapGesture { onArmToggle() }
-        // The nothing-armed rejection pulses the bands ONCE. Device-only feel — first pass.
+        // The nothing-armed rejection pulses the lanes ONCE. Device-only feel — first pass.
         .onChange(of: pulseTick) { _, _ in
-            withAnimation(.interpolatingSpring(stiffness: 600, damping: 10)) { pulse = 1.05 }
+            withAnimation(.interpolatingSpring(stiffness: 600, damping: 10)) { pulse = 1.03 }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
                 withAnimation(.interpolatingSpring(stiffness: 600, damping: 10)) { pulse = 1 }
             }
         }
-        .accessibilityIdentifier("lt-publish-band-\(band.name)")
+        .accessibilityIdentifier("lt-publish-band-\(laneName)")
+    }
+}
+
+// MARK: - MonochromeToggle — the left-aligned iOS-style arm switch, rendered MONOCHROME (never iOS-green)
+//
+// Build 893: replaces the ArmDot. A standard iPhone switch shape (rounded track + sliding knob), but the ON
+// track is near-white (the app's `lit`), the OFF track is grey — keeping the rack monochrome. Bound to the
+// lane's armed state; the knob slides + the track crossfades on toggle.
+private struct MonochromeToggle: View {
+    let isOn: Bool
+    let onToggle: () -> Void
+
+    private let trackW: CGFloat = 36
+    private let trackH: CGFloat = 21
+    private var knob: CGFloat { trackH - 4 }
+
+    var body: some View {
+        ZStack(alignment: isOn ? .trailing : .leading) {
+            Capsule()
+                .fill(isOn ? StreamingTheme.Palette.lit : Color.white.opacity(0.18))
+                .frame(width: trackW, height: trackH)
+            Circle()
+                .fill(isOn ? Color.black.opacity(0.85) : Color.white.opacity(0.9))
+                .frame(width: knob, height: knob)
+                .padding(2)
+                .shadow(color: .black.opacity(0.35), radius: 1, x: 0, y: 0.5)
+        }
+        .animation(.easeInOut(duration: 0.16), value: isOn)
+        .contentShape(Rectangle())
+        // The switch handles its own tap so it works even where the row gesture is busy.
+        .onTapGesture { onToggle() }
+        .accessibilityLabel("Arm")
+        .accessibilityValue(isOn ? "on" : "off")
+    }
+}
+
+// MARK: - MatrixFlow — the ambient "it's live" indicator on an ARMED lane (build 893)
+//
+// A horizontal "Matrix rain": ~6 rows of monospace katakana/hex glyphs scrolling LEFT→RIGHT across the FULL
+// lane width, monochrome white-on-dark. Each row has a HEAD advancing at `matrixSpeed` pt/s with a trailing
+// tail (the lead glyph brightest, each trailing glyph dimmer). Distinct from the per-photo upload glyph,
+// which rides on top. Drawn in a single SwiftUI `Canvas` driven by the rack's `TimelineView(.animation)`
+// clock — only mounted when the lane is armed, so there is no off-screen drawing (the rack also hides on
+// zoom, INV-5). Glyph strings are pre-resolved per row; only the head index advances per frame (cheap).
+private struct MatrixFlow: View {
+    /// Head advance speed (points per second). Tunable feel.
+    private static let matrixSpeed: Double = 64
+    /// Rows spaced across the lane height. Tunable density.
+    private static let rows = 6
+    /// Trailing glyphs behind the head (the comet tail length).
+    private static let tail = 9
+    /// Horizontal spacing between glyph cells (points).
+    private static let cell: CGFloat = 13
+    /// The glyph alphabet: katakana + digits/hex.
+    private static let alphabet = Array("01ｱｲｳｴｵｶｷｸﾊﾋﾌ7F3A")
+
+    var body: some View {
+        TimelineView(.animation) { timeline in
+            Canvas { ctx, size in
+                let now = timeline.date.timeIntervalSinceReferenceDate
+                // Pre-resolve each glyph ONCE per frame at full white; per-cell brightness is applied via
+                // `ctx.opacity` (cheap) rather than re-resolving Text per cell — keeps 60fps.
+                let resolved: [GraphicsContext.ResolvedText] = Self.alphabet.map {
+                    ctx.resolve(Text(String($0)).font(.system(size: 11, design: .monospaced)).foregroundColor(.white))
+                }
+                let rowH = size.height / CGFloat(Self.rows)
+                let cols = Int(size.width / Self.cell) + Self.tail + 2
+
+                for r in 0..<Self.rows {
+                    // A per-row phase + speed jitter so the rows don't march in lock-step.
+                    let speed = Self.matrixSpeed * (0.8 + 0.4 * Double((r * 7) % 5) / 4.0)
+                    let phase = Double(r) * 11.3
+                    let headPx = ((now * speed) + phase * Self.cell).truncatingRemainder(dividingBy: Double(cols) * Double(Self.cell))
+                    let headCol = Int(headPx / Double(Self.cell))
+                    let y = rowH * (CGFloat(r) + 0.5)
+
+                    for k in 0...Self.tail {
+                        let col = headCol - k
+                        if col < 0 { continue }
+                        let x = CGFloat(col) * Self.cell + Self.cell / 2
+                        if x > size.width { continue }
+                        // Brightness: lead brightest, each trailing glyph dimmer, floored at 0.
+                        let alpha = max(0, 0.95 - Double(k) * 0.10)
+                        if alpha <= 0 { continue }
+                        // Occasional mutation: pick the glyph from a slowly-changing index per cell.
+                        let mutate = Int(now * 6) + r * 13 + col * 3
+                        let sym = resolved[abs(mutate) % resolved.count]
+                        ctx.opacity = alpha
+                        ctx.draw(sym, at: CGPoint(x: x, y: y), anchor: .center)
+                    }
+                }
+            }
+        }
     }
 }
 
