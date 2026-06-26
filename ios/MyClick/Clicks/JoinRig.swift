@@ -121,6 +121,7 @@ private final class FakePendingAdminApi: MembershipAdminApi, @unchecked Sendable
                           joinedAt: Date(timeIntervalSince1970: 1_718_100_000))]
     }
     func admitMember(clickID: UUID, accountID: UUID) async throws {}
+    func removeMember(clickID: UUID, accountID: UUID) async throws {}
 }
 
 /// A no-op distributor that always succeeds — the rig exercises the orchestration UI, not the crypto.

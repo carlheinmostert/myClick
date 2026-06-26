@@ -1,63 +1,133 @@
 import SwiftUI
 
-/// The two admin-only ACTION QUEUES through the shared List-Item Pattern: **Pending members** (accounts
-/// who joined by invite and are waiting to be let in) and **Pending approvals** (people a guardian asked
-/// to bring into the Click). Both are action-queues, so the pattern is applied with the same shape:
+/// The two admin-only APPROVAL flows — **pending members** (accounts who joined by invite and are
+/// waiting to be let in) and **pending approvals** (people a guardian asked to bring into the Click) —
+/// now render INLINE inside the lists where those records live, NOT as two separate drill-in queues on
+/// the Click detail page:
 ///
-///   * the call-site row shows only WHEN NON-EMPTY (a "[0]" queue is noise) — a rollup attention badge =
-///     the pending count, since every item is an action the admin owes;
-///   * the subscreen has NO "Add" (you don't add to a queue) — each row carries an approve/admit action
-///     (and, for approvals, reject), plus a per-item attention badge;
-///   * crypto/RPC behaviour is untouched — the existing models do all the work.
+///   * a waiting member appears at the TOP of the **Members** subscreen, each row carrying **Approve** /
+///     **Reject** (Approve runs the admit/distribute orchestration under the hood);
+///   * a waiting opt-in appears at the TOP of the **Recognised people** subscreen, each row carrying
+///     **Approve** / **Reject**;
+///   * the pending count becomes the **attention badge** on each call-site row, so a Click still shows
+///     "Recognised people [4]" with a badge when something's waiting — you just approve it inside.
 ///
-/// Monochrome (state via words/weight); the badges are the sanctioned white-on-red exception. Both
-/// orientations. Not `private` so the DEBUG rigs can mount the subscreens with seeded models.
+/// This file owns the two reusable per-item rows (`PendingMemberApprovalRow` /
+/// `PendingApprovalApprovalRow`) that those lists embed, plus the two subscreens the DEBUG visual rigs
+/// still mount in isolation. The models (`PendingMembersModel` / `PendingApprovalsModel`) and their RPC
+/// wiring are unchanged — this is a placement refactor; crypto/RPC behaviour is untouched.
+///
+/// Monochrome (state via words/weight); the per-item attention badge is the sanctioned white-on-red
+/// exception. Both orientations. Not `private` so the lists and the DEBUG rigs can mount these.
 
-// MARK: - Pending members
+// MARK: - Pending member row (inline in the Members list)
 
-/// Call-site row for the admit queue. Owns the model, loads on appear, renders NOTHING until there's at
-/// least one pending member (show-when-non-empty); the badge surfaces the count.
-struct PendingMembersRow: View {
-    let clickID: UUID
-    /// Called after a successful admit so the parent list can reload its member count.
-    var onAdmitted: () -> Void = {}
-
-    @StateObject private var model: PendingMembersModel
-
-    init(clickID: UUID, onAdmitted: @escaping () -> Void = {}) {
-        self.clickID = clickID
-        self.onAdmitted = onAdmitted
-        _model = StateObject(wrappedValue: PendingMembersModel(clickID: clickID))
-    }
-
-    #if DEBUG
-    init(clickID: UUID, model: PendingMembersModel, onAdmitted: @escaping () -> Void = {}) {
-        self.clickID = clickID
-        self.onAdmitted = onAdmitted
-        _model = StateObject(wrappedValue: model)
-    }
-    #endif
+/// One pending account, rendered inline at the top of the Members subscreen: a per-item attention badge,
+/// the member's REAL decrypted name (#3) with the id-stub as a secondary handle, and **Approve** /
+/// **Reject**. Approve runs the existing distribute-then-admit orchestration (PROTOCOL.md §6.2); Reject
+/// turns the join request down (`remove_member`). While EITHER action is in flight every pending row's
+/// buttons disable (one at a time), so a double-tap can't race. `onChanged` fires after a successful
+/// approve OR reject so the host can reload its member count.
+struct PendingMemberApprovalRow: View {
+    @ObservedObject var model: PendingMembersModel
+    let member: PendingMemberRow
+    var onChanged: () -> Void = {}
 
     var body: some View {
-        // ALWAYS VISIBLE (Carl: I never asked for these to hide when empty): the admin always sees the
-        // "Pending members [n]" row, including [0], so the queue is a permanent, predictable place to look —
-        // not a row that appears and vanishes. The count and attention badge still reflect the live number.
-        CollectionRow(
-            systemImage: "person.badge.clock",
-            pluralName: "Pending members",
-            count: model.count,
-            description: "Accounts that joined by invite and are waiting to be let in. Admitting hands them the key so they can take part.",
-            attentionCount: model.count
-        ) {
-            PendingMembersSubscreen(clickID: clickID, onAdmitted: onAdmitted, model: model)
+        let isApprovingThis = model.admitting == member.accountID
+        let isRejectingThis = model.rejecting == member.accountID
+        let name = model.displayName(forAccount: member.accountID)
+        HStack(spacing: 12) {
+            ItemAttentionBadge()
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name ?? "New member").font(.body)
+                Text("ID \(Self.shortID(member.accountID))")
+                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 12)
+            if isApprovingThis || isRejectingThis {
+                ProgressView()
+            } else {
+                Button("Reject", role: .destructive) {
+                    Task { await model.reject(member.accountID); if model.admitFailure == nil { onChanged() } }
+                }
+                .lineLimit(1)
+                .fixedSize()
+                .buttonStyle(.bordered)
+                .disabled(model.admitting != nil || model.rejecting != nil)
+                Button("Approve") {
+                    Task {
+                        await model.admit(member.accountID)
+                        if model.admitFailure == nil { onChanged() }
+                    }
+                }
+                .lineLimit(1)
+                .fixedSize()
+                .buttonStyle(.borderedProminent)
+                .tint(.primary)
+                .disabled(model.admitting != nil || model.rejecting != nil)
+            }
         }
-        .task { await model.load() }
+    }
+
+    /// A short, honest stand-in for a member's name: the first block of the account UUID. Enough to tell
+    /// two rows apart without inventing a name.
+    static func shortID(_ id: UUID) -> String {
+        String(id.uuidString.prefix(8))
     }
 }
 
-/// The admit-queue subscreen: no "Add" (you don't add to a queue), each row is a waiting account with a
-/// per-item attention badge + an Admit button. Admitting runs the existing distribute-then-admit
-/// orchestration (PROTOCOL.md §6.2), unchanged.
+// MARK: - Pending approval row (inline in the Recognised-people list)
+
+/// One pending opt-in, rendered inline at the top of the Recognised-people subscreen: a per-item
+/// attention badge, the person's real name (decrypted on-device, fail-closed to a neutral placeholder),
+/// and **Approve** / **Reject**. Both run the existing approve/reject RPCs, unchanged. While ANY action
+/// is in flight every pending row's buttons disable (one at a time). `onChanged` fires after a
+/// successful approve OR reject so the host can reload its count.
+struct PendingApprovalApprovalRow: View {
+    @ObservedObject var model: PendingApprovalsModel
+    let row: PendingApprovalRow
+    var onChanged: () -> Void = {}
+
+    var body: some View {
+        let isWorkingThis = model.working == row.optinID
+        HStack(spacing: 12) {
+            ItemAttentionBadge()
+            VStack(alignment: .leading, spacing: 2) {
+                // The person's name is E2EE at rest; the model decrypts it on-device. Fail-closed to a
+                // neutral placeholder (never "child" — a recognised person isn't always a child).
+                Text(model.displayName(forOptin: row.optinID) ?? "Name not set yet").font(.body)
+                Text("Asked to join").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 12)
+            if isWorkingThis {
+                ProgressView()
+            } else {
+                Button("Reject", role: .destructive) {
+                    Task { await model.reject(row.optinID); if model.actionFailure == nil { onChanged() } }
+                }
+                .lineLimit(1)
+                .fixedSize()
+                .buttonStyle(.bordered)
+                .disabled(model.working != nil)
+                Button("Approve") {
+                    Task { await model.approve(row.optinID); if model.actionFailure == nil { onChanged() } }
+                }
+                .lineLimit(1)
+                .fixedSize()
+                .buttonStyle(.borderedProminent)
+                .tint(.primary)
+                .disabled(model.working != nil)
+            }
+        }
+    }
+}
+
+// MARK: - Standalone subscreens (DEBUG visual rigs only)
+
+/// The admit-queue subscreen, mounted in isolation ONLY by the DEBUG `-PendingMembersRig` so the inline
+/// pending-member row + Approve/Reject can be screenshotted camera-less. In the app these rows render
+/// inline in the Members subscreen; this scaffold just wraps them for the rig.
 struct PendingMembersSubscreen: View {
     let clickID: UUID
     var onAdmitted: () -> Void = {}
@@ -80,18 +150,18 @@ struct PendingMembersSubscreen: View {
                             .font(.callout).foregroundStyle(.secondary)
                     } else {
                         ForEach(rows) { member in
-                            pendingRow(member)
+                            PendingMemberApprovalRow(model: model, member: member, onChanged: onAdmitted)
                         }
                     }
                 }
             } footer: {
-                Text("Admitting hands them the key so they can take part. Until then they're waiting — they can't see this Click's roster.")
+                Text("Approving hands them the key so they can take part. Until then they're waiting — they can't see this Click's roster.")
                     .font(.caption)
             }
             .cardSurface()
         }
         .task { await model.load() }
-        .alert("Couldn't admit them",
+        .alert("Couldn't do that",
                isPresented: Binding(get: { model.admitFailure != nil },
                                     set: { if !$0 { model.admitFailure = nil } })) {
             Button("OK", role: .cancel) {}
@@ -99,88 +169,11 @@ struct PendingMembersSubscreen: View {
             Text(model.admitFailure ?? "")
         }
     }
-
-    /// One pending account: a per-item attention badge, the member's REAL decrypted name (#3) with the
-    /// id-stub as a secondary handle, and an Admit button (a spinner while its own admit is in flight).
-    @ViewBuilder private func pendingRow(_ member: PendingMemberRow) -> some View {
-        let isAdmittingThis = model.admitting == member.accountID
-        let name = model.displayName(forAccount: member.accountID)
-        HStack(spacing: 12) {
-            ItemAttentionBadge()
-            VStack(alignment: .leading, spacing: 2) {
-                Text(name ?? "New member").font(.body)
-                Text("ID \(Self.shortID(member.accountID))")
-                    .font(.caption.monospaced()).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 12)
-            if isAdmittingThis {
-                ProgressView()
-            } else {
-                Button("Admit") {
-                    Task {
-                        await model.admit(member.accountID)
-                        if model.admitFailure == nil { onAdmitted() }
-                    }
-                }
-                .buttonStyle(.bordered)
-                .disabled(model.admitting != nil)
-            }
-        }
-    }
-
-    /// A short, honest stand-in for a member's name: the first block of the account UUID. Enough to tell
-    /// two rows apart without inventing a name.
-    static func shortID(_ id: UUID) -> String {
-        String(id.uuidString.prefix(8))
-    }
 }
 
-// MARK: - Pending approvals
-
-/// Call-site row for the opt-in approval queue. Owns the model, loads on appear, renders NOTHING until
-/// there's at least one pending approval; the badge surfaces the count.
-struct PendingApprovalsRow: View {
-    let clickID: UUID
-    /// Called after a successful approve / reject so the parent list can reload its member count.
-    var onChanged: () -> Void = {}
-
-    @StateObject private var model: PendingApprovalsModel
-
-    init(clickID: UUID, onChanged: @escaping () -> Void = {}) {
-        self.clickID = clickID
-        self.onChanged = onChanged
-        _model = StateObject(wrappedValue: PendingApprovalsModel(clickID: clickID))
-    }
-
-    #if DEBUG
-    init(clickID: UUID, model: PendingApprovalsModel, onChanged: @escaping () -> Void = {}) {
-        self.clickID = clickID
-        self.onChanged = onChanged
-        _model = StateObject(wrappedValue: model)
-    }
-    #endif
-
-    var body: some View {
-        // ALWAYS VISIBLE (Carl: never asked for these to hide when empty): the admin always sees "Pending
-        // approvals [n]", including [0]. This is also what makes a fresh opt-in visibly land — the row is
-        // already on screen, so when an opt-in mints an approval the count ticks 0 -> 1 in place, instead of
-        // the row having to first appear from nothing.
-        CollectionRow(
-            systemImage: "checkmark.seal",
-            pluralName: "Pending approvals",
-            count: model.count,
-            description: "People a guardian has asked to bring into this Click. Approving adds them to its recognition — only members can recognise them.",
-            attentionCount: model.count
-        ) {
-            PendingApprovalsSubscreen(clickID: clickID, onChanged: onChanged, model: model)
-        }
-        .task { await model.load() }
-    }
-}
-
-/// The approval-queue subscreen: no "Add", each row is a waiting opt-in with a per-item attention badge +
-/// Approve / Reject. Both run the existing approve/reject RPCs, unchanged (the #338 success-confirmation
-/// banner is kept).
+/// The approval-queue subscreen, mounted in isolation ONLY by the DEBUG `-OptInApprovalsRig` so the
+/// inline pending-approval row + Approve/Reject can be screenshotted camera-less. In the app these rows
+/// render inline in the Recognised-people subscreen; this scaffold just wraps them for the rig.
 struct PendingApprovalsSubscreen: View {
     let clickID: UUID
     var onChanged: () -> Void = {}
@@ -212,7 +205,7 @@ struct PendingApprovalsSubscreen: View {
                             .font(.callout).foregroundStyle(.secondary)
                     } else {
                         ForEach(rows, id: \.optinID) { row in
-                            approvalRow(row)
+                            PendingApprovalApprovalRow(model: model, row: row, onChanged: onChanged)
                         }
                     }
                 }
@@ -229,41 +222,6 @@ struct PendingApprovalsSubscreen: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(model.actionFailure ?? "")
-        }
-    }
-
-    /// One pending opt-in: a per-item attention badge, the person's real name + Approve / Reject. While
-    /// ANY action is in flight every row's buttons disable (one at a time), so a double-tap can't race.
-    @ViewBuilder private func approvalRow(_ row: PendingApprovalRow) -> some View {
-        let isWorkingThis = model.working == row.optinID
-        HStack(spacing: 12) {
-            ItemAttentionBadge()
-            VStack(alignment: .leading, spacing: 2) {
-                // The person's name is E2EE at rest; the model decrypts it on-device. Fail-closed to a
-                // neutral placeholder (never "child" — a recognised person isn't always a child).
-                Text(model.displayName(forOptin: row.optinID) ?? "Name not set yet").font(.body)
-                Text("Asked to join").font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 12)
-            if isWorkingThis {
-                ProgressView()
-            } else {
-                Button("Reject", role: .destructive) {
-                    Task { await model.reject(row.optinID); if model.actionFailure == nil { onChanged() } }
-                }
-                .lineLimit(1)
-                .fixedSize()
-                .buttonStyle(.bordered)
-                .disabled(model.working != nil)
-                Button("Approve") {
-                    Task { await model.approve(row.optinID); if model.actionFailure == nil { onChanged() } }
-                }
-                .lineLimit(1)
-                .fixedSize()
-                .buttonStyle(.borderedProminent)
-                .tint(.primary)
-                .disabled(model.working != nil)
-            }
         }
     }
 }

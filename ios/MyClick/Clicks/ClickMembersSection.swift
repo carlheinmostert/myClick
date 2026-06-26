@@ -5,10 +5,12 @@ import SwiftUI
 /// from "Recognised people" (the opted-in persons) so the two nouns are never conflated.
 ///
 ///   * `ClickMembersRow` — the call-site row ("Members [n]", description in the card, a chevron). Owns the
-///     model, loads on appear so the count is live.
+///     members model AND (for an admin) the pending-members model, loading both on appear so the count is
+///     live and the pending count drives the row's attention badge.
 ///   * `ClickMembersSubscreen` — the subscreen: "Create an Invite" at the TOP (that IS how you add a
-///     member — the old standalone Invite section folds in here), then the members. An admin viewer sees
-///     each other member's "Make / Remove admin" toggle inline.
+///     member — the old standalone Invite section folds in here), then any accounts WAITING to be let in
+///     (each a row with Approve / Reject — the old "Pending members" queue folded in here), then the
+///     active members. An admin viewer sees each other member's "Make / Remove admin" toggle inline.
 ///
 /// Each row shows the member's decrypted name (E2EE at rest, migration 0027 — fail-closed to a neutral
 /// "Member <id-stub>"); compact monochrome rights tags (Admin / Capturer). Monochrome (blue = the invite
@@ -27,24 +29,35 @@ struct ClickMembersRow: View {
     /// Seal the inviter's display name under the Click group key for the invite (best-effort). Injected so
     /// the call site keeps owning the crypto seam; the subscreen just calls it.
     let sealInviterName: () async -> String?
+    /// Called after a successful admit / reject so the host list can reload its member count.
+    var onChanged: () -> Void = {}
 
     @StateObject private var model: ClickMembersModel
+    /// The admit queue for this Click — owned here so the pending count drives the row's attention badge
+    /// (the old standalone "Pending members" queue folded into Members). Loaded on appear for an admin
+    /// viewer; a non-admin gets an empty list server-side (the badge stays 0) so it's harmless to load.
+    @StateObject private var pendingModel: PendingMembersModel
 
     init(clickID: UUID, viewerAccountID: UUID?, viewerIsAdmin: Bool, clickName: String,
-         inviterDisplayName: String?, sealInviterName: @escaping () async -> String?) {
+         inviterDisplayName: String?, sealInviterName: @escaping () async -> String?,
+         onChanged: @escaping () -> Void = {}) {
         self.clickID = clickID
         self.viewerAccountID = viewerAccountID
         self.viewerIsAdmin = viewerIsAdmin
         self.clickName = clickName
         self.inviterDisplayName = inviterDisplayName
         self.sealInviterName = sealInviterName
+        self.onChanged = onChanged
         _model = StateObject(wrappedValue: ClickMembersModel(
             clickID: clickID, selfAccountID: viewerAccountID, viewerIsAdmin: viewerIsAdmin))
+        _pendingModel = StateObject(wrappedValue: PendingMembersModel(clickID: clickID))
     }
 
     #if DEBUG
-    /// DEBUG seam: inject a model already seeded by a fake so a camera-less rig can render the row + drill-in.
-    init(clickID: UUID, viewerIsAdmin: Bool, clickName: String, model: ClickMembersModel) {
+    /// DEBUG seam: inject a members model (and optionally a pending-members model) already seeded by a fake
+    /// so a camera-less rig can render the row + drill-in, including the inline pending-member rows.
+    init(clickID: UUID, viewerIsAdmin: Bool, clickName: String, model: ClickMembersModel,
+         pendingModel: PendingMembersModel? = nil) {
         self.clickID = clickID
         self.viewerAccountID = nil
         self.viewerIsAdmin = viewerIsAdmin
@@ -52,6 +65,7 @@ struct ClickMembersRow: View {
         self.inviterDisplayName = nil
         self.sealInviterName = { nil }
         _model = StateObject(wrappedValue: model)
+        _pendingModel = StateObject(wrappedValue: pendingModel ?? PendingMembersModel(clickID: clickID))
     }
     #endif
 
@@ -65,13 +79,19 @@ struct ClickMembersRow: View {
             systemImage: "person.3",
             pluralName: "Members",
             count: count,
-            description: "The people with an account in this Click, and what each can do. A member isn't the same as someone recognised here."
+            description: "The people with an account in this Click, and what each can do. A member isn't the same as someone recognised here.",
+            // The pending-members count surfaces as the attention badge — a member waiting to be let in is
+            // an action the admin owes. They approve it inside the Members subscreen.
+            attentionCount: viewerIsAdmin ? pendingModel.count : 0
         ) {
             ClickMembersSubscreen(
                 clickID: clickID, viewerIsAdmin: viewerIsAdmin, clickName: clickName,
-                inviterDisplayName: inviterDisplayName, sealInviterName: sealInviterName, model: model)
+                inviterDisplayName: inviterDisplayName, sealInviterName: sealInviterName,
+                model: model, pendingModel: pendingModel, onChanged: onChanged)
         }
         .task { await model.load() }
+        // Load the admit queue too (admin-only — a non-admin gets an empty list), so the badge is live.
+        .task { if viewerIsAdmin { await pendingModel.load() } }
     }
 }
 
@@ -83,8 +103,13 @@ struct ClickMembersSubscreen: View {
     let clickName: String
     let inviterDisplayName: String?
     let sealInviterName: () async -> String?
+    /// Called after a successful admit / reject so the host list can reload its member count.
+    var onChanged: () -> Void = {}
 
     @ObservedObject var model: ClickMembersModel
+    /// The admit queue — pending accounts waiting to be let in, rendered at the TOP of the list (the old
+    /// standalone "Pending members" queue folded in). Admin-only data; a non-admin gets an empty list.
+    @ObservedObject var pendingModel: PendingMembersModel
 
     /// The current invite token, once an admin has minted one (nil = none outstanding). Held locally so
     /// the row flips between "Create an Invite" → the share/revoke controls without a refetch. The Invite
@@ -96,13 +121,16 @@ struct ClickMembersSubscreen: View {
 
     init(clickID: UUID, viewerIsAdmin: Bool, clickName: String,
          inviterDisplayName: String?, sealInviterName: @escaping () async -> String?,
-         model: ClickMembersModel) {
+         model: ClickMembersModel, pendingModel: PendingMembersModel? = nil,
+         onChanged: @escaping () -> Void = {}) {
         self.clickID = clickID
         self.viewerIsAdmin = viewerIsAdmin
         self.clickName = clickName
         self.inviterDisplayName = inviterDisplayName
         self.sealInviterName = sealInviterName
+        self.onChanged = onChanged
         self._model = ObservedObject(wrappedValue: model)
+        self._pendingModel = ObservedObject(wrappedValue: pendingModel ?? PendingMembersModel(clickID: clickID))
     }
 
     #if DEBUG
@@ -117,6 +145,7 @@ struct ClickMembersSubscreen: View {
         self.inviterDisplayName = inviterDisplayName
         self.sealInviterName = sealInviterName
         self._model = ObservedObject(wrappedValue: model)
+        self._pendingModel = ObservedObject(wrappedValue: PendingMembersModel(clickID: clickID))
         self._inviteToken = State(initialValue: seededInviteToken)
     }
     #endif
@@ -148,6 +177,24 @@ struct ClickMembersSubscreen: View {
                 .cardSurface()
             }
 
+            // WAITING TO BE LET IN — the admit queue, folded in from the old standalone "Pending members"
+            // queue. Admin-only, and shown only when someone's actually waiting (an empty queue is noise
+            // here — the count already lives as the call-site attention badge). Each row is Approve / Reject;
+            // Approve runs the distribute-then-admit orchestration under the hood (PROTOCOL.md §6.2).
+            if viewerIsAdmin, case .loaded(let pendingRows) = pendingModel.state, !pendingRows.isEmpty {
+                Section {
+                    ForEach(pendingRows) { member in
+                        PendingMemberApprovalRow(model: pendingModel, member: member, onChanged: onChanged)
+                    }
+                } header: {
+                    Text("Waiting to be let in")
+                } footer: {
+                    Text("Approving hands them the key so they can take part. Until then they're waiting — they can't see this Click's roster.")
+                        .font(.caption)
+                }
+                .cardSurface()
+            }
+
             Section {
                 switch model.state {
                 case .loading:
@@ -171,6 +218,16 @@ struct ClickMembersSubscreen: View {
             .cardSurface()
         }
         .task { await model.load() }
+        // Keep the admit queue live in the subscreen too (admin-only — a non-admin gets an empty list).
+        .task { if viewerIsAdmin { await pendingModel.load() } }
+        // A failed admit / reject fails loud (no silent fallback): the member stays pending and we say so.
+        .alert("Couldn't do that",
+               isPresented: Binding(get: { pendingModel.admitFailure != nil },
+                                    set: { if !$0 { pendingModel.admitFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(pendingModel.admitFailure ?? "")
+        }
         // A failed admin change fails loud; the member's flag is unchanged so the admin can retry.
         .alert("Couldn't update that",
                isPresented: Binding(get: { model.changeFailure != nil },

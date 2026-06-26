@@ -7,12 +7,17 @@ import RecognitionKit
 /// uniform call-site row that drills into its own subscreen:
 ///
 ///   * **Recognised people** (`ClickRecognisedPeopleRow`) — Add = "Bring someone in"; swipe = remove.
+///     For an admin, opt-ins WAITING for approval appear at the top of its subscreen (Approve / Reject),
+///     and the waiting count is the row's attention badge — the old "Pending approvals" queue folded in.
 ///   * **Members** (`ClickMembersRow`) — Add = "Create an Invite" (the old standalone Invite folded in).
+///     For an admin, accounts WAITING to be let in appear at the top of its subscreen (Approve / Reject),
+///     and the waiting count is the row's attention badge — the old "Pending members" queue folded in.
 ///   * **Places** (`PlacesCollectionRow`) — admin-only; Add = "Add a place".
-///   * **Pending members / Pending approvals** (`PendingMembersRow` / `PendingApprovalsRow`) — admin-only
-///     action-queues, shown only when non-empty, each with a rollup attention badge = the pending count.
 ///
-/// The "Your people" section is gone (its "Bring someone in" is now the Recognised-people Add). A danger
+/// The two separate "Pending members" / "Pending approvals" drill-in queues are GONE: approvals now live
+/// inline in the Members and Recognised-people subscreens where those records belong, and the pending
+/// count shows as each call-site row's attention badge. The "Your people" section is gone too (its
+/// "Bring someone in" is now the Recognised-people Add). A danger
 /// zone (Leave / Archive) closes the screen. Monochrome throughout — state reads via words and weight,
 /// never colour; the ONE sanctioned colour is the count/attention badge (white-on-red). The data wiring,
 /// crypto, and RPCs behind every collection are unchanged — this is a presentation refactor.
@@ -114,12 +119,6 @@ struct ClickDetailView: View {
     @State private var confirmArchive = false
     @State private var dangerFailure: String?
 
-    /// Bumped when a cross-Click opt-in lands (deep in the Recognised-people subscreen) so the sibling
-    /// Pending-approvals row reloads. The row owns its own model and loads once on appear; it is keyed on
-    /// this tick (`.id`), so incrementing remounts it and re-runs its load — the new pending approval then
-    /// shows the moment the admin returns to this screen, instead of staying hidden until a re-entry.
-    @State private var approvalsReloadTick = 0
-
     var body: some View {
         List {
             // ABOUT — the genuine descriptive content only. The members-count line and the "you're an
@@ -149,34 +148,23 @@ struct ClickDetailView: View {
                 // WHO — recognised people (the opted-in PERSONS) and members (the ACCOUNTS) read as two
                 // distinct collections so the nouns are never conflated (#4 + #6). Shown to any active
                 // member; "Bring someone in" / "Create an Invite" gate on role inside each subscreen.
+                // Approvals live INSIDE these two collections now: a waiting opt-in / member shows at the
+                // top of the relevant subscreen (Approve / Reject), and the waiting count is the row's
+                // attention badge — so the admin still sees, at a glance, that something needs them.
                 if isActiveMember {
                     ClickRecognisedPeopleRow(
                         clickID: clickID, clickName: committedName, accountID: session.accountID,
-                        enrolledChildren: enrolledChildren, isActiveMember: isActiveMember,
-                        onOptedIn: { approvalsReloadTick += 1 })
+                        enrolledChildren: enrolledChildren, isActiveMember: isActiveMember, isAdmin: isAdmin)
                     ClickMembersRow(
                         clickID: clickID, viewerAccountID: session.accountID, viewerIsAdmin: isAdmin,
                         clickName: committedName, inviterDisplayName: myDisplayName,
-                        sealInviterName: { await sealInviterNameBase64() })
+                        sealInviterName: { await sealInviterNameBase64() }, onChanged: onChange)
                 }
 
                 // WHERE — the Click's PLACES (premises that scope WHERE it recognises, Slice 5). Admin-
                 // gated CRUD; a family Click has no premises concept (the !isFamily guard above).
                 if isAdmin {
                     PlacesCollectionRow(clickID: clickID, isAdmin: isAdmin, clickName: committedName)
-                }
-
-                // ACTION QUEUES — admin-only, ALWAYS visible (including [0]): the admin gets a permanent,
-                // predictable place to look, and a fresh opt-in ticks the count up in place. The rollup badge
-                // surfaces the count. Admitting hands the group key + flips active; approving adds the
-                // person to recognition. Both run the existing RPCs unchanged.
-                if isAdmin {
-                    PendingMembersRow(clickID: clickID, onAdmitted: onChange)
-                    // Keyed on the opt-in reload tick: a cross-Click opt-in (which mints a pending approval
-                    // here) bumps the tick, remounting this row so it re-runs its load and the new approval
-                    // appears without leaving and re-entering the Click.
-                    PendingApprovalsRow(clickID: clickID, onChanged: onChange)
-                        .id(approvalsReloadTick)
                 }
 
                 dangerZone
