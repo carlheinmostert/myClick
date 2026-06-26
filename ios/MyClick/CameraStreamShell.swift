@@ -224,7 +224,13 @@ private extension View {
     func crossDragStrip(edge: EdgeHandle.Edge,
                         translation: Binding<CGFloat>,
                         commit: @escaping (_ shouldCross: Bool) -> Void) -> some View {
-        self.gesture(
+        // .highPriorityGesture (NOT .gesture): the camera's pan/zoom and the Stream feed's scroll sit under
+        // this strip and were starving the cross-drag's onChanged — it fired in bursts, so the slide
+        // staggered/jittered on device (the sim can't surface this; synthetic swipes emit no intermediate
+        // moves — gotcha_swiftui_drag_starved_by_child_gestures). Giving the strip's drag priority lets it
+        // own every move and track the finger smoothly. The 12pt minimumDistance still lets a stationary tap
+        // fall through to the EdgeHandle button.
+        self.highPriorityGesture(
             DragGesture(minimumDistance: 12)
                 .onChanged { value in
                     // The cross direction depends on which room we're leaving: the leading (camera) handle is
