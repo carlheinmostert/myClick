@@ -170,6 +170,18 @@ struct SettingsView: View {
                 devCaption("Hold several signed-in accounts on this one phone and switch the live one, so the two-user Clicks flow (admit / opt-in / approve) can be tested on a single device. Each account keeps its own Secure-Enclave identity key.")
 
                 #if DEBUG
+                // myClick Streaming (live) — the in-app entry into the PRODUCTION Streaming surfaces
+                // (Publish / Stream), reachable on a DEVICE build with no launch args. It mounts the SAME
+                // live composition the `-StreamingLive -StreamingLiveRealPocket` rig builds (the real
+                // Supabase relay + real encrypted-pocket byte path), targeting the Debug backend (staging,
+                // see SupabaseConfig), so the streaming surfaces can be reached over USB / TestFlight where
+                // launch arguments can't be passed. DEBUG-only (StreamingUIRig is `#if DEBUG`), so it never
+                // ships in an App Store / Release build.
+                NavigationLink("myClick Streaming (live)") {
+                    StreamingUIRig.liveEntry()
+                }
+                devCaption("Opens the production myClick Streaming Publish / Stream surfaces against the live staging relay, on-device, with no launch args. Streaming is post-v1.0 and gated; publishing real bytes still needs an account that's a can_capture member of a streaming-enabled Click with a provisioned group key.")
+
                 // Session peak memory (wave-suspend-detect — the measurement instrument). The highest
                 // process `phys_footprint` seen this session, the metric Jetsam scores. The watchdog
                 // persists it so a value SURVIVES a Jetsam kill — after a crash the row shows the last-

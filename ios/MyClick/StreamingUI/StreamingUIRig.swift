@@ -33,6 +33,7 @@ struct StreamingUIRig: View {
     }
 
     /// True when the live Supabase relay client should be used instead of the in-memory Mock.
+    /// Sourced from the launch arg on the rig path; the in-app entry (`liveEntry()`) forces it on.
     static var isLive: Bool { ProcessInfo.processInfo.arguments.contains("-StreamingLive") }
 
     enum Surface { case chooser, publish, stream }
@@ -43,8 +44,21 @@ struct StreamingUIRig: View {
         return .chooser
     }
 
+    /// When non-nil, forces the relay seam to LIVE (and the real-pocket source on) regardless of the
+    /// launch args, so the live composition can be entered from code (the in-app Settings entry) and not
+    /// only from `-StreamingLive -StreamingLiveRealPocket`. `nil` keeps the launch-arg-driven behaviour.
+    private let forcedLive: Bool?
+
+    init() { self.forcedLive = nil }
+    private init(forcedLive: Bool) { self.forcedLive = forcedLive }
+
+    /// The in-app entry into the SAME live composition the `-StreamingLive -StreamingLiveRealPocket` rig
+    /// builds today — no launch args needed. Wraps in a NavigationStack-free root so it can be pushed by a
+    /// `NavigationLink` from Settings. The live relay targets the Debug backend (staging, see SupabaseConfig).
+    static func liveEntry() -> some View { StreamingUIRig(forcedLive: true) }
+
     var body: some View {
-        StreamingUIRoot(initial: Self.launchSurface)
+        StreamingUIRoot(initial: Self.launchSurface, forceLive: forcedLive)
     }
 }
 
@@ -362,9 +376,12 @@ struct StreamingUIRoot: View {
     private let probeClickID: ClickID?
     private let probeCapture: StreamCapture?
 
-    init(initial: StreamingUIRig.Surface) {
+    /// `forceLive` is the in-app-entry override: when non-nil it forces the relay seam to LIVE (and the
+    /// real-pocket byte source on) regardless of the launch args, so the SAME live composition can be
+    /// entered from code. When nil, the launch-arg behaviour is unchanged (`-StreamingLive` etc.).
+    init(initial: StreamingUIRig.Surface, forceLive: Bool? = nil) {
         let lapsed = ProcessInfo.processInfo.arguments.contains("-StreamingUILapsed")
-        let live = StreamingUIRig.isLive
+        let live = forceLive ?? StreamingUIRig.isLive
         self.isLive = live
 
         // The mock supplies the stable demo world (Click ids, captures). For the live path we reuse the
@@ -380,7 +397,10 @@ struct StreamingUIRoot: View {
             // that clears the demo subject). Without that arg the client runs the metadata-only stub (logged).
             let realClickID = cfg.clicks.first?.id ?? UUID()
             let demoPersonID = cfg.captureSubjects.values.first?.first
-            let realPocket = StreamingLiveRealPocket.isActive
+            // The in-app entry forces the real-pocket source on (forceLive == true) so it uses the SAME
+            // device-crypto byte path as `-StreamingLiveRealPocket`; the launch-arg path keeps its gate.
+            let realPocketActive = (forceLive == true) || StreamingLiveRealPocket.isActive
+            let realPocket = realPocketActive
                 ? StreamingLiveRealPocket.make(clickID: realClickID, personID: demoPersonID)
                 : nil
 
