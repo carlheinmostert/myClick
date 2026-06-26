@@ -130,14 +130,19 @@ final class PublishModelHolder: ObservableObject {
     private var modelObservation: AnyCancellable?
 
     /// Build the publish model once, from the host context (or the mock fallback). Idempotent: a second call
-    /// is a no-op so re-appears don't discard in-flight flowing-river / arming state.
-    func configure(context: PublishContext?, saveToMyPhotos: @escaping (UUID) async -> Bool) {
+    /// is a no-op so re-appears don't discard in-flight flowing-river / arming state. Build 901:
+    /// `onPublishOutcome` is the host's per-frame consume/restore sink (fired once all armed destinations
+    /// resolve — success → consume the frame, failure → restore it).
+    func configure(context: PublishContext?,
+                   saveToMyPhotos: @escaping (UUID) async -> Bool,
+                   onPublishOutcome: @escaping (_ frameID: UUID, _ success: Bool) -> Void = { _, _ in }) {
         guard model == nil else { return }
         if let context {
             model = LightTablePublishModel(relay: context.relay,
                                            clickName: context.clickName,
                                            isFamilyClick: context.isFamilyClick,
                                            saveToMyPhotos: saveToMyPhotos,
+                                           onPublishOutcome: onPublishOutcome,
                                            blastRadius: context.blastRadius)
         } else {
             // No host context (repro harness / tests / previews): a mock relay so the rack still renders.
@@ -145,6 +150,7 @@ final class PublishModelHolder: ObservableObject {
             model = LightTablePublishModel(relay: mock,
                                            clickName: { mock.clickName($0) },
                                            saveToMyPhotos: saveToMyPhotos,
+                                           onPublishOutcome: onPublishOutcome,
                                            blastRadius: [:])
         }
         // Forward the inner model's changes up so the host re-renders the teleport overlay + the negative hide.

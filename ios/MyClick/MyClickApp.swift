@@ -262,6 +262,12 @@ struct MyClickApp: App {
                 // deterministic teach collaborator, so the camera-less sim can real-tap the dialog, the un-blur,
                 // and "Show anyway". Gated by `-WhoIsThisRig`.
                 WhoIsThisRig()
+            } else if TeleportSimRig.isActive {
+                // The publish TELEPORT rig (build 901): mounts the REAL PublishBandRack + root TeleportRootOverlay
+                // over a seeded strip-photo rect and auto-fires flickPublish, so the time-based teleport (drain,
+                // channel, bottom-up reconstitution, one-glyph-per-lane handoff) can be screenshotted on the
+                // camera-less sim. Gated by `-TeleportSimDemo`.
+                TeleportSimRig()
             } else if CompassCardRig.isActive {
                 // The compass pose-grid person-card rig (items 53/54): seeds a partial-pose person + a
                 // two-look person through the real stores and lands on the first person's card, so the

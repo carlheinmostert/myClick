@@ -41,6 +41,16 @@ struct LightTableFrame: Identifiable {
         contributingClickIDs = item.clickRefs ?? []
     }
 
+    #if DEBUG
+    /// DEV-ONLY memberwise init for the camera-less sim rigs (e.g. `-TeleportSimDemo`), which need a frame with
+    /// a known thumbnail + contributing Clicks WITHOUT a backing `PocketItem`. Never used by production.
+    init(id: UUID, thumbnail: CGImage, contributingClickIDs: [UUID], faces: [FaceRecord] = []) {
+        self.id = id; self.thumbnail = thumbnail; self.render = nil; self.state = .undecided
+        self.createdAt = Date(); self.faces = faces; self.displayOrder = 0
+        self.contributingClickIDs = contributingClickIDs
+    }
+    #endif
+
     /// The image to DISPLAY for this frame: the hydrated full render if it is in-window, else the always-held
     /// thumbnail as a placeholder. Never the raw original (privacy / fail-closed). Coordinate math must NOT use
     /// this — it must measure against the FULL-RES extent (see the loupe's `displayedImage`); this is for the

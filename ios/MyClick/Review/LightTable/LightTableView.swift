@@ -126,6 +126,12 @@ struct LightTableView: View {
 
     /// The frame currently open in the full-screen inspect overlay; nil at rest (on the table).
     @State private var inspecting: LightTableFrame?
+    /// Build 901: frames that have been flicked-to-publish and are AWAITING the delivery outcome. The real
+    /// strip negative stays HIDDEN for these (the teleport consumed it visually) until the outcome resolves:
+    /// on success the frame is removed (consumed); on failure it is restored (dropped from this set → un-hid).
+    /// This keeps the photo hidden continuously from flick → outcome, with no re-appear flicker between the
+    /// teleport ending and the (possibly later) real server-ack.
+    @State private var consumingFrameIDs: Set<UUID> = []
     /// AH16 — the manual mask to select when the loupe opens, so the loupe shows it with its dashed outline +
     /// handles. AH34b made strip placement STAY ON THE STRIP (no auto-open-the-loupe), so this is now always nil
     /// in practice — but the plumbing to `LightTableInspectEditor.initialSelection` is kept so a future caller can
@@ -1112,6 +1118,16 @@ struct LightTableView: View {
                 publishHost.configure(context: publishContext,
                                       saveToMyPhotos: { [session, saver] id in
                                           await session.saveToMyPhotos(id, using: saver)
+                                      },
+                                      // Build 901: a SUCCESSFULLY-published photo leaves the table (consumed);
+                                      // a failed publish restores it. The teleport visually drains the photo
+                                      // into the stream, and a sticky multi-arm flick is done in one go — so on
+                                      // delivery to ALL armed destinations we remove the frame via the same
+                                      // crypto-shred path develop uses (ADR-0008, crash-safe). On failure we
+                                      // un-hide the negative so the user can retry. HARD INVARIANT: removed
+                                      // ONLY after delivery to every armed destination (never gone + undelivered).
+                                      onPublishOutcome: { frameID, success in
+                                          consumePublishedFrame(frameID, success: success)
                                       })
                 publishHost.model?.setCurrentFrame(current)
                 #if DEBUG
@@ -1363,7 +1379,11 @@ struct LightTableView: View {
 
         // Build 899: while THIS frame is teleporting, hide the real strip negative so the teleport overlay's
         // draining photo (drawn at the captured rect, full size, in place) is the only copy — no double image.
+        // Build 901: ALSO stay hidden while AWAITING the delivery outcome (`consumingFrameIDs`), so the photo
+        // never re-appears between the teleport ending and the (possibly later) real server-ack — on success
+        // it is removed, on failure it is restored (dropped from the set → un-hid here).
         let teleportingThisFrame = (publishHost.model?.teleport?.frameID == frame.id)
+            || consumingFrameIDs.contains(frame.id)
 
         plate(frame, at: index)
             .frame(width: plateSize.width, height: plateSize.height)
@@ -2638,13 +2658,31 @@ struct LightTableView: View {
         guard let f = current, let model = publishHost.model else { springBackVertical(); return }
         // INV-1: dispatch to the CURRENT sticky armed set; never re-derive arming at flick time (that bug
         // wiped the manual arm). The centred frame is already tracked via paging (onAppear / currentIndex).
-        // ARMED (returns true) → the model starts the build-898 TELEPORT (the photo drains into each armed
-        // lane's middle + the glyph reconstitutes there) and the relay/seal Tasks; UNARMED (false) → fail-loud
-        // inside the model. Either way the photo STAYS on the table (publish doesn't remove it), so the plate
-        // springs back to rest — the teleport's draining-photo visual is the overlay's job, independent of the
-        // plate. Device-only feel; Carl tunes the teleport on glass.
-        _ = model.flickPublish(f)
+        // ARMED (returns true) → the model starts the build-898 TELEPORT + the relay/seal Tasks, and the frame
+        // is now CONSUMED-PENDING (build 901): it stays hidden until the delivery outcome lands —
+        // `consumePublishedFrame` removes it on success / restores it on failure. UNARMED (false) → fail-loud
+        // inside the model; the photo stays put. The plate springs back either way (the teleport's
+        // draining-photo visual is the overlay's job, independent of the plate).
+        let armed = model.flickPublish(f)
+        if armed { consumingFrameIDs.insert(f.id) }   // hide the negative until the real outcome resolves
         springBackVertical()
+    }
+
+    /// Build 901: the per-frame publish OUTCOME landed (ALL armed destinations resolved). On SUCCESS the frame
+    /// is CONSUMED — removed from the table via the SAME crash-safe crypto-shred path develop uses (ADR-0008),
+    /// so it doesn't reappear on reload. On FAILURE it is RESTORED — dropped from `consumingFrameIDs`, which
+    /// un-hides the real negative so the user can retry. HARD INVARIANT: a frame is removed ONLY on success
+    /// (delivery to every armed destination) — never gone-from-table-and-undelivered.
+    private func consumePublishedFrame(_ frameID: UUID, success: Bool) {
+        guard consumingFrameIDs.contains(frameID) else { return }
+        if success {
+            // Consume: crypto-shred the original + drop the frame (the develop/keep removal path, ADR-0008).
+            try? session.confirmShred(frameID)
+            consumingFrameIDs.remove(frameID)
+        } else {
+            // Restore: keep the photo on the table for a retry (un-hide the real negative).
+            consumingFrameIDs.remove(frameID)
+        }
     }
 
     /// Reduce Motion is a quick cross-fade with no physics; either way the model move is identical.
@@ -3395,7 +3433,6 @@ struct TeleportRootOverlay: View {
     private static let alphabet = Array("01ｱｲｳｴｵｶｷｸﾊﾋﾌ7F3A")
 
     var body: some View {
-        let p = teleport.p
         let img = thumbnail(teleport.frameID)
         // The REAL strip photo rect (in teleportSpace) + the target lane middles. Nothing draws until the
         // strip rect is captured (one layout pass), and only into lanes we have a captured middle for.
@@ -3405,7 +3442,12 @@ struct TeleportRootOverlay: View {
         TimelineView(.animation) { timeline in
             Canvas { ctx, size in
                 guard let photo, !targets.isEmpty else { return }
+                // `timeline.date.timeIntervalSinceReferenceDate` IS CFAbsoluteTime — the same clock
+                // `teleport.startedAt` is stamped in, so this drives both `now` (the channel rain) and `p`.
                 let now = timeline.date.timeIntervalSinceReferenceDate
+                // Build 901: `p` is LIVE — off the TimelineView clock INSIDE the Canvas, so the DRAIN +
+                // RECONSTITUTE advance every frame (the sim proved the outer-scope captured `p` was FROZEN).
+                let p = min(max((now - teleport.startedAt) / teleport.duration, 0), 1)
 
                 // (1) DRAIN — the REAL photo, clipped to its TOP (1-p) fraction; the front rises bottom→top.
                 let visibleH = photo.height * CGFloat(1 - p)

@@ -65,9 +65,22 @@ final class LightTablePublishModel: ObservableObject {
     /// per-frame saver), so the My Photos band inherits the table's existing irreversible-write gate; the
     /// model never writes to Apple Photos directly. Returns true on a successful save.
     private let saveToMyPhotos: (UUID) async -> Bool
+    /// Build 901: the host's per-frame publish OUTCOME sink — `(frameID, success)`. Fired ONCE per flicked
+    /// frame, only after EVERY armed destination for that frame has resolved: `success == true` iff ALL armed
+    /// destinations were really delivered (each Click stream server-ack'd AND the My Photos save returned
+    /// true). The host CONSUMES the frame (removes it from the table) on success, and RESTORES it (un-hides the
+    /// negative) on failure. HARD INVARIANT: never removed unless delivered to ALL armed destinations — a
+    /// cancel/catch or any fail-loud counts as not-delivered, so the photo stays/returns. No-op default.
+    private let onPublishOutcome: (_ frameID: UUID, _ success: Bool) -> Void
     /// First-publish blast-radius copy: id -> subscriber count, for the one-time confirm. Empty until the
     /// real subscriber count lands; absent ids fall back to a generic "Published →" note.
     private let blastRadius: [UUID: Int]
+
+    /// Build 901: per-flicked-frame delivery tally — how many armed destinations are still outstanding, and
+    /// whether any has already failed/cancelled. When `remaining` hits 0 the aggregate outcome fires
+    /// `onPublishOutcome` exactly once. Keyed by frame id (a multi-arm flick shares one tally).
+    private struct DeliveryTally { var remaining: Int; var anyFailed: Bool }
+    private var deliveryTallies: [UUID: DeliveryTally] = [:]
 
     // MARK: Published state
 
@@ -113,13 +126,14 @@ final class LightTablePublishModel: ObservableObject {
     /// is paced by a SIMULATED ramp of this duration (seconds) purely for visual consistency with a stream
     /// upload. CRITICAL: this paces the ANIMATION ONLY; it never simulates the OUTCOME. The real save runs in
     /// parallel and the glyph departs only on its confirmed success (or freezes + errors on failure). Tunable.
-    private let myPhotosSimDuration: TimeInterval = 5
+    /// Build 901: 5s → 4s — the Apple Photos "streaming" stage felt too long next to the snappier 1s prep.
+    private let myPhotosSimDuration: TimeInterval = 4
 
-    /// Build 898: the publish TELEPORT entry duration (seconds). The drain + converging channel + bottom-up
-    /// reconstitution all run off one `p:0→1` over this window, then the glyph hands off to the live 897 phase
-    /// machine at the lane middle. First-cut feel — Carl tunes on glass. (The relay/seal Task runs in parallel,
-    /// so by the time this ends the seal may be done + bytes flowing; the handoff shows the correct live phase.)
-    private let teleportDuration: TimeInterval = 1.3
+    /// Build 898: the publish TELEPORT entry ("prep") duration (seconds). The drain + converging channel +
+    /// bottom-up reconstitution all run off one `p:0→1` over this window, then the glyph hands off to the live
+    /// 897 phase machine at the lane middle. Build 901: 1.3s → 1.0s (snappier prep for all lanes; Carl). (The
+    /// relay/seal Task runs in parallel, so by the time this ends the seal may be done + bytes flowing.)
+    private let teleportDuration: TimeInterval = 1.0
 
     /// Clicks already shown their one-time first-publish blast-radius confirm this session.
     private var confirmedClicks: Set<UUID> = []
@@ -134,11 +148,13 @@ final class LightTablePublishModel: ObservableObject {
          clickName: @escaping (UUID) -> String,
          isFamilyClick: @escaping (UUID) -> Bool = { _ in false },
          saveToMyPhotos: @escaping (UUID) async -> Bool,
+         onPublishOutcome: @escaping (_ frameID: UUID, _ success: Bool) -> Void = { _, _ in },
          blastRadius: [UUID: Int] = [:]) {
         self.relay = relay
         self.clickName = clickName
         self.isFamilyClick = isFamilyClick
         self.saveToMyPhotos = saveToMyPhotos
+        self.onPublishOutcome = onPublishOutcome
         self.blastRadius = blastRadius
     }
 
@@ -250,6 +266,13 @@ final class LightTablePublishModel: ObservableObject {
         let firstTime: Set<UUID> = Set(validClickTargets.filter { !confirmedClicks.contains($0) })
         confirmedClicks.formUnion(firstTime)
 
+        // Build 901: seed the delivery tally for THIS frame — one outstanding count per armed destination
+        // (each Click stream + My Photos if armed). The frame is CONSUMED (removed from the table) only when
+        // ALL of these are really delivered; any failure/cancel keeps it. A fresh flick replaces any prior
+        // tally for the same frame.
+        let destinationCount = validClickTargets.count + (savesToPhotos ? 1 : 0)
+        deliveryTallies[frame.id] = DeliveryTally(remaining: destinationCount, anyFailed: false)
+
         // Dispatch each armed Click as its OWN cancellable upload, so the flowing glyph can pace against real
         // progress AND a grabbed-back glyph cancels just that upload. The glyph spawns TELEPORTING (build 898):
         // the relay/seal Task starts now (off-main seal), while the teleport entry animation runs over it.
@@ -278,24 +301,17 @@ final class LightTablePublishModel: ObservableObject {
     /// picks up the live 897 phase. A NEW armed flick replaces an in-flight teleport (its glyphs are fresh).
     private func startTeleport(frameID: UUID, targetBandIDs: [UUID]) {
         teleportTask?.cancel()
-        teleport = LightTableTeleport(id: UUID(), frameID: frameID, targetBandIDs: targetBandIDs, p: 0)
+        // Build 901: stamp the wall-clock start so the overlay drives `p` LIVE off the TimelineView clock (the
+        // sim showed the per-tick model drive did NOT animate the captured `p`). The task is now ONLY the
+        // completion timer: wait the duration, fire `finishTeleport` (the single end-of-teleport source).
+        teleport = LightTableTeleport(id: UUID(), frameID: frameID, targetBandIDs: targetBandIDs,
+                                      startedAt: CFAbsoluteTimeGetCurrent(), duration: teleportDuration, p: 0)
         teleportTask = Task { [weak self] in
             guard let self else { return }
-            let steps = 64
-            let perStep = self.teleportDuration / Double(steps)
-            for s in 1...steps {
-                if Task.isCancelled { return }
-                try? await Task.sleep(nanoseconds: UInt64(perStep * 1_000_000_000))
-                self.advanceTeleport(to: Double(s) / Double(steps))
-            }
+            try? await Task.sleep(nanoseconds: UInt64(self.teleportDuration * 1_000_000_000))
+            if Task.isCancelled { return }
             self.finishTeleport(frameID: frameID)
         }
-    }
-
-    private func advanceTeleport(to p: Double) {
-        guard var t = teleport else { return }
-        t.p = min(max(p, t.p), 1)
-        teleport = t
     }
 
     /// Teleport done: drop the drive and reveal every still-teleporting glyph for this frame AT its lane middle.
@@ -305,6 +321,23 @@ final class LightTablePublishModel: ObservableObject {
             for (i, g) in glyphs.enumerated() where g.frameID == frameID && g.teleporting {
                 flowing[band]?[i].teleporting = false
             }
+        }
+    }
+
+    /// Build 901: one armed destination for `frameID` resolved. `success` is its REAL outcome — a Click
+    /// stream's server-ack (true) / fail-loud or catch-cancel (false), or the My Photos save's Bool. When the
+    /// LAST outstanding destination resolves, fire `onPublishOutcome` exactly once with the AGGREGATE: success
+    /// iff EVERY destination succeeded. The host consumes the frame on aggregate-success, restores it on
+    /// failure. HARD INVARIANT: a frame is only consumed once delivered to ALL its armed destinations.
+    private func resolveDelivery(frameID: UUID, success: Bool) {
+        guard var tally = deliveryTallies[frameID] else { return }
+        if !success { tally.anyFailed = true }
+        tally.remaining -= 1
+        if tally.remaining <= 0 {
+            deliveryTallies[frameID] = nil
+            onPublishOutcome(frameID, !tally.anyFailed)
+        } else {
+            deliveryTallies[frameID] = tally
         }
     }
 
@@ -346,6 +379,7 @@ final class LightTablePublishModel: ObservableObject {
                 self.markDelivered(glyphID, in: band, blob: nil)
                 self.flash("Saved to My Photos")
                 Haptics.keepLanded()
+                self.resolveDelivery(frameID: frame.id, success: true)   // build 901
                 try? await Task.sleep(nanoseconds: UInt64(self.departureBeat * 1_000_000_000))
                 self.depart(glyphID, in: band)
             } else {
@@ -353,6 +387,7 @@ final class LightTablePublishModel: ObservableObject {
                 self.markFailed(glyphID, in: band)
                 self.flash("Couldn't save to My Photos — nothing was written.")
                 Haptics.cutTear()
+                self.resolveDelivery(frameID: frame.id, success: false)   // build 901 — keep the photo
             }
         }
         attachTask(task, to: glyphID, in: band)
@@ -388,17 +423,21 @@ final class LightTablePublishModel: ObservableObject {
                 self.markDelivered(glyphID, in: clickID, blob: blob)
                 self.announceDelivered(into: clickID, firstTime: firstTime)
                 Haptics.keepLanded()
+                self.resolveDelivery(frameID: frame.id, success: true)   // build 901 — server ack'd
                 try? await Task.sleep(nanoseconds: UInt64(self.departureBeat * 1_000_000_000))
                 self.depart(glyphID, in: clickID)
             } catch is CancellationError {
                 // The user caught it mid-upload — the glyph render is already removed by the catch handler.
-                // Nothing reached the server (cooperative cancellation aborted the URLSession task).
+                // Nothing reached the server (cooperative cancellation aborted the URLSession task). NOT
+                // delivered → keep the photo (build 901: a cancel counts as a failed destination).
+                self.resolveDelivery(frameID: frame.id, success: false)
             } catch {
                 // FAIL LOUD — freeze the glyph where the bytes stopped; it does NOT slide off (that would
                 // falsely read as delivered). Ring + position stay frozen; explicit caption + rejection cue.
                 self.markFailed(glyphID, in: clickID)
                 self.flash("Publish to \(self.clickName(clickID)) failed — \(self.describe(error))")
                 Haptics.cutTear()
+                self.resolveDelivery(frameID: frame.id, success: false)   // build 901 — keep the photo
             }
         }
         // Stamp the cancellation handle onto the glyph so a catch can abort the in-flight upload.
@@ -623,6 +662,13 @@ struct LightTableTeleport: Equatable {
     let frameID: UUID
     /// The armed destination lanes the photo teleports INTO (Click lanes + optionally My Photos).
     let targetBandIDs: [UUID]
-    /// The lock-sync drive: 0 = photo intact / nothing rebuilt; 1 = photo fully drained / glyph fully formed.
+    /// Build 901: the wall-clock start (CFAbsoluteTime) + the duration. The overlay computes `p` LIVE off the
+    /// `TimelineView(.animation)` clock as `clamp((now - startedAt)/duration, 0, 1)` INSIDE the Canvas closure
+    /// — the SIM proved the drain + reconstitution were FROZEN (p read once in the outer `body` scope didn't
+    /// track per-frame). This is the single source of truth, animating every frame; the model still fires
+    /// `finishTeleport` at the end.
+    let startedAt: TimeInterval
+    let duration: TimeInterval
+    /// Vestigial model-side mirror (kept for source compatibility); the overlay drives `p` off the clock now.
     var p: Double = 0
 }

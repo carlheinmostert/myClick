@@ -32,8 +32,17 @@ struct PublishBandRack: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SectionLabel("STREAMS", trailing: "toggle to arm · flick photo down to publish")
-                .padding(.horizontal, 12).padding(.bottom, 6)
+            // Build 901: the "STREAMS" header is BLACK (Carl) — a LOCAL header rather than the shared
+            // `SectionLabel` (which hardcodes a faint grey and is used by the StreamingUI demo too, so it's left
+            // untouched). Same type/tracking as SectionLabel; only the colour differs. Lane names + chips stay.
+            HStack {
+                Text("STREAMS").font(StreamingTheme.Fonts.label()).tracking(1)
+                    .foregroundStyle(Color.black)
+                Spacer()
+                Text("toggle to arm · flick photo down to publish")
+                    .font(StreamingTheme.Fonts.caption(10)).foregroundStyle(Color.black)
+            }
+            .padding(.horizontal, 12).padding(.bottom, 6)
 
             // OPEN LANES: zero spacing, a hairline divider between each. Full-bleed, edge to edge.
             let bands = model.validBands(for: frame)
