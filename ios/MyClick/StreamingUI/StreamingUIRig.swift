@@ -505,9 +505,16 @@ struct StreamingUIRoot: View {
     }
 
     /// Dev-only: when the live relay is selected AND demo credentials were passed as launch args, sign
-    /// the app's ONE Supabase session in as the demo account so the live RPCs carry `auth.uid()`. Uses
-    /// the app's real `AuthService.signInPassword` (the same path the Sign-In screen uses) — no bypass.
+    /// the app's ONE Supabase session in as the demo account so the live RPCs carry `auth.uid()`.
     ///   -StreamingLiveEmail <email>  -StreamingLivePassword <pass>
+    ///
+    /// This is the ONE place a password sign-in survives, and only inside a `#if DEBUG` dev rig driven
+    /// by launch args. The product auth surface is passwordless (ADR-0017: passkey primary, magic-link
+    /// recovery), so this calls the raw Supabase client's GoTrue password sign-in DIRECTLY rather than
+    /// through `AuthService` — the app's auth surface no longer exposes a password method, by design.
+    /// The rig needs a SYNCHRONOUS headless sign-in, which neither a passkey (needs the OS UI / Face ID)
+    /// nor a magic link (needs an email round-trip) can provide, so a launch-arg password is the only
+    /// option for this automated probe. It never appears in any user-facing path.
     ///
     /// DETERMINISTIC for the rig: if the app already holds a session for a DIFFERENT account (a stale
     /// `.dev`-keychain session from prior dev work), we must NOT early-return on it — that would point the
@@ -525,7 +532,8 @@ struct StreamingUIRoot: View {
         // Clear any pre-existing (possibly other-account) session so we deterministically land as the demo.
         if await Backend.auth.isSignedIn() { try? await Backend.auth.signOut() }
         do {
-            try await Backend.auth.signInPassword(email: email, password: pass)
+            // Raw GoTrue password sign-in (dev rig only) — see the doc above. Not exposed on AuthService.
+            try await Backend.client.auth.signIn(email: email, password: pass)
             print("[StreamingUIRig] live demo signed in as \(email)")
         } catch {
             print("[StreamingUIRig] live demo sign-in FAILED: \(error)")

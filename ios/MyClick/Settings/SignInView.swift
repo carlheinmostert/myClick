@@ -1,51 +1,48 @@
 // MyClick/Settings/SignInView.swift
 import SwiftUI
 
-/// The email sign-in / account screen.
+/// The passwordless sign-in / account screen (ADR-0017).
 ///
-/// Two ways in, both real:
+/// Signed out, two ways in — passkey primary, magic-link as the secondary recover/bootstrap:
 ///
-/// - **Email + password** (the reliable primary path): enter email + password and tap
-///   "Sign in" (`signInPassword`), or "Create account" (`signUpPassword`) for a new one.
-///   No email round-trip is needed to sign in — this is the dependable path because the
-///   magic-link sender is Supabase's rate-limited built-in email service.
-/// - **Magic link** (secondary): "Send magic link" emails a one-time link; you tap it, the
-///   OS reopens the app on `myclick://login-callback`, and `MyClickApp.onOpenURL` exchanges
-///   the URL for a session and refreshes the shared `AuthSessionModel`.
+/// - **Passkey** (primary): "Sign in" runs `PasskeyService.signInWithPasskey(email:)` — the OS
+///   presents Face ID, the Secure Enclave signs the server's challenge, the edge function
+///   verifies it and mints a real session, which provisions the account. This is the phishing-
+///   resistant default.
+/// - **Email magic link** (secondary, "Use email instead / recover"): emails a one-time link;
+///   tapping it reopens the app on `myclick://login-callback`, and `MyClickApp.onOpenURL`
+///   exchanges the URL for a session. This is the bootstrap path (first account, or a device
+///   with no passkey) and the recovery rail.
 ///
-/// Once signed in (either way), a magic-link user can set a password here ("Set / change
-/// password" → `setPassword`) so they can sign in with it next time. This view binds to the
-/// shared `AuthSessionModel`, so it flips between signed-out and signed-in automatically.
+/// **There is no password** — it was removed entirely (not even a hidden path). The only ways in
+/// are a passkey or the email magic link.
 ///
-/// Deliberately minimal: no onboarding, no email-format validation beyond non-empty. The
-/// camera flow is never gated behind this — it's a reachable entry point in Settings, nothing
-/// more.
+/// Signed in, the screen shows the account, the end-to-end-encryption status, a **"Set up a
+/// passkey"** action (`PasskeyService.registerPasskey(email:)`) so the next sign-in is one
+/// glance, and sign-out. This view binds to the shared `AuthSessionModel`, so it flips between
+/// signed-out and signed-in automatically.
+///
+/// Deliberately minimal: no onboarding, no email-format validation beyond non-empty. The camera
+/// flow is never gated behind this — it's a reachable entry point in Settings, nothing more.
 struct SignInView: View {
     @ObservedObject var session: AuthSessionModel
 
     /// The email the user is signing in with. Email keyboard, no autocapitalisation.
     @State private var email = ""
 
-    /// The password for sign-in / create-account (signed-out form).
-    @State private var password = ""
-
-    /// The new password for the signed-in "set / change password" control. Kept separate
-    /// from `password` so the two contexts never share a field.
-    @State private var newPassword = ""
-
-    /// A request is in flight (sign-in, sign-up, magic-link send, set-password, or sign-out).
-    /// Disables the controls and shows a spinner so a double-tap can't fire two requests.
+    /// A request is in flight (passkey sign-in, magic-link send, passkey registration, or
+    /// sign-out). Disables the controls and shows a spinner so a double-tap can't fire twice.
     @State private var isWorking = false
 
     /// The outcome line under the **signed-out** form. Set only by signed-out actions
-    /// (`signInPassword` / `signUpPassword` / magic link) and rendered only in that section,
-    /// so a stale message can never bleed onto the signed-in screen.
+    /// (passkey sign-in / magic link) and rendered only in that section, so a stale message can
+    /// never bleed onto the signed-in screen.
     @State private var signInStatus: StatusLine?
 
-    /// The outcome line under the **signed-in** set-password control. Set only by
-    /// `setPassword` (and sign-out errors) and rendered only in that section. Keeping the two
-    /// status lines separate is what fixes the old bug where the magic-link "check your email"
-    /// message persisted onto the signed-in screen: each message lives only in its own context.
+    /// The outcome line under the **signed-in** passkey-setup control. Set only by passkey
+    /// registration (and sign-out errors) and rendered only in that section. Keeping the two
+    /// status lines separate is what stops a signed-out message persisting onto the signed-in
+    /// screen: each message lives only in its own context.
     @State private var accountStatus: StatusLine?
 
     /// A status line plus whether it's an error, so the colour can differ without
@@ -59,18 +56,16 @@ struct SignInView: View {
         email.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Sign-in / create-account need a non-empty email and a non-empty password. (We don't
-    /// enforce a password policy client-side — Supabase is the authority and surfaces its own
-    /// rejection message.)
-    private var canSubmitCredentials: Bool {
-        !trimmedEmail.isEmpty && !password.isEmpty && !isWorking
+    /// Passkey sign-in and magic link both need only a non-empty email.
+    private var canSubmit: Bool {
+        !trimmedEmail.isEmpty && !isWorking
     }
 
     var body: some View {
         Form {
             if session.isSignedIn {
                 signedInSection
-                setPasswordSection
+                passkeySetupSection
             } else {
                 signInSection
             }
@@ -96,47 +91,33 @@ struct SignInView: View {
                 .autocorrectionDisabled()
                 .disabled(isWorking)
 
-            SecureField("Password", text: $password)
-                .textContentType(.password)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .disabled(isWorking)
-
-            // Primary: email + password sign-in. The reliable path — no email needed.
+            // Primary: passkey sign-in (Face ID). The phishing-resistant default.
             Button {
-                Task { await signInWithPassword() }
+                Task { await signInWithPasskey() }
             } label: {
                 actionLabel("Sign in")
             }
-            .disabled(!canSubmitCredentials)
-
-            // Create a new account with the same email + password.
-            Button {
-                Task { await createAccount() }
-            } label: {
-                Text("Create account")
-            }
-            .disabled(!canSubmitCredentials)
+            .disabled(!canSubmit)
         } header: {
             Text("Sign in")
         } footer: {
             statusFooter(
                 signInStatus,
-                default: "Sign in with your email and password. New here? Create account — depending on settings you may need to confirm via an email link before signing in."
+                default: "Sign in with a passkey — your face or device passcode unlocks it. No password to remember."
             )
         }
         .cardSurface()
 
-        // Magic link, kept as a secondary option (needs only the email above).
+        // Secondary: email magic link, the recover / bootstrap path (needs only the email above).
         Section {
             Button {
                 Task { await sendMagicLink() }
             } label: {
-                actionLabel("Send magic link")
+                actionLabel("Use email instead")
             }
-            .disabled(trimmedEmail.isEmpty || isWorking)
+            .disabled(!canSubmit)
         } footer: {
-            Text("Prefer no password? We'll email a one-time sign-in link instead. Tap it on this device to finish signing in.")
+            Text("New here, or no passkey on this device? We'll email a one-time sign-in link. Tap it on this device to finish — then you can set up a passkey for next time.")
         }
         .cardSurface()
     }
@@ -257,28 +238,23 @@ struct SignInView: View {
     }
     #endif
 
-    /// Set or change the password for the signed-in account. This is the path a magic-link
-    /// user takes to gain a password they can sign in with next time.
-    @ViewBuilder private var setPasswordSection: some View {
+    /// Register a passkey for the signed-in account (spec §5.2) so the next sign-in is one glance.
+    /// Optional and idempotent — a user can sign in by magic link and never add a passkey, or add
+    /// several (one per device / ecosystem).
+    @ViewBuilder private var passkeySetupSection: some View {
         Section {
-            SecureField("New password", text: $newPassword)
-                .textContentType(.newPassword)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .disabled(isWorking)
-
             Button {
-                Task { await savePassword() }
+                Task { await setUpPasskey() }
             } label: {
-                actionLabel("Save password")
+                actionLabel("Set up a passkey")
             }
-            .disabled(newPassword.isEmpty || isWorking)
+            .disabled(isWorking)
         } header: {
-            Text("Password")
+            Text("Passkey")
         } footer: {
             statusFooter(
                 accountStatus,
-                default: "Set a password so you can sign in without waiting for an email link next time."
+                default: "Add a passkey so you can sign in next time with just your face or device passcode — no email link needed."
             )
         }
         .cardSurface()
@@ -311,17 +287,18 @@ struct SignInView: View {
 
     // MARK: - actions (signed out)
 
-    /// Email + password sign-in — the reliable primary path. On success the shared session
-    /// model flips this view to the signed-in state; on failure (wrong password, unknown
-    /// account, unconfirmed email) the error message is shown, never swallowed.
-    private func signInWithPassword() async {
+    /// Passkey sign-in — the primary path. Runs the OS passkey UI (Face ID), the server verifies
+    /// the assertion and mints a session, then we provision. On success the shared session model
+    /// flips this view to the signed-in state; on failure (cancelled, no passkey for this email,
+    /// server rejection) the error message is shown, never swallowed.
+    private func signInWithPasskey() async {
         let address = trimmedEmail
-        guard !address.isEmpty, !password.isEmpty else { return }
+        guard !address.isEmpty else { return }
         isWorking = true
         signInStatus = nil
         defer { isWorking = false }
         do {
-            try await Backend.auth.signInPassword(email: address, password: password)
+            try await Backend.passkey.signInWithPasskey(email: address)
             // Provision the backend account (mint keys + create_account) on every sign-in.
             // Idempotent and fail-loud: an error here surfaces in this same status line.
             try await session.refreshAndProvision()
@@ -335,38 +312,9 @@ struct SignInView: View {
         }
     }
 
-    /// Create a new account with the entered email + password. Honestly distinguishes the two
-    /// outcomes: signed in immediately, or a confirmation email was sent (per the dashboard's
-    /// "Confirm email" setting). Errors are surfaced, never swallowed.
-    private func createAccount() async {
-        let address = trimmedEmail
-        guard !address.isEmpty, !password.isEmpty else { return }
-        isWorking = true
-        signInStatus = nil
-        defer { isWorking = false }
-        do {
-            switch try await Backend.auth.signUpPassword(email: address, password: password) {
-            case .signedIn:
-                // A session exists immediately — provision now (same idempotent, fail-loud
-                // step as password sign-in). An error surfaces in this status line.
-                try await session.refreshAndProvision()
-            case .confirmationEmailSent:
-                signInStatus = StatusLine(
-                    text: "Account created. Check your email to confirm it, then sign in.",
-                    isError: false
-                )
-            }
-        } catch {
-            signInStatus = StatusLine(
-                text: AuthDiagnostics.userFacingMessage(for: error, context: .createAccount),
-                isError: true
-            )
-        }
-    }
-
-    /// Ask Supabase to email a magic link to the entered address (secondary path). On success
-    /// the user is told to check their email; sign-in completes later when they tap the link
-    /// (handled in `MyClickApp.onOpenURL`). On failure the error message is shown.
+    /// Ask Supabase to email a magic link to the entered address (secondary / recover path). On
+    /// success the user is told to check their email; sign-in completes later when they tap the
+    /// link (handled in `MyClickApp.onOpenURL`). On failure the error message is shown.
     private func sendMagicLink() async {
         let address = trimmedEmail
         guard !address.isEmpty else { return }
@@ -386,26 +334,23 @@ struct SignInView: View {
 
     // MARK: - actions (signed in)
 
-    /// Set / change the password for the signed-in account. On success a brief confirmation is
-    /// shown and the field is cleared; on failure the error message is surfaced.
-    private func savePassword() async {
-        guard !newPassword.isEmpty else { return }
+    /// Register a passkey for the signed-in account. On success a brief confirmation is shown; on
+    /// failure (cancelled Face ID, server rejection) the error message is surfaced.
+    private func setUpPasskey() async {
+        let address = session.email ?? trimmedEmail
+        guard !address.isEmpty else {
+            accountStatus = StatusLine(text: "No email on this account to name the passkey.", isError: true)
+            return
+        }
         isWorking = true
         accountStatus = nil
         defer { isWorking = false }
         do {
-            try await Backend.auth.setPassword(newPassword)
-            newPassword = ""
-            accountStatus = StatusLine(text: "Password saved. You can use it to sign in next time.", isError: false)
-        } catch where AuthDiagnostics.isSamePassword(error) {
-            // Re-saving the same password is GoTrue's `same_password` 422 — not a failure. The user
-            // asked for a password they already have, so treat it as a calm success: clear the field
-            // and reassure, rather than dead-ending on a red error.
-            newPassword = ""
-            accountStatus = StatusLine(text: "That's already your password — you're all set.", isError: false)
+            try await Backend.passkey.registerPasskey(email: address)
+            accountStatus = StatusLine(text: "Passkey set up. You can sign in with it next time.", isError: false)
         } catch {
             accountStatus = StatusLine(
-                text: AuthDiagnostics.userFacingMessage(for: error, context: .setPassword),
+                text: AuthDiagnostics.userFacingMessage(for: error, context: .registerPasskey),
                 isError: true
             )
         }

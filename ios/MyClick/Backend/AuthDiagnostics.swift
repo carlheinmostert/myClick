@@ -27,14 +27,14 @@ enum AuthDiagnostics {
 
     /// Which user action produced the error, so the public message fits the context.
     enum Context {
-        /// Email + password sign-in, magic-link send, or the magic-link callback exchange.
+        /// Passkey sign-in, magic-link send, or the magic-link callback exchange.
         case signIn
-        /// Email + password account creation.
+        /// Account creation (e.g. a first magic-link bootstrap that mints the account).
         case createAccount
         /// The Slice-0 account provisioning step (mint keys + `create_account`).
         case provisioning
-        /// Setting / changing the password for the signed-in account.
-        case setPassword
+        /// Registering a passkey for the signed-in account (spec §5.2).
+        case registerPasskey
         /// Signing out.
         case signOut
 
@@ -48,8 +48,8 @@ enum AuthDiagnostics {
                 return "Couldn't create your account — please try again."
             case .provisioning:
                 return "Couldn't set up your account — check your connection and try again."
-            case .setPassword:
-                return "Couldn't save your password — please try again."
+            case .registerPasskey:
+                return "Couldn't set up your passkey — please try again."
             case .signOut:
                 return "Couldn't sign out — please try again."
             }
@@ -81,16 +81,5 @@ enum AuthDiagnostics {
             return "Network problem — check your connection and try again."
         }
         return context.failureMessage
-    }
-
-    /// True iff this error is GoTrue's `same_password` rejection — the 422 you get when you save
-    /// a new password identical to the current one ("New password should be different from the old
-    /// password"). The set-password screen treats this as a no-op success rather than a failure:
-    /// the user asked for a password they already have, so they are, in fact, all set. Matched on
-    /// the structured `AuthError.errorCode == .samePassword` rather than the message string, so a
-    /// wording change on the backend can't silently break the match.
-    static func isSamePassword(_ error: Error) -> Bool {
-        guard let authError = error as? AuthError else { return false }
-        return authError.errorCode == .samePassword
     }
 }

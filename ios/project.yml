@@ -96,6 +96,18 @@ targets:
           - CFBundleURLName: camera.myclick.ios
             CFBundleURLSchemes:
               - myclick
+    # Associated Domains entitlement for passkeys (ADR-0017, passkey design spec §4).
+    # `webcredentials:myclick.camera` binds the app's passkeys to the relying-party
+    # domain `myclick.camera` — the FOREVER RP id; it must stay stable for the life of
+    # every credential. The matching apple-app-site-association `webcredentials` section
+    # must be hosted at https://myclick.camera/.well-known/apple-app-site-association
+    # (see web/). XcodeGen writes MyClick/MyClick.entitlements (git-ignored, regenerated)
+    # and wires CODE_SIGN_ENTITLEMENTS automatically.
+    entitlements:
+      path: MyClick/MyClick.entitlements
+      properties:
+        com.apple.developer.associated-domains:
+          - webcredentials:myclick.camera
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios

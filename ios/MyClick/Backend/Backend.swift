@@ -23,6 +23,11 @@ enum Backend {
     /// The auth surface (magic-link sign-in, session, sign-out).
     static let auth = AuthService(client: client)
 
+    /// The passkey (WebAuthn) surface — registration and sign-in (ADR-0017). Passkeys are the
+    /// PRIMARY credential; `auth`'s magic link is the recovery / bootstrap rail. `@MainActor`,
+    /// constructed lazily on first access on the main actor.
+    @MainActor static let passkey = PasskeyService(client: client)
+
     /// The typed RPC gateway. Every app-domain read/write goes through here.
     static let api = ApiClient(client: client)
 
