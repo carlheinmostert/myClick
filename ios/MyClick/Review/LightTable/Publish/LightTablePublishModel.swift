@@ -112,12 +112,13 @@ final class LightTablePublishModel: ObservableObject {
     static let myPhotosID = UUID(uuidString: "00000000-0000-0000-0000-00000000FA00")!
     var myPhotosID: UUID { Self.myPhotosID }
 
-    /// TEMPORARY: 10x slow-mo for screenshots — revert to 1. (Build 903.) The ONE factor that slows the whole
-    /// publish/teleport animation so Carl can capture the mid-states: it scales every PUBLISH timing —
-    /// teleportDuration / myPhotosSimDuration / departureBeat ×this, and the channel-rain + chase-comet speeds
-    /// ÷this (read in PublishBandRack + LightTableView as `LightTablePublishModel.publishSlowmo`). The real
-    /// byte-driven upload progress can't be slowed (it's bytes-on-the-wire) — that's fine. Revert = set to 1.
-    static let publishSlowmo: Double = 10
+    /// Global PUBLISH-timing scale (1 = real speed). The ONE factor that scales the whole publish/teleport
+    /// animation: every PUBLISH timing — teleportDuration / myPhotosSimDuration / departureBeat ×this, and the
+    /// channel-rain + chase-comet speeds ÷this (read in PublishBandRack + LightTableView as
+    /// `LightTablePublishModel.publishSlowmo`). The real byte-driven upload progress can't be slowed (it's
+    /// bytes-on-the-wire) — that's fine. Set >1 for a temporary screenshot slow-mo (build 903 used 10);
+    /// restored to 1 in build 905.
+    static let publishSlowmo: Double = 1
 
     /// The minimum on-band life of a delivered glyph after server ack, so a fast upload still reads as a
     /// flow rather than a flicker. The glyph holds at the right edge (ring full) for this final beat then
