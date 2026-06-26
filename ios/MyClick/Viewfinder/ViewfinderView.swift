@@ -725,6 +725,21 @@ struct ViewfinderView: View {
                         LightTableView(session: lightTable,
                                        liveFrame: model.displayImage,
                                        saver: PhotoLibrarySaver(),
+                                       // §13 Publish context — the on-device Click-name resolver (the SAME
+                                       // `contributingClicks` source the viewfinder chip + provenance report use;
+                                       // the relay never sees a name) wired into the Publish band rack.
+                                       // RELAY SEAM (held / device-review owed): the live Supabase stream relay
+                                       // is not yet constructed at the app level (only the StreamingUIRig builds
+                                       // it, with its crypto/pocket deps), so Click publishes route to the
+                                       // in-memory mock for now. The My Photos band is FULLY LIVE — it routes
+                                       // through the table's real leak-boundary save. Swap the mock for the live
+                                       // `SupabaseStreamRelayApiClient` when the app-level streaming wiring lands.
+                                       publishContext: PublishContext(
+                                           relay: MockStreamRelayApiClient(),
+                                           clickName: { id in
+                                               model.contributingClicks.first(where: { $0.clickID == id })?.name
+                                                   ?? String(id.uuidString.prefix(8))
+                                           }),
                                        // The DEVICE-TRUE safe area + size captured at the viewfinder root (items
                                        // 12 + 14 + 22): the table's own GeometryReader reports zeros AND an
                                        // inflated width at this overlay depth on device, so the loupe must inset

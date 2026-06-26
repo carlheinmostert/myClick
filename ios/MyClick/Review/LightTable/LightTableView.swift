@@ -49,6 +49,12 @@ struct LightTableView: View {
     @ObservedObject var session: LightTableSession
     let liveFrame: CGImage?                 // ViewfinderModel.displayImage, for the frosted backdrop
     let saver: PhotoSaving
+    /// The §13 Publish context: the streaming relay seam + the on-device Click-name resolver + the
+    /// first-publish blast-radius counts. Optional + defaulted nil so existing call sites (the repro harness,
+    /// tests, previews) compile unchanged — when nil the band rack runs against the in-memory mock relay so it
+    /// still renders structurally; the live host (`ViewfinderView`) passes the real relay so a flick publishes
+    /// for real. The My Photos band routes through the table's existing leak-boundary save regardless.
+    var publishContext: PublishContext? = nil
     /// THE DEVICE-TRUE SAFE-AREA INSETS, captured by the host (`ViewfinderView`) at the viewfinder ROOT where they
     /// are still real (issue #153 items 12 + 14). The table is presented as a safe-area-respecting `.overlay`, so
     /// this view's OWN body GeometryReader reports `safeAreaInsets == .zero` ON DEVICE (the parent already consumed
@@ -168,6 +174,14 @@ struct LightTableView: View {
     /// drains (it is progress, not decoration), so it is driven by an EXPLICIT `withAnimation`, which RM honours,
     /// rather than a `.animation` modifier (which RM would strip). 0 at rest — no disc, no ring.
     @State private var undoRingTrim: CGFloat = 0
+
+    /// THE §13 PUBLISH MODEL HOLDER. The publish band rack's model (`LightTablePublishModel`) owns per-photo
+    /// band arming, coverage pre-arm, the flick-publish dispatch, and the flowing-river glyphs. It is built
+    /// LAZILY on first appear from `publishContext` (or the in-memory mock when no context is wired), because
+    /// `LightTableView` uses the synthesized memberwise initializer (no explicit `init` to seed a `@StateObject`
+    /// from `publishContext`). The holder is the stable `@StateObject`; `configureIfNeeded()` populates its
+    /// `model` once. nil `model` before configuration (the rack simply renders empty until `onAppear` runs).
+    @StateObject private var publishHost = PublishModelHolder()
 
     private enum DragAxis { case none, horizontal, vertical }
 
@@ -958,6 +972,11 @@ struct LightTableView: View {
                 // top-level overlay applied AFTER the line (above it in z) and positioned ABOVE the line's lane.
                 if let message = session.lastError { errorBanner(message) }
 
+                // §13 — the Publish status / fail-loud caption ("Pick a stream to publish to", "Published → …",
+                // "Caught it — retracted from …"). Reuses the same frosted banner chrome as the session error so
+                // the table's notices read as one. Auto-clears (the model holds the timer).
+                if let publishStatus = publishHost.model?.status { errorBanner(publishStatus) }
+
                 if let frame = inspecting { inspectOverlay(frame, safeArea: effectiveSafeArea(geo.safeAreaInsets)) }
             }
             // The hard pin: exactly the screen, never wider (the fix for the off-screen left-anchored chrome).
@@ -1075,6 +1094,13 @@ struct LightTableView: View {
                 // is what keeps burst memory flat.)
                 session.setSurfaceActive(true)
                 playActivation()
+                // §13 Publish — build the band-rack model once (mock fallback when no host context), wire its
+                // My Photos band to the leak-boundary save, and pre-arm for the centred negative.
+                publishHost.configure(context: publishContext,
+                                      saveToMyPhotos: { [session, saver] id in
+                                          await session.saveToMyPhotos(id, using: saver)
+                                      })
+                publishHost.model?.setCurrentFrame(current)
                 #if DEBUG
                 // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Under `-LoupeDiagnostic`, auto-open the loupe
                 // on the FIRST real pocket frame so the diagnostic runs over Carl's real photo + real device
@@ -1097,6 +1123,9 @@ struct LightTableView: View {
             // `onPowerOff`; this disappear hook is belt-and-braces for any other dismissal (e.g. the view being
             // torn down by the host) so a closed table never holds full renders.
             .onDisappear { session.setSurfaceActive(false) }
+            // §13 Publish — keep the band rack's armed photo synced to the centred negative as the user pages.
+            // Re-pre-arms from THIS photo's own coverage; the armed set is per-photo and never inherited.
+            .onChange(of: session.currentIndex) { _, _ in publishHost.model?.setCurrentFrame(current) }
             // Re-measure on a size change (rotation / split view) so the beam stays placed correctly.
             .onChange(of: geo.size) { _, size in
                 screenHeight = size.height
@@ -1130,28 +1159,18 @@ struct LightTableView: View {
             // the loupe is up (issue #153 loupe rebuild) — the washing line is table furniture, not part of
             // the inspect surface — so the frosted loupe stands alone over the whole screen.
             .overlay(alignment: .bottom) {
-                // Furniture (lane C): always mounted while the room is lit, NOT gated on prints existing — the
-                // empty line shows its dashed placeholder. Gated only on `inspecting == nil` (lane B): the loupe
-                // stands alone, so the whole line — placeholder included — is hidden behind it.
-                if inspecting == nil {
-                    DryingLine(frames: session.keptFrames,
-                               namespace: lineNS,
-                               reduceMotion: reduceMotion,
-                               // The prints pluck off the line on EITHER leave path: a dismiss (`switchingOff`,
-                               // the whole room powers down) OR an explicit Develop (`developing`, only the line
-                               // empties as the prints leave for Photos; the room stays lit). Both drive the same
-                               // staggered lift+fade.
-                               pluckingAway: switchingOff || developing,
-                               onTakeBack: takeBack,
-                               onTakeBackBegan: takeBackBegan,
-                               onTakeBackProgress: takeBackProgress,
-                               onTakeBackCancelled: takeBackCancelled)
-                        // Re-mint on an interruption (`resetInFlightGestures`) so a cancelled line drag can't
-                        // strand the line's private lift state lifted off the line. Stable per drag; only the
-                        // background / inspect-entry paths bump the tick.
-                        .id(gestureResetTick)
+                // §13 — the destination BAND RACK replaces the old keep/develop drying line. The bands run along
+                // the bottom, one per the centred photo's contributing Clicks + My Photos; tap to arm, flick the
+                // photo down to Publish. Gated on `inspecting == nil` (the loupe shows its OWN rack), and warmed
+                // in with the room (off `roomLit`) exactly as the line was. The old `DryingLine` is retired; its
+                // implementation file stays for reference until this lands.
+                if inspecting == nil, let publishModel = publishHost.model {
+                    PublishBandRack(model: publishModel,
+                                    frame: current,
+                                    thumbnail: { session.thumbnail(of: $0) })
                         .opacity(roomLit ? 1 : 0)
-                        .padding(.bottom, 24)   // lift the pegged prints clear of the home indicator
+                        .padding(.bottom, 24)
+                        .accessibilityIdentifier("lt-publish-band-rack")
                 }
             }
             // The old always-on status strip is GONE (item A): the mic / manual-obscure / face-markers
@@ -1700,17 +1719,31 @@ struct LightTableView: View {
                                 // Item I — the loupe's vertical decision swipe at fit, routed to the SAME keep /
                                 // cut model the strip uses, then advancing the loupe (or closing when empty).
                                 onKeepCurrent: { keepCurrentFromLoupe() },
-                                onCutCurrent: { cutCurrentFromLoupe() })
+                                onCutCurrent: { cutCurrentFromLoupe() },
+                                // §13 — the SAME Publish band rack the strip mounts, shown along the loupe's
+                                // bottom edge so the "one large photo" surface has its destination bands.
+                                bottomBandRack: {
+                                    if let model = publishHost.model {
+                                        AnyView(PublishBandRack(model: model,
+                                                                frame: frame,
+                                                                thumbnail: { session.thumbnail(of: $0) }))
+                                    } else {
+                                        AnyView(EmptyView())
+                                    }
+                                })
     }
 
-    /// Item I — the loupe swipe-DOWN keep: stamp the current frame onto the drying line (no leak; develop is the
-    /// separate, gated Develop action) and advance. Closes the loupe when the strip empties. Reuses `session.keep`,
-    /// so the per-print take-back still works afterwards.
+    /// §13 — the loupe swipe-DOWN PUBLISH (the "one large photo" flick). Dispatches the current photo to every
+    /// armed band (Click bands via the relay; My Photos via the leak-boundary save). Publish does NOT remove the
+    /// photo from the table, so the loupe STAYS on the current frame (no advance, no close) — the bands' flowing
+    /// river shows the just-published glyph. A no-armed flick fails loud inside the model (the loupe's rack pulses
+    /// the tied bands + shows "Pick a stream to publish to"). DEVICE-ONLY-TRUTH: the swipe feel is first-pass.
     private func keepCurrentFromLoupe() {
-        guard let f = current else { return }
-        // No haptic here — the loupe's swipe already fired the "line-clip" cue as it crossed the threshold (AH10).
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { try? session.keep(f.id) }
-        if session.negativeFrames.isEmpty { closeInspect() }
+        guard let f = current, let model = publishHost.model else { return }
+        model.setCurrentFrame(f)
+        _ = model.flickPublish(f)
+        // Stay on this photo — Publish keeps it on the table. (Full-zoom suppression is owned by the loupe's
+        // own gesture path; this handler only fires for a decisive swipe at fit.)
     }
 
     /// Item I — the loupe swipe-UP cut: crypto-shred the current frame behind the SAME 4s undo window the strip's
@@ -2340,7 +2373,7 @@ struct LightTableView: View {
                     // before contact (or pulled back below the beam) springs back. KEEP (down) keeps its
                     // unchanged `commitTravel` threshold.
                     if dy < 0, feedFraction(dragY: dy) > 0 { completeHandTear() }
-                    else if dy > commitTravel { keepAndHang() }       // down past threshold → keep onto line
+                    else if dy > commitTravel { publishCurrentFromStrip() }  // down past threshold → PUBLISH (§13)
                     else { springBackVertical() }                    // short → spring the plate back to rest
                 case .none:
                     drag = .zero; dragAxis = .none
@@ -2520,6 +2553,23 @@ struct LightTableView: View {
     ///     far side is already at rest and never moves. The successor is a DIFFERENT identity at its own
     ///     computed x — it can inherit nothing from the dead negative (the whole point). The close IS the
     ///     heal finishing its travel.
+    /// §13 — the strip's downward-flick PUBLISH. Dispatches the centred photo to every armed band at once
+    /// (Click bands publish through the relay; the My Photos band routes through the leak-boundary save). The
+    /// photo STAYS on the table — Publish does not remove it — so after dispatch the plate springs back to rest.
+    /// A no-armed flick FAILS LOUD inside the model (it sets "Pick a stream to publish to", fires one rejection
+    /// haptic, and pulses the tied bands); here we additionally bounce the plate back so the spring-back reads
+    /// as a rejection. The actual relay dispatch is fire-and-forget inside the model (instant landing).
+    ///
+    /// DEVICE-ONLY-TRUTH: the flick threshold, the spring-back feel, and the fail-loud bounce are first-pass —
+    /// Carl tunes them on real glass. (The simulator cannot drive a real flick: a synthetic swipe emits no
+    /// intermediate moves, the documented SwiftUI-drag gotcha — so this gesture is verifiable on device only.)
+    private func publishCurrentFromStrip() {
+        guard let f = current, let model = publishHost.model else { springBackVertical(); return }
+        model.setCurrentFrame(f)                 // ensure the armed set matches the centred photo
+        _ = model.flickPublish(f)                // dispatch (or fail loud) — instant landing; photo stays
+        springBackVertical()                     // the photo stays on the table; spring the plate back to rest
+    }
+
     /// Reduce Motion is a quick cross-fade with no physics; either way the model move is identical.
     private func keepAndHang() {
         guard let f = current else { return }
