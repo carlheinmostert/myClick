@@ -49,16 +49,43 @@ struct StreamingUIRig: View {
     /// only from `-StreamingLive -StreamingLiveRealPocket`. `nil` keeps the launch-arg-driven behaviour.
     private let forcedLive: Bool?
 
-    init() { self.forcedLive = nil }
-    private init(forcedLive: Bool) { self.forcedLive = forcedLive }
+    init() { self.forcedLive = nil; self.landOnStream = false; self.externalStreamBack = nil }
+    private init(forcedLive: Bool) {
+        self.forcedLive = forcedLive; self.landOnStream = false; self.externalStreamBack = nil
+    }
 
     /// The in-app entry into the SAME live composition the `-StreamingLive -StreamingLiveRealPocket` rig
     /// builds today — no launch args needed. Wraps in a NavigationStack-free root so it can be pushed by a
     /// `NavigationLink` from Settings. The live relay targets the Debug backend (staging, see SupabaseConfig).
     static func liveEntry() -> some View { StreamingUIRig(forcedLive: true) }
 
+    /// The peer-shell entry (§15 edge-handle navigation): the SAME live composition `liveEntry()` builds,
+    /// but landing DIRECTLY on the Stream surface (Inbound — `StreamViewModel.side` defaults to `.inbound`)
+    /// with NO chooser, and threading an EXTERNAL `onBack` so the Stream's right-edge handle slides the
+    /// shell back to the camera instead of returning to the dev chooser. Reuses every bit of the live wiring
+    /// (real Supabase relay, real encrypted-pocket byte path, sign-in gating) — it only changes the landing
+    /// surface and the back destination.
+    static func liveStreamEntry(onBack: @escaping () -> Void) -> some View {
+        StreamingUIRig(forcedLive: true, landOnStream: true, externalStreamBack: onBack)
+    }
+
+    /// When true the rig lands directly on the Stream surface (used by `liveStreamEntry`), skipping the
+    /// chooser. `nil`/false keeps the launch-arg-driven landing.
+    private let landOnStream: Bool
+    /// When non-nil, the Stream surface's back action calls THIS (the shell's slide-to-camera) instead of
+    /// returning to the chooser. Only the peer-shell entry sets it.
+    private let externalStreamBack: (() -> Void)?
+
+    private init(forcedLive: Bool, landOnStream: Bool, externalStreamBack: @escaping () -> Void) {
+        self.forcedLive = forcedLive
+        self.landOnStream = landOnStream
+        self.externalStreamBack = externalStreamBack
+    }
+
     var body: some View {
-        StreamingUIRoot(initial: Self.launchSurface, forceLive: forcedLive)
+        StreamingUIRoot(initial: landOnStream ? .stream : Self.launchSurface,
+                        forceLive: forcedLive,
+                        externalStreamBack: externalStreamBack)
     }
 }
 
@@ -376,10 +403,16 @@ struct StreamingUIRoot: View {
     private let probeClickID: ClickID?
     private let probeCapture: StreamCapture?
 
+    /// The peer-shell's slide-back-to-camera action (§15). When non-nil the Stream surface's back handle
+    /// calls this instead of returning to the dev chooser, so in the shell the right-edge handle crosses
+    /// back to the camera room. `nil` keeps the chooser-return behaviour the dev rig uses.
+    private let externalStreamBack: (() -> Void)?
+
     /// `forceLive` is the in-app-entry override: when non-nil it forces the relay seam to LIVE (and the
     /// real-pocket byte source on) regardless of the launch args, so the SAME live composition can be
     /// entered from code. When nil, the launch-arg behaviour is unchanged (`-StreamingLive` etc.).
-    init(initial: StreamingUIRig.Surface, forceLive: Bool? = nil) {
+    init(initial: StreamingUIRig.Surface, forceLive: Bool? = nil, externalStreamBack: (() -> Void)? = nil) {
+        self.externalStreamBack = externalStreamBack
         let lapsed = ProcessInfo.processInfo.arguments.contains("-StreamingUILapsed")
         let live = forceLive ?? StreamingUIRig.isLive
         self.isLive = live
@@ -461,7 +494,12 @@ struct StreamingUIRoot: View {
                     PublishView(api: api, blastRadius: blastRadius, onBack: { route = nil })
                         .transition(.move(edge: .trailing))
                 case .stream:
-                    StreamView(api: api, readState: readState, onBack: { route = nil })
+                    // In the peer-shell the Stream's back handle slides the shell to the camera; in the dev
+                    // rig (no externalStreamBack) it returns to the chooser. The slide animation itself is
+                    // owned by the shell — here we just invoke the right action.
+                    StreamView(api: api, readState: readState, onBack: {
+                        if let externalStreamBack { externalStreamBack() } else { route = nil }
+                    })
                         .transition(.move(edge: .trailing))
                 case nil:
                     chooser
