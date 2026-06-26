@@ -239,7 +239,7 @@
         {
           "file": "docs/adr/0007-encrypted-face-crop-sidecar.md",
           "title": "ADR 0007 — Encrypted face-crop sidecar",
-          "desc": "Each owned enrolment capture stores its tight aligned matcher crop as an encrypted, device-only, default-on sidecar — crypto-shredded with its capture; owner display and re-embed-on-model-upgrade are the only uses. Revises the embeddings-only-persisted-biometric claim (PROTOCOL.md §4.8)."
+          "desc": "Each owned enrolment capture stores its tight aligned matcher crop as an encrypted, default-on sidecar — crypto-shredded with its capture; owner display and re-embed-on-model-upgrade are the only uses. Revises the embeddings-only-persisted-biometric claim (PROTOCOL.md §4.8). AMENDED 2026-06-26 (#473): the crop's per-file key is re-keyed onto the person's vault-recoverable content key and the ciphertext is server-stored E2EE (server-blind), so the owner's roster of faces survives a reinstall or a new phone; the local store becomes a cache; 1:1 crypto-shred and the owned-family-only consent boundary are preserved; no plaintext image reaches the server."
         },
         {
           "file": "docs/adr/0008-pocket-metadata-per-item-sidecars.md",
