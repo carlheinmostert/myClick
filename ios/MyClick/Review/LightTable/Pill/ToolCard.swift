@@ -103,12 +103,31 @@ struct ToolCard: View {
 
             // No card title (item 6 — Carl: the surface-name label read as inappropriate and earned nothing;
             // the labelled tiles speak for themselves and the divider carries the toggles-vs-actions grouping).
-            // TOGGLES — one-tap, instant, reversible. A row of labelled tiles.
+            // TOGGLES — one-tap, instant, reversible. A row of labelled tiles. The section now spans three
+            // tile kinds: binary toggles, multi-state toggles (item 2a), and dropdowns (item 2b). Each renders
+            // its own tile but shares the row layout.
             if !toggles.isEmpty {
                 tileRow(toggles) { tool in
-                    ToggleTile(tool: tool, glyphRotation: glyphRotation) {
-                        onToggleTap(tool)            // flips the state...
-                        showTransient(for: tool)     // ...then floats the new-state hint briefly (AH17)
+                    switch tool.kind {
+                    case .multiToggle:
+                        // A multi-state toggle tile (item 2a): the CURRENT state's glyph + its named status. A tap
+                        // cycles to the next state, then floats that state's meaning (AH17).
+                        ToggleTile(tool: tool, glyphRotation: glyphRotation) {
+                            onToggleTap(tool)
+                            showTransient(for: tool)
+                        }
+                    case .dropdown:
+                        // A dropdown tile (item 2b): tapping it OPENS the multi-select panel (handled by the
+                        // pill's bar chip). On the card the tile is a shortcut into the same panel via onToggleTap,
+                        // which the pill routes to opening the dropdown. No transient hint (the panel is the surface).
+                        DropdownTile(tool: tool, glyphRotation: glyphRotation) {
+                            onToggleTap(tool)
+                        }
+                    default:
+                        ToggleTile(tool: tool, glyphRotation: glyphRotation) {
+                            onToggleTap(tool)            // flips the state...
+                            showTransient(for: tool)     // ...then floats the new-state hint briefly (AH17)
+                        }
                     }
                 }
             }
@@ -342,6 +361,50 @@ private struct ToggleTile: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("toolcard.toggle.\(tool.id)")
         .accessibilityLabel("\(tool.label), \(on ? "on" : "off")")
+    }
+}
+
+/// A labelled DROPDOWN tile (item 2b) — an icon chip with the control's name + a summary ("All" / a count)
+/// underneath. Tapping it CLOSES the card and opens the multi-select panel against the bar (the pill routes
+/// this). The chip is neutral (the dropdown has no single on/off look — the summary carries the state).
+private struct DropdownTile: View {
+    let tool: PillTool
+    let glyphRotation: Angle
+    let onTap: () -> Void
+
+    var body: some View {
+        let allSelected = tool.dropdownIsAllSelected ?? true
+        let count = tool.dropdownSelectedCount ?? 0
+        return Button(action: onTap) {
+            VStack(spacing: 8) {
+                ZStack {
+                    Circle()
+                        .fill(.white.opacity(0.10))
+                        .overlay(Circle().stroke(.white.opacity(0.4), lineWidth: 1))
+                    Image(systemName: tool.glyph)
+                        .font(.system(size: 21, weight: .medium))
+                        .foregroundStyle(.white)
+                        .rotationEffect(glyphRotation)
+                }
+                .frame(width: 46, height: 46)
+
+                VStack(spacing: 2) {
+                    Text(tool.label)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.92))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Text(allSelected ? "All" : "\(count) of \(tool.dropdownOptions().count)")
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .lineLimit(1)
+                }
+            }
+            .frame(width: 88)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("toolcard.dropdown.\(tool.id)")
+        .accessibilityLabel("\(tool.label), \(allSelected ? "all selected" : "\(count) selected")")
     }
 }
 

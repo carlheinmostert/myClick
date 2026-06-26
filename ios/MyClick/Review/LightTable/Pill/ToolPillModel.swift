@@ -19,6 +19,8 @@ enum PillSurface: String, CaseIterable {
     case table          // Light Table strip (zoomed-out; `inspecting == nil`)
     case loupeAtFit     // loupe, photo at fit (`zoom <= fitZoom`)
     case loupeZoomed    // loupe, photo zoomed in (`zoom > fitZoom`)
+    case stream         // the Streaming "Stream" receive feed (item 1) — a flat surface, no drill depth; its
+                        // nav OUT is the CameraStreamShell edge-cross, not a pill out-handle.
 
     /// Pure derivation of the Light Table surface from the host's live state. Not inspecting -> the strip;
     /// inspecting at/under fit -> the loupe-at-fit surface; inspecting above fit -> the loupe-zoomed surface.
@@ -50,6 +52,7 @@ enum PillNavDepth: Int, CaseIterable {
     static func from(surface: PillSurface) -> PillNavDepth {
         switch surface {
         case .viewfinder:  return .camera
+        case .stream:      return .camera   // the Stream has no drill ladder; its card omits the breadcrumb.
         case .table:       return .table
         case .loupeAtFit:  return .photo
         case .loupeZoomed: return .zoom
@@ -73,6 +76,7 @@ enum PillOutRoute: Equatable {
     static func single(for surface: PillSurface) -> PillOutRoute {
         switch surface {
         case .viewfinder:  return .none
+        case .stream:      return .none     // the Stream's exit is the shell edge-cross, never a pill out-handle.
         case .table:       return .closeTable
         case .loupeAtFit:  return .loupeToStrip
         case .loupeZoomed: return .loupeZoomToFit
@@ -135,9 +139,14 @@ struct PillRest: Codable, Equatable {
     /// shape (and the legacy edge-snap helpers + their tests). Same default on every surface — top-centre, clear
     /// of the LT power/undo band and the viewfinder shutter band (both already inset out of each `pillSafeFrame`).
     static func defaultRest(for surface: PillSurface) -> PillRest {
-        // Top-centre, ~9% down — clear of the dynamic island on first launch (AH3 lets the user then drag it
-        // anywhere, including over the island). `anchorUnit` is the bar's centre as a fraction of the FULL screen.
-        PillRest(anchorUnit: CGPoint(x: 0.5, y: 0.09), edge: .top)
+        // The STREAM defaults to BOTTOM-centre — where its old bespoke Action toolbar sat (item 1), and clear of
+        // the Stream's own top header band. The dropdown panel then rolls UP into the feed's space above it (item
+        // 2b). Every other surface defaults to TOP-centre, ~9% down — clear of the dynamic island on first launch
+        // (AH3 lets the user then drag it anywhere). `anchorUnit` is the bar's centre as a fraction of the FULL screen.
+        if surface == .stream {
+            return PillRest(anchorUnit: CGPoint(x: 0.5, y: 0.9), edge: .bottom)
+        }
+        return PillRest(anchorUnit: CGPoint(x: 0.5, y: 0.09), edge: .top)
     }
 }
 
@@ -283,11 +292,95 @@ struct ToggleSpec: Equatable {
         cardIcon: .faceMarkers)               // card draws the face in a square solid box (AH19)
 }
 
+/// THE SINGLE SOURCE OF TRUTH FOR A GENERAL MULTI-STATE TOGGLE (item 2a — Stream wave). A binary `ToggleSpec`
+/// flips between exactly two looks; a `MultiToggleSpec` CYCLES through N >= 2 states on tap, each state owning
+/// its OWN CONSTANT glyph + a plain-English MEANING line. This is the SAME monochrome discipline the binary
+/// toggle keeps — the state reads via glyph + meaning words, NEVER colour — only generalised to more than two
+/// states. The Stream uses it twice: a 3-state DIRECTION control (Inbound / Outbound / All) and a 4-state ZOOM
+/// ladder (Feed / 5-min / 30-min / Day).
+///
+/// This is a NEW, separate type beside `ToggleSpec` on purpose: the binary toggle's `onGlyph`/`offGlyph` pair +
+/// filled-vs-outline ON/OFF rule is load-bearing for the viewfinder + Light Table chips, and is left completely
+/// untouched. The multi-state spec instead carries an ORDERED list of states; the FILL never encodes which
+/// state you are in (every state is "selected"), so the bar/card chip for a multi-toggle draws the current
+/// state's glyph on a neutral chip and lets the glyph + meaning words carry the state — there is no on/off
+/// inversion to read.
+struct MultiToggleSpec: Equatable {
+    /// One state in the cycle: its CONSTANT glyph (an SF Symbol) and the plain-English meaning of being in it.
+    struct State: Equatable {
+        /// The SF Symbol drawn while this state is current. Constant per state (state shows via WHICH glyph, not
+        /// a fill) — e.g. `arrow.down` (Inbound), `arrow.up` (Outbound), `arrow.up.arrow.down` (All).
+        let glyph: String
+        /// The plain-English meaning of this state, e.g. "Inbound — photos others sent you". The card tile's
+        /// second line + the transient flip hint + the a11y value all read this.
+        let meaning: String
+        /// The short control-line label, e.g. "Inbound" / "All" / "Feed". Shown under the tile name.
+        let label: String
+    }
+
+    /// Stable id, shared between the tool + any HUD mirror ("direction" / "zoom").
+    let id: String
+    /// The short control NAME on the card tile, e.g. "Direction" / "Zoom".
+    let name: String
+    /// The ORDERED states the tool cycles through (>= 2). The current index points into this; a tap advances it
+    /// modulo `states.count`, so it wraps from the last state back to the first.
+    let states: [State]
+
+    /// The glyph to draw for a given current-state index — clamped into range so an out-of-bounds index (a stale
+    /// read) draws the first state rather than crashing. Constant per state (no fill inversion to compute).
+    func glyph(at index: Int) -> String { states[safeIndex(index)].glyph }
+    /// The plain-English meaning of the current state (the card's second line + the flip hint + a11y value).
+    func meaning(at index: Int) -> String { states[safeIndex(index)].meaning }
+    /// The short status label of the current state (the card tile's compact second line — like the binary
+    /// toggle's "On"/"Off", but the named state instead).
+    func label(at index: Int) -> String { states[safeIndex(index)].label }
+
+    private func safeIndex(_ i: Int) -> Int {
+        guard !states.isEmpty else { return 0 }
+        return min(max(0, i), states.count - 1)
+    }
+}
+
+/// THE SINGLE SOURCE OF TRUTH FOR A MULTI-SELECT DROPDOWN (item 2b — Stream wave). A dropdown tool shows a
+/// single glyph + a SUMMARY (the word "All" when every option is selected, else a COUNT of the selected
+/// subset, reusing the bar's `CountBadge` affordance), and tapping it OPENS a temporary panel listing each
+/// option as an independent on/off toggle. Used by the Stream's "Clicks" filter (each Click is an on/off row,
+/// default all on; toggling one is the same `toggleHidden` the old filter pills drove).
+///
+/// The panel OPENS TOWARD AVAILABLE SPACE: it drops DOWN when the pill rests in the TOP half of the safe frame
+/// and rolls UP when the pill rests in the BOTTOM half. The view computes the direction from the pill's known
+/// resting anchor; this model only carries the data (the options + the live selection seam).
+struct DropdownSpec: Equatable {
+    /// One selectable option in the panel — its opaque id (a `String` so the spec stays Equatable + host-free)
+    /// and its display label (a Click name, resolved on-device).
+    struct Option: Equatable, Identifiable {
+        let id: String
+        let label: String
+    }
+
+    /// Stable id ("clicks").
+    let id: String
+    /// The glyph drawn on the bar/card chip (a Clicks glyph).
+    let glyph: String
+    /// The control NAME on the card tile + the panel header ("Clicks").
+    let name: String
+
+    static func == (lhs: DropdownSpec, rhs: DropdownSpec) -> Bool {
+        lhs.id == rhs.id && lhs.glyph == rhs.glyph && lhs.name == rhs.name
+    }
+}
+
 /// One tool the pill presents inside the TOOL CARD. The pill/card is STATELESS about behaviour — it only
-/// presents the tool and routes the gesture to it. Two kinds:
+/// presents the tool and routes the gesture to it. Kinds:
 ///   - `.toggle`  — a single TAP flips a reversible on/off state. Reads `isOn` LIVE (a closure, never a cached
 ///                  bool) so a shared toggle (manual-obscure / markers / mic, shared across surfaces and with
 ///                  the status HUD) always reflects the one source of truth. Lives ABOVE the card's divider.
+///   - `.multiToggle` — a single TAP CYCLES through N >= 2 states (item 2a), each with its own constant glyph +
+///                  meaning line. Reads `multiIndex` LIVE; `activate` advances it. Same monochrome discipline as
+///                  `.toggle` (state via glyph + words, never colour); same single-tap dispatch; lives ABOVE the
+///                  divider in the toggles section. Additive — it does NOT change the binary `.toggle` at all.
+///   - `.dropdown` — a single TAP OPENS a temporary multi-select panel (item 2b). The chip shows a summary
+///                  ("All" / a count); the panel lists each option as an on/off row. Lives ABOVE the divider.
 ///   - `.action`  — a DESTRUCTIVE / irreversible finalizer (delete-all, develop-all). A single tap is NEVER
 ///                  enough: the first tap ARMS the tile (it fills/inverts, a ring races a ~3s countdown), and
 ///                  ONLY a SECOND tap within that window CONFIRMS and runs it; the window expiring auto-
@@ -296,13 +389,20 @@ struct ToggleSpec: Equatable {
 ///                  This REPLACES the retired press-and-hold-ring `.holdToCommit` UX; the underlying `activate`
 ///                  closures (shred / develop logic) are preserved unchanged — only the confirm UX changed.
 struct PillTool: Identifiable {
-    enum Kind: Equatable { case toggle, action }
+    enum Kind: Equatable { case toggle, multiToggle, dropdown, action }
 
     let id: String                    // stable id: "shred" / "manualObscure" / "develop" / "markers" / "mic"
     /// The toggle's single-source-of-truth identity (item 8), or nil for an ACTION. When present, the tile's
     /// glyph + name + state meaning ALL resolve from it (and the HUD reads the SAME spec), so the card and the
     /// HUD can never drift. Nil for actions, which carry their own static `glyph` + `label`.
     let spec: ToggleSpec?
+    /// The MULTI-STATE toggle's single-source-of-truth identity (item 2a), or nil for any other kind. When
+    /// present (a `.multiToggle`), the tile's glyph + name + state meaning resolve from it + the live
+    /// `multiIndex`. Additive — leaves the binary `spec` path untouched.
+    let multiSpec: MultiToggleSpec?
+    /// The DROPDOWN's single-source-of-truth identity (item 2b), or nil for any other kind. When present (a
+    /// `.dropdown`), the chip shows its glyph + summary and a tap opens the multi-select panel.
+    let dropdownSpec: DropdownSpec?
     private let staticGlyph: String   // the action's fixed SF Symbol; toggles override via `spec`
     private let staticLabel: String   // the action's fixed name; toggles override via `spec.name`
     /// The rich custom CARD glyph (items D / H / M / N), or nil to draw the SF Symbol. For a toggle this is
@@ -323,26 +423,55 @@ struct PillTool: Identifiable {
     /// never a leak), which fires on a SINGLE tap. Ignored for toggles (always one tap).
     let requiresConfirm: Bool
     let isOn: () -> Bool              // LIVE read for toggles (on/off state cue); ignored for actions
+    /// LIVE read of the current state index for a `.multiToggle` (item 2a) — points into `multiSpec.states`.
+    /// `activate` advances it (the host wires the cycle); ignored for every other kind.
+    let multiIndex: () -> Int
+    /// The dropdown's current OPTIONS for a `.dropdown` (item 2b), live so a Click added/removed mid-session
+    /// shows up; ignored for every other kind.
+    let dropdownOptions: () -> [DropdownSpec.Option]
+    /// LIVE read of whether a given dropdown OPTION is selected (the Stream's "not hidden" read); ignored for
+    /// every other kind.
+    let dropdownIsOn: (String) -> Bool
+    /// Toggle a given dropdown OPTION's selection (the Stream's `toggleHidden`); ignored for every other kind.
+    let dropdownToggle: (String) -> Void
     let isEnabled: () -> Bool         // LIVE read — a DISABLED action is inert (cannot arm, no confirm hint)
     let confirmCuePrefix: String?     // "Tap again to develop all " -> the live armed hint; nil for toggles
     let confirmCueSuffix: String?     // " to Photos" trailer after the count; nil when no trailer
     let confirmCueCount: (() -> Int)? // LIVE N woven into the confirm hint (the stakes count); nil for toggles
     let activate: () -> Void          // toggle: flip the state. action: run it (called ONLY on the 2nd/confirm tap).
 
-    /// The SF Symbol to draw for this tile RIGHT NOW. A toggle resolves it LIVE from its spec (item 7: ON =
-    /// filled, OFF = outline); an action uses its fixed glyph. So a toggle's icon flips with its state and the
-    /// HUD's matching glyph (same spec) flips identically — one rule, both surfaces.
-    var glyph: String { spec?.glyph(on: isOn()) ?? staticGlyph }
-    /// The human NAME under the tile. A toggle reads its spec's name (so renaming a toggle touches one place);
-    /// an action uses its fixed label.
-    var label: String { spec?.name ?? staticLabel }
-    /// The plain-English CURRENT-STATE line shown under a toggle's name (item 9), e.g. "On — footprint shown".
-    /// nil for an action (actions show no state line — they carry an armed confirm hint instead). Reads the
-    /// SAME `ToggleSpec.meaning` the HUD uses for its accessibility label, so words + HUD never disagree.
-    var stateMeaning: String? { spec.map { $0.meaning(on: isOn()) } }
-    /// The compact "On" / "Off" status for the tile's SECOND LINE (AH17). nil for an action. `stateMeaning`
-    /// above is now the transient pop-up hint, NOT the permanent second line.
-    var statusLabel: String? { spec.map { $0.status(on: isOn()) } }
+    /// The SF Symbol to draw for this tile RIGHT NOW. A binary toggle resolves it LIVE from its spec (item 7:
+    /// ON = filled, OFF = outline); a `.multiToggle` resolves the CURRENT state's constant glyph (item 2a); a
+    /// `.dropdown` uses its fixed glyph; an action uses its fixed glyph.
+    var glyph: String {
+        if let spec { return spec.glyph(on: isOn()) }
+        if let multiSpec { return multiSpec.glyph(at: multiIndex()) }
+        if let dropdownSpec { return dropdownSpec.glyph }
+        return staticGlyph
+    }
+    /// The human NAME under the tile. A binary toggle reads its spec's name; a `.multiToggle` reads its
+    /// `multiSpec.name`; a `.dropdown` reads its `dropdownSpec.name`; an action uses its fixed label.
+    var label: String {
+        if let spec { return spec.name }
+        if let multiSpec { return multiSpec.name }
+        if let dropdownSpec { return dropdownSpec.name }
+        return staticLabel
+    }
+    /// The plain-English CURRENT-STATE line shown under a toggle's name (item 9), e.g. "On — footprint shown" or
+    /// (multi) "Inbound — photos others sent you". nil for an action / dropdown (those carry their own hint /
+    /// summary). Reads the SAME spec the HUD uses, so words + HUD never disagree.
+    var stateMeaning: String? {
+        if let spec { return spec.meaning(on: isOn()) }
+        if let multiSpec { return multiSpec.meaning(at: multiIndex()) }
+        return nil
+    }
+    /// The compact SECOND-LINE status (AH17): "On" / "Off" for a binary toggle, the named state ("Inbound") for
+    /// a `.multiToggle`. nil for an action / dropdown.
+    var statusLabel: String? {
+        if let spec { return spec.status(on: isOn()) }
+        if let multiSpec { return multiSpec.label(at: multiIndex()) }
+        return nil
+    }
 
     /// The general initializer — used by ACTIONS (and by tests that build bare toggles). A toggle built this way
     /// carries no spec and shows no state line; production toggles use `PillTool.toggle(spec:...)` below.
@@ -351,10 +480,16 @@ struct PillTool: Identifiable {
          label: String,
          kind: Kind,
          spec: ToggleSpec? = nil,
+         multiSpec: MultiToggleSpec? = nil,
+         dropdownSpec: DropdownSpec? = nil,
          cardIcon: ToolIconKind? = nil,
          showsBarChip: Bool = true,
          requiresConfirm: Bool = true,
          isOn: @escaping () -> Bool = { false },
+         multiIndex: @escaping () -> Int = { 0 },
+         dropdownOptions: @escaping () -> [DropdownSpec.Option] = { [] },
+         dropdownIsOn: @escaping (String) -> Bool = { _ in false },
+         dropdownToggle: @escaping (String) -> Void = { _ in },
          isEnabled: @escaping () -> Bool = { true },
          confirmCuePrefix: String? = nil,
          confirmCueSuffix: String? = nil,
@@ -365,10 +500,16 @@ struct PillTool: Identifiable {
         self.staticLabel = label
         self.kind = kind
         self.spec = spec
+        self.multiSpec = multiSpec
+        self.dropdownSpec = dropdownSpec
         self.cardIcon = cardIcon
         self.showsBarChip = showsBarChip
         self.requiresConfirm = requiresConfirm
         self.isOn = isOn
+        self.multiIndex = multiIndex
+        self.dropdownOptions = dropdownOptions
+        self.dropdownIsOn = dropdownIsOn
+        self.dropdownToggle = dropdownToggle
         self.isEnabled = isEnabled
         self.confirmCuePrefix = confirmCuePrefix
         self.confirmCueSuffix = confirmCueSuffix
@@ -395,6 +536,58 @@ struct PillTool: Identifiable {
                  activate: activate)
     }
 
+    /// The MULTI-STATE TOGGLE factory (item 2a) — the only way production builds a `.multiToggle`, so every one
+    /// carries its `MultiToggleSpec` and resolves its glyph/name/state-line through it. `multiIndex` reads the
+    /// live current-state index; `activate` advances it (the host wires the cycle, modulo the state count). No
+    /// glyph/label argument — they resolve through the spec, exactly like the binary toggle.
+    static func multiToggle(spec: MultiToggleSpec,
+                            showsBarChip: Bool = true,
+                            multiIndex: @escaping () -> Int,
+                            activate: @escaping () -> Void) -> PillTool {
+        PillTool(id: spec.id,
+                 glyph: spec.states.first?.glyph ?? "",   // unused fallback; `glyph` resolves through `multiSpec`
+                 label: spec.name,
+                 kind: .multiToggle,
+                 multiSpec: spec,
+                 showsBarChip: showsBarChip,
+                 multiIndex: multiIndex,
+                 activate: activate)
+    }
+
+    /// The DROPDOWN factory (item 2b) — the only way production builds a `.dropdown`. The chip shows the spec's
+    /// glyph + a summary ("All" / a count); a tap opens the multi-select panel. `dropdownOptions` reads the live
+    /// option list; `dropdownIsOn` / `dropdownToggle` read + flip each option (the Stream's hidden-Click seam).
+    /// `activate` is unused for a dropdown (the pill opens the panel directly), so it defaults to a no-op.
+    static func dropdown(spec: DropdownSpec,
+                         showsBarChip: Bool = true,
+                         options: @escaping () -> [DropdownSpec.Option],
+                         isOn: @escaping (String) -> Bool,
+                         toggle: @escaping (String) -> Void) -> PillTool {
+        PillTool(id: spec.id,
+                 glyph: spec.glyph,
+                 label: spec.name,
+                 kind: .dropdown,
+                 dropdownSpec: spec,
+                 showsBarChip: showsBarChip,
+                 dropdownOptions: options,
+                 dropdownIsOn: isOn,
+                 dropdownToggle: toggle,
+                 activate: {})
+    }
+
+    /// The dropdown's bar/card SUMMARY (item 2b): "All" when EVERY option is selected (or there are none), else
+    /// the COUNT of selected options (shown via the bar's `CountBadge`). nil for any non-dropdown kind.
+    var dropdownSelectedCount: Int? {
+        guard kind == .dropdown else { return nil }
+        return dropdownOptions().filter { dropdownIsOn($0.id) }.count
+    }
+    /// Whether the dropdown summary reads "All" (every option selected, or the list is empty). nil for non-dropdown.
+    var dropdownIsAllSelected: Bool? {
+        guard kind == .dropdown else { return nil }
+        let opts = dropdownOptions()
+        return opts.allSatisfy { dropdownIsOn($0.id) }
+    }
+
     /// The live CONFIRM HINT shown while this action is armed ("Tap again to develop all 3 to Photos"), or nil
     /// for a toggle, an action with no prefix, OR a DISABLED action (nothing to act on shows no hint — the tile
     /// can't arm either, see `startArm`). Pure assembly of prefix + count + suffix, so the view just reads it.
@@ -409,12 +602,13 @@ struct PillTool: Identifiable {
 }
 
 /// Whether a single TAP may invoke a tool of this kind. The destructive guard, expressed purely: a tap can
-/// flip a `.toggle` directly; an `.action` NEVER fires on a single tap (the first tap only ARMS it — the
-/// arm-confirm gate, see `ActionGate`, is what eventually fires it on the second tap).
+/// flip a `.toggle` directly, CYCLE a `.multiToggle` (item 2a), or OPEN a `.dropdown` panel (item 2b); an
+/// `.action` NEVER fires on a single tap (the first tap only ARMS it — the arm-confirm gate, see `ActionGate`,
+/// is what eventually fires it on the second tap).
 enum PillTapDispatch {
     static func activatesOnTap(kind: PillTool.Kind) -> Bool {
         switch kind {
-        case .toggle: return true
+        case .toggle, .multiToggle, .dropdown: return true
         case .action: return false
         }
     }
@@ -424,7 +618,9 @@ enum PillTapDispatch {
 /// ACTIONS (below). Order WITHIN each section is preserved from the vended array. Pure so the card just reads
 /// it and the surface compositions are testable with no SwiftUI host.
 enum ToolCardSections {
-    static func toggles(_ tools: [PillTool]) -> [PillTool] { tools.filter { $0.kind == .toggle } }
+    /// The TOP section: every non-action tool — binary toggles, multi-state toggles (item 2a), and dropdowns
+    /// (item 2b). They all live ABOVE the divider (one-tap controls), so the section is "everything but actions".
+    static func toggles(_ tools: [PillTool]) -> [PillTool] { tools.filter { $0.kind != .action } }
     static func actions(_ tools: [PillTool]) -> [PillTool] { tools.filter { $0.kind == .action } }
     /// The TOGGLES the merged BAR renders as chips — the card's toggles MINUS any flagged card-only
     /// (`showsBarChip == false`, e.g. the mic). The card itself still renders ALL toggles; this is the bar's
@@ -472,6 +668,22 @@ enum ActionGate {
     static func tap(isArmed: Bool, isEnabled: Bool) -> TapResult {
         guard isEnabled else { return .ignore }
         return isArmed ? .fire : .arm
+    }
+}
+
+/// THE DROPDOWN PANEL OPEN DIRECTION (item 2b) — a pure decision so "opens toward available space" is testable
+/// with no SwiftUI host. The multi-select panel drops DOWN when the pill's resting CENTRE sits in the TOP half
+/// of the safe frame (there is room below), and rolls UP when it rests in the BOTTOM half (there is room above).
+/// Fed the pill's known resting centre + the device-true safe frame the host already threads in.
+enum DropdownDirection: Equatable {
+    case down   // panel hangs BELOW the bar — the pill rests in the top half
+    case up     // panel rises ABOVE the bar — the pill rests in the bottom half
+
+    /// Down when the resting centre is at/above the safe-frame midline, up when below it. A degenerate frame
+    /// defaults to `.down` (the app's primary, top-anchored layout).
+    static func resolve(restingCentreY: CGFloat, in safe: CGRect) -> DropdownDirection {
+        guard safe.height > 0 else { return .down }
+        return restingCentreY <= safe.midY ? .down : .up
     }
 }
 

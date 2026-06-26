@@ -2105,7 +2105,9 @@ struct LightTableView: View {
                          isEnabled: { true },
                          activate: { showingImportSource = true }),
             ]
-        case .viewfinder:
+        case .viewfinder, .stream:
+            // The Light Table never vends tools for the viewfinder or the Stream — those surfaces own their own
+            // pill tool sets elsewhere (ViewfinderView / StreamView). Listed so this switch stays exhaustive.
             return []
         }
     }

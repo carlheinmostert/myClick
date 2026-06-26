@@ -182,6 +182,9 @@ struct FloatingToolPill: View {
 
     /// Whether the tool card is open. The tool button opens it; the scrim / handle / a fired action closes it.
     @State private var cardOpen = false
+    /// The id of the currently-OPEN dropdown panel (item 2b), or nil. Tapping the dropdown chip toggles it; a
+    /// second tap (or a tap outside / a re-tap) closes it. Only one panel is open at a time.
+    @State private var openDropdownID: String?
     /// The single currently-armed action's id, or nil (single-arm lives here).
     @State private var armedActionID: String?
     /// The armed action's countdown ring fraction (0 -> 1); pinned to 1 under reduce-motion. 0 at rest.
@@ -286,6 +289,21 @@ struct FloatingToolPill: View {
                 .opacity(cardOpen ? 0 : 1)        // the card owns the screen while open; the bar steps aside
                 .allowsHitTesting(!cardOpen)
 
+            // THE DROPDOWN PANEL (item 2b) — a temporary multi-select panel anchored to the bar, opening TOWARD
+            // AVAILABLE SPACE: down when the pill rests in the top half of the safe frame, up when it rests in
+            // the bottom half. Driven by the pure `DropdownDirection`, fed the bar's resting centre + the safe
+            // frame. Only shown while a dropdown chip is open and the card is closed.
+            if !cardOpen, let id = openDropdownID, let tool = tools.first(where: { $0.id == id }),
+               tool.kind == .dropdown {
+                DropdownPanel(tool: tool,
+                              direction: DropdownDirection.resolve(restingCentreY: restingCentre.y, in: safeFrame),
+                              barCentre: restingCentre,
+                              barSize: barSize,
+                              glyphRotation: glyphRotation,
+                              onClose: { openDropdownID = nil })
+                    .transition(.opacity)
+            }
+
             if cardOpen {
                 ToolCard(
                     surface: surface,
@@ -302,6 +320,7 @@ struct FloatingToolPill: View {
             }
         }
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: cardOpen)
+        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: openDropdownID)
     }
 
     // MARK: the bar
@@ -314,9 +333,20 @@ struct FloatingToolPill: View {
             // about by however many toggles + the transient undo chip occupy the left zone.
             HStack(spacing: barSpacing) {
                 // LEFT ZONE — the surface's BAR toggle set, then the temporary undo chip. This run grows leftward
-                // as items are added (it ends right against the divider).
+                // as items are added (it ends right against the divider). Each chip renders by KIND: a binary
+                // toggle flips, a multi-state toggle cycles (item 2a), a dropdown opens its panel (item 2b).
                 ForEach(toggleTools) { tool in
-                    BarToggle(tool: tool, size: toggleChip, glyphRotation: glyphRotation) { handleBarToggle(tool) }
+                    switch tool.kind {
+                    case .multiToggle:
+                        BarMultiToggle(tool: tool, size: toggleChip, glyphRotation: glyphRotation) {
+                            handleBarMultiToggle(tool)
+                        }
+                    case .dropdown:
+                        BarDropdown(tool: tool, size: toggleChip, glyphRotation: glyphRotation,
+                                    isOpen: openDropdownID == tool.id) { handleBarDropdown(tool) }
+                    default:
+                        BarToggle(tool: tool, size: toggleChip, glyphRotation: glyphRotation) { handleBarToggle(tool) }
+                    }
                 }
                 // THE TEMPORARY UNDO CHIP (part 4) — a dashed-ring chip shown only while an undo is available;
                 // it disappears the instant there's nothing to undo. Tap-only, like the toggles. It is the
@@ -427,6 +457,7 @@ struct FloatingToolPill: View {
     // MARK: card lifecycle
 
     private func openCard() {
+        openDropdownID = nil   // a dropdown panel and the card never stack — opening the card closes any panel.
         cardOpen = true
     }
 
@@ -446,6 +477,22 @@ struct FloatingToolPill: View {
         tool.activate()
     }
 
+    /// A BAR multi-state toggle chip was tapped (item 2a): CYCLE it to its next state in place. `activate`
+    /// advances the index (the host wraps it). Light haptic, no card.
+    private func handleBarMultiToggle(_ tool: PillTool) {
+        guard tool.kind == .multiToggle else { return }
+        Haptics.tap()
+        tool.activate()
+    }
+
+    /// A BAR dropdown chip was tapped (item 2b): open its multi-select panel, or close it if it is already open
+    /// (a re-tap reopens/closes). Only one panel open at a time. Light haptic.
+    private func handleBarDropdown(_ tool: PillTool) {
+        guard tool.kind == .dropdown else { return }
+        Haptics.tap()
+        openDropdownID = (openDropdownID == tool.id) ? nil : tool.id
+    }
+
     /// The temporary BAR undo chip was tapped (part 4): take back the pending shred with a light haptic (shreds
     /// only — develop is one-way and never undoable). The same `onUndo` backs the card's gated Undo action —
     /// only the surface differs.
@@ -454,10 +501,17 @@ struct FloatingToolPill: View {
         onUndo()
     }
 
-    /// A CARD toggle tile was tapped: flip it LIVE and DISARM any armed action (the card stays open).
+    /// A CARD toggle tile was tapped. A binary toggle flips LIVE; a multi-state toggle cycles (item 2a); a
+    /// dropdown (item 2b) CLOSES the card and opens its panel against the bar (the card and the panel never
+    /// stack). All disarm any armed action.
     private func handleCardToggleTap(_ tool: PillTool) {
         guard PillTapDispatch.activatesOnTap(kind: tool.kind) else { return }
         disarm()
+        if tool.kind == .dropdown {
+            cardOpen = false
+            openDropdownID = tool.id
+            return
+        }
         tool.activate()
     }
 
@@ -763,6 +817,207 @@ private struct BarToggle: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("toolbar.toggle.\(tool.id)")
         .accessibilityLabel("\(tool.label), \(on ? "on" : "off")")
+    }
+}
+
+/// A MULTI-STATE toggle chip on the merged bar (item 2a) — like `BarToggle`, but it CYCLES through N states on
+/// tap rather than flipping on/off. The chip draws the CURRENT state's constant glyph on a NEUTRAL chip (no
+/// fill inversion — every state is "selected", so the glyph + the card's meaning line carry the state, never a
+/// fill or a hue: the monochrome multi-state discipline). Counter-rotated upright in landscape.
+private struct BarMultiToggle: View {
+    let tool: PillTool
+    let size: CGFloat
+    let glyphRotation: Angle
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            ZStack {
+                Circle()
+                    .fill(.white.opacity(0.12))
+                    .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 1))
+                Image(systemName: tool.glyph)
+                    .font(.system(size: size * 0.5, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .rotationEffect(glyphRotation)
+            }
+            .frame(width: size, height: size)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("toolbar.multi.\(tool.id)")
+        .accessibilityLabel("\(tool.label), \(tool.statusLabel ?? "")")
+    }
+}
+
+/// A DROPDOWN chip on the merged bar (item 2b) — a single glyph plus a summary: the word "All" when every
+/// option is selected, or a COUNT (via the shared `CountBadge`) when a subset is. A tap opens the multi-select
+/// panel. The chip reads SLIGHTLY wider than a round toggle to seat its summary; while open it inverts (white
+/// fill) so the bar shows which panel is up. Monochrome; counter-rotated upright.
+private struct BarDropdown: View {
+    let tool: PillTool
+    let size: CGFloat
+    let glyphRotation: Angle
+    let isOpen: Bool
+    let onTap: () -> Void
+
+    var body: some View {
+        let allSelected = tool.dropdownIsAllSelected ?? true
+        let count = tool.dropdownSelectedCount ?? 0
+        return Button(action: onTap) {
+            ZStack {
+                Circle()
+                    .fill(isOpen ? Color.white : Color.white.opacity(0.12))
+                    .overlay(Circle().stroke(.white.opacity(isOpen ? 0 : 0.35), lineWidth: 1))
+                Image(systemName: tool.glyph)
+                    .font(.system(size: size * 0.5, weight: .semibold))
+                    .foregroundStyle(isOpen ? Color.black : Color.white)
+                    .rotationEffect(glyphRotation)
+                // SUMMARY: "All" reads as no badge (the chip alone means "every Click"); a SUBSET shows the
+                // selected COUNT via the shared CountBadge (the same count affordance the in-handle uses), parked
+                // at the bottom-left corner, upright (counts never counter-rotate, build-56 rule).
+                if !allSelected {
+                    CountBadge(count: count)
+                        .offset(x: -size * 0.5, y: size * 0.5)
+                }
+            }
+            .frame(width: size, height: size)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("toolbar.dropdown.\(tool.id)")
+        .accessibilityLabel("\(tool.label), \(allSelected ? "all selected" : "\(count) selected")")
+    }
+}
+
+/// THE DROPDOWN PANEL (item 2b) — the temporary multi-select sheet a dropdown chip opens. It lists each option
+/// as an independent on/off row (default all on); tapping a row flips that option live (the Stream's
+/// `toggleHidden`). It OPENS TOWARD AVAILABLE SPACE: anchored just below the bar when the pill rests in the top
+/// half (`.down`), just above it when the pill rests in the bottom half (`.up`) — the pure `DropdownDirection`
+/// decides, fed the bar's resting centre + the safe frame. A full-surface scrim behind it dismisses on an
+/// outside tap. Monochrome (selected = filled check, deselected = hollow), counter-rotated upright.
+private struct DropdownPanel: View {
+    let tool: PillTool
+    let direction: DropdownDirection
+    let barCentre: CGPoint
+    let barSize: CGSize
+    let glyphRotation: Angle
+    let onClose: () -> Void
+
+    private let panelWidth: CGFloat = 220
+    private let rowHeight: CGFloat = 40
+    private let vGap: CGFloat = 8        // gap between the bar edge and the panel
+
+    var body: some View {
+        let options = tool.dropdownOptions()
+        return ZStack(alignment: .topLeading) {
+            // Dismiss scrim — a tap anywhere outside the panel closes it. Transparent (the panel is the focus).
+            Color.clear
+                .contentShape(Rectangle())
+                .ignoresSafeArea()
+                .onTapGesture { onClose() }
+
+            panel(options: options)
+                .frame(width: panelWidth)
+                .position(panelCentre(rowCount: options.count))
+        }
+    }
+
+    private func panel(options: [DropdownSpec.Option]) -> some View {
+        VStack(spacing: 0) {
+            // Header — the dropdown's name (e.g. "Clicks").
+            HStack {
+                Text(tool.label)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.6))
+                    .rotationEffect(glyphRotation)
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 6)
+
+            if options.isEmpty {
+                Text("No Clicks yet")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.45))
+                    .padding(.vertical, 14)
+            } else {
+                ForEach(options) { opt in
+                    DropdownRow(label: opt.label,
+                                on: tool.dropdownIsOn(opt.id),
+                                height: rowHeight,
+                                glyphRotation: glyphRotation) {
+                        Haptics.tap()
+                        tool.dropdownToggle(opt.id)
+                    }
+                }
+            }
+        }
+        .padding(.bottom, 8)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(.black.opacity(0.9))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(.white.opacity(0.16), lineWidth: 1))
+        )
+        .accessibilityIdentifier("toolbar.dropdown.panel.\(tool.id)")
+    }
+
+    /// The panel's CENTRE, anchored to the bar and opening toward available space. Down: the panel's top sits a
+    /// `vGap` below the bar's bottom. Up: the panel's bottom sits a `vGap` above the bar's top. Horizontally it
+    /// tracks the bar's centre (clamped to keep the panel on-screen would need the safe frame; the host's
+    /// `DropdownDirection` already only fires this within a sane layout, so a centre-track reads correctly).
+    private func panelCentre(rowCount: Int) -> CGPoint {
+        let headerH: CGFloat = 32
+        let bodyH = CGFloat(max(1, rowCount)) * rowHeight
+        let panelH = headerH + bodyH + 8
+        let halfPanel = panelH / 2
+        let halfBar = barSize.height / 2
+        switch direction {
+        case .down:
+            return CGPoint(x: barCentre.x, y: barCentre.y + halfBar + vGap + halfPanel)
+        case .up:
+            return CGPoint(x: barCentre.x, y: barCentre.y - halfBar - vGap - halfPanel)
+        }
+    }
+}
+
+/// One option row in the dropdown panel (item 2b) — a label + an on/off check. Monochrome: ON draws a filled
+/// check disc, OFF a hollow ring (no hue). One tap flips it.
+private struct DropdownRow: View {
+    let label: String
+    let on: Bool
+    let height: CGFloat
+    let glyphRotation: Angle
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill(on ? Color.white : Color.white.opacity(0.10))
+                        .overlay(Circle().stroke(.white.opacity(on ? 0 : 0.4), lineWidth: 1))
+                    if on {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.black)
+                            .rotationEffect(glyphRotation)
+                    }
+                }
+                .frame(width: 22, height: 22)
+                Text(label)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(on ? 0.92 : 0.55))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: height)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("toolbar.dropdown.row")
+        .accessibilityLabel("\(label), \(on ? "shown" : "hidden")")
     }
 }
 
