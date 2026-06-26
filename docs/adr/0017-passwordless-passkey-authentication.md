@@ -32,7 +32,7 @@ The account is **identified by email** for humans, and bound to an **immutable a
 
 ### 2.2 Passkey is the primary credential; magic-link is recovery
 
-The primary sign-in is a **passkey** (WebAuthn/FIDO2), invoked by Face ID. **Email magic-link is kept as the recovery and bootstrap path** — it already exists, and passkeys' one genuine weak spot is account recovery, so we keep the rail we have rather than build a new one. The realistic end state is **passkey primary + magic-link recovery**, not a rip-and-replace. Password as a default is dropped.
+The primary sign-in is a **passkey** (WebAuthn/FIDO2), invoked by Face ID. **Email magic-link is kept as the recovery and bootstrap path** — it already exists, and passkeys' one genuine weak spot is account recovery, so we keep the rail we have rather than build a new one. The realistic end state is **passkey primary + magic-link recovery**, not a rip-and-replace. **Passwords are removed entirely — not even a hidden path** (decided 2026-06-26): the only ways in are a passkey or email magic-link.
 
 ### 2.3 No social identity providers, and no Sign in with Apple
 
@@ -54,7 +54,7 @@ Independently of login, an **optional app-open Face ID lock** (Apple's LocalAuth
 
 Stated in the brand's honest-about-limits spirit, and to be reflected in copy:
 
-- **Email recovery is the real security floor, and it caps the passkey's phishing-resistance.** If the recovery story is "prove control of the email, then enrol a new passkey," the account is only as strong as that inbox: whoever takes over the email can enrol their own passkey. This is an accepted industry trade (the alternative — no recovery — locks people out of their Clicks forever on a lost device), but the recovery flow must be hardened: require an existing passkey when one is present, notify all devices, apply cool-down windows.
+- **Email recovery is the real security floor, and it caps the passkey's phishing-resistance.** If the recovery story is "prove control of the email, then enrol a new passkey," the account is only as strong as that inbox: whoever takes over the email can enrol their own passkey. This is an accepted industry trade (the alternative — no recovery — locks people out of their Clicks forever on a lost device), so the recovery flow is hardened (decided 2026-06-26): an existing passkey is required when one survives (that path has no delay); otherwise magic-link recovery arms a new-passkey issuance behind a **6-hour cooldown**, with all the account's devices and the email notified and a one-tap cancel/abort, so a momentary email compromise can be caught before a credential is minted.
 - **Login recovery is not data recovery.** Email recovery returns you to the account *shell* — your Clicks and memberships. It does **not** recover the E2EE biometric material, which is escrowed in iCloud Keychain under Enclave keys on a separate rail. Two different recoveries; keep them distinct in product and copy.
 
 ## 4. Alternatives considered and rejected

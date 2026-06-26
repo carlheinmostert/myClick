@@ -21,7 +21,7 @@
 9. [Security posture and honest limits](#9-security-posture-and-honest-limits)
 10. [Migration and the dev rig](#10-migration-and-the-dev-rig)
 11. [Slice plan](#11-slice-plan)
-12. [Open questions to confirm at execution](#12-open-questions-to-confirm-at-execution)
+12. [Resolved decisions](#12-resolved-decisions)
 
 ## 1. Goal and non-goals
 
@@ -87,11 +87,11 @@ In the common case the session persists across launches, so a returning user is 
 Trigger: user on a device with no passkey (new ecosystem, lost iCloud Keychain).
 
 1. **Email magic-link** to the account email (existing path).
-2. On the returned session, **before** restoring full access, run the hardening gate:
-   - If the account **still has a registered passkey elsewhere**, require it (recovery is for the genuinely-lost case, not a convenient bypass).
-   - **Notify all the account's devices / the email** that a recovery occurred.
-   - Apply a **cool-down** window before the new passkey is fully trusted (tunable).
-3. Prompt to **enrol a new passkey** ([§5.2](#52-passkey-registration)).
+2. On the returned session, **before** issuing a new passkey, run the hardening gate:
+   - If the account **still has a registered passkey elsewhere**, require it instead — recovery is for the genuinely-lost case, not a convenient bypass, and that path needs **no** cooldown (the user proves possession of an existing credential).
+   - Otherwise (no passkey survives), **arm** the recovery and start a **6-hour cooldown** before a new passkey may be issued. The magic-link verifies the inbox but does **not** immediately mint a credential — the 6 hours is a deliberate window during which a momentary email compromise can be caught.
+   - On arming, **notify all the account's devices and the account email** that a recovery is in progress, with a one-tap **cancel/abort** (the legitimate owner, seeing an unexpected recovery, kills it — which is what makes the delay protective rather than mere friction).
+3. After the 6-hour cooldown elapses with no cancellation, prompt to **enrol a new passkey** ([§5.2](#52-passkey-registration)).
 
 Honest-limits note (carry into copy): email recovery is the security floor — the account is only as strong as the inbox (see [ADR-0017 §3](../../adr/0017-passwordless-passkey-authentication.md)). And recovery restores the **account shell**, not the E2EE biometric vault (separate iCloud-Keychain rail).
 
@@ -114,7 +114,7 @@ Independent of login: an optional toggle that runs `LAContext.evaluatePolicy(.de
 ## 7. iOS surface
 
 - **New** `PasskeyService` alongside [AuthService.swift](../../ios/MyClick/Backend/AuthService.swift), wrapping `ASAuthorizationPlatformPublicKeyCredentialProvider` for registration and assertion, talking to the four edge functions.
-- [SignInView.swift](../../ios/MyClick/Settings/SignInView.swift) reworked: **passkey** is the primary button; **email magic-link** demoted to "Sign in another way / recover". Password UI removed from the default path.
+- [SignInView.swift](../../ios/MyClick/Settings/SignInView.swift) reworked: **passkey** is the primary button; **email magic-link** demoted to "Sign in another way / recover". **Password UI and the `signInPassword` / `signUpPassword` paths are removed entirely** — no hidden password path remains (resolved 2026-06-26).
 - Associated-domains entitlement + AASA hosting ([§4](#4-relying-party-domain-aasa-entitlement)).
 - Settings: passkey-management view ([§5.5](#55-passkey-management)) and the optional app-lock toggle ([§5.6](#56-optional-app-open-lock)).
 - Reuse the existing session storage + `refreshAndProvision` ([AuthSessionModel.swift](../../ios/MyClick/Backend/AuthSessionModel.swift)) unchanged after the session is minted.
@@ -139,7 +139,7 @@ This is the single genuinely non-trivial integration point and the thing most li
 
 ## 10. Migration and the dev rig
 
-- **Pre-launch, cheap.** Existing email accounts are offered passkey enrolment on next sign-in; password-as-default is removed. No data migration — credentials are additive.
+- **Pre-launch, cheap.** Existing email accounts are offered passkey enrolment on next sign-in; the password path is **removed entirely** (no hidden fallback). No data migration — credentials are additive, and any password already set simply becomes unused/unreachable.
 - **Dev rig.** Passkeys are device/keychain-bound, which complicates `DevAccountSwitcher`'s shared-credential, many-accounts-on-one-phone model. Keep the **magic-link** path available for the rig; do passkey testing **per-device**. The two-user social-flow tests are unaffected (each account's Enclave keys are already distinct).
 
 ## 11. Slice plan
@@ -154,9 +154,11 @@ Tracer-bullet vertical slices, each independently shippable to staging:
 
 `PROTOCOL.md` section lands with Slice A/C (before the crypto-bearing code).
 
-## 12. Open questions to confirm at execution
+## 12. Resolved decisions
+
+All execution questions are now settled.
 
 1. ~~**RP domain.**~~ **Resolved 2026-06-26: `myclick.camera`** (already registered). This is the forever RP ID; it stays fixed even if marketing later fronts on a different domain.
 2. ~~**Session-mint mechanism.**~~ **Approach signed off 2026-06-26 (Carl):** proceed with the preference-ordered options in [§8](#8-the-one-fiddly-piece-minting-a-session-from-a-custom-factor), settling the exact method via the Slice-C spike against the then-current Supabase version.
-3. **Keep password at all, even hidden?** Default is to remove it; confirm we are not retaining a hidden password path for any edge case. *(Still open — set at Slice D.)*
-4. **Recovery hardening parameters** — cool-down length, notification channels — set at Slice D. *(Still open.)*
+3. ~~**Keep a password path?**~~ **Resolved 2026-06-26: no.** Password is removed entirely — not even a hidden path. The only ways in are a passkey or email magic-link (recovery). See [§2](#3-the-model-account-credential-recovery) and [§10](#10-migration-and-the-dev-rig).
+4. ~~**Recovery cooldown.**~~ **Resolved 2026-06-26: 6 hours.** When no passkey survives, magic-link recovery arms a new-passkey issuance behind a **6-hour cooldown** with notify-all-devices and a cancel/abort. See [§5.4](#54-recovery-lost-all-passkeys).
