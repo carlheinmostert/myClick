@@ -12,6 +12,6 @@ import Foundation
 enum BuildInfo {
     /// Auto-derived from the git commit count at build time so the running build is
     /// confirmable on-screen without anyone hand-bumping a constant.
-    static let number = 890
+    static let number = 891
     static var label: String { "build \(number)" }
 }

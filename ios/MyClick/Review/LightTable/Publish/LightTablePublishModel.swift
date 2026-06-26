@@ -98,6 +98,17 @@ final class LightTablePublishModel: ObservableObject {
     /// departs. Tunable on device.
     private let departureBeat: TimeInterval = 0.45
 
+    /// The progress at/above which all bytes are considered sent, so the glyph flips from the determinate
+    /// FILL to the indeterminate CHASE (awaiting the server ack). Not exactly 1.0 so a callback that lands a
+    /// hair short of 1 still trips the chase rather than stalling at a full-but-static border.
+    private let chaseThreshold: Double = 0.999
+
+    /// My Photos is a LOCAL Apple Photos save — no network, no real byte progress — so its travelling glyph
+    /// is paced by a SIMULATED ramp of this duration (seconds) purely for visual consistency with a stream
+    /// upload. CRITICAL: this paces the ANIMATION ONLY; it never simulates the OUTCOME. The real save runs in
+    /// parallel and the glyph departs only on its confirmed success (or freezes + errors on failure). Tunable.
+    private let myPhotosSimDuration: TimeInterval = 5
+
     /// Clicks already shown their one-time first-publish blast-radius confirm this session.
     private var confirmedClicks: Set<UUID> = []
 
@@ -223,25 +234,65 @@ final class LightTablePublishModel: ObservableObject {
         confirmedClicks.formUnion(firstTime)
 
         // Dispatch each armed Click as its OWN cancellable upload, so the flowing glyph can pace against real
-        // progress AND a grabbed-back glyph cancels just that upload. My Photos (the leak-boundary save) is a
-        // separate sequential step (it is not an upload — no glyph, no progress ring).
+        // progress AND a grabbed-back glyph cancels just that upload.
         for clickID in validClickTargets {
             startPublish(frame: frame, into: clickID, batch: batch, firstTime: firstTime.contains(clickID))
         }
 
+        // My Photos (the leak-boundary save) now gets the SAME travelling glyph + border-trace as a stream —
+        // but SIMULATED (it is a local Apple Photos save, no network, no real byte progress). The sim paces
+        // the animation; the REAL save outcome gates departure (see startMyPhotosSave).
         if savesToPhotos {
-            Task {
-                let ok = await saveToMyPhotos(frame.id)
-                if ok {
-                    flash("Saved to My Photos")
-                    Haptics.keepLanded()
-                } else {
-                    flash("Couldn't save to My Photos — nothing was written.")
-                    Haptics.cutTear()
-                }
-            }
+            startMyPhotosSave(frame: frame)
         }
         return true
+    }
+
+    /// My Photos travelling glyph (build 891): visually consistent with a stream upload, but the border-trace
+    /// is a SIMULATED 0→1 ramp over `myPhotosSimDuration` (no network, no real bytes). HONESTY: the ramp paces
+    /// the animation ONLY — it does NOT simulate the outcome. The real `saveToMyPhotos` runs in PARALLEL; the
+    /// glyph departs only after BOTH the full simulated travel has elapsed AND the save actually SUCCEEDED.
+    /// On a save FAILURE the sim aborts immediately → the glyph freezes + error badge + fail-loud, never
+    /// departs as if saved. There is NO chase (there is no server ack — the local save IS the completion).
+    private func startMyPhotosSave(frame: LightTableFrame) {
+        let band = myPhotosID
+        let glyphID = UUID()
+        flowing[band, default: []].append(LightTableFlowingGlyph(id: glyphID, frameID: frame.id))
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            // Kick the REAL save in parallel — it is fast/local, so it almost always finishes well before the
+            // simulated travel does. We await its TRUE result below to gate departure (never a fake success).
+            let saveResult = Task { await self.saveToMyPhotos(frame.id) }
+
+            // Pace the SIMULATED determinate border-trace 0→1 over the tunable duration. Stepped on a short
+            // tick so the border eases smoothly. If the real save has already FAILED, abort the ramp at once.
+            let steps = 60
+            let perStep = self.myPhotosSimDuration / Double(steps)
+            for s in 1...steps {
+                if Task.isCancelled { return }                 // caught back mid-travel → render already removed
+                if saveResult.isCancelled { break }
+                try? await Task.sleep(nanoseconds: UInt64(perStep * 1_000_000_000))
+                self.setSimProgress(glyphID, in: band, to: Double(s) / Double(steps))
+            }
+
+            // The simulated travel is done; now resolve on the REAL save outcome (already settled by now).
+            let ok = await saveResult.value
+            if ok {
+                self.setSimProgress(glyphID, in: band, to: 1)
+                self.markDelivered(glyphID, in: band, blob: nil)
+                self.flash("Saved to My Photos")
+                Haptics.keepLanded()
+                try? await Task.sleep(nanoseconds: UInt64(self.departureBeat * 1_000_000_000))
+                self.depart(glyphID, in: band)
+            } else {
+                // FAIL LOUD: the save did not write — freeze the glyph + error badge, never depart.
+                self.markFailed(glyphID, in: band)
+                self.flash("Couldn't save to My Photos — nothing was written.")
+                Haptics.cutTear()
+            }
+        }
+        attachTask(task, to: glyphID, in: band)
     }
 
     /// Launch one publish upload into `clickID`: spawn the glyph at the upstream edge, drive its drift/ring
@@ -310,18 +361,40 @@ final class LightTablePublishModel: ObservableObject {
 
     private func setProgress(_ glyphID: UUID, in band: UUID, to p: Double) {
         guard var glyphs = flowing[band], let i = glyphs.firstIndex(where: { $0.id == glyphID }) else { return }
-        guard glyphs[i].phase == .uploading else { return }   // frozen/delivered glyphs ignore late callbacks
+        guard glyphs[i].phase == .uploading else { return }   // frozen/delivered/chasing glyphs ignore late callbacks
+        glyphs[i].progress = min(max(p, glyphs[i].progress), 1)   // monotone
+        // All bytes are on the wire but the relay hasn't acked yet: enter the indeterminate CHASE so the
+        // honest send→confirm gap reads as "confirming", never STUCK. The full border stays at 1; the rack
+        // laps a brighter comet over it. The upload task is still in-flight (mid-await), so a catch can still
+        // cancel — we keep `.task`. `.delivered` / `.failed` resolve it; it never spins on a dead upload.
+        if glyphs[i].progress >= chaseThreshold {
+            glyphs[i].progress = 1
+            glyphs[i].phase = .chasing
+        }
+        flowing[band] = glyphs
+    }
+
+    /// Drive the SIMULATED My Photos border-trace (build 891). Like `setProgress` but it NEVER enters the
+    /// chase — a local save has no server ack to await, so the ramp just fills the determinate border. Stays
+    /// `.uploading` until the real-save outcome resolves it (`markDelivered` / `markFailed`). A frozen/failed
+    /// glyph ignores late ticks.
+    private func setSimProgress(_ glyphID: UUID, in band: UUID, to p: Double) {
+        guard var glyphs = flowing[band], let i = glyphs.firstIndex(where: { $0.id == glyphID }) else { return }
+        guard glyphs[i].phase == .uploading else { return }
         glyphs[i].progress = min(max(p, glyphs[i].progress), 1)   // monotone
         flowing[band] = glyphs
     }
 
-    private func markDelivered(_ glyphID: UUID, in band: UUID, blob: PublishedBlob) {
+    /// Mark a glyph delivered. `blob` is the relay's confirmed receipt for a STREAM upload (its BlobID +
+    /// CAS version become the durable Retract handle); it is `nil` for the My Photos LOCAL save, which has
+    /// no relay blob — a caught-in-the-departure-window My Photos glyph just clears its local render.
+    private func markDelivered(_ glyphID: UUID, in band: UUID, blob: PublishedBlob?) {
         guard var glyphs = flowing[band], let i = glyphs.firstIndex(where: { $0.id == glyphID }) else { return }
         glyphs[i].phase = .delivered
         glyphs[i].progress = 1
-        glyphs[i].blobID = blob.id
-        glyphs[i].version = blob.version
-        glyphs[i].task = nil   // on the server now — the in-band catch can no longer cancel the upload
+        glyphs[i].blobID = blob?.id
+        glyphs[i].version = blob?.version ?? 0
+        glyphs[i].task = nil   // settled — the in-band catch can no longer cancel
         flowing[band] = glyphs
     }
 
@@ -357,7 +430,9 @@ final class LightTablePublishModel: ObservableObject {
         let phase = live?.phase ?? glyph.phase
 
         switch phase {
-        case .uploading:
+        case .uploading, .chasing:
+            // Both are still in-flight (uploading bytes, or awaiting the ack mid-await): cancel the upload
+            // task — cooperative cancellation aborts it before the server commits, so nothing lands.
             live?.task?.cancel()                 // abort the in-flight upload — never reaches the server
             flowing[band]?.removeAll { $0.id == glyph.id }
             flash("Caught it — upload cancelled")
@@ -419,12 +494,15 @@ struct LightTablePublishBand: Identifiable, Equatable {
 // MARK: - LightTableFlowingGlyph — a published copy drifting across its band as it UPLOADS (the flowing river)
 //
 // The horizontal position across the band = REAL upload progress (INV-4), NOT a retention timer. It starts
-// at the upstream (left) edge as the upload begins and travels right as bytes upload; a progress ring fills
-// clockwise with the SAME value. The glyph departs (leaves the channel) ONLY on server ack (`.delivered`,
-// after the departure beat). A failed upload FREEZES the glyph where the bytes stopped (`.failed`) — it
-// never slides off. While `.uploading` the glyph holds its publish `Task` so a catch can cancel the upload.
+// at the upstream (left) edge as the upload begins and travels right as bytes upload; the photo's own border
+// traces clockwise with the SAME value. PHASES: `.uploading` (determinate FILL on real bytes) → `.chasing`
+// (all bytes sent, AWAITING the server ack — the full border stays drawn and a brighter comet laps the
+// perimeter so the honest send→confirm gap never reads as STUCK) → `.delivered` (server confirmed; departs
+// after the departure beat) OR `.failed` (frozen where the bytes stopped + error badge — never slides off,
+// that would falsely read as delivered). While `.uploading` the glyph holds its publish `Task` so a catch
+// can cancel the upload; `.chasing` still holds it (the upload task is mid-await, a catch still cancels).
 struct LightTableFlowingGlyph: Identifiable, Equatable {
-    enum Phase: Equatable { case uploading, delivered, failed }
+    enum Phase: Equatable { case uploading, chasing, delivered, failed }
 
     let id: UUID            // a local render handle (the server BlobID lands in `blobID` on delivery)
     let frameID: UUID

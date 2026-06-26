@@ -171,10 +171,11 @@ private struct PublishBand: View {
                         RiverGlyph(image: thumbnail(g.frameID),
                                    progress: g.progress,
                                    failed: g.phase == .failed,
+                                   chasing: g.phase == .chasing,
                                    side: PublishMetrics.glyph,
                                    onCatch: { onCatch(g) })
                             .offset(x: CGFloat(g.progress) * span)
-                            // Smoothly interpolate the offset/ring between real progress callbacks so the
+                            // Smoothly interpolate the offset/border between real progress callbacks so the
                             // motion reads as flow, never a stutter. A failed glyph freezes (no animation).
                             .animation(g.phase == .failed ? nil : .linear(duration: 0.18), value: g.progress)
                     }
@@ -286,10 +287,18 @@ struct IconFaceGlyph: View {
 // as the glyph's horizontal drift, fully closed as the glyph reaches the right edge. There is NO separate
 // progress circle. A FAILED upload freezes the partial border + tints the error badge so a stuck glyph reads
 // as "stuck", never delivered. An upward grab cancels the in-flight upload (the model decides cancel vs Retract).
+//
+// CHASE (build 891): once all bytes are sent but the server has NOT yet acked (`chasing`), the full border
+// stays drawn AND a brighter short COMET segment laps the perimeter continuously (an indeterminate "still
+// confirming" cue), driven by the rack's `TimelineView(.animation)` clock. On a fast link the lap is
+// imperceptibly brief; on a slow link it visibly laps — an honest reflection of the slower confirmation. The
+// chase is bounded strictly by the in-flight publish task: a server ack departs it, a failure freezes it.
 private struct RiverGlyph: View {
     let image: CGImage?
     let progress: Double
     let failed: Bool
+    /// Build 891: all bytes sent, AWAITING the server ack — render the looping comet over the full border.
+    let chasing: Bool
     let side: CGFloat
     let onCatch: () -> Void
     @State private var grab: CGSize = .zero
@@ -297,6 +306,10 @@ private struct RiverGlyph: View {
     /// The single corner radius for BOTH the glyph clip and the tracing progress border — they must match so
     /// the stroke sits exactly on the photo's own perimeter.
     private static let corner: CGFloat = 6
+    /// The chase comet: the fraction of the perimeter the bright highlight spans, and how many full laps it
+    /// runs per second. Short + brisk so it reads as a "confirming" pulse, not a second progress track.
+    private static let cometLength: Double = 0.22
+    private static let cometLapsPerSecond: Double = 0.85
 
     var body: some View {
         glyphImage
@@ -312,6 +325,8 @@ private struct RiverGlyph: View {
                     .stroke(failed ? StreamingTheme.Palette.alert : StreamingTheme.Palette.lit,
                             style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
             )
+            // The CHASE comet — only while awaiting the ack: a brighter short segment laps the full border.
+            .overlay { if chasing { chaseComet } }
             .overlay(alignment: .topTrailing) {
                 Image(systemName: failed ? "exclamationmark.triangle.fill" : "arrow.uturn.up")
                     .font(.system(size: 7, weight: .bold))
@@ -340,5 +355,29 @@ private struct RiverGlyph: View {
             // A neutral placeholder if the thumbnail isn't resolvable (never the raw original).
             StreamingTheme.Palette.panel2
         }
+    }
+
+    /// The looping chase comet: a brighter short arc of the SAME rounded-rect path that runs around the
+    /// perimeter, position = (now * laps) mod 1. Ride the rack's `TimelineView(.animation)` clock so it
+    /// loops without a stored timer. `trim` can't wrap past 1, so when the comet straddles the seam we draw
+    /// it as two arcs (tail before 1, head from 0). Brighter than the steady border; same accent family.
+    @ViewBuilder private var chaseComet: some View {
+        TimelineView(.animation) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            let head = (t * Self.cometLapsPerSecond).truncatingRemainder(dividingBy: 1)
+            let tailEnd = head + Self.cometLength
+            ZStack {
+                cometArc(from: head, to: min(tailEnd, 1))
+                if tailEnd > 1 { cometArc(from: 0, to: tailEnd - 1) }   // wrap across the seam
+            }
+        }
+    }
+
+    /// One bright arc of the glyph's own border path, trimmed `from`...`to`.
+    private func cometArc(from: Double, to: Double) -> some View {
+        RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
+            .trim(from: from, to: to)
+            .stroke(StreamingTheme.Palette.litBright,
+                    style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
     }
 }

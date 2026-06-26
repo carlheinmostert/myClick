@@ -27,6 +27,9 @@ public enum StreamingTheme {
         public static let hairline2 = Color.white.opacity(0.07)
         /// Armed / valid / target / unseen / selected — WHITE, never a colour.
         public static let lit       = Color.white.opacity(0.95)
+        /// A BRIGHTER white than `lit`, used for the publish-glyph chase comet (build 891) so the looping
+        /// "awaiting-ack" highlight reads above the steady border. Same accent family — still monochrome.
+        public static let litBright = Color.white
         /// The ONE colour: Shred (destroy). Reuses the Light Table laser red (Theme.swift `.chinagraph`).
         public static let shred     = Color(red: 225 / 255, green: 29 / 255, blue: 42 / 255)   // #E11D2A
 
