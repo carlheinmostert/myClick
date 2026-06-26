@@ -1,0 +1,31 @@
+# supabase/config.toml
+#
+# Supabase CLI project config. This file currently scopes ONE concern: the per-function
+# JWT-verification setting for the passkey edge functions (ADR-0017, passkey design spec §6).
+# It is intentionally minimal — the rest of the project (DB, auth, storage) is managed via the
+# dashboard / branches, not a full local stack. New [functions.*] blocks can be appended here.
+#
+# verify_jwt semantics:
+#   true  -> the platform rejects the request unless it carries a valid Supabase JWT. The
+#            function then resolves the caller via service-role auth.getUser(jwt).
+#   false -> the function is reachable WITHOUT a session. Used for the login pair, which by
+#            definition runs while the device is signed out. These functions still gate on a
+#            verified passkey assertion, so "no JWT" does not mean "no authentication".
+
+project_id = "myclick"
+
+# Registration runs on an EXISTING session (the user is signed in and adding a passkey), so
+# the JWT is required and the function reads the caller from it.
+[functions.passkey-register-begin]
+verify_jwt = true
+
+[functions.passkey-register-finish]
+verify_jwt = true
+
+# Login runs while signed OUT — the whole point is to obtain a session. JWT is NOT required;
+# the passkey assertion is the credential, and login-finish mints the session.
+[functions.passkey-login-begin]
+verify_jwt = false
+
+[functions.passkey-login-finish]
+verify_jwt = false
