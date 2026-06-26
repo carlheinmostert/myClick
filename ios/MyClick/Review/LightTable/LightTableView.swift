@@ -2594,8 +2594,13 @@ struct LightTableView: View {
         guard let f = current, let model = publishHost.model else { springBackVertical(); return }
         // INV-1: dispatch to the CURRENT sticky armed set; never re-derive arming at flick time (that bug
         // wiped the manual arm). The centred frame is already tracked via paging (onAppear / currentIndex).
-        _ = model.flickPublish(f)                // dispatch (or fail loud) — upload starts; photo stays
-        springBackVertical()                     // the photo stays on the table; spring the plate back to rest
+        // ARMED (returns true) → the model starts the build-898 TELEPORT (the photo drains into each armed
+        // lane's middle + the glyph reconstitutes there) and the relay/seal Tasks; UNARMED (false) → fail-loud
+        // inside the model. Either way the photo STAYS on the table (publish doesn't remove it), so the plate
+        // springs back to rest — the teleport's draining-photo visual is the overlay's job, independent of the
+        // plate. Device-only feel; Carl tunes the teleport on glass.
+        _ = model.flickPublish(f)
+        springBackVertical()
     }
 
     /// Reduce Motion is a quick cross-fade with no physics; either way the model move is identical.

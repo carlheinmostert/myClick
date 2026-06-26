@@ -59,6 +59,21 @@ struct PublishBandRack: View {
                     )
                 }
             }
+            // BUILD 898 — the TELEPORTER overlay. Spans the lanes VStack PLUS a tall channel zone rising above
+            // it (the photo drains from up there, the converging Matrix channel funnels down into each target
+            // lane's MIDDLE, where the glyph reconstitutes bottom-up). Active only while a teleport is running;
+            // a single TimelineView(.animation) Canvas, glyphs pre-resolved per frame for 60fps.
+            .overlay(alignment: .bottom) {
+                if let teleport = model.teleport {
+                    TeleportOverlay(teleport: teleport,
+                                    bands: bands,
+                                    laneHeight: PublishMetrics.bandHeight,
+                                    laneMiddleX: PublishMetrics.lanePadH + PublishMetrics.labelWidth
+                                        + (PublishMetrics.glyph / 2) + 14,
+                                    thumbnail: thumbnail)
+                        .allowsHitTesting(false)
+                }
+            }
 
             if model.isZeroClick(frame) {
                 // Fail-closed: a solo / Normal-Mode shot is un-publishable to a Click by construction.
@@ -170,25 +185,29 @@ private struct PublishBand: View {
             }
             .padding(.horizontal, PublishMetrics.lanePadH)
 
-            // (3) The per-photo upload glyph rides on TOP (unchanged): horizontal position = real progress.
-            //     It travels from just RIGHT of the floating name column to the lane's right edge, so it never
-            //     sits under the name. Half-glyph insets keep it fully on-lane at both ends.
+            // (3) The per-photo upload glyph rides on TOP. Build 898: it now ENTERS at the lane MIDDLE (the
+            //     teleporter reconstitutes it there), SITS there through sealing / uploading / chasing — the
+            //     border-trace + chase comet are on the glyph's own border, so they read in place — and on
+            //     DELIVERED flows off to the right edge as it departs. A TELEPORTING glyph is drawn by the
+            //     teleport overlay, so it is SKIPPED here until the teleport completes.
             GeometryReader { ch in
                 let half = PublishMetrics.glyph / 2
-                let startX = PublishMetrics.labelWidth + half
-                let endX = max(startX, ch.size.width - PublishMetrics.lanePadH - half)
-                ForEach(glyphs) { g in
+                let midX = PublishMetrics.labelWidth + 14 + half          // matches the overlay's laneMiddleX
+                let endX = max(midX, ch.size.width - PublishMetrics.lanePadH - half)
+                ForEach(glyphs.filter { !$0.teleporting }) { g in
+                    // Sit at the middle until delivered; on delivery glide off to the right as it departs.
+                    let x = g.phase == .delivered ? endX : midX
                     RiverGlyph(image: thumbnail(g.frameID),
                                progress: g.progress,
                                failed: g.phase == .failed,
                                // Build 897: the SEALING phase chases the SAME comet as awaiting-ack, so the
-                               // glyph is never static while the off-main seal runs. At rest at the start edge
-                               // (progress 0) the comet still laps the full border.
+                               // glyph is never static while the off-main seal runs.
                                chasing: g.phase == .chasing || g.phase == .sealing,
                                side: PublishMetrics.glyph,
                                onCatch: { onCatch(g) })
-                        .position(x: startX + CGFloat(g.progress) * (endX - startX), y: ch.size.height / 2)
-                        // Smoothly interpolate the offset/border between real progress callbacks. Frozen on fail.
+                        .position(x: x, y: ch.size.height / 2)
+                        // Ease the border fill between real progress callbacks; glide on departure. Frozen on fail.
+                        .animation(g.phase == .failed ? nil : .easeInOut(duration: 0.3), value: x)
                         .animation(g.phase == .failed ? nil : .linear(duration: 0.18), value: g.progress)
                 }
             }
@@ -477,5 +496,158 @@ private struct RiverGlyph: View {
             .trim(from: from, to: to)
             .stroke(StreamingTheme.Palette.litBright,
                     style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+    }
+}
+
+// MARK: - TeleportOverlay — the build-898 publish "teleporter" (the marquee animation)
+//
+// A downward armed flick CONSUMES the photo into the teleporter. One `p:0→1` (the model's `teleport.p`, eased
+// over `teleportDuration`) drives BOTH fronts in LOCK STEP (conservation of matter):
+//   - DRAIN: the flicked photo (its real thumbnail) sits at the TOP of a tall channel zone, clipped so only
+//     the TOP (1-p) fraction remains — the drain front rises from the photo BOTTOM to TOP as p grows, with a
+//     bright scan line at the front.
+//   - CHANNEL: a vertical "gravitational" Matrix rain falls DOWN from the drain front toward each target lane,
+//     FUNNELLING horizontally toward that lane's MIDDLE as it descends (the photo is wider than the glyph, so
+//     it converges to centre). Driven by the TimelineView clock; glyphs pre-resolved per frame for 60fps.
+//   - RECONSTITUTE: the destination glyph (same thumbnail, glyph-sized) reconstitutes BOTTOM-UP at each target
+//     lane's MIDDLE, revealed from its bottom up to fraction p in LOCK STEP with the drain (same p), with a
+//     bright scan line at the fill front + faint forming-glyphs above it.
+// MULTI-ARM: every armed lane reconstitutes synced to the SAME p (the channel branches to each). At p==1 the
+// model flips the glyphs non-teleporting and they take over their lanes (the 897 phase machine, in place).
+private struct TeleportOverlay: View {
+    let teleport: LightTableTeleport
+    let bands: [LightTablePublishBand]
+    let laneHeight: CGFloat
+    let laneMiddleX: CGFloat
+    let thumbnail: (UUID) -> CGImage?
+
+    // TUNABLE FEEL (Carl tunes on glass).
+    /// The tall channel zone rising ABOVE the lanes, where the photo drains + the rain falls.
+    private static let channelHeight: CGFloat = 150
+    /// The draining photo's on-screen size at the top of the channel.
+    private static let drainW: CGFloat = 92
+    private static let drainH: CGFloat = 60
+    /// The reconstituting destination glyph size (matches the lane glyph).
+    private static let glyph: CGFloat = 28
+    /// Channel rain density (vertical streams) + fall speed (pt/s) + horizontal funnel strength (0…1: how
+    /// strongly each stream converges to the lane middle by the time it lands) + scan-line brightness.
+    private static let rainStreams = 7
+    private static let rainSpeed: Double = 150
+    private static let funnelStrength: Double = 0.9
+    private static let scanBright: Double = 0.95
+    private static let cell: CGFloat = 13
+    private static let alphabet = Array("01ｱｲｳｴｵｶｷｸﾊﾋﾌ7F3A")
+
+    private var lanesHeight: CGFloat {
+        CGFloat(bands.count) * laneHeight + CGFloat(max(0, bands.count - 1))   // + 1px dividers
+    }
+
+    /// The y-centre of a target lane within THIS overlay (lanes occupy the bottom `lanesHeight`).
+    private func laneCenterY(forBand band: UUID) -> CGFloat? {
+        guard let idx = bands.firstIndex(where: { $0.id == band }) else { return nil }
+        return Self.channelHeight + CGFloat(idx) * (laneHeight + 1) + laneHeight / 2
+    }
+
+    var body: some View {
+        let p = teleport.p
+        let img = thumbnail(teleport.frameID)
+        // Target lane middles (x is fixed; y per lane). Skip any lane no longer present.
+        let targets: [CGPoint] = teleport.targetBandIDs.compactMap { id in
+            laneCenterY(forBand: id).map { CGPoint(x: laneMiddleX, y: $0) }
+        }
+
+        TimelineView(.animation) { timeline in
+            Canvas { ctx, size in
+                let now = timeline.date.timeIntervalSinceReferenceDate
+                let drainTopY: CGFloat = 6
+                // The drain FRONT rises from the photo bottom to its top as p grows: only the TOP (1-p) remains.
+                let visibleH = Self.drainH * CGFloat(1 - p)
+                let drainCenterX = laneMiddleX
+                let drainRect = CGRect(x: drainCenterX - Self.drainW / 2, y: drainTopY,
+                                       width: Self.drainW, height: visibleH)
+                let drainFrontY = drainTopY + visibleH
+
+                // (1) DRAIN — the remaining top fraction of the photo, with a bright scan line at the front.
+                if let img, visibleH > 1 {
+                    ctx.drawLayer { layer in
+                        layer.clip(to: Path(drainRect))
+                        // Draw the FULL photo positioned so its TOP aligns with drainTopY; the clip keeps the top.
+                        let full = CGRect(x: drainRect.minX, y: drainTopY, width: Self.drainW, height: Self.drainH)
+                        layer.draw(Image(decorative: img, scale: 1, orientation: .up), in: full)
+                    }
+                    var scan = Path()
+                    scan.move(to: CGPoint(x: drainRect.minX, y: drainFrontY))
+                    scan.addLine(to: CGPoint(x: drainRect.maxX, y: drainFrontY))
+                    ctx.stroke(scan, with: .color(.white.opacity(Self.scanBright)), lineWidth: 1.5)
+                }
+
+                // (2) CHANNEL — a vertical converging Matrix rain from the drain front down to each target lane.
+                //     Pre-resolve the glyphs once per frame; per-cell brightness via ctx.opacity (60fps).
+                let resolved: [GraphicsContext.ResolvedText] = Self.alphabet.map {
+                    ctx.resolve(Text(String($0)).font(.system(size: 11, design: .monospaced)).foregroundColor(.white))
+                }
+                for target in targets {
+                    let topY = drainFrontY
+                    let botY = target.y - Self.glyph / 2
+                    guard botY > topY else { continue }
+                    let span = botY - topY
+                    for s in 0..<Self.rainStreams {
+                        // Each stream starts spread across the photo width at the top and FUNNELS to the lane
+                        // middle by the bottom (convergence ∝ funnelStrength).
+                        let f = Self.rainStreams > 1 ? Double(s) / Double(Self.rainStreams - 1) : 0.5
+                        let startX = drainCenterX + CGFloat(f - 0.5) * Self.drainW
+                        // A per-stream phase so heads don't line up; head falls top→bottom on the clock.
+                        let phase = Double(s) * 0.37
+                        let headFrac = ((now * Self.rainSpeed / Double(span)) + phase).truncatingRemainder(dividingBy: 1)
+                        let glyphsDown = 5
+                        for k in 0..<glyphsDown {
+                            let gf = headFrac - Double(k) * (Double(Self.cell) / Double(span))
+                            guard gf >= 0, gf <= 1 else { continue }
+                            // Converge x toward the lane middle as it descends.
+                            let x = startX + (target.x - startX) * CGFloat(gf * Self.funnelStrength)
+                            let y = topY + CGFloat(gf) * span
+                            let alpha = max(0, (0.9 - Double(k) * 0.16)) * Double(0.4 + 0.6 * p)
+                            if alpha <= 0.02 { continue }
+                            let mut = Int(now * 7) + s * 13 + k * 5
+                            ctx.opacity = alpha
+                            ctx.draw(resolved[abs(mut) % resolved.count], at: CGPoint(x: x, y: y), anchor: .center)
+                        }
+                    }
+                    ctx.opacity = 1
+
+                    // (3) RECONSTITUTE — the destination glyph rebuilds BOTTOM-UP at the lane middle, revealed to
+                    //     fraction p (lock-synced to the drain), with a bright scan line + faint forming glyphs above.
+                    let gRect = CGRect(x: target.x - Self.glyph / 2, y: target.y - Self.glyph / 2,
+                                       width: Self.glyph, height: Self.glyph)
+                    let fillH = Self.glyph * CGFloat(p)
+                    if let img, fillH > 0.5 {
+                        let revealed = CGRect(x: gRect.minX, y: gRect.maxY - fillH, width: Self.glyph, height: fillH)
+                        ctx.drawLayer { layer in
+                            layer.clip(to: Path(roundedRect: revealed, cornerRadius: 6 * min(1, p)))
+                            layer.draw(Image(decorative: img, scale: 1, orientation: .up), in: gRect)
+                        }
+                        var scan = Path()
+                        let fy = gRect.maxY - fillH
+                        scan.move(to: CGPoint(x: gRect.minX, y: fy))
+                        scan.addLine(to: CGPoint(x: gRect.maxX, y: fy))
+                        ctx.stroke(scan, with: .color(.white.opacity(Self.scanBright)), lineWidth: 1.5)
+                        // Faint forming-glyphs ABOVE the fill front (the part not yet solid).
+                        let aboveTop = gRect.minY
+                        var yy = fy - Self.cell
+                        var ki = 0
+                        while yy > aboveTop {
+                            let mut = Int(now * 9) + ki * 7
+                            ctx.opacity = 0.28
+                            ctx.draw(resolved[abs(mut) % resolved.count],
+                                     at: CGPoint(x: gRect.midX, y: yy), anchor: .center)
+                            yy -= Self.cell; ki += 1
+                        }
+                        ctx.opacity = 1
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.channelHeight + lanesHeight)
     }
 }

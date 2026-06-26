@@ -88,6 +88,11 @@ final class LightTablePublishModel: ObservableObject {
     /// A one-shot bump on a rejected flick (nothing armed-and-valid), so the view can pulse the bands once.
     @Published private(set) var rejectionPulse: Int = 0
 
+    /// Build 898: the ACTIVE teleport drive (nil when no publish is teleporting in). The rack's teleport
+    /// overlay reads its `p` (lock-sync drain/rebuild) + `frameID` + `targetBandIDs`. One at a time: a new
+    /// armed flick replaces it (its own glyphs are freshly spawned `teleporting`).
+    @Published private(set) var teleport: LightTableTeleport?
+
     // MARK: Constants
 
     /// The My Photos pseudo-band id (not a Click; the one band that saves to Apple Photos — the leak boundary).
@@ -110,10 +115,20 @@ final class LightTablePublishModel: ObservableObject {
     /// parallel and the glyph departs only on its confirmed success (or freezes + errors on failure). Tunable.
     private let myPhotosSimDuration: TimeInterval = 5
 
+    /// Build 898: the publish TELEPORT entry duration (seconds). The drain + converging channel + bottom-up
+    /// reconstitution all run off one `p:0→1` over this window, then the glyph hands off to the live 897 phase
+    /// machine at the lane middle. First-cut feel — Carl tunes on glass. (The relay/seal Task runs in parallel,
+    /// so by the time this ends the seal may be done + bytes flowing; the handoff shows the correct live phase.)
+    private let teleportDuration: TimeInterval = 1.3
+
     /// Clicks already shown their one-time first-publish blast-radius confirm this session.
     private var confirmedClicks: Set<UUID> = []
 
     private var flashTask: Task<Void, Never>?
+
+    /// Build 898: the running teleport drive (the `p:0→1` ticker). Cancelled + replaced when a new armed flick
+    /// teleports in, so two flicks never fight over `teleport`.
+    private var teleportTask: Task<Void, Never>?
 
     init(relay: StreamRelayApiClient,
          clickName: @escaping (UUID) -> String,
@@ -236,7 +251,8 @@ final class LightTablePublishModel: ObservableObject {
         confirmedClicks.formUnion(firstTime)
 
         // Dispatch each armed Click as its OWN cancellable upload, so the flowing glyph can pace against real
-        // progress AND a grabbed-back glyph cancels just that upload.
+        // progress AND a grabbed-back glyph cancels just that upload. The glyph spawns TELEPORTING (build 898):
+        // the relay/seal Task starts now (off-main seal), while the teleport entry animation runs over it.
         for clickID in validClickTargets {
             startPublish(frame: frame, into: clickID, batch: batch, firstTime: firstTime.contains(clickID))
         }
@@ -247,7 +263,49 @@ final class LightTablePublishModel: ObservableObject {
         if savesToPhotos {
             startMyPhotosSave(frame: frame)
         }
+
+        // Build 898: drive the TELEPORT entry — the photo drains into each armed lane's middle, lock-synced to
+        // the bottom-up reconstitution of the glyph there. Targets = every armed destination (Click lanes +
+        // My Photos if armed). At p==1 the glyphs flip non-teleporting and take over in their lanes.
+        let targets = validClickTargets + (savesToPhotos ? [myPhotosID] : [])
+        startTeleport(frameID: frame.id, targetBandIDs: targets)
         return true
+    }
+
+    /// Build 898: drive the publish teleport — one `p:0→1` over `teleportDuration` that BOTH the photo drain
+    /// and the per-lane bottom-up reconstitution read (lock-sync). At completion, clear the drive and flip
+    /// every still-teleporting glyph for this frame to non-teleporting so it appears at its lane middle and
+    /// picks up the live 897 phase. A NEW armed flick replaces an in-flight teleport (its glyphs are fresh).
+    private func startTeleport(frameID: UUID, targetBandIDs: [UUID]) {
+        teleportTask?.cancel()
+        teleport = LightTableTeleport(id: UUID(), frameID: frameID, targetBandIDs: targetBandIDs, p: 0)
+        teleportTask = Task { [weak self] in
+            guard let self else { return }
+            let steps = 64
+            let perStep = self.teleportDuration / Double(steps)
+            for s in 1...steps {
+                if Task.isCancelled { return }
+                try? await Task.sleep(nanoseconds: UInt64(perStep * 1_000_000_000))
+                self.advanceTeleport(to: Double(s) / Double(steps))
+            }
+            self.finishTeleport(frameID: frameID)
+        }
+    }
+
+    private func advanceTeleport(to p: Double) {
+        guard var t = teleport else { return }
+        t.p = min(max(p, t.p), 1)
+        teleport = t
+    }
+
+    /// Teleport done: drop the drive and reveal every still-teleporting glyph for this frame AT its lane middle.
+    private func finishTeleport(frameID: UUID) {
+        teleport = nil
+        for (band, glyphs) in flowing {
+            for (i, g) in glyphs.enumerated() where g.frameID == frameID && g.teleporting {
+                flowing[band]?[i].teleporting = false
+            }
+        }
     }
 
     /// My Photos travelling glyph (build 891): visually consistent with a stream upload, but the border-trace
@@ -259,7 +317,10 @@ final class LightTablePublishModel: ObservableObject {
     private func startMyPhotosSave(frame: LightTableFrame) {
         let band = myPhotosID
         let glyphID = UUID()
-        flowing[band, default: []].append(LightTableFlowingGlyph(id: glyphID, frameID: frame.id))
+        // TELEPORTING (build 898): same teleport entry as a stream lane — lands mid-lane, then its existing 5s
+        // simulated fill → depart-on-real-save takes over (no relay seal/chase). The sim ramp runs underneath;
+        // when the teleport reveals the glyph it is already partway through its fill (consistent, not restarted).
+        flowing[band, default: []].append(LightTableFlowingGlyph(id: glyphID, frameID: frame.id, teleporting: true))
 
         let task = Task { [weak self] in
             guard let self else { return }
@@ -305,7 +366,9 @@ final class LightTablePublishModel: ObservableObject {
         // Spawn IMMEDIATELY on the flick in `.sealing` (build 897): the off-main seal runs while the glyph
         // chases the comet, so it is never static during sealing. The first real onProgress byte flips it to
         // `.uploading` (the determinate fill). This is why the seal is off the main actor — so this animates.
-        let glyph = LightTableFlowingGlyph(id: glyphID, frameID: frame.id, phase: .sealing)
+        // TELEPORTING (build 898): the teleport overlay draws the glyph reconstituting at the lane middle until
+        // the teleport completes; the lane traveler render skips it until then. The seal runs underneath.
+        let glyph = LightTableFlowingGlyph(id: glyphID, frameID: frame.id, phase: .sealing, teleporting: true)
         flowing[clickID, default: []].append(glyph)
 
         let task = Task { [weak self] in
@@ -530,6 +593,12 @@ struct LightTableFlowingGlyph: Identifiable, Equatable {
     var blobID: UUID? = nil
     /// The CAS version to echo on a Retract (`StreamBlob.version`).
     var version: Int = 0
+    /// Build 898: TRUE while the TELEPORT entry animation is running. The teleport overlay draws the glyph
+    /// (reconstituting bottom-up at the lane middle); the lane's normal traveler render SKIPS it until the
+    /// teleport completes, at which point this flips false and the glyph appears AT THE LANE MIDDLE and picks
+    /// up the live 897 phase (sealing/uploading/chasing/…) in place. The relay/seal Task started at the flick,
+    /// so by teleport's end the live phase is already correct — the teleport never restarts the seal.
+    var teleporting: Bool = false
     /// The in-flight upload task (present only while `.uploading`) so a catch can abort the upload. Excluded
     /// from `Equatable` (a `Task` isn't `Equatable`; identity + phase + progress define UI equality).
     var task: Task<Void, Never>? = nil
@@ -537,5 +606,23 @@ struct LightTableFlowingGlyph: Identifiable, Equatable {
     static func == (lhs: LightTableFlowingGlyph, rhs: LightTableFlowingGlyph) -> Bool {
         lhs.id == rhs.id && lhs.frameID == rhs.frameID && lhs.progress == rhs.progress
             && lhs.phase == rhs.phase && lhs.blobID == rhs.blobID && lhs.version == rhs.version
+            && lhs.teleporting == rhs.teleporting
     }
+}
+
+// MARK: - LightTableTeleport — the build-898 publish "teleporter" drive state (one active at a time)
+//
+// A downward armed flick CONSUMES the photo into the teleporter: the flicked photo DRAINS bottom-up while a
+// vertical converging Matrix channel funnels it down into each armed lane's MIDDLE, where the destination glyph
+// RECONSTITUTES bottom-up in LOCK STEP (photo-drained-fraction == glyph-rebuilt-fraction == `p`). One `p:0→1`
+// over `teleportDuration` drives BOTH fronts. The glyphs already exist (spawned `teleporting=true` at the
+// flick, their relay/seal Tasks already running); at `p==1` they flip to non-teleporting and take over in their
+// lanes. The view reads `frameID` (for the draining thumbnail) + `targetBandIDs` (which lanes reconstitute).
+struct LightTableTeleport: Equatable {
+    let id: UUID
+    let frameID: UUID
+    /// The armed destination lanes the photo teleports INTO (Click lanes + optionally My Photos).
+    let targetBandIDs: [UUID]
+    /// The lock-sync drive: 0 = photo intact / nothing rebuilt; 1 = photo fully drained / glyph fully formed.
+    var p: Double = 0
 }
