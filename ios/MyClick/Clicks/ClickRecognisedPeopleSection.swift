@@ -32,6 +32,12 @@ struct ClickRecognisedPeopleRow: View {
     /// Whether the viewer is an admin — gates the inline approval queue + its attention badge. A non-admin
     /// sees the recognised people but not the pending opt-ins (only an admin can approve them).
     let isAdmin: Bool
+    /// Called after a successful approve / reject of an opt-in so the host (`ClickDetailView`) can refresh
+    /// the HUB's server-blind owed-action counts (`ActionableCountsModel`) — the single source the My Clicks
+    /// per-row badge, the My Clicks button badge, and the top pill total all read. Without this, approving
+    /// an opt-in cleared only this screen's local attention badge and left a stale count up the hierarchy
+    /// until a full reload. Mirrors how `ClickMembersRow` already propagates its admit/reject.
+    var onChanged: () -> Void = {}
 
     @StateObject private var model: ClickRecognisedPeopleModel
     /// The approval queue for this Click — owned here so the pending count drives the row's attention
@@ -40,13 +46,15 @@ struct ClickRecognisedPeopleRow: View {
     @StateObject private var pendingModel: PendingApprovalsModel
 
     init(clickID: UUID, clickName: String, accountID: UUID?,
-         enrolledChildren: @escaping () -> [EnrolledPerson], isActiveMember: Bool, isAdmin: Bool) {
+         enrolledChildren: @escaping () -> [EnrolledPerson], isActiveMember: Bool, isAdmin: Bool,
+         onChanged: @escaping () -> Void = {}) {
         self.clickID = clickID
         self.clickName = clickName
         self.accountID = accountID
         self.enrolledChildren = enrolledChildren
         self.isActiveMember = isActiveMember
         self.isAdmin = isAdmin
+        self.onChanged = onChanged
         _model = StateObject(wrappedValue: ClickRecognisedPeopleModel(clickID: clickID))
         _pendingModel = StateObject(wrappedValue: PendingApprovalsModel(clickID: clickID))
     }
@@ -56,13 +64,15 @@ struct ClickRecognisedPeopleRow: View {
     /// seeded by a fake so a camera-less rig can render the row + drill-in, including the inline pending rows.
     init(clickID: UUID, clickName: String, accountID: UUID?,
          enrolledChildren: @escaping () -> [EnrolledPerson], isActiveMember: Bool, isAdmin: Bool,
-         model: ClickRecognisedPeopleModel, pendingModel: PendingApprovalsModel? = nil) {
+         model: ClickRecognisedPeopleModel, pendingModel: PendingApprovalsModel? = nil,
+         onChanged: @escaping () -> Void = {}) {
         self.clickID = clickID
         self.clickName = clickName
         self.accountID = accountID
         self.enrolledChildren = enrolledChildren
         self.isActiveMember = isActiveMember
         self.isAdmin = isAdmin
+        self.onChanged = onChanged
         _model = StateObject(wrappedValue: model)
         _pendingModel = StateObject(wrappedValue: pendingModel ?? PendingApprovalsModel(clickID: clickID))
     }
@@ -86,7 +96,7 @@ struct ClickRecognisedPeopleRow: View {
             ClickRecognisedPeopleSubscreen(
                 clickID: clickID, clickName: clickName, accountID: accountID,
                 enrolledChildren: enrolledChildren, isActiveMember: isActiveMember, isAdmin: isAdmin,
-                model: model, pendingModel: pendingModel)
+                model: model, pendingModel: pendingModel, onChanged: onChanged)
         }
         .task { await model.load() }
         // Load the approval queue too (admin-only — a non-admin gets an empty list), so the badge is live.
@@ -104,6 +114,10 @@ struct ClickRecognisedPeopleSubscreen: View {
     let isActiveMember: Bool
     /// Whether the viewer is an admin — gates the inline approval queue (only an admin can approve opt-ins).
     var isAdmin: Bool = false
+    /// Called after a successful approve / reject so the host (`ClickDetailView`) can refresh the hub's
+    /// server-blind owed-action counts — clearing the per-Click row badge, the My Clicks button badge, and
+    /// the top pill total all the way up the hierarchy, not just this screen's local attention badge.
+    var onChanged: () -> Void = {}
 
     @ObservedObject var model: ClickRecognisedPeopleModel
     /// The approval queue — opt-ins waiting for approval, rendered at the TOP of the list (the old
@@ -117,13 +131,15 @@ struct ClickRecognisedPeopleSubscreen: View {
 
     init(clickID: UUID, clickName: String, accountID: UUID?,
          enrolledChildren: @escaping () -> [EnrolledPerson], isActiveMember: Bool, isAdmin: Bool = false,
-         model: ClickRecognisedPeopleModel, pendingModel: PendingApprovalsModel? = nil) {
+         model: ClickRecognisedPeopleModel, pendingModel: PendingApprovalsModel? = nil,
+         onChanged: @escaping () -> Void = {}) {
         self.clickID = clickID
         self.clickName = clickName
         self.accountID = accountID
         self.enrolledChildren = enrolledChildren
         self.isActiveMember = isActiveMember
         self.isAdmin = isAdmin
+        self.onChanged = onChanged
         self._model = ObservedObject(wrappedValue: model)
         self._pendingModel = ObservedObject(wrappedValue: pendingModel ?? PendingApprovalsModel(clickID: clickID))
     }
@@ -156,11 +172,17 @@ struct ClickRecognisedPeopleSubscreen: View {
                 if case .loaded(let pendingRows) = pendingModel.state, !pendingRows.isEmpty {
                     Section {
                         ForEach(pendingRows, id: \.optinID) { row in
-                            // After Approve/Reject, reload BOTH lists so the person moves immediately:
+                            // After Approve/Reject, reload BOTH local lists so the person moves immediately:
                             // `model` (the recognised list) picks the newly-approved person up, and
-                            // `pendingModel` drops the row + updates the shared attention-badge count.
+                            // `pendingModel` drops the row + updates the shared attention-badge count. Then
+                            // propagate `onChanged` so the HUB's owed-action count refreshes too — without it
+                            // the per-Click row badge, the My Clicks button badge, and the top pill stay stale
+                            // until a full reload.
                             PendingApprovalApprovalRow(model: pendingModel, row: row,
-                                onChanged: { Task { await model.load(); await pendingModel.load() } })
+                                onChanged: {
+                                    Task { await model.load(); await pendingModel.load() }
+                                    onChanged()
+                                })
                         }
                     } header: {
                         Text("Waiting for approval")

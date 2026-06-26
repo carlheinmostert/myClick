@@ -90,22 +90,23 @@ struct PendingApprovalApprovalRow: View {
 
     var body: some View {
         let isWorkingThis = model.working == row.optinID
-        // Same two-line layout as the pending-member row: name + "asked to join" full-width on top, the
-        // actions on their own row below as plain text buttons (Approve = blue action accent, Reject =
-        // destructive red). No filled pills, no mid-word wrapping.
-        VStack(alignment: .leading, spacing: 8) {
+        // Name block on the leading edge, the Reject / Approve actions on the trailing edge VERTICALLY
+        // CENTERED against it (`.center` alignment) so the buttons sit at the row's mid-height whether the
+        // name block is one line or two — not pinned to the top or bottom. Plain text buttons (Approve = blue
+        // action accent, Reject = destructive red); no filled pills, no mid-word wrapping (the name keeps the
+        // leading width up to the buttons).
+        HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 // The person's name is E2EE at rest; the model decrypts it on-device. Fail-closed to a
                 // neutral placeholder (never "child" — a recognised person isn't always a child).
                 Text(model.displayName(forOptin: row.optinID) ?? "Name not set yet").font(.body).foregroundStyle(.primary)
                 Text("Asked to join").font(.caption).foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(spacing: 24) {
-                Spacer()
-                if isWorkingThis {
-                    ProgressView()
-                } else {
+            Spacer(minLength: 12)
+            if isWorkingThis {
+                ProgressView()
+            } else {
+                HStack(spacing: 24) {
                     Button("Reject", role: .destructive) {
                         Task { await model.reject(row.optinID); if model.actionFailure == nil { onChanged() } }
                     }
