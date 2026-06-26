@@ -297,29 +297,29 @@ private struct MatrixFlow: View {
     }
 }
 
-// MARK: - CoverageChip — "[N <face>]" (INV-7): the count then the app-icon face glyph, inside the brackets
+// MARK: - CoverageChip — the free-standing "N face" coverage indicator beside the Click name
+//
+// Build 894: NO box — no container, background, or border. NO brackets. Just a big, bold count immediately
+// followed by the app-icon face glyph, standing on their own beside the name. The functional colour rides on
+// the NUMBER + GLYPH themselves (there is no box to carry it): RED armed-but-empty (advisory — still
+// publishes), GREEN unarmed candidate, else neutral secondary. The bigger coloured count+face is the eye-catch
+// next to the normal-size monochrome name.
 
 private struct CoverageChip: View {
     let count: Int
-    /// Build 890: the chip now carries the band's ENTIRE red/green functional signal — RED (armed-but-empty
-    /// advisory), GREEN (unarmed candidate), else neutral secondary. Applied to the count, the face glyph,
-    /// AND the border, so the whole chip reads as the one coloured element while the Click name stays grey.
+    /// RED (armed-but-empty advisory), GREEN (unarmed candidate), else neutral secondary — applied to BOTH
+    /// the count text and the face glyph stroke/fill.
     let colour: Color
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 3) {
             Text("\(count)")
-                .font(.system(size: 10, weight: .semibold, design: .rounded))
+                .font(.system(size: 17, weight: .bold, design: .rounded))
                 .foregroundStyle(colour)
             IconFaceGlyph()
-                .frame(width: 11, height: 11)
+                .frame(width: 16, height: 16)
                 .foregroundStyle(colour)
         }
-        .padding(.horizontal, 5).padding(.vertical, 1)
-        .overlay(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .stroke(colour, lineWidth: 1)
-        )
         .accessibilityLabel("\(count) recognised")
     }
 }
