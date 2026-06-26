@@ -145,11 +145,6 @@ struct ViewfinderView: View {
         return scene?.keyWindow?.bounds.size ?? UIScreen.main.bounds.size
     }
 
-    /// TEMP-VFWIDTH-DEBUG: the raw width the ROOT `.ignoresSafeArea()` GeometryReader reports, captured so the
-    /// always-visible top-left readout can show it alongside `trueScreenSize` and `deviceScreenSize` — i.e. prove
-    /// on a single screenshot which sources are inflated on this device. Remove with the readout overlay below.
-    @State private var rootReaderWidth: CGFloat = 0
-
     /// The shutter button — identical internals in both layouts. Factored out so the portrait bottom
     /// bar and the landscape trailing bar share it.
     @ViewBuilder private var shutterButton: some View {
@@ -570,13 +565,9 @@ struct ViewfinderView: View {
                             .onAppear {
                                 deviceSafeArea = proxy.safeAreaInsets
                                 deviceScreenSize = proxy.size
-                                rootReaderWidth = proxy.size.width   // TEMP-VFWIDTH-DEBUG
                             }
                             .onChange(of: proxy.safeAreaInsets) { _, new in deviceSafeArea = new }
-                            .onChange(of: proxy.size) { _, new in
-                                deviceScreenSize = new
-                                rootReaderWidth = new.width   // TEMP-VFWIDTH-DEBUG
-                            }
+                            .onChange(of: proxy.size) { _, new in deviceScreenSize = new }
                     }
                     .ignoresSafeArea()
                 )
@@ -847,24 +838,6 @@ struct ViewfinderView: View {
                 .frame(width: trueScreenSize.width)
                 .padding(.top, 8)
             }
-        }
-        // TEMP-VFWIDTH-DEBUG: an ALWAYS-VISIBLE width readout in the unclipped top-LEFT corner (the right edge is
-        // the clipped one we're diagnosing, so it cannot live there; Settings is unreachable while the controls
-        // clip, so it cannot be toggle-gated). Proves on a single screenshot which width sources are inflated on
-        // iPhone 17 Pro / iOS 26.5.1: `true` is the key-window width we now anchor to, `root` is the root
-        // `.ignoresSafeArea()` GeometryReader width (what `deviceScreenSize` was), `dev` is the captured
-        // `deviceScreenSize`. If true ≈ visible glass while root/dev are ~45% larger, the inflation is confirmed
-        // and the new true-width anchoring is the right fix. Sits BELOW the dev camera/orientation diagnostics
-        // (top 8 / 36) at top 64 so it never collides. Non-hit-testing. REMOVE this whole overlay + its capture
-        // state once Carl confirms the right-edge controls are reachable.
-        .overlay(alignment: .topLeading) {
-            Text("W true:\(Int(trueScreenSize.width)) root:\(Int(rootReaderWidth)) dev:\(Int(deviceScreenSize.width))")
-                .font(.system(size: 10, weight: .regular, design: .monospaced))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 6).padding(.vertical, 3)
-                .background(.black.opacity(0.6), in: Capsule())
-                .padding(.leading, 14).padding(.top, 64)
-                .allowsHitTesting(false)
         }
         // THE TRANSIENT FAIL-CLOSED BANNER (Slice 3 → Slice 4). The thin top capsule carries the PLACE-bound
         // outcomes with no in-app fix (`.outOfPremises`, `.premisesUnavailable`): a loud, non-blocking,
