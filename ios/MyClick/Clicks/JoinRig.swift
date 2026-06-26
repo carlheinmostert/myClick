@@ -86,12 +86,12 @@ struct InviteSectionRig: View {
     }
 }
 
-/// THE PENDING-MEMBERS VISUAL RIG. Mounts the REAL `PendingMembersSection` (the admin admit queue)
-/// for a school Click with two pending accounts already seeded, so the "Pending members" list +
-/// per-row "Admit" renders camera-less — without the live `list_pending_members` / `admit_member`
-/// (migration 0017 lives on the Supabase *staging* branch; production lacks it). Tapping "Admit"
-/// runs the REAL distribute-then-admit orchestration against in-memory fakes that succeed, so the
-/// row drops out. Gated by `-PendingMembersRig`; DEBUG-only.
+/// THE PENDING-MEMBERS VISUAL RIG. Mounts the REAL `PendingMembersSubscreen` (the admin admit queue,
+/// which in the app renders inline at the top of the Members list) for a school Click with two pending
+/// accounts already seeded, so the per-row "Approve" / "Reject" renders camera-less — without the live
+/// `list_pending_members` / `admit_member` (migration 0017 lives on the Supabase *staging* branch;
+/// production lacks it). Tapping "Approve" runs the REAL distribute-then-admit orchestration against
+/// in-memory fakes that succeed, so the row drops out. Gated by `-PendingMembersRig`; DEBUG-only.
 struct PendingMembersRig: View {
     static var isActive: Bool {
         ProcessInfo.processInfo.arguments.contains("-PendingMembersRig")
