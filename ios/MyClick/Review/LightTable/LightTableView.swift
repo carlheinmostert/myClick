@@ -426,6 +426,11 @@ struct LightTableView: View {
     /// indicator + the peg headroom). Matches the line's own bottom padding + thumb half-height so the overlay
     /// launches from where the pegged print actually hangs. Tunable on device.
     private let takeBackLineInset: CGFloat = 66
+    /// INV-6: how far the whole film strip (and, with it, the shred-laser curtain) is lifted up from its
+    /// safe-area-balanced centre, to clear room at the bottom for the streams dock. The strip and the laser
+    /// curtain share this lift (both derive from the same centred frame), so the cut geometry stays
+    /// self-consistent. First-pass — Carl tunes it on device.
+    private static let stripLiftForStreams: CGFloat = 70
     /// The overlay's starting scale — the print is a small pegged thumbnail on the line, growing to a full plate
     /// (1.0) as it rises into the gap. ~0.2 reads as the line thumb's footprint against the plate. Tunable.
     private let takeBackStartScale: CGFloat = 0.2
@@ -836,7 +841,11 @@ struct LightTableView: View {
             // than the bottom), so the film roll is balanced on the actual glass. Shared by the strip, the
             // hint, AND the laser curtain so they all sit in the SAME centred local frame the cut geometry
             // (`beamYLocal`) is computed in.
-            let centreOffset = (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2
+            // INV-6: LIFT the whole strip up by `stripLiftForStreams` so the shred lasers ride higher (the
+            // beam y is derived from this same frame) AND the bottom clears for the streams dock. Because the
+            // strip and the laser curtain share this offset, they move up together — the cut geometry stays
+            // self-consistent.
+            let centreOffset = (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2 - Self.stripLiftForStreams
             ZStack {
                 FrostedViewfinderBackdrop(frame: liveFrame)
                     // Switch-on beat 1 / switch-off beat 3: the backlit glass ramps in first (the empty room
@@ -1169,7 +1178,8 @@ struct LightTableView: View {
                                     frame: current,
                                     thumbnail: { session.thumbnail(of: $0) })
                         .opacity(roomLit ? 1 : 0)
-                        .padding(.bottom, 24)
+                        // INV-6: dock the streams HARD to the bottom of the screen (was a 24pt bottom inset).
+                        // The rack's own internal bottom padding keeps it clear of the home indicator.
                         .accessibilityIdentifier("lt-publish-band-rack")
                 }
             }
@@ -1722,8 +1732,11 @@ struct LightTableView: View {
                                 onCutCurrent: { cutCurrentFromLoupe() },
                                 // §13 — the SAME Publish band rack the strip mounts, shown along the loupe's
                                 // bottom edge so the "one large photo" surface has its destination bands.
+                                // INV-5: HIDDEN from the FIRST zoom step (level-1, the double-tap) onward —
+                                // any zoom above fit (`loupeZoom > 1`) is the EDITING posture, not a publish
+                                // surface, so the streams rack drops away. It returns at fit.
                                 bottomBandRack: {
-                                    if let model = publishHost.model {
+                                    if let model = publishHost.model, loupeZoom <= 1 {
                                         AnyView(PublishBandRack(model: model,
                                                                 frame: frame,
                                                                 thumbnail: { session.thumbnail(of: $0) }))
@@ -1740,7 +1753,9 @@ struct LightTableView: View {
     /// the tied bands + shows "Pick a stream to publish to"). DEVICE-ONLY-TRUTH: the swipe feel is first-pass.
     private func keepCurrentFromLoupe() {
         guard let f = current, let model = publishHost.model else { return }
-        model.setCurrentFrame(f)
+        // INV-1: the flick dispatches to the CURRENT sticky armed set. Do NOT call setCurrentFrame here —
+        // that used to re-derive arming and wiped any manual arm at flick time. setCurrentFrame is driven
+        // purely by paging (onAppear / currentIndex), so the centred frame is already tracked.
         _ = model.flickPublish(f)
         // Stay on this photo — Publish keeps it on the table. (Full-zoom suppression is owned by the loupe's
         // own gesture path; this handler only fires for a decisive swipe at fit.)
@@ -2565,8 +2580,9 @@ struct LightTableView: View {
     /// intermediate moves, the documented SwiftUI-drag gotcha — so this gesture is verifiable on device only.)
     private func publishCurrentFromStrip() {
         guard let f = current, let model = publishHost.model else { springBackVertical(); return }
-        model.setCurrentFrame(f)                 // ensure the armed set matches the centred photo
-        _ = model.flickPublish(f)                // dispatch (or fail loud) — instant landing; photo stays
+        // INV-1: dispatch to the CURRENT sticky armed set; never re-derive arming at flick time (that bug
+        // wiped the manual arm). The centred frame is already tracked via paging (onAppear / currentIndex).
+        _ = model.flickPublish(f)                // dispatch (or fail loud) — upload starts; photo stays
         springBackVertical()                     // the photo stays on the table; spring the plate back to rest
     }
 

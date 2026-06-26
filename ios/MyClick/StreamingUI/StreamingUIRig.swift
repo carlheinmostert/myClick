@@ -289,7 +289,7 @@ enum StreamingPublishProbe {
 
             // 4. Drive the REAL publish path (seal → upload ciphertext → publish_stream_blob).
             let blob = try await api.publishStreamBlob(
-                capture: capture, into: clickID, publishBatchID: UUID())
+                capture: capture, into: clickID, publishBatchID: UUID(), onProgress: nil)
             print("[PublishProbe] PUBLISHED blob id=\(blob.id) click=\(blob.clickID) expires=\(blob.expiresAt)")
             return blob.id
         } catch {

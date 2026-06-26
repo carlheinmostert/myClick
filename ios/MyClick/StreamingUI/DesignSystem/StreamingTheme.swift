@@ -29,6 +29,15 @@ public enum StreamingTheme {
         public static let lit       = Color.white.opacity(0.95)
         /// The ONE colour: Shred (destroy). Reuses the Light Table laser red (Theme.swift `.chinagraph`).
         public static let shred     = Color(red: 225 / 255, green: 29 / 255, blue: 42 / 255)   // #E11D2A
+
+        // FUNCTIONAL COLOUR on the Publish band labels (streaming-publish wave, APPROVED). These are the
+        // ONLY two colours used on the band rack, and ONLY on the label: a RED band = armed but this photo
+        // has zero faces for that Click (advisory — it still publishes); a GREEN band = an unarmed candidate
+        // (this photo has faces for it). Instructive, never decorative — the WORD still carries the meaning.
+        /// Advisory RED: armed-but-no-faces. Reuses the shred red hue (one red across the surface).
+        public static let alert     = shred
+        /// Candidate GREEN: unarmed-but-has-faces. A muted, accessible green (not the app accent).
+        public static let go        = Color(red: 64 / 255, green: 196 / 255, blue: 122 / 255)   // #40C47A
     }
 
     // MARK: Spacing / radius scale

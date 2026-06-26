@@ -24,6 +24,66 @@ struct PublishContext {
         self.clickName = clickName
         self.blastRadius = blastRadius
     }
+
+    // MARK: - The LIVE Publish context (INV-3) — the default for the real Light Table
+    //
+    // The real Light Table publishes through the LIVE `SupabaseStreamRelayApiClient` (the same staging
+    // relay + device-side crypto the StreamingUIRig builds), so a downward flick actually seals the
+    // reviewed obscured copy, uploads its ciphertext to the private `stream-blobs` bucket (with REAL byte
+    // progress, INV-4), and lands the `publish_stream_blob` row. The mock path stays available behind the
+    // `-StreamingPublishMock` launch arg for feel-only testing on the camera-less simulator.
+
+    /// `true` when the operator explicitly asked for the in-memory mock relay (feel-only / sim) instead of
+    /// the live Supabase client. The DEFAULT for the real Light Table is LIVE (so a flick uploads).
+    static var useMockRelay: Bool {
+        ProcessInfo.processInfo.arguments.contains("-StreamingPublishMock")
+    }
+
+    /// Build the Publish context for the REAL Light Table. Unless `-StreamingPublishMock` is set, this is the
+    /// LIVE relay, constructed exactly like the rig's real-pocket path:
+    ///   - clickWorld   = the camera's contributing Clicks (mapped to `StreamClick`), so the relay can resolve
+    ///                    Click facets WITHOUT ever seeing a name (the relay is blind).
+    ///   - captureWorld = empty (the Light Table publishes by frame id; the byte path resolves the obscured
+    ///                    bytes from the pocket by capture id = frame id, not from a vended capture list).
+    ///   - crypto       = `Backend.crypto` (the held group-key source for seal).
+    ///   - pocket       = the open Light Table pocket store (the reviewed obscured bytes + face set).
+    ///   - captureToPocketID = identity (StreamCapture.id == frame.id == pocket id).
+    ///   - currentGroupKeyVersionID = the Click's current held group-key version (the publish gate's arg).
+    ///   - distributeByPerson = clears the recognised-and-KEPT subjects on the table (the photographer's
+    ///                    review already obscured anyone hidden; the shared copy then equals the reviewed
+    ///                    copy). The held per-subject `OptIn.distribute` consent map is not yet on-device,
+    ///                    so this is the structural interim (flagged in the model). Fail-closed by
+    ///                    construction: any subject NOT kept-clear is absent from the map and stays blurred.
+    @MainActor
+    static func live(contributingClicks: [(clickID: UUID, name: String)],
+                     pocket: EncryptedPocketStore?,
+                     keptRecognisedPersonIDs: @escaping () -> Set<UUID>) -> PublishContext {
+        let names = Dictionary(uniqueKeysWithValues: contributingClicks.map { ($0.clickID, $0.name) })
+        let clickName: (UUID) -> String = { names[$0] ?? String($0.uuidString.prefix(8)) }
+
+        if useMockRelay || pocket == nil {
+            // Feel-only / no-pocket fallback: the in-memory mock so the rack still renders + flicks.
+            let mock = MockStreamRelayApiClient()
+            return PublishContext(relay: mock, clickName: { mock.clickName($0) })
+        }
+
+        let clickWorld: [StreamClick] = contributingClicks.map {
+            StreamClick(id: $0.clickID, name: $0.name)
+        }
+        let relay = SupabaseStreamRelayApiClient(
+            clickWorld: clickWorld,
+            captureWorld: [],
+            currentGroupKeyVersionID: { clickID in
+                (try? await Backend.crypto.heldGroupKeyVersion(forClick: clickID))??.versionID
+            },
+            crypto: Backend.crypto,
+            pocket: pocket,
+            captureToPocketID: { $0 },   // StreamCapture.id == frame.id == pocket id
+            distributeByPerson: { _ in
+                Dictionary(uniqueKeysWithValues: keptRecognisedPersonIDs().map { ($0, true) })
+            })
+        return PublishContext(relay: relay, clickName: clickName)
+    }
 }
 
 // MARK: - PublishModelHolder — the lazy @StateObject seat for the publish model

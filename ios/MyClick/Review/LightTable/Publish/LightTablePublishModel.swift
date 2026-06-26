@@ -6,20 +6,38 @@ import Combine
 // This is the production counterpart of `PublishViewModel` (StreamingUI/Publish), but it operates on the
 // REAL Light Table's `LightTableFrame`s instead of the StreamingUI demo `StreamCapture`s, and its My Photos
 // band routes through the SAME leak-boundary `develop`/`saver` gate the table already guards (writing to
-// Apple Photos is the irreversible step — feedback_develop_is_the_leak_boundary). It encodes the §13 rules:
+// Apple Photos is the irreversible step — feedback_develop_is_the_leak_boundary). It encodes the §13 rules
+// AS REVISED BY THE STREAMING-PUBLISH WAVE:
 //
-//   - Bands are the CURRENT photo's contributing Clicks (`LightTableFrame.contributingClickIDs`,
-//     the ADR-0014 provenance set) + a synthetic My Photos band.
-//   - Pre-arm the strictly-highest-coverage contributing Click; an exact top tie arms nothing; My Photos
-//     is off by default. The armed set is PER-PHOTO and never inherited across paging.
-//   - A downward flick dispatches to EVERY armed band at once. A no-armed flick FAILS LOUD (the view
-//     bounces the photo, fires one rejection haptic, shows "Pick a stream to publish to", pulses the
-//     tied bands) — never a silent no-op (CLAUDE.md "no silent fallbacks", fail-closed).
-//   - Publishing into a Click is instant + recallable; a published glyph drifts down its band (the
-//     flowing river). Catching a still-drifting glyph back onto the table is the FAST Retract.
-//   - My Photos is DISTINCT from Publish: it is the rename of the old "Develop"-to-Photos action — there
-//     is no "develop" verb or state any more (§13.4). The first publish into a Click shows a one-time
-//     blast-radius confirm (modelled as a status note until the real subscriber count lands).
+//   - Bands are the CURRENT photo's contributing Clicks (`LightTableFrame.contributingClickIDs`, the
+//     ADR-0014 provenance set) + a synthetic My Photos band.
+//   - ARMING IS STICKY ACROSS PHOTOS (INV-1). A freshly-centred photo arms NOTHING by itself; humans
+//     publish in BATCHES, so an armed Click ("Class 3B") stays armed as the user pages to the next photo.
+//     The armed set is keyed by Click IDENTITY, never reset per frame. Disarming is sticky too: once a band
+//     is turned off it stays off until the user manually re-arms it. `setCurrentFrame` ONLY tracks which
+//     frame is centred (for coverage display + flick validity) — it NEVER re-derives `armed`.
+//   - A band is a valid target for THIS photo only if it is one of the photo's contributing Clicks (or My
+//     Photos). A sticky-armed Click that is not contributing the current photo simply isn't shown / isn't a
+//     target for that photo, but stays armed for the photos where it IS contributing.
+//   - RED / GREEN states (INV-2, functional colour, approved): a RED band label = armed but this photo has
+//     ZERO recognised faces for that Click — ADVISORY ONLY, it STILL PUBLISHES (a scenery shot with no kids
+//     must still stream). A GREEN band label = a CANDIDATE: not armed, but this photo HAS faces for it; it
+//     floats UP directly below the armed bands. Band order: armed (stable), then green candidates, then the
+//     rest, then My Photos.
+//   - A downward flick dispatches to the CURRENT sticky armed set (intersected with this photo's valid
+//     targets). It does NOT recompute arming at flick time. A flick with nothing armed-and-valid FAILS LOUD
+//     (the view bounces, fires one rejection haptic, shows "Pick a stream to publish to") — never a silent
+//     no-op (CLAUDE.md "no silent fallbacks", fail-closed).
+//   - Publishing is an UPLOAD: the flowing glyph's horizontal position = REAL upload progress, with a
+//     progress ring filling clockwise with the SAME value, fully closed as the glyph reaches the right edge.
+//     DEPARTURE = SERVER ACK (the relay returns `PublishedBlob`), not ring-100% — the glyph holds at the
+//     edge for the final beat then leaves only on confirmed receipt. FAIL LOUD: an upload error freezes the
+//     glyph where the bytes stopped (ring frozen) + an explicit caption + rejection haptic — it NEVER slides
+//     off (that would falsely read as delivered). Catching a still-drifting glyph CANCELS the in-flight
+//     upload (it is mid-upload, not yet on the server). Once it has exited (on server), recall is the durable
+//     Outbound-side Retract.
+//   - My Photos is DISTINCT from Publish: the rename of the old "Develop"-to-Photos action; there is no
+//     "develop" verb any more (§13.4).
 //
 // HELD / FIRST-CUT NOTES (device review owed):
 //   * COVERAGE. §13.2 defines coverage(C) = count of this photo's recognised subjects who are sharing-on
@@ -27,10 +45,6 @@ import Combine
 //     Light Table on-device, so as a STRUCTURAL placeholder coverage here = the count of this frame's
 //     recognised (matched, not-hidden) faces — the faces that would stay clear. When the per-Click consent
 //     map lands, swap `coverage(of:in:)` to filter by `OptIn.distribute`. Flagged for Carl.
-//   * The relay seam is the SAME `StreamRelayApiClient` the StreamingUI surfaces use; on the real Light
-//     Table it is wired to the live Supabase client. A real publish also needs the frame's sealed obscured
-//     bytes + subject ids — that byte path already exists in `SupabaseStreamRelayApiClient` keyed by the
-//     pocket capture id, which IS the `LightTableFrame.id`.
 
 @MainActor
 final class LightTablePublishModel: ObservableObject {
@@ -49,24 +63,24 @@ final class LightTablePublishModel: ObservableObject {
     /// real subscriber count lands; absent ids fall back to a generic "Published →" note.
     private let blastRadius: [UUID: Int]
 
-    // MARK: Published per-photo state
+    // MARK: Published state
 
-    /// The current frame the rack is armed for. Set by the host as the loupe/strip pages; re-pre-arms on change.
+    /// The current frame the rack is centred on. Set by the host as the loupe/strip pages. Used ONLY for
+    /// coverage display + flick validity — NEVER to re-derive `armedClicks` (the sticky-arming guard).
     @Published private(set) var currentFrameID: UUID?
 
-    /// Armed band ids for the CURRENT photo (Click ids or the My Photos pseudo-id). Never inherited across paging.
-    @Published private(set) var armed: Set<UUID> = []
+    /// The STICKY armed Click ids (or the My Photos pseudo-id). Keyed by identity, inherited across paging
+    /// (INV-1). A Click stays here until the user manually disarms it; disarm is sticky too.
+    @Published private(set) var armedClicks: Set<UUID> = []
 
-    /// The flowing-river glyphs per band id (a freshly published copy drifting downstream).
+    /// The flowing-river glyphs per band id (a freshly published copy drifting downstream as it uploads).
     @Published private(set) var flowing: [UUID: [LightTableFlowingGlyph]] = [:]
 
     /// A transient fail-loud / confirmation caption (the view shows it as a banner, then it auto-clears).
     @Published var status: String?
 
-    /// A one-shot bump on a rejected flick (tie / zero-armed), so the view can pulse the tied bands once.
+    /// A one-shot bump on a rejected flick (nothing armed-and-valid), so the view can pulse the bands once.
     @Published private(set) var rejectionPulse: Int = 0
-    /// The band ids tied at the top of coverage on the most recent rejected flick — the bands to pulse.
-    @Published private(set) var tiedTopBands: [UUID] = []
 
     // MARK: Constants
 
@@ -74,8 +88,10 @@ final class LightTablePublishModel: ObservableObject {
     static let myPhotosID = UUID(uuidString: "00000000-0000-0000-0000-00000000FA00")!
     var myPhotosID: UUID { Self.myPhotosID }
 
-    /// Visible drift length — long enough to read as flow, short enough to catch a glyph. Tunable on device.
-    private let driftDuration: TimeInterval = 14
+    /// The minimum on-band life of a delivered glyph after server ack, so a fast upload still reads as a
+    /// flow rather than a flicker. The glyph holds at the right edge (ring full) for this final beat then
+    /// departs. Tunable on device.
+    private let departureBeat: TimeInterval = 0.45
 
     /// Clicks already shown their one-time first-publish blast-radius confirm this session.
     private var confirmedClicks: Set<UUID> = []
@@ -92,20 +108,30 @@ final class LightTablePublishModel: ObservableObject {
         self.blastRadius = blastRadius
     }
 
-    // MARK: Current photo + valid bands
+    // MARK: Current photo + valid bands (ordered: armed, green candidates, rest, My Photos)
 
-    /// The valid destination bands for `frame`: its contributing Clicks (in stable order) + My Photos.
-    /// Each band is a `LightTablePublishBand`; the view treats them uniformly.
+    /// The valid destination bands for `frame`, ORDERED per INV-2: armed contributing Clicks first (stable),
+    /// then green candidates (unarmed but with faces) floating up, then the remaining contributing Clicks,
+    /// then the My Photos band. Each band carries its own `armed` / `hasFaces` so the view colours it.
     func validBands(for frame: LightTableFrame?) -> [LightTablePublishBand] {
         guard let frame else { return [myPhotosBand] }
-        let clickBands = frame.contributingClickIDs.map {
-            LightTablePublishBand(id: $0, name: clickName($0), isMyPhotos: false)
+        // Preserve the contributing order as the stable tiebreak within each group.
+        let contributing = frame.contributingClickIDs
+        func band(_ id: UUID) -> LightTablePublishBand {
+            LightTablePublishBand(id: id, name: clickName(id), isMyPhotos: false,
+                                  armed: armedClicks.contains(id),
+                                  hasFaces: coverage(of: frame, in: id) > 0)
         }
-        return clickBands + [myPhotosBand]
+        let bands = contributing.map(band)
+        let armedBands = bands.filter { $0.armed }
+        let greenCandidates = bands.filter { !$0.armed && $0.hasFaces }
+        let rest = bands.filter { !$0.armed && !$0.hasFaces }
+        return armedBands + greenCandidates + rest + [myPhotosBand]
     }
 
     private var myPhotosBand: LightTablePublishBand {
-        LightTablePublishBand(id: myPhotosID, name: "My Photos", isMyPhotos: true)
+        LightTablePublishBand(id: myPhotosID, name: "My Photos", isMyPhotos: true,
+                              armed: armedClicks.contains(myPhotosID), hasFaces: false)
     }
 
     func isMyPhotos(_ id: UUID) -> Bool { id == myPhotosID }
@@ -116,7 +142,20 @@ final class LightTablePublishModel: ObservableObject {
         (frame?.contributingClickIDs.isEmpty) ?? true
     }
 
-    // MARK: Coverage (on-device; the pre-arm driver)
+    /// RED state for `band` on `frame` (INV-2): armed, but this photo has zero recognised faces for it.
+    /// Advisory only — it still publishes. Never true for My Photos (a save, not a recognition target).
+    func isArmedButEmpty(_ band: LightTablePublishBand, frame: LightTableFrame?) -> Bool {
+        guard !band.isMyPhotos, band.armed, let frame else { return false }
+        return coverage(of: frame, in: band.id) == 0
+    }
+
+    /// GREEN state for `band` on `frame` (INV-2): a candidate — unarmed but this photo HAS faces for it.
+    func isCandidate(_ band: LightTablePublishBand, frame: LightTableFrame?) -> Bool {
+        guard !band.isMyPhotos, !band.armed, let frame else { return false }
+        return coverage(of: frame, in: band.id) > 0
+    }
+
+    // MARK: Coverage (on-device; the candidate/empty driver)
 
     /// Coverage of Click `click` for `frame` (§13.2). PLACEHOLDER (held): the count of this frame's recognised
     /// (matched, not-hidden) faces — the faces that would stay clear. The real definition filters by per-Click
@@ -126,115 +165,120 @@ final class LightTablePublishModel: ObservableObject {
         return frame.faces.filter { $0.isMatch && !$0.isHidden }.count
     }
 
-    // MARK: Arming (per-photo; never inherited — the cross-contamination guard)
+    // MARK: Sticky arming (INV-1 — keyed by identity, NEVER reset per frame)
 
-    /// Re-pre-arm for a freshly-centred frame: pre-arm the strictly-highest-coverage contributing Click; an
-    /// exact top-coverage tie arms NOTHING (deliberate ambiguity); My Photos never auto-armed.
+    /// Track which frame is centred — for coverage display + flick validity ONLY. Does NOT touch the sticky
+    /// armed set (that is the cross-photo contamination guard's whole point, reversed from the old pre-arm).
     func setCurrentFrame(_ frame: LightTableFrame?) {
         currentFrameID = frame?.id
-        armed = []
-        tiedTopBands = []
-        guard let frame, !frame.contributingClickIDs.isEmpty else { return }
-        let ranked = frame.contributingClickIDs
-            .sorted { coverage(of: frame, in: $0) > coverage(of: frame, in: $1) }
-        guard let top = ranked.first else { return }
-        if ranked.count > 1, coverage(of: frame, in: ranked[1]) == coverage(of: frame, in: top) {
-            return   // exact top-coverage tie → arm nothing (the flick will fail loud until the user picks)
-        }
-        armed = [top]
     }
 
+    /// Toggle a band's STICKY armed state. Arming sticks across photos; disarming sticks until re-armed.
+    /// My Photos is armable the same way (its valid for any frame). Only valid bands toggle.
     func toggleArm(_ id: UUID, for frame: LightTableFrame?) {
         let valid = Set(validBands(for: frame).map(\.id))
         guard valid.contains(id) else { return }
-        if armed.contains(id) { armed.remove(id) } else { armed.insert(id) }
+        if armedClicks.contains(id) { armedClicks.remove(id) } else { armedClicks.insert(id) }
     }
 
-    func isArmed(_ id: UUID) -> Bool { armed.contains(id) }
+    func isArmed(_ id: UUID) -> Bool { armedClicks.contains(id) }
 
-    // MARK: The downward flick — Publish to every armed band at once
+    // MARK: The downward flick — Publish to the CURRENT sticky armed set (no re-derive at flick time)
 
-    /// Dispatch the current photo to every armed band. Returns false (and fires the fail-loud path) when
-    /// nothing is armed, so the view can spring the photo back. Click bands publish through the relay; the
-    /// My Photos band routes through the leak-boundary save. A multi-band flick shares ONE idempotency batch
-    /// (PROTOCOL §11.14).
+    /// Dispatch the current photo to every band that is BOTH sticky-armed AND a valid target for this photo.
+    /// Returns false (and fires the fail-loud path) when nothing is armed-and-valid, so the view can spring
+    /// the photo back. Click bands publish through the relay (real upload, real progress); the My Photos band
+    /// routes through the leak-boundary save. A multi-band flick shares ONE idempotency batch (PROTOCOL §11.14).
     @discardableResult
     func flickPublish(_ frame: LightTableFrame) -> Bool {
-        let targets = armed
-        guard !targets.isEmpty else {
-            // FAIL LOUD — never a silent no-op. The view bounces; here we set the caption + pulse the tie.
+        // The valid targets for THIS photo, in band order. NEVER recompute arming here — just intersect the
+        // sticky armed set with what this photo can actually receive (the INV-1 flick-time-wipe fix).
+        let validClickTargets: [UUID] = frame.contributingClickIDs.filter { armedClicks.contains($0) }
+        let savesToPhotos = armedClicks.contains(myPhotosID)
+
+        guard !validClickTargets.isEmpty || savesToPhotos else {
+            // FAIL LOUD — never a silent no-op. The view bounces; here we set the caption + bump the pulse.
             rejectionPulse &+= 1
-            tiedTopBands = topCoverageTie(for: frame)
             flash("Pick a stream to publish to")
             Haptics.cutTear()   // the one rejection cue (rigid) — distinct from the keep-landed publish cue
             return false
         }
 
         let batch = UUID()
-        // Dispatch in the photo's contributing-Click order (the band order), so the announce label reads
-        // left-to-right as the bands appear; My Photos is handled separately below.
-        let clickTargets: [UUID] = frame.contributingClickIDs.filter { targets.contains($0) }
-        let savesToPhotos = targets.contains(myPhotosID)
-        let firstTime: [UUID] = clickTargets.filter { !confirmedClicks.contains($0) }
+        // Capture the first-publish set BEFORE marking these Clicks confirmed, so the blast-radius confirm
+        // (resolved async on server ack) still reads "first publish" for a Click whose flick we just fired.
+        let firstTime: Set<UUID> = Set(validClickTargets.filter { !confirmedClicks.contains($0) })
+        confirmedClicks.formUnion(firstTime)
 
-        Task {
-            for clickID in clickTargets {
-                do {
-                    let capture = streamCapture(for: frame, into: clickID)
-                    let blob = try await relay.publishStreamBlob(capture: capture, into: clickID,
-                                                                 publishBatchID: batch)
-                    addFlowingGlyph(blob: blob, frame: frame)
-                } catch {
-                    flash("Publish to \(clickName(clickID)) failed — \(describe(error))")
-                    Haptics.cutTear()
-                }
-            }
-            var savedPhotos = false
-            if savesToPhotos {
-                savedPhotos = await saveToMyPhotos(frame.id)
-                if !savedPhotos {
+        // Dispatch each armed Click as its OWN cancellable upload, so the flowing glyph can pace against real
+        // progress AND a grabbed-back glyph cancels just that upload. My Photos (the leak-boundary save) is a
+        // separate sequential step (it is not an upload — no glyph, no progress ring).
+        for clickID in validClickTargets {
+            startPublish(frame: frame, into: clickID, batch: batch, firstTime: firstTime.contains(clickID))
+        }
+
+        if savesToPhotos {
+            Task {
+                let ok = await saveToMyPhotos(frame.id)
+                if ok {
+                    flash("Saved to My Photos")
+                    Haptics.keepLanded()
+                } else {
                     flash("Couldn't save to My Photos — nothing was written.")
                     Haptics.cutTear()
                 }
             }
-            confirmedClicks.formUnion(firstTime)
-            announce(clickTargets: clickTargets, firstTime: firstTime, savedPhotos: savedPhotos)
-            if !clickTargets.isEmpty || savedPhotos { Haptics.keepLanded() }
         }
         return true
     }
 
-    /// The ids tied at the strictly-highest coverage (>= 2 of them at the same top value), for the view to
-    /// pulse on a rejected flick. Empty when there is a clear top or no contributing Click.
-    private func topCoverageTie(for frame: LightTableFrame) -> [UUID] {
-        let ids = frame.contributingClickIDs
-        guard !ids.isEmpty else { return [] }
-        let scored = ids.map { ($0, coverage(of: frame, in: $0)) }
-        guard let top = scored.map(\.1).max() else { return [] }
-        let tied = scored.filter { $0.1 == top }.map(\.0)
-        return tied.count > 1 ? tied : []
+    /// Launch one publish upload into `clickID`: spawn the glyph at the upstream edge, drive its drift/ring
+    /// from REAL byte progress, and depart it ONLY on the relay's success result (server ack). Fail-loud
+    /// freezes the glyph in place. The glyph holds the spawning `Task` so a catch can cancel the upload.
+    private func startPublish(frame: LightTableFrame, into clickID: UUID, batch: UUID, firstTime: Bool) {
+        let glyphID = UUID()   // a local render handle until the server mints the real BlobID
+        let glyph = LightTableFlowingGlyph(id: glyphID, frameID: frame.id)
+        flowing[clickID, default: []].append(glyph)
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            do {
+                // Real upload + real progress. The glyph's drift + ring track `setProgress`; the relay only
+                // returns once the bytes are on the server (the true two-ticks).
+                let blob = try await self.relay.publishStreamBlob(
+                    capture: self.streamCapture(for: frame, into: clickID),
+                    into: clickID,
+                    publishBatchID: batch,
+                    onProgress: { [weak self] p in
+                        Task { @MainActor in self?.setProgress(glyphID, in: clickID, to: p) }
+                    })
+                // Departed = server confirmed receipt. Settle the ring full, hold the final beat, then exit.
+                self.setProgress(glyphID, in: clickID, to: 1)
+                self.markDelivered(glyphID, in: clickID, blob: blob)
+                self.announceDelivered(into: clickID, firstTime: firstTime)
+                Haptics.keepLanded()
+                try? await Task.sleep(nanoseconds: UInt64(self.departureBeat * 1_000_000_000))
+                self.depart(glyphID, in: clickID)
+            } catch is CancellationError {
+                // The user caught it mid-upload — the glyph render is already removed by the catch handler.
+                // Nothing reached the server (cooperative cancellation aborted the URLSession task).
+            } catch {
+                // FAIL LOUD — freeze the glyph where the bytes stopped; it does NOT slide off (that would
+                // falsely read as delivered). Ring + position stay frozen; explicit caption + rejection cue.
+                self.markFailed(glyphID, in: clickID)
+                self.flash("Publish to \(self.clickName(clickID)) failed — \(self.describe(error))")
+                Haptics.cutTear()
+            }
+        }
+        // Stamp the cancellation handle onto the glyph so a catch can abort the in-flight upload.
+        attachTask(task, to: glyphID, in: clickID)
     }
 
-    private func announce(clickTargets: [UUID], firstTime: [UUID], savedPhotos: Bool) {
-        let labels = clickTargets.map(clickName).joined(separator: ", ")
-        if clickTargets.count > 1 {
-            // An "all"/multi dispatch — show the COMBINED reach (§13.2).
-            let reach = clickTargets.compactMap { blastRadius[$0] }.reduce(0, +)
-            if reach > 0 {
-                flash("Published → \(labels)  ·  reaches \(reach) members")
-            } else {
-                flash("Published → \(labels)")
-            }
-        } else if let only = clickTargets.first {
-            if firstTime.contains(only), let n = blastRadius[only] {
-                flash("Published → \(clickName(only))  ·  goes to the \(n) subscribing members of \(clickName(only))")
-            } else if savedPhotos {
-                flash("Published → \(clickName(only))  ·  saved to My Photos")
-            } else {
-                flash("Published → \(clickName(only))")
-            }
-        } else if savedPhotos {
-            flash("Saved to My Photos")
+    private func announceDelivered(into clickID: UUID, firstTime: Bool) {
+        if firstTime, let n = blastRadius[clickID] {
+            flash("Published → \(clickName(clickID))  ·  goes to the \(n) subscribing members of \(clickName(clickID))")
+        } else {
+            flash("Published → \(clickName(clickID))")
         }
     }
 
@@ -250,37 +294,78 @@ final class LightTablePublishModel: ObservableObject {
                       renderSeed: abs(frame.id.hashValue % 7))
     }
 
-    private func addFlowingGlyph(blob: PublishedBlob, frame: LightTableFrame) {
-        let g = LightTableFlowingGlyph(id: blob.id, frameID: frame.id,
-                                       bornAt: blob.uploadedAt, driftDuration: driftDuration,
-                                       version: blob.version)
-        flowing[blob.clickID, default: []].append(g)
+    // MARK: Glyph state transitions (progress / delivered / failed / depart)
+
+    private func setProgress(_ glyphID: UUID, in band: UUID, to p: Double) {
+        guard var glyphs = flowing[band], let i = glyphs.firstIndex(where: { $0.id == glyphID }) else { return }
+        guard glyphs[i].phase == .uploading else { return }   // frozen/delivered glyphs ignore late callbacks
+        glyphs[i].progress = min(max(p, glyphs[i].progress), 1)   // monotone
+        flowing[band] = glyphs
     }
 
-    // MARK: The fast Retract — grab a still-drifting glyph back onto the table
+    private func markDelivered(_ glyphID: UUID, in band: UUID, blob: PublishedBlob) {
+        guard var glyphs = flowing[band], let i = glyphs.firstIndex(where: { $0.id == glyphID }) else { return }
+        glyphs[i].phase = .delivered
+        glyphs[i].progress = 1
+        glyphs[i].blobID = blob.id
+        glyphs[i].version = blob.version
+        glyphs[i].task = nil   // on the server now — the in-band catch can no longer cancel the upload
+        flowing[band] = glyphs
+    }
 
-    /// Pull a published glyph back out of its band before it flows off the edge (the quick, tactile recall).
-    /// Crypto-shreds the unserved copies. The durable (post-edge) Retract lives on the Stream's Outbound side.
+    private func markFailed(_ glyphID: UUID, in band: UUID) {
+        guard var glyphs = flowing[band], let i = glyphs.firstIndex(where: { $0.id == glyphID }) else { return }
+        glyphs[i].phase = .failed
+        glyphs[i].task = nil
+        flowing[band] = glyphs
+    }
+
+    private func attachTask(_ task: Task<Void, Never>, to glyphID: UUID, in band: UUID) {
+        guard var glyphs = flowing[band], let i = glyphs.firstIndex(where: { $0.id == glyphID }) else { return }
+        glyphs[i].task = task
+        flowing[band] = glyphs
+    }
+
+    private func depart(_ glyphID: UUID, in band: UUID) {
+        flowing[band]?.removeAll { $0.id == glyphID }
+    }
+
+    // MARK: The fast Retract — grab a still-drifting (mid-upload) glyph back onto the table
+
+    /// Catch a glyph back onto the table. Behaviour depends on whether it has reached the server:
+    ///   - STILL UPLOADING: cancel the in-flight upload (cooperative cancellation aborts the URLSession
+    ///     task) — nothing ever lands on the server. Remove the local render.
+    ///   - DELIVERED (on the server): drive the durable relay Retract (crypto-shred), keyed by the real
+    ///     BlobID + CAS version. (A delivered glyph normally departs after the beat, but a catch in that
+    ///     window is honoured as a Retract.)
+    ///   - FAILED: it never reached the server; just clear the frozen render.
     func retractFlowing(_ glyph: LightTableFlowingGlyph, from band: UUID) {
-        flowing[band]?.removeAll { $0.id == glyph.id }
-        Task {
-            do {
-                try await relay.retractStreamBlob(blobID: glyph.id, expectedVersion: glyph.version)
-                flash("Caught it — retracted from \(clickName(band))")
-                Haptics.tap()
-            } catch {
-                flash("Too late to catch — Retract it from the Stream's Outbound side")
-                Haptics.cutTear()
-            }
-        }
-    }
+        // Snapshot the live row (the passed glyph may be a stale value copy from the view's ForEach).
+        let live = flowing[band]?.first(where: { $0.id == glyph.id })
+        let phase = live?.phase ?? glyph.phase
 
-    /// Drop glyphs that have fully flowed off the band edge so the band stays bounded (the render reaching its
-    /// edge — the photo stays on the Stream until retention ends; this is purely the local flow render).
-    func reapFlowed(at now: Date) {
-        for (band, glyphs) in flowing {
-            let live = glyphs.filter { $0.progress(at: now) < 1 }
-            if live.count != glyphs.count { flowing[band] = live }
+        switch phase {
+        case .uploading:
+            live?.task?.cancel()                 // abort the in-flight upload — never reaches the server
+            flowing[band]?.removeAll { $0.id == glyph.id }
+            flash("Caught it — upload cancelled")
+            Haptics.tap()
+        case .failed:
+            flowing[band]?.removeAll { $0.id == glyph.id }
+        case .delivered:
+            flowing[band]?.removeAll { $0.id == glyph.id }
+            guard let blobID = live?.blobID ?? glyph.blobID else { return }
+            let version = live?.version ?? glyph.version
+            Task {
+                do {
+                    try await relay.retractStreamBlob(blobID: blobID, expectedVersion: version)
+                    flash("Caught it — retracted from \(clickName(band))")
+                    Haptics.tap()
+                } catch {
+                    flash("Too late to catch — Retract it from the Stream's Outbound side")
+                    Haptics.cutTear()
+                }
+            }
         }
     }
 
@@ -293,7 +378,7 @@ final class LightTablePublishModel: ObservableObject {
         case StreamRelayError.notAMember:           return "not a member"
         case StreamRelayError.nothingToPublish:     return "nothing to publish"
         case StreamRelayError.cannotDecrypt:        return "couldn't seal this photo"
-        default:                                    return "error"
+        default:                                    return "upload didn't finish"
         }
     }
 
@@ -313,20 +398,37 @@ struct LightTablePublishBand: Identifiable, Equatable {
     let id: UUID
     let name: String
     let isMyPhotos: Bool
+    /// Sticky-armed for this photo (INV-1).
+    let armed: Bool
+    /// This photo has at least one recognised face for this Click (drives the green-candidate state, INV-2).
+    let hasFaces: Bool
 }
 
-// MARK: - LightTableFlowingGlyph — a freshly published copy drifting across its band (the flowing river)
-
+// MARK: - LightTableFlowingGlyph — a published copy drifting across its band as it UPLOADS (the flowing river)
+//
+// The horizontal position across the band = REAL upload progress (INV-4), NOT a retention timer. It starts
+// at the upstream (left) edge as the upload begins and travels right as bytes upload; a progress ring fills
+// clockwise with the SAME value. The glyph departs (leaves the channel) ONLY on server ack (`.delivered`,
+// after the departure beat). A failed upload FREEZES the glyph where the bytes stopped (`.failed`) — it
+// never slides off. While `.uploading` the glyph holds its publish `Task` so a catch can cancel the upload.
 struct LightTableFlowingGlyph: Identifiable, Equatable {
-    let id: UUID            // the relay BlobID (the Retract handle)
-    let frameID: UUID
-    let bornAt: Date
-    let driftDuration: TimeInterval
-    let version: Int
+    enum Phase: Equatable { case uploading, delivered, failed }
 
-    /// 0 at the upstream head → 1 at the downstream edge, for a given `now`. Position = how recently published.
-    func progress(at now: Date) -> Double {
-        let elapsed = now.timeIntervalSince(bornAt)
-        return max(0, min(1, elapsed / driftDuration))
+    let id: UUID            // a local render handle (the server BlobID lands in `blobID` on delivery)
+    let frameID: UUID
+    /// 0 at the upstream head → 1 at the downstream edge. Driven by real bytes-on-the-wire; monotone.
+    var progress: Double = 0
+    var phase: Phase = .uploading
+    /// The relay BlobID, present once the server confirms receipt — the durable Retract handle.
+    var blobID: UUID? = nil
+    /// The CAS version to echo on a Retract (`StreamBlob.version`).
+    var version: Int = 0
+    /// The in-flight upload task (present only while `.uploading`) so a catch can abort the upload. Excluded
+    /// from `Equatable` (a `Task` isn't `Equatable`; identity + phase + progress define UI equality).
+    var task: Task<Void, Never>? = nil
+
+    static func == (lhs: LightTableFlowingGlyph, rhs: LightTableFlowingGlyph) -> Bool {
+        lhs.id == rhs.id && lhs.frameID == rhs.frameID && lhs.progress == rhs.progress
+            && lhs.phase == rhs.phase && lhs.blobID == rhs.blobID && lhs.version == rhs.version
     }
 }
