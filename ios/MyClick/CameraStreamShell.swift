@@ -45,6 +45,11 @@ struct CameraStreamShell: View {
     /// The cross animation — a smooth horizontal move so it reads as "crossing to the other room" (~0.3s).
     private let crossAnimation: Animation = .spring(response: 0.34, dampingFraction: 0.86)
 
+    /// Width of the LIVE edge strip — the full-height zone along the screen edge that recognises the cross
+    /// swipe (Carl: the edge should be live from anywhere, not just on the handle). Generous enough to be an
+    /// easy edge-pan target, narrow enough not to swallow the camera's own gestures; tunable.
+    static let edgeStripWidth: CGFloat = 32
+
     var body: some View {
         GeometryReader { proxy in
             let w = proxy.size.width
@@ -89,13 +94,21 @@ struct CameraStreamShell: View {
         // area so it re-resolves in both orientations. Only mounted where the Stream exists (DEBUG today).
         .overlay(alignment: .leading) {
             #if DEBUG
-            EdgeHandle(edge: .leading, label: "Open the Stream") { cross(to: .stream) }
+            // The WHOLE leading edge is live (Carl: a normal screen-edge swipe from ANYWHERE along the edge
+            // crosses — you shouldn't have to hit the small handle). A full-height clear strip carries the
+            // horizontal cross-drag; the visible EdgeHandle rides its centre purely as the "what to do" hint
+            // and the tap target. The drag is horizontal-biased, so it never fights the camera's own gestures;
+            // only live while the camera room is in view.
+            Color.clear
+                .frame(width: Self.edgeStripWidth)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
                 .crossDragStrip(edge: .leading,
                                 translation: $dragTranslation,
                                 commit: { shouldCross in
                                     if shouldCross { cross(to: .stream) } else { settleBack() }
                                 })
-                // The camera handle is only meaningful while the camera room is the one in view.
+                .overlay(EdgeHandle(edge: .leading, label: "Open the Stream") { cross(to: .stream) })
                 .opacity(surface == .camera ? 1 : 0)
                 .allowsHitTesting(surface == .camera)
             #endif
@@ -116,12 +129,19 @@ struct CameraStreamShell: View {
         // which is also wired to `cross(to: .camera)` via `liveStreamEntry`). A narrow trailing strip,
         // anchored against the safe area so it re-resolves in both orientations.
         .overlay(alignment: .trailing) {
-            EdgeHandle(edge: .trailing, label: "Back to the camera") { cross(to: .camera) }
+            // The WHOLE trailing edge is live, same as the camera's leading edge. Safe here because the Stream
+            // feed scrolls VERTICALLY (§15.1) — a horizontal edge-pan never competes with the scroll. The
+            // EdgeHandle rides the strip's centre as the affordance + tap target.
+            Color.clear
+                .frame(width: Self.edgeStripWidth)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
                 .crossDragStrip(edge: .trailing,
                                 translation: $dragTranslation,
                                 commit: { shouldCross in
                                     if shouldCross { cross(to: .camera) } else { settleBack() }
                                 })
+                .overlay(EdgeHandle(edge: .trailing, label: "Back to the camera") { cross(to: .camera) })
                 .opacity(surface == .stream ? 1 : 0)
                 .allowsHitTesting(surface == .stream)
         }
