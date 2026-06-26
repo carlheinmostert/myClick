@@ -67,6 +67,15 @@ struct CameraStreamShell: View {
             .offset(x: restingOffset(forWidth: w) + dragTranslation)
             .animation(crossAnimation, value: surface)
         }
+        // The GeometryReader MUST span the full glass. ViewfinderView's live preview full-bleeds the
+        // screen (Color.black.ignoresSafeArea + the preview's own .ignoresSafeArea + scaledToFit). A
+        // safe-area-INSET GeometryReader re-bases that contract and pins the camera to an inset-width
+        // column, so the upright (.right) preview gets fitted into a wrongly-shaped box and reads as
+        // ROTATED in portrait — the regression vs mounting ViewfinderView directly as the root. Ignoring
+        // the safe area here makes proxy.size the true glass again and lets the descendants' .ignoresSafeArea
+        // reach the device edges, exactly as on staging. Panels stay one screen wide; the offset/peer-nav
+        // math is unchanged.
+        .ignoresSafeArea()
         // Edge swallows nothing the camera or feed needs: only the narrow leading/trailing strips below
         // listen for the cross-drag; the rest of each panel keeps its own gestures untouched.
         .ignoresSafeArea(.keyboard)   // never let a keyboard reflow the two-room canvas
