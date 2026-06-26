@@ -751,13 +751,13 @@ struct ViewfinderView: View {
                                            liveClickName: { id in
                                                model.contributingClicks.first(where: { $0.clickID == id })?.name
                                            },
-                                           // #480 LIVE self-only filter: a Click whose only member is me
-                                           // has no one to stream to, so it must not be offered as a publish
-                                           // destination (My Photos still stands). Read the camera model's
-                                           // live `selfOnlyClickIDs` by id at render time, so a Click that
-                                           // gains a co-parent stops being filtered without a relaunch.
-                                           liveSelfOnly: { id in
-                                               model.selfOnlyClickIDs.contains(id)
+                                           // #480 LIVE family filter (corrected, build 892): hide ONLY the
+                                           // family Click from publish destinations — the SAME signal the
+                                           // Clicks list uses to hide My Family. A peer/school Click ALWAYS
+                                           // shows, even single-member (My Photos still stands). Read the
+                                           // camera model's live `familyClickIDs` by id at render time.
+                                           liveFamilyClick: { id in
+                                               model.familyClickIDs.contains(id)
                                            },
                                            pocket: model.pocketStore,
                                            keptRecognisedPersonIDs: {
