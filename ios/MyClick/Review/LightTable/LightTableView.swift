@@ -1170,19 +1170,18 @@ struct LightTableView: View {
             .overlay(alignment: .bottom) {
                 // §13 — the destination BAND RACK replaces the old keep/develop drying line. The bands run along
                 // the bottom, one per the centred photo's contributing Clicks + My Photos; tap to arm, flick the
-                // photo down to Publish. Gated on `inspecting == nil` (the loupe shows its OWN rack), and warmed
-                // in with the room (off `roomLit`) exactly as the line was. The old `DryingLine` is retired; its
-                // implementation file stays for reference until this lands.
+                // photo down to Publish. The old `DryingLine` is retired; its implementation file stays for
+                // reference until this lands.
                 //
-                // INV-5 (strip zoom-hide, build 895). MIRROR THE LOUPE GATE: also drop the rack from the FIRST
-                // zoom step onward (`loupeZoom <= 1`), so strip and loupe behave IDENTICALLY. A double-tap /
-                // pinch on the centred strip photo enters the zoom posture (the loupe), which is the EDITING
-                // surface, not a publish surface — the streams rack drops away the instant zoom crosses fit and
-                // returns at rest. `loupeZoom` is the mirrored live photo zoom (seeded to fit, 1, on every loupe
-                // open and reset to fit on drill-out), so at strip rest it is 1 and the rack shows normally;
-                // unmounting the lanes here stops every per-lane Matrix `Canvas`/`TimelineView` (no lingering
-                // animation/CPU while hidden).
-                if inspecting == nil, loupeZoom <= 1, let publishModel = publishHost.model {
+                // INV-5 (build 896 — the REAL fix). Streams live ONLY in the STRIP. Gated purely on
+                // `inspecting == nil`: opening the loupe (the double-tap) IS the level-1 zoom — the EDITING
+                // posture, not a publish surface — and the loupe NEVER shows a rack (its `bottomBandRack` is
+                // always EmptyView, just above). So the moment the loupe opens the strip rack unmounts (and
+                // with it every per-lane Matrix `Canvas`/`TimelineView` — no lingering animation/CPU), and on
+                // close it returns. Warmed in with the room (off `roomLit`) exactly as the line was. (The
+                // `loupeZoom <= 1` belt-and-suspenders gate from 895 is dropped — redundant now that the loupe
+                // carries no rack; `inspecting == nil` is the single clean condition.)
+                if inspecting == nil, let publishModel = publishHost.model {
                     PublishBandRack(model: publishModel,
                                     frame: current,
                                     thumbnail: { session.thumbnail(of: $0) })
@@ -1739,20 +1738,15 @@ struct LightTableView: View {
                                 // cut model the strip uses, then advancing the loupe (or closing when empty).
                                 onKeepCurrent: { keepCurrentFromLoupe() },
                                 onCutCurrent: { cutCurrentFromLoupe() },
-                                // §13 — the SAME Publish band rack the strip mounts, shown along the loupe's
-                                // bottom edge so the "one large photo" surface has its destination bands.
-                                // INV-5: HIDDEN from the FIRST zoom step (level-1, the double-tap) onward —
-                                // any zoom above fit (`loupeZoom > 1`) is the EDITING posture, not a publish
-                                // surface, so the streams rack drops away. It returns at fit.
-                                bottomBandRack: {
-                                    if let model = publishHost.model, loupeZoom <= 1 {
-                                        AnyView(PublishBandRack(model: model,
-                                                                frame: frame,
-                                                                thumbnail: { session.thumbnail(of: $0) }))
-                                    } else {
-                                        AnyView(EmptyView())
-                                    }
-                                })
+                                // §13 / INV-5 (build 896 — the REAL fix). The loupe NEVER shows the streams
+                                // rack, at ANY zoom including fit. Carl's spec: opening the loupe (the
+                                // double-tap) IS the level-1 zoom, and zoom levels are the EDITING posture, not
+                                // a place you publish from — so the streams must hide the MOMENT the loupe
+                                // opens and stay hidden everywhere inside it. Streams live ONLY in the strip
+                                // (the `.overlay(alignment: .bottom)` mount, gated on `inspecting == nil`).
+                                // Returning EmptyView() unmounts nothing here (the loupe never mounted a rack
+                                // again); the strip rack's Matrix lanes are what unmount on entering the loupe.
+                                bottomBandRack: { AnyView(EmptyView()) })
     }
 
     /// §13 — the loupe swipe-DOWN PUBLISH (the "one large photo" flick). Dispatches the current photo to every
@@ -1809,9 +1803,10 @@ struct LightTableView: View {
     private func closeInspect() {
         inspecting = nil
         loupeInitialSelection = nil   // AH16 — a later plain double-tap open carries no stale selection
-        // INV-5 (build 895): reset the mirrored loupe zoom to fit on close, so the STRIP rack (now also gated
-        // on `loupeZoom <= 1`) reliably shows at strip rest no matter how the loupe was dismissed. The loupe
-        // is unmounted now, so its `.onChange(of: zoom)` can no longer drive this mirror back down.
+        // Reset the mirrored loupe zoom to fit on close, so the floating-tool-pill surface settles back to its
+        // resting (table) posture rather than holding a stale `.loupeZoomed` value (the loupe is unmounted now,
+        // so its `.onChange(of: zoom)` can no longer drive the mirror down). The strip rack no longer reads
+        // this (it gates purely on `inspecting == nil`), so this is now only the pill-surface reset.
         loupeZoom = 1
     }
 
