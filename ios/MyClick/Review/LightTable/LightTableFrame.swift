@@ -29,10 +29,16 @@ struct LightTableFrame: Identifiable {
     /// The persistent STRIP ORDER (issue #153 item 2). The session sorts the strip by this and a take-back
     /// splice rewrites it (in memory here + on disk via the store) so the curated order survives a reopen.
     var displayOrder: Double
+    /// The opaque Click ids that gave this capture its recognition context (ADR-0014 provenance set), surfaced
+    /// from the pocket sidecar. The Publish band rack offers exactly these Clicks as Publish targets (plus the
+    /// My Photos band) — the "publish only to a contributing Click, never auto-fan" rule (streaming §13.1).
+    /// Empty for a legacy or a zero-Click (solo / Normal-Mode) capture: only My Photos is then a valid target.
+    var contributingClickIDs: [UUID]
 
     init(_ item: PocketItem) {
         id = item.id; thumbnail = item.thumbnail; render = nil; state = item.state
         createdAt = item.createdAt; faces = item.faces; displayOrder = item.displayOrder
+        contributingClickIDs = item.clickRefs ?? []
     }
 
     /// The image to DISPLAY for this frame: the hydrated full render if it is in-window, else the always-held
