@@ -359,13 +359,15 @@ struct MyClickApp: App {
     @ViewBuilder
     private var mainScene: some View {
             NavigationStack {
-                // The camera and the Stream as top-level PEERS (docs/myclick-streaming.md §15): the shell
-                // lays the Stream on the left and the camera on the right, crossed by an edge handle + slide.
-                // It WRAPS the unchanged ViewfinderView on the camera side, so every root modifier applied to
-                // this NavigationStack below (`.liveFrameStore`, the injected environment objects, the card
-                // surface opacity) still flows down into the camera exactly as before. The Stream side is
-                // DEBUG-gated (post-v1.0); in Release the shell degrades to the camera alone.
-                CameraStreamShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
+                // PEER-NAV SHELL TEMPORARILY REVERTED (orientation regression). CameraStreamShell wrapped the
+                // viewfinder in a constrained GeometryReader + double-width column, which broke the viewfinder's
+                // landscape adaptation (chrome stopped repositioning; the preview locked to a portrait-shaped,
+                // letterboxed box). Restoring the direct, full-screen, orientation-adaptive mount (the staging-
+                // proven path) so the camera works in both orientations again. The CameraStreamShell + Stream
+                // surfaces remain on the branch; the peer-nav will be re-introduced via a redesign that never
+                // constrains the viewfinder's own geometry (camera stays the full-screen root; Stream slides as
+                // a separate layer). docs/myclick-streaming.md §15.
+                ViewfinderView(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
                     // No coral anywhere (issue #135). The viewfinder's People / Clicks / Settings glyphs are
                     // tinted plain white to match the rest of the viewfinder chrome — but that tint is scoped
                     // INSIDE ViewfinderView (on the floating nav-chip cluster, see `navChips`), NOT applied here
