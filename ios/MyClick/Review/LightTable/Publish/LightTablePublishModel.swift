@@ -72,6 +72,13 @@ final class LightTablePublishModel: ObservableObject {
     /// negative) on failure. HARD INVARIANT: never removed unless delivered to ALL armed destinations — a
     /// cancel/catch or any fail-loud counts as not-delivered, so the photo stays/returns. No-op default.
     private let onPublishOutcome: (_ frameID: UUID, _ success: Bool) -> Void
+    /// Build 908: fired EXACTLY when the publish DRAIN finishes (teleport p == 1, the in-place dissolve has
+    /// drained away), once per teleport, with the drained frame's id. The host ties the STRIP HEAL to this moment
+    /// — the flicked frame stays IN `negativeFrames` (slot held, cover-flow unchanged + centred) for the whole
+    /// drain, and only HERE does the host remove it via the PROVEN `disablesAnimations` swap (the centering-safe
+    /// delta from build 906, which used a bare `requestShred` and collapsed the strip). Separate from
+    /// `onPublishOutcome`, which gates the irreversible crypto-shred on confirmed delivery. No-op default.
+    private let onTeleportEnd: (_ frameID: UUID) -> Void
     /// First-publish blast-radius copy: id -> subscriber count, for the one-time confirm. Empty until the
     /// real subscriber count lands; absent ids fall back to a generic "Published →" note.
     private let blastRadius: [UUID: Int]
@@ -116,9 +123,9 @@ final class LightTablePublishModel: ObservableObject {
     /// animation: every PUBLISH timing — teleportDuration / myPhotosSimDuration / departureBeat ×this, and the
     /// channel-rain + chase-comet speeds ÷this (read in PublishBandRack + LightTableView as
     /// `LightTablePublishModel.publishSlowmo`). The real byte-driven upload progress can't be slowed (it's
-    /// bytes-on-the-wire) — that's fine. Set >1 for a temporary screenshot slow-mo (build 903 used 10);
-    /// restored to 1 in build 905.
-    static let publishSlowmo: Double = 1
+    /// bytes-on-the-wire) — that's fine. Set >1 for a temporary screenshot slow-mo (build 903/908 used 10);
+    /// restored to 1 in build 905. Build 908: 10 again so the drain-in-place + heal-after read clearly.
+    static let publishSlowmo: Double = 10
 
     /// The minimum on-band life of a delivered glyph after server ack, so a fast upload still reads as a
     /// flow rather than a flicker. The glyph holds at the right edge (ring full) for this final beat then
@@ -160,12 +167,14 @@ final class LightTablePublishModel: ObservableObject {
          isFamilyClick: @escaping (UUID) -> Bool = { _ in false },
          saveToMyPhotos: @escaping (UUID) async -> Bool,
          onPublishOutcome: @escaping (_ frameID: UUID, _ success: Bool) -> Void = { _, _ in },
+         onTeleportEnd: @escaping (_ frameID: UUID) -> Void = { _ in },
          blastRadius: [UUID: Int] = [:]) {
         self.relay = relay
         self.clickName = clickName
         self.isFamilyClick = isFamilyClick
         self.saveToMyPhotos = saveToMyPhotos
         self.onPublishOutcome = onPublishOutcome
+        self.onTeleportEnd = onTeleportEnd
         self.blastRadius = blastRadius
     }
 
@@ -336,6 +345,9 @@ final class LightTablePublishModel: ObservableObject {
                 flowing[band]?[i].teleporting = false
             }
         }
+        // Build 908: the in-place drain has fully completed. Signal the host to HEAL the strip NOW — via the
+        // PROVEN `disablesAnimations` swap (centering-safe). The slot was held open + centred for the whole drain.
+        onTeleportEnd(frameID)
     }
 
     /// Build 901: one armed destination for `frameID` resolved. `success` is its REAL outcome — a Click

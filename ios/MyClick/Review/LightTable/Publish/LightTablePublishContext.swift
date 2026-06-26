@@ -135,7 +135,8 @@ final class PublishModelHolder: ObservableObject {
     /// resolve — success → consume the frame, failure → restore it).
     func configure(context: PublishContext?,
                    saveToMyPhotos: @escaping (UUID) async -> Bool,
-                   onPublishOutcome: @escaping (_ frameID: UUID, _ success: Bool) -> Void = { _, _ in }) {
+                   onPublishOutcome: @escaping (_ frameID: UUID, _ success: Bool) -> Void = { _, _ in },
+                   onTeleportEnd: @escaping (_ frameID: UUID) -> Void = { _ in }) {
         guard model == nil else { return }
         if let context {
             model = LightTablePublishModel(relay: context.relay,
@@ -143,6 +144,7 @@ final class PublishModelHolder: ObservableObject {
                                            isFamilyClick: context.isFamilyClick,
                                            saveToMyPhotos: saveToMyPhotos,
                                            onPublishOutcome: onPublishOutcome,
+                                           onTeleportEnd: onTeleportEnd,
                                            blastRadius: context.blastRadius)
         } else {
             // No host context (repro harness / tests / previews): a mock relay so the rack still renders.
@@ -151,6 +153,7 @@ final class PublishModelHolder: ObservableObject {
                                            clickName: { mock.clickName($0) },
                                            saveToMyPhotos: saveToMyPhotos,
                                            onPublishOutcome: onPublishOutcome,
+                                           onTeleportEnd: onTeleportEnd,
                                            blastRadius: [:])
         }
         // Forward the inner model's changes up so the host re-renders the teleport overlay + the negative hide.
