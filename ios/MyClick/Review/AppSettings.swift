@@ -50,11 +50,12 @@ final class AppSettings: ObservableObject {
     /// preference. A constant so the default lives in one place and the "absent key" seed below matches it.
     static let spokenPosePromptsDefault: Bool = true
 
-    /// The default OPACITY of the dark-glass card surface (the `translucentCardList` rows). DEFAULT 1.0 =
-    /// the current, unchanged card appearance, so a fresh install looks exactly as before. This multiplies
-    /// the card's glass plate (`.ultraThinMaterial` + the white rim/sheen) opacity in `Theme.swift`; the
-    /// blur/frost design itself is untouched, only how much of the frosted backdrop shows THROUGH the card.
-    static let cardOpacityDefault: Double = 1.0
+    /// The default OPACITY of the dark card surface (the `translucentCardList` rows). DEFAULT 0.65, i.e. the
+    /// "Card transparency" slider sits at 35% see-through on a fresh install (Carl's chosen default): the
+    /// content panels read as solid-enough dark-grey boxes for legibility while the frosted backdrop still
+    /// shows a touch through them. This multiplies the solid panel's opacity in `Theme.swift` (the
+    /// `CardSurfacePalette.panel` fill + the white rim/sheen); the backdrop transparency is separate and stays.
+    static let cardOpacityDefault: Double = 0.65
 
     /// The user-facing range for the card-surface opacity. FULL 0.0...1.0 — at 0.0 the glass plate
     /// (material + sheen + rim + shadow) is FULLY transparent, so only the row content floats over the
