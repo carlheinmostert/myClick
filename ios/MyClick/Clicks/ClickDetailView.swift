@@ -154,7 +154,8 @@ struct ClickDetailView: View {
                 if isActiveMember {
                     ClickRecognisedPeopleRow(
                         clickID: clickID, clickName: committedName, accountID: session.accountID,
-                        enrolledChildren: enrolledChildren, isActiveMember: isActiveMember, isAdmin: isAdmin)
+                        enrolledChildren: enrolledChildren, isActiveMember: isActiveMember, isAdmin: isAdmin,
+                        onChanged: onChange)
                     ClickMembersRow(
                         clickID: clickID, viewerAccountID: session.accountID, viewerIsAdmin: isAdmin,
                         clickName: committedName, inviterDisplayName: myDisplayName,
