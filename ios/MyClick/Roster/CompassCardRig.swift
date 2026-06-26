@@ -131,8 +131,11 @@ private final class CompassCardRigModel: ObservableObject {
             // Seal a device-shaped sidecar for every seeded capture (1:1, keyed by capture id), with the
             // matcher rect centred so the card's dashed marker lands on the subject.
             let rect = Self.centredMatcherRect(in: crop)
-            for capture in (x.captures + y.captures) {
-                try sidecars.put(jpeg, forCaptureID: capture.id, matcherRect: rect)
+            for capture in x.captures {
+                try sidecars.put(jpeg, forCaptureID: capture.id, personID: x.id, matcherRect: rect)
+            }
+            for capture in y.captures {
+                try sidecars.put(jpeg, forCaptureID: capture.id, personID: y.id, matcherRect: rect)
             }
 
             // Reload both from the store so each card opens on exactly what persisted.

@@ -388,8 +388,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // + matcher rect, sealed under the surviving capture's id on successful teach only. Fails
             // loud in the logs, never fails the teach.
             persistSidecar: store.sidecars.map { sidecars in
-                { jpegData, captureID, matcherRect in
-                    do { try sidecars.put(jpegData, forCaptureID: captureID, matcherRect: matcherRect) }
+                { jpegData, captureID, personID, matcherRect in
+                    do { try sidecars.put(jpegData, forCaptureID: captureID, personID: personID, matcherRect: matcherRect) }
                     catch {
                         Logger(subsystem: "camera.myclick", category: "sidecar")
                             .error("correction sidecar write failed for \(captureID.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")

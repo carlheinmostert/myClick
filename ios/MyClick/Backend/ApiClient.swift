@@ -644,6 +644,54 @@ final class ApiClient {
         ).execute().value
     }
 
+    // MARK: - Family 6 remainder: server-stored enrolment crop sidecars (migration 0037, #473) [P]
+
+    /// Mirror ONE owned enrolment crop sidecar to the server as opaque ciphertext (#473), so an
+    /// owner's enrolment imagery survives uninstall+reinstall and a device migration. The crop is
+    /// AES-GCM-sealed under its own per-file key; that per-file key is wrapped under the PERSON'S
+    /// CONTENT KEY (vault-recoverable) — never the device store key — so the server holds only
+    /// ciphertext + the wrapped key and can decrypt neither. Guardian-gated; idempotent upsert on
+    /// the client-owned `captureID`. Both blobs go up as base64 TEXT (the bytea/base64 gotcha — a
+    /// raw bytea param would store the base64 string's bytes literally); the RPC `decode()`s in-SQL.
+    /// Returns the stored capture id.
+    @discardableResult
+    func storeEnrolmentCropSidecar(
+        captureID: UUID,
+        personID: UUID,
+        cropCiphertextBase64: String,
+        wrappedFileKeyBase64: String,
+        modelVersion: String?
+    ) async throws -> UUID {
+        try await callReturning(
+            "store_enrolment_crop_sidecar",
+            params: StoreEnrolmentCropSidecarParams(
+                captureID: captureID,
+                personID: personID,
+                cropCiphertextBase64: cropCiphertextBase64,
+                wrappedFileKeyBase64: wrappedFileKeyBase64,
+                modelVersion: modelVersion))
+    }
+
+    /// Fetch ALL of the caller's owned enrolment crop sidecars (#473) — the cold-start cache rebuild
+    /// read. Guardian-gated per row server-side. Each row carries the opaque crop ciphertext + the
+    /// per-file key wrapped under the person's content key, both base64 (Postgres
+    /// `encode(bytea,'base64')` inserts newlines — decode with `.ignoreUnknownCharacters`). The owner
+    /// decrypts on-device; the server returns no plaintext. A table-returning RPC.
+    func fetchMyEnrolmentCropSidecars() async throws -> [EnrolmentCropSidecarRow] {
+        try await callTableNoParams("fetch_my_enrolment_crop_sidecars")
+    }
+
+    /// Crypto-shred companion (#473): delete ONE owned capture's server crop blob, keyed by the
+    /// client-owned `captureID`. Guardian-gated; idempotent (an unknown id returns `false`). Called
+    /// alongside the local sidecar crypto-shred so the 1:1 lifecycle spans the server copy too.
+    /// Returns whether a row was deleted (`false` = nothing to shred).
+    @discardableResult
+    func shredEnrolmentCropSidecar(captureID: UUID) async throws -> Bool {
+        try await callReturning(
+            "shred_enrolment_crop_sidecar",
+            params: ShredEnrolmentCropSidecarParams(captureID: captureID))
+    }
+
     // MARK: - Family 7: licences and billing (data-model.md §7.8)
 
     /// Reconcile a subscription from the billing provider (e.g. an Apple IAP receipt).

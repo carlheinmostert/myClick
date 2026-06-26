@@ -681,6 +681,16 @@ struct PersonDetailView: View {
             reloadCrops()
             seedLookName()
         }
+        // #473: on a cold start after reinstall the local sidecar cache is empty, so the gallery would
+        // show only dashed placeholders. Rebuild THIS person's crops from the server (recover the content
+        // key, unwrap the per-file key, decrypt) once on appear, then refresh the gallery. Best-effort and
+        // off the main thread; a recovery failure simply leaves the dashed placeholder (no crash, no leak).
+        .task {
+            guard let sidecars = store.sidecars else { return }
+            let wanted = Set(person.captures.map(\.id))
+            await sidecars.rebuildCacheFromServer(liveCaptureIDs: wanted)
+            await MainActor.run { reloadCrops() }
+        }
         // Keep the inline look-name field in step with the selected chip, so renaming always targets the
         // look the compass is showing.
         .onChange(of: selectedSetVariant) { _, _ in seedLookName() }

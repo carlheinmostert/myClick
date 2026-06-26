@@ -1854,7 +1854,9 @@ final class EnrolmentModel: NSObject, ObservableObject {
                 let image = snapshot?.image ?? crop
                 let matcherRect = snapshot.map(\.matcherRect)
                 var jpeg = try ImageCodec.encodeJPEG(image, quality: CorrectionService.sidecarJPEGQuality)
-                try sidecars.put(jpeg, forCaptureID: capture.id, matcherRect: matcherRect)
+                // personID is this enrolment session's stable person id (#473) — keys the server mirror
+                // so the crop is recoverable on reinstall.
+                try sidecars.put(jpeg, forCaptureID: capture.id, personID: personID, matcherRect: matcherRect)
                 jpeg.resetBytes(in: 0..<jpeg.count)   // zero the local plaintext buffer
             } catch {
                 log.error("sidecar write failed for capture \(capture.id.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")

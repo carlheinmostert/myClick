@@ -940,7 +940,7 @@ final class RosterStoreTests: XCTestCase {
         /// path: a shred that did not actually destroy the bytes must surface as a failed mutation.
         var shredError: Error?
         var allShredded: Set<UUID> { shredded.reduce(into: Set<UUID>()) { $0.formUnion($1) } }
-        func put(_ jpegData: Data, forCaptureID id: UUID, matcherRect: CGRect?) throws {}
+        func put(_ jpegData: Data, forCaptureID id: UUID, personID: UUID, matcherRect: CGRect?) throws {}
         func loadSidecar(forCaptureID id: UUID) throws -> SidecarImage {
             throw StoreError.itemNotFound(id)
         }

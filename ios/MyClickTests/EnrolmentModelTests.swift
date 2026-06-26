@@ -1815,9 +1815,9 @@ final class EnrolmentModelTests: XCTestCase {
     /// Records `put` calls; everything else is inert. The store's own crypto/lifecycle is covered by
     /// `CaptureSidecarStoreTests` — here we only pin WHEN the model writes and under WHICH key.
     private final class RecordingSidecarStore: CaptureSidecarStoring {
-        private(set) var puts: [(id: UUID, bytes: Int, matcherRect: CGRect?)] = []
-        func put(_ jpegData: Data, forCaptureID id: UUID, matcherRect: CGRect?) throws {
-            puts.append((id, jpegData.count, matcherRect))
+        private(set) var puts: [(id: UUID, personID: UUID, bytes: Int, matcherRect: CGRect?)] = []
+        func put(_ jpegData: Data, forCaptureID id: UUID, personID: UUID, matcherRect: CGRect?) throws {
+            puts.append((id, personID, jpegData.count, matcherRect))
         }
         func loadSidecar(forCaptureID id: UUID) throws -> SidecarImage {
             throw StoreError.itemNotFound(id)

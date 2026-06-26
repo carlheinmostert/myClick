@@ -1353,6 +1353,66 @@ struct FetchMyPersonVaultWrapParams: Encodable, Sendable {
     }
 }
 
+// MARK: - Family 6 remainder: server-stored enrolment crop sidecars (0037, #473) [P]
+
+/// Params for `store_enrolment_crop_sidecar` (migration 0037, #473) — mirrors ONE owned
+/// enrolment crop sidecar to the server as opaque ciphertext. The crop is AES-GCM-sealed under
+/// its own per-file key (`cropCiphertextBase64`); the per-file key is wrapped under the PERSON'S
+/// CONTENT KEY (`wrappedFileKeyBase64`), the vault-recoverable key — never the device store key —
+/// so the blob can be recovered on a new device. Both are `text` base64 (NOT raw bytea params —
+/// the bytea/base64 gotcha would double-encode); the RPC decodes each in-SQL. The server stores
+/// only ciphertext + the wrapped key and can decrypt neither (it never holds the content key).
+struct StoreEnrolmentCropSidecarParams: Encodable, Sendable {
+    /// The CLIENT-OWNED capture id (the 1:1 lifecycle key, matching the local sidecar journal).
+    var captureID: UUID
+    /// The person this enrolment crop belongs to — `is_guardian`-gated server-side.
+    var personID: UUID
+    /// The AES-GCM-sealed crop payload (matcher-rect header + JPEG), base64.
+    var cropCiphertextBase64: String
+    /// The per-file key wrapped under the person's content key (vault-recoverable), base64.
+    var wrappedFileKeyBase64: String
+    /// The MobileFaceNet model version that produced the enrolment, for a future re-embed pass.
+    var modelVersion: String?
+
+    enum CodingKeys: String, CodingKey {
+        case captureID = "p_capture_id"
+        case personID = "p_person_id"
+        case cropCiphertextBase64 = "p_crop_ciphertext"
+        case wrappedFileKeyBase64 = "p_wrapped_file_key"
+        case modelVersion = "p_model_version"
+    }
+}
+
+/// One row of `fetch_my_enrolment_crop_sidecars` (migration 0037, #473) — the cold-start cache
+/// rebuild read. Per owned capture: the opaque crop ciphertext + the per-file key wrapped under
+/// the person's content key, both base64. The owner decrypts on-device: recover the person content
+/// key (vault-first), unwrap the per-file key, open the crop. The server returns no plaintext.
+struct EnrolmentCropSidecarRow: Decodable, Sendable {
+    let captureID: UUID
+    let personID: UUID
+    /// The AES-GCM-sealed crop payload, base64 (Postgres `encode(bytea,'base64')` — has newlines).
+    let cropCiphertextBase64: String
+    /// The per-file key wrapped under the person's content key, base64 (has newlines).
+    let wrappedFileKeyBase64: String
+    let modelVersion: String?
+
+    enum CodingKeys: String, CodingKey {
+        case captureID = "capture_id"
+        case personID = "person_id"
+        case cropCiphertextBase64 = "crop_ciphertext"
+        case wrappedFileKeyBase64 = "wrapped_file_key"
+        case modelVersion = "model_version"
+    }
+}
+
+struct ShredEnrolmentCropSidecarParams: Encodable, Sendable {
+    var captureID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case captureID = "p_capture_id"
+    }
+}
+
 // MARK: - Family 7: licences and billing (0010)
 
 struct SyncSubscriptionParams: Encodable, Sendable {

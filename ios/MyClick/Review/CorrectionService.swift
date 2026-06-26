@@ -74,7 +74,8 @@ struct CorrectionService: FaceCorrecting {
     /// within it — or the bare aligned matcher crop with a nil rect when no mask could be rendered (the
     /// §4.8 fallback). Keyed by the surviving capture's id. Called ON SUCCESSFUL TEACH ONLY — a
     /// refused/evicted/failed correction stores no image. nil disables sidecar persistence (tests).
-    let persistSidecar: ((_ jpegData: Data, _ captureID: UUID, _ matcherRect: CGRect?) -> Void)?
+    /// `personID` (#473) keys the server mirror so the taught crop is recoverable on reinstall.
+    let persistSidecar: ((_ jpegData: Data, _ captureID: UUID, _ personID: UUID, _ matcherRect: CGRect?) -> Void)?
     /// Fired after a capture is successfully folded into the roster (the `.taught` path only). The owner
     /// hooks the live roster refresh here (spec §14 / finding 9): the viewfinder + capture pipeline must see
     /// the new template immediately, or the corrected child is re-obscured on the very next shot.
@@ -118,7 +119,7 @@ struct CorrectionService: FaceCorrecting {
          faceDetector: FaceDetecting = FaceDetector(),
          scorer: CaptureQualityScorer = CaptureQualityScorer(),
          appendCorrection: @escaping (_ personID: UUID, _ capture: CorrectedCapture) throws -> UUID?,
-         persistSidecar: ((_ jpegData: Data, _ captureID: UUID, _ matcherRect: CGRect?) -> Void)? = nil,
+         persistSidecar: ((_ jpegData: Data, _ captureID: UUID, _ personID: UUID, _ matcherRect: CGRect?) -> Void)? = nil,
          onTaught: @escaping () -> Void = {}) {
         self.pipeline = pipeline
         self.faceDetector = faceDetector
@@ -225,10 +226,10 @@ struct CorrectionService: FaceCorrecting {
             if let survivingID, let persistSidecar {
                 if let masked = subjectBlur.maskedContext(frame: original, faceBox: box.rect),
                    var jpeg = try? ImageCodec.encodeJPEG(masked.image, quality: Self.sidecarJPEGQuality) {
-                    persistSidecar(jpeg, survivingID, masked.matcherRect)
+                    persistSidecar(jpeg, survivingID, personID, masked.matcherRect)
                     jpeg.resetBytes(in: 0..<jpeg.count)   // zero the local plaintext buffer
                 } else if var jpeg = try? ImageCodec.encodeJPEG(aligned, quality: Self.sidecarJPEGQuality) {
-                    persistSidecar(jpeg, survivingID, nil)
+                    persistSidecar(jpeg, survivingID, personID, nil)
                     jpeg.resetBytes(in: 0..<jpeg.count)   // zero the local plaintext buffer
                 }
             }
