@@ -337,7 +337,7 @@ final class CorrectionServiceTests: XCTestCase {
             pipeline: StubEmbedPipeline(),
             faceDetector: OneFaceDetector(box: detectedBox(atFullImage: faceRect, tapped: faceRect)),
             appendCorrection: { _, _ in survivingID },
-            persistSidecar: { jpeg, id, rect in sidecarID = id; sidecarBytes = jpeg.count; sidecarRect = rect })
+            persistSidecar: { jpeg, id, _, rect in sidecarID = id; sidecarBytes = jpeg.count; sidecarRect = rect })
         XCTAssertEqual(svc.teach(personID: UUID(), faceRect: faceRect, in: solid()), .taught)
         XCTAssertEqual(sidecarID, survivingID,
                        "the sidecar is keyed by the id the core says actually landed")
@@ -366,7 +366,7 @@ final class CorrectionServiceTests: XCTestCase {
             pipeline: StubEmbedPipeline(),
             faceDetector: OneFaceDetector(box: box),
             appendCorrection: { _, _ in UUID() },
-            persistSidecar: { jpeg, _, rect in sidecarJPEG = jpeg; sidecarRect = rect })
+            persistSidecar: { jpeg, _, _, rect in sidecarJPEG = jpeg; sidecarRect = rect })
         let original = checkerboard(400)
         XCTAssertEqual(svc.teach(personID: UUID(), faceRect: faceRect, in: original), .taught)
 
@@ -431,7 +431,7 @@ final class CorrectionServiceTests: XCTestCase {
             pipeline: StubEmbedPipeline(),
             faceDetector: OneFaceDetector(box: detectedBox(atFullImage: faceRect, tapped: faceRect)),
             appendCorrection: { _, _ in nil },
-            persistSidecar: { _, _, _ in XCTFail("an evicted correction must store no sidecar") })
+            persistSidecar: { _, _, _, _ in XCTFail("an evicted correction must store no sidecar") })
         XCTAssertEqual(svc.teach(personID: UUID(), faceRect: faceRect, in: solid()), .taught)
     }
 
@@ -444,20 +444,20 @@ final class CorrectionServiceTests: XCTestCase {
             pipeline: StubEmbedPipeline(),
             faceDetector: OneFaceDetector(box: detectedBox(atFullImage: faceRect, tapped: faceRect)),
             appendCorrection: { _, _ in throw RosterStore.CorrectionQualityError(score: 0.1, gate: 0.5) },
-            persistSidecar: { _, _, _ in XCTFail(failNote) })
+            persistSidecar: { _, _, _, _ in XCTFail(failNote) })
         _ = refused.teach(personID: UUID(), faceRect: faceRect, in: solid())
         // Storage failure:
         let failed = CorrectionService(
             pipeline: StubEmbedPipeline(),
             faceDetector: OneFaceDetector(box: detectedBox(atFullImage: faceRect, tapped: faceRect)),
             appendCorrection: { _, _ in throw Boom() },
-            persistSidecar: { _, _, _ in XCTFail(failNote) })
+            persistSidecar: { _, _, _, _ in XCTFail(failNote) })
         _ = failed.teach(personID: UUID(), faceRect: faceRect, in: solid())
         // Unconfirmed face (never reaches the core at all):
         let unconfirmed = CorrectionService(
             pipeline: StubEmbedPipeline(), faceDetector: NoFaceDetector(),
             appendCorrection: { _, _ in nil },
-            persistSidecar: { _, _, _ in XCTFail(failNote) })
+            persistSidecar: { _, _, _, _ in XCTFail(failNote) })
         _ = unconfirmed.teach(personID: UUID(), faceRect: faceRect, in: solid())
     }
 

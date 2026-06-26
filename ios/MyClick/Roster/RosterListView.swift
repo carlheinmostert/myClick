@@ -20,19 +20,40 @@ struct RosterListView: View {
     /// roster). Injectable for the previews / rigs.
     @StateObject private var exposure: PeopleExposureModel
 
+    /// #473: the SERVER-sourced name cache, so a person's display name SURVIVES uninstall + reinstall
+    /// (the local roster is wiped on uninstall). The list rows still come from the local `store` (the
+    /// captures live there), but each row's NAME is resolved through this source, which rebuilds from
+    /// `fetch_my_persons` + on-device decrypt, falling back to the local name for an unsynced/offline
+    /// person. Held as a plain reference (not a state object) and refreshed on appear; a snapshot is
+    /// taken into `serverNames` so the list re-renders when the refresh lands.
+    private let nameSource: ServerBackedNameSource
+    /// A published snapshot of the server-sourced names, refreshed on appear. Drives the re-render once
+    /// the async name refresh completes; reads fall back to the local `person.name` for any id absent here.
+    @State private var serverNames: [UUID: String] = [:]
+
     @MainActor
     init(store: RosterStore,
          pipeline: RecognitionPipeline,
          enrolmentWriter: EnrolmentBackendWriter = Backend.enrolmentWriter,
          exposure: PeopleExposureModel? = nil,
+         nameSource: ServerBackedNameSource? = nil,
          rosterGeneration: Int = 0,
          onChange: @escaping () -> Void) {
         self.store = store
         self.pipeline = pipeline
         self.enrolmentWriter = enrolmentWriter
         _exposure = StateObject(wrappedValue: exposure ?? PeopleExposureModel())
+        self.nameSource = nameSource ?? ServerBackedNameSource()
         self.rosterGeneration = rosterGeneration
         self.onChange = onChange
+    }
+
+    /// The display name for a roster person: the SERVER-sourced name (reinstall-surviving) when the
+    /// refresh has resolved one, else the LOCAL roster name (a just-enrolled / offline person, or before
+    /// the first refresh lands). Never blank — the local name is always a valid fallback for a person the
+    /// device shows. #473.
+    private func displayName(for person: EnrolledPerson) -> String {
+        serverNames[person.id] ?? person.name
     }
 
     // Settings carry the persisted `acknowledgedResponsibilityVersion`. Injected as an EnvironmentObject by
@@ -99,7 +120,9 @@ struct RosterListView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(person.name)
+                                    // #473: the SERVER-sourced name (reinstall-surviving) when resolved,
+                                    // else the local roster name. Never blank.
+                                    Text(displayName(for: person))
                                     // The total carries the headline reassurance; the per-set breakdown below it
                                     // makes a base + glasses person read as the full count (the flat total alone
                                     // hid that the variant pass landed — base 10 + reading glasses 10 = 20).
@@ -210,10 +233,15 @@ struct RosterListView: View {
         .onChange(of: rosterGeneration) { _, _ in
             reload()
             Task { await exposure.load() }
+            Task { await refreshServerNames() }
         }
         // Item 4: load the per-person Click-exposure map for the pills. Fail-soft inside the model —
         // a blip leaves pills absent (reads as "Only in My Family"), never blanks the roster.
         .task { await exposure.load() }
+        // #473: rebuild the SERVER-sourced name cache so a person's display name survives a reinstall
+        // (the local roster is wiped on uninstall). Fail-soft inside the source — a blip keeps the
+        // last-good / local-seeded names, never blanks a row.
+        .task { await refreshServerNames() }
         // Programmatic push into enrolment. Driven by `startEnrolment` so the gate can sit in front of the
         // navigation — set true either directly (already acknowledged) or by the sheet's "I understand".
         .navigationDestination(isPresented: $startEnrolment) {
@@ -288,6 +316,16 @@ struct RosterListView: View {
     private func reload() {
         people = store.all()
         onChange()
+    }
+
+    /// #473: rebuild the SERVER-sourced name cache and publish the snapshot so the list re-renders with
+    /// reinstall-surviving names. Fail-soft inside `nameSource.refresh()` (a blip keeps the last-good /
+    /// local-seeded names), so this never blanks a row — a person with no resolvable server name simply
+    /// keeps showing the local `person.name` via `displayName(for:)`.
+    @MainActor
+    private func refreshServerNames() async {
+        await nameSource.refresh()
+        serverNames = nameSource.nameByID()
     }
 
     /// ATOMIC enrolment (migration 0036) — LOCAL-WRITE-LAST. Run the single transactional
