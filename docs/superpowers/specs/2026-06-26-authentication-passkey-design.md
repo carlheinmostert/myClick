@@ -51,10 +51,10 @@ Implication: the **recovery rail already exists** (email magic-link), and the ac
 
 Passkeys on iOS bind to a **relying-party identifier = a domain you control**. Required setup:
 
-- **RP ID**: a domain we own and will keep (candidate: the launch domain, e.g. `myclickapp.com` / `myclick.camera` — confirm with the final brand/domain decision, see the domain memory and founding brief). The RP ID must be stable for the life of the credentials, so pick the **forever** domain, not a throwaway.
-- **`apple-app-site-association`** hosted at `https://<rp-id>/.well-known/apple-app-site-association` with a `webcredentials` section listing the app's `<TeamID>.<bundle-id>`.
-- **Associated Domains entitlement** in the app: `webcredentials:<rp-id>`. Add to `ios/project.yml` (today it declares only the `myclick://` URL scheme).
-- iOS API: `ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: <rp-id>)` for both registration and assertion.
+- **RP ID**: **`myclick.camera`** (locked 2026-06-26; already registered 2026-05-27). The RP ID must be stable for the life of the credentials, so this is the **forever** domain for passkeys regardless of which domain marketing fronts on — even if the brand later leads with a different domain, the passkey RP ID stays `myclick.camera` to avoid invalidating every credential.
+- **`apple-app-site-association`** hosted at `https://myclick.camera/.well-known/apple-app-site-association` with a `webcredentials` section listing the app's `<TeamID>.<bundle-id>`.
+- **Associated Domains entitlement** in the app: `webcredentials:myclick.camera`. Add to `ios/project.yml` (today it declares only the `myclick://` URL scheme).
+- iOS API: `ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: "myclick.camera")` for both registration and assertion.
 
 ## 5. Flows
 
@@ -146,7 +146,7 @@ This is the single genuinely non-trivial integration point and the thing most li
 
 Tracer-bullet vertical slices, each independently shippable to staging:
 
-- **Slice A — RP foundation.** Pick the forever RP domain; host AASA `webcredentials`; add the associated-domains entitlement; `webauthn_credential` table + RLS + challenge store. No UI yet.
+- **Slice A — RP foundation.** RP domain is **`myclick.camera`** (locked); host its AASA `webcredentials`; add the associated-domains entitlement; `webauthn_credential` table + RLS + challenge store. No UI yet.
 - **Slice B — Register a passkey.** `passkey-register-begin/finish` edge functions + `PasskeyService` registration + a Settings "Add passkey" affordance, on top of an existing session. Proves the Enclave round-trip and storage.
 - **Slice C — Log in with a passkey.** `passkey-login-begin/finish` + session mint ([§8](#8-the-one-fiddly-piece-minting-a-session-from-a-custom-factor)) + `SignInView` passkey-primary. The spike on session-mint lives here.
 - **Slice D — Recovery + management.** Hardened magic-link recovery ([§5.4](#54-recovery-lost-all-passkeys)) + passkey-management UI ([§5.5](#55-passkey-management)); remove password-as-default.
@@ -156,7 +156,7 @@ Tracer-bullet vertical slices, each independently shippable to staging:
 
 ## 12. Open questions to confirm at execution
 
-1. **RP domain.** Which owned domain is the forever RP ID? Ties to the brand/domain decision (myclickapp.com vs myclick.camera vs the final pick). Must be locked before Slice A — changing it later invalidates every credential.
-2. **Session-mint mechanism** ([§8](#8-the-one-fiddly-piece-minting-a-session-from-a-custom-factor)) — confirm the cleanest available path against the then-current Supabase version.
-3. **Keep password at all, even hidden?** Default is to remove it; confirm we are not retaining a hidden password path for any edge case.
-4. **Recovery hardening parameters** — cool-down length, notification channels — set at Slice D.
+1. ~~**RP domain.**~~ **Resolved 2026-06-26: `myclick.camera`** (already registered). This is the forever RP ID; it stays fixed even if marketing later fronts on a different domain.
+2. ~~**Session-mint mechanism.**~~ **Approach signed off 2026-06-26 (Carl):** proceed with the preference-ordered options in [§8](#8-the-one-fiddly-piece-minting-a-session-from-a-custom-factor), settling the exact method via the Slice-C spike against the then-current Supabase version.
+3. **Keep password at all, even hidden?** Default is to remove it; confirm we are not retaining a hidden password path for any edge case. *(Still open — set at Slice D.)*
+4. **Recovery hardening parameters** — cool-down length, notification channels — set at Slice D. *(Still open.)*
