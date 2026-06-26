@@ -302,7 +302,10 @@ final class LightTablePublishModel: ObservableObject {
     /// freezes the glyph in place. The glyph holds the spawning `Task` so a catch can cancel the upload.
     private func startPublish(frame: LightTableFrame, into clickID: UUID, batch: UUID, firstTime: Bool) {
         let glyphID = UUID()   // a local render handle until the server mints the real BlobID
-        let glyph = LightTableFlowingGlyph(id: glyphID, frameID: frame.id)
+        // Spawn IMMEDIATELY on the flick in `.sealing` (build 897): the off-main seal runs while the glyph
+        // chases the comet, so it is never static during sealing. The first real onProgress byte flips it to
+        // `.uploading` (the determinate fill). This is why the seal is off the main actor — so this animates.
+        let glyph = LightTableFlowingGlyph(id: glyphID, frameID: frame.id, phase: .sealing)
         flowing[clickID, default: []].append(glyph)
 
         let task = Task { [weak self] in
@@ -363,7 +366,16 @@ final class LightTablePublishModel: ObservableObject {
 
     private func setProgress(_ glyphID: UUID, in band: UUID, to p: Double) {
         guard var glyphs = flowing[band], let i = glyphs.firstIndex(where: { $0.id == glyphID }) else { return }
-        guard glyphs[i].phase == .uploading else { return }   // frozen/delivered/chasing glyphs ignore late callbacks
+        // Accept progress while SEALING (the first real byte ends the seal chase) or UPLOADING; frozen /
+        // delivered / chasing glyphs ignore late callbacks.
+        guard glyphs[i].phase == .sealing || glyphs[i].phase == .uploading else { return }
+        // SEAL → UPLOAD transition (build 897): the FIRST real upload byte (p > 0, i.e. the URLSession has
+        // started pushing) flips the seal CHASE into the determinate FILL. A p == 0 callback (rare) is
+        // ignored for the transition — the glyph keeps chasing until real bytes move.
+        if glyphs[i].phase == .sealing {
+            guard p > 0 else { flowing[band] = glyphs; return }
+            glyphs[i].phase = .uploading
+        }
         glyphs[i].progress = min(max(p, glyphs[i].progress), 1)   // monotone
         // All bytes are on the wire but the relay hasn't acked yet: enter the indeterminate CHASE so the
         // honest send→confirm gap reads as "confirming", never STUCK. The full border stays at 1; the rack
@@ -432,10 +444,11 @@ final class LightTablePublishModel: ObservableObject {
         let phase = live?.phase ?? glyph.phase
 
         switch phase {
-        case .uploading, .chasing:
-            // Both are still in-flight (uploading bytes, or awaiting the ack mid-await): cancel the upload
-            // task — cooperative cancellation aborts it before the server commits, so nothing lands.
-            live?.task?.cancel()                 // abort the in-flight upload — never reaches the server
+        case .sealing, .uploading, .chasing:
+            // All three are still in-flight before the server commits (sealing off-main, uploading bytes, or
+            // awaiting the ack mid-await): cancel the publish task — cooperative cancellation aborts it (the
+            // detached seal and/or the URLSession upload) before the server commits, so nothing lands.
+            live?.task?.cancel()                 // abort the in-flight publish — never reaches the server
             flowing[band]?.removeAll { $0.id == glyph.id }
             flash("Caught it — upload cancelled")
             Haptics.tap()
@@ -495,16 +508,18 @@ struct LightTablePublishBand: Identifiable, Equatable {
 
 // MARK: - LightTableFlowingGlyph — a published copy drifting across its band as it UPLOADS (the flowing river)
 //
-// The horizontal position across the band = REAL upload progress (INV-4), NOT a retention timer. It starts
-// at the upstream (left) edge as the upload begins and travels right as bytes upload; the photo's own border
-// traces clockwise with the SAME value. PHASES: `.uploading` (determinate FILL on real bytes) → `.chasing`
-// (all bytes sent, AWAITING the server ack — the full border stays drawn and a brighter comet laps the
-// perimeter so the honest send→confirm gap never reads as STUCK) → `.delivered` (server confirmed; departs
-// after the departure beat) OR `.failed` (frozen where the bytes stopped + error badge — never slides off,
-// that would falsely read as delivered). While `.uploading` the glyph holds its publish `Task` so a catch
-// can cancel the upload; `.chasing` still holds it (the upload task is mid-await, a catch still cancels).
+// The horizontal position across the band = REAL upload progress (INV-4), NOT a retention timer. The glyph
+// starts at the upstream (left) edge and travels right as bytes upload; the photo's own border traces
+// clockwise with the SAME value. PHASE FLOW for a STREAM publish (build 897): `.sealing` (INDETERMINATE — the
+// off-main decrypt + shared-copy build + AES seal runs; the glyph chases the SAME comet as `.chasing` so it is
+// NEVER static while sealing) → `.uploading` (DETERMINATE fill on the first real upload byte) → `.chasing`
+// (all bytes sent, AWAITING the server ack — full border + lapping comet so the send→confirm gap never reads
+// as STUCK) → `.delivered` (server confirmed; departs after the beat) OR `.failed` (frozen + error badge —
+// never slides off). So: indeterminate work CHASES, measurable bytes FILL. The glyph holds its publish `Task`
+// through `.sealing`/`.uploading`/`.chasing` so a catch can cancel at any point before the server commits.
+// (The My Photos LOCAL save starts at `.uploading` — its 5s simulated fill, no sealing chase.)
 struct LightTableFlowingGlyph: Identifiable, Equatable {
-    enum Phase: Equatable { case uploading, chasing, delivered, failed }
+    enum Phase: Equatable { case sealing, uploading, chasing, delivered, failed }
 
     let id: UUID            // a local render handle (the server BlobID lands in `blobID` on delivery)
     let frameID: UUID

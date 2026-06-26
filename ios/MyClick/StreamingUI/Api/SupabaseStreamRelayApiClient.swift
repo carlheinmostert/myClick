@@ -222,28 +222,50 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                                crypto: CryptoCore, pocket: EncryptedPocketStore,
                                onProgress: (@Sendable (Double) -> Void)? = nil)
         async throws -> (storagePath: String, wrappedBlobKeyB64: String, faceRegionsCiphertextB64: String, groupKeyVersionID: UUID) {
-        // 1. The reviewed obscured copy + its face set (no Photos write, no shred).
-        let reviewed = try pocket.sealableReviewedCopy(for: pocketID)
-        // 2. The per-Click shared copy: blur any sharing-off / unknown subject (fail-closed). A FRESH
-        //    distribution read for THIS Click.
-        let distribute = await distributeByPerson(click)
-        let shared = try sharedCopy.build(reviewedJPEG: reviewed.jpeg, faces: reviewed.faces,
-                                          distributeByPerson: distribute)
-        // 3. The face-region sidecar carries the COMPLETE subject set with blurred flags matching pixels.
-        let sidecar = FaceRegionSidecar.from(faces: reviewed.faces, blurredPersonIDs: shared.blurredPersonIDs)
-        let faceRegions = try sidecar.encoded()
-        // 4. Seal: fresh per-blob key, JPEG under it, key wrapped under the Click group key, sidecar under
-        //    the group key. Throws notAMemberOrNoGroupKey if we hold no group key (fail loud).
-        let sealed: StreamCrypto.SealedBlob
-        do {
-            sealed = try await streamCrypto.seal(jpeg: shared.jpeg, faceRegions: faceRegions,
-                                                 clickID: click, crypto: crypto)
-        } catch StreamCrypto.StreamCryptoError.notAMemberOrNoGroupKey {
-            throw StreamRelayError.groupKeyUnavailable   // hold no group key for this Click — not a rotation; fail loud
+        // THREADING (build 897). The seal path used to run ALL of its CPU work INLINE on the @MainActor
+        // (this client is @MainActor): decrypt the reviewed pocket copy, blur sharing-off subjects + RE-ENCODE
+        // the multi-MB JPEG, and AES-GCM encrypt that JPEG. On a real publish that froze the UI (the Matrix
+        // flow + the glyph stopped) for the whole seal, only resuming once the off-main URLSession upload
+        // began. Fix: keep ONLY the Enclave-touching group-key recovery + the async distribution read on the
+        // main path, and run the heavy decrypt + blur/encode + bulk symmetric seal in a DETACHED task off the
+        // main actor. The output is byte-identical (same fresh per-blob key, same BlobCrypto calls); only the
+        // thread changes. Marshalling back to UI/@Published is unaffected — this method returns its plain
+        // result and the caller (LightTablePublishModel, @MainActor) hops back for the UI updates.
+
+        // (a) ENCLAVE STEP — on the main path. Recover the Click's current group key; this is the only step
+        //     that may touch the Secure Enclave / keychain (CryptoCore owns that). Fail loud if we hold none.
+        guard let gkv = try await crypto.heldGroupKeyVersion(forClick: click) else {
+            throw StreamRelayError.groupKeyUnavailable   // hold no group key — not a rotation; fail loud
         }
-        // 5. Signed upload slot from the edge fn, then upload the ciphertext to the bucket. The upload reports
-        //    REAL bytes-on-the-wire to `onProgress` (a URLSession upload task's didSendBodyData) so the Light
-        //    Table's flowing glyph + ring track genuine progress, never a cosmetic timer.
+        let groupKey = gkv.key.symmetricKey
+        let groupKeyVersionID = gkv.versionID
+
+        // (b) The FRESH per-Click distribution read (async; not CPU-heavy) — on the main path.
+        let distribute = await distributeByPerson(click)
+
+        // (c) HEAVY CPU — OFF the main actor. Decrypt the reviewed pocket copy, build the per-Click shared
+        //     copy (blur sharing-off subjects + JPEG re-encode), serialise the sidecar, and run the bulk
+        //     symmetric seal (AES-GCM on the multi-MB JPEG + the two small wraps). Enclave-FREE: the group key
+        //     is already a recovered `SymmetricKey` here. `pocket` is `@unchecked Sendable`; `groupKey`/`Data`/
+        //     ids are Sendable; we build a fresh `StreamSharedCopy()` inside rather than capture `self`.
+        let sealed: StreamCrypto.SealedBlob = try await Task.detached(priority: .userInitiated) {
+            // 1. The reviewed obscured copy + its face set (no Photos write, no shred).
+            let reviewed = try pocket.sealableReviewedCopy(for: pocketID)
+            // 2. The per-Click shared copy: blur any sharing-off / unknown subject (fail-closed).
+            let shared = try StreamSharedCopy().build(reviewedJPEG: reviewed.jpeg, faces: reviewed.faces,
+                                                      distributeByPerson: distribute)
+            // 3. The face-region sidecar: the COMPLETE subject set with blurred flags matching the pixels.
+            let sidecar = FaceRegionSidecar.from(faces: reviewed.faces, blurredPersonIDs: shared.blurredPersonIDs)
+            let faceRegions = try sidecar.encoded()
+            // 4. Seal: fresh per-blob key, JPEG under it, the key wrapped under the (already-recovered) group
+            //    key, sidecar under the group key. Pure symmetric crypto — byte-identical to the inline path.
+            return try StreamCrypto.sealWithGroupKey(jpeg: shared.jpeg, faceRegions: faceRegions,
+                                                     groupKey: groupKey, groupKeyVersionID: groupKeyVersionID)
+        }.value
+
+        // (d) Signed upload slot from the edge fn, then upload the ciphertext to the bucket. The upload reports
+        //     REAL bytes-on-the-wire to `onProgress` (a URLSession upload task's didSendBodyData) so the Light
+        //     Table's flowing glyph + ring track genuine progress, never a cosmetic timer.
         let slot = try await requestUploadSlot(clickID: click)
         try await uploadCiphertext(slot: slot, ciphertext: sealed.ciphertext, onProgress: onProgress)
         return (storagePath: slot.storagePath,

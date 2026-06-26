@@ -1749,19 +1749,23 @@ struct LightTableView: View {
                                 bottomBandRack: { AnyView(EmptyView()) })
     }
 
-    /// §13 — the loupe swipe-DOWN PUBLISH (the "one large photo" flick). Dispatches the current photo to every
-    /// armed band (Click bands via the relay; My Photos via the leak-boundary save). Publish does NOT remove the
-    /// photo from the table, so the loupe STAYS on the current frame (no advance, no close) — the bands' flowing
-    /// river shows the just-published glyph. A no-armed flick fails loud inside the model (the loupe's rack pulses
-    /// the tied bands + shows "Pick a stream to publish to"). DEVICE-ONLY-TRUTH: the swipe feel is first-pass.
+    /// §13 — the loupe swipe-DOWN, at fit. Build 897 (Carl confirmed): the loupe is now a PURE EDIT surface —
+    /// it shows NO streams rack (896), so a down-swipe-to-publish would be a blind, invisible gesture. The
+    /// down-swipe NO LONGER PUBLISHES. Publishing is exclusively the STRIP's flick onto the visible rack.
+    ///
+    /// Minimal non-surprising behaviour for the now-publish-free down-swipe: KEEP-AND-ADVANCE to the next
+    /// photo. The inspect editor's decision machinery already cross-dissolves the current photo out to the
+    /// next; this just advances the model so the loupe lands on that next frame (matching the visual). At the
+    /// last frame there is no next, so the loupe closes back to the strip — mirroring how the up-swipe cut
+    /// closes when the strip empties. The up-swipe cut + pan/zoom/slide are unchanged.
     private func keepCurrentFromLoupe() {
-        guard let f = current, let model = publishHost.model else { return }
-        // INV-1: the flick dispatches to the CURRENT sticky armed set. Do NOT call setCurrentFrame here —
-        // that used to re-derive arming and wiped any manual arm at flick time. setCurrentFrame is driven
-        // purely by paging (onAppear / currentIndex), so the centred frame is already tracked.
-        _ = model.flickPublish(f)
-        // Stay on this photo — Publish keeps it on the table. (Full-zoom suppression is owned by the loupe's
-        // own gesture path; this handler only fires for a decisive swipe at fit.)
+        let n = session.negativeFrames.count
+        let next = session.currentIndex + 1
+        if next < n {
+            session.currentIndex = next   // advance the loupe to the next photo (no publish)
+        } else {
+            closeInspect()                // last photo: nothing to advance to — return to the strip
+        }
     }
 
     /// Item I — the loupe swipe-UP cut: crypto-shred the current frame behind the SAME 4s undo window the strip's

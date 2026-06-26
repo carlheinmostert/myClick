@@ -181,7 +181,10 @@ private struct PublishBand: View {
                     RiverGlyph(image: thumbnail(g.frameID),
                                progress: g.progress,
                                failed: g.phase == .failed,
-                               chasing: g.phase == .chasing,
+                               // Build 897: the SEALING phase chases the SAME comet as awaiting-ack, so the
+                               // glyph is never static while the off-main seal runs. At rest at the start edge
+                               // (progress 0) the comet still laps the full border.
+                               chasing: g.phase == .chasing || g.phase == .sealing,
                                side: PublishMetrics.glyph,
                                onCatch: { onCatch(g) })
                         .position(x: startX + CGFloat(g.progress) * (endX - startX), y: ch.size.height / 2)
