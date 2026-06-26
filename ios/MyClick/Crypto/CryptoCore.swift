@@ -798,9 +798,16 @@ final class CryptoCore {
     /// source roster under any version the guardian holds (so a cross-Click opt-in aborts rather
     /// than writing a degenerate wrap).
     func recoverOwnedContentKey(personID: UUID, fromFamilyClick familyClickID: UUID) async throws -> SymmetricKey {
-        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
-        return try await groupKeyService().recoverContentKey(
-            personID: personID, fromClick: familyClickID, identity: identityKey)
+        // VAULT-FIRST, to stay aligned with how the NAME and age band are sealed (`sealDisplayName` /
+        // `sealAgeBand` both go through `recoverOwnedContentKeyVaultFirst`). The old path recovered the
+        // content key ONLY from the source family-Click's group wrap, on the assumption it always equals
+        // the vault wrap ("one embedding, many locks"). That assumption breaks when the source family Click
+        // is stale/duplicate (#337, which a reinstall can re-trigger via the home-Click provisioning gotcha):
+        // the group wrap then holds a DIFFERENT content key than the vault wrap, so the opt-in wrapped the
+        // wrong key under the target Click and the opted person's NAME could not be opened there (#472).
+        // Recovering vault-first wraps the SAME canonical content key the name was sealed under; it falls
+        // back to the source-Click group recovery, so it is strictly more robust than before.
+        try await recoverOwnedContentKeyVaultFirst(personID: personID, homeClick: familyClickID)
     }
 
     /// Add the `.group` wrap of an already-recovered content key under a TARGET Click's group-key
