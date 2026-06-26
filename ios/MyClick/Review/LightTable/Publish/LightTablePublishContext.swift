@@ -54,12 +54,22 @@ struct PublishContext {
     ///                    copy). The held per-subject `OptIn.distribute` consent map is not yet on-device,
     ///                    so this is the structural interim (flagged in the model). Fail-closed by
     ///                    construction: any subject NOT kept-clear is absent from the map and stays blurred.
+    //
+    // LIVE NAME (rename bug fix): the band's Click name resolves through `liveClickName`, a closure the
+    // host hands in that reads the CURRENT `contributingClicks` at call time — NOT a dictionary frozen at
+    // build time. The camera model re-decrypts the roster (and so re-derives `contributingClicks` with the
+    // new name) on every `onAppear` / scene-active `refreshRoster()`, so a rename done in the Clicks
+    // settings reaches the band the next render WITHOUT relaunching. The `contributingClicks` snapshot is
+    // still used to build the relay's `clickWorld` (the relay is blind — those names never surface; only the
+    // opaque ids let it resolve facets), so a stale name there is harmless. Names stay on-device only.
     @MainActor
     static func live(contributingClicks: [(clickID: UUID, name: String)],
+                     liveClickName: @escaping (UUID) -> String?,
                      pocket: EncryptedPocketStore?,
                      keptRecognisedPersonIDs: @escaping () -> Set<UUID>) -> PublishContext {
-        let names = Dictionary(uniqueKeysWithValues: contributingClicks.map { ($0.clickID, $0.name) })
-        let clickName: (UUID) -> String = { names[$0] ?? String($0.uuidString.prefix(8)) }
+        // Resolve LIVE from the host's current roster; fall back to the id prefix only when the Click is no
+        // longer in the contributing set (e.g. it dropped out of premises since the table opened).
+        let clickName: (UUID) -> String = { liveClickName($0) ?? String($0.uuidString.prefix(8)) }
 
         if useMockRelay || pocket == nil {
             // Feel-only / no-pocket fallback: the in-memory mock so the rack still renders + flicks.

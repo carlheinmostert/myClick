@@ -264,11 +264,13 @@ struct IconFaceGlyph: View {
     }
 }
 
-// MARK: - RiverGlyph — a drifting published copy with an upload PROGRESS RING; draggable back (fast Retract)
+// MARK: - RiverGlyph — a drifting published copy whose OWN BORDER traces the upload; draggable back (Retract)
 //
-// The ring fills clockwise with the SAME 0...1 upload progress as the glyph's horizontal drift, fully closed
-// as the glyph reaches the right edge. A FAILED upload tints the ring/overlay so a frozen glyph reads as
-// "stuck", never delivered. An upward grab cancels the in-flight upload (the model decides cancel vs Retract).
+// The photo's rounded-rectangle border IS the progress track (Carl: "the border of the photo is the circuit
+// that fills up"): the outline draws itself clockwise around the perimeter with the SAME 0...1 upload progress
+// as the glyph's horizontal drift, fully closed as the glyph reaches the right edge. There is NO separate
+// progress circle. A FAILED upload freezes the partial border + tints the error badge so a stuck glyph reads
+// as "stuck", never delivered. An upward grab cancels the in-flight upload (the model decides cancel vs Retract).
 private struct RiverGlyph: View {
     let image: CGImage?
     let progress: Double
@@ -277,20 +279,23 @@ private struct RiverGlyph: View {
     let onCatch: () -> Void
     @State private var grab: CGSize = .zero
 
+    /// The single corner radius for BOTH the glyph clip and the tracing progress border — they must match so
+    /// the stroke sits exactly on the photo's own perimeter.
+    private static let corner: CGFloat = 6
+
     var body: some View {
         glyphImage
             .frame(width: side, height: side)
-            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .clipShape(RoundedRectangle(cornerRadius: Self.corner, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
                 .strokeBorder(StreamingTheme.Palette.hairline, lineWidth: 1))
-            // The progress ring — fills clockwise with the upload's real byte progress.
+            // The progress border — the photo's OWN rounded-rect outline traces clockwise with the upload's
+            // real byte progress (the same 0...1 value that drives the drift), fully closed at completion.
             .overlay(
-                Circle()
+                RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
                     .trim(from: 0, to: max(0.001, progress))
                     .stroke(failed ? StreamingTheme.Palette.alert : StreamingTheme.Palette.lit,
-                            style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                    .rotationEffect(.degrees(-90))   // start at 12 o'clock, fill clockwise
-                    .padding(1.5)
+                            style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
             )
             .overlay(alignment: .topTrailing) {
                 Image(systemName: failed ? "exclamationmark.triangle.fill" : "arrow.uturn.up")
