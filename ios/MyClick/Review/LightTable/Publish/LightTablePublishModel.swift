@@ -126,7 +126,7 @@ final class LightTablePublishModel: ObservableObject {
     /// bytes-on-the-wire) — that's fine. Set >1 for a temporary screenshot slow-mo (build 903/908 used 10);
     /// restored to 1 in build 905/909 — real-speed timing (teleport ~0.5s entry, then Apple Photos in-lane
     /// 1s prep / 3s travel / 1s ack, rain/chase normal). LEAVE AT 1.
-    static let publishSlowmo: Double = 1
+    static let publishSlowmo: Double = 10 // TEMPORARY: revert to 1
 
     /// The minimum on-band life of a delivered glyph after server ack, so a fast upload still reads as a
     /// flow rather than a flicker. The glyph holds at the right edge (ring full) for this final beat then

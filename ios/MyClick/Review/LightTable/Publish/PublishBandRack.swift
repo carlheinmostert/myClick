@@ -218,19 +218,25 @@ private struct PublishBand: View {
                                 .position(x: midX, y: midY)
                         }
                     } else {
-                        // Normal phase: sit at the center until delivered; on delivery glide off to the right.
-                        let x = g.phase == .delivered ? endX : midX
-                        RiverGlyph(image: thumbnail(g.frameID),
-                                   progress: g.progress,
-                                   failed: g.phase == .failed,
-                                   // Build 897: SEALING chases the SAME comet as awaiting-ack (never static).
-                                   chasing: g.phase == .chasing || g.phase == .sealing,
-                                   side: PublishMetrics.glyph,
-                                   onCatch: { onCatch(g) })
-                            .position(x: x, y: midY)
-                            // Ease the border between real progress callbacks; glide on departure. Frozen on fail.
-                            .animation(g.phase == .failed ? nil : .easeInOut(duration: 0.3), value: x)
-                            .animation(g.phase == .failed ? nil : .linear(duration: 0.18), value: g.progress)
+                        // Build 912 — UNIFIED 3-BEAT render for BOTH lanes: PREP ring → TRAVEL-by-POSITION →
+                        // ACK ring. The glyph RIDES DOWN THE CHANNEL during travel (its x = `progress`), instead
+                        // of sitting still while a border fills. The Click STREAM and Apple Photos lanes share
+                        // this visual language; only the PROGRESS SOURCE + TIMING differ:
+                        //   - STREAMS: travel x is driven by the REAL upload `progress` (relay byte %), so the
+                        //     ride takes exactly as long as the real upload. PREP (`.sealing`, variable seal) +
+                        //     ACK (`.chasing`, variable ack) are INDETERMINATE — a lapping chase ring (the beat
+                        //     length is unknown, so it can't be a 0→1 fill).
+                        //   - APPLE PHOTOS: travel x is driven by the SIMULATED `progress` (1/3/1 schedule); PREP
+                        //     + ACK are DETERMINATE rings that fill 0→1 over their fixed 1s beats. Depart gates on
+                        //     the real save (fail-loud) exactly as the model already drives.
+                        RidingGlyph(image: thumbnail(g.frameID),
+                                    phase: g.phase,
+                                    progress: g.progress,
+                                    isMyPhotos: band.isMyPhotos,
+                                    laneWidth: ch.size.width,
+                                    laneHeight: ch.size.height,
+                                    side: PublishMetrics.glyph,
+                                    onCatch: { onCatch(g) })
                     }
                 }
             }
@@ -306,8 +312,8 @@ private struct MonochromeToggle: View {
 // THE SINGLE in-lane render of a glyph WHILE it is teleporting in: the destination thumbnail revealed from its
 // BOTTOM up to fraction `reveal` (lock-synced to the photo's drain via the shared teleport `p`), with a bright
 // scan line at the fill front + faint forming-glyphs above it. Sits at the lane center exactly where the same
-// glyph then renders normally (RiverGlyph) once the teleport completes — so there is NO position jump and NO
-// clone (the overlay no longer draws any reconstitution).
+// glyph then renders normally (RidingGlyph, build 912) once the teleport completes — its TRAVEL start is the
+// lane middle, so there is NO position jump and NO clone (the overlay no longer draws any reconstitution).
 private struct ReconstitutingGlyph: View {
     let image: CGImage?
     /// 0 = nothing rebuilt yet; 1 = fully formed. Drives the bottom-up clip.
@@ -489,53 +495,149 @@ struct IconFaceGlyph: View {
     }
 }
 
-// MARK: - RiverGlyph — a drifting published copy whose OWN BORDER traces the upload; draggable back (Retract)
+// MARK: - RidingGlyph — the UNIFIED 3-beat publish glyph for BOTH lanes: PREP ring → TRAVEL-by-POSITION → ACK ring
 //
-// The photo's rounded-rectangle border IS the progress track (Carl: "the border of the photo is the circuit
-// that fills up"): the outline draws itself clockwise around the perimeter with the SAME 0...1 upload progress
-// as the glyph's horizontal drift, fully closed as the glyph reaches the right edge. There is NO separate
-// progress circle. A FAILED upload freezes the partial border + tints the error badge so a stuck glyph reads
-// as "stuck", never delivered. An upward grab cancels the in-flight upload (the model decides cancel vs Retract).
+// Build 912. BOTH the Click stream lanes AND the Apple Photos lane now share ONE visual language: the published
+// copy RIDES DOWN THE CHANNEL — its x-POSITION moves along the lane as a function of `progress` — bracketed by a
+// prep ring (entering) and an ack ring (confirming). This replaces the old static-centre + border-fills-with-
+// progress render (Carl: "the clickstream animation does not seem to be using the progress upload API to
+// progress down the line. It stays still and fills up its glyph border from it rather than update its POSITION").
 //
-// CHASE (build 891): once all bytes are sent but the server has NOT yet acked (`chasing`), the full border
-// stays drawn AND a brighter short COMET segment laps the perimeter continuously (an indeterminate "still
-// confirming" cue), driven by the rack's `TimelineView(.animation)` clock. On a fast link the lap is
-// imperceptibly brief; on a slow link it visibly laps — an honest reflection of the slower confirmation. The
-// chase is bounded strictly by the in-flight publish task: a server ack departs it, a failure freezes it.
-private struct RiverGlyph: View {
+// THE BEATS (mapped onto the model's existing phases):
+//   1. PREP   (`.sealing`)  — the glyph SITS at the travel START with a prep ring. The ack/seal length differs
+//      per lane (see INDICATOR below).
+//   2. TRAVEL (`.uploading`) — the glyph TRAVELS from `travelStartX` → `travelEndX`, its x interpolated by
+//      `progress` (0 = start of the channel, 1 = end). The border is FULL the whole ride ("data riding down the
+//      line"); POSITION is the progress indicator now, NOT the border fill.
+//   3. ACK    (`.chasing`)  — the glyph RESTS at the travel END with an ack ring, then DEPARTS (`.delivered`
+//      glide-off, continuing in the travel direction off the lane) or FREEZES + error badge on failure.
+//
+// WHAT DIFFERS PER LANE — only the PROGRESS SOURCE and the PREP/ACK INDICATOR (`isMyPhotos`):
+//   - CLICK STREAMS (`isMyPhotos == false`): travel `progress` is the REAL relay byte % (so the ride takes
+//     exactly as long as the real upload). PREP (seal, variable) + ACK (awaiting server ack, variable) are
+//     INDETERMINATE — a full ring with a lapping CHASE COMET, because the beat length is unknown and can't be a
+//     0→1 fill.
+//   - APPLE PHOTOS (`isMyPhotos == true`): travel `progress` is the SIMULATED 1/3/1 ramp; PREP + ACK are
+//     DETERMINATE rings that TRACE 0→1 over their fixed 1s beats. Depart still gates on the REAL save (fail-loud)
+//     exactly as the model drives.
+//
+// An upward grab cancels the in-flight publish/save (the model decides cancel vs durable Retract).
+private struct RidingGlyph: View {
     let image: CGImage?
+    let phase: LightTableFlowingGlyph.Phase
+    /// 0→1 along the channel. Source: the REAL relay byte % for streams, the SIMULATED ramp for Apple Photos.
     let progress: Double
-    let failed: Bool
-    /// Build 891: all bytes sent, AWAITING the server ack — render the looping comet over the full border.
-    let chasing: Bool
+    /// Selects the PREP/ACK indicator (determinate ring for Apple Photos, indeterminate chase for streams) and
+    /// the determinate ring beat windows. The TRAVEL-by-position visual is identical either way.
+    let isMyPhotos: Bool
+    let laneWidth: CGFloat
+    let laneHeight: CGFloat
     let side: CGFloat
     let onCatch: () -> Void
-    @State private var grab: CGSize = .zero
 
-    /// The single corner radius for BOTH the glyph clip and the tracing progress border — they must match so
-    /// the stroke sits exactly on the photo's own perimeter.
+    @State private var grab: CGSize = .zero
+    /// Wall-clock time the CURRENT phase was entered — drives the DETERMINATE (Apple Photos) PREP / ACK ring
+    /// fills (the model doesn't update `progress` during `.sealing` / `.chasing`, so the ring is paced here).
+    @State private var phaseEnteredAt: TimeInterval = CFAbsoluteTimeGetCurrent()
+
+    // MARK: Tunable travel path (Carl tunes on glass) — build 912. SHARED by both lanes.
+    /// The glyph's x at TRAVEL START. Default = the lane MIDDLE (where the teleport lands, so travel continues
+    /// seamlessly from the reconstitution). Tunable.
+    private var travelStartX: CGFloat { laneWidth / 2 }
+    /// The glyph's x at TRAVEL END. Default = the LEFT end of the lane (travel LEFTWARD down the channel).
+    /// Tune this (and `travelStartX`) to retarget the path; e.g. `laneWidth - inset` for rightward travel.
+    private var travelEndX: CGFloat { Self.travelLeftInset + side / 2 }
+    /// Inset of the travel-end (left) edge from the lane's left border (points). Tunable.
+    private static let travelLeftInset: CGFloat = 6
+    /// How far PAST the travel end the delivered glyph glides as it departs (continuing in the travel direction).
+    private static let departGlide: CGFloat = 64
+
+    // MARK: Tunable DETERMINATE ring beats (seconds, Apple Photos only) — mirrors of the model's PREP/ACK beats.
+    /// Mirrors `LightTablePublishModel.myPhotosPrepDuration` (1s × publishSlowmo) — the PREP ring fill window.
+    private static let prepRingDuration: Double = 1.0 * LightTablePublishModel.publishSlowmo
+    /// Mirrors `LightTablePublishModel.myPhotosAckDuration` (1s × publishSlowmo) — the ACK ring re-trace window.
+    private static let ackRingDuration: Double = 1.0 * LightTablePublishModel.publishSlowmo
+
+    // MARK: Indeterminate chase comet (streams only) — the lapping "still working" cue for the seal / ack beats.
     private static let corner: CGFloat = 6
-    /// The chase comet: the fraction of the perimeter the bright highlight spans, and how many full laps it
-    /// runs per second. Short + brisk so it reads as a "confirming" pulse, not a second progress track.
     private static let cometLength: Double = 0.22
-    /// Base lap rate. Build 903: ÷`publishSlowmo` for the temporary screenshot slow-mo (base 0.85).
     private static let cometLapsPerSecond: Double = 0.85 / LightTablePublishModel.publishSlowmo
 
+    private var failed: Bool { phase == .failed }
+    /// The stream lanes show the lapping chase comet during the INDETERMINATE seal (`.sealing`) and ack
+    /// (`.chasing`) beats. Apple Photos never chases (its rings are determinate fills).
+    private var chasing: Bool { !isMyPhotos && (phase == .sealing || phase == .chasing) }
+
     var body: some View {
+        TimelineView(.animation) { timeline in
+            let now = timeline.date.timeIntervalSinceReferenceDate
+            let elapsed = max(0, now - phaseEnteredAt)
+            let x = glyphX()
+            let ring = ringFraction(elapsed: elapsed)
+            glyph(ring: ring)
+                .position(x: x, y: laneHeight / 2)
+                .animation(failed ? nil : .easeInOut(duration: 0.18), value: x)
+        }
+        .frame(width: laneWidth, height: laneHeight)
+        // Re-stamp the phase-entry clock whenever the model advances the beat, so the determinate PREP / ACK
+        // ring fills restart from 0 at the start of each beat (Apple Photos).
+        .onChange(of: phase) { _, _ in phaseEnteredAt = CFAbsoluteTimeGetCurrent() }
+        .onAppear { phaseEnteredAt = CFAbsoluteTimeGetCurrent() }
+    }
+
+    /// The glyph's x for the current beat: PREP sits at the start, TRAVEL interpolates start→end by `progress`,
+    /// ACK rests at the end, DELIVERED glides past the end (off the lane), FAILED freezes where it stopped.
+    private func glyphX() -> CGFloat {
+        let startX = travelStartX
+        let endXTravel = travelEndX
+        switch phase {
+        case .sealing:
+            return startX
+        case .uploading:
+            return startX + (endXTravel - startX) * CGFloat(min(max(progress, 0), 1))
+        case .chasing, .failed:
+            return endXTravel
+        case .delivered:
+            // Continue in the travel direction, off the lane (leftward by default).
+            let dir: CGFloat = endXTravel <= startX ? -1 : 1
+            return endXTravel + dir * Self.departGlide
+        }
+    }
+
+    /// The progress-RING fill 0→1 for the current beat (the glyph's own rounded-rect outline, traced clockwise):
+    ///   - TRAVEL (`.uploading`) / DELIVERED: FULL (1) — border complete during + after the ride.
+    ///   - PREP (`.sealing`) / ACK (`.chasing`):
+    ///       · APPLE PHOTOS: DETERMINATE — traces 0→1 over the fixed prep/ack beat (time-driven here).
+    ///       · STREAMS: held FULL — the indeterminate seal/ack length can't be a fill, so the lapping chase
+    ///         comet over a full ring carries the "still working" cue instead.
+    ///   - FAILED: held FULL in the alert colour, frozen.
+    private func ringFraction(elapsed: Double) -> Double {
+        switch phase {
+        case .uploading, .delivered, .failed:
+            return 1
+        case .sealing:
+            return isMyPhotos ? min(max(elapsed / Self.prepRingDuration, 0.001), 1) : 1
+        case .chasing:
+            return isMyPhotos ? min(max(elapsed / Self.ackRingDuration, 0.001), 1) : 1
+        }
+    }
+
+    @ViewBuilder private func glyph(ring: Double) -> some View {
         glyphImage
             .frame(width: side, height: side)
             .clipShape(RoundedRectangle(cornerRadius: Self.corner, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
                 .strokeBorder(StreamingTheme.Palette.hairline, lineWidth: 1))
-            // The progress border — the photo's OWN rounded-rect outline traces clockwise with the upload's
-            // real byte progress (the same 0...1 value that drives the drift), fully closed at completion.
+            // The progress RING — the glyph's OWN rounded-rect outline. Apple Photos TRACES it 0→1 in the prep/
+            // ack beats; both lanes hold it FULL during travel. Failure tints it the alert colour and freezes it.
             .overlay(
                 RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
-                    .trim(from: 0, to: max(0.001, progress))
+                    .trim(from: 0, to: max(0.001, ring))
                     .stroke(failed ? StreamingTheme.Palette.alert : StreamingTheme.Palette.lit,
                             style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
             )
-            // The CHASE comet — only while awaiting the ack: a brighter short segment laps the full border.
+            // The CHASE comet — streams only, during the indeterminate seal / ack beats: a brighter short
+            // segment laps the full ring (the "still working" cue for a beat whose length is unknown).
             .overlay { if chasing { chaseComet } }
             .overlay(alignment: .topTrailing) {
                 Image(systemName: failed ? "exclamationmark.triangle.fill" : "arrow.uturn.up")
@@ -567,10 +669,9 @@ private struct RiverGlyph: View {
         }
     }
 
-    /// The looping chase comet: a brighter short arc of the SAME rounded-rect path that runs around the
-    /// perimeter, position = (now * laps) mod 1. Ride the rack's `TimelineView(.animation)` clock so it
-    /// loops without a stored timer. `trim` can't wrap past 1, so when the comet straddles the seam we draw
-    /// it as two arcs (tail before 1, head from 0). Brighter than the steady border; same accent family.
+    /// The looping chase comet (streams only): a brighter short arc of the SAME rounded-rect path that runs
+    /// around the perimeter, position = (now * laps) mod 1, off the rack's `TimelineView(.animation)` clock.
+    /// `trim` can't wrap past 1, so a comet straddling the seam is drawn as two arcs (tail before 1, head from 0).
     @ViewBuilder private var chaseComet: some View {
         TimelineView(.animation) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
