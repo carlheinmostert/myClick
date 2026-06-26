@@ -1173,7 +1173,16 @@ struct LightTableView: View {
                 // photo down to Publish. Gated on `inspecting == nil` (the loupe shows its OWN rack), and warmed
                 // in with the room (off `roomLit`) exactly as the line was. The old `DryingLine` is retired; its
                 // implementation file stays for reference until this lands.
-                if inspecting == nil, let publishModel = publishHost.model {
+                //
+                // INV-5 (strip zoom-hide, build 895). MIRROR THE LOUPE GATE: also drop the rack from the FIRST
+                // zoom step onward (`loupeZoom <= 1`), so strip and loupe behave IDENTICALLY. A double-tap /
+                // pinch on the centred strip photo enters the zoom posture (the loupe), which is the EDITING
+                // surface, not a publish surface — the streams rack drops away the instant zoom crosses fit and
+                // returns at rest. `loupeZoom` is the mirrored live photo zoom (seeded to fit, 1, on every loupe
+                // open and reset to fit on drill-out), so at strip rest it is 1 and the rack shows normally;
+                // unmounting the lanes here stops every per-lane Matrix `Canvas`/`TimelineView` (no lingering
+                // animation/CPU while hidden).
+                if inspecting == nil, loupeZoom <= 1, let publishModel = publishHost.model {
                     PublishBandRack(model: publishModel,
                                     frame: current,
                                     thumbnail: { session.thumbnail(of: $0) })
@@ -1800,6 +1809,10 @@ struct LightTableView: View {
     private func closeInspect() {
         inspecting = nil
         loupeInitialSelection = nil   // AH16 — a later plain double-tap open carries no stale selection
+        // INV-5 (build 895): reset the mirrored loupe zoom to fit on close, so the STRIP rack (now also gated
+        // on `loupeZoom <= 1`) reliably shows at strip rest no matter how the loupe was dismissed. The loupe
+        // is unmounted now, so its `.onChange(of: zoom)` can no longer drive this mirror back down.
+        loupeZoom = 1
     }
 
     /// AH34a — run the strip's "Who is this?" identify for the menu-selected face + member, then surface the SAME

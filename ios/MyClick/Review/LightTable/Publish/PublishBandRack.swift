@@ -125,11 +125,17 @@ private struct PublishBand: View {
         band.armed ? Color.primary : Color.secondary
     }
 
-    /// The coverage chip carries the ENTIRE red/green signal (build 890): RED armed-but-empty, GREEN
-    /// candidate, else neutral grey. Apple Photos has no chip, so this never colours it.
+    /// The coverage chip carries the ENTIRE red/green signal. Build 895: GREEN means simply "this shot has
+    /// faces for this Click" — armed OR not (decoupled from `isCandidate`, which was unarmed-only and left an
+    /// armed-with-faces band wrongly grey). The rule:
+    ///   - coverage > 0            → GREEN (faces present, regardless of armed state)
+    ///   - coverage == 0 + armed   → RED (advisory: armed but no recognised faces — it still publishes)
+    ///   - coverage == 0 + unarmed → grey (neutral)
+    /// ORDERING is unchanged — it still uses `isCandidate` (unarmed-with-faces float-up); only the COLOUR
+    /// rule changed here. Apple Photos has no chip, so this never colours it.
     private var chipColour: Color {
-        if isArmedButEmpty { return StreamingTheme.Palette.alert }
-        if isCandidate { return StreamingTheme.Palette.go }
+        if coverage > 0 { return StreamingTheme.Palette.go }
+        if band.armed { return StreamingTheme.Palette.alert }
         return Color.secondary
     }
 
