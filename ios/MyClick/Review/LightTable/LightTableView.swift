@@ -559,6 +559,10 @@ struct LightTableView: View {
     /// The named coordinate space the floating tool pill measures its own rect + drag-start against (the table's
     /// outer surface, above both the strip and the loupe).
     static let tablePillSpace = "tablePillSpace"
+    /// Build 899: the ROOT coordinate space the teleport overlay draws in — so the DRAIN can sit exactly over
+    /// the REAL strip negative (captured at its on-screen rect) and the CHANNEL can pour from the strip's
+    /// actual bottom edge down to the lane middles (also captured here). One space spanning strip + lanes.
+    static let teleportSpace = "teleportSpace"
     /// The undo disc's trailing + top padding — MIRRORS the power switch's `.padding(.leading, 18)` / `.top, 6` so
     /// the two discs sit at symmetric insets in their corners (the switch reads `18`/`6` in the top-leading inset).
     private let undoDiscTrailingInset: CGFloat = 18
@@ -1191,6 +1195,23 @@ struct LightTableView: View {
                         .accessibilityIdentifier("lt-publish-band-rack")
                 }
             }
+            // BUILD 899 — the ROOT-level teleport overlay. The DRAIN now operates on the REAL strip photo (its
+            // captured on-screen rect, in `teleportSpace`) so the actual negative appears to dissolve out of
+            // the strip in place — no separate shrunken copy — and the CHANNEL pours from that photo's real
+            // bottom edge down to each captured lane middle, where the glyph reconstitutes bottom-up. Reads the
+            // strip rect + lane middles captured via `TeleportGeometryKey`. Active only while a teleport runs.
+            .overlayPreferenceValue(TeleportGeometryKey.self) { geometry in
+                if inspecting == nil, let publishModel = publishHost.model, let teleport = publishModel.teleport {
+                    TeleportRootOverlay(teleport: teleport,
+                                        geometry: geometry,
+                                        thumbnail: { session.thumbnail(of: $0) })
+                        .allowsHitTesting(false)
+                }
+            }
+            // Build 899: the ROOT teleport coordinate space — encloses the strip negative AND the lanes AND the
+            // teleport overlay above, so the captured strip-photo rect + lane middles + the overlay all share
+            // ONE basis (the screen). The reporters measure `.frame(in: .named(teleportSpace))` against this.
+            .coordinateSpace(name: Self.teleportSpace)
             // The old always-on status strip is GONE (item A): the mic / manual-obscure / face-markers
             // indicators now live on the merged toolbar (`FloatingToolPill`, the genuinely-outermost overlay
             // below), where each glyph is BOTH the live state read AND a one-tap shortcut — fed from the same
@@ -1340,8 +1361,31 @@ struct LightTableView: View {
         let isLineSource = (frame.id == lineFlightID)
         let lineID: LineMatchID = isLineSource ? .flight(frame.id) : .parked(frame.id)
 
+        // Build 899: while THIS frame is teleporting, hide the real strip negative so the teleport overlay's
+        // draining photo (drawn at the captured rect, full size, in place) is the only copy — no double image.
+        let teleportingThisFrame = (publishHost.model?.teleport?.frameID == frame.id)
+
         plate(frame, at: index)
             .frame(width: plateSize.width, height: plateSize.height)
+            // Build 899: capture the CURRENT negative's PICTURE rect in `teleportSpace` so the teleport DRAIN
+            // sits exactly over the real photo (same size + position) and the channel pours from its real
+            // bottom edge. The reader is placed BEFORE the offset/scale transforms — it reports the resting
+            // layout frame, which IS the on-screen rect because the plate is at rest during a teleport (the
+            // flick released the drag and `springBackVertical` settled it). The picture area is the plate
+            // inset by the rebate (top/bottom) + gutter (left/right), matching where `plate` draws the photo.
+            .background {
+                if isCurrent {
+                    GeometryReader { g in
+                        let f = g.frame(in: .named(Self.teleportSpace))
+                        let picture = CGRect(x: f.minX + plateGutter, y: f.minY + plateRebate,
+                                             width: f.width - 2 * plateGutter, height: f.height - 2 * plateRebate)
+                        Color.clear.preference(key: TeleportGeometryKey.self,
+                                               value: TeleportGeometry(stripPhotoRect: picture))
+                    }
+                }
+            }
+            // Hide the real negative for the teleporting frame (the overlay's drain stands in for it).
+            .opacity(teleportingThisFrame ? 0 : 1)
             // The CUT is no longer a plate overlay (it inherited the plate's finger-follow `offset(y:)`, which
             // double-counted against the laser's geographic feed). It renders as a SIBLING `cutLayer` in the
             // body, positioned at the fixed beam in the strip frame and driven purely by the fed-through
@@ -3288,5 +3332,158 @@ enum StripFaceProjection {
         let y = (p.y + cropY) / scale
         return CGPoint(x: min(max(x, 0), imageSize.width),
                        y: min(max(y, 0), imageSize.height))
+    }
+}
+
+// MARK: - Teleport geometry plumbing (build 899) — the REAL strip-photo rect + the lane middles
+//
+// The teleport DRAIN must sit exactly over the REAL centred strip negative (same size + position), and the
+// CHANNEL must pour from that photo's actual bottom edge down to each armed lane's middle. The strip photo and
+// the lanes live in different view subtrees, so we capture both into ONE root coordinate space
+// (`LightTableView.teleportSpace`) via this preference key and consume them in a single root-level overlay.
+
+/// The captured geometry the root teleport overlay needs, all in `teleportSpace`.
+struct TeleportGeometry: Equatable {
+    /// The centred strip negative's PICTURE rect (the photo area inside the rebate), at its on-screen position.
+    var stripPhotoRect: CGRect?
+    /// Each publish lane's MIDDLE point (where a glyph reconstitutes), keyed by band id.
+    var laneMiddles: [UUID: CGPoint] = [:]
+
+    static func == (l: TeleportGeometry, r: TeleportGeometry) -> Bool {
+        l.stripPhotoRect == r.stripPhotoRect && l.laneMiddles == r.laneMiddles
+    }
+}
+
+/// Reduce-merges the strip rect (last writer wins; only the current negative reports one) + the lane middles.
+struct TeleportGeometryKey: PreferenceKey {
+    static var defaultValue = TeleportGeometry()
+    static func reduce(value: inout TeleportGeometry, nextValue: () -> TeleportGeometry) {
+        let next = nextValue()
+        if let r = next.stripPhotoRect { value.stripPhotoRect = r }
+        value.laneMiddles.merge(next.laneMiddles) { _, new in new }
+    }
+}
+
+// MARK: - TeleportRootOverlay — the build-898/899 publish "teleporter", drawn at ROOT level
+//
+// One `p:0→1` (the model's `teleport.p`) drives BOTH fronts in LOCK STEP (conservation of matter):
+//   - DRAIN: the REAL strip photo (its captured on-screen rect, build 899) clipped so only the TOP (1-p)
+//     fraction remains — the drain front rises bottom→top, a bright scan line at the front. The real strip
+//     negative is hidden for this frame, so the drain IS the photo dissolving in place (no separate copy).
+//   - CHANNEL: a vertical "gravitational" Matrix rain falls from the photo's REAL bottom edge toward each
+//     target lane, FUNNELLING horizontally to that lane's MIDDLE as it descends. So it visibly pours out of
+//     the strip down into the lane.
+//   - RECONSTITUTE: the destination glyph reconstitutes BOTTOM-UP at each target lane's captured MIDDLE,
+//     revealed to fraction p in LOCK STEP with the drain, scan line + faint forming glyphs above.
+// Drawn full-screen in `LightTableView.teleportSpace`; a single TimelineView(.animation) Canvas, glyphs
+// pre-resolved per frame for 60fps. At p==1 the model flips the glyphs non-teleporting; they take over.
+struct TeleportRootOverlay: View {
+    let teleport: LightTableTeleport
+    let geometry: TeleportGeometry
+    let thumbnail: (UUID) -> CGImage?
+
+    // TUNABLE FEEL (Carl tunes on glass).
+    /// The reconstituting destination glyph size (matches the lane glyph, 28).
+    private static let glyph: CGFloat = 28
+    /// Channel rain density (vertical streams) + fall speed (pt/s) + horizontal funnel strength (0…1) + scan
+    /// brightness + cell pitch.
+    private static let rainStreams = 9
+    private static let rainSpeed: Double = 150
+    private static let funnelStrength: Double = 0.95
+    private static let scanBright: Double = 0.95
+    private static let cell: CGFloat = 13
+    private static let alphabet = Array("01ｱｲｳｴｵｶｷｸﾊﾋﾌ7F3A")
+
+    var body: some View {
+        let p = teleport.p
+        let img = thumbnail(teleport.frameID)
+        // The REAL strip photo rect (in teleportSpace) + the target lane middles. Nothing draws until the
+        // strip rect is captured (one layout pass), and only into lanes we have a captured middle for.
+        let photo = geometry.stripPhotoRect
+        let targets: [CGPoint] = teleport.targetBandIDs.compactMap { geometry.laneMiddles[$0] }
+
+        TimelineView(.animation) { timeline in
+            Canvas { ctx, size in
+                guard let photo, !targets.isEmpty else { return }
+                let now = timeline.date.timeIntervalSinceReferenceDate
+
+                // (1) DRAIN — the REAL photo, clipped to its TOP (1-p) fraction; the front rises bottom→top.
+                let visibleH = photo.height * CGFloat(1 - p)
+                let drainFrontY = photo.minY + visibleH
+                if let img, visibleH > 1 {
+                    let clipRect = CGRect(x: photo.minX, y: photo.minY, width: photo.width, height: visibleH)
+                    ctx.drawLayer { layer in
+                        layer.clip(to: Path(clipRect))
+                        layer.draw(Image(decorative: img, scale: 1, orientation: .up), in: photo)   // full rect; clip keeps the top
+                    }
+                    var scan = Path()
+                    scan.move(to: CGPoint(x: photo.minX, y: drainFrontY))
+                    scan.addLine(to: CGPoint(x: photo.maxX, y: drainFrontY))
+                    ctx.stroke(scan, with: .color(.white.opacity(Self.scanBright)), lineWidth: 1.5)
+                }
+
+                // Pre-resolve the channel glyphs ONCE per frame; per-cell brightness via ctx.opacity (60fps).
+                let resolved: [GraphicsContext.ResolvedText] = Self.alphabet.map {
+                    ctx.resolve(Text(String($0)).font(.system(size: 11, design: .monospaced)).foregroundColor(.white))
+                }
+
+                // (2) CHANNEL — from the photo's REAL bottom edge (drain front) down to each target lane middle,
+                //     funnelling horizontally toward the lane middle as it descends.
+                for target in targets {
+                    let topY = drainFrontY
+                    let botY = target.y - Self.glyph / 2
+                    if botY > topY {
+                        let span = botY - topY
+                        for s in 0..<Self.rainStreams {
+                            // Streams start spread across the REAL photo width at the top and converge to the lane.
+                            let f = Self.rainStreams > 1 ? Double(s) / Double(Self.rainStreams - 1) : 0.5
+                            let startX = photo.minX + CGFloat(f) * photo.width
+                            let phase = Double(s) * 0.37
+                            let headFrac = ((now * Self.rainSpeed / Double(span)) + phase).truncatingRemainder(dividingBy: 1)
+                            for k in 0..<6 {
+                                let gf = headFrac - Double(k) * (Double(Self.cell) / Double(span))
+                                guard gf >= 0, gf <= 1 else { continue }
+                                let x = startX + (target.x - startX) * CGFloat(gf * Self.funnelStrength)
+                                let y = topY + CGFloat(gf) * span
+                                let alpha = max(0, (0.9 - Double(k) * 0.15)) * Double(0.4 + 0.6 * p)
+                                if alpha <= 0.02 { continue }
+                                let mut = Int(now * 7) + s * 13 + k * 5
+                                ctx.opacity = alpha
+                                ctx.draw(resolved[abs(mut) % resolved.count], at: CGPoint(x: x, y: y), anchor: .center)
+                            }
+                        }
+                        ctx.opacity = 1
+                    }
+
+                    // (3) RECONSTITUTE — the destination glyph rebuilds BOTTOM-UP at the lane middle to fraction p.
+                    let gRect = CGRect(x: target.x - Self.glyph / 2, y: target.y - Self.glyph / 2,
+                                       width: Self.glyph, height: Self.glyph)
+                    let fillH = Self.glyph * CGFloat(p)
+                    if let img, fillH > 0.5 {
+                        let revealed = CGRect(x: gRect.minX, y: gRect.maxY - fillH, width: Self.glyph, height: fillH)
+                        ctx.drawLayer { layer in
+                            layer.clip(to: Path(roundedRect: revealed, cornerRadius: 6 * min(1, p)))
+                            layer.draw(Image(decorative: img, scale: 1, orientation: .up), in: gRect)
+                        }
+                        var scan = Path()
+                        let fy = gRect.maxY - fillH
+                        scan.move(to: CGPoint(x: gRect.minX, y: fy))
+                        scan.addLine(to: CGPoint(x: gRect.maxX, y: fy))
+                        ctx.stroke(scan, with: .color(.white.opacity(Self.scanBright)), lineWidth: 1.5)
+                        let aboveTop = gRect.minY
+                        var yy = fy - Self.cell
+                        var ki = 0
+                        while yy > aboveTop {
+                            let mut = Int(now * 9) + ki * 7
+                            ctx.opacity = 0.28
+                            ctx.draw(resolved[abs(mut) % resolved.count], at: CGPoint(x: gRect.midX, y: yy), anchor: .center)
+                            yy -= Self.cell; ki += 1
+                        }
+                        ctx.opacity = 1
+                    }
+                }
+            }
+        }
+        .ignoresSafeArea()
     }
 }
