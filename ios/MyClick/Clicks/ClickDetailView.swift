@@ -114,6 +114,12 @@ struct ClickDetailView: View {
     @State private var confirmArchive = false
     @State private var dangerFailure: String?
 
+    /// Bumped when a cross-Click opt-in lands (deep in the Recognised-people subscreen) so the sibling
+    /// Pending-approvals row reloads. The row owns its own model and loads once on appear; it is keyed on
+    /// this tick (`.id`), so incrementing remounts it and re-runs its load — the new pending approval then
+    /// shows the moment the admin returns to this screen, instead of staying hidden until a re-entry.
+    @State private var approvalsReloadTick = 0
+
     var body: some View {
         List {
             // ABOUT — the genuine descriptive content only. The members-count line and the "you're an
@@ -146,7 +152,8 @@ struct ClickDetailView: View {
                 if isActiveMember {
                     ClickRecognisedPeopleRow(
                         clickID: clickID, clickName: committedName, accountID: session.accountID,
-                        enrolledChildren: enrolledChildren, isActiveMember: isActiveMember)
+                        enrolledChildren: enrolledChildren, isActiveMember: isActiveMember,
+                        onOptedIn: { approvalsReloadTick += 1 })
                     ClickMembersRow(
                         clickID: clickID, viewerAccountID: session.accountID, viewerIsAdmin: isAdmin,
                         clickName: committedName, inviterDisplayName: myDisplayName,
@@ -164,7 +171,11 @@ struct ClickDetailView: View {
                 // person to recognition. Both run the existing RPCs unchanged.
                 if isAdmin {
                     PendingMembersRow(clickID: clickID, onAdmitted: onChange)
+                    // Keyed on the opt-in reload tick: a cross-Click opt-in (which mints a pending approval
+                    // here) bumps the tick, remounting this row so it re-runs its load and the new approval
+                    // appears without leaving and re-entering the Click.
                     PendingApprovalsRow(clickID: clickID, onChanged: onChange)
+                        .id(approvalsReloadTick)
                 }
 
                 dangerZone
