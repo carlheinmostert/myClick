@@ -86,7 +86,16 @@ final class StreamViewModel: ObservableObject {
     }
 
     func reload() async {
-        let raw = (try? await api.listAllStreams(side: side)) ?? []
+        // The relay seam only knows `.inbound` / `.outbound` — `.all` is a VIEW-ONLY direction (item 2a). For
+        // `.all` we fetch BOTH halves separately and merge; the seam never receives `.all`.
+        let raw: [StreamEntry]
+        if side == .all {
+            let inb = (try? await api.listAllStreams(side: .inbound)) ?? []
+            let outb = (try? await api.listAllStreams(side: .outbound)) ?? []
+            raw = inb + outb
+        } else {
+            raw = (try? await api.listAllStreams(side: side)) ?? []
+        }
         entries = raw
         if side == .inbound {
             // Surface the entitlement-gated count-only state when every Click came back gated.
@@ -94,6 +103,7 @@ final class StreamViewModel: ObservableObject {
             entitlementGated = pages.gated
             waitingCount = pages.count
         } else {
+            // Outbound and All never gate (your own publishes / the merged view always render).
             entitlementGated = false
             waitingCount = entries.count
         }
@@ -139,6 +149,27 @@ final class StreamViewModel: ObservableObject {
 
     func isHidden(_ click: ClickID) -> Bool { hiddenClicks.contains(click) }
 
+    // MARK: Direction control (item 2a — the pill's 3-state multi-toggle: Inbound / Outbound / All)
+
+    /// The ordered direction cycle the pill's multi-state DIRECTION toggle steps through. Down-arrow = Inbound,
+    /// up-arrow = Outbound, up-down-arrow = All. The pill reads `directionIndex` (the current state) and calls
+    /// `cycleDirection()` on tap to advance, wrapping back to Inbound after All.
+    static let directionCycle: [StreamSide] = [.inbound, .outbound, .all]
+
+    /// The current direction's index into `directionCycle` — what the pill's multi-toggle draws (its glyph +
+    /// meaning resolve from this). Falls back to Inbound's index for a value not in the cycle (defensive).
+    var directionIndex: Int { Self.directionCycle.firstIndex(of: side) ?? 0 }
+
+    /// Advance the direction control one step (item 2a): Inbound → Outbound → All → Inbound. Clears the selection
+    /// (a selected photo from the old direction may not exist in the new one). Setting `side` triggers `reload()`
+    /// via its `didSet`, so the feed re-fetches for the new direction.
+    func cycleDirection() {
+        let next = Self.directionCycle[(directionIndex + 1) % Self.directionCycle.count]
+        selectedID = nil
+        side = next
+        Haptics.tap()
+    }
+
     func select(_ id: BlobID) {
         selectedID = id
         markSeen(id)
@@ -170,6 +201,17 @@ final class StreamViewModel: ObservableObject {
     func setZoom(_ z: StreamZoom) {
         guard z != zoom else { return }
         withAnimation(.easeInOut(duration: 0.2)) { zoom = z }
+    }
+
+    /// CYCLE the zoom one step (item 4 — the pill's 4-state ZOOM multi-toggle): Feed → 5-min → 30-min → Day →
+    /// Feed. Wraps via the raw-value modulo so a tap on Day returns to Feed. The pinch gesture still drives the
+    /// same ladder through `stepZoom`; this is the tap-to-cycle entry point the pill calls.
+    func cycleZoom() {
+        let count = StreamZoom.allCases.count
+        let next = StreamZoom(rawValue: (zoom.rawValue + 1) % count) ?? .feed
+        withAnimation(.easeInOut(duration: 0.2)) { zoom = next }
+        flash(next == .feed ? "Feed — the actual photos" : "Zoomed out · grouped by \(next.label)")
+        Haptics.tap()
     }
 
     /// The clustered groups for a zoomed-out level: bucket key → entries (earliest-left within a bucket).

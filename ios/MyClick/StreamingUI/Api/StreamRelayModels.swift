@@ -29,9 +29,16 @@ public typealias CaptureID = UUID
 
 /// Which half of the Stream a photo belongs to, from the viewer's seat.
 /// Outbound = photos *you* published; Inbound = photos others published that you receive.
+///
+/// `.inbound` and `.outbound` are the two relay-side directions a blob can belong to and are the ONLY values
+/// the relay seam (`StreamRelayApiClient`) ever trades in — every API call passes one of those two. `.all` is a
+/// VIEW-ONLY direction (item 2a): a third state of the Stream's direction control that shows BOTH halves merged.
+/// It is never sent to the relay; the view model fetches inbound + outbound separately and merges them for the
+/// `.all` display, so the seam's two-value contract is untouched.
 public enum StreamSide: String, Codable, Hashable, Sendable {
     case inbound
     case outbound
+    case all
 }
 
 /// A member's durable per-Click receive preference (`Membership.receive_scope`, data-model §4.4).

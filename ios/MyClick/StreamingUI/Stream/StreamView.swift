@@ -4,9 +4,14 @@ import SwiftUI
 //
 // A vertical scrolling feed of the actual photos, newest at top. A LEFT-EDGE timeline-spine coverage
 // heatmap (bright = unseen, cools as photos dwell) + a draggable scrubber. PINCH zooms out through a
-// time-bucket ladder (feed → 5-min → 30-min → day) and pinch-in to the feed/single photo. The floating
-// Action toolbar offers Download + outbound-only Retract (two-tap arm-confirm). Inbound|Outbound toggle
-// + per-Click filter pills. New arrivals are anchor-preserving (the viewport never jumps).
+// time-bucket ladder (feed → 5-min → 30-min → day) and pinch-in to the feed/single photo.
+//
+// ONE SHARED PILL (item 1) — the bespoke top header + bottom Action toolbar are GONE, consolidated into the
+// shared `FloatingToolPill` (the same one the viewfinder + Light Table use). The pill carries: a SELECT-PHOTO
+// mode toggle, DOWNLOAD + (outbound-only) RETRACT actions (item 1); a 3-state DIRECTION multi-toggle —
+// Inbound / Outbound / All (item 2a); a CLICKS multi-select dropdown (item 2b); and a 4-state ZOOM multi-toggle
+// — Feed / 5-min / 30-min / Day (item 4). Navigation OUT is the CameraStreamShell edge-cross (`onBack`), not a
+// header chevron. New arrivals are anchor-preserving (the viewport never jumps).
 //
 // No business logic here — `StreamViewModel` owns it all. Renders in both orientations: the spine + feed
 // sit side by side; a wide layout just gives the feed more width.
@@ -16,6 +21,11 @@ struct StreamView: View {
     let onBack: () -> Void
 
     @State private var scrollFraction: CGFloat = 0
+    /// SELECT-PHOTO mode (item 1) — the pill's selection-mode toggle. While ON, the Stream is in "pick a photo"
+    /// state: tapping a feed photo selects it (the same tap that always selected), and the pill's Download /
+    /// Retract actions act on that selection. OFF is plain browsing. A local view state — it gates nothing in the
+    /// model; selection itself is the model's `selectedID`.
+    @State private var selectMode = false
 
     init(api: StreamRelayApiClient, readState: ReadStateStore, onBack: @escaping () -> Void) {
         _model = StateObject(wrappedValue: StreamViewModel(api: api, readState: readState))
@@ -27,8 +37,12 @@ struct StreamView: View {
             ZStack(alignment: .top) {
                 StreamingTheme.Palette.bg.ignoresSafeArea()
 
+                // The feed reclaims the full height (item 3) — the top header band is gone; only the spine + feed
+                // remain. The "All caught up under hidden Clicks" honesty line moves to a slim, unobtrusive top strip.
                 VStack(spacing: 0) {
-                    header
+                    if model.unseenVisibleCount == 0 && model.hiddenUnseenCount > 0 {
+                        caughtUpStrip
+                    }
                     HStack(spacing: 0) {
                         TimelineSpine(model: model, scrollFraction: $scrollFraction)
                             .frame(width: StreamingTheme.Metrics.spineWidth)
@@ -36,15 +50,43 @@ struct StreamView: View {
                     }
                 }
 
-                StreamActionToolbar(model: model, screenSize: geo.size)
+                // The dev-only synthetic-arrival affordance, formerly the header `+`. Kept as a tiny top-trailing
+                // control (only against the Mock client; hidden against the live relay).
+                if model.supportsArrivalSimulation {
+                    Button(action: { model.injectArrival() }) {
+                        Image(systemName: "plus.circle").font(.system(size: 18))
+                            .foregroundStyle(StreamingTheme.Palette.inkDim)
+                            .padding(10)
+                    }
+                    .accessibilityIdentifier("stream-newarrival")
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                }
 
                 if let status = model.status {
                     StatusBanner(text: status, bottomInset: 72, accessibilityID: "stream-status")
                         .transition(.opacity)
                 }
+
+                // THE ONE SHARED PILL (items 1 / 2 / 4). It free-floats + drags + persists its rest exactly like
+                // on the camera + Light Table — the Stream just vends a different tool set (`streamTools`). The
+                // named coordinate space rides the full-screen reader so the bar drags edge to edge.
+                FloatingToolPill(
+                    surface: .stream,
+                    tools: streamTools,
+                    safeFrame: pillSafeFrame(geo: geo),
+                    coordinateSpaceName: Self.streamPillSpace,
+                    // The Stream view holds no `AppSettings` instance, so it reads/writes the per-surface rest
+                    // through the construction-free statics (the same path the Light Table uses), against the
+                    // ONE UserDefaults store the viewfinder writes.
+                    restFor: { AppSettings.storedPillRest(for: $0, orientation: $1) },
+                    onRestChanged: { AppSettings.storedSetPillRest($2, for: $0, orientation: $1) }
+                )
+                .coordinateSpace(name: Self.streamPillSpace)
             }
             .animation(.easeInOut(duration: 0.2), value: model.status)
             .gesture(
+                // PINCH-TO-ZOOM stays (item 4 — only the "pinch to zoom" hint text was removed). The zoom ladder
+                // ALSO lives on the pill now as a 4-state multi-toggle; both drive the same `stepZoom`.
                 MagnificationGesture()
                     .onEnded { value in
                         if value > 1.25 { model.stepZoom(inward: true) }
@@ -55,92 +97,86 @@ struct StreamView: View {
         }
     }
 
-    // MARK: Header (title + direction toggle + filter pills + zoom readout)
+    /// The named coordinate space the Stream's pill measures its centre + drag against (mirrors the viewfinder's
+    /// `viewfinderPillSpace` / the Light Table's `tablePillSpace`).
+    static let streamPillSpace = "streamPillSpace"
 
-    private var header: some View {
-        VStack(spacing: 9) {
-            HStack {
-                Button(action: onBack) {
-                    Image(systemName: "chevron.left").font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(StreamingTheme.Palette.inkDim)
-                }
-                .accessibilityIdentifier("stream-back")
-                Text("Stream").font(StreamingTheme.Fonts.title()).foregroundStyle(StreamingTheme.Palette.ink)
-                Spacer()
-                directionToggle
-                if model.supportsArrivalSimulation {
-                    Spacer().frame(width: 8)
-                    Button(action: { model.injectArrival() }) {
-                        Image(systemName: "plus.circle").font(.system(size: 16))
-                            .foregroundStyle(StreamingTheme.Palette.inkDim)
-                    }
-                    .accessibilityIdentifier("stream-newarrival")
-                }
-            }
-            pillRow
-            zoomReadout
-            if model.unseenVisibleCount == 0 && model.hiddenUnseenCount > 0 {
-                HStack {
-                    Text("All caught up here — \(model.hiddenUnseenCount) more under hidden Clicks")
-                        .font(StreamingTheme.Fonts.caption(10)).foregroundStyle(StreamingTheme.Palette.inkFaint)
-                    Spacer()
-                }
-            }
+    /// The safe FRAME the Stream pill free-floats + clamps inside, in the pill's coordinate space. The Stream
+    /// owns the whole screen (no shutter / power bands to inset), so this is the geometry's full safe-area rect.
+    private func pillSafeFrame(geo: GeometryProxy) -> CGRect {
+        CGRect(origin: .zero, size: geo.size).inset(by: UIEdgeInsets(
+            top: geo.safeAreaInsets.top, left: geo.safeAreaInsets.leading,
+            bottom: geo.safeAreaInsets.bottom, right: geo.safeAreaInsets.trailing))
+    }
+
+    // MARK: The Stream tool set (item 1 / 2 / 4) — vended to the shared pill
+
+    /// The Stream's pill tools, in bar order: the SELECT-PHOTO mode toggle, the 3-state DIRECTION multi-toggle
+    /// (item 2a), the CLICKS dropdown (item 2b), the 4-state ZOOM multi-toggle (item 4), then the DOWNLOAD +
+    /// (outbound-only) RETRACT actions (item 1). Toggles/multi-toggles/dropdowns sit above the card divider;
+    /// the two actions sit below it, behind the same arm-confirm gate the Light Table actions use.
+    private var streamTools: [PillTool] {
+        let selected = model.selectedEntry()
+        return [
+            // SELECT PHOTO — a selection-MODE toggle (item 1). ON = the Stream is in "pick a photo" state; the
+            // actions then act on the selected photo. Selecting is still a tap on a feed photo.
+            PillTool.toggle(spec: .streamSelect,
+                            isOn: { selectMode },
+                            activate: { selectMode.toggle() }),
+            // DIRECTION — the 3-state multi-toggle (item 2a): Inbound / Outbound / All. The pill cycles it; the
+            // model re-fetches for the new direction.
+            PillTool.multiToggle(spec: .streamDirection,
+                                 multiIndex: { model.directionIndex },
+                                 activate: { model.cycleDirection() }),
+            // CLICKS — the multi-select dropdown (item 2b). "All" when every Click is shown, else a count; the
+            // panel lists each Click as an on/off row, wired to the model's hidden-Click filter.
+            PillTool.dropdown(spec: .streamClicks,
+                              options: {
+                                  model.clicks.map { DropdownSpec.Option(id: $0.id.uuidString, label: $0.name) }
+                              },
+                              isOn: { idString in
+                                  guard let id = UUID(uuidString: idString) else { return false }
+                                  return !model.isHidden(id)            // shown == not hidden
+                              },
+                              toggle: { idString in
+                                  guard let id = UUID(uuidString: idString) else { return }
+                                  model.toggleHidden(id)
+                              }),
+            // ZOOM — the 4-state multi-toggle (item 4): Feed / 5-min / 30-min / Day. Tap cycles it; the pinch
+            // gesture still drives the same ladder.
+            PillTool.multiToggle(spec: .streamZoom,
+                                 multiIndex: { model.zoom.rawValue },
+                                 activate: { model.cycleZoom() }),
+            // DOWNLOAD — an action that crosses the on-device decrypt boundary; arm-confirm gated (item 1).
+            // Disabled until a photo is selected. Its confirm cue names what it does.
+            PillTool(id: "stream-download", glyph: "square.and.arrow.down", label: "Download", kind: .action,
+                     requiresConfirm: true,
+                     isEnabled: { selected != nil },
+                     confirmCuePrefix: "Tap again to download this photo",
+                     confirmCueCount: { 0 },
+                     activate: { if let p = model.selectedEntry() { model.download(p.id) } }),
+            // RETRACT — outbound-only (item 1): you can only pull back your OWN publishes. Disabled (so it can't
+            // arm) whenever the selection is not an outbound photo, matching today's enablement. Arm-confirm gated.
+            PillTool(id: "stream-retract", glyph: "arrow.uturn.backward", label: "Retract", kind: .action,
+                     requiresConfirm: true,
+                     isEnabled: { model.selectedEntry()?.side == .outbound },
+                     confirmCuePrefix: "Tap again to retract your photo",
+                     confirmCueCount: { 0 },
+                     activate: { if let p = model.selectedEntry() { model.retract(p.id) } }),
+        ]
+    }
+
+    // MARK: The "all caught up" honesty strip (moved off the dead header, item 3)
+
+    private var caughtUpStrip: some View {
+        HStack {
+            Text("All caught up here — \(model.hiddenUnseenCount) more under hidden Clicks")
+                .font(StreamingTheme.Fonts.caption(10)).foregroundStyle(StreamingTheme.Palette.inkFaint)
+            Spacer()
         }
-        .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 9)
+        .padding(.horizontal, 14).padding(.vertical, 6)
         .background(StreamingTheme.Palette.panel
             .overlay(Rectangle().fill(StreamingTheme.Palette.hairline2).frame(height: 1), alignment: .bottom))
-    }
-
-    private var directionToggle: some View {
-        HStack(spacing: 2) {
-            seg("↓ Inbound", on: model.side == .inbound) { model.side = .inbound; model.selectedID = nil }
-            seg("↑ Outbound", on: model.side == .outbound) { model.side = .outbound; model.selectedID = nil }
-        }
-        .padding(2)
-        .background(RoundedRectangle(cornerRadius: StreamingTheme.Metrics.pillCorner).fill(Color.black.opacity(0.5))
-            .overlay(RoundedRectangle(cornerRadius: StreamingTheme.Metrics.pillCorner).strokeBorder(StreamingTheme.Palette.hairline2, lineWidth: 1)))
-    }
-
-    private func seg(_ text: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: { withAnimation(.easeInOut(duration: 0.12)) { action() } }) {
-            Text(text).font(.system(size: 11, weight: on ? .semibold : .regular))
-                .foregroundStyle(on ? StreamingTheme.Palette.ink : StreamingTheme.Palette.inkFaint)
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 7).fill(on ? StreamingTheme.Palette.panel2 : .clear)
-                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(on ? StreamingTheme.Palette.lit : .clear, lineWidth: 1)))
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("stream-dir-\(text.contains("In") ? "in" : "out")")
-    }
-
-    private var pillRow: some View {
-        HStack(spacing: 6) {
-            ForEach(model.clicks) { c in
-                FilterPill(title: c.name, on: !model.isHidden(c.id)) {
-                    withAnimation { model.toggleHidden(c.id) }
-                }
-            }
-            Spacer()
-        }
-    }
-
-    private var zoomReadout: some View {
-        HStack(spacing: 6) {
-            ForEach(StreamZoom.allCases, id: \.self) { z in
-                let on = model.zoom == z
-                Text(z.label)
-                    .font(.system(size: 10, weight: on ? .semibold : .regular))
-                    .foregroundStyle(on ? StreamingTheme.Palette.ink : StreamingTheme.Palette.inkFaint)
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Capsule().fill(on ? StreamingTheme.Palette.panel2 : .clear)
-                        .overlay(Capsule().strokeBorder(on ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2, lineWidth: 1)))
-                    .onTapGesture { model.setZoom(z) }
-                    .accessibilityIdentifier("stream-zoom-\(z.label)")
-            }
-            Spacer()
-            Text("pinch to zoom").font(.system(size: 9.5)).foregroundStyle(StreamingTheme.Palette.inkFaint)
-        }
     }
 
     // MARK: The feed
