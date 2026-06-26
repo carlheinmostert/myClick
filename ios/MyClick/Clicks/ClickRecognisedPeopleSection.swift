@@ -27,16 +27,22 @@ struct ClickRecognisedPeopleRow: View {
     /// Whether the viewer is an ACTIVE member — gates "Bring someone in" (a pending/left membership holds
     /// no group key, so it can't run a cross-Click opt-in).
     let isActiveMember: Bool
+    /// Fired when a cross-Click opt-in succeeds (a PENDING approval was minted). The host wires this to
+    /// reload the sibling "Pending approvals" queue, so the new approval shows immediately instead of
+    /// staying hidden until the Click detail screen is left and re-entered (the refresh-miss fix).
+    var onOptedIn: () -> Void = {}
 
     @StateObject private var model: ClickRecognisedPeopleModel
 
     init(clickID: UUID, clickName: String, accountID: UUID?,
-         enrolledChildren: @escaping () -> [EnrolledPerson], isActiveMember: Bool) {
+         enrolledChildren: @escaping () -> [EnrolledPerson], isActiveMember: Bool,
+         onOptedIn: @escaping () -> Void = {}) {
         self.clickID = clickID
         self.clickName = clickName
         self.accountID = accountID
         self.enrolledChildren = enrolledChildren
         self.isActiveMember = isActiveMember
+        self.onOptedIn = onOptedIn
         _model = StateObject(wrappedValue: ClickRecognisedPeopleModel(clickID: clickID))
     }
 
@@ -44,12 +50,13 @@ struct ClickRecognisedPeopleRow: View {
     /// DEBUG seam: inject a model already seeded by a fake so a camera-less rig can render the row + drill-in.
     init(clickID: UUID, clickName: String, accountID: UUID?,
          enrolledChildren: @escaping () -> [EnrolledPerson], isActiveMember: Bool,
-         model: ClickRecognisedPeopleModel) {
+         model: ClickRecognisedPeopleModel, onOptedIn: @escaping () -> Void = {}) {
         self.clickID = clickID
         self.clickName = clickName
         self.accountID = accountID
         self.enrolledChildren = enrolledChildren
         self.isActiveMember = isActiveMember
+        self.onOptedIn = onOptedIn
         _model = StateObject(wrappedValue: model)
     }
     #endif
@@ -68,7 +75,8 @@ struct ClickRecognisedPeopleRow: View {
         ) {
             ClickRecognisedPeopleSubscreen(
                 clickID: clickID, clickName: clickName, accountID: accountID,
-                enrolledChildren: enrolledChildren, isActiveMember: isActiveMember, model: model)
+                enrolledChildren: enrolledChildren, isActiveMember: isActiveMember, model: model,
+                onOptedIn: onOptedIn)
         }
         .task { await model.load() }
     }
@@ -82,6 +90,9 @@ struct ClickRecognisedPeopleSubscreen: View {
     let accountID: UUID?
     let enrolledChildren: () -> [EnrolledPerson]
     let isActiveMember: Bool
+    /// Fired when the cross-Click opt-in succeeds (a PENDING approval was minted), so the host can reload
+    /// the sibling "Pending approvals" queue immediately. Defaults to a no-op (rigs/previews).
+    var onOptedIn: () -> Void = {}
 
     @ObservedObject var model: ClickRecognisedPeopleModel
 
@@ -151,16 +162,20 @@ struct ClickRecognisedPeopleSubscreen: View {
         } message: {
             Text(model.removeFailure ?? "")
         }
-        // THE CROSS-CLICK OPT-IN sheet — bring one of your enrolled people into this Click. Reloads the
+        // THE CROSS-CLICK OPT-IN sheet — bring one of your enrolled people into this Click. Reloads this
         // list on dismiss so an approved opt-in shows up (it lands in Pending approvals first, but a
-        // re-fetch keeps the list honest).
+        // re-fetch keeps the list honest). `onOptedIn` fires the MOMENT the opt-in lands (a PENDING
+        // approval is minted) so the host reloads the sibling "Pending approvals" queue immediately — the
+        // refresh-miss fix; it's a separate concern from this list's own on-dismiss reload.
         .sheet(isPresented: $showOptInChild, onDismiss: { Task { await model.load() } }) {
             if let accountID {
-                OptInChildView(model: OptInChildModel(
-                    targetClickID: clickID,
-                    targetClickName: clickName,
-                    accountID: accountID,
-                    children: enrolledChildren()))
+                OptInChildView(
+                    model: OptInChildModel(
+                        targetClickID: clickID,
+                        targetClickName: clickName,
+                        accountID: accountID,
+                        children: enrolledChildren()),
+                    onOptedIn: onOptedIn)
             }
         }
     }

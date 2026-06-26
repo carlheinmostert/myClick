@@ -22,8 +22,15 @@ struct OptInChildView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(model: OptInChildModel) {
+    /// Fired ONCE the moment a PENDING opt-in lands (`model.didOptIn` flips true) — NOT on cancel, and
+    /// NOT for the co-guardian request (a different queue). The host uses it to reload the sibling
+    /// "Pending approvals" queue immediately, so the new pending approval shows without leaving and
+    /// re-entering the Click detail screen (the refresh-miss fix). Defaults to a no-op.
+    private let onOptedIn: () -> Void
+
+    init(model: OptInChildModel, onOptedIn: @escaping () -> Void = {}) {
         _model = StateObject(wrappedValue: model)
+        self.onOptedIn = onOptedIn
         // The gate reads the live `accessibilityReduceMotion` on each `start(reduceMotion:)` below
         // (the environment isn't available here in `init`), so the initial value is irrelevant.
         _gate = StateObject(wrappedValue: ConsentReadBackGate())
@@ -54,6 +61,14 @@ struct OptInChildView: View {
         }
         // Start the read-back when the sheet appears (for the default selection).
         .task { gate.start(reduceMotion: reduceMotion) }
+        // SUCCESS SIGNAL: the moment a PENDING opt-in lands, tell the host so it can reload the sibling
+        // "Pending approvals" queue right away (the row only renders when its count > 0, and that count
+        // is fetched once on first appear — without this, the new approval stays hidden until the user
+        // leaves and re-enters the Click). Fires on success only — a cancel never sets `didOptIn`, so it
+        // never triggers a needless reload. `didOptIn` only ever goes false→true here, so it fires once.
+        .onChange(of: model.didOptIn) { _, didOptIn in
+            if didOptIn { onOptedIn() }
+        }
         // Changing the selected child RESETS the gate — the read-back they were partway through was
         // for the OLD child; they must read THIS one before Accept unlocks again (the house rule).
         // It also clears any duplicate nudge / override: those were for the OLD child (#339).
