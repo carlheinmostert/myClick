@@ -66,11 +66,22 @@ final class ClickRecognisedPeopleModel: ObservableObject {
         self.decryptName = decryptName ?? { row in
             let nameBytes = row.displayNameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
             let wrapBytes = row.wrappedContentKeyBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
+            #if DEBUG
+            // TEMP DEBUG (NOT for merge): surface WHY a name won't open, shown in the row in place of the
+            // neutral placeholder, so a device tester can read the exact failure stage. Production (#else)
+            // stays fail-closed nil exactly as before.
+            return await Backend.crypto.debugWhyRecognisedNameFails(
+                nameCiphertext: nameBytes,
+                wrappedContentKey: wrapBytes,
+                groupKeyVersionID: row.groupKeyVersionID,
+                inClick: clickIDForDecrypt)
+            #else
             return try? await Backend.crypto.openRecognisedPersonName(
                 nameCiphertext: nameBytes,
                 wrappedContentKey: wrapBytes,
                 groupKeyVersionID: row.groupKeyVersionID,
                 inClick: clickIDForDecrypt)
+            #endif
         }
     }
 

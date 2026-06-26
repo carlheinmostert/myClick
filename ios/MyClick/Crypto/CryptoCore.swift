@@ -475,6 +475,43 @@ final class CryptoCore {
             inClick: clickID)
     }
 
+    #if DEBUG
+    /// TEMP DEBUG DIAGNOSTIC (NOT for merge — chore/name-decrypt-diagnostic): the recognised-people name
+    /// path is fail-closed with `try?`, so a name that won't open just shows a neutral placeholder and
+    /// HIDES why. This runs the EXACT same steps as `openPendingApprovalName` but returns a short string
+    /// naming the stage that failed, so a device tester can read the reason on-screen (device-log tooling
+    /// is unreliable). Production is unaffected — the real path stays fail-closed nil. Returns the
+    /// decrypted name on success.
+    func debugWhyRecognisedNameFails(
+        nameCiphertext: Data?, wrappedContentKey: Data?, groupKeyVersionID: UUID?, inClick clickID: UUID
+    ) async -> String {
+        guard let identityKey else { return "decrypt-fail: not-bootstrapped" }
+        guard let nameCiphertext, !nameCiphertext.isEmpty else { return "decrypt-fail: no-name-ciphertext" }
+        guard let wrappedContentKey, !wrappedContentKey.isEmpty else { return "decrypt-fail: no-content-wrap" }
+        guard let groupKeyVersionID else { return "decrypt-fail: no-gkv" }
+        let held: [UUID: GroupKeyVersionRef]
+        do { held = try await groupKeyService().fetchHeldGroupKeys(clickID: clickID, identity: identityKey) }
+        catch { return "decrypt-fail: fetch-keys-threw \(error)" }
+        guard let versionRef = held[groupKeyVersionID] else {
+            let want = groupKeyVersionID.uuidString.prefix(8)
+            let have = held.keys.map { String($0.uuidString.prefix(8)) }.joined(separator: ",")
+            return "decrypt-fail: version-not-held (want \(want); hold [\(have)])"
+        }
+        let contentKey: SymmetricKey
+        do { contentKey = try BlobCrypto.unwrap(wrappedContentKey, under: versionRef.key.symmetricKey) }
+        catch { return "decrypt-fail: content-unwrap-failed \(error)" }
+        do {
+            let plaintext = try vaultCrypto().openField(nameCiphertext, with: contentKey)
+            guard let name = String(data: plaintext, encoding: .utf8) else {
+                return "decrypt-fail: name-not-utf8 (\(plaintext.count)b)"
+            }
+            return name   // success: the real decrypted name
+        } catch {
+            return "decrypt-fail: name-open-failed — content key unwrapped OK, but the NAME ciphertext won't open under it (\(error))"
+        }
+    }
+    #endif
+
     // MARK: - Click name under the group key (E2EE at rest — follow-on sweep)
 
     /// Seal a Click's name under a group key already in hand — the create-flow encrypt-on-write path
