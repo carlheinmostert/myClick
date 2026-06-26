@@ -124,8 +124,8 @@ final class LightTablePublishModel: ObservableObject {
     /// channel-rain + chase-comet speeds ÷this (read in PublishBandRack + LightTableView as
     /// `LightTablePublishModel.publishSlowmo`). The real byte-driven upload progress can't be slowed (it's
     /// bytes-on-the-wire) — that's fine. Set >1 for a temporary screenshot slow-mo (build 903/908 used 10);
-    /// restored to 1 in build 905/909 — real-speed timing (teleport ~1s, Apple Photos 1s prep / 3s travel /
-    /// 1s ack, rain/chase normal). LEAVE AT 1.
+    /// restored to 1 in build 905/909 — real-speed timing (teleport ~0.5s entry, then Apple Photos in-lane
+    /// 1s prep / 3s travel / 1s ack, rain/chase normal). LEAVE AT 1.
     static let publishSlowmo: Double = 1
 
     /// The minimum on-band life of a delivered glyph after server ack, so a fast upload still reads as a
@@ -143,26 +143,37 @@ final class LightTablePublishModel: ObservableObject {
     /// upload. CRITICAL: this paces the ANIMATION ONLY; it never simulates the OUTCOME. The real save runs in
     /// parallel and the glyph departs only on its confirmed success (or freezes + errors on failure). Tunable.
     /// Build 901: 5s → 4s — the Apple Photos "streaming" stage felt too long next to the snappier 1s prep.
-    /// Build 910: 4s → 3s — the middle "travel" beat of the Apple Photos lane's precise 3-beat shape
-    /// (1s PREP `teleportDuration` + 3s TRAVEL this + 1s ACK `myPhotosAckDuration` = 5s total). This is the
-    /// Apple-Photos-only fill; the Click STREAM lanes keep their REAL byte-driven timing (untouched).
-    /// (Build 903: ×`publishSlowmo` for the temporary screenshot slow-mo — base value is 3.)
+    /// Build 911: 4s → 3s — the TRAVEL (middle) beat of the Apple Photos lane's precise IN-LANE 3-beat shape.
+    /// That shape runs AFTER the ~1s teleport entry (which is the SEPARATE drain/reconstitution, unchanged):
+    /// teleport(~1s) → 1s PREP (`myPhotosPrepDuration`, a chase beat) → 3s TRAVEL (this fill) → 1s ACK
+    /// (`myPhotosAckDuration`, a chase/hold) → depart. APPLE-PHOTOS ONLY; the Click STREAM lanes keep their
+    /// REAL byte-driven timing (untouched). (Build 903: ×`publishSlowmo` for slow-mo — base value is 3.)
     private let myPhotosSimDuration: TimeInterval = 3 * LightTablePublishModel.publishSlowmo
 
-    /// Build 910: the Apple Photos lane's ACK beat (seconds) — the hold at full fill before the glyph departs,
-    /// the closing beat of the 3-beat shape (1s PREP + 3s TRAVEL + 1s ACK = 5s). APPLE-PHOTOS ONLY: the Click
+    /// Build 911: the Apple Photos lane's PREP beat (seconds) — a distinct "preparing" hold that runs IN-LANE
+    /// AFTER the teleport reconstitution and BEFORE the determinate fill begins. Mirrors the stream lanes'
+    /// `.sealing` phase: the glyph chases the comet (indeterminate) for this beat so the fill doesn't start the
+    /// instant the teleport lands. APPLE-PHOTOS ONLY (streams seal for real, off-main). The opening beat of the
+    /// in-lane 1s PREP + 3s TRAVEL + 1s ACK shape. (×`publishSlowmo` so slow-mo scales it — base value is 1.0.)
+    private let myPhotosPrepDuration: TimeInterval = 1.0 * LightTablePublishModel.publishSlowmo
+
+    /// Build 911: the Apple Photos lane's ACK beat (seconds) — a confirmation/hold AFTER the fill completes and
+    /// BEFORE departure, the closing beat of the in-lane 1s PREP + 3s TRAVEL + 1s ACK shape. Mirrors the
+    /// streams' `.chasing` (awaiting-ack) phase: full border + lapping comet. APPLE-PHOTOS ONLY: the Click
     /// STREAM lanes keep their shorter shared `departureBeat` (real-ack flow). The depart still GATES on the
     /// REAL `saveToMyPhotos` outcome — on a save FAILURE the glyph freezes + error badge (fail-loud), no ack/
     /// depart. (×`publishSlowmo` like the others, so a future slow-mo scales it too — base value is 1.0.)
     private let myPhotosAckDuration: TimeInterval = 1.0 * LightTablePublishModel.publishSlowmo
 
-    /// Build 898: the publish TELEPORT entry ("prep") duration (seconds). The drain + converging channel +
-    /// bottom-up reconstitution all run off one `p:0→1` over this window, then the glyph hands off to the live
-    /// 897 phase machine at the lane middle. Build 901: 1.3s → 1.0s (snappier prep for all lanes; Carl). (The
-    /// relay/seal Task runs in parallel, so by the time this ends the seal may be done + bytes flowing.)
-    /// (Build 903: ×`publishSlowmo` for the temporary screenshot slow-mo — base value is 1.0. This flows into
+    /// Build 898: the publish TELEPORT ENTRY duration (seconds) — the SHARED drain + converging channel +
+    /// bottom-up reconstitution for ALL lanes, run off one `p:0→1` over this window, after which the glyph hands
+    /// off to the live phase machine at the lane middle. This is the ENTRY animation ONLY; the Apple Photos
+    /// in-lane 1s prep + 3s travel + 1s ack (build 911) runs AFTER this and is independent of it. Build 901:
+    /// 1.3s → 1.0s. Build 911: 1.0s → 0.5s (halve the teleport — snappier drain/reconstitute everywhere; Carl).
+    /// (The relay/seal Task runs in parallel, so by the time this ends the seal may be done + bytes flowing.)
+    /// (Build 903: ×`publishSlowmo` for the temporary screenshot slow-mo — base value is 0.5. This flows into
     /// `teleport.duration`, so it slows BOTH the drain AND the bottom-up reconstitution `p`.)
-    private let teleportDuration: TimeInterval = 1.0 * LightTablePublishModel.publishSlowmo
+    private let teleportDuration: TimeInterval = 0.5 * LightTablePublishModel.publishSlowmo
 
     /// Clicks already shown their one-time first-publish blast-radius confirm this session.
     private var confirmedClicks: Set<UUID> = []
@@ -378,28 +389,52 @@ final class LightTablePublishModel: ObservableObject {
         }
     }
 
-    /// My Photos travelling glyph (build 891): visually consistent with a stream upload, but the border-trace
-    /// is a SIMULATED 0→1 ramp over `myPhotosSimDuration` (no network, no real bytes). HONESTY: the ramp paces
-    /// the animation ONLY — it does NOT simulate the outcome. The real `saveToMyPhotos` runs in PARALLEL; the
-    /// glyph departs only after BOTH the full simulated travel has elapsed AND the save actually SUCCEEDED.
-    /// On a save FAILURE the sim aborts immediately → the glyph freezes + error badge + fail-loud, never
-    /// departs as if saved. There is NO chase (there is no server ack — the local save IS the completion).
+    /// My Photos travelling glyph (build 891; in-lane 3-beat reshape build 911): visually consistent with a
+    /// stream upload, but driven by a SIMULATED schedule (no network, no real bytes). HONESTY: the schedule
+    /// paces the ANIMATION ONLY — it never simulates the outcome. The real `saveToMyPhotos` runs in PARALLEL;
+    /// the glyph departs only after the full simulated schedule has elapsed AND the save actually SUCCEEDED.
+    /// On a save FAILURE the schedule aborts → the glyph freezes + error badge + fail-loud, never departs as
+    /// if saved.
+    ///
+    /// Build 911 — the IN-LANE 3-beat shape that runs AFTER the SEPARATE teleport entry (the ~0.5s drain +
+    /// bottom-up reconstitution; `teleporting` flips false when `finishTeleport` fires). Because that entry is
+    /// the teleport, this task FIRST waits out `teleportDuration` so none of the three beats overlap the drain:
+    ///   1. PREP  (`myPhotosPrepDuration`, 1s) — `.sealing` so the glyph chases the comet (indeterminate),
+    ///      mirroring a stream lane's seal, before the determinate fill starts. (Streams seal for real off-main;
+    ///      My Photos has no seal, so this is a pure visual prep beat.)
+    ///   2. TRAVEL (`myPhotosSimDuration`, 3s) — `.uploading`, the determinate border-trace 0→1 fill.
+    ///   3. ACK   (`myPhotosAckDuration`, 1s)  — `.chasing` (full border + lapping comet), mirroring a stream's
+    ///      awaiting-ack beat, before departure.
+    /// DEPART is GATED on the REAL save: success → depart after the ack; failure → freeze + error (fail-loud).
     private func startMyPhotosSave(frame: LightTableFrame) {
         let band = myPhotosID
         let glyphID = UUID()
-        // TELEPORTING (build 898): same teleport entry as a stream lane — lands mid-lane, then its existing 3s
-        // simulated fill → 1s ack → depart-on-real-save takes over (no relay seal/chase). The sim ramp runs
-        // underneath; when the teleport reveals the glyph it is already partway through its fill (not restarted).
-        flowing[band, default: []].append(LightTableFlowingGlyph(id: glyphID, frameID: frame.id, teleporting: true))
+        // TELEPORTING (build 898): same teleport entry as a stream lane — the photo drains + reconstitutes into
+        // the lane middle over `teleportDuration`. Spawn `.sealing` so that the MOMENT the teleport reveals the
+        // glyph it is in the PREP (chase) beat, not a static fill — the in-lane 1/3/1 schedule below then runs.
+        flowing[band, default: []].append(
+            LightTableFlowingGlyph(id: glyphID, frameID: frame.id, phase: .sealing, teleporting: true))
 
         let task = Task { [weak self] in
             guard let self else { return }
             // Kick the REAL save in parallel — it is fast/local, so it almost always finishes well before the
-            // simulated travel does. We await its TRUE result below to gate departure (never a fake success).
+            // simulated schedule does. We await its TRUE result below to gate departure (never a fake success).
             let saveResult = Task { await self.saveToMyPhotos(frame.id) }
 
-            // Pace the SIMULATED determinate border-trace 0→1 over the tunable duration. Stepped on a short
-            // tick so the border eases smoothly. If the real save has already FAILED, abort the ramp at once.
+            // 0) Wait out the SEPARATE teleport entry (the drain/reconstitution) so the in-lane beats start only
+            //    once the glyph has landed — the prep is AFTER the teleport, not during it (Carl, build 911).
+            try? await Task.sleep(nanoseconds: UInt64(self.teleportDuration * 1_000_000_000))
+            if Task.isCancelled { return }
+            if saveResult.isCancelled { return }
+
+            // 1) PREP (1s): hold in the `.sealing` chase — a "preparing" beat before the fill. The glyph already
+            //    spawned `.sealing`; just hold for the prep duration so the determinate fill doesn't start at once.
+            try? await Task.sleep(nanoseconds: UInt64(self.myPhotosPrepDuration * 1_000_000_000))
+            if Task.isCancelled { return }
+
+            // 2) TRAVEL (3s): flip to the determinate fill and pace the SIMULATED border-trace 0→1. Stepped on a
+            //    short tick so the border eases smoothly. If the real save has already FAILED, abort the ramp.
+            self.beginSimFill(glyphID, in: band)
             let steps = 60
             let perStep = self.myPhotosSimDuration / Double(steps)
             for s in 1...steps {
@@ -413,14 +448,17 @@ final class LightTablePublishModel: ObservableObject {
             let ok = await saveResult.value
             if ok {
                 self.setSimProgress(glyphID, in: band, to: 1)
-                self.markDelivered(glyphID, in: band, blob: nil)
+                // 3) ACK (1s): enter the `.chasing` confirmation beat (full border + lapping comet), then depart.
+                //    APPLE-PHOTOS ONLY — the streams use the shorter shared `departureBeat`. Still GATED on the
+                //    real save success above; a failure took the fail-loud branch below and never reaches here.
+                self.beginAck(glyphID, in: band)
                 self.flash("Saved to My Photos")
                 Haptics.keepLanded()
                 self.resolveDelivery(frameID: frame.id, success: true)   // build 901
-                // Build 910: APPLE-PHOTOS-ONLY 1s ACK hold (not the shared `departureBeat` the streams use),
-                // the closing beat of the 1s PREP + 3s TRAVEL + 1s ACK shape. Still GATED on the real save
-                // success above — a failure took the fail-loud branch below and never reaches this depart.
                 try? await Task.sleep(nanoseconds: UInt64(self.myPhotosAckDuration * 1_000_000_000))
+                self.markDelivered(glyphID, in: band, blob: nil)         // flip `.delivered` → glide off to endX
+                // Let the 0.3s glide-to-edge render (the renderer eases x on `.delivered`) before removing.
+                try? await Task.sleep(nanoseconds: 300_000_000)
                 self.depart(glyphID, in: band)
             } else {
                 // FAIL LOUD: the save did not write — freeze the glyph + error badge, never depart.
@@ -538,6 +576,29 @@ final class LightTablePublishModel: ObservableObject {
         guard var glyphs = flowing[band], let i = glyphs.firstIndex(where: { $0.id == glyphID }) else { return }
         guard glyphs[i].phase == .uploading else { return }
         glyphs[i].progress = min(max(p, glyphs[i].progress), 1)   // monotone
+        flowing[band] = glyphs
+    }
+
+    /// Build 911: end the My Photos PREP beat — flip `.sealing` (chase comet) → `.uploading` (determinate fill)
+    /// so the simulated border-trace can begin. The My Photos sim has no real byte to trip the seal→upload
+    /// transition in `setProgress`, so this explicit flip is the in-lane schedule's equivalent. No-op if the
+    /// glyph was caught/failed in the meantime.
+    private func beginSimFill(_ glyphID: UUID, in band: UUID) {
+        guard var glyphs = flowing[band], let i = glyphs.firstIndex(where: { $0.id == glyphID }) else { return }
+        guard glyphs[i].phase == .sealing else { return }
+        glyphs[i].phase = .uploading
+        flowing[band] = glyphs
+    }
+
+    /// Build 911: enter the My Photos ACK beat — flip the filled `.uploading` glyph to `.chasing` (full border +
+    /// lapping comet) for the confirmation hold before departure, mirroring a stream's awaiting-ack beat. The
+    /// real save already SUCCEEDED at the call site (this is the success branch); the chase is purely the visual
+    /// closing beat. No-op if the glyph was caught/failed in the meantime.
+    private func beginAck(_ glyphID: UUID, in band: UUID) {
+        guard var glyphs = flowing[band], let i = glyphs.firstIndex(where: { $0.id == glyphID }) else { return }
+        guard glyphs[i].phase == .uploading else { return }
+        glyphs[i].progress = 1
+        glyphs[i].phase = .chasing
         flowing[band] = glyphs
     }
 
@@ -659,7 +720,9 @@ struct LightTablePublishBand: Identifiable, Equatable {
 // as STUCK) → `.delivered` (server confirmed; departs after the beat) OR `.failed` (frozen + error badge —
 // never slides off). So: indeterminate work CHASES, measurable bytes FILL. The glyph holds its publish `Task`
 // through `.sealing`/`.uploading`/`.chasing` so a catch can cancel at any point before the server commits.
-// (The My Photos LOCAL save starts at `.uploading` — its 3s simulated fill + 1s ack, no sealing chase.)
+// (The My Photos LOCAL save runs a SIMULATED schedule, build 911: spawns `.sealing` for a 1s PREP chase →
+//  `.uploading` 3s determinate fill → `.chasing` 1s ACK → `.delivered` depart; no relay seal/ack — the local
+//  save IS the completion, awaited in parallel to gate departure.)
 struct LightTableFlowingGlyph: Identifiable, Equatable {
     enum Phase: Equatable { case sealing, uploading, chasing, delivered, failed }
 
