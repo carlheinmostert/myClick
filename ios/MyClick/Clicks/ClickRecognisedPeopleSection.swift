@@ -75,8 +75,8 @@ struct ClickRecognisedPeopleRow: View {
         ) {
             ClickRecognisedPeopleSubscreen(
                 clickID: clickID, clickName: clickName, accountID: accountID,
-                enrolledChildren: enrolledChildren, isActiveMember: isActiveMember, model: model,
-                onOptedIn: onOptedIn)
+                enrolledChildren: enrolledChildren, isActiveMember: isActiveMember,
+                onOptedIn: onOptedIn, model: model)
         }
         .task { await model.load() }
     }
