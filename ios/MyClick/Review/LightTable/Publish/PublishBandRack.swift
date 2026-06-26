@@ -116,11 +116,20 @@ private struct PublishBand: View {
 
     @State private var pulse: CGFloat = 1
 
-    /// The label colour: RED (armed-but-empty advisory), GREEN (candidate), else the armed/idle grey ramp.
+    /// The Click NAME is ALWAYS monochrome (build 890): the red/green functional signal moved entirely onto
+    /// the coverage chip, so the name only rides the neutral armed/idle grey ramp — never alert/go. This
+    /// keeps the app monochrome with colour confined to the smallest functional element (the `[# face]` chip).
     private var labelColour: Color {
+        band.armed ? Color.primary : Color.secondary
+    }
+
+    /// The coverage chip carries the ENTIRE red/green signal now (build 890): RED when armed-but-empty
+    /// (advisory — it still publishes), GREEN when an unarmed candidate (this photo has faces for it), else
+    /// the neutral grey chip. My Photos has no chip, so this never colours it.
+    private var chipColour: Color {
         if isArmedButEmpty { return StreamingTheme.Palette.alert }
         if isCandidate { return StreamingTheme.Palette.go }
-        return band.armed ? Color.primary : Color.secondary
+        return Color.secondary
     }
 
     var body: some View {
@@ -131,10 +140,12 @@ private struct PublishBand: View {
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(labelColour)
                         .lineLimit(1)
-                    // The per-band coverage chip "[N face]" (INV-7) — hidden for My Photos (a save, not a
-                    // recognition target) and when the photo has no recognised face for this Click.
-                    if !band.isMyPhotos, coverage > 0 {
-                        CoverageChip(count: coverage)
+                    // The per-band coverage chip "[N face]" (INV-7). Build 890: ALWAYS shown for a Click band
+                    // (including "[0 face]") so it is a predictable affordance — an absent chip was ambiguous
+                    // (zero faces vs not-loaded). Still hidden for My Photos (a save, not a recognition
+                    // target). The chip carries the red/green functional signal via `colour`.
+                    if !band.isMyPhotos {
+                        CoverageChip(count: coverage, colour: chipColour)
                     }
                 }
                 let sub = glyphs.isEmpty ? coverageCaption : "\(glyphs.count) flowing"
@@ -200,20 +211,24 @@ private struct PublishBand: View {
 
 private struct CoverageChip: View {
     let count: Int
+    /// Build 890: the chip now carries the band's ENTIRE red/green functional signal — RED (armed-but-empty
+    /// advisory), GREEN (unarmed candidate), else neutral secondary. Applied to the count, the face glyph,
+    /// AND the border, so the whole chip reads as the one coloured element while the Click name stays grey.
+    let colour: Color
 
     var body: some View {
         HStack(spacing: 2) {
             Text("\(count)")
                 .font(.system(size: 10, weight: .semibold, design: .rounded))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(colour)
             IconFaceGlyph()
                 .frame(width: 11, height: 11)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(colour)
         }
         .padding(.horizontal, 5).padding(.vertical, 1)
         .overlay(
             RoundedRectangle(cornerRadius: 5, style: .continuous)
-                .stroke(StreamingTheme.Palette.hairline2, lineWidth: 1)
+                .stroke(colour, lineWidth: 1)
         )
         .accessibilityLabel("\(count) recognised")
     }

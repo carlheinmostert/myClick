@@ -13,15 +13,20 @@ struct PublishContext {
     let relay: StreamRelayApiClient
     /// Resolves an opaque Click id → its on-device display name (the relay never sees the name).
     let clickName: (UUID) -> String
+    /// #480: LIVE "is this Click self-only?" — true when the current account is its ONLY member, so it has
+    /// no one to stream to. The band rack drops these from the Publish destinations (My Photos still stands).
+    let isSelfOnly: (UUID) -> Bool
     /// First-publish blast-radius copy: Click id → subscriber count, for the one-time confirm. Empty until
     /// the real subscriber count lands; absent ids fall back to a generic note.
     let blastRadius: [UUID: Int]
 
     init(relay: StreamRelayApiClient,
          clickName: @escaping (UUID) -> String,
+         isSelfOnly: @escaping (UUID) -> Bool = { _ in false },
          blastRadius: [UUID: Int] = [:]) {
         self.relay = relay
         self.clickName = clickName
+        self.isSelfOnly = isSelfOnly
         self.blastRadius = blastRadius
     }
 
@@ -62,9 +67,14 @@ struct PublishContext {
     // settings reaches the band the next render WITHOUT relaunching. The `contributingClicks` snapshot is
     // still used to build the relay's `clickWorld` (the relay is blind — those names never surface; only the
     // opaque ids let it resolve facets), so a stale name there is harmless. Names stay on-device only.
+    //
+    // SELF-ONLY FILTER (#480): `liveSelfOnly` reads the camera model's live `selfOnlyClickIDs` by id at call
+    // time, so a Click with no one to stream to (its only member is me) is dropped from the Publish bands —
+    // and a Click that later gains a co-parent stops being filtered without a relaunch. On-device only.
     @MainActor
     static func live(contributingClicks: [(clickID: UUID, name: String)],
                      liveClickName: @escaping (UUID) -> String?,
+                     liveSelfOnly: @escaping (UUID) -> Bool,
                      pocket: EncryptedPocketStore?,
                      keptRecognisedPersonIDs: @escaping () -> Set<UUID>) -> PublishContext {
         // Resolve LIVE from the host's current roster; fall back to the id prefix only when the Click is no
@@ -74,7 +84,7 @@ struct PublishContext {
         if useMockRelay || pocket == nil {
             // Feel-only / no-pocket fallback: the in-memory mock so the rack still renders + flicks.
             let mock = MockStreamRelayApiClient()
-            return PublishContext(relay: mock, clickName: { mock.clickName($0) })
+            return PublishContext(relay: mock, clickName: { mock.clickName($0) }, isSelfOnly: liveSelfOnly)
         }
 
         let clickWorld: [StreamClick] = contributingClicks.map {
@@ -92,7 +102,7 @@ struct PublishContext {
             distributeByPerson: { _ in
                 Dictionary(uniqueKeysWithValues: keptRecognisedPersonIDs().map { ($0, true) })
             })
-        return PublishContext(relay: relay, clickName: clickName)
+        return PublishContext(relay: relay, clickName: clickName, isSelfOnly: liveSelfOnly)
     }
 }
 
@@ -114,6 +124,7 @@ final class PublishModelHolder: ObservableObject {
         if let context {
             model = LightTablePublishModel(relay: context.relay,
                                            clickName: context.clickName,
+                                           isSelfOnly: context.isSelfOnly,
                                            saveToMyPhotos: saveToMyPhotos,
                                            blastRadius: context.blastRadius)
         } else {

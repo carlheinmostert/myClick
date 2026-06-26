@@ -204,6 +204,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// anything, because in the automatic-union model there is nothing to switch.
     @Published private(set) var contributingClicks: [BackendRosterProvider.ClickRef] = []
 
+    /// #480: the entitled Clicks whose ONLY member is this account (member_count <= 1). A self-only
+    /// Click has no one to stream to, so the Publish band rack must not offer it as a destination
+    /// (My Photos still stands). Derived on every `refreshRoster()` from the snapshot's `member_count`
+    /// signal — the SAME count the Clicks list shows. The Publish context reads it LIVE (by Click id at
+    /// render time), so a Click that gains a co-parent stops being filtered without a relaunch. Empty on
+    /// every degraded path. On-device only; never sent anywhere.
+    @Published private(set) var selfOnlyClickIDs: Set<UUID> = []
+
     /// FAIL-LOUD (#457): a SEPARATE, non-blocking informational banner shown when one or more enrolled
     /// faces HELD the group key on this device but their templates would not decrypt — an orphaned or
     /// corrupt enrolment that would otherwise vanish silently and be obscured like a stranger. It is
@@ -704,6 +712,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // stays the thin banner. The two never disagree — both derive from the SAME outcome.
             self.rosterOutcome = snapshot.outcome
             self.contributingClicks = contributing
+            // #480: publish the self-only Click set so the Publish bands can drop destinations with no one
+            // to stream to. Mirrors the contributing set's freshness — recomputed on every roster refresh.
+            self.selfOnlyClickIDs = snapshot.selfOnlyClickIDs
             // Mirror the live recognition context onto the review queue so the DEGRADED save path (pocket
             // unavailable) can stamp with the same Click set the healthy path reads off the pocket record.
             // Names never leave the device — only the opaque ids ride into the best-effort fallback stamp.

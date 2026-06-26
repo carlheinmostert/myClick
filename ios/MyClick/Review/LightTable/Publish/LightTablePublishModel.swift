@@ -55,6 +55,11 @@ final class LightTablePublishModel: ObservableObject {
     /// Resolves an opaque Click id to its on-device display name (the relay never sees the name). The host
     /// passes the same `contributingClicks` name source the viewfinder chip + provenance report use.
     private let clickName: (UUID) -> String
+    /// #480: LIVE "is this Click self-only?" — true when the current account is the Click's ONLY member
+    /// (member_count <= 1), so it has no one to stream to. Resolved by id at render time (the host reads
+    /// the camera model's live `selfOnlyClickIDs`), so a Click that gains a co-parent stops being filtered
+    /// without a relaunch. `validBands` drops these from the Publish destinations (My Photos still stands).
+    private let isSelfOnly: (UUID) -> Bool
     /// The My Photos save — the leak boundary. The host wires this to `session.develop(using:)` (or the
     /// per-frame saver), so the My Photos band inherits the table's existing irreversible-write gate; the
     /// model never writes to Apple Photos directly. Returns true on a successful save.
@@ -100,10 +105,12 @@ final class LightTablePublishModel: ObservableObject {
 
     init(relay: StreamRelayApiClient,
          clickName: @escaping (UUID) -> String,
+         isSelfOnly: @escaping (UUID) -> Bool = { _ in false },
          saveToMyPhotos: @escaping (UUID) async -> Bool,
          blastRadius: [UUID: Int] = [:]) {
         self.relay = relay
         self.clickName = clickName
+        self.isSelfOnly = isSelfOnly
         self.saveToMyPhotos = saveToMyPhotos
         self.blastRadius = blastRadius
     }
@@ -116,7 +123,9 @@ final class LightTablePublishModel: ObservableObject {
     func validBands(for frame: LightTableFrame?) -> [LightTablePublishBand] {
         guard let frame else { return [myPhotosBand] }
         // Preserve the contributing order as the stable tiebreak within each group.
-        let contributing = frame.contributingClickIDs
+        // #480: drop any contributing Click whose only member is me — there is no one to stream to, so it
+        // must not be offered as a Publish destination. My Photos is appended below, so it always stands.
+        let contributing = frame.contributingClickIDs.filter { !isSelfOnly($0) }
         func band(_ id: UUID) -> LightTablePublishBand {
             LightTablePublishBand(id: id, name: clickName(id), isMyPhotos: false,
                                   armed: armedClicks.contains(id),
@@ -136,10 +145,13 @@ final class LightTablePublishModel: ObservableObject {
 
     func isMyPhotos(_ id: UUID) -> Bool { id == myPhotosID }
 
-    /// True when the current photo has NO contributing Click — only My Photos is valid, and the rack shows
-    /// the inert "No Click to publish into" placeholder (§13.2 fail-closed).
+    /// True when the current photo has NO publishable Click destination — only My Photos is valid, and the
+    /// rack shows the inert "No Click to publish into" placeholder (§13.2 fail-closed). #480: honour the
+    /// self-only filter, so a frame whose only contributing Click is self-only reads as zero-Click (its sole
+    /// destination was dropped — there is no one to stream to), not a phantom band-less non-zero state.
     func isZeroClick(_ frame: LightTableFrame?) -> Bool {
-        (frame?.contributingClickIDs.isEmpty) ?? true
+        guard let frame else { return true }
+        return frame.contributingClickIDs.allSatisfy { isSelfOnly($0) }
     }
 
     /// RED state for `band` on `frame` (INV-2): armed, but this photo has zero recognised faces for it.

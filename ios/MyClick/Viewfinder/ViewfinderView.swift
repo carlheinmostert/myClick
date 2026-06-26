@@ -751,6 +751,14 @@ struct ViewfinderView: View {
                                            liveClickName: { id in
                                                model.contributingClicks.first(where: { $0.clickID == id })?.name
                                            },
+                                           // #480 LIVE self-only filter: a Click whose only member is me
+                                           // has no one to stream to, so it must not be offered as a publish
+                                           // destination (My Photos still stands). Read the camera model's
+                                           // live `selfOnlyClickIDs` by id at render time, so a Click that
+                                           // gains a co-parent stops being filtered without a relaunch.
+                                           liveSelfOnly: { id in
+                                               model.selfOnlyClickIDs.contains(id)
+                                           },
                                            pocket: model.pocketStore,
                                            keptRecognisedPersonIDs: {
                                                guard let table = model.lightTable else { return [] }
