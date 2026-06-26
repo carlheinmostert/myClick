@@ -2652,11 +2652,13 @@ struct LightTableView: View {
     ///     computed x — it can inherit nothing from the dead negative (the whole point). The close IS the
     ///     heal finishing its travel.
     /// §13 — the strip's downward-flick PUBLISH. Dispatches the centred photo to every armed band at once
-    /// (Click bands publish through the relay; the My Photos band routes through the leak-boundary save). The
-    /// photo STAYS on the table — Publish does not remove it — so after dispatch the plate springs back to rest.
-    /// A no-armed flick FAILS LOUD inside the model (it sets "Pick a stream to publish to", fires one rejection
-    /// haptic, and pulses the tied bands); here we additionally bounce the plate back so the spring-back reads
-    /// as a rejection. The actual relay dispatch is fire-and-forget inside the model (instant landing).
+    /// (Click bands publish through the relay; the My Photos band routes through the leak-boundary save).
+    /// ARMED → the plate leaves the strip optimistically and the teleport drain takes over the visual; it
+    /// flows STRAIGHT DOWN into the drain with NO spring-back (an up-bounce against the downward drain reads
+    /// as two opposite motions on the one photo — the "clone" look — so the armed path clears the gesture
+    /// state instantly instead). A no-armed flick FAILS LOUD inside the model (it sets "Pick a stream to
+    /// publish to", fires one rejection haptic, and pulses the tied bands); ONLY THEN do we bounce the plate
+    /// back up so the spring-back reads as a rejection. The relay dispatch is fire-and-forget (instant landing).
     ///
     /// DEVICE-ONLY-TRUTH: the flick threshold, the spring-back feel, and the fail-loud bounce are first-pass —
     /// Carl tunes them on real glass. (The simulator cannot drive a real flick: a synthetic swipe emits no
@@ -2675,8 +2677,22 @@ struct LightTableView: View {
         if armed {
             consumingFrameIDs.insert(f.id)
             session.requestShred(f.id)   // optimistic: leaves the strip NOW; original NOT yet shredded
+            // ARMED → NO SPRING-BACK. The flicked plate is already leaving the strip (optimistic removal)
+            // and the real negative is hidden under the teleport drain — the overlay's draining photo is the
+            // only visual now. Springing the plate UP here is the "rejected" bounce; against the drain's
+            // downward drain it reads as two opposite motions on the same photo (the "clone" look Carl
+            // filmed). So we clear the gesture state INSTANTLY (no animation, no shred knit) — the next
+            // frame recenters with no jump — and let the publish flow straight down into the drain.
+            drag = .zero
+            dragAxis = .none
+            shred = nil
+            tearSnapshot = nil
+            tearHapticFired = false
+        } else {
+            // UNARMED → fail-loud already fired inside the model; bounce the plate back UP so the spring-back
+            // reads as a rejection ("drag down, springs up = nothing to publish to").
+            springBackVertical()
         }
-        springBackVertical()
     }
 
     /// Build 901/902: the per-frame publish OUTCOME landed (ALL armed destinations resolved). The frame was
