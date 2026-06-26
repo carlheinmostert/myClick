@@ -13,6 +13,11 @@ A final section enumerates every extrapolation made autonomously by the sub-agen
 
 ## Revision history
 
+**v1.3 (2026-06-26)** — text colour follows its surface (§1.5):
+
+1. **Grey on frosted/transparent, white on solid.** Text on a frosted Material surface, or directly over the transparent live-camera backdrop with no panel of its own, uses grey (`.secondary`); text on a solid opaque card or pill stays white (`.primary`). App-wide rule; no new colours. (§1.5; held-stack item 5.)
+2. **Carve-out: live-camera HUD stays white.** The viewfinder's active-Clicks pill and nav chips and the enrolment countdown numeral are designed-together high-contrast units over the moving camera scene and remain white. (§1.5.)
+
 **v1.2 (2026-05-28)** — v1 authentication locked to email + Supabase magic link only:
 
 1. **No federated logins in v1.** Sign in with Apple is dropped; v1 authenticates via an email identifier and a Supabase magic link. App Store Review Guideline 4.8 only compels offering Sign in with Apple where a third-party or social login is offered — because myClick offers no federated login at all, that requirement does not apply. (§3.1 step 1, §3.3 step 1, §9.2 frameworks.)
@@ -88,6 +93,22 @@ The premium display face does *not* appear on body copy, button labels, settings
 | Destructive action | iOS systemRed | Delete buttons, withdraw consent |
 
 Status colours are iOS-system colours deliberately — they read instantly to any iOS user and they adapt automatically to light/dark mode. We do not invent custom status palettes.
+
+### 1.5 Text colour follows its surface (frosted vs solid)
+
+Text colour is set by the surface the text sits on, not by the screen as a whole:
+
+| Surface | Text colour |
+|---|---|
+| Frosted Material (`.ultraThinMaterial` / `.thinMaterial` / `.regularMaterial` / `.thickMaterial`) | Grey (`.secondary`) |
+| A clear/transparent surface that lets the scene show through, with no opaque panel of its own (e.g. text over the frosted viewfinder backdrop) | Grey (`.secondary`) |
+| A solid opaque card or pill (a dark-grey `CardSurfacePalette` panel, a `CardPlate`, any solid pill) | White (`.primary`) |
+
+When a label sits inside a hollow (stroke-only) capsule over a transparent surface, tone the stroke to match so the affordance reads as one grey unit. Spinners and progress indicators are not text and keep their existing tint.
+
+**Carve-out — live-camera HUD stays white.** Text and glyphs rendered directly over the *live camera* as deliberate high-contrast HUD — the viewfinder's active-Clicks pill and nav chips, and the enrolment "get ready" countdown numeral — stay white. These are designed-together units (fill, stroke, and glyph tuned as one) where white is the legibility choice over a moving scene; the grey rule targets frosted *panel* chrome and static frosted/transparent surfaces, not over-camera HUD. This carve-out was a deliberate decision; revisit it if the HUD chips should also go grey.
+
+The app stays monochrome / single-accent — this rule introduces no new colours. Grey is always `.secondary` (or an established Theme grey token, if one is later added).
 
 ---
 
