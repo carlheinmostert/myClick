@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 // MARK: - PublishContext — the §13 Publish wiring the host hands the Light Table
 //
@@ -119,6 +120,15 @@ struct PublishContext {
 final class PublishModelHolder: ObservableObject {
     @Published private(set) var model: LightTablePublishModel?
 
+    /// Build 900: FORWARD the inner model's change notifications up through the holder. `LightTableView`
+    /// observes the holder (`@StateObject publishHost`), but a nested `ObservableObject`'s `@Published`
+    /// changes (e.g. `model.teleport` ticking p:0→1, or `model.flowing`) do NOT auto-propagate to the parent.
+    /// Without this, the host's teleport-driven views — the ROOT teleport overlay (reads `teleport.p`) and the
+    /// "hide the real strip negative while teleporting" gate (reads `teleport.frameID`) — would never re-render
+    /// as the teleport advances: the drain would stay full and the double would persist. This subscription
+    /// re-emits the holder's `objectWillChange` on every inner change so the host stays in lock-step.
+    private var modelObservation: AnyCancellable?
+
     /// Build the publish model once, from the host context (or the mock fallback). Idempotent: a second call
     /// is a no-op so re-appears don't discard in-flight flowing-river / arming state.
     func configure(context: PublishContext?, saveToMyPhotos: @escaping (UUID) async -> Bool) {
@@ -136,6 +146,12 @@ final class PublishModelHolder: ObservableObject {
                                            clickName: { mock.clickName($0) },
                                            saveToMyPhotos: saveToMyPhotos,
                                            blastRadius: [:])
+        }
+        // Forward the inner model's changes up so the host re-renders the teleport overlay + the negative hide.
+        if let model {
+            modelObservation = model.objectWillChange.sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
         }
     }
 }

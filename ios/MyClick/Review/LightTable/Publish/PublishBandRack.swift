@@ -181,7 +181,11 @@ private struct PublishBand: View {
             //     teleport overlay, so it is SKIPPED here until the teleport completes.
             GeometryReader { ch in
                 let half = PublishMetrics.glyph / 2
-                let midX = PublishMetrics.labelWidth + 14 + half          // matches the overlay's laneMiddleX
+                // Build 900: the TRUE horizontal centre of the full-bleed lane (≈ screen-width/2). This MUST
+                // equal the overlay's per-lane reconstitution x (the lane frame's `midX` in teleportSpace) so
+                // the teleport→in-lane handoff is pixel-continuous and there is never a doubled glyph. The
+                // glyph floats above the Matrix flow here, clear of the name on the left.
+                let midX = ch.size.width / 2
                 let endX = max(midX, ch.size.width - PublishMetrics.lanePadH - half)
                 ForEach(glyphs.filter { !$0.teleporting }) { g in
                     // Sit at the middle until delivered; on delivery glide off to the right as it departs.
@@ -205,13 +209,15 @@ private struct PublishBand: View {
         .frame(maxWidth: .infinity)
         // An armed lane gets a very faint white tint; un-armed lanes flat. No card, no rounded corners.
         .background(band.armed ? Color.white.opacity(0.025) : Color.clear)
-        // Build 899: report this lane's MIDDLE point (where a teleported glyph reconstitutes) in the root
-        // `teleportSpace`, so the root teleport overlay knows the real on-screen landing point per lane.
+        // Build 900: report this lane's TRUE horizontal CENTER (the lanes are full-bleed edge-to-edge, so the
+        // "middle" is the lane's horizontal centre ≈ screen-width/2) as the teleport landing point, in the
+        // root `teleportSpace`. The channel funnels here, the glyph reconstitutes + rests here, clear of the
+        // name on the left. `f.midX` MUST equal the in-lane glyph's resting x (ch.size.width/2) so the handoff
+        // is pixel-continuous and the glyph is never doubled.
         .background {
             GeometryReader { g in
                 let f = g.frame(in: .named(LightTableView.teleportSpace))
-                let mid = CGPoint(x: f.minX + PublishMetrics.labelWidth + 14 + PublishMetrics.glyph / 2,
-                                  y: f.midY)
+                let mid = CGPoint(x: f.midX, y: f.midY)
                 Color.clear.preference(key: TeleportGeometryKey.self,
                                        value: TeleportGeometry(laneMiddles: [band.id: mid]))
             }
