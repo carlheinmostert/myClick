@@ -237,10 +237,17 @@ struct PlacesSubpageView: View {
             editing = EditingPremises(row)
         } label: {
             HStack(spacing: 10) {
+                // White-on-grey, per the card standard: the dark `translucentCardList` colorScheme renders
+                // `.primary` white and `.secondary` light grey on the solid dark-grey panel. Both the title
+                // and the description below it are LEFT-aligned (frame + multiline alignment both set leading)
+                // so the subtitle never centres under the wider row — the house standard for a list item.
                 VStack(alignment: .leading, spacing: 3) {
                     Text(row.label.isEmpty ? "Unnamed place" : row.label).font(.body)
                         .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     Text(subtitle(for: row)).font(.caption).foregroundStyle(.secondary)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 Spacer(minLength: 8)
                 // The state BADGE — monochrome text + weight, never colour (house rule). "Always on" for a
@@ -256,7 +263,12 @@ struct PlacesSubpageView: View {
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        // `.plain`, NOT `.borderless`: a `.borderless` (or List-default) button tints its whole label with the
+        // accent, so the place name + subtitle rendered BLUE despite their `.primary`/`.secondary` styles. The
+        // place name is DATA, not an action — it must read white-on-grey (house rule: blue = actions only).
+        // `.plain` drops the tint and keeps the natural foreground, while still giving the row its own tap
+        // region (so the List swipe-to-delete is not starved — the original reason a raw tap gesture was avoided).
+        .buttonStyle(.plain)
     }
 
     /// A plain, monochrome subtitle: the kind, and for a time-limited place its window in the device's

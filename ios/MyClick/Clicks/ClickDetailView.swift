@@ -7,12 +7,17 @@ import RecognitionKit
 /// uniform call-site row that drills into its own subscreen:
 ///
 ///   * **Recognised people** (`ClickRecognisedPeopleRow`) — Add = "Bring someone in"; swipe = remove.
+///     For an admin, opt-ins WAITING for approval appear at the top of its subscreen (Approve / Reject),
+///     and the waiting count is the row's attention badge — the old "Pending approvals" queue folded in.
 ///   * **Members** (`ClickMembersRow`) — Add = "Create an Invite" (the old standalone Invite folded in).
+///     For an admin, accounts WAITING to be let in appear at the top of its subscreen (Approve / Reject),
+///     and the waiting count is the row's attention badge — the old "Pending members" queue folded in.
 ///   * **Places** (`PlacesCollectionRow`) — admin-only; Add = "Add a place".
-///   * **Pending members / Pending approvals** (`PendingMembersRow` / `PendingApprovalsRow`) — admin-only
-///     action-queues, shown only when non-empty, each with a rollup attention badge = the pending count.
 ///
-/// The "Your people" section is gone (its "Bring someone in" is now the Recognised-people Add). A danger
+/// The two separate "Pending members" / "Pending approvals" drill-in queues are GONE: approvals now live
+/// inline in the Members and Recognised-people subscreens where those records belong, and the pending
+/// count shows as each call-site row's attention badge. The "Your people" section is gone too (its
+/// "Bring someone in" is now the Recognised-people Add). A danger
 /// zone (Leave / Archive) closes the screen. Monochrome throughout — state reads via words and weight,
 /// never colour; the ONE sanctioned colour is the count/attention badge (white-on-red). The data wiring,
 /// crypto, and RPCs behind every collection are unchanged — this is a presentation refactor.
@@ -143,28 +148,23 @@ struct ClickDetailView: View {
                 // WHO — recognised people (the opted-in PERSONS) and members (the ACCOUNTS) read as two
                 // distinct collections so the nouns are never conflated (#4 + #6). Shown to any active
                 // member; "Bring someone in" / "Create an Invite" gate on role inside each subscreen.
+                // Approvals live INSIDE these two collections now: a waiting opt-in / member shows at the
+                // top of the relevant subscreen (Approve / Reject), and the waiting count is the row's
+                // attention badge — so the admin still sees, at a glance, that something needs them.
                 if isActiveMember {
                     ClickRecognisedPeopleRow(
                         clickID: clickID, clickName: committedName, accountID: session.accountID,
-                        enrolledChildren: enrolledChildren, isActiveMember: isActiveMember)
+                        enrolledChildren: enrolledChildren, isActiveMember: isActiveMember, isAdmin: isAdmin)
                     ClickMembersRow(
                         clickID: clickID, viewerAccountID: session.accountID, viewerIsAdmin: isAdmin,
                         clickName: committedName, inviterDisplayName: myDisplayName,
-                        sealInviterName: { await sealInviterNameBase64() })
+                        sealInviterName: { await sealInviterNameBase64() }, onChanged: onChange)
                 }
 
                 // WHERE — the Click's PLACES (premises that scope WHERE it recognises, Slice 5). Admin-
                 // gated CRUD; a family Click has no premises concept (the !isFamily guard above).
                 if isAdmin {
                     PlacesCollectionRow(clickID: clickID, isAdmin: isAdmin, clickName: committedName)
-                }
-
-                // ACTION QUEUES — admin-only, show-when-non-empty (a [0] queue is noise). The rollup badge
-                // surfaces the count. Admitting hands the group key + flips active; approving adds the
-                // person to recognition. Both run the existing RPCs unchanged.
-                if isAdmin {
-                    PendingMembersRow(clickID: clickID, onAdmitted: onChange)
-                    PendingApprovalsRow(clickID: clickID, onChanged: onChange)
                 }
 
                 dangerZone

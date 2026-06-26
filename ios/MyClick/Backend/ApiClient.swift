@@ -908,10 +908,13 @@ extension ApiClient: InvitesApi {}
 /// (mirrors `ClicksReadApi` / `InvitesApi`). The group-key DISTRIBUTION that must precede an
 /// admit is NOT on this seam — it goes through `CryptoCore` (the admin's identity key lives
 /// there), and the model wires the two together so admit can never run without distribution.
-/// `ApiClient` already implements both methods, so the conformance adds nothing to its behaviour.
+/// `ApiClient` already implements all three methods, so the conformance adds nothing to its behaviour.
+/// `removeMember` doubles as the **reject** action for a pending member (turning the join request down
+/// removes the not-yet-active membership) — it's the same admin-gated RPC the active-member list uses.
 protocol MembershipAdminApi: Sendable {
     func listPendingMembers(clickID: UUID) async throws -> [PendingMemberRow]
     func admitMember(clickID: UUID, accountID: UUID) async throws
+    func removeMember(clickID: UUID, accountID: UUID) async throws
 }
 
 extension ApiClient: MembershipAdminApi {}

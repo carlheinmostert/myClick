@@ -31,7 +31,24 @@ extension Color {
 /// the value. DO NOT reintroduce as a UI colour.
 let brandAccentUIColor = UIColor(red: 1.0, green: 107.0 / 255.0, blue: 53.0 / 255.0, alpha: 1.0)
 
-// MARK: - Dark-glass card surface (the Light Table aesthetic, app-wide)
+// MARK: - Solid dark card surface (legibility-first, app-wide)
+
+/// The solid dark surfaces every card screen uses instead of frosting the live camera feed. The earlier
+/// translucent-glass wave floated see-through cards over the real (blurred) viewfinder, so form content read
+/// as text over a busy, ever-changing image — "very difficult to read" (Carl, device test). The design rule
+/// is the opposite: content sits in DARKER SOLID dark-grey boxes over a plain dark page. Monochrome, no hue —
+/// the box edges and the page/panel value step carry the card shape, never colour (house rule).
+enum CardSurfacePalette {
+    /// The full-bleed PAGE ground behind every card list — a near-black, so the panels resting on it read as
+    /// lifted dark-grey boxes rather than dissolving into the background.
+    static let page = Color(white: 0.07)
+    /// One content PANEL / box — a dark grey lifted clearly off `page`. This is the "dark grey panel behind
+    /// everywhere" Carl expects behind form content: `CardPlate` fills with it, and any screen that draws its
+    /// own box (rather than going through `cardSurface()`) uses the same value so the app reads consistent.
+    static let panel = Color(white: 0.16)
+}
+
+// MARK: - Dark card surface (the Light Table aesthetic, app-wide)
 
 /// The live camera frame the card screens float their glass plates over — the SAME frame the Light Table
 /// uses (`ViewfinderModel.displayImage`, the obscured display frame). There is one shared `ViewfinderModel`
@@ -105,37 +122,31 @@ extension View {
 }
 
 extension View {
-    /// The app's standard DARK-GLASS CARD surface for a `List` / `Form`, so Settings, Clicks, the roster,
-    /// premises and the hub read as the same frosted glass the Light Table floats over its photo film —
-    /// "kind of pretty" (Carl). Parts:
+    /// The app's standard card surface for a `List` / `Form`, so Settings, Clicks, the roster, premises and
+    /// the hub all read the same: legible content in solid dark-grey panels over the TRANSPARENT frosted
+    /// camera backdrop. Parts:
     ///
     ///   1. `.scrollContentBackground(.hidden)` drops the List's own OPAQUE system-grouped fill, so the
-    ///      backdrop below can actually show through instead of being painted over.
-    ///   2. The REAL `FrostedViewfinderBackdrop` (the Light Table's own component) sits full-bleed behind
-    ///      the whole list, fed the live/last camera frame — the blurred viewfinder feed with the frost
-    ///      overlay and white top/bottom sheen, over black. The cards float over THAT, so a card screen
-    ///      reads as resting on the camera the photographer just shot from, identical to the Light Table.
-    ///      When there is no frame (cold launch, or the camera-less simulator) the backdrop is plain black
-    ///      + the sheen — the component's own correct fallback.
-    ///   3. Every row is backed by `.ultraThinMaterial` with a 1px light glass rim, so the dark frosted
-    ///      backdrop shows through as a FROSTED GLASS card with a clean glass edge.
+    ///      backdrop below can actually show instead of being painted over.
+    ///   2. The frosted live/last camera feed (`FrostedBackdropFromStore` → `FrostedViewfinderBackdrop`)
+    ///      sits full-bleed behind the whole list — the see-through Light Table aesthetic, kept on purpose.
+    ///      When there is no frame (cold launch, simulator) it is the component's own black + sheen fallback.
+    ///   3. Every section is backed by `CardPlate` — a SOLID dark-grey panel with a 1px light rim — applied
+    ///      per-`Section` via `cardSurface()`. The panel is the legibility fix: content reads white-on-grey
+    ///      on a solid box, while the transparent backdrop still shows in the gaps between panels. (Carl's
+    ///      correction: add a readable panel behind the content, do NOT flatten the transparency everywhere.)
     ///   4. `.environment(\.colorScheme, .dark)` forces these screens dark regardless of the system
-    ///      appearance — so (a) the system materials frost to DARK glass and (b) every `.primary` /
-    ///      `.secondary` label, toggle, menu and inline affordance (the eye, the share icon, the dashed
-    ///      "Your name" underline, the owed-approvals badge) flips to a LIGHT foreground automatically,
-    ///      legible on the dark frosted camera. The Light Table is always dark; these cards match it.
+    ///      appearance — so every `.primary` / `.secondary` label, toggle, menu and inline affordance (the
+    ///      eye, the share icon, the dashed "Your name" underline, the owed-approvals badge) flips to a LIGHT
+    ///      foreground automatically: white-on-grey, legible on the dark panels.
     ///
-    /// The frame source: pass an explicit `frame` (the 3 screens that hold the `ViewfinderModel` do — they
-    /// hand `model.displayImage`); otherwise it is read from the injected `LiveFrameStore` in the
-    /// environment, so the other 9 card screens get the same live frame without threading it through every
-    /// init. Either way the backdrop is the REAL `FrostedViewfinderBackdrop`, never an invented one.
+    /// `frame` is retained for source compatibility with the 3 screens that hold the `ViewfinderModel` and
+    /// passed `model.displayImage`; the solid page no longer needs a camera frame, so it is currently unused.
     ///
-    /// Why `.ultraThinMaterial`, like the Light Table: on the dark frosted-camera ground ultra-thin reads as
-    /// clean, genuinely-translucent glass (the camera feed shows through), where thicker materials creep
-    /// toward opaque. An earlier attempt used `.regularMaterial` on a PALE backdrop, which read as a solid
-    /// white card; a later attempt invented a charcoal-gradient-plus-coloured-glows backdrop that was NOT
-    /// the Light Table — both are the failures this replaces. Monochrome throughout: no hue, no
-    /// colour-coding — the translucency and the hairlines carry the card shape (house rule).
+    /// Monochrome throughout: no hue, no colour-coding — the page/panel value step and the rim hairline carry
+    /// the card shape (house rule). An earlier translucent-glass wave (frosted `.ultraThinMaterial` cards over
+    /// the live camera) is the failure this replaces; the solid panels are the "dark grey panel behind
+    /// everywhere" the design rules want back.
     func translucentCardList(frame: CGImage? = nil) -> some View {
         modifier(TranslucentCardListModifier(explicitFrame: frame))
     }
@@ -158,14 +169,16 @@ private struct TranslucentCardListModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .scrollContentBackground(.hidden)
-            // The REAL Light Table backdrop — the live/last camera frame, blurred, with the white sheen,
-            // over black. Explicit frame wins; otherwise the shared store's current frame (observed live so
-            // the backdrop tracks the camera). `FrostedBackdropFromStore` does the conditional observation.
+            // The TRANSPARENT page background stays — the frosted live/last camera feed behind every card
+            // screen, the Light Table aesthetic. (Carl: adding a readable panel behind content is NOT an
+            // instruction to remove the transparency elsewhere — keep the see-through backdrop; the legibility
+            // fix lives on the content PANEL below, not here.) `scrollContentBackground(.hidden)` drops the
+            // List's own opaque system fill so the backdrop shows; `FrostedBackdropFromStore` picks the frame.
             .background(FrostedBackdropFromStore(explicitFrame: explicitFrame, store: liveFrames))
-            // NOTE: the frosted-glass `CardPlate` is NOT applied here — a `.listRowBackground` on the List
-            // *container* is silently dropped by SwiftUI and every cell keeps its opaque system grouped-cell
-            // fill, which occludes the plate (the #456 bug). Each `Section` applies the plate itself via
-            // `.cardSurface()`, so it becomes the real, visible, slider-controlled cell surface.
+            // NOTE: the `CardPlate` is NOT applied here — a `.listRowBackground` on the List *container* is
+            // silently dropped by SwiftUI and every cell keeps its opaque system grouped-cell fill, which
+            // occludes the plate (the #456 bug). Each `Section` applies the plate itself via `.cardSurface()`,
+            // so the solid readable panel becomes the real, visible, slider-controlled cell surface.
             .environment(\.colorScheme, .dark)
             // Match the navigation bar to the dark frosted plate: a translucent dark toolbar with light
             // title + bar-button text, so the title doesn't read as a light strip floating over the dark
@@ -206,9 +219,9 @@ private struct CardRowSurfaceModifier: ViewModifier {
 
     func body(content: Content) -> some View {
         content.listRowBackground(
-            // The whole frosted-glass plate (material + white sheen + glass rim + drop shadow), at the
-            // user's card-transparency opacity (default 1.0 = the shipped appearance; 0.0 = the plate gone,
-            // only the row content floating over the frosted backdrop).
+            // The whole solid dark-grey panel (fill + lit rim + drop shadow), at the user's card-transparency
+            // opacity (default 1.0 = the solid box; 0.0 = the panel gone, only the row content floating over
+            // the dark page).
             CardPlate(opacity: plateOpacity)
                 .padding(.vertical, 2)
                 .padding(.horizontal, 1)
@@ -216,42 +229,37 @@ private struct CardRowSurfaceModifier: ViewModifier {
     }
 }
 
-/// The frosted-glass CARD PLATE — the dark `.ultraThinMaterial` pane with its white sheen, gradient glass
-/// rim and soft drop shadow — that backs every `translucentCardList()` row. Its visibility is the user's
-/// "Card transparency" setting: at `opacity == 1` it is the shipped solid-glass appearance, at `0` it is
-/// fully transparent so only the row content floats over the frosted backdrop. The fade is driven by
-/// scaling each layer's STYLE alpha (`ShapeStyle.opacity` on the material, scaled colour alphas on the
-/// sheen / rim / shadow) rather than a view `.opacity()` modifier — a bare `.opacity()` on a
-/// `.fill(.ultraThinMaterial)` is ignored (the system material re-samples the backdrop at full strength
-/// regardless), which was one of the reasons the slider read as having no effect.
+/// The solid dark CARD PLATE — a `CardSurfacePalette.panel` dark-grey pane with a 1px light rim and a soft
+/// drop shadow — that backs every `translucentCardList()` row. This is the "dark grey panel behind
+/// everywhere" (Carl) that the earlier frosted-glass plate had dissolved into the live camera feed. Its
+/// visibility is still the user's "Card transparency" setting: at `opacity == 1` it is the solid dark-grey
+/// box, at `0` it is fully transparent so only the row content floats over the dark page. The fade scales
+/// each layer's colour alpha by `opacity` (a bare view `.opacity()` is avoided so the behaviour stays
+/// identical to how the slider worked before — predictable, per-layer).
 private struct CardPlate: View {
-    /// 0 = fully transparent (plate gone), 1 = the shipped solid-glass appearance. Already clamped by the caller.
+    /// 0 = fully transparent (panel gone), 1 = the solid dark-grey box. Already clamped by the caller.
     let opacity: Double
 
     var body: some View {
-        // Fade by scaling each layer's STYLE alpha by `opacity` (see the type doc). At `opacity == 0` every
-        // layer is fully clear, so the plate genuinely disappears and only the row content remains.
+        // Fade by scaling each layer's colour alpha by `opacity`. At `opacity == 0` every layer is fully
+        // clear, so the panel genuinely disappears and only the row content remains over the dark page.
         RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(.ultraThinMaterial.opacity(opacity))
-            // A whisper of white over the frost lifts the pane off the dark ground so the card reads
-            // as a glass surface, not a hole in the backdrop — without tipping toward opaque.
+            // The SOLID dark-grey box — not a see-through material. This is what makes content read as
+            // white-on-grey and legible, instead of floating over whatever is behind the list.
+            .fill(CardSurfacePalette.panel.opacity(opacity))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.white.opacity(0.05 * opacity))
-            )
-            .overlay(
-                // A gradient glass RIM — brighter at the top edge (where light catches a glass lip),
-                // fading down the sides. This top highlight is what reads as "a pane of glass" rather
-                // than a flat fill. White at low opacity so it's a lit edge, never a colour.
+                // A gradient RIM — brighter at the top edge, fading down the sides — so the box has a clean
+                // lit edge against the dark page rather than a flat join. White at low opacity: a lit edge,
+                // never a colour.
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.35 * opacity), Color.white.opacity(0.08 * opacity)],
+                            colors: [Color.white.opacity(0.18 * opacity), Color.white.opacity(0.05 * opacity)],
                             startPoint: .top, endPoint: .bottom),
                         lineWidth: 1)
             )
-            // Soft elevation so the frosted card floats above the frosted-camera backdrop — its alpha
-            // also scales with the setting, so the shadow fades out with the plate it casts.
+            // Soft elevation so the panel sits above the dark page — its alpha also scales with the setting,
+            // so the shadow fades out with the box it casts.
             .shadow(color: .black.opacity(0.35 * opacity), radius: 8, x: 0, y: 4)
     }
 }
