@@ -72,6 +72,12 @@ final class LightTablePublishModel: ObservableObject {
     /// negative) on failure. HARD INVARIANT: never removed unless delivered to ALL armed destinations — a
     /// cancel/catch or any fail-loud counts as not-delivered, so the photo stays/returns. No-op default.
     private let onPublishOutcome: (_ frameID: UUID, _ success: Bool) -> Void
+    /// Build 906: fired EXACTLY when the publish DRAIN finishes (teleport p == 1, the clone fully drained away),
+    /// once per teleport, with the drained frame's id. The host ties the STRIP HEAL to this moment — the slot
+    /// stays OPEN through the whole drain and only reflows/closes here — NOT to the flick (which would heal mid-
+    /// drain) and NOT to the (longer) upload. Separate from `onPublishOutcome`, which gates the irreversible
+    /// crypto-shred on confirmed delivery. No-op default.
+    private let onTeleportEnd: (_ frameID: UUID) -> Void
     /// First-publish blast-radius copy: id -> subscriber count, for the one-time confirm. Empty until the
     /// real subscriber count lands; absent ids fall back to a generic "Published →" note.
     private let blastRadius: [UUID: Int]
@@ -160,12 +166,14 @@ final class LightTablePublishModel: ObservableObject {
          isFamilyClick: @escaping (UUID) -> Bool = { _ in false },
          saveToMyPhotos: @escaping (UUID) async -> Bool,
          onPublishOutcome: @escaping (_ frameID: UUID, _ success: Bool) -> Void = { _, _ in },
+         onTeleportEnd: @escaping (_ frameID: UUID) -> Void = { _ in },
          blastRadius: [UUID: Int] = [:]) {
         self.relay = relay
         self.clickName = clickName
         self.isFamilyClick = isFamilyClick
         self.saveToMyPhotos = saveToMyPhotos
         self.onPublishOutcome = onPublishOutcome
+        self.onTeleportEnd = onTeleportEnd
         self.blastRadius = blastRadius
     }
 
@@ -336,6 +344,10 @@ final class LightTablePublishModel: ObservableObject {
                 flowing[band]?[i].teleporting = false
             }
         }
+        // Build 906: the DRAIN has fully completed — the clone has drained away. Signal the host to HEAL the
+        // strip NOW (the held-open slot closes, neighbours slide in, the next photo centres). The slot was held
+        // open for the entire drain so the dissolve plays in place; the reflow is deferred to exactly here.
+        onTeleportEnd(frameID)
     }
 
     /// Build 901: one armed destination for `frameID` resolved. `success` is its REAL outcome — a Click

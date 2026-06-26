@@ -126,12 +126,22 @@ struct LightTableView: View {
 
     /// The frame currently open in the full-screen inspect overlay; nil at rest (on the table).
     @State private var inspecting: LightTableFrame?
-    /// Build 901/902: frames flicked-to-publish, OPTIMISTICALLY removed from the strip (via `requestShred`,
-    /// which hides them from `negativeFrames` WITHOUT shredding the original), awaiting the delivery outcome.
-    /// On success → `confirmShred` (now safe to crypto-shred). On failure → `cancelShred` (the frame RETURNS to
-    /// the strip; the original was never destroyed). HARD INVARIANT: the irreversible shred waits for confirmed
-    /// delivery to ALL armed destinations; only the VIEW removal is immediate (so swiping isn't blocked).
+    /// Build 901/902/906: frames flicked-to-publish, awaiting the delivery outcome. Build 906 CHANGED the strip
+    /// removal timing: the frame is NO LONGER removed at flick (that healed the strip mid-drain — wrong). Instead
+    /// the slot is HELD OPEN through the whole drain, and `healStripAfterDrain` removes it (via `requestShred`,
+    /// which hides it from `negativeFrames` WITHOUT shredding the original) only when the DRAIN finishes. The
+    /// delivery outcome still gates the IRREVERSIBLE shred: on success → `confirmShred` (now safe to crypto-shred);
+    /// on failure → the frame stays/returns to the strip (the original was never destroyed). HARD INVARIANT: the
+    /// shred waits for confirmed delivery to ALL armed destinations.
     @State private var consumingFrameIDs: Set<UUID> = []
+    /// Build 906: consuming frames whose DRAIN has finished (the strip has healed for them). Lets a delivery
+    /// outcome that lands AFTER the drain apply immediately, and one that lands DURING the drain wait (stored in
+    /// `pendingPublishOutcome`) until the drain end applies it — so the strip heal is tied to drain-completion,
+    /// never to whichever of {drain, upload} finishes first.
+    @State private var drainedFrameIDs: Set<UUID> = []
+    /// Build 906: a delivery outcome (success/failure) that resolved while the frame was STILL draining. Applied
+    /// by `healStripAfterDrain` at drain-end so the heal/shred/restore order is deterministic.
+    @State private var pendingPublishOutcome: [UUID: Bool] = [:]
     /// Build 902: the latest captured strip-photo rect (in `teleportSpace`), snapshotted onto a teleport at
     /// flick so the drain survives the immediate removal of the frame. Updated by the geometry preference.
     @State private var lastStripPhotoRect: CGRect?
@@ -1131,6 +1141,12 @@ struct LightTableView: View {
                                       // ONLY after delivery to every armed destination (never gone + undelivered).
                                       onPublishOutcome: { frameID, success in
                                           consumePublishedFrame(frameID, success: success)
+                                      },
+                                      // Build 906: the DRAIN finished (clone fully drained). HEAL the strip NOW —
+                                      // not on flick (that reflowed mid-drain), not on the longer upload. The slot
+                                      // was held open through the whole drain; this closes it.
+                                      onTeleportEnd: { frameID in
+                                          healStripAfterDrain(frameID)
                                       })
                 publishHost.model?.setCurrentFrame(current)
                 #if DEBUG
@@ -1385,11 +1401,13 @@ struct LightTableView: View {
         let isLineSource = (frame.id == lineFlightID)
         let lineID: LineMatchID = isLineSource ? .flight(frame.id) : .parked(frame.id)
 
-        // Build 899/902: hide the real strip negative while THIS frame is teleporting, so the overlay's
-        // draining photo is the only copy. Under optimistic removal (build 902) a flicked frame also leaves
-        // `negativeFrames` immediately (`requestShred`), so this is normally moot for the publish path — it
-        // stays as a belt-and-braces guard for the instant between the model arming the teleport and the
-        // session dropping the frame from the strip.
+        // Build 899/906: hide the real strip negative while THIS frame is teleporting, so the overlay's draining
+        // CLONE is the only visual. This gate is LOAD-BEARING (build 906): the flicked frame now STAYS in
+        // `negativeFrames` for the whole drain (the slot is held open; the strip only heals at drain-end), so the
+        // real plate would otherwise sit intact in the slot UNDER the drain. Hiding it (opacity 0) makes the
+        // original→clone swap seamless — the clone occupies the exact slot rect, dissolving over a transparent
+        // background — and the original reappears automatically if the publish FAILS (the teleport clears, this
+        // gate releases, and `cancelShred` keeps the frame in the strip).
         let teleportingThisFrame = (publishHost.model?.teleport?.frameID == frame.id)
 
         plate(frame, at: index)
@@ -2653,12 +2671,16 @@ struct LightTableView: View {
     ///     heal finishing its travel.
     /// §13 — the strip's downward-flick PUBLISH. Dispatches the centred photo to every armed band at once
     /// (Click bands publish through the relay; the My Photos band routes through the leak-boundary save).
-    /// ARMED → the plate leaves the strip optimistically and the teleport drain takes over the visual; it
-    /// flows STRAIGHT DOWN into the drain with NO spring-back (an up-bounce against the downward drain reads
-    /// as two opposite motions on the one photo — the "clone" look — so the armed path clears the gesture
-    /// state instantly instead). A no-armed flick FAILS LOUD inside the model (it sets "Pick a stream to
-    /// publish to", fires one rejection haptic, and pulses the tied bands); ONLY THEN do we bounce the plate
-    /// back up so the spring-back reads as a rejection. The relay dispatch is fire-and-forget (instant landing).
+    /// ARMED → the strip SLOT IS HELD OPEN and the teleport drain takes over the visual: the real plate is
+    /// hidden (opacity 0) and the overlay draws the draining CLONE in place at the same slot rect, dissolving
+    /// bottom-up over a transparent background. There is NO spring-back (an up-bounce against the downward drain
+    /// reads as two opposite motions on the one photo — the "clone" look — so the armed path clears the gesture
+    /// state instantly instead). Build 906: we do NOT `requestShred` here — that healed the strip mid-drain
+    /// (neighbours slid in while the clone was still draining). The strip heals only when the DRAIN finishes
+    /// (`healStripAfterDrain`, fired from the model's `onTeleportEnd`). A no-armed flick FAILS LOUD inside the
+    /// model (it sets "Pick a stream to publish to", fires one rejection haptic, and pulses the tied bands);
+    /// ONLY THEN do we bounce the plate back up so the spring-back reads as a rejection. The relay dispatch is
+    /// fire-and-forget (instant landing).
     ///
     /// DEVICE-ONLY-TRUTH: the flick threshold, the spring-back feel, and the fail-loud bounce are first-pass —
     /// Carl tunes them on real glass. (The simulator cannot drive a real flick: a synthetic swipe emits no
@@ -2667,22 +2689,18 @@ struct LightTableView: View {
         guard let f = current, let model = publishHost.model else { springBackVertical(); return }
         // INV-1: dispatch to the CURRENT sticky armed set; never re-derive arming at flick time (that bug
         // wiped the manual arm). The centred frame is already tracked via paging (onAppear / currentIndex).
-        // Build 902 — OPTIMISTIC REMOVAL. ARMED (returns true) → the model starts the teleport (with the photo
-        // rect FROZEN from `lastStripPhotoRect`, so the drain survives the removal) + the relay/seal Tasks, and
-        // the frame is REMOVED FROM THE STRIP IMMEDIATELY (`requestShred`: it leaves `negativeFrames` without
-        // shredding the original) so the user can keep swiping. The irreversible crypto-shred is DEFERRED to
-        // the delivery outcome — `consumePublishedFrame` confirms it on success / cancels it (frame RETURNS) on
-        // failure. UNARMED (false) → fail-loud inside the model; the photo stays put.
+        // ARMED (returns true) → the model starts the teleport (with the photo rect FROZEN from
+        // `lastStripPhotoRect`, so the drain anchors exactly to the strip slot) + the relay/seal Tasks. The
+        // frame STAYS in `negativeFrames` (slot held open) so the clone drains IN PLACE; the strip heals on
+        // drain completion. The irreversible crypto-shred is gated on the delivery outcome
+        // (`consumePublishedFrame`). UNARMED (false) → fail-loud inside the model; the photo stays put.
         let armed = model.flickPublish(f, photoRect: lastStripPhotoRect)
         if armed {
             consumingFrameIDs.insert(f.id)
-            session.requestShred(f.id)   // optimistic: leaves the strip NOW; original NOT yet shredded
-            // ARMED → NO SPRING-BACK. The flicked plate is already leaving the strip (optimistic removal)
-            // and the real negative is hidden under the teleport drain — the overlay's draining photo is the
-            // only visual now. Springing the plate UP here is the "rejected" bounce; against the drain's
-            // downward drain it reads as two opposite motions on the same photo (the "clone" look Carl
-            // filmed). So we clear the gesture state INSTANTLY (no animation, no shred knit) — the next
-            // frame recenters with no jump — and let the publish flow straight down into the drain.
+            // ARMED → NO SPRING-BACK and NO removal here. The plate is hidden under the drain (the overlay's
+            // draining clone is the only visual now); springing it UP would be the "rejected" bounce, reading
+            // as two opposite motions on the same photo. Clear the gesture state INSTANTLY (no animation, no
+            // shred knit). The slot stays open; `healStripAfterDrain` closes it when the drain finishes.
             drag = .zero
             dragAxis = .none
             shred = nil
@@ -2695,18 +2713,53 @@ struct LightTableView: View {
         }
     }
 
-    /// Build 901/902: the per-frame publish OUTCOME landed (ALL armed destinations resolved). The frame was
-    /// already optimistically removed from the strip on flick (original NOT shredded). On SUCCESS the original
-    /// is now safely CRYPTO-SHRED + the frame dropped permanently (`confirmShred`). On FAILURE the frame is
-    /// RESTORED to the strip (`cancelShred` — the original was never destroyed). HARD INVARIANT: the
-    /// irreversible shred happens ONLY after confirmed delivery to every armed destination.
+    /// Build 906: the DRAIN finished for a flicked frame (teleport p == 1, the clone fully drained). The slot was
+    /// held open for the whole drain; NOW we HEAL the strip. If the delivery outcome already resolved (a fast
+    /// upload that beat the ~1s drain), apply it here so the heal/shred/restore happen in one deterministic step.
+    /// Otherwise `requestShred` the frame (it leaves `negativeFrames` → neighbours slide in, next centres; the
+    /// original is NOT yet destroyed) and `consumePublishedFrame` will confirm/cancel when delivery lands.
+    private func healStripAfterDrain(_ frameID: UUID) {
+        guard consumingFrameIDs.contains(frameID) else { return }
+        drainedFrameIDs.insert(frameID)
+        if let success = pendingPublishOutcome.removeValue(forKey: frameID) {
+            // Delivery already resolved during the drain → apply the terminal action now. (Success removes the
+            // frame permanently = the heal; failure leaves it in place = restored, no reflow.)
+            applyPublishOutcome(frameID, success: success)
+        } else {
+            // Outcome still pending → HEAL the strip now (undo-window removal; original intact). The frame leaves
+            // the strip but stays in `frames` until `confirmShred`/`cancelShred` from the delivery outcome.
+            session.requestShred(frameID)
+        }
+    }
+
+    /// Build 901/902/906: the per-frame publish OUTCOME landed (ALL armed destinations resolved). Build 906 ties
+    /// the action to the DRAIN: if the drain has already finished (strip healed), apply the terminal action now;
+    /// if the drain is still running, STASH the outcome and let `healStripAfterDrain` apply it at drain-end — so
+    /// the strip heal is never pulled earlier than drain-completion by a fast upload. On SUCCESS the original is
+    /// CRYPTO-SHRED + the frame dropped permanently (`confirmShred`). On FAILURE the frame is RESTORED to / kept
+    /// in the strip (`cancelShred` — the original was never destroyed). HARD INVARIANT: the irreversible shred
+    /// happens ONLY after confirmed delivery to every armed destination.
     private func consumePublishedFrame(_ frameID: UUID, success: Bool) {
         guard consumingFrameIDs.contains(frameID) else { return }
+        if drainedFrameIDs.contains(frameID) {
+            applyPublishOutcome(frameID, success: success)   // drain already done → act now
+        } else {
+            pendingPublishOutcome[frameID] = success          // drain still running → apply at drain-end
+        }
+    }
+
+    /// Build 906: apply the terminal publish action once BOTH the drain finished and delivery resolved. Success →
+    /// crypto-shred the original + drop the frame permanently (the heal, if it hadn't healed via `requestShred`
+    /// yet). Failure → bring the frame back / keep it in the strip; the original was never destroyed. Clears all
+    /// per-frame tracking.
+    private func applyPublishOutcome(_ frameID: UUID, success: Bool) {
         consumingFrameIDs.remove(frameID)
+        drainedFrameIDs.remove(frameID)
+        pendingPublishOutcome.removeValue(forKey: frameID)
         if success {
             try? session.confirmShred(frameID)   // delivered → now safe to crypto-shred the original (ADR-0008)
         } else {
-            session.cancelShred(frameID)          // failed → the photo RETURNS to the strip; original intact
+            session.cancelShred(frameID)          // failed → the photo RETURNS to / stays in the strip; original intact
         }
     }
 
