@@ -11,17 +11,25 @@
 > below. **Publish surface — the Light Table:** it is **loupe-centric**, not a grid and not a drying
 > line — a strip that opens into one large photo you page sideways through. It is where you **deal with**
 > each capture: you **Publish** it down into one or more **bands** (each band a contributing Click, plus
-> a **My Photos** band whose flick simply saves the photo to Apple Photos), or you **Shred** it. The
+> an **Apple Photos** band whose flick simply saves the photo to Apple Photos), or you **Shred** it. The
 > surface stacks **Shred lasers hard against the very top**, the **film strip raised** beneath them, the big
 > photo in the middle, and the **bands docked hard to the bottom** — made **much thinner** so several
-> streams stack at once — each band carrying a coverage chip reading **"[N <face>]"** (the sharing-on count
-> with the app-icon face glyph inside the brackets). Arming lives on the bands with **no auto-pre-arm — you
-> decide first — and the armed set is sticky across photos** (you publish a batch, not one photo); **one
-> downward flick** publishes to every armed band; publishing to a Click is **instant** — the photo is in the
-> recipients' Stream the moment the upload's success ACK lands, recallable for the whole retention window.
-> Bands speak with **functional colour** (the one approved use here): **green** = a candidate with faces,
-> not yet armed, floating up just below the armed bands; **red** = armed but with zero faces for *this*
-> photo — **advisory only, it still publishes** (scenery without kids still streams). **Zoom hides the
+> streams stack at once. The bands are **open, full-bleed lanes**, not boxed cards — edge to edge, separated
+> only by **thin hairlines** with **no gaps**, so the rack reads as one continuous, endless stream. Each
+> lane carries a **left-aligned iPhone-style on/off toggle** as its arm/disarm control (**monochrome** —
+> white on, grey off, **not** iOS green), the **Click's name floating on the stream** (monochrome, with a
+> legibility shadow) and a coverage chip beside it reading **"[N <face>]"** (the sharing-on count with the
+> app-icon face glyph inside the brackets; colour lives **only on the chip**). An **armed** lane runs an
+> ambient, edge-to-edge, **monochrome "Matrix-rain"-style horizontal data-flow** — the stream is visibly
+> *flowing* — while an un-armed lane is **still**; this ambient "this stream is live" layer is **distinct**
+> from the per-photo upload glyph (real upload progress — the glyph drifts across the lane and a progress ring fills) that rides on top when a photo is flicked. Arming
+> lives on the bands with **no auto-pre-arm — you decide first — and the armed set is sticky across photos**
+> (you publish a batch, not one photo); **one downward flick** publishes to every armed band; publishing to
+> a Click is **instant** — the photo is in the recipients' Stream the moment the upload's success ACK lands,
+> recallable for the whole retention window. Bands speak with **functional colour** (the one approved use
+> here, on the chip not the lane): **green** = a candidate with faces, not yet armed, floating up just below
+> the armed bands; **red** = armed but with zero faces for *this* photo — **advisory only, it still
+> publishes** (scenery without kids still streams). **Zoom hides the
 > streams**: from the first zoom step the whole band UI drops away and a drag pans the image — zoom is the
 > editing posture, not a publish surface. The Light Table publishes through the **live Supabase relay** (a
 > real upload), and each band is an **upload-activity lane**: the glyph's horizontal position is **real
@@ -313,7 +321,7 @@ For the brand sprint — these are copy and positioning decisions, owned with Ca
   are **Publish / Download / Retract / Shred** (the exact button text is tunable in the brand sprint;
   Publish is the model word). On the Light Table the only outbound gesture is **Publish** (the downward
   flick into armed bands); there is no separate Download action on the table — saving to Apple Photos is
-  simply the **My Photos band** of the same Publish gesture. **Download** is the verb on the receive
+  simply the **Apple Photos band** of the same Publish gesture. **Download** is the verb on the receive
   (Stream) side, for saving a received photo into Apple Photos. **Publish** pairs with **Retract**.
 - Lock the positioning line — **Responsible Convenience: protect and receive.** It is a true claim
   and a saleable one, which is rare.
@@ -348,8 +356,8 @@ through, then **pixel-peek** (the loupe zoomed in) when you want a closer look. 
 one-large-photo view, paging through your captures a photo at a time.
 
 The Light Table is where you **deal with** each capture. You deal with a photo by **Publishing** it down
-into one or more **bands** — a Click (or several), and/or the **My Photos** band, which saves the photo to
-Apple Photos — or by **Shredding** it (flick up to delete the local copy). Dragging it down means you have
+into one or more **bands** — a Click (or several), and/or the **Apple Photos** band, which saves the photo
+to Apple Photos — or by **Shredding** it (flick up to delete the local copy). Dragging it down means you have
 dealt with it. An **un-published** capture simply sits on the table per the normal pocket leash
 ([ADR-0006](adr/0006-on-device-encrypted-store-lanes-and-persistence.md)) until you deal with it; it is
 **not** on the band flow at all.
@@ -359,19 +367,41 @@ crowding it. The **Shred lasers** sit hard against the **very top** — flick up
 through them. The **film strip** (your other captures, paged sideways) is **raised** just under the
 lasers. The big photo lives in the middle. The **bands dock hard to the bottom**, one per destination,
 and they are made **much thinner** than before so several streams stack in the same space — a real
-multi-Click photo shows all its Clicks at once without scrolling. Each band carries a **coverage chip** at
-its leading edge reading **"[N <face>]"** — the count of recognised subjects who would stay clear in that
+multi-Click photo shows all its Clicks at once without scrolling.
+
+The bands are **open, full-bleed lanes**, not boxed cards. Each lane runs **edge to edge**, corner to
+corner, with **no rounded corners, no inset, no gap** — lanes are separated only by a **thin hairline**
+and butt straight up against each other, so the rack reads as one continuous, **endless stream** rather
+than a row of tiles. Each lane carries, at its **left edge**, an **iPhone-style on/off toggle** — the
+explicit arm/disarm control — rendered **monochrome** (white when on, grey when off), **not** the default
+iOS green, per the app's single-accent rule. The **Click's name floats on the stream itself** — overlaid
+on the lane with a soft **legibility shadow**, in **monochrome** — and the **coverage chip** sits **beside
+the name**, reading **"[N <face>]"**: the count of recognised subjects who would stay clear in that
 Click's copy, with a small **face glyph** (lifted from the app icon's fingerprint-face mark) printed
-*inside* the square brackets, so it literally reads "four and a face."
+*inside* the square brackets, so it literally reads "four and a face." Colour lives **only on the chip**;
+the name itself stays monochrome.
 
 Publishing to a Click is **instant**: the moment the upload lands on the relay, the photo is in the
 recipients' Stream (your Outbound) — recallable (Retract) for the whole stream retention window. Nothing
 "graduates" after a delay. The Light Table publishes through the **live Supabase relay** — a real upload
 of real ciphertext over the wire, not an in-memory mock.
 
-Each Click band is an **upload-activity lane**. Publishing a photo drops its glyph into the head of that
-lane and the glyph **drifts across the band toward the edge as the upload runs** — its horizontal position
-is **real upload progress** (actual bytes on the wire), not a timer and not a clock on your captures. A
+Each Click band carries **two distinct layers of motion**, and they mean different things:
+
+- **Ambient: "this stream is live."** An **armed** lane runs a soft, edge-to-edge, **monochrome
+  "Matrix-rain"-style horizontal data-flow** — a continuous drift of faint marks across the lane — as its
+  live-state indicator: the stream is visibly *flowing*. An **un-armed** lane is **still**. This is the
+  arming state made ambient and glanceable; it carries no per-photo meaning.
+- **Per-photo: "this photo is uploading."** When you flick a photo down, the per-photo **upload glyph**
+  rides **on top of** the ambient flow — the real-upload-progress render described next (the glyph drifts
+  across the lane and a progress ring round the photo-square fills, both keyed to bytes on the wire). The
+  two never collide in meaning: the ambient rain says the lane is *armed and live*; the glyph says *this
+  particular photo is on the wire right now*.
+
+Beneath the ambient flow, each Click band is an **upload-activity lane**. Publishing a photo drops its
+glyph into the head of that lane and the glyph **drifts across the band toward the edge as the upload
+runs** — its horizontal position is **real upload progress** (actual bytes on the wire), not a timer and
+not a clock on your captures. A
 **progress ring** around the photo-square fills with the same value. The glyph only **departs the channel
 when the server acknowledges success** (the WhatsApp two-ticks) — *not* when the ring hits 100%; the ring
 closes fully as the glyph exits. A failed upload **fails loud**: the glyph stops dead, the ring freezes,
@@ -386,8 +416,9 @@ A photo has these fates, and they are independent — every combination is natur
 - **Publish** — put a copy into a Click's stream (the photo's people who are members of that Click and
   sharing-on stay clear; everyone else is blurred). Publishing is instant and recallable; it does not
   remove the photo from the table.
-- **My Photos** (a band, not a separate verb) — flick into the My Photos band and the photo is saved into
-  your own Apple Photos. This is the moment a photo can reach iCloud, so it is guarded hardest on your
+- **Apple Photos** (a band, not a separate verb) — flick into this band and the photo is saved into your
+  own Apple Photos. The lane is labelled **"Apple Photos"** on a single line (the old "save to Photos"
+  subtitle is dropped). This is the moment a photo can reach iCloud, so it is guarded hardest on your
   private side: a bulk "save everything" gets the loud "are you sure". On the table this *is* what
   "download" means — there is no separate Download action here. (**Download** is the verb on the receive
   side; see [section 13.4](#134-the-names-settled).)
@@ -422,28 +453,35 @@ contradicts the "be sure when you publish" posture. Publishing is always a delib
 ### 13.2 The publish gesture: arm the bands, then one flick
 
 The mistake to avoid is tying *which Clicks* to the *gesture*. They are split — and the destinations do
-**not** live on the photo as chips or pull-tabs. They are horizontal **bands** (streams) running along
-the bottom of the table, one band per destination:
+**not** live on the photo as chips or pull-tabs. They are **open, full-bleed lanes** (streams) running
+along the bottom of the table edge to edge, one lane per destination, separated only by thin hairlines
+with no gaps — the rack reads as one continuous, endless stream rather than a row of boxed cards:
 
 - **The bands are the destinations.** Each band is one of the photo's **contributing Clicks** (the
   recognition-context Clicks recorded in the provenance stamp — [ADR-0014](adr/0014-unified-photo-provenance.md)),
-  plus a **My Photos** band (flick a photo there and it saves to Apple Photos).
+  plus an **Apple Photos** band (flick a photo there and it saves to Apple Photos). The Click's name
+  floats on the lane (monochrome, with a legibility shadow), with the coverage chip beside it.
 - **The bands are contextual.** Only *this* photo's valid destinations are active — its contributing
   Clicks. You physically cannot publish to a Click the photo has no recognition context for; there is no
   band for it. This is what enforces "publish only into a contributing Click, never auto-fan, one blob per
   Click" at the level of the gesture itself.
 - **Zero contributing Clicks** (a solo / Normal-Mode shot, or one where every recognised subject is
-  sharing-off) → the band rack shows **only** the My Photos band plus an inert, non-arming **"No Click to
-  publish into"** placeholder (reduced-weight, dashed, no colour; it cannot be tapped to arm). Such a
+  sharing-off) → the band rack shows **only** the Apple Photos lane plus an inert, non-arming **"No Click to
+  publish into"** placeholder (reduced-weight, dashed, no colour; it has no toggle to flip). Such a
   photo is un-publishable to a Click by construction — a bare flick does nothing (fail-closed). You can
-  still save it to My Photos.
+  still save it to Apple Photos.
 - **Arming lives on the bands, not the photo, and there is NO auto-pre-arm.** Nothing is lit until *you*
-  decide. Tap a band to arm it; tap again to disarm. **Publishing** is one **downward flick** of the large
-  photo that dispatches it to *every* armed band at once.
+  decide. Each lane carries a **left-aligned iPhone-style on/off toggle** as its explicit arm/disarm
+  control (this **replaces** the earlier tap-the-band / arm-dot model): flip the toggle on to arm the lane,
+  off to disarm. The toggle is **monochrome** — white on, grey off, **not** iOS green. An armed lane then
+  shows the ambient monochrome "Matrix-rain" flow ([section 13](#13-publishing-and-saving-from-the-light-table))
+  so its live state is glanceable. **Publishing** is one **downward flick** of the large photo that
+  dispatches it to *every* armed band at once.
 - **Arming is sticky across photos.** Humans publish in batches — a run of shots into the same Click. So
-  once you arm a Click, it **stays armed** as you page sideways through your captures; you do not re-arm
-  per photo. Disarming is sticky the same way: turn a Click off and it stays off until you manually re-arm
-  it (then it sticks again). A sticky-armed Click is only a live **target** for a photo where it is
+  once you toggle a Click on, it **stays armed** as you page sideways through your captures; you do not
+  re-arm per photo. Disarming is sticky the same way: toggle a Click off and it stays off until you
+  manually flip it back on (then it sticks again). A sticky-armed Click is only a live **target** for a
+  photo where it is
   **actually a contributing Click** — paging to a photo that Click did not contribute to simply has no band
   for it, so the sticky arm cannot leak a publish into a Click the photo has no recognition context for.
 
@@ -466,26 +504,28 @@ as **not** sharing-on (fail-closed). The chip reads **"[N <face>]"** — that co
 glyph inside the brackets.
 
 **The bands speak with functional colour** (the one explicitly-approved use of colour on this surface — a
-working signal, not decoration):
+working signal, not decoration). The colour rides on the **coverage chip**, not the lane fill or the name
+(the name stays monochrome); the lane's own signal is its **position** in the rack:
 
 - **Green = a candidate.** A band that has faces (coverage ≥ 1) but is **not yet armed** floats **up**, to
   sit directly **below the armed bands** — these are the streams this photo would naturally go to, offered
-  for a tap. Green says "there are people here for you; arm me?"
+  for a toggle. Green says "there are people here for you; arm me?"
 - **Red = armed but empty for this photo.** A **sticky-armed** Click where *this* photo has **zero**
-  recognised faces for that Click reads **red**. Red is **advisory only — it still publishes.** A scenery
-  shot with no kids in it can legitimately go into the Click (the photo rule blurs nobody who is not
-  there); red is just an honest heads-up that you are about to publish a photo with none of that Click's
-  people clearly in it, not a block. The flick fires.
+  recognised faces for that Click reads **red** on its chip. Red is **advisory only — it still publishes.**
+  A scenery shot with no kids in it can legitimately go into the Click (the photo rule blurs nobody who is
+  not there); red is just an honest heads-up that you are about to publish a photo with none of that
+  Click's people clearly in it, not a block. The flick fires.
 - An armed band that **does** have faces for this photo reads as the plain armed state (neither the green
-  candidate nor the red advisory).
+  candidate nor the red advisory) — its lane shows the ambient monochrome "Matrix-rain" flow.
 
 So as you page through a batch, the armed bands stay put at the bottom (sticky), the green candidates rise
 just beneath them as each photo's coverage changes, and a sticky-armed Click that this particular frame
 left empty flips red to tell you so — without ever stopping the publish.
 
-**My Photos is off by default** (tunable). A bare flick publishes to whatever Clicks are armed and does
-**not** also save a personal copy; arm the My Photos band when you want one. Every combination is one
-flick: a Click only, My Photos only (keep, don't publish), both, or several Clicks plus My Photos.
+**The Apple Photos band is off by default** (tunable). A bare flick publishes to whatever Clicks are armed
+and does **not** also save a personal copy; toggle the Apple Photos lane on when you want one. Every
+combination is one flick: a Click only, Apple Photos only (keep, don't publish), both, or several Clicks
+plus Apple Photos.
 
 Two safety rails sit on the easy gesture. The **first time you Publish into a given Click**, a one-time
 confirm shows that Click's blast-radius number ("this goes to the N subscribing members of <Click>");
@@ -494,8 +534,8 @@ stream so you never forget it is communal. An **"all"** dispatch shows the *comb
 commits.
 
 **A no-op flick fails loud — never a silent no-op.** Because there is no auto-pre-arm, a fresh photo can
-start with nothing armed; flick down then (nothing armed, or a zero-Click photo with no band to arm) and
-the photo **springs back** with a short bounce, a single rejection haptic, and a one-line caption —
+start with nothing armed; flick down then (nothing armed, or a zero-Click photo with no lane to toggle on)
+and the photo **springs back** with a short bounce, a single rejection haptic, and a one-line caption —
 **"Pick a stream to publish to."** Any green candidate bands pulse once to point at the fix. (This is the
 arm-something-first prompt, not the old top-coverage tie — there is no tie any more, because nothing is
 pre-armed.)
@@ -563,7 +603,7 @@ final-tunable in the brand sprint; the model is fixed):
 - **Publish** puts a copy into a Click's stream (the downward flick into a Click's armed band). On the
   Light Table this is the **only** outbound gesture. **Publish** pairs with **Retract**.
 - **Download** saves into Apple Photos. On the Light Table there is **no separate Download action** —
-  saving to Apple Photos is simply the **My Photos band** of the same Publish gesture. **Download** is the
+  saving to Apple Photos is simply the **Apple Photos band** of the same Publish gesture. **Download** is the
   verb on the **receive (Stream) side**, for saving a *received* photo into Apple Photos. This **renames**
   today's "Develop"-to-Photos action — we do **not** call the save action "develop" any more, and with no
   developing state anywhere in the model, **"develop" is retired from the product entirely**, naming no
@@ -848,7 +888,7 @@ here, because each protects a promise the feature makes.
 | Delivery | End-to-end encrypted relay; the server gates download by entitlement and never decrypts. |
 | Receive model | Receiving is decoupled from enrolment — any member with the sub or trial may receive. Per-Click scope: Off / Just-mine (default for parents with children in the Click) / Everything. "Everything" is gated by Click shape — any member in a symmetric Click; staff/admins only in an asymmetric (school) Click. Every sharing-off child stays blurred even in the "Everything" view. The money is one global subscription; scope is a free setting on top. |
 | Retention / TTL | One window governs both the relay and the parents' in-app gallery. Default 30 days, Click-configurable from ~7 days up to a 3-month ceiling; crypto-shred at the window; opt-out reminders. The photographer's own Light Table copy is *not* governed by this window (separate, longer local pocket leash, ADR-0006). |
-| Light Table publish model | The Light Table is **loupe-centric** — a strip that opens into one large photo you page **sideways** through, then pixel-peek — and is where you **deal with** each capture: **Publish** it down into one or more bands, or **Shred** it. Publishing to a Click is **instant** (in the recipients' Stream the moment the upload's success ACK lands, recallable for the retention window) — nothing "graduates." **Locked layout**: **Shred lasers hard against the very top**, **film strip raised** beneath them, big photo in the middle, **bands docked hard to the bottom** and made **much thinner** so several streams stack at once. Each band carries a leading-edge **coverage chip** reading **"[N <face>]"** — the sharing-on count with the **app-icon fingerprint-face glyph inside the brackets** ("4 and a face"). Destinations are horizontal **bands** — each band a **contributing Click**, plus a **My Photos** band (flick = save to Apple Photos; there is **no separate Download verb on the table**). Bands are **contextual** (only this photo's contributing Clicks); a **zero-Click** photo shows only My Photos + an inert, non-arming "No Click to publish into" placeholder (un-publishable by construction). **Arming model (replaces the old highest-coverage pre-arm)**: **NO auto-pre-arm — the user decides first**; arming is **sticky across photos** (humans publish in batches) and disarming is sticky too (manual re-arm, then sticks); a sticky-armed Click is only a **target** on a photo where it is **actually a contributing Click**. **One downward flick publishes** to every armed band. **Coverage(C)** = count of this photo's recognised subjects who are sharing-on in C (computed on-device; relay never consulted; an **unanswered** consent counts as not-sharing-on, fail-closed). **Functional colour (Carl-approved)**: **GREEN** = candidate (has faces, not armed) → floats **up to just below the armed bands**; **RED** = armed but **zero** recognised faces for this photo → **advisory only, STILL PUBLISHES** (scenery without kids still streams). **My Photos off by default** (tunable). A **no-op flick fails loud** — spring-back + bounce + rejection haptic + "Pick a stream to publish to" (green candidates pulse once) — but there is **no tie state any more** (nothing is pre-armed). Gestures: **up = Shred**, **downward flick = Publish**, **sideways = page**, **tap-in/double-tap = zoom**. **Zoom hides the streams**: from the **first zoom step (level-1, double-tap) onward** the whole streams UI is hidden and a drag **pans** — zoom is the **editing** posture, not a publish surface; publish via the **Action toolbar (FloatingToolPill)** or zoom out. The Light Table publishes through the **live Supabase relay** (real upload), not the in-memory mock. **The band is an upload-activity lane**: the glyph's horizontal position = **real upload progress** (bytes on the wire, not a timer); a **progress ring** round the photo-square fills with the same value and closes as the glyph exits; **departure is gated on the server's success ACK** (WhatsApp two-ticks), **not** on the ring hitting 100%; a **failed upload fails loud** (glyph stops, ring freezes, explicit error — never slides off as delivered). On-stream **retention/lifecycle lives in the Stream's Outbound feed, not the band** (replaces the old ~24h retention-countdown drift / "flowing river" reading). **Two recalls, split on the ACK**: while still uploading, **catch the glyph = CANCEL the in-flight upload** (it never reached the server); after it departs on the ACK, the durable recall for the rest of the window is the **Stream's Outbound Retract** ("pull it back later"). **Shred ≠ Retract**: Shred deletes only the **local** copy and does **not** recall publishes (Retract does); the table reads Outbound to show live publishes; shredding the last local copy never orphans publishes. **"Develop" retired entirely.** Locked verbs: **Publish / Download / Retract / Shred**. |
+| Light Table publish model | The Light Table is **loupe-centric** — a strip that opens into one large photo you page **sideways** through, then pixel-peek — and is where you **deal with** each capture: **Publish** it down into one or more bands, or **Shred** it. Publishing to a Click is **instant** (in the recipients' Stream the moment the upload's success ACK lands, recallable for the retention window) — nothing "graduates." **Locked layout**: **Shred lasers hard against the very top**, **film strip raised** beneath them, big photo in the middle, **bands docked hard to the bottom** and made **much thinner** so several streams stack at once. The bands are **open, full-bleed lanes** (not boxed cards) — edge to edge, separated only by **thin hairlines** with **no gaps**, so the rack reads as one continuous, endless stream. Each lane carries a **left-aligned iPhone-style on/off toggle** as its arm/disarm control (**monochrome** — white on, grey off, **not** iOS green), the **Click's name floating on the stream** (monochrome, legibility shadow), and a leading **coverage chip** reading **"[N <face>]"** — the sharing-on count with the **app-icon fingerprint-face glyph inside the brackets** ("4 and a face"); **colour lives only on the chip**, not the lane or the name. An **armed** lane runs an ambient, edge-to-edge, **monochrome "Matrix-rain"-style horizontal data-flow** (the stream is visibly *flowing*); an un-armed lane is **still** — this ambient "this stream is live" layer is **distinct** from the per-photo upload glyph (real upload progress — the glyph drifts across the lane and a progress ring fills) that rides on top when a photo is flicked. Destinations are horizontal **bands** — each band a **contributing Click**, plus an **Apple Photos** band (single-line label "Apple Photos"; flick = save to Apple Photos; there is **no separate Download verb on the table**). Bands are **contextual** (only this photo's contributing Clicks); a **zero-Click** photo shows only Apple Photos + an inert, non-arming "No Click to publish into" placeholder (un-publishable by construction). **Arming model (replaces the old highest-coverage pre-arm + the old tap-the-band/arm-dot control)**: **NO auto-pre-arm — the user decides first** via the lane toggle; arming is **sticky across photos** (humans publish in batches) and disarming is sticky too (manual re-arm, then sticks); a sticky-armed Click is only a **target** on a photo where it is **actually a contributing Click**. **One downward flick publishes** to every armed band. **Coverage(C)** = count of this photo's recognised subjects who are sharing-on in C (computed on-device; relay never consulted; an **unanswered** consent counts as not-sharing-on, fail-closed). **Functional colour (Carl-approved, on the chip)**: **GREEN** = candidate (has faces, not armed) → floats **up to just below the armed bands**; **RED** = armed but **zero** recognised faces for this photo → **advisory only, STILL PUBLISHES** (scenery without kids still streams). **Apple Photos band off by default** (tunable). A **no-op flick fails loud** — spring-back + bounce + rejection haptic + "Pick a stream to publish to" (green candidates pulse once) — but there is **no tie state any more** (nothing is pre-armed). Gestures: **up = Shred**, **downward flick = Publish**, **sideways = page**, **tap-in/double-tap = zoom**. **Zoom hides the streams**: from the **first zoom step (level-1, double-tap) onward** the whole streams UI is hidden and a drag **pans** — zoom is the **editing** posture, not a publish surface; publish via the **Action toolbar (FloatingToolPill)** or zoom out. The Light Table publishes through the **live Supabase relay** (real upload), not the in-memory mock. **The band is an upload-activity lane**: the glyph's horizontal position = **real upload progress** (bytes on the wire, not a timer); a **progress ring** round the photo-square fills with the same value and closes as the glyph exits; **departure is gated on the server's success ACK** (WhatsApp two-ticks), **not** on the ring hitting 100%; a **failed upload fails loud** (glyph stops, ring freezes, explicit error — never slides off as delivered). On-stream **retention/lifecycle lives in the Stream's Outbound feed, not the band** (replaces the old ~24h retention-countdown drift / "flowing river" reading). **Two recalls, split on the ACK**: while still uploading, **catch the glyph = CANCEL the in-flight upload** (it never reached the server); after it departs on the ACK, the durable recall for the rest of the window is the **Stream's Outbound Retract** ("pull it back later"). **Shred ≠ Retract**: Shred deletes only the **local** copy and does **not** recall publishes (Retract does); the table reads Outbound to show live publishes; shredding the last local copy never orphans publishes. **"Develop" retired entirely.** Locked verbs: **Publish / Download / Retract / Shred**. |
 | Publish routing | A photo is Published into a **chosen** Click — one, some, or all of its **contributing** Clicks — never auto-fanned to every Click its subjects appear in. The target Click need not contain everyone: non-members are blurred (the photo rule). One blob per Click; each published copy's provenance stamp names **only its own** target Click UUID. |
 | Delivery & recall | **Instant landing** — a published photo is downloadable the moment its upload's **success ACK** lands; no developing/fixed, no cool-off. Pulling a photo back comes in **two forms split on the ACK**: (1) the **upload cancel** — while the glyph is still **drifting (uploading)** and the server does **not yet hold the photo**, grab it back onto the Light Table to **abort the in-flight upload** (nothing was committed on the relay — the cleanest undo, the photo simply never arrived); (2) the **durable Retract** — once the glyph has **departed on the server's ACK**, Retract it for the rest of the window from the **Stream's Outbound side** (Action-toolbar Retract — "pull it back later"), which stops serving the photo and crypto-shreds it, pulling back every copy not yet Downloaded. Retract is the **safe** direction (removes access), so the band catch needs **no two-tap arm-confirm** — a deliberate grab of the glyph, kept distinct from the dispatch flick, suffices (the Stream-side Retract uses the standard two-tap arm-confirm). **Failed upload fails loud** — the glyph stops, the ring freezes, an explicit error shows; it **never** slides off as if delivered. **Recall while viewing**: an open photo that is retracted/withdrawn **blanks** to a "pulled back" placeholder on next fetch (fail-loud); discovery is **pull-only** (no targeted push). Downloaded copies are forward-only; no notification chases a prior downloader. |
 | Seen-map | A bounded, completable stream with a **left-edge vertical timeline spine** (newest top, older bottom; time/day markers, draggable scrubber). **Inbound** spine carries a **monochrome coverage heatmap** — **bright = not-yet-seen, dim = seen**; **Outbound** spine is redefined as **time-to-expiry** (bright = soonest to relay TTL). **"Seen"** is set at **≥50% in viewport for ~400ms continuous dwell** (not any-pixel, not scroll-stop-only); opening the single-photo loupe counts as seen immediately; per-photo, travels across zoom (thresholds tunable). The heatmap is a **projection of per-photo read-state**, never a positional/region fill: "read" is a property of the **photo** (per-photo, per-recipient, durable, **local**), so read-state **travels with the photo** when it moves and the spine is recomputed. **Read flag carries across a Decision-B re-publish** — the corrected version is the same photo, delivering **silently into the same feed slot**; predecessor identity rides **inside the group-key-sealed payload** (no new server-visible/"lineage" field), resolved on-device. The read flag never leaves the device and is never a read-receipt. **Caught-up** is computed over the **visible** set (active side ∩ on-pills); when caught-up-in-view with unseen under hidden Clicks/the other side, show honest "All caught up here — N more under hidden Clicks." Gamify closure, never engagement (no streaks, no daily nudges). |
@@ -881,7 +921,7 @@ resolved in PROTOCOL.md *before* any streaming code — protocol-spec-first) and
 | Time-bucket sizes | The aggregation-ladder bucket sizes — ~5-min "moments", ~30-min "sessions", by-day — are tunable dials, not hard-locked. The ladder *shape* (feed → moments → sessions → day, with pinch-in to a single-photo loupe) is settled; the exact thresholds are tuned in build. |
 | Seen dwell threshold | "Seen" fires at **≥50% in viewport for ~400 ms continuous dwell** (loupe-open counts immediately). The 50% and 400 ms are tunable dials, not hard-locked. |
 | In-product feature name | The marketing/surface label of the feature is parked for the brand sprint (Cat owns naming). Working term: "the Stream." The action names are settled (**Publish / Download / Retract / Shred** — see [section 13](#13-publishing-and-saving-from-the-light-table)). |
-| My Photos default | The **My Photos band** is **off by default**, so a flick publishes to the armed Clicks without also saving a personal copy to Apple Photos. Recorded as tunable — flipping it to on-by-default needs no model change. |
+| Apple Photos band default | The **Apple Photos band** (labelled "Apple Photos", single line) is **off by default**, so a flick publishes to the armed Clicks without also saving a personal copy to Apple Photos. Recorded as tunable — flipping it to on-by-default needs no model change. |
 
 ## 19. Sequence
 
