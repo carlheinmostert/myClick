@@ -166,7 +166,8 @@ struct ClickDetailView: View {
                     PlacesCollectionRow(clickID: clickID, isAdmin: isAdmin, clickName: committedName)
                 }
 
-                // ACTION QUEUES — admin-only, show-when-non-empty (a [0] queue is noise). The rollup badge
+                // ACTION QUEUES — admin-only, ALWAYS visible (including [0]): the admin gets a permanent,
+                // predictable place to look, and a fresh opt-in ticks the count up in place. The rollup badge
                 // surfaces the count. Admitting hands the group key + flips active; approving adds the
                 // person to recognition. Both run the existing RPCs unchanged.
                 if isAdmin {

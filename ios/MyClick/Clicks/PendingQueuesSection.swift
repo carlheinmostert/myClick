@@ -39,19 +39,17 @@ struct PendingMembersRow: View {
     #endif
 
     var body: some View {
-        Group {
-            // SHOW-WHEN-NON-EMPTY: render the row only once loaded with at least one waiting member.
-            if model.count > 0 {
-                CollectionRow(
-                    systemImage: "person.badge.clock",
-                    pluralName: "Pending members",
-                    count: model.count,
-                    description: "Accounts that joined by invite and are waiting to be let in. Admitting hands them the key so they can take part.",
-                    attentionCount: model.count
-                ) {
-                    PendingMembersSubscreen(clickID: clickID, onAdmitted: onAdmitted, model: model)
-                }
-            }
+        // ALWAYS VISIBLE (Carl: I never asked for these to hide when empty): the admin always sees the
+        // "Pending members [n]" row, including [0], so the queue is a permanent, predictable place to look —
+        // not a row that appears and vanishes. The count and attention badge still reflect the live number.
+        CollectionRow(
+            systemImage: "person.badge.clock",
+            pluralName: "Pending members",
+            count: model.count,
+            description: "Accounts that joined by invite and are waiting to be let in. Admitting hands them the key so they can take part.",
+            attentionCount: model.count
+        ) {
+            PendingMembersSubscreen(clickID: clickID, onAdmitted: onAdmitted, model: model)
         }
         .task { await model.load() }
     }
@@ -163,18 +161,18 @@ struct PendingApprovalsRow: View {
     #endif
 
     var body: some View {
-        Group {
-            if model.count > 0 {
-                CollectionRow(
-                    systemImage: "checkmark.seal",
-                    pluralName: "Pending approvals",
-                    count: model.count,
-                    description: "People a guardian has asked to bring into this Click. Approving adds them to its recognition — only members can recognise them.",
-                    attentionCount: model.count
-                ) {
-                    PendingApprovalsSubscreen(clickID: clickID, onChanged: onChanged, model: model)
-                }
-            }
+        // ALWAYS VISIBLE (Carl: never asked for these to hide when empty): the admin always sees "Pending
+        // approvals [n]", including [0]. This is also what makes a fresh opt-in visibly land — the row is
+        // already on screen, so when an opt-in mints an approval the count ticks 0 -> 1 in place, instead of
+        // the row having to first appear from nothing.
+        CollectionRow(
+            systemImage: "checkmark.seal",
+            pluralName: "Pending approvals",
+            count: model.count,
+            description: "People a guardian has asked to bring into this Click. Approving adds them to its recognition — only members can recognise them.",
+            attentionCount: model.count
+        ) {
+            PendingApprovalsSubscreen(clickID: clickID, onChanged: onChanged, model: model)
         }
         .task { await model.load() }
     }

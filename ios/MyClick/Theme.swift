@@ -122,17 +122,19 @@ extension View {
 }
 
 extension View {
-    /// The app's standard DARK CARD surface for a `List` / `Form`, so Settings, Clicks, the roster, premises
-    /// and the hub all read the same: legible content in solid dark-grey boxes over a plain dark page. Parts:
+    /// The app's standard card surface for a `List` / `Form`, so Settings, Clicks, the roster, premises and
+    /// the hub all read the same: legible content in solid dark-grey panels over the TRANSPARENT frosted
+    /// camera backdrop. Parts:
     ///
     ///   1. `.scrollContentBackground(.hidden)` drops the List's own OPAQUE system-grouped fill, so the
-    ///      page ground below can actually show instead of being painted over.
-    ///   2. A SOLID dark page (`CardSurfacePalette.page`, near-black) sits full-bleed behind the whole list.
-    ///      This REPLACES the earlier frosted live-camera backdrop: floating see-through cards over the real
-    ///      blurred viewfinder made form content read as text over a busy, ever-changing image — "very
-    ///      difficult to read" (Carl, device test). A still dark page is the legible ground the boxes lift off.
-    ///   3. Every section is backed by `CardPlate` — a solid dark-grey panel with a 1px light rim — applied
-    ///      per-`Section` via `cardSurface()` (see that method for why it can't live on the List container).
+    ///      backdrop below can actually show instead of being painted over.
+    ///   2. The frosted live/last camera feed (`FrostedBackdropFromStore` → `FrostedViewfinderBackdrop`)
+    ///      sits full-bleed behind the whole list — the see-through Light Table aesthetic, kept on purpose.
+    ///      When there is no frame (cold launch, simulator) it is the component's own black + sheen fallback.
+    ///   3. Every section is backed by `CardPlate` — a SOLID dark-grey panel with a 1px light rim — applied
+    ///      per-`Section` via `cardSurface()`. The panel is the legibility fix: content reads white-on-grey
+    ///      on a solid box, while the transparent backdrop still shows in the gaps between panels. (Carl's
+    ///      correction: add a readable panel behind the content, do NOT flatten the transparency everywhere.)
     ///   4. `.environment(\.colorScheme, .dark)` forces these screens dark regardless of the system
     ///      appearance — so every `.primary` / `.secondary` label, toggle, menu and inline affordance (the
     ///      eye, the share icon, the dashed "Your name" underline, the owed-approvals badge) flips to a LIGHT
@@ -167,16 +169,16 @@ private struct TranslucentCardListModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .scrollContentBackground(.hidden)
-            // A SOLID DARK page background — NOT the frosted live camera feed. The earlier translucent-glass
-            // wave frosted the real viewfinder behind every card screen (`FrostedBackdropFromStore`), so the
-            // camera showed through the cards. The standard the design rules want is the opposite: content
-            // sits in DARKER SOLID boxes over a plain dark page. `CardSurfacePalette.page` is that solid dark
-            // ground; `scrollContentBackground(.hidden)` drops the List's own opaque system fill so it shows.
-            .background(CardSurfacePalette.page.ignoresSafeArea())
-            // NOTE: the frosted-glass `CardPlate` is NOT applied here — a `.listRowBackground` on the List
-            // *container* is silently dropped by SwiftUI and every cell keeps its opaque system grouped-cell
-            // fill, which occludes the plate (the #456 bug). Each `Section` applies the plate itself via
-            // `.cardSurface()`, so it becomes the real, visible, slider-controlled cell surface.
+            // The TRANSPARENT page background stays — the frosted live/last camera feed behind every card
+            // screen, the Light Table aesthetic. (Carl: adding a readable panel behind content is NOT an
+            // instruction to remove the transparency elsewhere — keep the see-through backdrop; the legibility
+            // fix lives on the content PANEL below, not here.) `scrollContentBackground(.hidden)` drops the
+            // List's own opaque system fill so the backdrop shows; `FrostedBackdropFromStore` picks the frame.
+            .background(FrostedBackdropFromStore(explicitFrame: explicitFrame, store: liveFrames))
+            // NOTE: the `CardPlate` is NOT applied here — a `.listRowBackground` on the List *container* is
+            // silently dropped by SwiftUI and every cell keeps its opaque system grouped-cell fill, which
+            // occludes the plate (the #456 bug). Each `Section` applies the plate itself via `.cardSurface()`,
+            // so the solid readable panel becomes the real, visible, slider-controlled cell surface.
             .environment(\.colorScheme, .dark)
             // Match the navigation bar to the dark frosted plate: a translucent dark toolbar with light
             // title + bar-button text, so the title doesn't read as a light strip floating over the dark

@@ -263,7 +263,12 @@ struct PlacesSubpageView: View {
             .padding(.vertical, 4)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        // `.plain`, NOT `.borderless`: a `.borderless` (or List-default) button tints its whole label with the
+        // accent, so the place name + subtitle rendered BLUE despite their `.primary`/`.secondary` styles. The
+        // place name is DATA, not an action — it must read white-on-grey (house rule: blue = actions only).
+        // `.plain` drops the tint and keeps the natural foreground, while still giving the row its own tap
+        // region (so the List swipe-to-delete is not starved — the original reason a raw tap gesture was avoided).
+        .buttonStyle(.plain)
     }
 
     /// A plain, monochrome subtitle: the kind, and for a time-limited place its window in the device's
