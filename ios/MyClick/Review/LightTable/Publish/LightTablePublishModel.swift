@@ -112,10 +112,17 @@ final class LightTablePublishModel: ObservableObject {
     static let myPhotosID = UUID(uuidString: "00000000-0000-0000-0000-00000000FA00")!
     var myPhotosID: UUID { Self.myPhotosID }
 
+    /// TEMPORARY: 10x slow-mo for screenshots — revert to 1. (Build 903.) The ONE factor that slows the whole
+    /// publish/teleport animation so Carl can capture the mid-states: it scales every PUBLISH timing —
+    /// teleportDuration / myPhotosSimDuration / departureBeat ×this, and the channel-rain + chase-comet speeds
+    /// ÷this (read in PublishBandRack + LightTableView as `LightTablePublishModel.publishSlowmo`). The real
+    /// byte-driven upload progress can't be slowed (it's bytes-on-the-wire) — that's fine. Revert = set to 1.
+    static let publishSlowmo: Double = 10
+
     /// The minimum on-band life of a delivered glyph after server ack, so a fast upload still reads as a
     /// flow rather than a flicker. The glyph holds at the right edge (ring full) for this final beat then
     /// departs. Tunable on device.
-    private let departureBeat: TimeInterval = 0.45
+    private let departureBeat: TimeInterval = 0.45 * LightTablePublishModel.publishSlowmo
 
     /// The progress at/above which all bytes are considered sent, so the glyph flips from the determinate
     /// FILL to the indeterminate CHASE (awaiting the server ack). Not exactly 1.0 so a callback that lands a
@@ -127,13 +134,16 @@ final class LightTablePublishModel: ObservableObject {
     /// upload. CRITICAL: this paces the ANIMATION ONLY; it never simulates the OUTCOME. The real save runs in
     /// parallel and the glyph departs only on its confirmed success (or freezes + errors on failure). Tunable.
     /// Build 901: 5s → 4s — the Apple Photos "streaming" stage felt too long next to the snappier 1s prep.
-    private let myPhotosSimDuration: TimeInterval = 4
+    /// (Build 903: ×`publishSlowmo` for the temporary screenshot slow-mo — base value is 4.)
+    private let myPhotosSimDuration: TimeInterval = 4 * LightTablePublishModel.publishSlowmo
 
     /// Build 898: the publish TELEPORT entry ("prep") duration (seconds). The drain + converging channel +
     /// bottom-up reconstitution all run off one `p:0→1` over this window, then the glyph hands off to the live
     /// 897 phase machine at the lane middle. Build 901: 1.3s → 1.0s (snappier prep for all lanes; Carl). (The
     /// relay/seal Task runs in parallel, so by the time this ends the seal may be done + bytes flowing.)
-    private let teleportDuration: TimeInterval = 1.0
+    /// (Build 903: ×`publishSlowmo` for the temporary screenshot slow-mo — base value is 1.0. This flows into
+    /// `teleport.duration`, so it slows BOTH the drain AND the bottom-up reconstitution `p`.)
+    private let teleportDuration: TimeInterval = 1.0 * LightTablePublishModel.publishSlowmo
 
     /// Clicks already shown their one-time first-publish blast-radius confirm this session.
     private var confirmedClicks: Set<UUID> = []

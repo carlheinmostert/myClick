@@ -3435,7 +3435,8 @@ struct TeleportRootOverlay: View {
     /// Channel rain density (vertical streams) + fall speed (pt/s) + horizontal funnel strength (0…1) + scan
     /// brightness + cell pitch.
     private static let rainStreams = 9
-    private static let rainSpeed: Double = 150
+    /// Base fall speed (pt/s). Build 903: ÷`publishSlowmo` for the temporary screenshot slow-mo (base 150).
+    private static let rainSpeed: Double = 150 / LightTablePublishModel.publishSlowmo
     private static let funnelStrength: Double = 0.95
     private static let scanBright: Double = 0.95
     private static let cell: CGFloat = 13

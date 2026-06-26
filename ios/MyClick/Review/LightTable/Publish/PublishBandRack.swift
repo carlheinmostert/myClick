@@ -518,7 +518,8 @@ private struct RiverGlyph: View {
     /// The chase comet: the fraction of the perimeter the bright highlight spans, and how many full laps it
     /// runs per second. Short + brisk so it reads as a "confirming" pulse, not a second progress track.
     private static let cometLength: Double = 0.22
-    private static let cometLapsPerSecond: Double = 0.85
+    /// Base lap rate. Build 903: ÷`publishSlowmo` for the temporary screenshot slow-mo (base 0.85).
+    private static let cometLapsPerSecond: Double = 0.85 / LightTablePublishModel.publishSlowmo
 
     var body: some View {
         glyphImage
