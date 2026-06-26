@@ -36,36 +36,35 @@ struct PendingMemberApprovalRow: View {
     var body: some View {
         let isApprovingThis = model.admitting == member.accountID
         let isRejectingThis = model.rejecting == member.accountID
+        let busy = model.admitting != nil || model.rejecting != nil
         let name = model.displayName(forAccount: member.accountID)
-        HStack(spacing: 12) {
-            ItemAttentionBadge()
+        // Two-line layout: the name + "asked to join" gets the FULL width on top (so a name never wraps
+        // mid-word the way it did when two fixed-size buttons shared the line), and the actions sit on their
+        // own row below as plain TEXT buttons — Approve in the blue action accent, Reject in destructive red.
+        // No filled pills (a `.borderedProminent` Approve rendered a blank white capsule). Monochrome + the
+        // one action accent, like the rest of the app.
+        VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(name ?? "New member").font(.body)
-                Text("ID \(Self.shortID(member.accountID))")
-                    .font(.caption.monospaced()).foregroundStyle(.secondary)
+                Text(name ?? "New member · \(Self.shortID(member.accountID))").font(.body).foregroundStyle(.primary)
+                Text("Asked to join").font(.caption).foregroundStyle(.secondary)
             }
-            Spacer(minLength: 12)
-            if isApprovingThis || isRejectingThis {
-                ProgressView()
-            } else {
-                Button("Reject", role: .destructive) {
-                    Task { await model.reject(member.accountID); if model.admitFailure == nil { onChanged() } }
-                }
-                .lineLimit(1)
-                .fixedSize()
-                .buttonStyle(.bordered)
-                .disabled(model.admitting != nil || model.rejecting != nil)
-                Button("Approve") {
-                    Task {
-                        await model.admit(member.accountID)
-                        if model.admitFailure == nil { onChanged() }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 24) {
+                Spacer()
+                if isApprovingThis || isRejectingThis {
+                    ProgressView()
+                } else {
+                    Button("Reject", role: .destructive) {
+                        Task { await model.reject(member.accountID); if model.admitFailure == nil { onChanged() } }
                     }
+                    .buttonStyle(.borderless)
+                    .disabled(busy)
+                    Button("Approve") {
+                        Task { await model.admit(member.accountID); if model.admitFailure == nil { onChanged() } }
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(busy)
                 }
-                .lineLimit(1)
-                .fixedSize()
-                .buttonStyle(.borderedProminent)
-                .tint(.primary)
-                .disabled(model.admitting != nil || model.rejecting != nil)
             }
         }
     }
@@ -91,33 +90,33 @@ struct PendingApprovalApprovalRow: View {
 
     var body: some View {
         let isWorkingThis = model.working == row.optinID
-        HStack(spacing: 12) {
-            ItemAttentionBadge()
+        // Same two-line layout as the pending-member row: name + "asked to join" full-width on top, the
+        // actions on their own row below as plain text buttons (Approve = blue action accent, Reject =
+        // destructive red). No filled pills, no mid-word wrapping.
+        VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 // The person's name is E2EE at rest; the model decrypts it on-device. Fail-closed to a
                 // neutral placeholder (never "child" — a recognised person isn't always a child).
-                Text(model.displayName(forOptin: row.optinID) ?? "Name not set yet").font(.body)
+                Text(model.displayName(forOptin: row.optinID) ?? "Name not set yet").font(.body).foregroundStyle(.primary)
                 Text("Asked to join").font(.caption).foregroundStyle(.secondary)
             }
-            Spacer(minLength: 12)
-            if isWorkingThis {
-                ProgressView()
-            } else {
-                Button("Reject", role: .destructive) {
-                    Task { await model.reject(row.optinID); if model.actionFailure == nil { onChanged() } }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 24) {
+                Spacer()
+                if isWorkingThis {
+                    ProgressView()
+                } else {
+                    Button("Reject", role: .destructive) {
+                        Task { await model.reject(row.optinID); if model.actionFailure == nil { onChanged() } }
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(model.working != nil)
+                    Button("Approve") {
+                        Task { await model.approve(row.optinID); if model.actionFailure == nil { onChanged() } }
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(model.working != nil)
                 }
-                .lineLimit(1)
-                .fixedSize()
-                .buttonStyle(.bordered)
-                .disabled(model.working != nil)
-                Button("Approve") {
-                    Task { await model.approve(row.optinID); if model.actionFailure == nil { onChanged() } }
-                }
-                .lineLimit(1)
-                .fixedSize()
-                .buttonStyle(.borderedProminent)
-                .tint(.primary)
-                .disabled(model.working != nil)
             }
         }
     }
