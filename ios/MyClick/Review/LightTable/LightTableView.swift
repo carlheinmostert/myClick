@@ -1432,7 +1432,10 @@ struct LightTableView: View {
         VStack {
             Text(message)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(.white)
+                // Grey, not white: this text sits on a frosted `.ultraThinMaterial` capsule (a
+                // transparent surface that lets the scene through), and the app rule is grey-on-frosted /
+                // white-on-solid. `.secondary` is the established adaptive grey on the dark theme.
+                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 18).padding(.vertical, 12)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -1454,7 +1457,8 @@ struct LightTableView: View {
         VStack {
             Text(message)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(.white)
+                // Grey, not white: frosted `.ultraThinMaterial` surface — grey-on-frosted / white-on-solid.
+                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 18).padding(.vertical, 12)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -1473,7 +1477,8 @@ struct LightTableView: View {
     /// MODE B — the in-flight import affordance: a spinner + "Importing N of M…" while a batch is recognised +
     /// obscured off the main thread. Same frosted chrome as the import banner so the table's notices read as one
     /// surface, but with a `ProgressView` spinner and NO auto-clear (it clears when the import finishes). Drives
-    /// `importProgress` (nil at rest). Monochrome / single-accent — a white spinner + white label, no colour-coding.
+    /// `importProgress` (nil at rest). Monochrome / single-accent — a white spinner + grey (frosted-surface) label,
+    /// no colour-coding.
     private func importProgressView(done: Int, total: Int) -> some View {
         VStack {
             HStack(spacing: 10) {
@@ -1485,7 +1490,8 @@ struct LightTableView: View {
                 // "Importing 1 of N…" during a resolve that ends up blocked.
                 Text(done == 0 ? "Preparing…" : "Importing \(done) of \(total)…")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white)
+                    // Grey, not white: frosted `.ultraThinMaterial` surface — grey-on-frosted / white-on-solid.
+                    .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
             .padding(.horizontal, 18).padding(.vertical, 12)
@@ -2915,21 +2921,25 @@ struct LightTableView: View {
 
     private var emptyState: some View {
         VStack(spacing: 16) {
-            Image(systemName: "checkmark.seal.fill").font(.largeTitle).foregroundStyle(.white.opacity(0.8))
-            Text("Nothing left on the table").foregroundStyle(.white.opacity(0.8))
+            // Grey, not white: the empty state sits directly on the frosted viewfinder backdrop (a
+            // transparent surface, no solid panel) — grey-on-frosted / white-on-solid.
+            Image(systemName: "checkmark.seal.fill").font(.largeTitle).foregroundStyle(.secondary)
+            Text("Nothing left on the table").foregroundStyle(.secondary)
             // MODE B — the on-glass IMPORT CTA. An empty table is exactly when a school wants to pull in a batch
             // of externally-taken photos, so the import affordance lives right on the empty surface (the SAME
             // action the card's Import tool runs — both set `showingImportSource`). Monochrome / single-accent:
-            // a hollow white-stroked capsule with an SF Symbol + label, no colour-coding (the app-UI rule).
+            // a hollow grey-stroked capsule with an SF Symbol + label, no colour-coding (the app-UI rule).
             Button {
                 Haptics.tap()
                 showingImportSource = true
             } label: {
                 Label("Import photos", systemImage: "tray.and.arrow.down")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white)
+                    // Grey, not white: hollow capsule over the frosted backdrop — grey-on-frosted /
+                    // white-on-solid. Stroke toned to match so the affordance reads as one grey unit.
+                    .foregroundStyle(.secondary)
                     .padding(.horizontal, 18).padding(.vertical, 10)
-                    .overlay(Capsule().stroke(.white.opacity(0.9), lineWidth: 1.5))
+                    .overlay(Capsule().stroke(.secondary.opacity(0.9), lineWidth: 1.5))
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("lighttable.empty.import")
