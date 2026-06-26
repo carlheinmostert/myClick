@@ -28,15 +28,23 @@ struct TeleportSimRig: View {
     private let thumb: CGImage
     private let frame: LightTableFrame
     @State private var fired = false
+    @State private var lastRect: CGRect?   // the latest captured strip-photo rect (frozen onto the teleport)
+
+    // STABLE ids (build 902 fix): the SwiftUI View struct re-inits frequently, so `let x = UUID()` would mint a
+    // NEW id every init — the armed set (keyed by the FIRST struct's id) would then never match the CURRENT
+    // struct's id and a Click lane would read as un-armed. Fixed constants keep clickID + frame id stable across
+    // re-inits so multi-arm is real. (The real LightTableView uses stable session frames — this is rig-only.)
+    private static let fixedClickID = UUID(uuidString: "0000C71C-0000-0000-0000-0000000000C1")!
+    private static let fixedFrameID = UUID(uuidString: "0000F4A3-0000-0000-0000-0000000000F1")!
 
     init() {
-        let cid = UUID()
+        let cid = Self.fixedClickID
         let t = DeviceShapedImage.portrait()
         let fail = Self.failMode
         let box = Outcome()
         self.clickID = cid
         self.thumb = t
-        self.frame = LightTableFrame(id: UUID(), thumbnail: t, contributingClickIDs: [cid])
+        self.frame = LightTableFrame(id: Self.fixedFrameID, thumbnail: t, contributingClickIDs: [cid])
         _outcome = StateObject(wrappedValue: box)
         _model = StateObject(wrappedValue: LightTablePublishModel(
             relay: MockStreamRelayApiClient(),
@@ -60,20 +68,24 @@ struct TeleportSimRig: View {
 
                 let photoW: CGFloat = 240, photoH: CGFloat = 333
                 let photoRect = CGRect(x: (geo.size.width - photoW) / 2, y: 90, width: photoW, height: photoH)
-                // The seeded "strip photo": reports its rect as the teleport `stripPhotoRect`. Hidden while
-                // consuming (flick→outcome) and removed when consumed (success), like the real negative.
-                if !outcome.consumed {
+                // The seeded "strip photo". OPTIMISTIC REMOVAL (build 902): it is REMOVED from the view the
+                // instant we flick (`consuming`), exactly like the real strip negative leaving the strip; it
+                // stays gone on success, and RETURNS on failure (`consuming` cleared, `consumed` false). The
+                // drain reads the FROZEN rect we snapshot at flick, so it survives the removal.
+                if !outcome.consuming && !outcome.consumed {
                     Image(decorative: thumb, scale: 1, orientation: .up)
                         .resizable().scaledToFill()
                         .frame(width: photoW, height: photoH)
                         .clipped()
                         .position(x: photoRect.midX, y: photoRect.midY)
-                        .opacity((model.teleport != nil || outcome.consuming) ? 0 : 1)
                         .background {
                             GeometryReader { g in
                                 let f = g.frame(in: .named(LightTableView.teleportSpace))
-                                Color.clear.preference(key: TeleportGeometryKey.self,
-                                                       value: TeleportGeometry(stripPhotoRect: f))
+                                Color.clear
+                                    .onAppear { lastRect = f }
+                                    .onChange(of: f) { _, nf in lastRect = nf }
+                                    .preference(key: TeleportGeometryKey.self,
+                                                value: TeleportGeometry(stripPhotoRect: f))
                             }
                             .frame(width: photoW, height: photoH)
                             .position(x: photoRect.midX, y: photoRect.midY)
@@ -113,8 +125,8 @@ struct TeleportSimRig: View {
             model.toggleArm(clickID, for: frame)
             model.toggleArm(model.myPhotosID, for: frame)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                outcome.consuming = true             // mirror the host's consumingFrameIDs hide
-                _ = model.flickPublish(frame)
+                outcome.consuming = true             // OPTIMISTIC: the photo leaves the view immediately
+                _ = model.flickPublish(frame, photoRect: lastRect)   // freeze the rect so the drain survives
             }
         }
     }

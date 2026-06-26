@@ -32,19 +32,9 @@ struct PublishBandRack: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Build 901: the "STREAMS" header is BLACK (Carl) — a LOCAL header rather than the shared
-            // `SectionLabel` (which hardcodes a faint grey and is used by the StreamingUI demo too, so it's left
-            // untouched). Same type/tracking as SectionLabel; only the colour differs. Lane names + chips stay.
-            HStack {
-                Text("STREAMS").font(StreamingTheme.Fonts.label()).tracking(1)
-                    .foregroundStyle(Color.black)
-                Spacer()
-                Text("toggle to arm · flick photo down to publish")
-                    .font(StreamingTheme.Fonts.caption(10)).foregroundStyle(Color.black)
-            }
-            .padding(.horizontal, 12).padding(.bottom, 6)
-
             // OPEN LANES: zero spacing, a hairline divider between each. Full-bleed, edge to edge.
+            // Build 902: the "STREAMS" header moved to the BOTTOM of the panel (below the lanes) — so the first
+            // lane starts close to the panel's top edge (the top inset is tightened to match).
             let bands = model.validBands(for: frame)
             VStack(spacing: 0) {
                 ForEach(Array(bands.enumerated()), id: \.element.id) { index, band in
@@ -58,6 +48,10 @@ struct PublishBandRack: View {
                         pulseTick: model.rejectionPulse,
                         glyphs: model.flowing[band.id] ?? [],
                         coverage: coverageCount(band),
+                        // Build 902: the live teleport (start + duration) so the IN-LANE glyph reconstitutes
+                        // bottom-up itself, lock-synced to the drain off the SAME clock — ONE render site, no
+                        // overlay clone, no post-teleport pop-in, no vertical snap. nil when not teleporting.
+                        teleport: model.teleport,
                         thumbnail: thumbnail,
                         onArmToggle: {
                             withAnimation(.easeInOut(duration: 0.12)) { model.toggleArm(band.id, for: frame) }
@@ -84,8 +78,22 @@ struct PublishBandRack: View {
                 .padding(.horizontal, 12).frame(height: 34)
                 .accessibilityIdentifier("lt-publish-band-noclick")
             }
+
+            // Build 902: the "STREAMS" header is now the panel's LAST row (below the lanes incl. Apple Photos).
+            // BLACK (Carl) — a LOCAL header, not the shared `SectionLabel` (which hardcodes faint grey + is used
+            // by the StreamingUI demo, left untouched). Same type/tracking; only the colour + position differ.
+            HStack {
+                Text("STREAMS").font(StreamingTheme.Fonts.label()).tracking(1)
+                    .foregroundStyle(Color.black)
+                Spacer()
+                Text("toggle to arm · flick photo down to publish")
+                    .font(StreamingTheme.Fonts.caption(10)).foregroundStyle(Color.black)
+            }
+            .padding(.horizontal, 12).padding(.top, 6)
         }
-        .padding(.top, 7).padding(.bottom, 8)
+        // Build 902: TIGHTER TOP inset (the header left the top) so the first lane sits close to the panel's
+        // top edge; the bottom padding stays clear of the home indicator.
+        .padding(.top, 3).padding(.bottom, 8)
         .frame(maxWidth: .infinity)
         .background(.ultraThinMaterial)
         .overlay(Rectangle().fill(StreamingTheme.Palette.hairline).frame(height: 1), alignment: .top)
@@ -122,6 +130,10 @@ private struct PublishBand: View {
     let pulseTick: Int
     let glyphs: [LightTableFlowingGlyph]
     let coverage: Int
+    /// Build 902: the active teleport (nil when none). A glyph in THIS lane that is still `teleporting` renders
+    /// its bottom-up reconstitution HERE (the single render site), lock-synced to the drain off this teleport's
+    /// clock. The SAME glyph then renders normally (border/chase) once the teleport completes — no handoff move.
+    let teleport: LightTableTeleport?
     let thumbnail: (UUID) -> CGImage?
     let onArmToggle: () -> Void
     let onCatch: (LightTableFlowingGlyph) -> Void
@@ -183,34 +195,43 @@ private struct PublishBand: View {
             }
             .padding(.horizontal, PublishMetrics.lanePadH)
 
-            // (3) The per-photo upload glyph rides on TOP. Build 898: it now ENTERS at the lane MIDDLE (the
-            //     teleporter reconstitutes it there), SITS there through sealing / uploading / chasing — the
-            //     border-trace + chase comet are on the glyph's own border, so they read in place — and on
-            //     DELIVERED flows off to the right edge as it departs. A TELEPORTING glyph is drawn by the
-            //     teleport overlay, so it is SKIPPED here until the teleport completes.
+            // (3) The per-photo glyph — THE SINGLE RENDER SITE (build 902). EVERY armed lane draws its own
+            //     glyph here at the lane's TRUE center (x = width/2, y = height/2). While `teleporting`, it draws
+            //     the BOTTOM-UP RECONSTITUTION itself, reading the live teleport `p` (lock-synced to the drain
+            //     off the SAME clock) — so all armed lanes reconstitute SIMULTANEOUSLY, centered, exactly one
+            //     each. The SAME glyph then renders normally (border-trace / chase) at the SAME center once the
+            //     teleport completes — no handoff move, no clone, no vertical snap. The overlay no longer draws
+            //     any reconstitution (that was the second clone).
             GeometryReader { ch in
                 let half = PublishMetrics.glyph / 2
-                // Build 900: the TRUE horizontal centre of the full-bleed lane (≈ screen-width/2). This MUST
-                // equal the overlay's per-lane reconstitution x (the lane frame's `midX` in teleportSpace) so
-                // the teleport→in-lane handoff is pixel-continuous and there is never a doubled glyph. The
-                // glyph floats above the Matrix flow here, clear of the name on the left.
                 let midX = ch.size.width / 2
+                let midY = ch.size.height / 2
                 let endX = max(midX, ch.size.width - PublishMetrics.lanePadH - half)
-                ForEach(glyphs.filter { !$0.teleporting }) { g in
-                    // Sit at the middle until delivered; on delivery glide off to the right as it departs.
-                    let x = g.phase == .delivered ? endX : midX
-                    RiverGlyph(image: thumbnail(g.frameID),
-                               progress: g.progress,
-                               failed: g.phase == .failed,
-                               // Build 897: the SEALING phase chases the SAME comet as awaiting-ack, so the
-                               // glyph is never static while the off-main seal runs.
-                               chasing: g.phase == .chasing || g.phase == .sealing,
-                               side: PublishMetrics.glyph,
-                               onCatch: { onCatch(g) })
-                        .position(x: x, y: ch.size.height / 2)
-                        // Ease the border fill between real progress callbacks; glide on departure. Frozen on fail.
-                        .animation(g.phase == .failed ? nil : .easeInOut(duration: 0.3), value: x)
-                        .animation(g.phase == .failed ? nil : .linear(duration: 0.18), value: g.progress)
+                ForEach(glyphs) { g in
+                    if g.teleporting, let teleport {
+                        // Bottom-up reconstitution at the lane center, lock-synced to the drain (live `p`).
+                        TimelineView(.animation) { timeline in
+                            let now = timeline.date.timeIntervalSinceReferenceDate
+                            let p = min(max((now - teleport.startedAt) / teleport.duration, 0), 1)
+                            ReconstitutingGlyph(image: thumbnail(g.frameID), reveal: CGFloat(p),
+                                                side: PublishMetrics.glyph)
+                                .position(x: midX, y: midY)
+                        }
+                    } else {
+                        // Normal phase: sit at the center until delivered; on delivery glide off to the right.
+                        let x = g.phase == .delivered ? endX : midX
+                        RiverGlyph(image: thumbnail(g.frameID),
+                                   progress: g.progress,
+                                   failed: g.phase == .failed,
+                                   // Build 897: SEALING chases the SAME comet as awaiting-ack (never static).
+                                   chasing: g.phase == .chasing || g.phase == .sealing,
+                                   side: PublishMetrics.glyph,
+                                   onCatch: { onCatch(g) })
+                            .position(x: x, y: midY)
+                            // Ease the border between real progress callbacks; glide on departure. Frozen on fail.
+                            .animation(g.phase == .failed ? nil : .easeInOut(duration: 0.3), value: x)
+                            .animation(g.phase == .failed ? nil : .linear(duration: 0.18), value: g.progress)
+                    }
                 }
             }
         }
@@ -277,6 +298,62 @@ private struct MonochromeToggle: View {
         .onTapGesture { onToggle() }
         .accessibilityLabel("Arm")
         .accessibilityValue(isOn ? "on" : "off")
+    }
+}
+
+// MARK: - ReconstitutingGlyph — the bottom-up teleport reveal of the destination glyph (build 902)
+//
+// THE SINGLE in-lane render of a glyph WHILE it is teleporting in: the destination thumbnail revealed from its
+// BOTTOM up to fraction `reveal` (lock-synced to the photo's drain via the shared teleport `p`), with a bright
+// scan line at the fill front + faint forming-glyphs above it. Sits at the lane center exactly where the same
+// glyph then renders normally (RiverGlyph) once the teleport completes — so there is NO position jump and NO
+// clone (the overlay no longer draws any reconstitution).
+private struct ReconstitutingGlyph: View {
+    let image: CGImage?
+    /// 0 = nothing rebuilt yet; 1 = fully formed. Drives the bottom-up clip.
+    let reveal: CGFloat
+    let side: CGFloat
+    private static let corner: CGFloat = 6
+    private static let cell: CGFloat = 12
+    private static let alphabet = Array("01ｱｲｳｴｵｶｷｸﾊﾋﾌ7F3A")
+
+    var body: some View {
+        TimelineView(.animation) { timeline in
+            Canvas { ctx, size in
+                let r = max(0, min(1, reveal))
+                let rect = CGRect(x: 0, y: 0, width: size.width, height: size.height)
+                let fillH = size.height * r
+                let frontY = size.height - fillH
+                // The revealed (solid) bottom fraction of the real thumbnail, clipped bottom-up.
+                if let image, fillH > 0.5 {
+                    let revealed = CGRect(x: 0, y: frontY, width: size.width, height: fillH)
+                    ctx.drawLayer { layer in
+                        layer.clip(to: Path(roundedRect: revealed, cornerRadius: Self.corner * min(1, r)))
+                        layer.draw(Image(decorative: image, scale: 1, orientation: .up), in: rect)
+                    }
+                    // Bright scan line at the fill front.
+                    var scan = Path()
+                    scan.move(to: CGPoint(x: 0, y: frontY))
+                    scan.addLine(to: CGPoint(x: size.width, y: frontY))
+                    ctx.stroke(scan, with: .color(.white.opacity(0.95)), lineWidth: 1.5)
+                }
+                // Faint forming-glyphs ABOVE the fill front (the part not yet solid).
+                let now = timeline.date.timeIntervalSinceReferenceDate
+                let resolved: [GraphicsContext.ResolvedText] = Self.alphabet.map {
+                    ctx.resolve(Text(String($0)).font(.system(size: 10, design: .monospaced)).foregroundColor(.white))
+                }
+                var yy = frontY - Self.cell / 2
+                var k = 0
+                while yy > 0 {
+                    let mut = Int(now * 9) + k * 7
+                    ctx.opacity = 0.3
+                    ctx.draw(resolved[abs(mut) % resolved.count], at: CGPoint(x: size.width / 2, y: yy), anchor: .center)
+                    yy -= Self.cell; k += 1
+                }
+                ctx.opacity = 1
+            }
+        }
+        .frame(width: side, height: side)
     }
 }
 

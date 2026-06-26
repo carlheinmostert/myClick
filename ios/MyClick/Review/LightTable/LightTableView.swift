@@ -126,12 +126,15 @@ struct LightTableView: View {
 
     /// The frame currently open in the full-screen inspect overlay; nil at rest (on the table).
     @State private var inspecting: LightTableFrame?
-    /// Build 901: frames that have been flicked-to-publish and are AWAITING the delivery outcome. The real
-    /// strip negative stays HIDDEN for these (the teleport consumed it visually) until the outcome resolves:
-    /// on success the frame is removed (consumed); on failure it is restored (dropped from this set → un-hid).
-    /// This keeps the photo hidden continuously from flick → outcome, with no re-appear flicker between the
-    /// teleport ending and the (possibly later) real server-ack.
+    /// Build 901/902: frames flicked-to-publish, OPTIMISTICALLY removed from the strip (via `requestShred`,
+    /// which hides them from `negativeFrames` WITHOUT shredding the original), awaiting the delivery outcome.
+    /// On success → `confirmShred` (now safe to crypto-shred). On failure → `cancelShred` (the frame RETURNS to
+    /// the strip; the original was never destroyed). HARD INVARIANT: the irreversible shred waits for confirmed
+    /// delivery to ALL armed destinations; only the VIEW removal is immediate (so swiping isn't blocked).
     @State private var consumingFrameIDs: Set<UUID> = []
+    /// Build 902: the latest captured strip-photo rect (in `teleportSpace`), snapshotted onto a teleport at
+    /// flick so the drain survives the immediate removal of the frame. Updated by the geometry preference.
+    @State private var lastStripPhotoRect: CGRect?
     /// AH16 — the manual mask to select when the loupe opens, so the loupe shows it with its dashed outline +
     /// handles. AH34b made strip placement STAY ON THE STRIP (no auto-open-the-loupe), so this is now always nil
     /// in practice — but the plumbing to `LightTableInspectEditor.initialSelection` is kept so a future caller can
@@ -1228,6 +1231,11 @@ struct LightTableView: View {
             // teleport overlay above, so the captured strip-photo rect + lane middles + the overlay all share
             // ONE basis (the screen). The reporters measure `.frame(in: .named(teleportSpace))` against this.
             .coordinateSpace(name: Self.teleportSpace)
+            // Build 902: keep the latest captured strip-photo rect so a flick can FREEZE it onto the teleport
+            // (the frame is optimistically removed from the strip on flick, so the live rect vanishes at once).
+            .onPreferenceChange(TeleportGeometryKey.self) { geo in
+                if let r = geo.stripPhotoRect { lastStripPhotoRect = r }
+            }
             // The old always-on status strip is GONE (item A): the mic / manual-obscure / face-markers
             // indicators now live on the merged toolbar (`FloatingToolPill`, the genuinely-outermost overlay
             // below), where each glyph is BOTH the live state read AND a one-tap shortcut — fed from the same
@@ -1377,13 +1385,12 @@ struct LightTableView: View {
         let isLineSource = (frame.id == lineFlightID)
         let lineID: LineMatchID = isLineSource ? .flight(frame.id) : .parked(frame.id)
 
-        // Build 899: while THIS frame is teleporting, hide the real strip negative so the teleport overlay's
-        // draining photo (drawn at the captured rect, full size, in place) is the only copy — no double image.
-        // Build 901: ALSO stay hidden while AWAITING the delivery outcome (`consumingFrameIDs`), so the photo
-        // never re-appears between the teleport ending and the (possibly later) real server-ack — on success
-        // it is removed, on failure it is restored (dropped from the set → un-hid here).
+        // Build 899/902: hide the real strip negative while THIS frame is teleporting, so the overlay's
+        // draining photo is the only copy. Under optimistic removal (build 902) a flicked frame also leaves
+        // `negativeFrames` immediately (`requestShred`), so this is normally moot for the publish path — it
+        // stays as a belt-and-braces guard for the instant between the model arming the teleport and the
+        // session dropping the frame from the strip.
         let teleportingThisFrame = (publishHost.model?.teleport?.frameID == frame.id)
-            || consumingFrameIDs.contains(frame.id)
 
         plate(frame, at: index)
             .frame(width: plateSize.width, height: plateSize.height)
@@ -2658,30 +2665,32 @@ struct LightTableView: View {
         guard let f = current, let model = publishHost.model else { springBackVertical(); return }
         // INV-1: dispatch to the CURRENT sticky armed set; never re-derive arming at flick time (that bug
         // wiped the manual arm). The centred frame is already tracked via paging (onAppear / currentIndex).
-        // ARMED (returns true) → the model starts the build-898 TELEPORT + the relay/seal Tasks, and the frame
-        // is now CONSUMED-PENDING (build 901): it stays hidden until the delivery outcome lands —
-        // `consumePublishedFrame` removes it on success / restores it on failure. UNARMED (false) → fail-loud
-        // inside the model; the photo stays put. The plate springs back either way (the teleport's
-        // draining-photo visual is the overlay's job, independent of the plate).
-        let armed = model.flickPublish(f)
-        if armed { consumingFrameIDs.insert(f.id) }   // hide the negative until the real outcome resolves
+        // Build 902 — OPTIMISTIC REMOVAL. ARMED (returns true) → the model starts the teleport (with the photo
+        // rect FROZEN from `lastStripPhotoRect`, so the drain survives the removal) + the relay/seal Tasks, and
+        // the frame is REMOVED FROM THE STRIP IMMEDIATELY (`requestShred`: it leaves `negativeFrames` without
+        // shredding the original) so the user can keep swiping. The irreversible crypto-shred is DEFERRED to
+        // the delivery outcome — `consumePublishedFrame` confirms it on success / cancels it (frame RETURNS) on
+        // failure. UNARMED (false) → fail-loud inside the model; the photo stays put.
+        let armed = model.flickPublish(f, photoRect: lastStripPhotoRect)
+        if armed {
+            consumingFrameIDs.insert(f.id)
+            session.requestShred(f.id)   // optimistic: leaves the strip NOW; original NOT yet shredded
+        }
         springBackVertical()
     }
 
-    /// Build 901: the per-frame publish OUTCOME landed (ALL armed destinations resolved). On SUCCESS the frame
-    /// is CONSUMED — removed from the table via the SAME crash-safe crypto-shred path develop uses (ADR-0008),
-    /// so it doesn't reappear on reload. On FAILURE it is RESTORED — dropped from `consumingFrameIDs`, which
-    /// un-hides the real negative so the user can retry. HARD INVARIANT: a frame is removed ONLY on success
-    /// (delivery to every armed destination) — never gone-from-table-and-undelivered.
+    /// Build 901/902: the per-frame publish OUTCOME landed (ALL armed destinations resolved). The frame was
+    /// already optimistically removed from the strip on flick (original NOT shredded). On SUCCESS the original
+    /// is now safely CRYPTO-SHRED + the frame dropped permanently (`confirmShred`). On FAILURE the frame is
+    /// RESTORED to the strip (`cancelShred` — the original was never destroyed). HARD INVARIANT: the
+    /// irreversible shred happens ONLY after confirmed delivery to every armed destination.
     private func consumePublishedFrame(_ frameID: UUID, success: Bool) {
         guard consumingFrameIDs.contains(frameID) else { return }
+        consumingFrameIDs.remove(frameID)
         if success {
-            // Consume: crypto-shred the original + drop the frame (the develop/keep removal path, ADR-0008).
-            try? session.confirmShred(frameID)
-            consumingFrameIDs.remove(frameID)
+            try? session.confirmShred(frameID)   // delivered → now safe to crypto-shred the original (ADR-0008)
         } else {
-            // Restore: keep the photo on the table for a retry (un-hide the real negative).
-            consumingFrameIDs.remove(frameID)
+            session.cancelShred(frameID)          // failed → the photo RETURNS to the strip; original intact
         }
     }
 
@@ -3434,9 +3443,10 @@ struct TeleportRootOverlay: View {
 
     var body: some View {
         let img = thumbnail(teleport.frameID)
-        // The REAL strip photo rect (in teleportSpace) + the target lane middles. Nothing draws until the
-        // strip rect is captured (one layout pass), and only into lanes we have a captured middle for.
-        let photo = geometry.stripPhotoRect
+        // Build 902: the DRAIN reads the FROZEN photo rect snapshotted at flick (the frame is optimistically
+        // removed from the strip on flick, so the live preference rect is already gone) — falling back to the
+        // live capture only if no snapshot was taken. The target lane middles still come live from the lanes.
+        let photo = teleport.frozenPhotoRect ?? geometry.stripPhotoRect
         let targets: [CGPoint] = teleport.targetBandIDs.compactMap { geometry.laneMiddles[$0] }
 
         TimelineView(.animation) { timeline in
@@ -3496,33 +3506,11 @@ struct TeleportRootOverlay: View {
                         }
                         ctx.opacity = 1
                     }
-
-                    // (3) RECONSTITUTE — the destination glyph rebuilds BOTTOM-UP at the lane middle to fraction p.
-                    let gRect = CGRect(x: target.x - Self.glyph / 2, y: target.y - Self.glyph / 2,
-                                       width: Self.glyph, height: Self.glyph)
-                    let fillH = Self.glyph * CGFloat(p)
-                    if let img, fillH > 0.5 {
-                        let revealed = CGRect(x: gRect.minX, y: gRect.maxY - fillH, width: Self.glyph, height: fillH)
-                        ctx.drawLayer { layer in
-                            layer.clip(to: Path(roundedRect: revealed, cornerRadius: 6 * min(1, p)))
-                            layer.draw(Image(decorative: img, scale: 1, orientation: .up), in: gRect)
-                        }
-                        var scan = Path()
-                        let fy = gRect.maxY - fillH
-                        scan.move(to: CGPoint(x: gRect.minX, y: fy))
-                        scan.addLine(to: CGPoint(x: gRect.maxX, y: fy))
-                        ctx.stroke(scan, with: .color(.white.opacity(Self.scanBright)), lineWidth: 1.5)
-                        let aboveTop = gRect.minY
-                        var yy = fy - Self.cell
-                        var ki = 0
-                        while yy > aboveTop {
-                            let mut = Int(now * 9) + ki * 7
-                            ctx.opacity = 0.28
-                            ctx.draw(resolved[abs(mut) % resolved.count], at: CGPoint(x: gRect.midX, y: yy), anchor: .center)
-                            yy -= Self.cell; ki += 1
-                        }
-                        ctx.opacity = 1
-                    }
+                    // Build 902: the RECONSTITUTION is NO LONGER drawn here. The in-lane glyph (PublishBand's
+                    // `ReconstitutingGlyph`) is the SINGLE render of the destination glyph — it rebuilds
+                    // bottom-up at this exact lane center (where the channel above pours to), lock-synced off
+                    // the same teleport clock, in EVERY armed lane simultaneously. Removing the overlay copy
+                    // kills the second clone, the post-teleport pop-in, and the vertical-snap-on-handoff.
                 }
             }
         }

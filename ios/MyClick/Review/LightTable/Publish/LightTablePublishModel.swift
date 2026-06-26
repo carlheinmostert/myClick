@@ -246,7 +246,9 @@ final class LightTablePublishModel: ObservableObject {
     /// the photo back. Click bands publish through the relay (real upload, real progress); the My Photos band
     /// routes through the leak-boundary save. A multi-band flick shares ONE idempotency batch (PROTOCOL §11.14).
     @discardableResult
-    func flickPublish(_ frame: LightTableFrame) -> Bool {
+    func flickPublish(_ frame: LightTableFrame, photoRect: CGRect? = nil) -> Bool {
+        // `photoRect` (build 902): the flicked photo's on-screen rect, snapshotted by the host at flick time —
+        // frozen onto the teleport so the DRAIN survives the OPTIMISTIC removal of the frame from the strip.
         // The valid targets for THIS photo, in band order. NEVER recompute arming here — just intersect the
         // sticky armed set with what this photo can actually receive (the INV-1 flick-time-wipe fix).
         let validClickTargets: [UUID] = frame.contributingClickIDs.filter { armedClicks.contains($0) }
@@ -291,7 +293,7 @@ final class LightTablePublishModel: ObservableObject {
         // the bottom-up reconstitution of the glyph there. Targets = every armed destination (Click lanes +
         // My Photos if armed). At p==1 the glyphs flip non-teleporting and take over in their lanes.
         let targets = validClickTargets + (savesToPhotos ? [myPhotosID] : [])
-        startTeleport(frameID: frame.id, targetBandIDs: targets)
+        startTeleport(frameID: frame.id, targetBandIDs: targets, photoRect: photoRect)
         return true
     }
 
@@ -299,13 +301,14 @@ final class LightTablePublishModel: ObservableObject {
     /// and the per-lane bottom-up reconstitution read (lock-sync). At completion, clear the drive and flip
     /// every still-teleporting glyph for this frame to non-teleporting so it appears at its lane middle and
     /// picks up the live 897 phase. A NEW armed flick replaces an in-flight teleport (its glyphs are fresh).
-    private func startTeleport(frameID: UUID, targetBandIDs: [UUID]) {
+    private func startTeleport(frameID: UUID, targetBandIDs: [UUID], photoRect: CGRect?) {
         teleportTask?.cancel()
         // Build 901: stamp the wall-clock start so the overlay drives `p` LIVE off the TimelineView clock (the
         // sim showed the per-tick model drive did NOT animate the captured `p`). The task is now ONLY the
         // completion timer: wait the duration, fire `finishTeleport` (the single end-of-teleport source).
         teleport = LightTableTeleport(id: UUID(), frameID: frameID, targetBandIDs: targetBandIDs,
-                                      startedAt: CFAbsoluteTimeGetCurrent(), duration: teleportDuration, p: 0)
+                                      startedAt: CFAbsoluteTimeGetCurrent(), duration: teleportDuration,
+                                      frozenPhotoRect: photoRect, p: 0)
         teleportTask = Task { [weak self] in
             guard let self else { return }
             try? await Task.sleep(nanoseconds: UInt64(self.teleportDuration * 1_000_000_000))
@@ -669,6 +672,11 @@ struct LightTableTeleport: Equatable {
     /// `finishTeleport` at the end.
     let startedAt: TimeInterval
     let duration: TimeInterval
+    /// Build 902: the FROZEN on-screen rect of the flicked photo, snapshotted at flick time (in the host's
+    /// `teleportSpace`). Because the frame is OPTIMISTICALLY removed from the strip on flick (so swiping isn't
+    /// blocked), the live strip-photo-rect preference is gone immediately — so the DRAIN reads this frozen
+    /// snapshot instead. nil only if the host had no captured rect yet (the overlay then no-ops the drain).
+    let frozenPhotoRect: CGRect?
     /// Vestigial model-side mirror (kept for source compatibility); the overlay drives `p` off the clock now.
     var p: Double = 0
 }
