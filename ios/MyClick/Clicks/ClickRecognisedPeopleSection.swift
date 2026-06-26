@@ -156,7 +156,11 @@ struct ClickRecognisedPeopleSubscreen: View {
                 if case .loaded(let pendingRows) = pendingModel.state, !pendingRows.isEmpty {
                     Section {
                         ForEach(pendingRows, id: \.optinID) { row in
-                            PendingApprovalApprovalRow(model: pendingModel, row: row)
+                            // After Approve/Reject, reload BOTH lists so the person moves immediately:
+                            // `model` (the recognised list) picks the newly-approved person up, and
+                            // `pendingModel` drops the row + updates the shared attention-badge count.
+                            PendingApprovalApprovalRow(model: pendingModel, row: row,
+                                onChanged: { Task { await model.load(); await pendingModel.load() } })
                         }
                     } header: {
                         Text("Waiting for approval")

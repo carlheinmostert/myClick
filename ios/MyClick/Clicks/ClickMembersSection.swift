@@ -184,7 +184,15 @@ struct ClickMembersSubscreen: View {
             if viewerIsAdmin, case .loaded(let pendingRows) = pendingModel.state, !pendingRows.isEmpty {
                 Section {
                     ForEach(pendingRows) { member in
-                        PendingMemberApprovalRow(model: pendingModel, member: member, onChanged: onChanged)
+                        // After Approve/Reject, reload BOTH local lists so the member moves immediately:
+                        // `model` (the active members list) picks the newly-admitted member up, and
+                        // `pendingModel` drops the row + updates the shared attention-badge count. Then
+                        // propagate `onChanged` so the Click-detail count refreshes too.
+                        PendingMemberApprovalRow(model: pendingModel, member: member,
+                            onChanged: {
+                                Task { await model.load(); await pendingModel.load() }
+                                onChanged()
+                            })
                     }
                 } header: {
                     Text("Waiting to be let in")
