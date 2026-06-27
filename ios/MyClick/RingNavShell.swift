@@ -364,13 +364,14 @@ struct RingNavShell: View {
     private var lightTableReviewCount: Int { model.onTableCount }
 }
 
-// MARK: - PeanutHandle — the new edge handle (replaces EdgeHandle for this prototype)
+// MARK: - PeanutHandle — the edge handle (replaces EdgeHandle for this prototype)
 //
-// Two equal circles of radius R stacked VERTICALLY (centres 1.2·R apart) joined into a "peanut" whose left/right
-// waist is SMOOTHED with concave fillet arcs (radius ≈0.5·R) — a soft pinch ~0.85 of the lobe width, NOT a sharp
-// cusp. One continuous outline: a thin hairline stroke, filled with translucent neutral chrome that reads over
-// the live camera (monochrome, matching CameraStreamShell's EdgeHandle: ~black 0.34 fill + white 0.28 hairline,
-// white glyph).
+// SHAPE (founder's pick, replacing the peanut): a vertical HALF-ROUNDED TAB — a rounded rectangle W = 2R wide by
+// H = 3.2R tall, rounded (radius `cornerRadius` = 14pt) ONLY on the VISIBLE (inner) corners; the screen-edge
+// corners stay square so the tab sits flush against the edge. A thin hairline stroke, filled with translucent
+// neutral chrome that reads over the live camera (monochrome, matching CameraStreamShell's EdgeHandle: ~black
+// 0.34 fill + white 0.28 hairline, white glyph). The legacy `PeanutShape` (below) is retained for comparison but
+// no longer mounted.
 //
 // CONTENTS:
 //   - TOP lobe: an SF Symbol for the DESTINATION surface (camera = "camera", stream = "square.stack",
@@ -434,7 +435,11 @@ struct PeanutHandle: View {
     /// 0.3125·H / 0.6875·H lobe centres).
     static let lobeGapFactor: CGFloat = 1.2
     /// Waist fillet (concave smoothing) radius, as a multiple of R. ~0.5·R is a soft pinch, not a cusp.
+    /// (Retained for the legacy `PeanutShape`; the live handle is now the half-rounded tab below.)
     static let waistFilletFactor: CGFloat = 0.5
+    /// Corner radius of the half-rounded TAB (founder's pick, replacing the peanut). Only the VISIBLE (inner)
+    /// corners are rounded; the screen-edge corners stay square so the tab sits flush to the edge.
+    static let cornerRadius: CGFloat = 14
     /// Fill + hairline chrome (monochrome, matched to EdgeHandle).
     static let fillOpacity: Double = 0.34
     static let hairlineOpacity: Double = 0.28
@@ -485,22 +490,36 @@ struct PeanutHandle: View {
         // Toward the visible side = opposite of inward.
         return base - inwardSign * Self.contentNudgeX
     }
-    /// Glyph Y = 0.3125·H (top lobe centre) − 2pt up.
+    /// Glyph Y = 0.3125·H (top third) − 2pt up.
     private var glyphY: CGFloat { shapeHeight * 0.3125 + Self.glyphNudgeY }
-    /// Count Y = 0.6875·H (bottom lobe centre) + 2pt down.
+    /// Count Y = 0.6875·H (bottom third) + 2pt down.
     private var countY: CGFloat { shapeHeight * 0.6875 + Self.countNudgeY }
+
+    /// The half-rounded TAB outline: only the VISIBLE (inner) corners are rounded; the screen-edge corners stay
+    /// square so the tab tucks flush against the edge. Leading handle pushes off the LEFT, so its visible edge is
+    /// the RIGHT (round the trailing corners); trailing pushes off the RIGHT, so its visible edge is the LEFT
+    /// (round the leading corners). Mirror images, like the rest of the handle's geometry.
+    private func tabShape() -> UnevenRoundedRectangle {
+        let r = Self.cornerRadius
+        switch edge {
+        case .leading:   // tucks off LEFT -> visible (rounded) edge is the RIGHT
+            return UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: 0,
+                                          bottomTrailingRadius: r, topTrailingRadius: r,
+                                          style: .continuous)
+        case .trailing:  // tucks off RIGHT -> visible (rounded) edge is the LEFT
+            return UnevenRoundedRectangle(topLeadingRadius: r, bottomLeadingRadius: r,
+                                          bottomTrailingRadius: 0, topTrailingRadius: 0,
+                                          style: .continuous)
+        }
+    }
 
     var body: some View {
         Button(action: onTap) {
             ZStack(alignment: .topLeading) {
-                PeanutShape(lobeRadius: R,
-                            lobeGap: R * Self.lobeGapFactor,
-                            waistFillet: R * Self.waistFilletFactor)
+                tabShape()
                     .fill(Color.black.opacity(Self.fillOpacity))
                     .overlay(
-                        PeanutShape(lobeRadius: R,
-                                    lobeGap: R * Self.lobeGapFactor,
-                                    waistFillet: R * Self.waistFilletFactor)
+                        tabShape()
                             .stroke(Color.white.opacity(Self.hairlineOpacity), lineWidth: Self.hairlineWidth)
                     )
                     .frame(width: shapeWidth, height: shapeHeight)
@@ -522,10 +541,7 @@ struct PeanutHandle: View {
             // Push 45% of the handle off the screen edge — static, no dynamic glide.
             .offset(x: offEdgeShift)
             // Clip the off-screen part so it doesn't overdraw the neighbouring panel during a slide.
-            .contentShape(PeanutShape(lobeRadius: R,
-                                      lobeGap: R * Self.lobeGapFactor,
-                                      waistFillet: R * Self.waistFilletFactor)
-                .offset(x: offEdgeShift))
+            .contentShape(tabShape().offset(x: offEdgeShift))
         }
         .buttonStyle(.plain)
         // Anchor against the safe area so it re-resolves in both orientations, like the existing EdgeHandle. The
