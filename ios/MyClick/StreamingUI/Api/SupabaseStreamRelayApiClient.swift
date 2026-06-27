@@ -68,7 +68,11 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     /// On-device roster of the Clicks this account streams to/from. Injected so the live client can
     /// resolve Click facets (name, TTL, asymmetric, staff) WITHOUT the relay ever seeing a name — the
     /// relay is blind. The rig passes the same world the Mock vends, scoped to the live test account.
-    private let clickWorld: [StreamClick]
+    /// The Clicks this client reads/publishes against. SEEDED from the rig config (mock/launch-args), then —
+    /// in the live, account-driven path — REPLACED by the account's REAL streaming-enabled Clicks on the first
+    /// `subscribedClicks()` (so `listAllStreams`/`ttlDays` follow the real world, not the seed). `var` for that
+    /// one in-place swap.
+    private var clickWorld: [StreamClick]
     /// The capture pocket the Light Table publishes from (local, ADR-0006). Injected for the same reason.
     private let captureWorld: [StreamCapture]
     /// Resolver for a Click's CURRENT group-key-version id (the publish gate's `expected_*` arg). The
@@ -157,7 +161,37 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
     // MARK: Read-side scaffolding (resolved on-device; not relay RPCs)
 
-    public func subscribedClicks() async throws -> [StreamClick] { clickWorld }
+    public func subscribedClicks() async throws -> [StreamClick] {
+        // ACCOUNT-DRIVEN (live): the REAL streaming-enabled Clicks this account is a member of, sourced from
+        // `list_my_clicks` (migration 0016 + the `streaming_enabled` / `stream_ttl_days` columns from 0052) and
+        // names decrypted ON-DEVICE with the held group key (the relay never returns a readable name). This
+        // replaces the launch-arg/mock `clickWorld` seed so the ring's Stream shows the user's real received
+        // photos — `listStream` then gates entitlement server-side per Click. The result is cached into
+        // `clickWorld` so `listAllStreams` + `ttlDays` follow the same real world.
+        //
+        // The fallback (no crypto — the camera-less mock world) keeps returning the seeded `clickWorld`, so the
+        // dev chooser / sim rigs are unchanged.
+        guard let crypto else { return clickWorld }
+        let rows = try await Backend.api.listMyClicks()
+        var out: [StreamClick] = []
+        for row in rows where row.streamingEnabled {
+            // Decrypt the Click name on-device (the exact pattern the Clicks list uses); fall back to the
+            // member-only legacy plaintext, then to an id stub — never a blank.
+            let bytes = row.nameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
+            let decrypted = try? await crypto.openClickName(bytes, forClick: row.clickID)
+            let name = decrypted ?? row.namePlaintextForBackfill ?? String(row.clickID.uuidString.prefix(8))
+            out.append(StreamClick(id: row.clickID,
+                                   name: name,
+                                   streamingEnabled: true,
+                                   streamTTLDays: row.streamTtlDays,
+                                   // Receive-side defaults; the asymmetric/staff flags only gate the publish
+                                   // "Everything" scope, wired with the publish side in a follow-up.
+                                   isAsymmetric: false,
+                                   viewerIsStaff: row.isAdmin || row.canCapture))
+        }
+        clickWorld = out
+        return out
+    }
     public func lightTableCaptures() async throws -> [StreamCapture] { captureWorld }
 
     // MARK: Publish — publish_stream_blob
