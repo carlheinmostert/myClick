@@ -256,6 +256,62 @@ final class BackendRosterProviderTests: XCTestCase {
         XCTAssertEqual(result.person?.id, personA)
     }
 
+    // MARK: - (1b) OwnerFamilyRoster — reinstall capture rebuild (#473 captures half)
+    //
+    // The owner's "My Family" list rebuilds each family person's CAPTURES from the server after a
+    // reinstall, reusing the SAME decrypt seam + the SAME `reconstruct` the recognition union uses. These
+    // assert the family-Click resolution, the real-capture reconstruction, and the fail-soft contract.
+
+    /// A `.family` MyClickRow (the resolution target). `clickRow` hardcodes `.peer`, so this is its
+    /// family-category sibling — only the union-irrelevant `category` differs.
+    private func familyClickRow(_ id: UUID, state: MembershipState = .active) -> MyClickRow {
+        MyClickRow(clickID: id, nameCiphertextBase64: nil, nameNeedsBackfill: false, category: .family,
+                   canCapture: true, isAdmin: true, state: state, memberCount: 1)
+    }
+
+    func test_ownerFamilyRoster_rebuildsCapturesFromFamilyClick() async {
+        let family = UUID(), peer = UUID()
+        let personA = UUID(), personB = UUID()
+        let a0 = blob(seed: 1), a1 = blob(seed: 2), b0 = blob(seed: 3)
+        // Two entitled Clicks; only the FAMILY one is the source. The peer Click decrypts to a different
+        // person who must NOT appear — resolution must pick the family Click, not "any decryptable Click".
+        let result = await OwnerFamilyRoster.reconstructedFamilyPersons(
+            memberships: FakeMemberships([familyClickRow(family), clickRow(peer, name: "Peers")]),
+            crypto: FakeDecrypt(perClick: [
+                family: .success([personA: [a0, a1], personB: [b0]]),
+                peer: .success([UUID(): [blob(seed: 9)]]),
+            ]))
+        XCTAssertEqual(Set(result.keys), [personA, personB])
+        XCTAssertEqual(result[personA]?.captures.count, 2)   // real count rebuilt from the blobs
+        XCTAssertEqual(result[personB]?.captures.count, 1)
+    }
+
+    func test_ownerFamilyRoster_noFamilyClick_returnsEmpty() async {
+        // A school-/peer-only account has no `.family` Click → nothing to rebuild → empty (fail-soft).
+        let result = await OwnerFamilyRoster.reconstructedFamilyPersons(
+            memberships: FakeMemberships([clickRow(UUID(), name: "Peers")]),
+            crypto: FakeDecrypt(result: .success([UUID(): [blob(seed: 1)]])))
+        XCTAssertTrue(result.isEmpty)
+    }
+
+    func test_ownerFamilyRoster_decryptFails_returnsEmpty_failSoft() async {
+        // The family Click resolves but its roster won't decrypt → empty map (the caller keeps the
+        // cloud-only synced state for those persons; never a crash, never a wrong identity).
+        let family = UUID()
+        let result = await OwnerFamilyRoster.reconstructedFamilyPersons(
+            memberships: FakeMemberships([familyClickRow(family)]),
+            crypto: FakeDecrypt(perClick: [family: .failure(FakeDecrypt.DecryptFailed())]))
+        XCTAssertTrue(result.isEmpty)
+    }
+
+    func test_ownerFamilyRoster_membershipReadFails_returnsEmpty_failSoft() async {
+        // The membership read throws (transport fault) → empty map, fail-soft.
+        let result = await OwnerFamilyRoster.reconstructedFamilyPersons(
+            memberships: FakeMemberships(failure: FakeMemberships.ListFailed()),
+            crypto: FakeDecrypt(result: .success([:])))
+        XCTAssertTrue(result.isEmpty)
+    }
+
     // MARK: - (2) the union: N Clicks, de-dup, drop-failing, contributing set
 
     /// A person opted into TWO applicable Clicks appears ONCE in the union (de-dup by personID), and the
