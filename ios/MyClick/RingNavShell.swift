@@ -117,18 +117,28 @@ struct RingNavShell: View {
         // tracks rotation) and the whole layer is clipped so a parked surface can never peek over the camera.
         ViewfinderView(model: model, queue: queue, settings: settings)
             .overlay {
-                ZStack {
-                    streamPanel
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .offset(x: overlayOffset(for: .stream, screenW: UIScreen.main.bounds.width))
-                    lightTablePanel
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .offset(x: overlayOffset(for: .lightTable, screenW: UIScreen.main.bounds.width))
+                // At REST on the camera, the overlay is ONLY the small edge handles — nothing full-bleed composites
+                // with the camera, so it stays byte-identical to the clean bare-body full-bleed (build 946). The
+                // heavy Stream / Light Table surfaces carry their OWN ignoresSafeArea geometry that bleeds into the
+                // camera (letterbox + a right sliver) merely by being mounted; so they mount ONLY when in play — on
+                // a surface or mid-drag — where a surface is covering the camera anyway. In play they slide over,
+                // parked off-screen by the live UIScreen width and clipped.
+                if surface == .camera && dragTranslation == 0 {
+                    edgeAffordances
+                } else {
+                    ZStack {
+                        streamPanel
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .offset(x: overlayOffset(for: .stream, screenW: UIScreen.main.bounds.width))
+                        lightTablePanel
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .offset(x: overlayOffset(for: .lightTable, screenW: UIScreen.main.bounds.width))
+                        edgeAffordances
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .animation(crossAnimation, value: surface)
+                    .clipped()
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .animation(crossAnimation, value: surface)
-                .clipped()
-                .overlay { edgeAffordances }
             }
     }
 
