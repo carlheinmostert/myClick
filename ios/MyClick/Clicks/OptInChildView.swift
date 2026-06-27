@@ -146,7 +146,9 @@ struct OptInChildView: View {
     }
 
     /// Accept — DISABLED until the read-back gate completes, and while the opt-in is in flight. The one
-    /// prominent action; accent-independent (primary fill) so it reads in both schemes and under a rig.
+    /// prominent action; the app's BLUE action accent (house rule: blue = actions) so it reads as a solid
+    /// blue fill with a white label in both schemes — `.primary` would be a white-on-white invisible button
+    /// in dark mode.
     @ViewBuilder private var acceptButton: some View {
         Button {
             Task { await model.optInSelectedChild() }
@@ -159,7 +161,7 @@ struct OptInChildView: View {
             .frame(maxWidth: .infinity)
         }
         .buttonStyle(.borderedProminent)
-        .tint(.primary)
+        .tint(Color.accentColor)
         .controlSize(.large)
         .disabled(!gate.isAccepted || model.isWorking)
         .accessibilityIdentifier("optin.accept")
@@ -219,7 +221,7 @@ struct OptInChildView: View {
                     .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(.primary)
+                .tint(Color.accentColor)
                 .controlSize(.large)
                 .disabled(model.isWorking)
                 .accessibilityIdentifier("optin.coguardian.join")

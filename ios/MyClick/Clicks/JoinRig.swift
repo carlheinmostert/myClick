@@ -247,18 +247,58 @@ struct DependentsListRig: View {
         // view of someone else's dependent — exercising the mixed list + the "yours" marker.
         myGuardedPersonIDs: { [ownID] })
 
+    /// The rig's navigation route — mirrors the hub's `HubRoute` so the rig reproduces the EXACT failing
+    /// topology of BUG 1: the "Enrol someone new" link fires from DEEP in the stack, and the fix must pop
+    /// that deep stack AND push the family screen in one path assignment.
+    private enum RigRoute: Hashable {
+        /// A stand-in for the hub's `ClickDetailView` push — the intermediate parent screen.
+        case clickDetail
+        /// The real Recognised-people subscreen host — pushed ON TOP of `clickDetail`, so the "Enrol
+        /// someone new" link fires TWO levels below the root (the exact depth BUG 1 silently no-op'd from).
+        case recognised
+        /// The family / enrol destination the link must reliably land on.
+        case family
+    }
+
+    /// The navigation PATH — the rig drives a DEEP push (root → clickDetail → recognised people) so the
+    /// enrol link fires from depth, then asserts `path = [.family]` clears it and lands on the family marker.
+    @State private var path: [RigRoute] = []
+
     var body: some View {
-        NavigationStack {
-            ClickRecognisedPeopleSubscreen(
-                clickID: Self.clickID, clickName: "Greenfield 3B", category: .school,
-                accountID: Self.selfID,
-                enrolledChildren: { [Self.ownPerson] }, isActiveMember: true, isAdmin: true,
-                model: model)
+        // A path-based stack mirroring the hub, pre-pushed to the DEEP position (the Recognised-people
+        // subscreen sits two levels in) so the "Enrol someone new" link fires from depth — the exact place
+        // BUG 1's single-item route silently no-op'd. The fix replaces the whole path with `[.family]`.
+        NavigationStack(path: $path) {
+            // Root — one tap drives the rig down to the deep Recognised-people position (root → clickDetail
+            // → recognised), so a human or a UI driver reaches the failing depth immediately.
+            Button("Open Recognised people (deep)") { path = [.clickDetail, .recognised] }
+                .accessibilityIdentifier("rig-open-deep")
+                .navigationDestination(for: RigRoute.self) { route in
+                    switch route {
+                    case .clickDetail:
+                        // The intermediate stand-in — an inert spacer screen; the real subscreen sits one
+                        // push deeper (`.recognised`), so the link genuinely fires two levels below the root.
+                        Text("Click detail (stand-in)")
+                            .accessibilityIdentifier("rig-clickdetail")
+                    case .recognised:
+                        ClickRecognisedPeopleSubscreen(
+                            clickID: Self.clickID, clickName: "Greenfield 3B", category: .school,
+                            accountID: Self.selfID,
+                            enrolledChildren: { [Self.ownPerson] }, isActiveMember: true, isAdmin: true,
+                            model: model)
+                    case .family:
+                        // The family / enrol landing — a recognisable marker the verification asserts on.
+                        Text("MY FAMILY ENROL")
+                            .accessibilityIdentifier("rig-family-landed")
+                            .navigationTitle("My Family")
+                    }
+                }
         }
         .environmentObject(AuthSessionModel())
-        // Install a no-op enrol route so the "Enrol someone new" link renders as a live button in the rig
-        // (production wires this to the My Family enrol push from MyClicksHubView).
-        .enrolNewDependentAction { }
+        // The REAL enrol route, wired exactly like the hub: replace the whole path with `[.family]` so the
+        // link pops the deep stack AND pushes the family screen in one assignment. (The old rig installed a
+        // NO-OP here, which is why it never caught BUG 1.)
+        .enrolNewDependentAction { path = [.family] }
         .task { await model.load() }
     }
 }
