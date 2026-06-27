@@ -13,18 +13,36 @@ import CoreGraphics
 //             ^                                     ^
 //             └──────────────  wrap  ───────────────┘
 //
-// Camera is the HOME/landing surface (centre). The two ADJACENT transitions (Stream<->Camera, Camera<->Light
-// Table) reuse `CameraStreamShell`'s exact mechanics: a three-panel HStack offset by surface, plus the narrow
-// `crossDragStrip` finger-tracking cross-drag (`.highPriorityGesture`). The WRAP (Stream<->Light Table — the
-// two ends of the line) is NOT in the linear HStack, so it is taken via the handle only, as a direct animated
-// jump (a clean cross-fade). The whole shell is `.ignoresSafeArea()` so `proxy.size` is the true glass, exactly
-// the orientation fix CameraStreamShell carries.
+// Camera is the HOME/landing surface (centre).
+//
+// LAYOUT — OFFSET + CLIP, NOT SUMMED FIXED-WIDTH PANELS (the camera-letterbox fix). The three surfaces are
+// FULL-SCREEN layers in a ZStack, each offset by its ring distance from the surface in view:
+// `(index - current) * containerW + dragTranslation`. The ACTIVE surface lands at x = 0 and is laid out
+// UNCONSTRAINED (`maxWidth/maxHeight: .infinity`, NO `.frame(width:)`), so it expands to the reader's full
+// size and full-bleeds EXACTLY like the direct `mainScene` mount of ViewfinderView — same
+// `Color.black.ignoresSafeArea()` + preview `.frame(maxWidth:.infinity,maxHeight:.infinity).ignoresSafeArea()`
+// contract. The neighbours sit one `containerW` to the left/right (off-screen) and slide in on the cross-drag.
+// The shell is `.clipped()` to its own bounds: even if `containerW` slightly UNDER-shoots the true glass, a
+// neighbour can never bleed into the active surface — the camera is full-bleed regardless of `containerW`'s
+// exactness. `containerW` prefers the TRUE glass measured ABOVE the NavigationStack (injected `glassWidth`,
+// reactive to rotation); the active surface NEVER takes its width from it, only the neighbour offsets do, so a
+// wrong `containerW` cannot box the camera. This REPLACES the old three-panel HStack with per-panel
+// `.frame(width: w)` — the model that letterboxed the camera whenever `w` was off and let neighbours peek.
+//
+// The two ADJACENT transitions (Stream<->Camera, Camera<->Light Table) use the narrow `crossDragStrip`
+// finger-tracking cross-drag (`.highPriorityGesture`). The WRAP (Stream<->Light Table — the two ends of the
+// line) is taken via the handle only, as a direct animated jump (a clean cross-fade). The whole shell is
+// `.ignoresSafeArea()` so `proxy.size` is the true glass, exactly the orientation fix CameraStreamShell carries.
 //
 // EACH surface carries a `PeanutHandle` on BOTH its ring-edges, each wearing its DESTINATION's icon + a
 // notification count:
 //   - Camera:      left -> Stream (unseen inbound count), right -> Light Table (frames awaiting review).
 //   - Stream:      right -> Camera (count 0),  left -> Light Table (WRAP).
 //   - Light Table: left -> Camera,             right -> Stream (WRAP).
+//
+// The Light Table room shows the SAME REAL `LightTableSession` the camera's ViewfinderView owns
+// (`model.lightTable`) — so the founder's ACTUAL captures appear there (and a clean REAL empty table when there
+// are none). No seeded mock content.
 //
 // GESTURE RULES (critical):
 //   - Camera + Stream ring-edges allow BOTH the peanut handle AND the edge cross-drag (`crossDragStrip`).
@@ -48,16 +66,20 @@ struct RingNavShell: View {
     /// applied BEFORE the read) and injected in — see the `-RingNav` mount in MyClickApp.swift. This is the
     /// SAME device-true measurement ViewfinderView captures for `deviceScreenSize`. The shell's own interposed
     /// GeometryReader (`proxy.size.width` below) is NOT the true glass on a real device — it is a safe-area /
-    /// phantom-inflated value — so sizing the panels from it letterboxes the camera into a too-narrow column and
-    /// lets the neighbour panels peek at the screen edges. We size BOTH the panel `.frame(width:)` AND the offset
-    /// math from THIS value so they move together. It re-measures on interface-size change at the root, so it is
-    /// correct in BOTH portrait and landscape (it is NOT a one-shot `UIScreen.main.bounds` capture — that is the
-    /// landscape-letterbox regression that reverted the original shell). 0 until the first root layout pass, in
-    /// which case the body falls back to the interposed reader for that one frame.
+    /// phantom-inflated value. It drives ONLY the NEIGHBOUR OFFSETS (`(index - current) * containerW`), so the
+    /// neighbours park one screen off each edge; the ACTIVE surface is laid out unconstrained and never takes its
+    /// width from this value — so even a wrong `glassWidth` cannot box or letterbox the camera (the `.clipped()`
+    /// shell hides any neighbour sliver a too-small width leaves on screen). It re-measures on interface-size
+    /// change at the root, so it is correct in BOTH portrait and landscape (it is NOT a one-shot
+    /// `UIScreen.main.bounds` capture — that is the landscape regression that reverted the original shell). 0
+    /// until the first root layout pass, in which case the body falls back to the interposed reader for the
+    /// offsets that one frame (the camera is still full-bleed; only the neighbours' resting position is briefly
+    /// approximate, and clipped anyway).
     var glassWidth: CGFloat = 0
 
-    /// The three surfaces of the ring, laid out left -> right in the linear HStack. The WRAP closes the loop
-    /// between `.stream` (the left end) and `.lightTable` (the right end).
+    /// The three surfaces of the ring, in left -> right order. The `rawValue` is the ring index that drives the
+    /// per-surface horizontal offset (`(index - current) * containerW`). The WRAP closes the loop between
+    /// `.stream` (the left end) and `.lightTable` (the right end).
     private enum Surface: Int, CaseIterable { case stream = 0, camera = 1, lightTable = 2 }
     @State private var surface: Surface = .camera
 
@@ -72,45 +94,81 @@ struct RingNavShell: View {
     /// Width of the live edge strip recognising the cross-drag (Camera + Stream only). Matches CameraStreamShell.
     static let edgeStripWidth: CGFloat = 32
 
-    /// The Light Table prototype session, seeded with a few placeholder frames so the surface is non-empty and
-    /// feel-able (the production `lightTable` session is owned by ViewfinderView; this is the prototype's own).
-    @StateObject private var lightTableSeed = RingLightTableSeed()
-
     var body: some View {
         GeometryReader { proxy in
-            // Size the panels + the offset math from the INJECTED true-glass width (measured at the app root,
-            // above the NavigationStack). The interposed reader's `proxy.size.width` is phantom-inflated on a
-            // real device, which is what letterboxed the camera and let the neighbour panels peek; we use it
-            // ONLY as the first-frame fallback before the root measurement has landed (glassWidth == 0). Because
-            // the SAME `w` drives both `.frame(width:)` and `restingOffset`, the panel size and the slide offset
-            // always change together — so there is no residual neighbour-peek and the fix can't invert.
-            let w = glassWidth > 0 ? glassWidth : proxy.size.width
+            // `containerW` drives ONLY the neighbour OFFSETS — never the active surface's width. Prefer the
+            // true glass measured ABOVE the NavigationStack (injected `glassWidth`); fall back to the interposed
+            // reader's width before that first root pass lands (and as a belt for any path where it isn't
+            // injected). Crucially, even if this number is WRONG, the camera is still full-bleed: the active
+            // surface is laid out UNCONSTRAINED (no `.frame(width:)`), it sits at offset 0, and the whole shell
+            // is `.clipped()` — so a too-small `containerW` can only fail to push a neighbour fully off-screen,
+            // and the clip then hides whatever sliver remains. The camera owns the screen regardless.
+            let containerW = glassWidth > 0 ? glassWidth : proxy.size.width
 
-            // Three panels in ring order, each one screen wide; the row is shifted LEFT by `surface * w` so the
-            // current surface fills the viewport and its neighbours wait just off each edge.
-            HStack(spacing: 0) {
-                streamPanel.frame(width: w)
-                cameraPanel.frame(width: w)
-                lightTablePanel.frame(width: w)
+            // EACH surface is its OWN full-screen layer in a ZStack, offset by its ring distance from the
+            // current surface: `(index - current) * containerW`. The ACTIVE surface lands at x = 0 with NO
+            // width constraint, so it expands to the reader's full size and full-bleeds EXACTLY like the direct
+            // `mainScene` mount of ViewfinderView (same `Color.black.ignoresSafeArea()` + preview
+            // `.frame(maxWidth:.infinity,maxHeight:.infinity).ignoresSafeArea()` contract, carried in each
+            // panel). Neighbours sit one `containerW` to the left/right, off-screen, and slide in on the
+            // cross-drag (`+ dragTranslation`). This replaces the old summed-fixed-width HStack — the model that
+            // boxed the camera into a too-narrow column and letterboxed it whenever `containerW` was off.
+            ZStack {
+                surfaceLayer(.stream,    containerW: containerW) { streamPanel }
+                surfaceLayer(.camera,    containerW: containerW) { cameraPanel }
+                surfaceLayer(.lightTable, containerW: containerW) { lightTablePanel }
             }
-            .frame(width: w * 3, alignment: .leading)
-            .offset(x: restingOffset(forWidth: w) + dragTranslation)
+            .frame(width: proxy.size.width, height: proxy.size.height)
             .animation(crossAnimation, value: surface)
+            // SAFETY BELT: clip the shell to its own bounds so a neighbour can NEVER bleed into the active
+            // surface even if `containerW` slightly UNDER-shoots the true glass. The active (camera) surface is
+            // full-bleed; the clip guarantees nothing overlaps it, making the camera robust to ANY measurement
+            // error in `containerW`.
+            .clipped()
+            // DEV-ONLY READOUT: the numbers behind the layout, so the founder can read them on glass if anything
+            // still looks off. Top-leading, faint, clearly marked, trivially removable later. Only under the
+            // prototype gate (the whole shell is `#if DEBUG`, mounted only via `-RingNav` / Settings > Developer).
+            .overlay(alignment: .topLeading) {
+                Text("DEV containerW \(Int(containerW))  ·  UIScreen \(Int(UIScreen.main.bounds.width))")
+                    .font(.system(size: 9, weight: .regular, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(.black.opacity(0.4), in: Capsule())
+                    .padding(.leading, 10).padding(.top, 8)
+                    .allowsHitTesting(false)
+            }
         }
         // The reader MUST span the full glass (CameraStreamShell's orientation fix, carried over VERBATIM): a
         // safe-area-inset reader re-bases ViewfinderView's full-bleed preview into a wrongly-shaped box and reads
         // as rotated in portrait. Ignoring the safe area makes proxy.size the true glass and lets descendants'
-        // own `.ignoresSafeArea()` reach the device edges. The panel width itself comes from `glassWidth` (above)
-        // because even an `.ignoresSafeArea()` reader interposed below the NavigationStack reads inflated on
-        // device; the root measurement is the truth.
+        // own `.ignoresSafeArea()` reach the device edges. The active surface takes its full-bleed size from THIS
+        // reader (unconstrained); `containerW` is used ONLY for the neighbour offsets.
         .ignoresSafeArea()
         .ignoresSafeArea(.keyboard)
     }
 
-    /// The resting horizontal offset of the three-panel HStack for the current surface: shifted left by the
-    /// surface's ring index times one screen width.
-    private func restingOffset(forWidth w: CGFloat) -> CGFloat {
-        -CGFloat(surface.rawValue) * w
+    /// One full-screen surface layer in the ring's ZStack. The surface is laid out UNCONSTRAINED to the full
+    /// reader size (`maxWidth/maxHeight: .infinity`) — so the active one (offset 0) full-bleeds identically to
+    /// the direct ViewfinderView mount — and pushed `(index - current) * containerW` horizontally so neighbours
+    /// wait one screen off each edge and slide in with the finger (`dragTranslation`). The off-screen neighbours
+    /// keep mounting (their gestures gate on `surface ==` inside each panel), but the `.clipped()` shell hides
+    /// them; the active surface is never given a measured width it can get wrong.
+    @ViewBuilder
+    private func surfaceLayer<Content: View>(_ s: Surface,
+                                             containerW: CGFloat,
+                                             @ViewBuilder _ content: () -> Content) -> some View {
+        content()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .offset(x: ringOffset(for: s, containerW: containerW))
+    }
+
+    /// The horizontal offset for a surface relative to the one in view: its ring index minus the current index,
+    /// times one container width, plus the live drag. The active surface resolves to `0 + dragTranslation`, so
+    /// it sits dead-centre / full-bleed at rest. `containerW` is the body's per-pass width (true glass when
+    /// injected, else the interposed-reader fallback) — passed in, never stored, so it stays purely a function
+    /// of the current layout and re-resolves correctly on rotation.
+    private func ringOffset(for s: Surface, containerW: CGFloat) -> CGFloat {
+        CGFloat(s.rawValue - surface.rawValue) * containerW + dragTranslation
     }
 
     // MARK: - Stream room (ring index 0, left end)
@@ -139,7 +197,7 @@ struct RingNavShell: View {
         .overlay(alignment: .leading) {
             handleOnly(
                 PeanutHandle(edge: .leading, destination: .lightTable,
-                             count: lightTableSeed.reviewCount,
+                             count: lightTableReviewCount,
                              label: "Wrap to the Light Table",
                              identifier: "ring-handle-stream-to-lighttable") { wrap(to: .lightTable) },
                 visible: surface == .stream
@@ -173,7 +231,7 @@ struct RingNavShell: View {
             edgeWithDrag(
                 edge: .trailing,
                 handle: PeanutHandle(edge: .trailing, destination: .lightTable,
-                                     count: lightTableSeed.reviewCount,
+                                     count: lightTableReviewCount,
                                      label: "Open the Light Table",
                                      identifier: "ring-handle-camera-to-lighttable") { cross(to: .lightTable) },
                 visible: surface == .camera,
@@ -188,19 +246,28 @@ struct RingNavShell: View {
     private var lightTablePanel: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let session = lightTableSeed.session {
-                // The REAL Light Table surface over a seeded pocket session, so the strip + gestures are live and
-                // feel-able. The frosted backdrop reads the live camera frame store (mirrored by ViewfinderView).
+            if let session = model.lightTable {
+                // The SAME REAL Light Table session the camera's ViewfinderView owns (`model.lightTable`) — so the
+                // founder's ACTUAL captures appear here, and a clean REAL empty table when there are none. The
+                // seeded RingLightTableSeed placeholder (the red/green publish-band test bars + "1/3" mock frames)
+                // is gone. Wired with the SAME minimal init the panel used before (session + the live frame for
+                // the frosted backdrop + the photo saver), plus `processingCount` so its `index / total` matches
+                // the camera badge. Publish context / device-size threading stay on their defaults here (the
+                // prototype's Light Table is feel-able without them); the camera's own mount remains the fully
+                // wired one and is unchanged.
                 LightTableView(session: session,
-                               liveFrame: model.liveFrameStore.frame,
+                               liveFrame: model.displayImage,
                                saver: PhotoLibrarySaver(),
+                               processingCount: model.processingCount,
                                onPowerOff: {
                                    // The Light Table's power switch returns to the camera (the ring's home).
                                    cross(to: .camera)
                                })
             } else {
+                // The session is nil ONLY if the encrypted pocket couldn't open (no Keychain key, etc.) — the
+                // same fail-soft state the camera shows. Calm placeholder, never a crash.
                 Color.black.ignoresSafeArea()
-                    .overlay(Text("seeding the Light Table…").foregroundStyle(.white.opacity(0.7)))
+                    .overlay(Text("Light Table unavailable").foregroundStyle(.white.opacity(0.6)))
             }
         }
         // LEFT ring-edge -> Camera (the linear neighbour). HANDLE ONLY — the Light Table's filmstrip pages photos
@@ -259,7 +326,8 @@ struct RingNavShell: View {
     // MARK: - Crossing + wrapping
 
     /// LINEAR cross to an adjacent surface: animate the surface change and clear any residual drag in the same
-    /// transaction, so a tap or a committed drag both resolve through the one smooth HStack slide.
+    /// transaction, so a tap or a committed drag both resolve through the one smooth slide (the per-surface
+    /// offsets recompute against the new `surface` and the spring interpolates them).
     private func cross(to target: Surface) {
         withAnimation(crossAnimation) {
             surface = target
@@ -267,10 +335,9 @@ struct RingNavShell: View {
         }
     }
 
-    /// WRAP to a NON-adjacent surface (the two ends of the line): the destination is not in the linear HStack
-    /// path, so we take it as a direct animated jump rather than sliding through the middle. The same `surface`
-    /// state drives the offset, so the HStack still settles correctly at the destination; the spring keeps it
-    /// smooth. (A cross-fade-feeling jump, not a multi-screen sweep.)
+    /// WRAP to a NON-adjacent surface (the two ends of the line): the same `surface` state drives the per-surface
+    /// offsets, so changing it animates the destination in from its off-screen rest position; the quick spring
+    /// keeps it smooth (a cross-fade-feeling jump rather than a slow multi-screen sweep).
     private func wrap(to target: Surface) {
         withAnimation(crossAnimation) {
             surface = target
@@ -283,11 +350,17 @@ struct RingNavShell: View {
         withAnimation(crossAnimation) { dragTranslation = 0 }
     }
 
-    // MARK: - Counts (prototype stubs)
+    // MARK: - Counts
 
     /// Unseen inbound Stream items. The live Stream's read-state isn't cheaply readable from the shell, so the
     /// prototype stubs a small non-zero value to exercise the RED-numeral state on the Stream-bound handles.
     private var inboundUnseenCount: Int { 3 }
+
+    /// Frames awaiting review on the REAL Light Table — the SAME `onTableCount` the camera badge shows (pocket
+    /// count + in-flight captures). Drives the count on the Light-Table-bound handles, so a real capture bumps
+    /// the handle's numeral the instant the shutter fires, exactly like the viewfinder pill. `@MainActor`-safe:
+    /// the body reads it on the main actor.
+    private var lightTableReviewCount: Int { model.onTableCount }
 }
 
 // MARK: - PeanutHandle — the new edge handle (replaces EdgeHandle for this prototype)
@@ -306,10 +379,11 @@ struct RingNavShell: View {
 //
 // REVEAL: the handle sits 45% OFF the screen edge — so 55% of its width is visible at rest (the founder's
 // tuned reveal). The icon + number are OPTICALLY positioned within that VISIBLE slice: each is placed
-// 0.275·W IN FROM THE VISIBLE (inner) edge, then nudged +2pt further toward the visible side (and the glyph
-// −2pt up / the count +2pt down), so they read fully without pulling. No dynamic glide/recentre — static at
-// 45% off. Both orientations: anchored via `.overlay(alignment:)` against the safe area; the icon/number do
-// NOT counter-rotate.
+// 0.275·W IN FROM THE VISIBLE (inner) edge, with NO further horizontal nudge (contentNudgeX = 0) — so the
+// content sits 2pt CLOSER to the screen edge than the previous +2-toward-visible tuning (founder nudge). The
+// glyph still rides −2pt up / the count +2pt down. No dynamic glide/recentre — static at 45% off. Both
+// orientations: anchored via `.overlay(alignment:)` against the safe area; the icon/number do NOT
+// counter-rotate.
 //
 // LEFT/RIGHT SYMMETRY (founder-reported fix): a leading (left) handle and a trailing (right) handle are exact
 // MIRROR IMAGES — identical 45%-off reveal magnitude, identical 0.275·W content inset measured from the
@@ -371,9 +445,11 @@ struct PeanutHandle: View {
     static let offEdgeFraction: CGFloat = 0.45
     /// Content inset from the VISIBLE (inner) edge, as a fraction of W: the optical centre of the visible slice.
     static let contentInsetFraction: CGFloat = 0.275
-    /// Per-axis nudge after the base placement (founder's tuning): X toward the VISIBLE side; the glyph up, the
-    /// count down. Mirrored in sign on the opposite edge so both handles stay mirror images.
-    static let contentNudgeX: CGFloat = 2
+    /// Per-axis nudge after the base placement (founder's tuning): X toward the SCREEN EDGE; the glyph up, the
+    /// count down. Mirrored in sign on the opposite edge so both handles stay mirror images. Set to 0 (was +2
+    /// toward the VISIBLE/inner side) so the founder's tuned content now sits 2pt CLOSER to the screen edge —
+    /// applied symmetrically to both mirrored edges via `inwardSign` in `contentX`.
+    static let contentNudgeX: CGFloat = 0
     static let glyphNudgeY: CGFloat = -2
     static let countNudgeY: CGFloat = 2
     /// Glyph + count point sizes (founder's tuning), fixed in points (not R-scaled) so 13pt stays 13pt.
@@ -542,56 +618,4 @@ private struct PeanutShape: Shape {
     }
 }
 
-// MARK: - RingLightTableSeed — a seeded pocket session so the Light Table surface is non-empty + feel-able
-//
-// Reuses the LightTableReproHarness seed recipe: a real `EncryptedPocketStore` in a throwaway temp dir (real
-// crypto + codec — the device persist path) with a few `DeviceShapedImage.portrait()` frames, one carrying a
-// centred blurred "stranger" so the strip has visible content. The production `lightTable` session is owned by
-// ViewfinderView; this is the prototype's OWN session, so the ring's Light Table room is feel-able without the
-// camera capture pipeline.
-@MainActor
-private final class RingLightTableSeed: ObservableObject {
-    @Published var session: LightTableSession?
-    private var store: EncryptedPocketStore?
-
-    /// Frames awaiting review on this seeded table — drives the review-count on the Light-Table-bound handles.
-    var reviewCount: Int { session?.onTableCount ?? 0 }
-
-    init() { seed() }
-
-    private func seed() {
-        guard session == nil else { return }
-        do {
-            let dir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("ringnav-lt-\(UUID().uuidString)", isDirectory: true)
-            let store = try EncryptedPocketStore(directory: dir, keyProvider: InMemoryStoreKeyProvider())
-            self.store = store
-
-            let original = DeviceShapedImage.portrait()
-            let w = CGFloat(original.width), h = CGFloat(original.height)
-            let obscurer: ImageObscuring = SegmentationObscurer()
-
-            // Frame 1 — one centred blurred detected stranger, so the strip has visible obscuring.
-            let side = min(w, h) * 0.4
-            let faceRect = CGRect(x: (w - side) / 2, y: (h - side) / 2, width: side, height: side)
-            let faces = [FaceRecord(rect: faceRect, isMatch: false, isHidden: true,
-                                    source: "detected", shape: "rect")]
-            let render1 = obscurer.obscure(original, blurring: [faceRect]) ?? original
-            _ = try store.putUndecided(original: original, render: render1, faces: faces)
-
-            // Two clean neighbours, so paging the strip is feel-able.
-            let cleanRender = obscurer.obscure(original, blurring: []) ?? original
-            for _ in 0..<2 {
-                _ = try store.putUndecided(original: original, render: cleanRender, faces: [])
-            }
-
-            let s = LightTableSession(store: store)
-            try s.load()
-            s.currentIndex = 0
-            self.session = s
-        } catch {
-            print("[RingNavShell] Light Table seed failed: \(error)")
-        }
-    }
-}
 #endif
