@@ -20,6 +20,9 @@ import SwiftUI
 
 struct ClickMembersRow: View {
     let clickID: UUID
+    /// The Click's category — threaded down so the receive-scope picker can gate the "Everything" segment
+    /// (it's staff/admin-only for a school Click; mirrors `StreamClick.allowsEverythingScope`).
+    let category: ClickCategory
     let viewerAccountID: UUID?
     let viewerIsAdmin: Bool
     /// The Click's decrypted name — for the invite share message.
@@ -38,10 +41,11 @@ struct ClickMembersRow: View {
     /// viewer; a non-admin gets an empty list server-side (the badge stays 0) so it's harmless to load.
     @StateObject private var pendingModel: PendingMembersModel
 
-    init(clickID: UUID, viewerAccountID: UUID?, viewerIsAdmin: Bool, clickName: String,
-         inviterDisplayName: String?, sealInviterName: @escaping () async -> String?,
+    init(clickID: UUID, category: ClickCategory, viewerAccountID: UUID?, viewerIsAdmin: Bool,
+         clickName: String, inviterDisplayName: String?, sealInviterName: @escaping () async -> String?,
          onChanged: @escaping () -> Void = {}) {
         self.clickID = clickID
+        self.category = category
         self.viewerAccountID = viewerAccountID
         self.viewerIsAdmin = viewerIsAdmin
         self.clickName = clickName
@@ -56,9 +60,10 @@ struct ClickMembersRow: View {
     #if DEBUG
     /// DEBUG seam: inject a members model (and optionally a pending-members model) already seeded by a fake
     /// so a camera-less rig can render the row + drill-in, including the inline pending-member rows.
-    init(clickID: UUID, viewerIsAdmin: Bool, clickName: String, model: ClickMembersModel,
-         pendingModel: PendingMembersModel? = nil) {
+    init(clickID: UUID, category: ClickCategory = .peer, viewerIsAdmin: Bool, clickName: String,
+         model: ClickMembersModel, pendingModel: PendingMembersModel? = nil) {
         self.clickID = clickID
+        self.category = category
         self.viewerAccountID = nil
         self.viewerIsAdmin = viewerIsAdmin
         self.clickName = clickName
@@ -85,7 +90,7 @@ struct ClickMembersRow: View {
             attentionCount: viewerIsAdmin ? pendingModel.count : 0
         ) {
             ClickMembersSubscreen(
-                clickID: clickID, viewerIsAdmin: viewerIsAdmin, clickName: clickName,
+                clickID: clickID, category: category, viewerIsAdmin: viewerIsAdmin, clickName: clickName,
                 inviterDisplayName: inviterDisplayName, sealInviterName: sealInviterName,
                 model: model, pendingModel: pendingModel, onChanged: onChanged)
         }
@@ -99,6 +104,9 @@ struct ClickMembersRow: View {
 
 struct ClickMembersSubscreen: View {
     let clickID: UUID
+    /// The Click's category — gates the receive-scope picker's "Everything" segment (staff/admin-only
+    /// for a school Click).
+    let category: ClickCategory
     let viewerIsAdmin: Bool
     let clickName: String
     let inviterDisplayName: String?
@@ -119,11 +127,12 @@ struct ClickMembersSubscreen: View {
     @State private var confirmRevoke = false
     @State private var isCreatingInvite = false
 
-    init(clickID: UUID, viewerIsAdmin: Bool, clickName: String,
+    init(clickID: UUID, category: ClickCategory, viewerIsAdmin: Bool, clickName: String,
          inviterDisplayName: String?, sealInviterName: @escaping () async -> String?,
          model: ClickMembersModel, pendingModel: PendingMembersModel? = nil,
          onChanged: @escaping () -> Void = {}) {
         self.clickID = clickID
+        self.category = category
         self.viewerIsAdmin = viewerIsAdmin
         self.clickName = clickName
         self.inviterDisplayName = inviterDisplayName
@@ -136,10 +145,11 @@ struct ClickMembersSubscreen: View {
     #if DEBUG
     /// DEBUG seam: seed an outstanding invite token so a camera-less rig can render the "Share invite +
     /// Revoke" state without a live `createInvite` (production lacks the durable-invite migration).
-    init(clickID: UUID, viewerIsAdmin: Bool, clickName: String,
+    init(clickID: UUID, category: ClickCategory = .peer, viewerIsAdmin: Bool, clickName: String,
          inviterDisplayName: String?, sealInviterName: @escaping () async -> String?,
          model: ClickMembersModel, seededInviteToken: String) {
         self.clickID = clickID
+        self.category = category
         self.viewerIsAdmin = viewerIsAdmin
         self.clickName = clickName
         self.inviterDisplayName = inviterDisplayName
@@ -244,6 +254,15 @@ struct ClickMembersSubscreen: View {
         } message: {
             Text(model.changeFailure ?? "")
         }
+        // A failed receive-scope change fails loud; the picker reverts to the prior value (the model did
+        // that already) and we say so — e.g. the server rejected "Everything" for an ordinary member.
+        .alert("Couldn't change that",
+               isPresented: Binding(get: { model.scopeFailure != nil },
+                                    set: { if !$0 { model.scopeFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.scopeFailure ?? "")
+        }
         // REVOKE INVITE confirm — honest about the one-sided effect: it stops NEW joins, it does not
         // remove anyone already in (revocation is forward-only).
         .confirmationDialog("Revoke this invite?",
@@ -294,8 +313,63 @@ struct ClickMembersSubscreen: View {
                 .buttonStyle(.bordered)
                 .disabled(model.changing != nil)
             }
+
+            // RECEIVE SCOPE (migration 0052). The viewer's OWN row gets an editable segmented picker —
+            // what they want to receive from this Click's stream. Another member's row, to an admin viewer,
+            // shows their scope read-only (no control — receive scope is a self-only choice, set_receive_scope
+            // is caller-scoped). A non-admin viewer sees only their own row's picker.
+            if member.isSelf {
+                receiveScopeControl(member)
+            } else if model.viewerIsAdmin {
+                HStack(spacing: 6) {
+                    Text("Receives").font(.caption).foregroundStyle(.secondary)
+                    Text(Self.receiveScopeLabel(member.receiveScope))
+                        .font(.caption.weight(.medium))
+                }
+            }
         }
         .padding(.vertical, 2)
+    }
+
+    /// The viewer's own editable receive-scope picker. A segmented control over Off / MyFamily /
+    /// Everything; the "Everything" segment appears only when this viewer may pick it (`allowsEverything`),
+    /// mirroring `StreamClick.allowsEverythingScope` — a non-staff member of a school Click never sees it
+    /// (the server also rejects it). The binding writes through `model.setReceiveScope` (optimistic +
+    /// fail-loud revert); the picker disables while a write is in flight.
+    @ViewBuilder private func receiveScopeControl(_ member: ClickMembersModel.Member) -> some View {
+        // The "Everything" segment shows when this viewer may pick it (mirrors `allowsEverythingScope`):
+        // any non-school Click, or — in a school Click — a staff/admin or a capturer. It also stays shown
+        // when the current scope IS already `.all` (a stale grant after a demotion), so the segmented
+        // picker always has a tag matching the selection rather than rendering nothing-selected.
+        let allowsEverything = (category != .school) || viewerIsAdmin || member.canCapture
+        let showsEverything = allowsEverything || member.receiveScope == .all
+        let binding = Binding<ReceiveScope>(
+            get: { member.receiveScope },
+            set: { newScope in Task { await model.setReceiveScope(newScope) } }
+        )
+        VStack(alignment: .leading, spacing: 4) {
+            Text("What you receive here").font(.caption).foregroundStyle(.secondary)
+            Picker("What you receive here", selection: binding) {
+                Text("Off").tag(ReceiveScope.off)
+                Text("My family").tag(ReceiveScope.mine)
+                if showsEverything {
+                    Text("Everything").tag(ReceiveScope.all)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .disabled(model.changingScope)
+        }
+        .padding(.top, 2)
+    }
+
+    /// A receive scope as a short read-only label (the other-member admin view).
+    private static func receiveScopeLabel(_ scope: ReceiveScope) -> String {
+        switch scope {
+        case .off:  return "Off"
+        case .mine: return "My family"
+        case .all:  return "Everything"
+        }
     }
 
     /// The member's rights as short text tags, in a stable order. "Enrolled" is out of scope for now.

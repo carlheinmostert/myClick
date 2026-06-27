@@ -70,7 +70,7 @@ struct InviteSectionRig: View {
         // tint in situ; the rig just needs the controls legible for the proof shot.
         NavigationStack {
             ClickMembersSubscreen(
-                clickID: Self.clickID, viewerIsAdmin: true, clickName: "Greenfield 3B",
+                clickID: Self.clickID, category: .school, viewerIsAdmin: true, clickName: "Greenfield 3B",
                 inviterDisplayName: "Cat", sealInviterName: { nil },
                 model: ClickMembersModel(
                     clickID: Self.clickID,
@@ -150,7 +150,7 @@ struct WhoIsInRig: View {
         NavigationStack {
             VStack(spacing: 0) {
                 ClickMembersSubscreen(
-                    clickID: Self.clickID, viewerIsAdmin: true, clickName: "Greenfield 3B",
+                    clickID: Self.clickID, category: .school, viewerIsAdmin: true, clickName: "Greenfield 3B",
                     inviterDisplayName: "Cat", sealInviterName: { nil },
                     model: ClickMembersModel(
                         clickID: Self.clickID,
@@ -197,6 +197,7 @@ private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unche
     }
     func setAdmin(clickID: UUID, accountID: UUID, isAdmin: Bool) async throws {}
     func removeMember(clickID: UUID, accountID: UUID) async throws {}
+    func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws {}
 
     func listClickRecognisedPeople(clickID: UUID) async throws -> [RecognisedPersonRow] {
         [RecognisedPersonRow(personID: UUID(uuidString: "DDDDDDDD-0000-0000-0000-0000000000D1")!,

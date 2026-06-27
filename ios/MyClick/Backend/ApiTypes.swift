@@ -357,6 +357,12 @@ struct ClickMemberRow: Decodable, Sendable, Identifiable, Equatable {
     /// Monotonic stamp bumped on each `set_member_name` write — lets a reader prefer the newest
     /// re-seal. `nil` until the member first sets a name.
     let memberNameVersion: Int?
+    /// This member's durable per-Click receive preference (`membership.receive_scope`, migration 0052):
+    /// `off` / `mine` / `all`. DECODE-OPTIONAL with an `.off` default — the column is ABSENT from
+    /// `list_click_members()` until 0052 lands, and the deployed app must keep decoding the pre-migration
+    /// shape. The default `= .off` here also defaults the synthesized memberwise init's parameter, so the
+    /// existing fakes/rigs/test helpers that predate it keep compiling.
+    var receiveScope: ReceiveScope = .off
 
     var id: UUID { accountID }
 
@@ -366,6 +372,23 @@ struct ClickMemberRow: Decodable, Sendable, Identifiable, Equatable {
         case canCapture = "can_capture"
         case memberNameCiphertextBase64 = "member_name_ciphertext"
         case memberNameVersion = "member_name_version"
+        case receiveScope = "receive_scope"
+    }
+}
+
+extension ClickMemberRow {
+    /// Custom wire decode. The 0027 columns decode strictly; the migration-0052 `receive_scope` column
+    /// decodes-OPTIONAL (default `.off`) so BOTH the pre-migration response (column absent) and the
+    /// post-migration response decode without throwing. Lives in an extension so the struct keeps its
+    /// synthesized memberwise initializer (the rigs/tests construct rows by member).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.accountID = try c.decode(UUID.self, forKey: .accountID)
+        self.isAdmin = try c.decode(Bool.self, forKey: .isAdmin)
+        self.canCapture = try c.decode(Bool.self, forKey: .canCapture)
+        self.memberNameCiphertextBase64 = try c.decodeIfPresent(String.self, forKey: .memberNameCiphertextBase64)
+        self.memberNameVersion = try c.decodeIfPresent(Int.self, forKey: .memberNameVersion)
+        self.receiveScope = try c.decodeIfPresent(ReceiveScope.self, forKey: .receiveScope) ?? .off
     }
 }
 
@@ -398,13 +421,23 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
     let isAdmin: Bool
     let state: MembershipState
     let memberCount: Int
+    /// Whether this Click streams at all (`click.streaming_enabled`, migration 0052). DECODE-OPTIONAL
+    /// with a `false` default: the column is ABSENT from `list_my_clicks()` until 0052 lands, and the
+    /// currently-deployed app must keep decoding the pre-migration shape. A non-streaming Click reads
+    /// `false`; the Streaming section's toggle seeds from it.
+    let streamingEnabled: Bool
+    /// The Click's stream retention window in days (`click.stream_ttl_days`, 7…90, migration 0052).
+    /// DECODE-OPTIONAL with a `30` default for the same forward/backward-compatibility reason as
+    /// `streamingEnabled` — absent pre-0052, populated after.
+    let streamTtlDays: Int
 
     var id: UUID { clickID }
 
-    /// Memberwise init with a default for the migration-0024 `namePlaintextForBackfill` field, so the
-    /// existing fakes/rigs/test helpers that predate it keep compiling (they construct a sealed Click,
-    /// which has no legacy plaintext to backfill). The synthesized `Decodable` conformance (driven by
-    /// `CodingKeys`) is unaffected — it still populates every field from the wire.
+    /// Memberwise init with defaults for the post-add fields, so the existing fakes/rigs/test helpers
+    /// that predate them keep compiling: `namePlaintextForBackfill` (migration 0024 — a sealed Click
+    /// has no legacy plaintext to backfill) and the streaming pair (`streamingEnabled` / `streamTtlDays`,
+    /// migration 0052 — default to non-streaming / 30-day). The custom `init(from:)` below owns wire
+    /// decoding (decode-optional on the new columns).
     init(clickID: UUID,
          nameCiphertextBase64: String?,
          nameNeedsBackfill: Bool,
@@ -413,7 +446,9 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
          canCapture: Bool,
          isAdmin: Bool,
          state: MembershipState,
-         memberCount: Int) {
+         memberCount: Int,
+         streamingEnabled: Bool = false,
+         streamTtlDays: Int = 30) {
         self.clickID = clickID
         self.nameCiphertextBase64 = nameCiphertextBase64
         self.nameNeedsBackfill = nameNeedsBackfill
@@ -423,6 +458,8 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
         self.isAdmin = isAdmin
         self.state = state
         self.memberCount = memberCount
+        self.streamingEnabled = streamingEnabled
+        self.streamTtlDays = streamTtlDays
     }
 
     enum CodingKeys: String, CodingKey {
@@ -435,6 +472,27 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
         case isAdmin = "is_admin"
         case state
         case memberCount = "member_count"
+        case streamingEnabled = "streaming_enabled"
+        case streamTtlDays = "stream_ttl_days"
+    }
+
+    /// Custom wire decode. The required columns decode strictly; the migration-0052 streaming columns
+    /// decode-OPTIONAL (`decodeIfPresent` with a default) so BOTH the pre-migration response (columns
+    /// absent) and the post-migration response decode without throwing — the forward/backward-compat
+    /// contract for shipping the app ahead of the migration.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.clickID = try c.decode(UUID.self, forKey: .clickID)
+        self.nameCiphertextBase64 = try c.decodeIfPresent(String.self, forKey: .nameCiphertextBase64)
+        self.nameNeedsBackfill = try c.decode(Bool.self, forKey: .nameNeedsBackfill)
+        self.namePlaintextForBackfill = try c.decodeIfPresent(String.self, forKey: .namePlaintextForBackfill)
+        self.category = try c.decode(ClickCategory.self, forKey: .category)
+        self.canCapture = try c.decode(Bool.self, forKey: .canCapture)
+        self.isAdmin = try c.decode(Bool.self, forKey: .isAdmin)
+        self.state = try c.decode(MembershipState.self, forKey: .state)
+        self.memberCount = try c.decode(Int.self, forKey: .memberCount)
+        self.streamingEnabled = try c.decodeIfPresent(Bool.self, forKey: .streamingEnabled) ?? false
+        self.streamTtlDays = try c.decodeIfPresent(Int.self, forKey: .streamTtlDays) ?? 30
     }
 }
 
@@ -959,6 +1017,48 @@ struct SetAdminParams: Encodable, Sendable {
         case clickID = "p_click_id"
         case accountID = "p_account_id"
         case isAdmin = "p_is_admin"
+    }
+}
+
+// MARK: - Streaming Click controls (migration 0052)
+
+/// `set_streaming_enabled(p_click_id, p_enabled)` — turn this Click's streaming on/off. Admin-gated;
+/// the RPC rejects a family-category Click (a family never streams). Mirrors `UpdateClickParams`'s shape.
+struct SetStreamingEnabledParams: Encodable, Sendable {
+    var clickID: UUID
+    var enabled: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+        case enabled = "p_enabled"
+    }
+}
+
+/// `set_stream_ttl_days(p_click_id, p_days)` — set this Click's stream retention window. Admin-gated;
+/// the RPC enforces the 7…90 range (server CHECK is the braces to the inline editor's belt).
+struct SetStreamTtlDaysParams: Encodable, Sendable {
+    var clickID: UUID
+    var days: Int
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+        case days = "p_days"
+    }
+}
+
+/// `set_receive_scope(p_click_id, p_scope)` — a member sets their OWN per-Click receive preference
+/// (`off` / `mine` / `all`). Caller-scoped (sets the caller's own `membership.receive_scope`), member-
+/// gated; the RPC rejects `all` for an ordinary member of a school-category Click. The same RPC the
+/// streaming-relay seam calls; this is the lightweight `ApiClient` wrapper the Clicks member surface
+/// uses. Named distinctly from the relay's own file-private `SetReceiveScopeParams` (same wire shape,
+/// different surface) so the two don't collide at module scope.
+struct SetMemberReceiveScopeParams: Encodable, Sendable {
+    var clickID: UUID
+    var scope: ReceiveScope
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+        case scope = "p_scope"
     }
 }
 
@@ -1586,6 +1686,13 @@ struct RecognisedPersonRow: Decodable, Sendable, Identifiable, Equatable {
     /// then opens the name. `nil` for a malformed partial opt-in.
     let wrappedContentKeyBase64: String?
     let optedInAt: Date
+    /// Whether this person is set to DISTRIBUTE into the Click's stream (`optin.distribute`, migration
+    /// 0052). DECODE-OPTIONAL with a `false` default — absent from `list_click_recognised_people()` until
+    /// 0052 lands, populated after; the deployed app must keep decoding the pre-migration shape. Carried
+    /// here as the future per-child distribute toggle's read source; NO UI consumes it yet (that control
+    /// ships later, with its enforcement). The default `= false` also defaults the synthesized memberwise
+    /// init's parameter so the existing fakes/tests keep compiling.
+    var distribute: Bool = false
 
     var id: UUID { personID }
 
@@ -1596,6 +1703,24 @@ struct RecognisedPersonRow: Decodable, Sendable, Identifiable, Equatable {
         case groupKeyVersionID = "group_key_version_id"
         case wrappedContentKeyBase64 = "wrapped_content_key"
         case optedInAt = "opted_in_at"
+        case distribute
+    }
+}
+
+extension RecognisedPersonRow {
+    /// Custom wire decode. The 0028 columns decode strictly; the migration-0052 `distribute` column
+    /// decodes-OPTIONAL (default `false`) so BOTH the pre-migration response (column absent) and the
+    /// post-migration response decode without throwing. Lives in an extension so the struct keeps its
+    /// synthesized memberwise initializer (the rigs/tests construct rows by member).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.personID = try c.decode(UUID.self, forKey: .personID)
+        self.displayNameCiphertextBase64 = try c.decodeIfPresent(String.self, forKey: .displayNameCiphertextBase64)
+        self.nameNeedsBackfill = try c.decode(Bool.self, forKey: .nameNeedsBackfill)
+        self.groupKeyVersionID = try c.decodeIfPresent(UUID.self, forKey: .groupKeyVersionID)
+        self.wrappedContentKeyBase64 = try c.decodeIfPresent(String.self, forKey: .wrappedContentKeyBase64)
+        self.optedInAt = try c.decode(Date.self, forKey: .optedInAt)
+        self.distribute = try c.decodeIfPresent(Bool.self, forKey: .distribute) ?? false
     }
 }
 
