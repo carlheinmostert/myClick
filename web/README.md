@@ -9,10 +9,18 @@
 
 ## 1. What is here
 
-`.well-known/apple-app-site-association` — the Apple App Site Association (AASA) file that
-binds the myClick iOS app's passkeys to the relying-party domain `myclick.camera`
-(ADR-0017, passkey design spec §4). Without this file served correctly, the OS refuses to
-create or use passkeys for the app.
+- `.well-known/apple-app-site-association` — the Apple App Site Association (AASA) file that
+  binds the myClick iOS app's passkeys to the relying-party domain `myclick.camera`
+  (ADR-0017, passkey design spec §4). Without this file served correctly, the OS refuses to
+  create or use passkeys for the app.
+- `index.html` — a deliberately minimal, brand-neutral placeholder holding page (adapts to
+  light/dark; commits to no accent colour, which is pending the brand sprint). To be replaced
+  by the real marketing splash after brand identity is decided.
+- `vercel.json` — Vercel static-hosting config. Its one load-bearing job is forcing
+  `Content-Type: application/json` on the extension-less AASA file (see §3).
+
+Deploy target is Vercel (the planned marketing-site / status-page host). This directory is the
+deploy root.
 
 ## 2. apple-app-site-association (passkeys)
 
@@ -44,11 +52,11 @@ with all of the following, or the OS will silently refuse passkeys:
 The relying-party id `myclick.camera` is the **forever** RP id — it must never change, or every
 issued passkey is invalidated (spec §4).
 
-## 4. The TEAMID a human must fill in
+## 4. The TEAMID (filled)
 
-`<TEAMID>` is the Apple Developer **Team ID** (a 10-character string, e.g. `J9R837QRR6`) — the
-same value as `DEVELOPMENT_TEAM` in `ios/project.yml`. Replace BOTH `<TEAMID>` placeholders in
-`.well-known/apple-app-site-association` with that value before serving the file.
+`<TEAMID>` is the Apple Developer **Team ID** — the same value as `DEVELOPMENT_TEAM` in
+`ios/project.yml`. **Filled 2026-06-27: `J9R837QRR6`** in both `webcredentials` entries. No
+further action needed on the file contents; the remaining work is hosting (§3) + DNS.
 
 Cross-check: the entitlement side is `webcredentials:myclick.camera` in `ios/project.yml`
 (`com.apple.developer.associated-domains`). The bundle ids here must match
