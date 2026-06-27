@@ -14,6 +14,11 @@ struct RosterListView: View {
     /// before — it reloads only on `.onAppear`.
     let rosterGeneration: Int
     @State private var people: [EnrolledPerson] = []
+    /// #473 — ROW survival. The subset of `people` that came from the SERVER (`fetch_my_persons`) but
+    /// is ABSENT from the local roster (the post-reinstall case: the local roster file was wiped, the
+    /// server person survived). These rows reappear so "My Family" is never blanked; they carry no
+    /// local captures, so the row shows an honest "synced · recognised here" line instead of a count.
+    @State private var cloudOnlyIDs: Set<UUID> = []
 
     /// The per-(person, Click) exposure rows that drive each person card's Click pills (Clicks UX
     /// pass item 4). Loaded on appear; fail-soft (a blip leaves the pills absent, never blanks the
@@ -100,20 +105,35 @@ struct RosterListView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(person.name)
-                                    // The total carries the headline reassurance; the per-set breakdown below it
-                                    // makes a base + glasses person read as the full count (the flat total alone
-                                    // hid that the variant pass landed — base 10 + reading glasses 10 = 20).
-                                    Text("^[\(person.captures.count) capture](inflect: true) on file")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                    if PersonCardModel.showsBreakdown(person) {
-                                        Text(PersonCardModel.captureBreakdown(person))
-                                            .font(.caption2).foregroundStyle(.secondary)
+                                    if cloudOnlyIDs.contains(person.id) {
+                                        // #473: a server-sourced person whose LOCAL captures were wiped by a
+                                        // reinstall. They are STILL recognised (recognition rebuilds from the
+                                        // server) — re-enrol to restore on-device capture detail. Honest copy,
+                                        // never a misleading "0 captures on file".
+                                        Text("Synced from your account · recognised here")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    } else {
+                                        // The total carries the headline reassurance; the per-set breakdown below it
+                                        // makes a base + glasses person read as the full count (the flat total alone
+                                        // hid that the variant pass landed — base 10 + reading glasses 10 = 20).
+                                        Text("^[\(person.captures.count) capture](inflect: true) on file")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                        if PersonCardModel.showsBreakdown(person) {
+                                            Text(PersonCardModel.captureBreakdown(person))
+                                                .font(.caption2).foregroundStyle(.secondary)
+                                        }
                                     }
                                 }
                                 Spacer()
-                                Text("score \(Self.aggregateScoreLabel(person))")
-                                    .font(.caption).monospacedDigit()
-                                    .foregroundStyle(.secondary)
+                                if cloudOnlyIDs.contains(person.id) {
+                                    Image(systemName: "icloud")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                        .accessibilityLabel("Synced from your account")
+                                } else {
+                                    Text("score \(Self.aggregateScoreLabel(person))")
+                                        .font(.caption).monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                             // Item 4: which REAL Clicks this person is opted into (in / pending), with an
                             // admin marker on Clicks I administer. A calm "Only in My Family" when they're in
@@ -143,7 +163,12 @@ struct RosterListView: View {
                     // (the row is restored if the person wasn't actually persisted as deleted). The
                     // happy path is unchanged — every delete persists, then one `reload()`.
                     do {
-                        for i in offsets { try store.delete(people[i].id) }
+                        // A CLOUD-ONLY row (#473) has no LOCAL record to remove — skip it (there is no
+                        // server-delete path; removing a synced person is a re-enrol/manage action, not a
+                        // swipe-delete of a device row that isn't there).
+                        for i in offsets where !cloudOnlyIDs.contains(people[i].id) {
+                            try store.delete(people[i].id)
+                        }
                     } catch {
                         deleteFailure = "We couldn't remove them from this device. Please try again."
                     }
@@ -288,6 +313,40 @@ struct RosterListView: View {
     private func reload() {
         people = store.all()
         onChange()
+        // #473: a reinstall wipes the LOCAL roster, so `store.all()` can come back empty even though the
+        // person + their embeddings are intact on the server. Re-merge the owner's SERVER persons so a
+        // wiped person REAPPEARS in "My Family" (and stays recognised). Fail-soft inside the merge.
+        Task { await mergeServerPeople() }
+    }
+
+    /// The honest label for a server-sourced person whose name could not be resolved (server decrypt
+    /// failed AND no local roster name to fall back to — rare post-reinstall edge). Never a blank.
+    private static let cloudPersonNamePlaceholder = "Your person"
+
+    /// #473 — ROW survival. Merge the owner's SERVER persons (`fetch_my_persons`, guardianship-gated)
+    /// into the list so a reinstall (which wipes the local roster) can't blank "My Family". A person
+    /// already in the LOCAL roster keeps their full local detail (captures, score, breakdown); a person
+    /// present on the server but ABSENT locally is appended as a CLOUD-ONLY row — name from the durable
+    /// server source, still recognised on this device (recognition rebuilds from the server independently
+    /// of this list), with re-enrolment the way to restore on-device capture detail. FAIL-SOFT: not
+    /// signed in, or any transport/decrypt blip, keeps the local-only list and never blanks it.
+    @MainActor
+    private func mergeServerPeople() async {
+        guard session.accountID != nil else { return }   // not signed in → no server to source from
+        let serverNames = ServerBackedNameSource()
+        await serverNames.refresh()                       // one server round-trip populates rows + names
+        let rows = serverNames.ownedPersons()
+        guard !rows.isEmpty else { return }               // nothing on the server (or refresh failed) → keep local
+        let names = serverNames.nameByID()
+        let local = store.all()
+        let localIDs = Set(local.map(\.id))
+        let cloud: [EnrolledPerson] = rows
+            .filter { !localIDs.contains($0.personID) }
+            .map { EnrolledPerson(id: $0.personID,
+                                  name: names[$0.personID] ?? Self.cloudPersonNamePlaceholder,
+                                  captures: []) }
+        people = local + cloud
+        cloudOnlyIDs = Set(cloud.map(\.id))
     }
 
     /// ATOMIC enrolment (migration 0036) — LOCAL-WRITE-LAST. Run the single transactional
