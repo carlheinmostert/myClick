@@ -377,28 +377,14 @@ struct MyClickApp: App {
                 // seeded REAL Light Table session. Additive + isolated — the default camera path (mainScene below)
                 // is byte-unchanged. Gated by `-RingNav`; also reachable in-app via Settings > Developer > "Ring nav
                 // (prototype)". See RingNavShell.swift.
+                // STRUCTURALLY IDENTICAL to `mainScene` — just `RingNavShell` instead of `ViewfinderView`, with NO
+                // extra wrapping reader. RingNavShell makes the camera (ViewfinderView) its OUTERMOST view, so the
+                // camera sizes itself and full-bleeds exactly like the direct mount; the overlays measure their own
+                // width for the off-screen offset, so no injected glass width is needed.
                 NavigationStack {
-                    RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings,
-                                 // The TRUE-glass width, measured at the ROOT below. The shell uses it ONLY to
-                                 // park the Stream / Light Table OVERLAYS one screen off each edge; the CAMERA is
-                                 // the untouched full-screen root and does not depend on it — see
-                                 // RingNavShell.glassWidth.
-                                 glassWidth: ringNavGlassWidth)
+                    RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
                         .toolbar(.hidden, for: .navigationBar)
                 }
-                // MEASURE THE TRUE GLASS WIDTH AT THE ROOT (above the NavigationStack), with `.ignoresSafeArea()`
-                // applied BEFORE the read — the SAME pattern ViewfinderView uses for `deviceScreenSize`. The shell
-                // uses it only for the overlay off-screen offset; the camera root self-measures and full-bleeds
-                // independently. `.onChange(of: proxy.size)` re-measures on rotation, so it stays correct in
-                // portrait AND landscape (no one-shot `UIScreen.main.bounds`).
-                .background(
-                    GeometryReader { proxy in
-                        Color.clear
-                            .onAppear { ringNavGlassWidth = proxy.size.width }
-                            .onChange(of: proxy.size) { _, new in ringNavGlassWidth = new.width }
-                    }
-                    .ignoresSafeArea()
-                )
                 .environmentObject(settings)
                 .environmentObject(session)
                 .liveFrameStore(viewfinder.liveFrameStore)

@@ -109,54 +109,34 @@ struct RingNavShell: View {
     static let edgeStripWidth: CGFloat = 32
 
     var body: some View {
-        ZStack {
-            // ── BOTTOM LAYER: THE CAMERA — the untouched full-screen ROOT ──────────────────────────────────────
-            // Mounted EXACTLY as `mainScene` mounts it: `ViewfinderView(model:queue:settings:)` with NOTHING
-            // wrapped around its geometry — NO `.frame(width:)`, NO GeometryReader-sized box, NO `.offset`. It is
-            // the ZStack root and fills the whole screen. ViewfinderView self-measures its own glass
-            // (`deviceScreenSize`), owns its own `Color.black.ignoresSafeArea()`, and lays its preview out
-            // `.frame(maxWidth:.infinity,maxHeight:.infinity).ignoresSafeArea()` — so it full-bleeds in BOTH
-            // orientations, byte-identical to the production direct mount. This is THE WHOLE POINT: the five prior
-            // attempts that put it inside a constrained container letterboxed/split on device; here it is never a
-            // constrained child, so it can't.
-            ViewfinderView(model: model, queue: queue, settings: settings)
-
-            // ── TOP LAYER: THE OVERLAYS — Stream + Light Table slide over the camera ────────────────────────────
-            // A reader-sized container holding the two overlay surfaces, each positioned by a horizontal offset
-            // (`overlayOffset`) and CLIPPED to the screen so a parked one can never peek over the camera. The
-            // camera does NOT live in here — it is the root above. `screenW` (the off-screen offset magnitude)
-            // prefers the injected `glassWidth`, else this reader's width; it only positions overlays. The edge
-            // handles ride on top of EVERYTHING (added after the clip, so they are not clipped).
-            GeometryReader { proxy in
-                let screenW = glassWidth > 0 ? glassWidth : proxy.size.width
-
-                ZStack {
-                    // Stream overlay (ring index 0, parks off the LEFT when the camera shows).
-                    streamPanel
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .offset(x: overlayOffset(for: .stream, screenW: screenW))
-
-                    // Light Table overlay (ring index 2, parks off the RIGHT when the camera shows).
-                    lightTablePanel
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .offset(x: overlayOffset(for: .lightTable, screenW: screenW))
+        // THE CAMERA IS THE OUTERMOST VIEW — the sole SIZING AUTHORITY — exactly as `mainScene` mounts it as the
+        // sole NavigationStack child. The overlays ride on top via `.overlay`, which sizes the overlay to the
+        // camera's OWN frame WITHOUT competing for the layout. The prior attempt wrapped ViewfinderView in a ZStack
+        // whose greedy GeometryReader SIBLING made the ZStack the sizing authority and collapsed the camera to
+        // ~265pt on device. `.overlay` keeps ViewfinderView self-sizing, so it full-bleeds byte-identically to the
+        // direct mount in BOTH orientations — the camera is never a constrained child of anything.
+        ViewfinderView(model: model, queue: queue, settings: settings)
+            .overlay {
+                // Stream + Light Table slide over the camera. The reader is sized to the camera's (full-screen)
+                // frame; each surface is offset horizontally and the whole thing CLIPPED so a parked one can never
+                // peek over the camera. The edge handles ride on top of the clip. `screenW` only positions overlays.
+                GeometryReader { proxy in
+                    let screenW = glassWidth > 0 ? glassWidth : proxy.size.width
+                    ZStack {
+                        streamPanel
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .offset(x: overlayOffset(for: .stream, screenW: screenW))
+                        lightTablePanel
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                            .offset(x: overlayOffset(for: .lightTable, screenW: screenW))
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .animation(crossAnimation, value: surface)
+                    .clipped()
+                    .overlay { edgeAffordances }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .animation(crossAnimation, value: surface)
-                // CLIP THE OVERLAY CONTAINER to the screen so a parked surface can NEVER bleed over the camera
-                // even if `screenW` slightly UNDER-shoots the true glass — the camera's robustness guarantee.
-                .clipped()
-                // The edge handles + cross-drag strips ride ON TOP of everything, OUTSIDE the clip, so they are
-                // always reachable (the camera's handles especially, which sit over the full-bleed preview).
-                .overlay { edgeAffordances }
+                .ignoresSafeArea()
             }
-            // The overlay reader MUST span the full glass (CameraStreamShell's orientation fix): a safe-area-inset
-            // reader would re-base the overlays into a wrongly-shaped box. Ignoring the safe area makes proxy.size
-            // the true glass and lets the overlay surfaces' own `.ignoresSafeArea()` reach the device edges. This
-            // is on the OVERLAY reader only — the camera root above is never inside this reader.
-            .ignoresSafeArea()
-            .ignoresSafeArea(.keyboard)
-        }
     }
 
     /// The horizontal offset (points) for an OVERLAY surface, given the current `surface` and the off-screen
