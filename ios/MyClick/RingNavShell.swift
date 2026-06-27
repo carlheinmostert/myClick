@@ -77,6 +77,12 @@ struct RingNavShell: View {
     /// approximate, and clipped anyway).
     var glassWidth: CGFloat = 0
 
+    /// THE TRUE GLASS HEIGHT, measured at the same app ROOT as `glassWidth` and injected in. The ZStack is framed
+    /// to (`glassWidth` x `glassHeight`) — the device-true glass — so the ACTIVE surface (camera) fills the REAL
+    /// screen, not the shell's interposed reader's phantom size (the lie that boxed the camera to ~265 wide and
+    /// letterboxed it top/bottom). 0 until the first root pass, then falls back to `proxy.size.height`.
+    var glassHeight: CGFloat = 0
+
     /// The three surfaces of the ring, in left -> right order. The `rawValue` is the ring index that drives the
     /// per-surface horizontal offset (`(index - current) * containerW`). The WRAP closes the loop between
     /// `.stream` (the left end) and `.lightTable` (the right end).
@@ -104,6 +110,7 @@ struct RingNavShell: View {
             // is `.clipped()` — so a too-small `containerW` can only fail to push a neighbour fully off-screen,
             // and the clip then hides whatever sliver remains. The camera owns the screen regardless.
             let containerW = glassWidth > 0 ? glassWidth : proxy.size.width
+            let containerH = glassHeight > 0 ? glassHeight : proxy.size.height
 
             // EACH surface is its OWN full-screen layer in a ZStack, offset by its ring distance from the
             // current surface: `(index - current) * containerW`. The ACTIVE surface lands at x = 0 with NO
@@ -118,7 +125,11 @@ struct RingNavShell: View {
                 surfaceLayer(.camera,    containerW: containerW) { cameraPanel }
                 surfaceLayer(.lightTable, containerW: containerW) { lightTablePanel }
             }
-            .frame(width: proxy.size.width, height: proxy.size.height)
+            // FRAME THE ZSTACK TO THE TRUE GLASS (injected glass W x H), NOT the interposed reader's phantom
+            // proxy.size. That lie is exactly what sized the camera to ~265pt and letterboxed it: the surfaces
+            // fill the ZStack, so the ZStack MUST be the real screen. The active surface then full-bleeds the
+            // real glass identically to the direct mount. Falls back to proxy.size only before the first root pass.
+            .frame(width: containerW, height: containerH)
             .animation(crossAnimation, value: surface)
             // SAFETY BELT: clip the shell to its own bounds so a neighbour can NEVER bleed into the active
             // surface even if `containerW` slightly UNDER-shoots the true glass. The active (camera) surface is
@@ -129,7 +140,7 @@ struct RingNavShell: View {
             // still looks off. Top-leading, faint, clearly marked, trivially removable later. Only under the
             // prototype gate (the whole shell is `#if DEBUG`, mounted only via `-RingNav` / Settings > Developer).
             .overlay(alignment: .topLeading) {
-                Text("DEV containerW \(Int(containerW))  ·  UIScreen \(Int(UIScreen.main.bounds.width))")
+                Text("DEV glass \(Int(containerW))x\(Int(containerH)) · proxy \(Int(proxy.size.width)) · scr \(Int(UIScreen.main.bounds.width))")
                     .font(.system(size: 9, weight: .regular, design: .monospaced))
                     .foregroundStyle(.white.opacity(0.7))
                     .padding(.horizontal, 6).padding(.vertical, 3)

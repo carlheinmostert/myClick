@@ -43,6 +43,10 @@ struct MyClickApp: App {
     /// uses for `deviceScreenSize` — and thread it down. Re-measured on interface-size change (rotation), so it
     /// is correct in BOTH orientations; NOT a one-shot `UIScreen.main.bounds`. 0 until the first root layout.
     @State private var ringNavGlassWidth: CGFloat = 0
+    /// The TRUE GLASS HEIGHT for the `-RingNav` mount, measured at the same root reader as the width. The shell
+    /// frames its ZStack to (width x height) so the camera surface fills the REAL screen vertically too (the
+    /// black top/bottom letterbox was the same phantom lie on the vertical axis).
+    @State private var ringNavGlassHeight: CGFloat = 0
     #endif
 
     /// A one-shot wrapper so a fresh token (even the same value twice) re-presents the sheet. Carries
@@ -382,7 +386,8 @@ struct MyClickApp: App {
                                  // The TRUE-glass width, measured at the ROOT below. The shell sizes its panels
                                  // and offset from this (not its own interposed reader), so the camera full-bleeds
                                  // and the neighbour panels stay off-screen — see RingNavShell.glassWidth.
-                                 glassWidth: ringNavGlassWidth)
+                                 glassWidth: ringNavGlassWidth,
+                                 glassHeight: ringNavGlassHeight)
                         .toolbar(.hidden, for: .navigationBar)
                 }
                 // MEASURE THE TRUE GLASS WIDTH AT THE ROOT (above the NavigationStack), with `.ignoresSafeArea()`
@@ -393,8 +398,8 @@ struct MyClickApp: App {
                 .background(
                     GeometryReader { proxy in
                         Color.clear
-                            .onAppear { ringNavGlassWidth = proxy.size.width }
-                            .onChange(of: proxy.size) { _, new in ringNavGlassWidth = new.width }
+                            .onAppear { ringNavGlassWidth = proxy.size.width; ringNavGlassHeight = proxy.size.height }
+                            .onChange(of: proxy.size) { _, new in ringNavGlassWidth = new.width; ringNavGlassHeight = new.height }
                     }
                     .ignoresSafeArea()
                 )
