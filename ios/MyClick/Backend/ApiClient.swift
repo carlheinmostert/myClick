@@ -446,6 +446,37 @@ final class ApiClient {
         )
     }
 
+    // MARK: - Streaming Click controls (migration 0052)
+
+    /// Turn this Click's streaming on/off (`set_streaming_enabled`). Admin-gated; the RPC rejects a
+    /// family-category Click. Fails loud on the caller (no silent fallback) — the view reverts its toggle.
+    func setStreamingEnabled(clickID: UUID, enabled: Bool) async throws {
+        try await callVoid(
+            "set_streaming_enabled",
+            params: SetStreamingEnabledParams(clickID: clickID, enabled: enabled)
+        )
+    }
+
+    /// Set this Click's stream retention window in days (`set_stream_ttl_days`). Admin-gated; the RPC
+    /// enforces 7…90. Fails loud — the inline editor reverts the day count on a rejected write.
+    func setStreamTtlDays(clickID: UUID, days: Int) async throws {
+        try await callVoid(
+            "set_stream_ttl_days",
+            params: SetStreamTtlDaysParams(clickID: clickID, days: days)
+        )
+    }
+
+    /// Set the CALLER's OWN per-Click receive preference (`set_receive_scope`, off/mine/all). Caller-
+    /// scoped + member-gated server-side; the RPC rejects `all` for an ordinary member of a school
+    /// Click. The lightweight `ApiClient` wrapper the Clicks member surface uses (the streaming-relay
+    /// seam has its own equivalent for the Stream UI — distinct surfaces, not a duplicate on one client).
+    func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws {
+        try await callVoid(
+            "set_receive_scope",
+            params: SetMemberReceiveScopeParams(clickID: clickID, scope: scope)
+        )
+    }
+
     /// Leave a Click oneself. Self-scoped to the caller's own membership.
     func leaveClick(clickID: UUID) async throws {
         try await callVoid("leave_click", params: FetchClickParams(clickID: clickID))

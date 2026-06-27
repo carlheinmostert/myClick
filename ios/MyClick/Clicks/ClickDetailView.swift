@@ -38,6 +38,11 @@ struct ClickDetailView: View {
     /// Called after a successful rename / leave / archive so the parent list reloads its data.
     var onChange: () -> Void = {}
 
+    // The Click's streaming state, threaded from `MyClickRow` (migration 0052). These seed the Streaming
+    // section's controls; both default to the non-streaming / 30-day base so a scalar-init Click (just
+    // created, or a pre-migration row) renders coherently. The section is shown only for a non-family
+    // Click (a family never streams); the controls are edit-gated on `isAdmin`.
+
     /// The guardian's enrolled children — the pick list for "Bring someone in". Defaults to the live
     /// local roster; injectable so a rig / test can seed it. A non-family Click the member belongs to
     /// is where this matters (their family Click already recognises their kids).
@@ -66,6 +71,10 @@ struct ClickDetailView: View {
         let name = decryptedName ?? ""
         _editedName = State(initialValue: name)
         _committedName = State(initialValue: name)
+        _streamingEnabled = State(initialValue: click.streamingEnabled)
+        _committedStreamingEnabled = State(initialValue: click.streamingEnabled)
+        _streamTtlDays = State(initialValue: click.streamTtlDays)
+        _committedStreamTtlDays = State(initialValue: click.streamTtlDays)
     }
 
     /// Convenience init for the just-created Click (we know the scalars, not a row yet). The
@@ -81,6 +90,11 @@ struct ClickDetailView: View {
         self.onChange = onChange
         _editedName = State(initialValue: name)
         _committedName = State(initialValue: name)
+        // A freshly-created Click streams off by default; retention seeds to the 30-day base.
+        _streamingEnabled = State(initialValue: false)
+        _committedStreamingEnabled = State(initialValue: false)
+        _streamTtlDays = State(initialValue: 30)
+        _committedStreamTtlDays = State(initialValue: 30)
     }
 
     #if DEBUG
@@ -88,7 +102,8 @@ struct ClickDetailView: View {
     /// render the "Bring someone in" entry (and its sheet) camera-less without a live roster.
     init(clickID: UUID, name: String, category: ClickCategory, isAdmin: Bool,
          memberCount: Int, isActiveMember: Bool,
-         enrolledChildren: @escaping () -> [EnrolledPerson], onChange: @escaping () -> Void = {}) {
+         enrolledChildren: @escaping () -> [EnrolledPerson], onChange: @escaping () -> Void = {},
+         streamingEnabled: Bool = false, streamTtlDays: Int = 30) {
         self.clickID = clickID
         self.category = category
         self.isAdmin = isAdmin
@@ -99,6 +114,10 @@ struct ClickDetailView: View {
         self.onChange = onChange
         _editedName = State(initialValue: name)
         _committedName = State(initialValue: name)
+        _streamingEnabled = State(initialValue: streamingEnabled)
+        _committedStreamingEnabled = State(initialValue: streamingEnabled)
+        _streamTtlDays = State(initialValue: streamTtlDays)
+        _committedStreamTtlDays = State(initialValue: streamTtlDays)
     }
     #endif
 
@@ -118,6 +137,17 @@ struct ClickDetailView: View {
     @State private var confirmLeave = false
     @State private var confirmArchive = false
     @State private var dangerFailure: String?
+
+    // STREAMING (migration 0052). The toggle + retention are local @State seeded from the Click row.
+    // `committed*` hold the last value the server accepted; a write that fails reverts the live @State to
+    // its `committed*` value and surfaces `streamingFailure` (fail-loud, no silent fallback). On success
+    // the `committed*` value advances. `confirmEnableStreaming` arms the one-time "turn it on?" dialog.
+    @State private var streamingEnabled: Bool
+    @State private var committedStreamingEnabled: Bool
+    @State private var streamTtlDays: Int
+    @State private var committedStreamTtlDays: Int
+    @State private var confirmEnableStreaming = false
+    @State private var streamingFailure: String?
 
     var body: some View {
         List {
@@ -157,7 +187,8 @@ struct ClickDetailView: View {
                         enrolledChildren: enrolledChildren, isActiveMember: isActiveMember, isAdmin: isAdmin,
                         onChanged: onChange)
                     ClickMembersRow(
-                        clickID: clickID, viewerAccountID: session.accountID, viewerIsAdmin: isAdmin,
+                        clickID: clickID, category: category,
+                        viewerAccountID: session.accountID, viewerIsAdmin: isAdmin,
                         clickName: committedName, inviterDisplayName: myDisplayName,
                         sealInviterName: { await sealInviterNameBase64() }, onChanged: onChange)
                 }
@@ -167,6 +198,12 @@ struct ClickDetailView: View {
                 if isAdmin {
                     PlacesCollectionRow(clickID: clickID, isAdmin: isAdmin, clickName: committedName)
                 }
+
+                // STREAMING — whether this Click streams developed photos to its members, and for how
+                // long they're retained (migration 0052). Shown to ANY member (the state is visible to
+                // all), but EDIT-gated on admin (a non-admin sees a read-only toggle + a read-only day
+                // count). Inside the !isFamily guard: a family Click never streams.
+                streamingSection
 
                 dangerZone
             }
@@ -230,6 +267,24 @@ struct ClickDetailView: View {
         } message: {
             Text(dangerFailure ?? "")
         }
+        // TURN ON STREAMING confirm — a one-time guard the first time an admin flips streaming on (off→on
+        // only; turning it back off needs no confirm). On confirm the write runs; on cancel the toggle
+        // reverts to off (it was optimistically flipped on to arm the dialog).
+        .confirmationDialog("Turn on streaming for this Click?",
+                            isPresented: $confirmEnableStreaming, titleVisibility: .visible) {
+            Button("Turn on streaming") { runSetStreaming(true) }
+            Button("Cancel", role: .cancel) { streamingEnabled = committedStreamingEnabled }
+        } message: {
+            Text("Developed photos this Click takes will be delivered to its members for the retention window. It's end-to-end encrypted — the relay never sees a face. You can turn it off any time.")
+        }
+        // A failed streaming write fails loud (no silent fallback): the local control reverts and we say so.
+        .alert("Couldn't update streaming",
+               isPresented: Binding(get: { streamingFailure != nil },
+                                    set: { if !$0 { streamingFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(streamingFailure ?? "")
+        }
         // The invite create/share/revoke flow and the cross-Click opt-in sheet now live INSIDE their
         // collections' subscreens (Members and Recognised people respectively), where their Add actions
         // are — so they're no longer hosted here.
@@ -269,6 +324,73 @@ struct ClickDetailView: View {
             }
             .cardSurface()
         }
+    }
+
+    /// The Streaming controls (migration 0052). Two rows in one Section:
+    ///   1. **Stream this Click** — a Toggle seeded from the Click's `streamingEnabled`. Edit-gated on
+    ///      admin (a non-admin sees it `.disabled`). Turning it ON from off raises a one-time confirm
+    ///      (`confirmEnableStreaming`); turning it OFF writes straight through. The binding's setter
+    ///      intercepts both directions so the confirm can gate the on-write.
+    ///   2. **Retention** — the day count, INLINE-edited (house rule: no blank form / Save) via a Stepper
+    ///      constrained 7…90, admin-only; a non-admin reads it as plain text. Each step writes through.
+    /// Both writes fail loud: a rejected write reverts the local @State and surfaces an alert.
+    @ViewBuilder private var streamingSection: some View {
+        // The toggle's binding: reading is the live local state; writing routes through the confirm/off
+        // logic rather than mutating the state blindly, so the off→on confirmation can intercede.
+        let streamingBinding = Binding<Bool>(
+            get: { streamingEnabled },
+            set: { newValue in
+                guard newValue != streamingEnabled else { return }
+                if newValue {
+                    // Off → on: optimistically show it on, then arm the one-time confirmation. The write
+                    // only fires on confirm; a cancel reverts to off (handled in the dialog).
+                    streamingEnabled = true
+                    confirmEnableStreaming = true
+                } else {
+                    // On → off: no confirm needed — write straight through (revert on failure).
+                    streamingEnabled = false
+                    runSetStreaming(false)
+                }
+            }
+        )
+        Section {
+            Toggle("Stream this Click", isOn: streamingBinding)
+                .disabled(!isAdmin)   // non-admin: state visible, edit blocked (belt to the server's braces)
+
+            // RETENTION — inline-edit the day count (no blank form / Save popup). An admin gets a Stepper
+            // constrained to the server's 7…90 range; a non-admin reads the plain day count. The Stepper
+            // shows the live value as its label, so the number IS the editable affordance (house rule).
+            if isAdmin {
+                Stepper(value: $streamTtlDays, in: 7...90, step: 1,
+                        onEditingChanged: { editing in
+                            // Write once the user lets go of the stepper (the value already moved locally).
+                            if !editing { runSetTtlDays(streamTtlDays) }
+                        }) {
+                    LabeledContent("Retention") {
+                        Text(retentionLabel)
+                            .font(.subheadline.weight(.medium))
+                            .monospacedDigit()
+                    }
+                }
+            } else {
+                LabeledContent("Retention") {
+                    Text(retentionLabel)
+                        .font(.subheadline.weight(.medium))
+                        .monospacedDigit()
+                }
+            }
+        } header: {
+            Text("Streaming")
+        } footer: {
+            Text("When streaming is on, developed photos reach this Click's members for the retention window. It's end-to-end encrypted — the relay never sees a face. Retention sets how long a photo stays available, 7 to 90 days.")
+                .font(.caption)
+        }
+        .cardSurface()
+    }
+
+    /// The retention day count as a human label ("30 days" / "1 day").
+    private var retentionLabel: String {
+        streamTtlDays == 1 ? "1 day" : "\(streamTtlDays) days"
     }
 
     // MARK: - Actions
@@ -323,6 +445,46 @@ struct ClickDetailView: View {
                 dismiss()
             } catch {
                 dangerFailure = "Couldn't archive this Click right now. Try again in a moment."
+            }
+        }
+    }
+
+    /// Persist the streaming on/off flag (admin-gated RPC). Fail-loud: a rejected write reverts the
+    /// toggle to the last server-accepted value (`committedStreamingEnabled`) and surfaces a message —
+    /// never a silent fallback. On success the committed value advances and the parent list reloads.
+    private func runSetStreaming(_ enabled: Bool) {
+        Task {
+            do {
+                try await Backend.api.setStreamingEnabled(clickID: clickID, enabled: enabled)
+                committedStreamingEnabled = enabled
+                streamingEnabled = enabled
+                Haptics.tap()
+                onChange()
+            } catch {
+                // Revert the local toggle to the last value the server accepted and say so plainly.
+                streamingEnabled = committedStreamingEnabled
+                streamingFailure = enabled
+                    ? "Couldn't turn streaming on right now. Try again in a moment."
+                    : "Couldn't turn streaming off right now. Try again in a moment."
+            }
+        }
+    }
+
+    /// Persist the retention window (admin-gated RPC; server enforces 7…90). Fail-loud: a rejected write
+    /// reverts the day count to the last server-accepted value (`committedStreamTtlDays`) and surfaces a
+    /// message. A no-op (the value didn't actually change) skips the call.
+    private func runSetTtlDays(_ days: Int) {
+        guard days != committedStreamTtlDays else { return }
+        Task {
+            do {
+                try await Backend.api.setStreamTtlDays(clickID: clickID, days: days)
+                committedStreamTtlDays = days
+                streamTtlDays = days
+                Haptics.tap()
+                onChange()
+            } catch {
+                streamTtlDays = committedStreamTtlDays
+                streamingFailure = "Couldn't change the retention window right now. Try again in a moment."
             }
         }
     }
