@@ -109,34 +109,11 @@ struct RingNavShell: View {
     static let edgeStripWidth: CGFloat = 32
 
     var body: some View {
-        // THE CAMERA IS THE OUTERMOST VIEW — the sole SIZING AUTHORITY — exactly as `mainScene` mounts it as the
-        // sole NavigationStack child. The overlays ride on top via `.overlay`, which sizes the overlay to the
-        // camera's OWN frame WITHOUT competing for the layout. The prior attempt wrapped ViewfinderView in a ZStack
-        // whose greedy GeometryReader SIBLING made the ZStack the sizing authority and collapsed the camera to
-        // ~265pt on device. `.overlay` keeps ViewfinderView self-sizing, so it full-bleeds byte-identically to the
-        // direct mount in BOTH orientations — the camera is never a constrained child of anything.
+        // DIAGNOSTIC (build 946): body is JUST the camera — NO overlay, NO ring, NO handles. This is byte-identical
+        // to `mainScene`'s mount (a custom View whose body is solely `ViewfinderView`). If THIS columns on device,
+        // ViewfinderView cannot tolerate being the body of a wrapper View at all and we rethink; if it full-bleeds,
+        // the overlay is the culprit and the ring is restored with a non-layout-affecting overlay mechanism.
         ViewfinderView(model: model, queue: queue, settings: settings)
-            .overlay {
-                // Stream + Light Table slide over the camera. The reader is sized to the camera's (full-screen)
-                // frame; each surface is offset horizontally and the whole thing CLIPPED so a parked one can never
-                // peek over the camera. The edge handles ride on top of the clip. `screenW` only positions overlays.
-                GeometryReader { proxy in
-                    let screenW = glassWidth > 0 ? glassWidth : proxy.size.width
-                    ZStack {
-                        streamPanel
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .offset(x: overlayOffset(for: .stream, screenW: screenW))
-                        lightTablePanel
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .offset(x: overlayOffset(for: .lightTable, screenW: screenW))
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .animation(crossAnimation, value: surface)
-                    .clipped()
-                    .overlay { edgeAffordances }
-                }
-                .ignoresSafeArea()
-            }
     }
 
     /// The horizontal offset (points) for an OVERLAY surface, given the current `surface` and the off-screen
