@@ -127,6 +127,18 @@ struct RingNavShell: View {
                     edgeAffordances
                 } else {
                     ZStack {
+                        // CAMERA-COLLAPSE FIX (device-only, build 954): the live `ViewfinderView` BASE collapses to
+                        // a ~265pt letterboxed column the instant a heavy overlay (its own `ignoresSafeArea`)
+                        // co-mounts with it. That is invisible AT REST (the active surface covers the camera) but
+                        // VISIBLE mid cross-drag, when the incoming surface only partly covers the screen and the
+                        // collapsed camera shows beside it. So while ANY surface is in play we lay a SHARP, full-
+                        // bleed FREEZE of the last camera frame at the BASE of this overlay — a plain `Image`, which
+                        // full-bleeds fine (only `ViewfinderView`'s internal geometry collapses, never an Image) —
+                        // covering the collapsed live camera. It is the same already-obscured `displayImage` the
+                        // camera shows, scaled to fill, so the swap is seamless; at rest on the camera this whole
+                        // branch is gone and the live camera shows again.
+                        cameraFreeze
+
                         // Mount ONLY the surface in play (the active one, or BOTH briefly mid-drag so the incoming
                         // one can slide in). Co-mounting the OTHER heavy surface — parked off-screen — bled its
                         // ignoresSafeArea geometry into the active surface and collapsed it (the Stream's column in
@@ -165,6 +177,28 @@ struct RingNavShell: View {
         if surface == s { return dragTranslation }            // active overlay: centred (+ live drag)
         let parked: CGFloat = (s == .stream) ? -screenW : screenW   // Stream off LEFT, Light Table off RIGHT
         return parked + dragTranslation                       // incoming surface tracks the finger
+    }
+
+    // MARK: - Camera freeze (the cross-drag collapse fix)
+
+    /// A SHARP, full-bleed freeze of the last live camera frame, laid at the base of the in-play overlay so the
+    /// (device-only) collapsing `ViewfinderView` base is covered while a surface is partly on screen during a
+    /// cross-drag. A plain `Image` of the already-obscured `displayImage` — full-bleeds correctly (the collapse
+    /// is specific to `ViewfinderView`'s internal geometry, never a bare Image) and matches the camera's own
+    /// `scaledToFill` framing, so the swap to/from the live camera at rest is seamless. Black when there is no
+    /// frame yet (the same fail-soft the camera shows).
+    @ViewBuilder
+    private var cameraFreeze: some View {
+        if let frame = model.displayImage {
+            Image(decorative: frame, scale: 1, orientation: .up)
+                .resizable()
+                .scaledToFill()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()
+                .clipped()
+        } else {
+            Color.black.ignoresSafeArea()
+        }
     }
 
     // MARK: - Stream surface (overlay, ring index 0 — parks off the LEFT)
