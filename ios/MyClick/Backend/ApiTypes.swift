@@ -1103,6 +1103,22 @@ struct OptOutPersonParams: Encodable, Sendable {
     }
 }
 
+/// `admin_remove_person(p_click_id, p_person_id)` (migration 0053 / ADR-0018) — an ADMIN removes a
+/// recognised person from THIS Click's roster (the admin's roster-curation lever in the immediate-opt-in
+/// model). `is_admin`-gated server-side (distinct from `opt_out_person`, which stays guardian-only): a
+/// non-admin's call fails loud (the model surfaces it and keeps the person). Marks the opt-in 'rejected'
+/// (the removal stands — a guardian cannot silently re-add) and drops the person's group-key wraps for the
+/// Click. Forward-only: it does not recall already-streamed copies.
+struct AdminRemovePersonParams: Encodable, Sendable {
+    var clickID: UUID
+    var personID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+        case personID = "p_person_id"
+    }
+}
+
 /// `set_distribution(p_person_id, p_click_id, p_distribute)` (migration 0052) — a GUARDIAN sets whether one
 /// recognised child APPEARS in shared (published) copies for one Click. `is_guardian`-gated server-side: a
 /// non-guardian's call fails (the model surfaces it fail-loud and reverts). PostgREST keys the RPC body by

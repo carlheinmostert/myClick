@@ -163,8 +163,9 @@ struct WhoIsInRig: View {
                             row.memberNameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } }
                         }))
                 ClickRecognisedPeopleSubscreen(
-                    clickID: Self.clickID, clickName: "Greenfield 3B", accountID: Self.selfID,
-                    enrolledChildren: { [] }, isActiveMember: true,
+                    clickID: Self.clickID, clickName: "Greenfield 3B", category: .school,
+                    accountID: Self.selfID,
+                    enrolledChildren: { [] }, isActiveMember: true, isAdmin: true,
                     model: ClickRecognisedPeopleModel(
                         clickID: Self.clickID,
                         api: FakeWhoIsInApi(selfID: Self.selfID),
@@ -211,5 +212,6 @@ private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unche
     }
     func optOutPerson(clickID: UUID, personID: UUID) async throws {}
     func setDistribution(clickID: UUID, personID: UUID, distribute: Bool) async throws {}
+    func adminRemovePerson(clickID: UUID, personID: UUID) async throws {}
 }
 #endif
