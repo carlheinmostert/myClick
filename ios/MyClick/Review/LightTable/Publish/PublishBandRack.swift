@@ -544,11 +544,12 @@ private struct RidingGlyph: View {
     /// The glyph's x at TRAVEL START. Default = the lane MIDDLE (where the teleport lands, so travel continues
     /// seamlessly from the reconstitution). Tunable.
     private var travelStartX: CGFloat { laneWidth / 2 }
-    /// The glyph's x at TRAVEL END. Default = the LEFT end of the lane (travel LEFTWARD down the channel).
-    /// Tune this (and `travelStartX`) to retarget the path; e.g. `laneWidth - inset` for rightward travel.
-    private var travelEndX: CGFloat { Self.travelLeftInset + side / 2 }
-    /// Inset of the travel-end (left) edge from the lane's left border (points). Tunable.
-    private static let travelLeftInset: CGFloat = 6
+    /// The glyph's x at TRAVEL END. Default = the RIGHT end of the lane (travel RIGHTWARD down the channel,
+    /// off the right edge — the "sent" direction, matching the WhatsApp two-ticks-off-the-right metaphor).
+    /// Tune this (and `travelStartX`) to retarget the path; e.g. `Self.travelEdgeInset + side/2` for leftward.
+    private var travelEndX: CGFloat { laneWidth - Self.travelEdgeInset - side / 2 }
+    /// Inset of the travel-end (right) edge from the lane's right border (points). Tunable.
+    private static let travelEdgeInset: CGFloat = 6
     /// How far PAST the travel end the delivered glyph glides as it departs (continuing in the travel direction).
     private static let departGlide: CGFloat = 64
 
