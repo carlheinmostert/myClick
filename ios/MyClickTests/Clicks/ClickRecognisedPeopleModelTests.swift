@@ -22,6 +22,14 @@ private final class FakeRecognisedPeopleApi: RecognisedPeopleApi, @unchecked Sen
         distributionSet.append((clickID, personID, distribute))
         try setDistributionResult.get()
     }
+
+    /// Records the last admin-remove call and lets a test force an admin-gated rejection.
+    var adminRemoveResult: Result<Void, Error> = .success(())
+    private(set) var adminRemoved: [(clickID: UUID, personID: UUID)] = []
+    func adminRemovePerson(clickID: UUID, personID: UUID) async throws {
+        adminRemoved.append((clickID, personID))
+        try adminRemoveResult.get()
+    }
 }
 
 @MainActor
@@ -38,11 +46,12 @@ final class ClickRecognisedPeopleModelTests: XCTestCase {
                             optedInAt: Date(timeIntervalSince1970: 1_718_000_000))
     }
 
-    /// The model under test with a decrypt closure that decodes the base64 the `row` helper encoded.
-    private func model(api: RecognisedPeopleApi) -> ClickRecognisedPeopleModel {
+    /// The model under test with a decrypt closure that decodes the base64 the `row` helper encoded, and a
+    /// deterministic guarded-person set (injected so `load()` never touches the live `Backend.api`).
+    private func model(api: RecognisedPeopleApi, guarded: Set<UUID> = []) -> ClickRecognisedPeopleModel {
         ClickRecognisedPeopleModel(clickID: UUID(), api: api, decryptName: { r in
             r.displayNameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } }
-        })
+        }, myGuardedPersonIDs: { guarded })
     }
 
     func test_load_success_decryptsPersonNames() async {
@@ -200,5 +209,85 @@ final class ClickRecognisedPeopleModelTests: XCTestCase {
         guard case .loaded(let rows) = m.state else { return XCTFail("expected loaded") }
         XCTAssertEqual(rows.first?.distribute, true, "a failed toggle reverts to the prior (true) value")
         XCTAssertNotNil(m.distributeFailure, "a failed toggle fails loud")
+    }
+
+    // MARK: - Composed per-child state (switch 1 ON iff recognised here)
+
+    /// SWITCH 1 derivation: a person in the loaded roster reads recognised-here (switch 1 ON); one absent
+    /// reads not-recognised (switch 1 OFF). This IS the recognition gate read back — no separate truth.
+    func test_isRecognisedHere_reflectsLoadedRoster() async {
+        let api = FakeRecognisedPeopleApi()
+        let mila = row("Mila")
+        api.people = .success([mila])
+        let m = model(api: api)
+        await m.load()
+
+        XCTAssertTrue(m.isRecognisedHere(mila.personID), "a person in the roster reads switch-1 ON")
+        XCTAssertFalse(m.isRecognisedHere(UUID()), "a person NOT in the roster reads switch-1 OFF")
+    }
+
+    /// SWITCH 2 derivation: `distributes` reflects the loaded row's flag; an unknown person reads false.
+    func test_distributes_reflectsLoadedRow() async {
+        let api = FakeRecognisedPeopleApi()
+        let shared = row("Mila", distribute: true)
+        let hidden = row("Theo", distribute: false)
+        api.people = .success([shared, hidden])
+        let m = model(api: api)
+        await m.load()
+
+        XCTAssertTrue(m.distributes(shared.personID))
+        XCTAssertFalse(m.distributes(hidden.personID))
+        XCTAssertFalse(m.distributes(UUID()), "an unknown person reads not-distributing (fail-closed)")
+    }
+
+    // MARK: - Admin "Others recognised here" scoping + removal
+
+    /// The admin "Others recognised here" list is the roster MINUS the people the viewer guards. A guarded
+    /// child is the viewer's OWN card (not in "Others"); an unguarded one is curatable.
+    func test_othersRecognisedHere_excludesGuarded() async {
+        let api = FakeRecognisedPeopleApi()
+        let mine = row("Mila")
+        let theirs = row("Theo")
+        api.people = .success([mine, theirs])
+        let m = model(api: api, guarded: [mine.personID])
+        await m.load()
+
+        XCTAssertEqual(m.othersRecognisedHere.map(\.personID), [theirs.personID],
+                       "the admin's Others list is the roster minus the people they guard")
+    }
+
+    /// ADMIN REMOVE success: `admin_remove_person` runs for the right (click, person), the row drops from
+    /// the list, and no failure surfaces.
+    func test_adminRemove_success_dropsRowAndCallsRPC() async {
+        let api = FakeRecognisedPeopleApi()
+        let theirs = row("Theo")
+        let mine = row("Mila")
+        api.people = .success([mine, theirs])
+        let m = model(api: api, guarded: [mine.personID])
+        await m.load()
+
+        await m.adminRemove(theirs.personID)
+
+        guard case .loaded(let rows) = m.state else { return XCTFail("expected loaded") }
+        XCTAssertEqual(rows.map(\.personID), [mine.personID], "the admin-removed person drops; the guarded one stays")
+        XCTAssertEqual(api.adminRemoved.last?.personID, theirs.personID, "the admin-remove RPC ran for the removed person")
+        XCTAssertNil(m.removeFailure, "a successful admin-remove surfaces no failure")
+    }
+
+    /// FAIL-LOUD: a rejected admin-remove (e.g. a non-admin, server-gated) leaves the person in the list
+    /// and surfaces a message — never a silent drop.
+    func test_adminRemove_failure_keepsRowAndFailsLoud() async {
+        let api = FakeRecognisedPeopleApi()
+        let theirs = row("Theo")
+        api.people = .success([theirs])
+        api.adminRemoveResult = .failure(URLError(.userAuthenticationRequired))
+        let m = model(api: api)
+        await m.load()
+
+        await m.adminRemove(theirs.personID)
+
+        guard case .loaded(let rows) = m.state else { return XCTFail("expected loaded") }
+        XCTAssertEqual(rows.map(\.personID), [theirs.personID], "a failed admin-remove leaves the person in the list")
+        XCTAssertNotNil(m.removeFailure, "a failed admin-remove fails loud")
     }
 }

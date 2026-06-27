@@ -3,15 +3,16 @@ import RecognitionKit
 
 /// THE CROSS-CLICK OPT-IN SHEET — a guardian brings one of their already-enrolled children into a
 /// Click they're a member of (PROTOCOL.md §6.3). This is the privacy core of "sharing a child into a
-/// Click": after this lands AND a Click admin approves, the child's face becomes recognisable to every
-/// member of that Click. The copy is HONEST about exactly that, and about the forward-only limit of
-/// opting back out.
+/// Click": after this lands, the child's face becomes recognisable to every member of that Click —
+/// IMMEDIATELY (migration 0053 / ADR-0018: the guardian's opt-in is authoritative, no admin pre-
+/// approval). The copy is HONEST about exactly that, and about the forward-only limit of opting back out.
 ///
 /// The flow: pick a child (defaults to the first — no blank selection to fill in), read the consent
 /// copy while a ~5s read-back gate fills, then Accept (enabled only once the gate completes). Changing
 /// the selected child RESETS the gate (you're consenting to a different child now). Accept runs the
-/// orchestration in `OptInChildModel`: recover the child's content key, opt them in (PENDING), wrap it
-/// under the target Click's key — and DELIBERATELY does NOT approve (a different admin approves later).
+/// orchestration in `OptInChildModel`: recover the child's content key, wrap it under the target Click's
+/// key, opt them in (which lands APPROVED immediately). An admin curates afterwards by REMOVAL, never by
+/// approval.
 ///
 /// Monochrome throughout (state via words/weight, never colour); works in both orientations (a plain
 /// scrolling form + a horizontal read-back bar, nothing edge-anchored to re-resolve). Fail-loud — a
@@ -22,10 +23,10 @@ struct OptInChildView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// Fired ONCE the moment a PENDING opt-in lands (`model.didOptIn` flips true) — NOT on cancel, and
-    /// NOT for the co-guardian request (a different queue). The host uses it to reload the sibling
-    /// "Pending approvals" queue immediately, so the new pending approval shows without leaving and
-    /// re-entering the Click detail screen (the refresh-miss fix). Defaults to a no-op.
+    /// Fired ONCE the moment the opt-in lands (`model.didOptIn` flips true) — NOT on cancel, and NOT for
+    /// the co-guardian request (a different queue). The host (the two-toggle Recognised-people screen)
+    /// uses it to reload the roster immediately, so the now-recognised child shows with switch 1 ON without
+    /// leaving and re-entering the Click detail screen. Defaults to a no-op.
     private let onOptedIn: () -> Void
 
     init(model: OptInChildModel, onOptedIn: @escaping () -> Void = {}) {
@@ -61,11 +62,10 @@ struct OptInChildView: View {
         }
         // Start the read-back when the sheet appears (for the default selection).
         .task { gate.start(reduceMotion: reduceMotion) }
-        // SUCCESS SIGNAL: the moment a PENDING opt-in lands, tell the host so it can reload the sibling
-        // "Pending approvals" queue right away (the row only renders when its count > 0, and that count
-        // is fetched once on first appear — without this, the new approval stays hidden until the user
-        // leaves and re-enters the Click). Fires on success only — a cancel never sets `didOptIn`, so it
-        // never triggers a needless reload. `didOptIn` only ever goes false→true here, so it fires once.
+        // SUCCESS SIGNAL: the moment the opt-in lands (and the child is recognised immediately), tell the
+        // host so it can reload its roster right away — the now-recognised child then reads switch-1 ON
+        // without leaving and re-entering the Click. Fires on success only — a cancel never sets
+        // `didOptIn`, so it never triggers a needless reload. `didOptIn` only ever goes false→true here.
         .onChange(of: model.didOptIn) { _, didOptIn in
             if didOptIn { onOptedIn() }
         }
@@ -127,7 +127,7 @@ struct OptInChildView: View {
                 ConsentReadBackBar(gate: gate)
                 acceptButton
             } footer: {
-                Text("An admin of \(model.targetClickName) approves before \(selectedName) is recognised — bringing them in asks; it doesn't switch recognition on by itself.")
+                Text("\(selectedName) is recognised in \(model.targetClickName) straight away — there's no waiting on anyone. If you change your mind, you can switch it back off.")
                     .font(.caption)
             }
             .cardSurface()
@@ -173,10 +173,10 @@ struct OptInChildView: View {
             Image(systemName: "checkmark.circle")
                 .font(.system(size: 44, weight: .regular))
                 .foregroundStyle(.primary)
-            Text("\(selectedName) is on their way into \(model.targetClickName).")
+            Text("\(selectedName) is recognised in \(model.targetClickName).")
                 .font(.title3.weight(.semibold))
                 .multilineTextAlignment(.center)
-            Text("An admin of \(model.targetClickName) needs to approve before \(selectedName) is recognised. Until then nothing's changed — they're not yet visible to anyone's camera.")
+            Text("Members' cameras will keep \(selectedName) clear from now on instead of blurring them. You can switch this back off any time — it's forward-only, so it won't reach photos already taken.")
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

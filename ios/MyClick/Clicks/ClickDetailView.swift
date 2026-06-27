@@ -6,9 +6,9 @@ import RecognitionKit
 /// the house rule); a trimmed read-only About (the type badge only); and then every sub-collection as a
 /// uniform call-site row that drills into its own subscreen:
 ///
-///   * **Recognised people** (`ClickRecognisedPeopleRow`) — Add = "Bring someone in"; swipe = remove.
-///     For an admin, opt-ins WAITING for approval appear at the top of its subscreen (Approve / Reject),
-///     and the waiting count is the row's attention badge — the old "Pending approvals" queue folded in.
+///   * **Recognised people** (`ClickRecognisedPeopleRow`) — a two-toggle card per child the viewer guards
+///     (switch 1 = recognise / opt-in, immediate; switch 2 = appear in the streamed photos). For an
+///     admin, an "Others recognised here" section curates (removes) the people the admin doesn't guard.
 ///   * **Members** (`ClickMembersRow`) — Add = "Create an Invite" (the old standalone Invite folded in).
 ///     For an admin, accounts WAITING to be let in appear at the top of its subscreen (Approve / Reject),
 ///     and the waiting count is the row's attention badge — the old "Pending members" queue folded in.
@@ -183,7 +183,8 @@ struct ClickDetailView: View {
                 // attention badge — so the admin still sees, at a glance, that something needs them.
                 if isActiveMember {
                     ClickRecognisedPeopleRow(
-                        clickID: clickID, clickName: committedName, accountID: session.accountID,
+                        clickID: clickID, clickName: committedName, category: category,
+                        accountID: session.accountID,
                         enrolledChildren: enrolledChildren, isActiveMember: isActiveMember, isAdmin: isAdmin,
                         onChanged: onChange)
                     ClickMembersRow(

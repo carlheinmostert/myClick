@@ -516,6 +516,19 @@ final class ApiClient {
         )
     }
 
+    /// An ADMIN removes a recognised person from a Click's recognition roster (`admin_remove_person`,
+    /// migration 0053 / ADR-0018) — the admin's roster-curation lever in the immediate-opt-in consent
+    /// model. `is_admin`-gated server-side (distinct from `opt_out_person`, which is the guardian's own-
+    /// child path): a non-admin's call fails loud. The removal STANDS — the opt-in is marked 'rejected' so
+    /// a guardian cannot silently re-add the child, and the person's group-key wraps for the Click are
+    /// dropped. Forward-only: it stops future recognition but cannot recall photos already streamed/taken.
+    func adminRemovePerson(clickID: UUID, personID: UUID) async throws {
+        try await callVoid(
+            "admin_remove_person",
+            params: AdminRemovePersonParams(clickID: clickID, personID: personID)
+        )
+    }
+
     /// A guardian sets whether one recognised child APPEARS in shared (published) copies for THIS Click —
     /// the per-child "distribute" / "Appear in shared photos" toggle (`optin.distribute`, migration 0052).
     /// `is_guardian`-gated server-side: a non-guardian's call fails loud (the model reverts the optimistic
