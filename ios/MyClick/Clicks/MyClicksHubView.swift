@@ -68,7 +68,12 @@ struct MyClicksHubView: View {
         /// Open the family / My Family roster (enrol) page.
         case family
     }
-    @State private var route: HubRoute?
+    /// The navigation PATH (not a single-item `.navigationDestination(item:)`) so a deep push can be
+    /// replaced wholesale. The "Enrol someone new" link fires from DEEP in the stack (hub → ClickDetail →
+    /// Recognised people → the link); a single-item route can't pop-and-renavigate from there, so it
+    /// silently no-ops. A path lets the link set `path = [.family]` — clearing the deep stack AND pushing
+    /// My Family in one assignment — which reliably lands the user in the enrol flow.
+    @State private var path: [HubRoute] = []
 
     /// True when the `.family` route was opened by a Click's "Enrol someone new" link (vs the family row
     /// tap) — it ARMS enrolment on the pushed `RosterListView` so the user lands ready to enrol. Reset
@@ -123,7 +128,7 @@ struct MyClicksHubView: View {
     private var enrolledPeopleCount: Int { model.store.all().count }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 // RECOGNISING HERE — the family row pins to the top of this group (it's the enrol home and
                 // is always present), then each Click contributing to the live union.
@@ -194,8 +199,9 @@ struct MyClicksHubView: View {
             .navigationDestination(isPresented: $showCreate) {
                 CreateClickView(onCreated: { Task { await reload() } })
             }
-            // Programmatic row navigation (so per-row controls keep their taps, see `HubRoute`).
-            .navigationDestination(item: $route) { route in
+            // Programmatic row navigation (so per-row controls keep their taps, see `HubRoute`). Path-based
+            // so the "Enrol someone new" link can replace a deep stack with `path = [.family]` (see `path`).
+            .navigationDestination(for: HubRoute.self) { route in
                 switch route {
                 case .family:
                     RosterListView(
@@ -216,17 +222,18 @@ struct MyClicksHubView: View {
         }
         // IN-APP "Enrol someone new" route (Recognised-people screen). A Click's Recognised-people subscreen
         // can't enrol itself (enrolment needs the camera pipeline, which only My Family holds), so its link
-        // calls this action: arm enrolment, then push the family / My Family roster page — which on appear
-        // opens the enrol flow (responsibility gate and all). Installed on the hub's NavigationStack so it's
-        // available to everything pushed from it (ClickDetailView → Recognised people → the link).
+        // calls this action: arm enrolment, then REPLACE the whole path with `[.family]` — clearing the deep
+        // stack (hub → ClickDetail → Recognised people) AND pushing My Family in one assignment, so it lands
+        // reliably wherever the link fires from. My Family on appear opens the enrol flow (responsibility gate
+        // and all). Installed on the hub's NavigationStack so it's available to everything pushed from it.
         .enrolNewDependentAction {
             familyAutoEnrol = true
-            route = .family
+            path = [.family]
         }
-        // Reset the armed flag whenever the route changes away from the family enrol push, so a later plain
-        // family-row tap (route set directly to `.family` with the flag already false) never inherits it.
-        .onChange(of: route) { _, newRoute in
-            if newRoute != .family { familyAutoEnrol = false }
+        // Reset the armed flag whenever the path no longer ends at the family enrol push, so a later plain
+        // family-row tap (which pushes `.family` with the flag already cleared to false) never inherits it.
+        .onChange(of: path) { _, newPath in
+            if newPath.last != .family { familyAutoEnrol = false }
         }
         .task { await reload() }
         // Freshness (§8): recompute the social counts whenever the hub returns to the foreground.
@@ -259,7 +266,7 @@ struct MyClicksHubView: View {
             // The tappable open area — name + caption. Only THIS region opens the Click, so the controls
             // either side stay independently tappable. A trailing chevron signals the affordance.
             Button {
-                route = .click(row.clickID)
+                path.append(.click(row.clickID))
             } label: {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -304,9 +311,9 @@ struct MyClicksHubView: View {
             eyeToggle(for: row, recognising: recognisingIDs.contains(row.clickID))
             Button {
                 // A plain family-row tap opens the roster to browse/enrol manually — it must NOT inherit
-                // the armed-enrolment state the "Enrol someone new" link sets, so clear it first.
+                // the armed-enrolment state the "Enrol someone new" link sets, so clear it first, then push.
                 familyAutoEnrol = false
-                route = .family
+                path.append(.family)
             } label: {
                 HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {

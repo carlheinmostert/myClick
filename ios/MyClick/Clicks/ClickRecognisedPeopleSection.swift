@@ -638,6 +638,11 @@ private struct StatePill: View {
                 .font(.caption2)
             Text(text)
                 .font(.caption2.weight(.medium))
+                // Each pill sizes to its natural width and never wraps/hyphenates ("Recog-nised",
+                // "Streame d"). A constrained row scrolls/truncates the NAME area instead — the pill text
+                // stays whole. `fixedSize` keeps the pill at its intrinsic width under any row pressure.
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 8).padding(.vertical, 3)
         .foregroundStyle(filled ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
