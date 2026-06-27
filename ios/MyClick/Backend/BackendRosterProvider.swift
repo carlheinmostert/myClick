@@ -654,7 +654,7 @@ struct BackendRosterProvider {
         await names.refresh()
         let nameByID = names.nameByID()
         let roster: [EnrolledPerson] = merged.roster.compactMap { personID, blobs -> EnrolledPerson? in
-            let person = reconstruct(personID: personID, name: nameByID[personID], blobs: blobs)
+            let person = Self.reconstruct(personID: personID, name: nameByID[personID], blobs: blobs)
             return person.captures.isEmpty ? nil : person
         }
         // A non-empty merge could still reconstruct to zero usable people if EVERY person's blobs
@@ -746,7 +746,12 @@ struct BackendRosterProvider {
     /// unlabelled-template migration uses, so the `Matcher` scores them on the base bar unchanged. A
     /// blob that is not exactly 2048 bytes is skipped (defensive — `Embedding(blob:)` throws on a
     /// wrong length; on a privacy path we drop the bad slot rather than crash).
-    private func reconstruct(personID: UUID, name: String?, blobs: [Data]) -> EnrolledPerson {
+    ///
+    /// `static` (was an instance method) so the "My Family" reinstall path — `OwnerFamilyRoster`
+    /// below — reuses the EXACT blob→`QualityCapture` reconstruction the recognition union uses,
+    /// with NO duplication of the per-slot decode. It reads only static collaborators (`Self.log`,
+    /// `Embedding`, the sentinels, the placeholder), so it needs no instance state.
+    static func reconstruct(personID: UUID, name: String?, blobs: [Data]) -> EnrolledPerson {
         let captures: [QualityCapture] = blobs.compactMap { blob in
             guard let embedding = try? Embedding(blob: blob) else {
                 Self.log.error(
@@ -762,5 +767,91 @@ struct BackendRosterProvider {
             $0.isEmpty ? nil : $0
         } ?? Self.unknownNamePlaceholder
         return EnrolledPerson(id: personID, name: resolvedName, captures: captures)
+    }
+}
+
+/// #473 (captures half) — rebuild the OWNER's family persons WITH their captures from the SERVER, so a
+/// reinstall (which wipes the local roster) brings back the full "My Family" detail — name AND capture
+/// count — with NO re-enrol. This is the capture-level companion to `ServerBackedNameSource` (which
+/// rebuilds only NAMES): the owner holds their own family Click's group key, so the per-person embedding
+/// blobs decrypt locally and `BackendRosterProvider.reconstruct` turns each blob into a legacy-pose
+/// `QualityCapture` (score "--" after a reinstall — honest, the local quality detail is genuinely gone).
+///
+/// ## Display-only — recognition is untouched
+///
+/// The map this returns feeds the "My Family" LIST DISPLAY only (`RosterListView`). The camera's
+/// recognition roster comes EXCLUSIVELY from `BackendRosterProvider.currentRoster` (the premises-scoped
+/// union); nothing here changes what the camera recognises. It reuses the SAME decrypt seam
+/// (`RosterDecrypting.decryptRoster`) and the SAME `reconstruct` reconstruction, so there is no second,
+/// divergent code path for the blobs.
+///
+/// ## Fail-soft (the load-bearing contract here)
+///
+/// Every failure — not signed in, no family Click, the membership read throwing, the roster decrypt
+/// throwing — returns an EMPTY map. The caller then keeps its current cloud-only "synced · recognised
+/// here" state for those persons (the row-survival half of #473): never a blank list, never a crash. The
+/// decrypt itself is fail-CLOSED per the `RosterDecrypting` contract — a person whose roster won't open
+/// is simply absent from `.roster`, so they fall back to the synced/empty treatment, never a wrong
+/// identity. The owner normally holds the family group key, so in the common case the decrypt succeeds.
+enum OwnerFamilyRoster {
+    private static let log = Logger(subsystem: "camera.myclick", category: "OwnerFamilyRoster")
+
+    /// The owner's family persons reconstructed WITH captures from the server, keyed by person id.
+    /// Resolves the family Click (the entitled Click whose `category == .family`) from `listMyClicks()`,
+    /// decrypts its roster with the held group key, and reconstructs each person's embedding blobs into an
+    /// `EnrolledPerson` carrying real `QualityCapture`s (count correct; score "--" post-reinstall). The
+    /// `name` is the reconstruction placeholder — the caller overlays the durable `ServerBackedNameSource`
+    /// name on top — so this method is purely about the CAPTURES surviving. Returns `[:]` on ANY failure
+    /// (fail-soft); a person absent from the decrypted roster (fail-closed) is simply not in the map.
+    ///
+    /// Seams default to the shared backend (`Backend.api` for the membership list, `Backend.crypto` for
+    /// the per-Click decrypt) and are injectable for tests/rigs.
+    static func reconstructedFamilyPersons(
+        memberships: MembershipListing = Backend.api,
+        crypto: RosterDecrypting = Backend.crypto
+    ) async -> [UUID: EnrolledPerson] {
+        // Resolve the family Click id — the entitled Click whose category is `.family`. The id is
+        // location-independent (no premises gate here: this is the My Family LIST, not the camera's
+        // premises-scoped recognition union), so we keep ANY active membership, not just `can_capture`.
+        let myClicks: [MyClickRow]
+        do {
+            myClicks = try await memberships.listMyClicks()
+        } catch {
+            // Fail-soft: keep the caller's current cloud-only state. Privacy-safe log (no name/key bytes).
+            log.error(
+                "listMyClicks failed for My Family capture rebuild (keeping cloud-only state): \(String(describing: error), privacy: .public)")
+            return [:]
+        }
+        guard let familyClickID = myClicks.first(where: {
+            $0.category == .family && $0.state == .active
+        })?.clickID else {
+            // No active family Click to source from — nothing to rebuild (e.g. a school-only account).
+            return [:]
+        }
+
+        // Decrypt the family roster with the held group key. The owner holds their own family Click's
+        // key, so this normally succeeds; a throw is fail-soft (empty map), a per-person decrypt miss is
+        // fail-closed (that person is absent from `.roster`, so absent from the map → caller keeps them
+        // in the synced/empty state, never a wrong identity).
+        let decrypted: DecryptedRoster
+        do {
+            decrypted = try await crypto.decryptRoster(clickID: familyClickID)
+        } catch {
+            log.error(
+                "decryptRoster failed for My Family capture rebuild (keeping cloud-only state): \(String(describing: error), privacy: .public)")
+            return [:]
+        }
+
+        // Reconstruct each person's blobs into an `EnrolledPerson` with real captures — the SAME
+        // `reconstruct` the recognition union uses (no duplicated blob→QualityCapture decode). The name is
+        // left to the reconstruction placeholder; the caller overlays the durable server name. A person
+        // whose every blob is malformed reconstructs to zero captures and is dropped, so the map only ever
+        // carries persons with at least one real capture (the caller's "real count vs synced" pivot).
+        var result: [UUID: EnrolledPerson] = [:]
+        for (personID, blobs) in decrypted.roster {
+            let person = BackendRosterProvider.reconstruct(personID: personID, name: nil, blobs: blobs)
+            if !person.captures.isEmpty { result[personID] = person }
+        }
+        return result
     }
 }

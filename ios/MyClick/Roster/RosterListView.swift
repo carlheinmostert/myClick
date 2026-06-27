@@ -14,11 +14,17 @@ struct RosterListView: View {
     /// before — it reloads only on `.onAppear`.
     let rosterGeneration: Int
     @State private var people: [EnrolledPerson] = []
-    /// #473 — ROW survival. The subset of `people` that came from the SERVER (`fetch_my_persons`) but
-    /// is ABSENT from the local roster (the post-reinstall case: the local roster file was wiped, the
-    /// server person survived). These rows reappear so "My Family" is never blanked; they carry no
-    /// local captures, so the row shows an honest "synced · recognised here" line instead of a count.
+    /// #473 — the DISPLAY pivot. The subset of server-sourced `people` whose CAPTURES could NOT be
+    /// rebuilt from the server (no family Click, a decrypt failure, or a fail-closed roster miss), so the
+    /// row shows the honest "synced · recognised here" line instead of a count. A server person WHOSE
+    /// captures WERE rebuilt (`OwnerFamilyRoster`) is NOT in this set — it renders the normal capture-count
+    /// row. Strictly a subset of `serverSourcedIDs`.
     @State private var cloudOnlyIDs: Set<UUID> = []
+    /// #473 — the SWIPE-DELETE pivot. EVERY server-sourced row absent from the local roster (whether its
+    /// captures were rebuilt or not). These have no LOCAL record to swipe-delete, so the swipe handler
+    /// skips them — `cloudOnlyIDs` alone is no longer the right guard now that a rebuilt-captures row
+    /// renders as a normal row yet still has nothing on this device to delete.
+    @State private var serverSourcedIDs: Set<UUID> = []
 
     /// The per-(person, Click) exposure rows that drive each person card's Click pills (Clicks UX
     /// pass item 4). Loaded on appear; fail-soft (a blip leaves the pills absent, never blanks the
@@ -163,10 +169,12 @@ struct RosterListView: View {
                     // (the row is restored if the person wasn't actually persisted as deleted). The
                     // happy path is unchanged — every delete persists, then one `reload()`.
                     do {
-                        // A CLOUD-ONLY row (#473) has no LOCAL record to remove — skip it (there is no
-                        // server-delete path; removing a synced person is a re-enrol/manage action, not a
-                        // swipe-delete of a device row that isn't there).
-                        for i in offsets where !cloudOnlyIDs.contains(people[i].id) {
+                        // A SERVER-SOURCED row (#473) has no LOCAL record to remove — skip it (there is no
+                        // server-delete path; removing a synced/rebuilt person is a re-enrol/manage action,
+                        // not a swipe-delete of a device row that isn't there). This now covers BOTH the
+                        // synced/empty rows AND the rows whose captures were rebuilt from the server (which
+                        // render as normal rows but still have nothing local to delete).
+                        for i in offsets where !serverSourcedIDs.contains(people[i].id) {
                             try store.delete(people[i].id)
                         }
                     } catch {
@@ -323,13 +331,23 @@ struct RosterListView: View {
     /// failed AND no local roster name to fall back to — rare post-reinstall edge). Never a blank.
     private static let cloudPersonNamePlaceholder = "Your person"
 
-    /// #473 — ROW survival. Merge the owner's SERVER persons (`fetch_my_persons`, guardianship-gated)
-    /// into the list so a reinstall (which wipes the local roster) can't blank "My Family". A person
-    /// already in the LOCAL roster keeps their full local detail (captures, score, breakdown); a person
-    /// present on the server but ABSENT locally is appended as a CLOUD-ONLY row — name from the durable
-    /// server source, still recognised on this device (recognition rebuilds from the server independently
-    /// of this list), with re-enrolment the way to restore on-device capture detail. FAIL-SOFT: not
-    /// signed in, or any transport/decrypt blip, keeps the local-only list and never blanks it.
+    /// #473 — ROW survival, NOW WITH CAPTURES. Merge the owner's SERVER persons (`fetch_my_persons`,
+    /// guardianship-gated) into the list so a reinstall (which wipes the local roster) can't blank "My
+    /// Family". A person already in the LOCAL roster keeps their full local detail (captures, score,
+    /// breakdown). A person present on the server but ABSENT locally has their CAPTURES rebuilt from the
+    /// server too (`OwnerFamilyRoster`): the owner holds the family Click's group key, so the embedding
+    /// blobs decrypt locally and reconstruct into real `QualityCapture`s — so the row shows the NORMAL
+    /// "N captures on file" count (the count is exact; the per-capture score reads "--" because the local
+    /// quality detail is genuinely gone). Only a person whose captures could NOT be rebuilt (no family
+    /// Click, a decrypt failure, or a fail-closed roster miss) falls back to the CLOUD-ONLY "synced ·
+    /// recognised here" row with no count — `cloudOnlyIDs` holds exactly that residual set. The name comes
+    /// from the durable `ServerBackedNameSource` either way. The person is still recognised on this device
+    /// regardless (recognition rebuilds from the server independently of this list). FAIL-SOFT throughout:
+    /// not signed in, or any transport/decrypt blip, keeps the local-only list and never blanks it; the
+    /// capture rebuild returning empty simply leaves those persons in the synced/empty state.
+    ///
+    /// This is the My Family DISPLAY only — the camera's recognition roster is untouched (it comes from
+    /// `BackendRosterProvider.currentRoster`, not from this list).
     @MainActor
     private func mergeServerPeople() async {
         guard session.accountID != nil else { return }   // not signed in → no server to source from
@@ -338,15 +356,31 @@ struct RosterListView: View {
         let rows = serverNames.ownedPersons()
         guard !rows.isEmpty else { return }               // nothing on the server (or refresh failed) → keep local
         let names = serverNames.nameByID()
+        // Rebuild the owner's family persons' CAPTURES from the server (fail-soft → empty map). Keyed by
+        // person id so each cloud row can claim its real captures; a person absent here gets the
+        // synced/empty fallback below.
+        let reconstructed = await OwnerFamilyRoster.reconstructedFamilyPersons()
         let local = store.all()
         let localIDs = Set(local.map(\.id))
-        let cloud: [EnrolledPerson] = rows
-            .filter { !localIDs.contains($0.personID) }
-            .map { EnrolledPerson(id: $0.personID,
-                                  name: names[$0.personID] ?? Self.cloudPersonNamePlaceholder,
-                                  captures: []) }
+        var cloud: [EnrolledPerson] = []
+        var synced: Set<UUID> = []
+        var serverSourced: Set<UUID> = []
+        for row in rows where !localIDs.contains(row.personID) {
+            let name = names[row.personID] ?? Self.cloudPersonNamePlaceholder
+            serverSourced.insert(row.personID)   // no local record → swipe-delete skips it (rebuilt or not)
+            if let rebuilt = reconstructed[row.personID], !rebuilt.captures.isEmpty {
+                // Real captures rebuilt from the server → the NORMAL capture-count row (name + "N captures
+                // on file"). Keep the durable server NAME (the reconstruction used a placeholder name).
+                cloud.append(EnrolledPerson(id: row.personID, name: name, captures: rebuilt.captures))
+            } else {
+                // No rebuildable captures → the honest cloud-only "synced · recognised here" row, no count.
+                cloud.append(EnrolledPerson(id: row.personID, name: name, captures: []))
+                synced.insert(row.personID)
+            }
+        }
         people = local + cloud
-        cloudOnlyIDs = Set(cloud.map(\.id))
+        cloudOnlyIDs = synced
+        serverSourcedIDs = serverSourced
     }
 
     /// ATOMIC enrolment (migration 0036) — LOCAL-WRITE-LAST. Run the single transactional
