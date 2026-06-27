@@ -27,6 +27,28 @@ export const EXPECTED_ORIGIN = ["https://myclick.camera"];
 /** Challenge time-to-live. Short by design — a ceremony completes in seconds. */
 export const CHALLENGE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
+// --- Recovery cooldown (spec §5.4 / §12, resolved 2026-06-26: 6 hours) ----------------
+
+/** The lost-all-passkeys recovery cooldown, in SECONDS. A magic-link-verified register-begin
+ *  ARMS the cooldown; a new passkey may only be issued once it has elapsed (and the recovery
+ *  wasn't canceled). Overridable per-environment via RECOVERY_COOLDOWN_SECONDS so staging can
+ *  test the elapsed-cooldown path with a short window; default 21600 (6 hours). */
+export function recoveryCooldownSeconds(): number {
+  const raw = Deno.env.get("RECOVERY_COOLDOWN_SECONDS") ?? "21600"; // 6h default
+  const n = parseInt(raw, 10);
+  // Fail safe (not loud): a malformed env value falls back to the secure 6h default rather
+  // than to 0 (which would defeat the whole cooldown). A 0 / NaN window is never honoured.
+  return Number.isFinite(n) && n > 0 ? n : 21600;
+}
+
+/** A fresh, unguessable cancel token for an armed recovery — carried in the (deferred) email
+ *  cancel link and matched by passkey-recovery-cancel. 32 random bytes, base64url. */
+export function randomCancelToken(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return toBase64url(bytes);
+}
+
 // --- Supabase service-role client -----------------------------------------------------
 
 /** A service-role Supabase client. It BYPASSES RLS, which is exactly why the deny-all

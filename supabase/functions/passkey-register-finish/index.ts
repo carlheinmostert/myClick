@@ -100,14 +100,33 @@ Deno.serve(async (req) => {
   });
   if (insErr) {
     // Unique violation on credential_id => the passkey is already registered. Treat as
-    // success-idempotent rather than a hard error; still consume the challenge.
+    // success-idempotent rather than a hard error; still consume the challenge + settle state.
     if ((insErr as { code?: string }).code === "23505") {
       await clearChallenges(svc, user.id, "registration");
+      await settleAccountStateOnSuccess(svc, user.id);
       return json({ ok: true });
     }
     return json({ error: "could not store credential" }, 500);
   }
 
   await clearChallenges(svc, user.id, "registration");
+  await settleAccountStateOnSuccess(svc, user.id);
   return json({ ok: true });
 });
+
+// On a successful credential insert (Slice D, spec §5.4): (1) set the durable ever-bootstrapped
+// marker if absent — written ONCE, never cleared by deletion, so a future "all passkeys lost"
+// state is distinguishable from a brand-new account; and (2) clear any armed recovery for the
+// account, since a passkey now exists (this is the finish of either a normal enrolment or an
+// elapsed-cooldown recovery). Both steps are idempotent.
+// deno-lint-ignore no-explicit-any
+async function settleAccountStateOnSuccess(svc: any, accountId: string): Promise<void> {
+  // Insert the marker if it isn't there yet. ignoreDuplicates so an existing row (first
+  // registered earlier) is left untouched — first_registered_at must never be overwritten.
+  await svc
+    .from("webauthn_account_state")
+    .upsert({ account_id: accountId }, { onConflict: "account_id", ignoreDuplicates: true });
+
+  // Any recovery cooldown is now resolved — the account has a passkey again.
+  await svc.from("webauthn_recovery").delete().eq("account_id", accountId);
+}

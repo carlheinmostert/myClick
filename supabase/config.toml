@@ -29,3 +29,23 @@ verify_jwt = false
 
 [functions.passkey-login-finish]
 verify_jwt = false
+
+# --- Slice D: passkey management + recovery (ADR-0017, spec §5.4 / §5.5) ---------------
+
+# Management list + delete run on an EXISTING session (the user is signed in, managing their
+# own passkeys), so the JWT is required and the function reads the caller from it.
+[functions.passkey-list]
+verify_jwt = true
+
+[functions.passkey-delete]
+verify_jwt = true
+
+# Recovery STATUS / in-app cancel run on the magic-link recovery session — signed in, so the
+# JWT is required and the caller is resolved from it.
+[functions.passkey-recovery-status]
+verify_jwt = true
+
+# Recovery CANCEL via the email link carries NO session — the unguessable cancel_token is the
+# credential, so the owner can abort from any device, even signed out. JWT is NOT required.
+[functions.passkey-recovery-cancel]
+verify_jwt = false
