@@ -210,5 +210,6 @@ private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unche
                              wrappedContentKeyBase64: "d3JhcA==", optedInAt: Date(timeIntervalSince1970: 1_718_100_000))]
     }
     func optOutPerson(clickID: UUID, personID: UUID) async throws {}
+    func setDistribution(clickID: UUID, personID: UUID, distribute: Bool) async throws {}
 }
 #endif

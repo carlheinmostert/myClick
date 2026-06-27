@@ -74,7 +74,12 @@ enum FaceBridge {
                    shape: f.shape == .ellipse ? "ellipse" : "rect",
                    // Persist the captured name only for a recognised match; nil keeps a stranger/manual blur
                    // nameless (and a legacy sidecar decodes to nil all the same). AH27.
-                   name: (f.isMatch && !f.name.isEmpty) ? f.name : nil)
+                   name: (f.isMatch && !f.name.isEmpty) ? f.name : nil,
+                   // Persist the REAL server person id only for a recognised match — the key the publish/
+                   // distribute path resolves each child's per-Click sharing consent under. nil for a stranger/
+                   // manual blur (so the shared-copy masker leaves it obscured, fail-closed); a re-blurred face
+                   // already had its id cleared by `setHidden`, so `isMatch` is false here too.
+                   personID: f.isMatch ? f.personID : nil)
     }
     static func face(from r: FaceRecord) -> ReviewFace {
         ReviewFace(rect: r.rect, isMatch: r.isMatch, isHidden: r.isHidden,
@@ -85,6 +90,9 @@ enum FaceBridge {
                    name: r.name ?? "",
                    // Restore the persisted stable id; a legacy record with no id (nil) gets a fresh one HERE, so
                    // every face has a non-nil id from its first reopen and the placed-mask selection works (AH25).
-                   id: r.id ?? UUID())
+                   id: r.id ?? UUID(),
+                   // Restore the REAL server person id (legacy nil stays nil → an unidentified face the masker
+                   // leaves obscured, fail-closed). Separate from the review `id` restored just above.
+                   personID: r.personID)
     }
 }

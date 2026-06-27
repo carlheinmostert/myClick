@@ -39,12 +39,13 @@ import Combine
 //   - My Photos is DISTINCT from Publish: the rename of the old "Develop"-to-Photos action; there is no
 //     "develop" verb any more (§13.4).
 //
-// HELD / FIRST-CUT NOTES (device review owed):
-//   * COVERAGE. §13.2 defines coverage(C) = count of this photo's recognised subjects who are sharing-on
-//     (OptIn.distribute == true) in C. The per-subject distribution-consent map is NOT yet plumbed into the
-//     Light Table on-device, so as a STRUCTURAL placeholder coverage here = the count of this frame's
-//     recognised (matched, not-hidden) faces — the faces that would stay clear. When the per-Click consent
-//     map lands, swap `coverage(of:in:)` to filter by `OptIn.distribute`. Flagged for Carl.
+// COVERAGE (§13.2): coverage(C) = the count of this photo's recognised subjects who are sharing-ON
+// (OptIn.distribute == true) in Click C — the faces that would actually stay CLEAR in C's published copy.
+// The per-Click distribute map is read async (`distributeByClick`) and CACHED (`distributeCache`), refreshed
+// off `setCurrentFrame`; `coverage(of:in:)` is sync (it runs in hot render paths) and reads ONLY the cache,
+// FAIL-CLOSED — a subject with no real person id, or absent from the cache, or whose flag is not an explicit
+// `true`, is NOT counted. The SAME read backs the seal path, so this chip count and the published pixels
+// agree (the green/red/grey band colour reflects who actually stays clear).
 
 @MainActor
 final class LightTablePublishModel: ObservableObject {
@@ -82,6 +83,13 @@ final class LightTablePublishModel: ObservableObject {
     /// First-publish blast-radius copy: id -> subscriber count, for the one-time confirm. Empty until the
     /// real subscriber count lands; absent ids fall back to a generic "Published →" note.
     private let blastRadius: [UUID: Int]
+    /// The ASYNC per-Click read of per-CHILD distribution consent (keyed by SERVER person id → `distribute`).
+    /// `coverage(of:in:)` is SYNC and runs in hot render paths, but this read is async, so the model CACHES
+    /// the result per Click (`distributeCache`) and refreshes it off `setCurrentFrame`; `coverage()` only ever
+    /// reads the cache. FAIL-CLOSED: the read returns an EMPTY map on any error and a Click absent from the
+    /// cache counts ZERO coverage, so an unread/failed Click can only ever UNDER-count (never over-count a
+    /// sharing-off child as clear). The SAME closure backs the seal path, so the chip and the pixels agree.
+    private let distributeByClick: (UUID) async -> [UUID: Bool]
 
     /// Build 901: per-flicked-frame delivery tally — how many armed destinations are still outstanding, and
     /// whether any has already failed/cancelled. When `remaining` hits 0 the aggregate outcome fires
@@ -112,6 +120,17 @@ final class LightTablePublishModel: ObservableObject {
     /// overlay reads its `p` (lock-sync drain/rebuild) + `frameID` + `targetBandIDs`. One at a time: a new
     /// armed flick replaces it (its own glyphs are freshly spawned `teleporting`).
     @Published private(set) var teleport: LightTableTeleport?
+
+    /// The CACHED per-Click distribute map (`clickID → [personID: distribute]`), refreshed off
+    /// `setCurrentFrame` from the async `distributeByClick` read. `coverage()` reads ONLY this cache (it is
+    /// sync + on the hot path). FAIL-CLOSED: a Click absent here, or a person absent from a Click's inner map,
+    /// or a person whose flag is not an explicit `true`, is NOT counted as clear coverage — so an unread /
+    /// failed read can only under-count, never present a sharing-off child as clear. Published so the bands
+    /// re-render the moment the read lands.
+    @Published private(set) var distributeCache: [UUID: [UUID: Bool]] = [:]
+    /// The in-flight distribute refresh, cancelled + replaced when the centred frame changes so a stale read
+    /// never clobbers a newer one.
+    private var distributeRefreshTask: Task<Void, Never>?
 
     // MARK: Constants
 
@@ -190,7 +209,8 @@ final class LightTablePublishModel: ObservableObject {
          saveToMyPhotos: @escaping (UUID) async -> Bool,
          onPublishOutcome: @escaping (_ frameID: UUID, _ success: Bool) -> Void = { _, _ in },
          onTeleportEnd: @escaping (_ frameID: UUID) -> Void = { _ in },
-         blastRadius: [UUID: Int] = [:]) {
+         blastRadius: [UUID: Int] = [:],
+         distributeByClick: @escaping (UUID) async -> [UUID: Bool] = { _ in [:] }) {
         self.relay = relay
         self.clickName = clickName
         self.isFamilyClick = isFamilyClick
@@ -198,6 +218,7 @@ final class LightTablePublishModel: ObservableObject {
         self.onPublishOutcome = onPublishOutcome
         self.onTeleportEnd = onTeleportEnd
         self.blastRadius = blastRadius
+        self.distributeByClick = distributeByClick
     }
 
     // MARK: Current photo + valid bands (ordered: armed, green candidates, rest, My Photos)
@@ -255,20 +276,55 @@ final class LightTablePublishModel: ObservableObject {
 
     // MARK: Coverage (on-device; the candidate/empty driver)
 
-    /// Coverage of Click `click` for `frame` (§13.2). PLACEHOLDER (held): the count of this frame's recognised
-    /// (matched, not-hidden) faces — the faces that would stay clear. The real definition filters by per-Click
-    /// `OptIn.distribute`; that consent map is not yet on-device here. Swap this body when it lands.
+    /// Coverage of Click `click` for `frame` (§13.2): the count of this photo's recognised subjects who are
+    /// sharing-ON in `click` — the faces that would actually stay CLEAR in `click`'s published copy. SYNC (hot
+    /// render path); reads ONLY the cached `distributeCache`. FAIL-CLOSED: a face is counted iff it is a
+    /// recognised match, NOT hidden, carries a REAL server person id, AND that person's cached flag for THIS
+    /// Click is an explicit `true`. An unknown/absent person id, a Click missing from the cache (read not yet
+    /// landed / failed), or a flag that is not `true` is NOT counted — so coverage can only ever UNDER-count
+    /// (never present a sharing-off child as clear). This drives the chip count, the green/red/grey band colour,
+    /// and `StreamCapture.coverageByClick`.
     func coverage(of frame: LightTableFrame, in click: UUID) -> Int {
         guard frame.contributingClickIDs.contains(click) else { return 0 }
-        return frame.faces.filter { $0.isMatch && !$0.isHidden }.count
+        let distribute = distributeCache[click] ?? [:]   // absent Click → empty map → nothing counts (fail-closed)
+        return frame.faces.filter { face in
+            guard face.isMatch, !face.isHidden, let personID = face.personID else { return false }
+            return distribute[personID] == true
+        }.count
     }
 
     // MARK: Sticky arming (INV-1 — keyed by identity, NEVER reset per frame)
 
     /// Track which frame is centred — for coverage display + flick validity ONLY. Does NOT touch the sticky
     /// armed set (that is the cross-photo contamination guard's whole point, reversed from the old pre-arm).
+    /// ALSO refreshes the cached per-Click distribute map for THIS frame's contributing Clicks, so the sync
+    /// `coverage()` on the hot render path always reads a fresh-enough cache without ever blocking (the read is
+    /// async + off the render). Until a Click's read lands it is absent from the cache → counts ZERO coverage
+    /// (fail-closed: an unread Click reads as "no one cleared", never as everyone-clear).
     func setCurrentFrame(_ frame: LightTableFrame?) {
         currentFrameID = frame?.id
+        refreshDistribute(for: frame)
+    }
+
+    /// Refresh `distributeCache` for `frame`'s contributing Clicks from the async `distributeByClick` read,
+    /// off the hot path. Cancels any in-flight refresh so a stale read never clobbers a newer centred frame.
+    /// Each Click writes into the cache as its read lands (an empty map on a failed/empty read — fail-closed,
+    /// so that Click's bands read zero coverage until a successful read replaces it).
+    private func refreshDistribute(for frame: LightTableFrame?) {
+        distributeRefreshTask?.cancel()
+        guard let frame else { return }
+        // Honour the SAME family filter the bands use — a family Click is never a publish destination, so it
+        // needs no distribute read.
+        let clicks = frame.contributingClickIDs.filter { !isFamilyClick($0) }
+        guard !clicks.isEmpty else { return }
+        distributeRefreshTask = Task { [weak self] in
+            for clickID in clicks {
+                guard let self else { return }
+                let map = await self.distributeByClick(clickID)
+                if Task.isCancelled { return }
+                self.distributeCache[clickID] = map
+            }
+        }
     }
 
     /// Toggle a band's STICKY armed state. Arming sticks across photos; disarming sticks until re-armed.

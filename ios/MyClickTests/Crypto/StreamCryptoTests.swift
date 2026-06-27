@@ -142,13 +142,19 @@ final class StreamCryptoTests: XCTestCase {
 
     func test_faceRegionSidecar_carriesCompleteSetWithBlurredFlags() throws {
         let clearID = UUID(), sharingOffID = UUID(), hiddenID = UUID()
+        // The sidecar keys on the REAL server person id (`personID`), NOT the per-face review `id` — so the
+        // ids it carries align with the masker (`StreamSharedCopy`), which also keys on `personID`. The review
+        // `id` is set to a fresh UUID (orthogonal identity) to prove it is NOT what the sidecar reads.
         let faces = [
-            FaceRecord(id: clearID, rect: .init(x: 0, y: 0, width: 1, height: 1),
-                       isMatch: true, isHidden: false, source: "detected", shape: "rect", name: "Clear"),
-            FaceRecord(id: sharingOffID, rect: .init(x: 1, y: 1, width: 1, height: 1),
-                       isMatch: true, isHidden: false, source: "detected", shape: "rect", name: "Off"),
-            FaceRecord(id: hiddenID, rect: .init(x: 2, y: 2, width: 1, height: 1),
-                       isMatch: false, isHidden: true, source: "detected", shape: "rect", name: ""),
+            FaceRecord(id: UUID(), rect: .init(x: 0, y: 0, width: 1, height: 1),
+                       isMatch: true, isHidden: false, source: "detected", shape: "rect", name: "Clear",
+                       personID: clearID),
+            FaceRecord(id: UUID(), rect: .init(x: 1, y: 1, width: 1, height: 1),
+                       isMatch: true, isHidden: false, source: "detected", shape: "rect", name: "Off",
+                       personID: sharingOffID),
+            FaceRecord(id: UUID(), rect: .init(x: 2, y: 2, width: 1, height: 1),
+                       isMatch: false, isHidden: true, source: "detected", shape: "rect", name: "",
+                       personID: hiddenID),
         ]
         // sharingOffID is blurred by the shared-copy build; hiddenID is blurred because it's hidden.
         let sidecar = FaceRegionSidecar.from(faces: faces, blurredPersonIDs: [sharingOffID])

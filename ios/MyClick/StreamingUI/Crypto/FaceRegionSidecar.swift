@@ -53,8 +53,11 @@ struct FaceRegionSidecar: Codable, Equatable {
     /// `name` is intentionally dropped (the sidecar is identity-free beyond the opaque person id).
     static func from(faces: [FaceRecord], blurredPersonIDs: Set<UUID>) -> FaceRegionSidecar {
         FaceRegionSidecar(regions: faces.map { f in
-            let blurred = f.isHidden || (f.id.map { blurredPersonIDs.contains($0) } ?? false)
-            return FaceRegionEntry(personID: f.id, rect: f.rect, blurred: blurred)
+            // Use the REAL server person id (NOT the per-face review `id`): the sidecar's ids + blurred flags must
+            // align with the masker (`StreamSharedCopy`), which keys on `personID`. A face with no person id is a
+            // stranger/manual blur — `personID` nil, `blurred` driven by `isHidden`.
+            let blurred = f.isHidden || (f.personID.map { blurredPersonIDs.contains($0) } ?? false)
+            return FaceRegionEntry(personID: f.personID, rect: f.rect, blurred: blurred)
         })
     }
 

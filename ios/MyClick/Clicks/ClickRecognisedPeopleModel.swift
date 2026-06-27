@@ -10,6 +10,10 @@ protocol RecognisedPeopleApi: Sendable {
     /// A guardian opts a person back out of THIS Click (revokes recognition consent). Guardian-gated
     /// server-side — a non-guardian's call fails, which the model surfaces fail-loud (the person stays).
     func optOutPerson(clickID: UUID, personID: UUID) async throws
+    /// A guardian sets whether one recognised child appears in shared (published) copies for THIS Click
+    /// (`set_distribution`, migration 0052). Guardian-gated server-side — a non-guardian's call fails,
+    /// which the model surfaces fail-loud and reverts the optimistic row.
+    func setDistribution(clickID: UUID, personID: UUID, distribute: Bool) async throws
 }
 
 extension ApiClient: RecognisedPeopleApi {}
@@ -50,6 +54,10 @@ final class ClickRecognisedPeopleModel: ObservableObject {
     /// A failed remove fails loud here — surfaced as an alert by the view, cleared on dismiss. A
     /// non-guardian's revoke is rejected server-side and lands here (the person stays in the list).
     @Published var removeFailure: String?
+    /// A failed distribute toggle fails loud here — surfaced as an alert by the view, cleared on dismiss.
+    /// A non-guardian's call is rejected server-side and lands here; the optimistic row is reverted so the
+    /// shown state never diverges from the server (an over-claimed "shared" must be impossible).
+    @Published var distributeFailure: String?
 
     private let clickID: UUID
     private let api: RecognisedPeopleApi
@@ -129,6 +137,39 @@ final class ClickRecognisedPeopleModel: ObservableObject {
             Haptics.tap()
         } catch {
             removeFailure = "Couldn't remove this person from recognition right now. They're still recognised here — try again in a moment."
+        }
+    }
+
+    /// Set whether one recognised child APPEARS in shared (published) copies for THIS Click (the per-child
+    /// "Appear in shared photos" toggle, `set_distribution`). Guardian-gated server-side. OPTIMISTIC: flip the
+    /// local row immediately (the Toggle reflects the intent at once), then call the RPC; on FAILURE revert to
+    /// the prior value and surface `distributeFailure` fail-loud (a non-guardian's call is rejected server-
+    /// side and lands here). Reverting on failure is the fail-closed discipline for the UI: the shown state
+    /// must never over-claim "shared" beyond what the server actually holds. Distribution-OFF takes effect on
+    /// the next published copy (the seal path reads it fresh + fail-closed); it does not reach photos already
+    /// shared (revocation is forward-only), and never touches the child's recognition or My Photos clarity.
+    func setDistribution(_ personID: UUID, to distribute: Bool) async {
+        guard case .loaded(var rows) = state,
+              let index = rows.firstIndex(where: { $0.personID == personID }) else { return }
+        let previous = rows[index].distribute
+        guard previous != distribute else { return }   // no-op: already in the requested state
+        // Optimistic local flip — replace the row in place (RecognisedPersonRow is a value type).
+        rows[index].distribute = distribute
+        state = .loaded(rows)
+        do {
+            try await api.setDistribution(clickID: clickID, personID: personID, distribute: distribute)
+            Haptics.tap()
+        } catch {
+            // Revert the optimistic flip to the prior value — the server rejected it (e.g. a non-guardian),
+            // so the shown state must fall back to what's actually held, never an over-claimed "shared".
+            if case .loaded(var current) = state,
+               let i = current.firstIndex(where: { $0.personID == personID }) {
+                current[i].distribute = previous
+                state = .loaded(current)
+            }
+            distributeFailure = distribute
+                ? "Couldn't turn sharing on for this child right now. Their setting is unchanged — try again in a moment."
+                : "Couldn't turn sharing off for this child right now. Their setting is unchanged — try again in a moment."
         }
     }
 }

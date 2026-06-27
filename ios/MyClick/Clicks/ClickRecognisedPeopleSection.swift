@@ -257,6 +257,15 @@ struct ClickRecognisedPeopleSubscreen: View {
         } message: {
             Text(model.removeFailure ?? "")
         }
+        // A failed distribute toggle fails loud; the optimistic row was already reverted, so the shown state
+        // matches the server (never an over-claimed "shared"). The guardian can retry.
+        .alert("Couldn't change sharing",
+               isPresented: Binding(get: { model.distributeFailure != nil },
+                                    set: { if !$0 { model.distributeFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.distributeFailure ?? "")
+        }
         // THE CROSS-CLICK OPT-IN sheet — bring one of your enrolled people into this Click. Reloads this
         // list on dismiss so an approved opt-in shows up (it lands in the approval queue first, but a
         // re-fetch keeps the list honest). `onOptedIn` fires the MOMENT the opt-in lands (a PENDING
@@ -277,15 +286,47 @@ struct ClickRecognisedPeopleSubscreen: View {
     }
 
     /// One recognised person: their real name (decrypted on-device) or a neutral fail-closed placeholder,
-    /// plus a spinner while its own remove is in flight.
+    /// a spinner while its own remove is in flight, and the per-child DISTRIBUTE control. A GUARDIAN of this
+    /// child gets an interactive "Appear in shared photos" toggle (sharing-on/off); anyone else (an admin
+    /// viewing another's child) sees a READ-ONLY word indicator. Distribution-off blurs the child in every
+    /// published copy while keeping them recognised + clear in the photographer's own My Photos copy.
     @ViewBuilder private func recognisedRow(_ row: RecognisedPersonRow) -> some View {
+        // Guardian-of-THIS-child via the LOCAL roster: a person whose biometrics this account controls is in
+        // `enrolledChildren()` (its `EnrolledPerson.id` is the server `person_id`, == `row.personID`). The
+        // server re-checks `is_guardian` on the write, so this only gates which control we SHOW — never trust.
+        let isGuardianOfThisChild = enrolledChildren().contains { $0.id == row.personID }
         HStack(spacing: 12) {
             // FAIL-CLOSED: a name that didn't resolve shows a neutral placeholder — never a leaked stub,
             // plaintext, or another person's name. Reads as a KNOWN face whose name hasn't synced yet, NOT
             // an anonymous stranger.
             Text(model.displayName(forPerson: row.personID) ?? "Recognised · name not set yet").font(.body)
             Spacer(minLength: 12)
-            if model.removing == row.personID { ProgressView() }
+            if model.removing == row.personID {
+                ProgressView()
+            } else if isGuardianOfThisChild {
+                // BUTTON-STYLE toggle, NOT a SwiftUI `Toggle`: a Button consumes only a TAP, never a drag, so
+                // it can't starve the row's trailing swipe-to-remove (the descendant-gesture starvation gotcha
+                // — can't device-test here, so the least-gesture-greedy control is the safe default). Monochrome
+                // single-accent: the accent-tinted filled glyph reads as ON, the outline + secondary as OFF.
+                Button {
+                    Task { await model.setDistribution(row.personID, to: !row.distribute) }
+                } label: {
+                    Label(row.distribute ? "Appears in shared photos" : "Hidden from shared photos",
+                          systemImage: row.distribute ? "checkmark.circle.fill" : "eye.slash.circle")
+                        .labelStyle(.iconOnly)
+                        .font(.title3)
+                        .foregroundStyle(row.distribute ? Color.accentColor : Color.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Appear in shared photos")
+                .accessibilityValue(row.distribute ? "On" : "Off")
+            } else {
+                // READ-ONLY indicator for a non-guardian (e.g. an admin viewing another guardian's child): the
+                // word-state only, no affordance — only the child's guardian can change it (server-gated).
+                Text(row.distribute ? "Shared" : "Not shared")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.vertical, 2)
     }
