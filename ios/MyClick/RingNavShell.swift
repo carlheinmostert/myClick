@@ -127,12 +127,20 @@ struct RingNavShell: View {
                     edgeAffordances
                 } else {
                     ZStack {
-                        streamPanel
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .offset(x: overlayOffset(for: .stream, screenW: UIScreen.main.bounds.width))
-                        lightTablePanel
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .offset(x: overlayOffset(for: .lightTable, screenW: UIScreen.main.bounds.width))
+                        // Mount ONLY the surface in play (the active one, or BOTH briefly mid-drag so the incoming
+                        // one can slide in). Co-mounting the OTHER heavy surface — parked off-screen — bled its
+                        // ignoresSafeArea geometry into the active surface and collapsed it (the Stream's column in
+                        // build 948). At rest on a surface, only that surface is mounted, so it full-bleeds.
+                        if surface == .stream || dragTranslation != 0 {
+                            streamPanel
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .offset(x: overlayOffset(for: .stream, screenW: UIScreen.main.bounds.width))
+                        }
+                        if surface == .lightTable || dragTranslation != 0 {
+                            lightTablePanel
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                .offset(x: overlayOffset(for: .lightTable, screenW: UIScreen.main.bounds.width))
+                        }
                         edgeAffordances
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
