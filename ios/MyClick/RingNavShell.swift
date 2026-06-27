@@ -131,12 +131,16 @@ struct RingNavShell: View {
                         // one can slide in). Co-mounting the OTHER heavy surface — parked off-screen — bled its
                         // ignoresSafeArea geometry into the active surface and collapsed it (the Stream's column in
                         // build 948). At rest on a surface, only that surface is mounted, so it full-bleeds.
-                        if surface == .stream || dragTranslation != 0 {
+                        // Mount the Stream when it's active, OR when dragging RIGHT off the camera's leading edge
+                        // (positive translation reveals the left neighbour). Mount the Light Table when active, OR
+                        // dragging LEFT off the camera's trailing edge (negative translation reveals the right
+                        // neighbour). Only ONE heavy surface is ever mounted, so neither can bleed into the other.
+                        if surface == .stream || (surface == .camera && dragTranslation > 0) {
                             streamPanel
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .offset(x: overlayOffset(for: .stream, screenW: UIScreen.main.bounds.width))
                         }
-                        if surface == .lightTable || dragTranslation != 0 {
+                        if surface == .lightTable || (surface == .camera && dragTranslation < 0) {
                             lightTablePanel
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                                 .offset(x: overlayOffset(for: .lightTable, screenW: UIScreen.main.bounds.width))
