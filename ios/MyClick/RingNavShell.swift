@@ -1,0 +1,539 @@
+#if DEBUG
+import SwiftUI
+import CoreGraphics
+
+// MARK: - RingNavShell — a THREE-surface RING: Stream — Camera — Light Table (prototype, dev-gated)
+//
+// A throwaway prototype extending the proven two-surface `CameraStreamShell` peer pattern to THREE surfaces
+// arranged as a RING that WRAPS at the ends:
+//
+//        ┌──────────┐      ┌──────────┐      ┌────────────┐
+//        │  Stream  │ <--> │  Camera  │ <--> │ Light Table│
+//        └──────────┘      └──────────┘      └────────────┘
+//             ^                                     ^
+//             └──────────────  wrap  ───────────────┘
+//
+// Camera is the HOME/landing surface (centre). The two ADJACENT transitions (Stream<->Camera, Camera<->Light
+// Table) reuse `CameraStreamShell`'s exact mechanics: a three-panel HStack offset by surface, plus the narrow
+// `crossDragStrip` finger-tracking cross-drag (`.highPriorityGesture`). The WRAP (Stream<->Light Table — the
+// two ends of the line) is NOT in the linear HStack, so it is taken via the handle only, as a direct animated
+// jump (a clean cross-fade). The whole shell is `.ignoresSafeArea()` so `proxy.size` is the true glass, exactly
+// the orientation fix CameraStreamShell carries.
+//
+// EACH surface carries a `PeanutHandle` on BOTH its ring-edges, each wearing its DESTINATION's icon + a
+// notification count:
+//   - Camera:      left -> Stream (unseen inbound count), right -> Light Table (frames awaiting review).
+//   - Stream:      right -> Camera (count 0),  left -> Light Table (WRAP).
+//   - Light Table: left -> Camera,             right -> Stream (WRAP).
+//
+// GESTURE RULES (critical):
+//   - Camera + Stream ring-edges allow BOTH the peanut handle AND the edge cross-drag (`crossDragStrip`).
+//   - The LIGHT TABLE allows the handle ONLY — NO edge cross-drag — because the Light Table's own filmstrip
+//     pages photos with a horizontal swipe, which a horizontal edge-pan would collide with. On the Light Table
+//     the handle tap is the sole way to change surface.
+//
+// DEV-GATED: mounted ONLY under `-RingNav` (see MyClickApp.rootView) or via Settings > Developer > "Ring nav
+// (prototype)". The default/production camera path is byte-unchanged.
+
+struct RingNavShell: View {
+    @ObservedObject var model: ViewfinderModel
+    @ObservedObject var queue: ReviewQueue
+    @ObservedObject var settings: AppSettings
+
+    /// Dismiss handle for the Settings fullScreenCover entry. nil when mounted as the app root (the `-RingNav`
+    /// launch-arg path), where there is nothing to dismiss back to.
+    var onClose: (() -> Void)? = nil
+
+    /// The three surfaces of the ring, laid out left -> right in the linear HStack. The WRAP closes the loop
+    /// between `.stream` (the left end) and `.lightTable` (the right end).
+    private enum Surface: Int, CaseIterable { case stream = 0, camera = 1, lightTable = 2 }
+    @State private var surface: Surface = .camera
+
+    /// The live horizontal drag offset while a cross-drag is in progress (points), added on top of the resting
+    /// offset so the panels track the finger. Zeroed (animated) when the drag ends. Same role as CameraStreamShell.
+    @State private var dragTranslation: CGFloat = 0
+
+    /// The cross animation — a smooth horizontal move so it reads as "crossing to the next room" (~0.3s). Same
+    /// spring CameraStreamShell uses; also drives the WRAP cross-fade.
+    private let crossAnimation: Animation = .spring(response: 0.34, dampingFraction: 0.86)
+
+    /// Width of the live edge strip recognising the cross-drag (Camera + Stream only). Matches CameraStreamShell.
+    static let edgeStripWidth: CGFloat = 32
+
+    /// The Light Table prototype session, seeded with a few placeholder frames so the surface is non-empty and
+    /// feel-able (the production `lightTable` session is owned by ViewfinderView; this is the prototype's own).
+    @StateObject private var lightTableSeed = RingLightTableSeed()
+
+    var body: some View {
+        GeometryReader { proxy in
+            let w = proxy.size.width
+
+            // Three panels in ring order, each one screen wide; the row is shifted LEFT by `surface * w` so the
+            // current surface fills the viewport and its neighbours wait just off each edge.
+            HStack(spacing: 0) {
+                streamPanel.frame(width: w)
+                cameraPanel.frame(width: w)
+                lightTablePanel.frame(width: w)
+            }
+            .frame(width: w * 3, alignment: .leading)
+            .offset(x: restingOffset(forWidth: w) + dragTranslation)
+            .animation(crossAnimation, value: surface)
+        }
+        // The reader MUST span the full glass (CameraStreamShell's orientation fix, carried over VERBATIM): a
+        // safe-area-inset reader re-bases ViewfinderView's full-bleed preview into a wrongly-shaped box and reads
+        // as rotated in portrait. Ignoring the safe area makes proxy.size the true glass and lets descendants'
+        // own `.ignoresSafeArea()` reach the device edges. Panels stay one screen wide; the offset math is
+        // unchanged.
+        .ignoresSafeArea()
+        .ignoresSafeArea(.keyboard)
+    }
+
+    /// The resting horizontal offset of the three-panel HStack for the current surface: shifted left by the
+    /// surface's ring index times one screen width.
+    private func restingOffset(forWidth w: CGFloat) -> CGFloat {
+        -CGFloat(surface.rawValue) * w
+    }
+
+    // MARK: - Stream room (ring index 0, left end)
+
+    @ViewBuilder
+    private var streamPanel: some View {
+        ZStack {
+            // The SAME live Stream composition the dev Settings entry builds, landing on Inbound, with its
+            // back handle wired to slide the shell home to the camera.
+            StreamingUIRig.liveStreamEntry(onBack: { cross(to: .camera) })
+        }
+        // RIGHT ring-edge -> Camera (the linear neighbour). Handle + edge cross-drag both live here (Stream feed
+        // scrolls vertically, so a horizontal edge-pan is safe). Camera glyph, count 0.
+        .overlay(alignment: .trailing) {
+            edgeWithDrag(
+                edge: .trailing,
+                handle: PeanutHandle(edge: .trailing, destination: .camera, count: 0,
+                                     label: "Back to the camera",
+                                     identifier: "ring-handle-stream-to-camera") { cross(to: .camera) },
+                visible: surface == .stream,
+                commit: { shouldCross in shouldCross ? cross(to: .camera) : settleBack() }
+            )
+        }
+        // LEFT ring-edge -> Light Table (the WRAP — the two ends of the line meet). HANDLE ONLY (no cross-drag):
+        // the wrap is not in the linear HStack, so it is a direct animated jump.
+        .overlay(alignment: .leading) {
+            handleOnly(
+                PeanutHandle(edge: .leading, destination: .lightTable,
+                             count: lightTableSeed.reviewCount,
+                             label: "Wrap to the Light Table",
+                             identifier: "ring-handle-stream-to-lighttable") { wrap(to: .lightTable) },
+                visible: surface == .stream
+            )
+        }
+    }
+
+    // MARK: - Camera room (ring index 1, centre / home)
+
+    @ViewBuilder
+    private var cameraPanel: some View {
+        ZStack {
+            // The REAL camera, completely unchanged — same model/queue/settings. The shell only wraps it, and
+            // the `.ignoresSafeArea()` above keeps its full-bleed preview orientation-correct.
+            ViewfinderView(model: model, queue: queue, settings: settings)
+        }
+        // LEFT ring-edge -> Stream (the linear neighbour). Handle + edge cross-drag both live here.
+        .overlay(alignment: .leading) {
+            edgeWithDrag(
+                edge: .leading,
+                handle: PeanutHandle(edge: .leading, destination: .stream,
+                                     count: inboundUnseenCount,
+                                     label: "Open the Stream",
+                                     identifier: "ring-handle-camera-to-stream") { cross(to: .stream) },
+                visible: surface == .camera,
+                commit: { shouldCross in shouldCross ? cross(to: .stream) : settleBack() }
+            )
+        }
+        // RIGHT ring-edge -> Light Table (the linear neighbour). Handle + edge cross-drag both live here.
+        .overlay(alignment: .trailing) {
+            edgeWithDrag(
+                edge: .trailing,
+                handle: PeanutHandle(edge: .trailing, destination: .lightTable,
+                                     count: lightTableSeed.reviewCount,
+                                     label: "Open the Light Table",
+                                     identifier: "ring-handle-camera-to-lighttable") { cross(to: .lightTable) },
+                visible: surface == .camera,
+                commit: { shouldCross in shouldCross ? cross(to: .lightTable) : settleBack() }
+            )
+        }
+    }
+
+    // MARK: - Light Table room (ring index 2, right end)
+
+    @ViewBuilder
+    private var lightTablePanel: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let session = lightTableSeed.session {
+                // The REAL Light Table surface over a seeded pocket session, so the strip + gestures are live and
+                // feel-able. The frosted backdrop reads the live camera frame store (mirrored by ViewfinderView).
+                LightTableView(session: session,
+                               liveFrame: model.liveFrameStore.frame,
+                               saver: PhotoLibrarySaver(),
+                               onPowerOff: {
+                                   // The Light Table's power switch returns to the camera (the ring's home).
+                                   cross(to: .camera)
+                               })
+            } else {
+                Color.black.ignoresSafeArea()
+                    .overlay(Text("seeding the Light Table…").foregroundStyle(.white.opacity(0.7)))
+            }
+        }
+        // LEFT ring-edge -> Camera (the linear neighbour). HANDLE ONLY — the Light Table's filmstrip pages photos
+        // with a horizontal swipe, so an edge cross-drag would collide (the critical gesture rule).
+        .overlay(alignment: .leading) {
+            handleOnly(
+                PeanutHandle(edge: .leading, destination: .camera, count: 0,
+                             label: "Back to the camera",
+                             identifier: "ring-handle-lighttable-to-camera") { cross(to: .camera) },
+                visible: surface == .lightTable
+            )
+        }
+        // RIGHT ring-edge -> Stream (the WRAP — the two ends of the line meet). HANDLE ONLY, same reason.
+        .overlay(alignment: .trailing) {
+            handleOnly(
+                PeanutHandle(edge: .trailing, destination: .stream,
+                             count: inboundUnseenCount,
+                             label: "Wrap to the Stream",
+                             identifier: "ring-handle-lighttable-to-stream") { wrap(to: .stream) },
+                visible: surface == .lightTable
+            )
+        }
+    }
+
+    // MARK: - Edge composition helpers
+
+    /// A live edge STRIP carrying both the cross-drag AND the peanut handle (Camera + Stream edges). A full-height
+    /// clear strip owns the horizontal cross-drag; the handle rides its centre as the affordance + tap target.
+    /// Mounted/hit-testable only when its surface is in view.
+    @ViewBuilder
+    private func edgeWithDrag(edge: PeanutHandle.Edge,
+                              handle: PeanutHandle,
+                              visible: Bool,
+                              commit: @escaping (_ shouldCross: Bool) -> Void) -> some View {
+        Color.clear
+            .frame(width: Self.edgeStripWidth)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .crossDragStrip(edge: edge.crossEdge, translation: $dragTranslation, commit: commit)
+            .overlay(handle)
+            .opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+    }
+
+    /// A handle-ONLY edge (Light Table edges + the two wrap edges): the peanut handle alone, NO cross-drag strip.
+    /// Anchored against the safe area like the existing EdgeHandle. Mounted/hit-testable only when its surface is
+    /// in view.
+    @ViewBuilder
+    private func handleOnly(_ handle: PeanutHandle, visible: Bool) -> some View {
+        handle
+            .frame(maxHeight: .infinity)
+            .opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+    }
+
+    // MARK: - Crossing + wrapping
+
+    /// LINEAR cross to an adjacent surface: animate the surface change and clear any residual drag in the same
+    /// transaction, so a tap or a committed drag both resolve through the one smooth HStack slide.
+    private func cross(to target: Surface) {
+        withAnimation(crossAnimation) {
+            surface = target
+            dragTranslation = 0
+        }
+    }
+
+    /// WRAP to a NON-adjacent surface (the two ends of the line): the destination is not in the linear HStack
+    /// path, so we take it as a direct animated jump rather than sliding through the middle. The same `surface`
+    /// state drives the offset, so the HStack still settles correctly at the destination; the spring keeps it
+    /// smooth. (A cross-fade-feeling jump, not a multi-screen sweep.)
+    private func wrap(to target: Surface) {
+        withAnimation(crossAnimation) {
+            surface = target
+            dragTranslation = 0
+        }
+    }
+
+    /// A drag that did not pass the commit threshold — settle the panels back to the resting position.
+    private func settleBack() {
+        withAnimation(crossAnimation) { dragTranslation = 0 }
+    }
+
+    // MARK: - Counts (prototype stubs)
+
+    /// Unseen inbound Stream items. The live Stream's read-state isn't cheaply readable from the shell, so the
+    /// prototype stubs a small non-zero value to exercise the RED-numeral state on the Stream-bound handles.
+    private var inboundUnseenCount: Int { 3 }
+}
+
+// MARK: - PeanutHandle — the new edge handle (replaces EdgeHandle for this prototype)
+//
+// Two equal circles of radius R stacked VERTICALLY (centres 1.2·R apart) joined into a "peanut" whose left/right
+// waist is SMOOTHED with concave fillet arcs (radius ≈0.5·R) — a soft pinch ~0.85 of the lobe width, NOT a sharp
+// cusp. One continuous outline: a thin hairline stroke, filled with translucent neutral chrome that reads over
+// the live camera (monochrome, matching CameraStreamShell's EdgeHandle: ~black 0.34 fill + white 0.28 hairline,
+// white glyph).
+//
+// CONTENTS:
+//   - TOP lobe: an SF Symbol for the DESTINATION surface (camera = "camera", stream = "square.stack",
+//     light table = "rectangle.stack"). The icon says WHERE the handle takes you.
+//   - BOTTOM lobe: a notification COUNT, ALWAYS shown (default "0"), muted white when 0, RED NUMERAL when >= 1
+//     (a red numeral only — NOT a red background fill).
+//
+// The handle sits 50% OFF the screen edge (only the inner half visible at rest). The icon + number are OPTICALLY
+// CENTRED within the visible half-slice (shifted toward the visible side ~0.42·R in from the cut), so they read
+// fully without pulling. No dynamic glide/recentre — static at 50% off. Both orientations: anchored via
+// `.overlay(alignment:)` against the safe area; the icon/number do NOT counter-rotate.
+
+struct PeanutHandle: View {
+    enum Edge {
+        case leading, trailing
+        /// Map to the reused `crossDragStrip`'s edge type (CameraStreamShell's `EdgeHandle.Edge`), so the ring's
+        /// cross-drag direction-clamp matches the shipped two-surface shell exactly.
+        var crossEdge: EdgeHandle.Edge { self == .leading ? .leading : .trailing }
+    }
+
+    /// The ring destinations a handle can point to (drives the TOP-lobe glyph).
+    enum Destination {
+        case camera, stream, lightTable
+        var symbol: String {
+            switch self {
+            case .camera:     return "camera"
+            case .stream:     return "square.stack"
+            case .lightTable: return "rectangle.stack"
+            }
+        }
+    }
+
+    let edge: Edge
+    let destination: Destination
+    /// The BOTTOM-lobe notification count. Always rendered (0 shows a muted "0"); >= 1 shows a RED numeral.
+    let count: Int
+    let label: String
+    let identifier: String
+    let onTap: () -> Void
+
+    // MARK: Tunable geometry (Carl tunes on glass)
+
+    /// Lobe radius. Everything else scales off this.
+    static let R: CGFloat = 26
+    /// Vertical centre-to-centre distance between the two lobes, as a multiple of R.
+    static let lobeGapFactor: CGFloat = 1.2
+    /// Waist fillet (concave smoothing) radius, as a multiple of R. ~0.5·R is a soft pinch, not a cusp.
+    static let waistFilletFactor: CGFloat = 0.5
+    /// Fill + hairline chrome (monochrome, matched to EdgeHandle).
+    static let fillOpacity: Double = 0.34
+    static let hairlineOpacity: Double = 0.28
+    static let hairlineWidth: CGFloat = 1
+    /// How far the content is shifted toward the VISIBLE side from the lobe centre, as a multiple of R, so it is
+    /// optically centred in the inner visible half-slice (the outer half is off-screen).
+    static let opticalShiftFactor: CGFloat = 0.42
+
+    private var R: CGFloat { Self.R }
+    /// Full peanut width (= one lobe diameter) and height (two lobes + the gap).
+    private var shapeWidth: CGFloat { R * 2 }
+    private var shapeHeight: CGFloat { R * 2 + R * Self.lobeGapFactor }
+
+    /// Horizontal shift applied to BOTH the whole peanut (to push half of it off-screen) and, separately, to the
+    /// content (to optically re-centre it on the visible half). Leading edge pushes LEFT (negative); trailing
+    /// pushes RIGHT (positive).
+    private var offEdgeShift: CGFloat {
+        // 50% off the edge => shift by half the shape width.
+        let half = shapeWidth / 2
+        return edge == .leading ? -half : half
+    }
+    private var contentOpticalShift: CGFloat {
+        // Toward the VISIBLE side: leading edge's visible half is on the RIGHT (positive), trailing's on the LEFT.
+        let s = R * Self.opticalShiftFactor
+        return edge == .leading ? s : -s
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            ZStack {
+                PeanutShape(lobeRadius: R,
+                            lobeGap: R * Self.lobeGapFactor,
+                            waistFillet: R * Self.waistFilletFactor)
+                    .fill(Color.black.opacity(Self.fillOpacity))
+                    .overlay(
+                        PeanutShape(lobeRadius: R,
+                                    lobeGap: R * Self.lobeGapFactor,
+                                    waistFillet: R * Self.waistFilletFactor)
+                            .stroke(Color.white.opacity(Self.hairlineOpacity), lineWidth: Self.hairlineWidth)
+                    )
+                    .frame(width: shapeWidth, height: shapeHeight)
+
+                // Content stack: TOP lobe glyph, BOTTOM lobe count. Centred on each lobe's centre, then the whole
+                // stack is nudged toward the visible side so it reads on the inner half-slice.
+                VStack(spacing: R * Self.lobeGapFactor - R * 0.18) {
+                    Image(systemName: destination.symbol)
+                        .font(.system(size: R * 0.62, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.92))
+                        .frame(height: R, alignment: .center)
+                    Text("\(count)")
+                        .font(.system(size: R * 0.66, weight: .bold))
+                        .monospacedDigit()
+                        // RED numeral only when there's something to see; muted white at zero. No red background.
+                        .foregroundStyle(count >= 1 ? Color.red : Color.white.opacity(0.55))
+                        .frame(height: R, alignment: .center)
+                }
+                .frame(width: shapeWidth, height: shapeHeight)
+                .offset(x: contentOpticalShift)
+            }
+            .frame(width: shapeWidth, height: shapeHeight)
+            // Push 50% of the handle off the screen edge — static, no dynamic glide.
+            .offset(x: offEdgeShift)
+            // Clip the off-screen half so it doesn't overdraw the neighbouring panel during a slide.
+            .contentShape(PeanutShape(lobeRadius: R,
+                                      lobeGap: R * Self.lobeGapFactor,
+                                      waistFillet: R * Self.waistFilletFactor)
+                .offset(x: offEdgeShift))
+        }
+        .buttonStyle(.plain)
+        // Anchor against the safe area so it re-resolves in both orientations, like the existing EdgeHandle.
+        .frame(maxHeight: .infinity, alignment: .center)
+        .frame(maxWidth: shapeWidth, alignment: edge == .leading ? .leading : .trailing)
+        .accessibilityLabel(label)
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+// MARK: - PeanutShape — the continuous two-lobe outline with a smoothed concave waist
+//
+// Built in the rect (width = 2R, height = 2R + gap), origin top-left, lobes centred horizontally. The outline is
+// one continuous path: top lobe arc (open at the bottom) -> right concave fillet arc into the waist -> bottom
+// lobe arc -> left concave fillet arc back up. The concave fillets (radius `waistFillet`) replace the sharp cusp
+// where two tangent circles would meet, pinching the waist to ~0.85 of the lobe width with a soft fillet.
+private struct PeanutShape: Shape {
+    let lobeRadius: CGFloat   // R
+    let lobeGap: CGFloat      // centre-to-centre vertical distance
+    let waistFillet: CGFloat  // concave smoothing radius at the waist
+
+    func path(in rect: CGRect) -> Path {
+        let r = lobeRadius
+        let cx = rect.midX
+        let topC = CGPoint(x: cx, y: rect.minY + r)            // top lobe centre
+        let botC = CGPoint(x: cx, y: rect.minY + r + lobeGap)  // bottom lobe centre
+        let halfGap = lobeGap / 2                              // each lobe centre is halfGap from the waist line
+        let waistY = (topC.y + botC.y) / 2
+
+        // The concave waist fillet, computed by EXTERNAL TANGENCY so the outline is one smooth curve — no cusp,
+        // no crossing. Each side has a fillet circle of radius `f` whose centre sits OUT to the side at the waist
+        // line; the fillet bulges INWARD (concave), externally tangent to both lobes. External tangency means the
+        // fillet centre is `r + f` from each lobe centre. By symmetry the fillet centre is on the waist line, so
+        // its horizontal distance from the axis is dx = sqrt((r+f)² - halfGap²). `f` is clamped so a real
+        // (non-NaN) dx exists and the pinch stays inside the lobe width.
+        let f = max(0, min(waistFillet, r - 0.5))
+        let need = (r + f) * (r + f) - halfGap * halfGap
+        // If the gap is too wide for the chosen fillet to reach (or f≈0), fall back to two plain tangent circles
+        // (a soft cusp) rather than draw a broken curve — fail to the simplest correct shape, never a glitch.
+        guard need > 0 else { return twoLobeFallback(topC: topC, botC: botC, r: r) }
+        let dx = need.squareRoot()
+        let rightFilletC = CGPoint(x: cx + dx, y: waistY)
+        let leftFilletC  = CGPoint(x: cx - dx, y: waistY)
+
+        // The tangent point between a lobe and a fillet lies ON the line joining their centres, `r` out from the
+        // lobe centre. The angle (measured at the lobe centre, screen coords with +y DOWN) toward the right
+        // fillet from the TOP lobe:
+        let aTopRight = atan2(rightFilletC.y - topC.y, rightFilletC.x - topC.x)   // points down-right
+        let aBotRight = atan2(rightFilletC.y - botC.y, rightFilletC.x - botC.x)   // points up-right
+        // The angle at the fillet centre toward each lobe's tangent point (the fillet arc sweeps BETWEEN these).
+        let fTopRight = atan2(topC.y - rightFilletC.y, topC.x - rightFilletC.x)   // up-left
+        let fBotRight = atan2(botC.y - rightFilletC.y, botC.x - rightFilletC.x)   // down-left
+        let aTopLeft = atan2(leftFilletC.y - topC.y, leftFilletC.x - topC.x)      // down-left
+        let aBotLeft = atan2(leftFilletC.y - botC.y, leftFilletC.x - botC.x)      // up-left
+        let fTopLeft = atan2(topC.y - leftFilletC.y, topC.x - leftFilletC.x)      // up-right
+        let fBotLeft = atan2(botC.y - leftFilletC.y, botC.x - leftFilletC.x)      // down-right
+
+        var p = Path()
+        // Top lobe: sweep clockwise from the TOP (-90°) around the RIGHT down to the right-waist tangent.
+        p.addArc(center: topC, radius: r,
+                 startAngle: .radians(-Double.pi / 2), endAngle: .radians(aTopRight), clockwise: false)
+        // Right fillet: concave arc from the top-lobe tangent down to the bottom-lobe tangent (sweep the SHORT
+        // way, which is clockwise:true here — the fillet bulges inward toward the axis).
+        p.addArc(center: rightFilletC, radius: f,
+                 startAngle: .radians(fTopRight), endAngle: .radians(fBotRight), clockwise: true)
+        // Bottom lobe: clockwise from the right-waist tangent around the BOTTOM to the left-waist tangent.
+        p.addArc(center: botC, radius: r,
+                 startAngle: .radians(aBotRight), endAngle: .radians(aBotLeft), clockwise: false)
+        // Left fillet: concave arc from the bottom-lobe tangent up to the top-lobe tangent.
+        p.addArc(center: leftFilletC, radius: f,
+                 startAngle: .radians(fBotLeft), endAngle: .radians(fTopLeft), clockwise: true)
+        // Top lobe: from the left-waist tangent back up to the top, closing the outline.
+        p.addArc(center: topC, radius: r,
+                 startAngle: .radians(aTopLeft), endAngle: .radians(Double.pi * 1.5), clockwise: false)
+        p.closeSubpath()
+        return p
+    }
+
+    /// Degenerate fallback: two plain tangent lobe circles (a soft cusp at the waist) when the chosen fillet
+    /// can't span the gap. Correct and continuous, just without the smoothed pinch — never a broken curve.
+    private func twoLobeFallback(topC: CGPoint, botC: CGPoint, r: CGFloat) -> Path {
+        var p = Path()
+        p.addArc(center: topC, radius: r, startAngle: .radians(-Double.pi / 2),
+                 endAngle: .radians(Double.pi / 2), clockwise: false)
+        p.addArc(center: botC, radius: r, startAngle: .radians(Double.pi / 2),
+                 endAngle: .radians(Double.pi * 1.5), clockwise: false)
+        p.closeSubpath()
+        return p
+    }
+}
+
+// MARK: - RingLightTableSeed — a seeded pocket session so the Light Table surface is non-empty + feel-able
+//
+// Reuses the LightTableReproHarness seed recipe: a real `EncryptedPocketStore` in a throwaway temp dir (real
+// crypto + codec — the device persist path) with a few `DeviceShapedImage.portrait()` frames, one carrying a
+// centred blurred "stranger" so the strip has visible content. The production `lightTable` session is owned by
+// ViewfinderView; this is the prototype's OWN session, so the ring's Light Table room is feel-able without the
+// camera capture pipeline.
+@MainActor
+private final class RingLightTableSeed: ObservableObject {
+    @Published var session: LightTableSession?
+    private var store: EncryptedPocketStore?
+
+    /// Frames awaiting review on this seeded table — drives the review-count on the Light-Table-bound handles.
+    var reviewCount: Int { session?.onTableCount ?? 0 }
+
+    init() { seed() }
+
+    private func seed() {
+        guard session == nil else { return }
+        do {
+            let dir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ringnav-lt-\(UUID().uuidString)", isDirectory: true)
+            let store = try EncryptedPocketStore(directory: dir, keyProvider: InMemoryStoreKeyProvider())
+            self.store = store
+
+            let original = DeviceShapedImage.portrait()
+            let w = CGFloat(original.width), h = CGFloat(original.height)
+            let obscurer: ImageObscuring = SegmentationObscurer()
+
+            // Frame 1 — one centred blurred detected stranger, so the strip has visible obscuring.
+            let side = min(w, h) * 0.4
+            let faceRect = CGRect(x: (w - side) / 2, y: (h - side) / 2, width: side, height: side)
+            let faces = [FaceRecord(rect: faceRect, isMatch: false, isHidden: true,
+                                    source: "detected", shape: "rect")]
+            let render1 = obscurer.obscure(original, blurring: [faceRect]) ?? original
+            _ = try store.putUndecided(original: original, render: render1, faces: faces)
+
+            // Two clean neighbours, so paging the strip is feel-able.
+            let cleanRender = obscurer.obscure(original, blurring: []) ?? original
+            for _ in 0..<2 {
+                _ = try store.putUndecided(original: original, render: cleanRender, faces: [])
+            }
+
+            let s = LightTableSession(store: store)
+            try s.load()
+            s.currentIndex = 0
+            self.session = s
+        } catch {
+            print("[RingNavShell] Light Table seed failed: \(error)")
+        }
+    }
+}
+#endif

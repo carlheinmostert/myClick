@@ -53,6 +53,13 @@ struct SettingsView: View {
     @State private var orientationProbeLabel = "off (device orientation)"
 
     #if DEBUG
+    /// Presents the three-surface RING navigation prototype (Stream — Camera — Light Table) as a full-screen
+    /// cover, so it is reachable on-device without relaunching with `-RingNav`. DEBUG-only (RingNavShell is
+    /// `#if DEBUG`). See `RingNavShell.swift`.
+    @State private var showRingNav = false
+    #endif
+
+    #if DEBUG
     /// The session peak-memory readout (wave-suspend-detect — the measurement instrument). Bumped on the
     /// Reset tap so the `Peak memory` row re-reads the watchdog; the watchdog is the source of truth, this
     /// is just a refresh nudge. `#if DEBUG` because the watchdog itself is DEBUG-only (the row degrades to
@@ -181,6 +188,21 @@ struct SettingsView: View {
                     StreamingUIRig.liveEntry()
                 }
                 devCaption("Opens the production myClick Streaming Publish / Stream surfaces against the live staging relay, on-device, with no launch args. Streaming is post-v1.0 and gated; publishing real bytes still needs an account that's a can_capture member of a streaming-enabled Click with a provisioned group key.")
+
+                // Ring nav (prototype) — the three-surface RING navigation (Stream — Camera — Light Table) with
+                // the new PeanutHandle edge handles, presented full-screen so the nav + handles can be FELT on
+                // device without relaunching with `-RingNav`. Throwaway prototype; the default camera path is
+                // untouched. DEBUG-only (RingNavShell is `#if DEBUG`).
+                Button("Ring nav (prototype)") { showRingNav = true }
+                    .fullScreenCover(isPresented: $showRingNav) {
+                        RingNavShell(model: viewfinder,
+                                     queue: viewfinder.reviewQueue,
+                                     settings: settings,
+                                     onClose: { showRingNav = false })
+                            .environmentObject(session)
+                            .liveFrameStore(viewfinder.liveFrameStore)
+                    }
+                devCaption("Mounts the three-surface RING navigation prototype: Stream — Camera — Light Table arranged as a wrapping ring, with the new peanut edge handles (destination icon + notification count). The camera is the real viewfinder; the Light Table is a seeded sample session. The real drag feel and the camera orientation are device-only — the sim can't prove them. Same gate as `-RingNav` at launch.")
 
                 // Session peak memory (wave-suspend-detect — the measurement instrument). The highest
                 // process `phys_footprint` seen this session, the metric Jetsam scores. The watchdog

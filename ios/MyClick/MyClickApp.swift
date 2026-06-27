@@ -360,6 +360,22 @@ struct MyClickApp: App {
                 // pipeline. Gated by `-StreamingUI` (chooser), `-StreamingUIPublish`, `-StreamingUIStream`
                 // (deep-launch for screenshots), `-StreamingUILapsed` (the count-only entitlement gate).
                 StreamingUIRig()
+            } else if ProcessInfo.processInfo.arguments.contains("-RingNav") {
+                // The THREE-surface RING navigation prototype (dev-gated): Stream — Camera — Light Table arranged
+                // as a wrapping ring, extending the proven CameraStreamShell peer pattern, with the new PeanutHandle
+                // edge handles. Mounts the REAL ViewfinderView (camera), the REAL live Stream composition, and a
+                // seeded REAL Light Table session. Additive + isolated — the default camera path (mainScene below)
+                // is byte-unchanged. Gated by `-RingNav`; also reachable in-app via Settings > Developer > "Ring nav
+                // (prototype)". See RingNavShell.swift.
+                NavigationStack {
+                    RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
+                        .toolbar(.hidden, for: .navigationBar)
+                }
+                .environmentObject(settings)
+                .environmentObject(session)
+                .liveFrameStore(viewfinder.liveFrameStore)
+                .cardSurfaceOpacity(settings.cardOpacity)
+                .injectDevAccountSwitcher(devAccountSwitcher)
             } else {
                 mainScene
             }
