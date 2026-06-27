@@ -109,23 +109,193 @@ extension ApiClient: PremisesListing {}
 
 /// The id -> display-name source the roster provider bridges in. The decrypted roster ciphertext
 /// carries the biometric templates but NOT the names (names are app-domain metadata, never sealed
-/// into the recognition ciphertext), so the name is looked up by person id from the LOCAL roster —
-/// which Slice 2's dual-write keeps populated and which is keyed by the SAME id end to end (the
-/// phone owns the person id, migration 0013, so local id == server id). This is a NAME bridge only:
-/// the local roster is read for the display string, NEVER for the recognition templates (those come
-/// exclusively from the decrypted backend roster — the fail-closed contract).
+/// into the recognition ciphertext), so the name is looked up by person id end to end (the phone
+/// owns the person id, migration 0013, so local id == server id). This is a NAME bridge only: the
+/// name string is NEVER read for the recognition templates (those come exclusively from the
+/// decrypted backend roster — the fail-closed contract).
+///
+/// ## #473 — names are SERVER-sourced so they survive a reinstall
+///
+/// The owner's enrolment names are E2EE at rest on the server (`fetch_my_persons`, migration 0020):
+/// each row carries the display name as ciphertext the owner decrypts on-device with the person's
+/// content key (recovered VAULT-FIRST, so it survives a stale/duplicate home Click). The production
+/// source (`ServerBackedNameSource`) holds an in-memory cache rebuilt from that server read via
+/// `refresh()`, and `nameByID()` returns the cached snapshot synchronously. The previous local-only
+/// source (`RosterStoreNameSource`) is wiped on uninstall, so the viewfinder label + the "your
+/// people" list lost their names on reinstall; the server source rebuilds them.
 protocol RosterNameSource {
     /// A snapshot map of person id -> display name. Absent ids fall back to a neutral placeholder.
+    /// Synchronous: the roster reconstruction reads it inline, so a server-backed source returns its
+    /// CACHE here and refreshes that cache out of band via `refresh()`.
     func nameByID() -> [UUID: String]
+
+    /// Rebuild the name cache from its durable source (the server, for `ServerBackedNameSource`).
+    /// Called by the provider BEFORE it reads `nameByID()`, so each roster fetch (cold start, app
+    /// foreground, a teach refresh) re-sources names that a reinstall would otherwise have lost. A
+    /// purely local source (the test/offline `RosterStoreNameSource`) has nothing to rebuild and gets
+    /// the default no-op, so existing wiring keeps compiling and behaving exactly as before.
+    func refresh() async
 }
 
-/// The production `RosterNameSource`: the local `RosterStore`, read for names only. `RosterStore`
+extension RosterNameSource {
+    /// Default no-op: a local-only source has no durable backing store to rebuild from.
+    func refresh() async {}
+}
+
+/// A LOCAL-only `RosterNameSource`: the on-device `RosterStore`, read for names only. `RosterStore`
 /// is thread-safe (its `all()` serialises through an internal queue), so this is safe to call from
-/// the provider's async context.
+/// the provider's async context. Used by unit tests (a deterministic, network-free name bridge) and
+/// as the OFFLINE seed the server source falls back to for a just-enrolled person not yet refreshed
+/// from the server. It is NO LONGER the production name source — see `ServerBackedNameSource` (#473).
 struct RosterStoreNameSource: RosterNameSource {
     let store: RosterStore
     func nameByID() -> [UUID: String] {
         Dictionary(store.all().map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
+/// The PRODUCTION `RosterNameSource` (#473): owner enrolment names sourced from the SERVER so they
+/// survive uninstall + reinstall. The local `RosterStore` is wiped on uninstall; recognition and the
+/// cross-Click "recognised-people" list already rebuild from the server, but the viewfinder LABEL and
+/// the "your people" list still read names from the local roster — this closes that gap.
+///
+/// ## How a name resolves (mirrors `PeopleExposureModel`'s decrypt-on-read path)
+///
+/// `refresh()` lists the owner's persons (`fetch_my_persons`, guardianship-gated, migration 0020) and
+/// resolves each one's name on-device, in priority order:
+///   * ciphertext present + decryptable → the SERVER name (the durable, reinstall-surviving source),
+///     decrypted with the person's content key recovered VAULT-FIRST under the owner's home Click;
+///   * legacy/backfill row (`nameNeedsBackfill`, nil ciphertext) → the LOCAL roster name (no server
+///     plaintext is ever returned — server-blindness — so the device is the source of truth here);
+///   * ciphertext present but UNDECRYPTABLE → FAIL-CLOSED on the server name, then fall back to the
+///     LOCAL roster name (the device enrolled this person, so its local name is correct), exactly as
+///     the recognised-people list does — never silently blanks a name it could fall back to.
+/// The resolved map replaces the cache; `nameByID()` returns it synchronously.
+///
+/// ## Cache + offline seed
+///
+/// The cache is an in-memory (session) map, seeded from the local roster at construction so a
+/// just-enrolled person — and the offline case (no network / not signed in) — still shows a name
+/// before the first successful `refresh()`. A failed refresh (transport error, not signed in, no home
+/// Click) keeps the last-good cache and is logged loudly; it never blanks names. After a reinstall the
+/// local seed is empty, the first `refresh()` rebuilds the cache from the server, and nothing
+/// user-visible is permanently lost.
+///
+/// This source NEVER reads the local roster for recognition templates — only for names, and only as
+/// the seed/legacy/fail-closed fallback. The recognition templates come exclusively from the decrypted
+/// backend roster (the fail-closed contract is untouched).
+final class ServerBackedNameSource: RosterNameSource, @unchecked Sendable {
+    /// The owner's people read (`fetch_my_persons`). `ApiClient` already conforms via `MyPersonsReadApi`.
+    private let api: MyPersonsReadApi
+    /// The signed-in account (the home Click the content key is recovered under is keyed by it).
+    private let accountIDs: AccountIDProviding
+    /// The owner's home (family) Click — passed as the `inClick` to `openOwnedDisplayName`, whose
+    /// recovery is vault-FIRST and therefore home-Click-INDEPENDENT in the normal case (the home Click
+    /// is only the group-key fallback). Mirrors `backfillLegacyPersonNames`.
+    private let homeClick: HomeClickStore
+    /// Decrypt one server row's name ciphertext on-device, or `nil` (fail-closed) when it can't be
+    /// opened. Default wires `CryptoCore.openOwnedDisplayName` against the shared backend crypto.
+    private let decryptName: (MyPersonRow, UUID) async -> String?
+    /// The device's LOCAL roster name for a person id — the offline/seed source, the legacy-row
+    /// fallback, and the fail-closed-decrypt fallback. Default reads the shared `RosterStore`.
+    private let localName: (UUID) -> String?
+    /// A snapshot of ALL local roster names — the construction-time cache seed (so a name shows before
+    /// the first refresh, including a just-enrolled person and the offline case).
+    private let localNamesSnapshot: () -> [UUID: String]
+
+    /// Serialises the cache. `nameByID()` is called synchronously from the provider's async body and
+    /// `refresh()` writes from an async context, so a lock keeps the snapshot consistent without making
+    /// the read `async` (the protocol is synchronous on purpose — see `RosterNameSource`).
+    private let lock = NSLock()
+    private var cache: [UUID: String]
+    /// The owner's person rows from the last successful `refresh()` (lock-guarded). Exposed so the
+    /// "My Family" list can rebuild its ROW set from the server too — not just names — so a person
+    /// whose LOCAL roster row was wiped by a reinstall still REAPPEARS (the row-survival half of
+    /// #473). Empty until the first successful refresh; never blanks once seeded.
+    private var rows: [MyPersonRow] = []
+
+    private static let log = Logger(subsystem: "camera.myclick", category: "ServerBackedNames")
+
+    init(api: MyPersonsReadApi = Backend.api,
+         accountIDs: AccountIDProviding = AuthServiceAccountIDProvider(),
+         homeClick: HomeClickStore = AppSettingsHomeClickStore(),
+         decryptName: ((MyPersonRow, UUID) async -> String?)? = nil,
+         localName: ((UUID) -> String?)? = nil,
+         localNamesSnapshot: (() -> [UUID: String])? = nil) {
+        self.api = api
+        self.accountIDs = accountIDs
+        self.homeClick = homeClick
+        self.decryptName = decryptName ?? { row, clickID in
+            // Decrypt the server name ciphertext with the person's content key, recovered VAULT-FIRST
+            // under the home Click. Fail-closed: any problem (not entitled, tampered ciphertext, crypto
+            // not bootstrapped, no recoverable key) yields nil and the caller falls back to the local name.
+            let bytes = row.displayNameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
+            return try? await Backend.crypto.openOwnedDisplayName(bytes, forOwnedPerson: row.personID, inClick: clickID)
+        }
+        let resolveLocal = localName ?? { id in
+            RosterStore.production().all().first(where: { $0.id == id })?.name
+        }
+        self.localName = resolveLocal
+        self.localNamesSnapshot = localNamesSnapshot ?? {
+            Dictionary(RosterStore.production().all().map { ($0.id, $0.name) },
+                       uniquingKeysWith: { first, _ in first })
+        }
+        // Seed the cache from the local roster so a name shows before the first successful refresh.
+        self.cache = self.localNamesSnapshot()
+    }
+
+    /// The cached snapshot — synchronous, read inline by the roster reconstruction.
+    func nameByID() -> [UUID: String] {
+        lock.lock(); defer { lock.unlock() }
+        return cache
+    }
+
+    /// The owner's persons from the last successful `refresh()` — the reinstall-surviving ROW source
+    /// for the "My Family" list (the row-survival half of #473). Synchronous snapshot, lock-guarded;
+    /// pair it with `nameByID()` (both are populated by the same `refresh()`, one server round-trip).
+    func ownedPersons() -> [MyPersonRow] {
+        lock.lock(); defer { lock.unlock() }
+        return rows
+    }
+
+    /// Rebuild the cache from the server (the durable, reinstall-surviving source). Fail-soft: a
+    /// transport error / not-signed-in / no-home-Click keeps the last-good cache and is logged loudly,
+    /// never blanks names. A per-row decrypt miss falls back to the local roster name (the device
+    /// enrolled the person, so its local name is correct), exactly as the recognised-people list does.
+    func refresh() async {
+        guard let accountID = await accountIDs.currentAccountID() else {
+            // Not signed in → nothing on the server to source. Keep the local-seeded cache as-is.
+            return
+        }
+        let clickID = homeClick.homeClickID(forAccount: accountID)
+        let persons: [MyPersonRow]
+        do {
+            persons = try await api.fetchMyPersons()
+        } catch {
+            // Fail-soft: the durable names already showed from the last-good cache; a blip never blanks
+            // them. Logged loudly (privacy-safe — no name bytes) so a persistent failure is visible.
+            Self.log.error(
+                "fetch_my_persons failed for name refresh (keeping last-good cache): \(String(describing: error), privacy: .public)")
+            return
+        }
+
+        var resolved: [UUID: String] = [:]
+        for person in persons {
+            if person.nameNeedsBackfill {
+                // Legacy row: the server has no ciphertext yet — the device's local name is the truth.
+                if let local = localName(person.personID) { resolved[person.personID] = local }
+            } else if let clickID, let name = await decryptName(person, clickID) {
+                // The durable server name (reinstall-surviving), decrypted on-device.
+                resolved[person.personID] = name
+            } else if let local = localName(person.personID) {
+                // Fail-closed on the server decrypt (or no home Click to recover under), but the device
+                // enrolled this person → its local name is correct. Mirrors the recognised-people list.
+                resolved[person.personID] = local
+            }
+            // else: no resolvable name → absent; the caller uses its neutral placeholder (no leak).
+        }
+
+        lock.lock(); cache = resolved; rows = persons; lock.unlock()
     }
 }
 
@@ -205,7 +375,10 @@ struct BackendRosterProvider {
             memberships: Backend.api,
             premises: Backend.api,
             location: location,
-            names: RosterStoreNameSource(store: store))
+            // #473: names are SERVER-sourced (and reinstall-surviving), not read from the wiped-on-
+            // uninstall local roster. The server source seeds its cache from `store` (so a just-enrolled
+            // or offline person still shows) and rebuilds it from `fetch_my_persons` on every refresh.
+            names: ServerBackedNameSource())
     }
 
     /// A Click contributing (or eligible to contribute) to recognition — id + display name, the
@@ -475,6 +648,10 @@ struct BackendRosterProvider {
             return .empty(.emptyRoster, locationNeeded: locationNeeded)
         }
 
+        // #473: re-source names from the durable server store BEFORE reading the cache, so a reinstall
+        // (which wipes the local roster) still labels the viewfinder + people list. Fail-soft inside
+        // `refresh()` — a transport blip keeps the last-good cache, never blanks names.
+        await names.refresh()
         let nameByID = names.nameByID()
         let roster: [EnrolledPerson] = merged.roster.compactMap { personID, blobs -> EnrolledPerson? in
             let person = reconstruct(personID: personID, name: nameByID[personID], blobs: blobs)
