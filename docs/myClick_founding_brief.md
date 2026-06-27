@@ -1,12 +1,18 @@
 # myClick — Founding Brief
 
-*Prepared for Cat · By Carl-Hein Mostert · v2.6, 2026-06-26*
+*Prepared for Cat · By Carl-Hein Mostert · v2.7, 2026-06-27*
 
 > A working document, refined through several design sessions on 2026-05-27 — the initial product workshop in the morning, an architecture grilling in the evening that clarified the core model (Click as the universal primitive, capture-in-context-by-union, schools as a first-class v1.0 user), a billing reframe later that evening that replaced the original Pro-subscription model with a photographer-licence model, a follow-on grilling that clarified why the parent opt-in flow is robust *without* identity verification (the three-layer self-protection model, now captured in §5), and a further revision that added **event premises** so a school's photography can travel with its kids to off-site events (away sports days, camps, eisteddfods) without breaking the consent model. See [Revision history](#revision-history) below for what changed between versions. Most decisions captured here are convictions; some are explicitly proposals open to your shaping. Sections flagged "(proposed)" or "(open)" invite your input rather than presenting fait accompli. Treat this as the start of a conversation, not a contract.
 
 ## Revision history
 
 Each revision below documents what changed, where, and why. Future revisions append new rows; nothing is deleted.
+
+### v2.7 — 2026-06-27 (guardian opt-in is immediate; admin curates by removal)
+
+| Section | Original | Changed to | Why |
+|---|---|---|---|
+| §5 "How we know who's really opting in" — Layer 3 | "Admin approval as soft spot-check": a guardian's opt-in landed pending in the school admin's queue and the admin glanced at it for plausibility before it went live. | "Admin curation by removal": a guardian opting their **own** child in is now **immediate and authoritative** — no pre-approval gate — because the guardian's consent for their own child is the lawful basis. The admin's role moves from gatekeeping (pre-approval) to **curation by removal** (remove a child who doesn't belong, post-hoc). An optional, off-by-default per-Click "require approval for new children" gate is noted as **deferred** for institutions that need to vet before a child appears. | The pre-approval gate protected nothing the three existing gates (member + `is_guardian` + the opt-in-is-consent action) did not, while inverting who holds consent authority and adding friction. Because `opt_out_person` was guardian-only, removing the gate naively would have stranded the admin with no roster control — so the change pairs immediate opt-in with a new admin removal power. Decision recorded in [ADR-0018](adr/0018-guardian-optin-immediate-admin-curates-by-removal.md); RPC shape in [data-model §7.5](data-model.md#75-family-4--opt-in-and-roster). |
 
 ### v2.6 — 2026-06-26 (enrolment crops survive reinstall — server-stored, E2EE)
 
@@ -419,7 +425,7 @@ We don't. The model is *self-protecting* through three independent layers, and K
 
 **Layer 2 — Capture-side ACL.** Opting your child into a school's Click does *not* grant you any recognition rights to other children. It only adds your own child to the school's recognition roster. The school's staff are the only members with `can_capture = true` in the school's Click. So the worst case of a fraudulent opt-in is that someone opts a child in who shouldn't be there — which means the school's own photographer will recognise that child in the school's own photos. That is the *legitimate* use case anyway. The harm vector requires constructing a specific scenario we haven't thought of; under normal operation the worst-case fraud and the intended behaviour produce the same outcome.
 
-**Layer 3 — Admin approval as soft spot-check (NOT authoritative verification).** Pending opt-ins land in the school admin's queue. The admin glances at them for plausibility — does the name match the current parent roster, is anything suspicious (five children from five different families all joining from a brand-new account, for instance). The admin is *not* legally certifying the relationship; they're applying the normal duty of care a school applies to any pupil-related communication. Concretely:
+**Layer 3 — Admin curation by removal (NOT authoritative verification).** A guardian opting their own child into a Click is **immediate and authoritative** — there is no pre-approval gate the parent waits behind (a parent's consent for their own child is the lawful basis; see [ADR-0018](adr/0018-guardian-optin-immediate-admin-curates-by-removal.md)). The admin's role is **curation after the fact**: the roster is visible to the admin, and the admin can **remove** a recognised child who doesn't belong — a departed student, an obvious mistake — applying the normal duty of care a school applies to any pupil-related matter. The admin is *not* legally certifying the relationship; they are keeping their own roster accurate. (A school that genuinely needs to vet *before* a child appears can turn on an optional, off-by-default "require approval for new children" gate per Click — deferred until a real institution asks; the default is permissive, curate-by-removal.) Concretely, when an admin removes or declines a child:
 
 | The admin is really saying | Not saying |
 |---|---|

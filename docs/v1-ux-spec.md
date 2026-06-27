@@ -459,9 +459,11 @@ You haven't added any children yet.
 
 This section covers the school admin's primary working surfaces: the approval queue, the Click detail page, settings, and event-premises management.
 
-### 5.1 The admin approval queue
+### 5.1 The admin approval queue (deferred — optional strict gate)
 
-When admin approval is enabled on a Click (default for organisation Clicks), incoming opt-ins land here. Admins navigate via the pending-state badge on the Manage tab → Click detail page → pending approvals banner.
+> **Model note (ADR-0018, 2026-06-27).** Guardian opt-in is now **immediate and authoritative** — a guardian opting their own child into a Click does **not** wait behind an admin approval gate, and the admin curates the roster by **removal** after the fact (the new `admin_remove_person`), not by pre-approval. The approval queue below describes an **optional, off-by-default, per-Click "require approval for new children" gate** that is **deferred** (not built in v1.0) for institutions that genuinely need to vet before a child appears. It is *not* the default for organisation Clicks. The mocks here are the design for that deferred gate; the live default is curate-by-removal. See [ADR-0018](adr/0018-guardian-optin-immediate-admin-curates-by-removal.md).
+
+When the optional approval gate is enabled on a Click, incoming opt-ins land here. Admins navigate via the pending-state badge on the Manage tab → Click detail page → pending approvals banner.
 
 ```
 +--------------------------------------------------+
