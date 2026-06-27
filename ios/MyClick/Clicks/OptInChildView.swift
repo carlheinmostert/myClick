@@ -160,9 +160,10 @@ struct OptInChildView: View {
             }
             .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.borderedProminent)
-        .tint(Color.accentColor)
-        .controlSize(.large)
+        // Static accent fill (NOT `.borderedProminent`): the card screens repaint the live camera frame as
+        // their backdrop every frame, and the system prominent material re-animates its fill on each repaint
+        // = a blue FLICKER. A plain fill stays steady. See `StableProminentButtonStyle`.
+        .buttonStyle(StableProminentButtonStyle())
         .disabled(!gate.isAccepted || model.isWorking)
         .accessibilityIdentifier("optin.accept")
         .accessibilityHint(gate.isAccepted ? "" : "Available once the reading time finishes")
@@ -220,9 +221,8 @@ struct OptInChildView: View {
                     }
                     .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Color.accentColor)
-                .controlSize(.large)
+                // Static accent fill — see `StableProminentButtonStyle` (no live-backdrop flicker).
+                .buttonStyle(StableProminentButtonStyle())
                 .disabled(model.isWorking)
                 .accessibilityIdentifier("optin.coguardian.join")
 

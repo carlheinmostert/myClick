@@ -291,6 +291,52 @@ private struct FrostedBackdropFromStore: View {
     }
 }
 
+/// A PRIMARY action button with an explicit, STATIC accent fill — stable under frequent parent
+/// re-renders. The card screens repaint the live camera frame as their frosted backdrop on EVERY camera
+/// frame (`translucentCardList` -> `FrostedBackdropFromStore` observes `LiveFrameStore`), which re-renders
+/// the whole List, buttons included, at frame rate. The system `.borderedProminent` material re-animates
+/// its fill on each of those repaints, which reads as a continuous blue FLICKER — invisible while a button
+/// was white-on-white, but obvious once the fill is the blue action accent. A plain shape fill has nothing
+/// to re-animate, so it stays rock-steady. Blue = actions (house rule); white label + spinner. It DIMS
+/// (never flickers) when disabled, and dips slightly on press. Use this for the prominent action on any
+/// card screen instead of `.borderedProminent` + `.tint`.
+struct StableProminentButtonStyle: ButtonStyle {
+    var cornerRadius: CGFloat = 12
+
+    func makeBody(configuration: Configuration) -> some View {
+        Content(configuration: configuration, cornerRadius: cornerRadius)
+    }
+
+    // Internal (not private): the opaque return type of `makeBody` must be as accessible as the conforming
+    // style, which `ButtonStyle` requires. Named `Content` (not `Body`) so it never shadows the protocol's
+    // own `Body` associatedtype.
+    struct Content: View {
+        let configuration: ButtonStyleConfiguration
+        let cornerRadius: CGFloat
+        /// `.disabled(...)` on the button sets this; we DIM the static fill rather than swapping to the
+        /// system material (the dim is a constant opacity, so it can't flicker under the per-frame repaint).
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            configuration.label
+                .font(.body.weight(.semibold))
+                // White label + white inline ProgressView spinner (`.tint`) on the blue fill, both schemes.
+                .foregroundStyle(.white)
+                .tint(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)        // ~ the height of `.controlSize(.large)`
+                .background(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .fill(Color.accentColor)
+                )
+                .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1) : 0.4)
+                .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                // Scope any animation to the press only — never to the ambient per-frame re-render.
+                .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+        }
+    }
+}
+
 /// Shared tactile feedback for the camera action buttons (issue #100). A single helper so the shutter,
 /// flip, and enrolment capture/rotate buttons all feel the same on tap across both screens, with no
 /// settings toggle (always on). These are `UIImpactFeedbackGenerator` "tap" cues — deliberately distinct
