@@ -109,11 +109,27 @@ struct RingNavShell: View {
     static let edgeStripWidth: CGFloat = 32
 
     var body: some View {
-        // DIAGNOSTIC (build 946): body is JUST the camera — NO overlay, NO ring, NO handles. This is byte-identical
-        // to `mainScene`'s mount (a custom View whose body is solely `ViewfinderView`). If THIS columns on device,
-        // ViewfinderView cannot tolerate being the body of a wrapper View at all and we rethink; if it full-bleeds,
-        // the overlay is the culprit and the ring is restored with a non-layout-affecting overlay mechanism.
+        // CONFIRMED (build 946): the bare ViewfinderView body full-bleeds. The ring is restored via a SIMPLE
+        // `.overlay` — NO GeometryReader and NO `.ignoresSafeArea()` on the overlay container. That exact pair
+        // (a greedy reader + a safe-area override inside the overlay) was silently collapsing the camera to a
+        // ~265pt column on device. A plain overlay conforms to the camera's own frame and never imposes geometry
+        // on it. The overlay surfaces park off-screen using the live `UIScreen` width (re-read per render, so it
+        // tracks rotation) and the whole layer is clipped so a parked surface can never peek over the camera.
         ViewfinderView(model: model, queue: queue, settings: settings)
+            .overlay {
+                ZStack {
+                    streamPanel
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .offset(x: overlayOffset(for: .stream, screenW: UIScreen.main.bounds.width))
+                    lightTablePanel
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .offset(x: overlayOffset(for: .lightTable, screenW: UIScreen.main.bounds.width))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(crossAnimation, value: surface)
+                .clipped()
+                .overlay { edgeAffordances }
+            }
     }
 
     /// The horizontal offset (points) for an OVERLAY surface, given the current `surface` and the off-screen
