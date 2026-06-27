@@ -61,6 +61,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// the system won't rotate the glyphs for us — we drive this angle from the physical device
     /// orientation instead. Updated on the main thread from `UIDevice.orientationDidChangeNotification`.
     @Published var glyphRotation: Angle = .zero
+    /// THE DEVICE-TRUE SCREEN SIZE + SAFE AREA, mirrored here from `ViewfinderView`'s root capture (issue #153
+    /// item 22). `ViewfinderView` measures these at its own root (a nested reader at overlay depth reports an
+    /// inflated width + zero insets on device). The RING'S Light Table mount (`RingNavShell`) reads them here so
+    /// it lays the loupe out against the SAME device truth the camera's own Light Table mount uses — without
+    /// adding its own root reader (which would collapse the camera, the documented gotcha). Default safe area
+    /// matches `ViewfinderView`'s seed; size is .zero until the first camera layout pass.
+    @Published var deviceScreenSize: CGSize = .zero
+    @Published var deviceSafeArea: EdgeInsets = EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
     /// Whether the Light Table review surface is presented over the viewfinder. Lifted out of
     /// `ViewfinderView`'s local @State into the model so the APP-LEVEL nav bar (People / Clicks /
     /// Settings, defined in `MyClickApp`) can hide itself while the table is up — that chrome must not

@@ -221,21 +221,37 @@ struct RingNavShell: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let session = model.lightTable {
-                // The SAME REAL Light Table session the camera's ViewfinderView owns (`model.lightTable`) — so the
-                // founder's ACTUAL captures appear here, and a clean REAL empty table when there are none. The
-                // seeded RingLightTableSeed placeholder (the red/green publish-band test bars + "1/3" mock frames)
-                // is gone. Wired with the SAME minimal init the panel used before (session + the live frame for
-                // the frosted backdrop + the photo saver), plus `processingCount` so its `index / total` matches
-                // the camera badge. Publish context / device-size threading stay on their defaults here (the
-                // prototype's Light Table is feel-able without them); the camera's own mount remains the fully
-                // wired one and is unchanged.
+                // The SAME REAL Light Table session the camera's ViewfinderView owns (`model.lightTable`) — the
+                // founder's ACTUAL captures appear here. NOW FULLY WIRED to PARITY with the camera's own mount
+                // (it was a minimal prototype init before, so develop/publish/import didn't work): the live
+                // publish context (so a downward flick seals + uploads through the real relay), the device-true
+                // safe area + size mirrored off the camera root (so the loupe lays out correctly on device), the
+                // mic toggle, the glyph rotation (landscape), and the Mode B import handler. Identical to
+                // `ViewfinderView`'s showReview mount — the ring's Light Table is no longer a half-wired stub.
                 LightTableView(session: session,
                                liveFrame: model.displayImage,
                                saver: PhotoLibrarySaver(),
+                               publishContext: PublishContext.live(
+                                   contributingClicks: model.contributingClicks.map {
+                                       (clickID: $0.clickID, name: $0.name)
+                                   },
+                                   liveClickName: { id in
+                                       model.contributingClicks.first(where: { $0.clickID == id })?.name
+                                   },
+                                   liveFamilyClick: { id in model.familyClickIDs.contains(id) },
+                                   pocket: model.pocketStore),
+                               deviceSafeArea: model.deviceSafeArea,
+                               deviceScreenSize: model.deviceScreenSize,
                                processingCount: model.processingCount,
+                               micEnabled: settings.micEnabled,
+                               onMicToggle: { settings.micEnabled.toggle() },
+                               glyphRotation: model.glyphRotation,
                                onPowerOff: {
                                    // The Light Table's power switch returns to the camera (the ring's home).
                                    cross(to: .camera)
+                               },
+                               onImport: { images, onProgress in
+                                   await model.importImages(images, onProgress: onProgress)
                                })
             } else {
                 // The session is nil ONLY if the encrypted pocket couldn't open (no Keychain key, etc.) — the

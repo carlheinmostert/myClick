@@ -534,9 +534,14 @@ struct ViewfinderView: View {
                 .background(
                     GeometryReader { proxy in
                         Color.clear
-                            .onAppear { deviceSafeArea = proxy.safeAreaInsets; deviceScreenSize = proxy.size }
-                            .onChange(of: proxy.safeAreaInsets) { _, new in deviceSafeArea = new }
-                            .onChange(of: proxy.size) { _, new in deviceScreenSize = new }
+                            .onAppear {
+                                deviceSafeArea = proxy.safeAreaInsets; deviceScreenSize = proxy.size
+                                // Mirror to the model so the ring's Light Table mount reads the SAME device-true
+                                // values (it can't measure its own without a camera-collapsing reader).
+                                model.deviceSafeArea = proxy.safeAreaInsets; model.deviceScreenSize = proxy.size
+                            }
+                            .onChange(of: proxy.safeAreaInsets) { _, new in deviceSafeArea = new; model.deviceSafeArea = new }
+                            .onChange(of: proxy.size) { _, new in deviceScreenSize = new; model.deviceScreenSize = new }
                     }
                     .ignoresSafeArea()
                 )
