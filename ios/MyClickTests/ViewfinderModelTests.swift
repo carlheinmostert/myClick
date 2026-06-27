@@ -179,6 +179,233 @@ final class ViewfinderModelTests: XCTestCase {
             names: RosterStoreNameSource(store: store))
     }
 
+    // MARK: - Cold-start roster auto-retry (peer-Click key-race self-heal)
+
+    /// A stateful `RosterDecrypting` double for the cold-start retry tests: it THROWS (the decrypt shortfall
+    /// the cold-start key race produces — the group key hasn't unwrapped yet) for the first `failFirst` calls
+    /// AFTER it is armed, then returns a clean roster on every call after. Counts ARMED calls so a test can
+    /// assert the retry chain fired and then stopped. Reuses the EXISTING `RosterDecrypting` seam the provider
+    /// already depends on (the same one `FakeDecrypt` conforms to) — no parallel path. Thread-safe (the
+    /// provider calls it across `await`); `@unchecked Sendable` with an `NSLock`, matching the other
+    /// reference-type doubles.
+    ///
+    /// ARMING decouples the test from `ViewfinderModel.init`'s own kick-off `refreshRoster()`: before `arm()`
+    /// the double decrypts CLEAN, so the init refresh is a no-shortfall `.ready` that schedules NO retry and
+    /// touches the counter not at all. The test then `arm()`s the fail-first behaviour and drives the scenario
+    /// from a known zero, so the call-count assertions are deterministic regardless of init-task timing.
+    private final class CountingDecrypt: RosterDecrypting, @unchecked Sendable {
+        struct KeyNotReadyYet: Error {}
+        private let failFirst: Int
+        private let cleanRoster: [UUID: [Data]]
+        private let lock = NSLock()
+        private var armed = false
+        private var armedCalls = 0
+        /// A snapshot of the ARMED call count, lock-guarded so a polling test reads it safely.
+        var callCount: Int { lock.lock(); defer { lock.unlock() }; return armedCalls }
+        init(failFirst: Int, cleanRoster: [UUID: [Data]]) {
+            self.failFirst = failFirst
+            self.cleanRoster = cleanRoster
+        }
+        /// Begin the fail-first behaviour and reset the armed counter to zero. Call AFTER the model is built so
+        /// the init refresh (which decrypts clean, pre-arm) never perturbs the count or schedules a retry.
+        func arm() { lock.lock(); armed = true; armedCalls = 0; lock.unlock() }
+        func decryptRoster(clickID: UUID) async throws -> DecryptedRoster {
+            lock.lock()
+            let isArmed = armed
+            if isArmed { armedCalls += 1 }
+            let n = armedCalls
+            lock.unlock()
+            // Pre-arm (init refresh): always clean → no shortfall, no retry, no count.
+            guard isArmed else { return DecryptedRoster(roster: cleanRoster) }
+            if n <= failFirst { throw KeyNotReadyYet() }   // cold-start: the key hasn't landed yet → shortfall
+            return DecryptedRoster(roster: cleanRoster)
+        }
+    }
+
+    /// Build a provider around a `CountingDecrypt`: ONE entitled, unrestricted (no-premises) Click — always
+    /// applicable, so a single decrypt call per pass and a single applicable Click means a thrown decrypt is
+    /// the all-applicable-failed `.decryptFailed` shortfall, while a successful decrypt is the clean `.ready`.
+    private func countingProvider(store: RosterStore,
+                                  decrypt: CountingDecrypt,
+                                  clickID: UUID = UUID()) -> BackendRosterProvider {
+        BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: UUID()),
+            crypto: decrypt,
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(clickID, name: "Peer Click")]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: RosterStoreNameSource(store: store))
+    }
+
+    /// Drain `ViewfinderModel.init`'s own kick-off `refreshRoster()` so the cold-start retry tests start from a
+    /// known-quiet state. The init refresh runs on a detached `Task`; with an UNARMED `CountingDecrypt` it
+    /// decrypts CLEAN (no shortfall, no retry scheduled), so an explicit refresh here plus a brief settle is
+    /// enough to be sure that pre-arm refresh has fully landed before the test arms the fail-first behaviour.
+    @MainActor
+    private func settleInitRefresh(_ model: ViewfinderModel) async {
+        await model.refreshRoster()                       // a clean baseline that also cancels any init chain
+        try? await Task.sleep(nanoseconds: 60_000_000)    // let any in-flight init-task decrypt drain
+    }
+
+    /// Poll `condition` up to `timeout`, yielding between checks, so a bounded async retry chain (which runs
+    /// on its own `Task` with short sleeps) can make progress. Avoids a fixed sleep that would be flaky.
+    private func waitUntil(_ condition: @escaping () -> Bool,
+                           timeout: TimeInterval = 2.0) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(nanoseconds: 5_000_000)   // 5ms
+        }
+        return condition()
+    }
+
+    /// A shortfall on the FIRST pass schedules a bounded retry chain, and the chain STOPS the instant a pass
+    /// decrypts cleanly. With `failFirst = 2`, the cold open (call 1) and the first retry (call 2) throw, the
+    /// SECOND retry (call 3) decrypts clean (3 > failFirst), and no further retry is scheduled — so the call
+    /// count settles at exactly 3 and the banner clears (recognition self-healed).
+    @MainActor
+    func test_refreshRoster_retriesOnDecryptShortfall_andStopsOnceClean() async {
+        let store = tempStore()
+        let id = UUID()
+        let blob = Data(repeating: 9, count: Embedding.byteLength)
+        let decrypt = CountingDecrypt(failFirst: 2, cleanRoster: [id: [blob]])
+        let model = ViewfinderModel(store: store, backendRoster: countingProvider(store: store, decrypt: decrypt))
+        model.setRosterRetryBackoffsForTesting([0.02, 0.02, 0.02, 0.02, 0.02])   // 5-attempt budget, fast
+        await settleInitRefresh(model)                    // drain init's clean kick-off refresh, then arm
+        decrypt.arm()
+
+        await model.refreshRoster()                       // cold open: throws (call 1) → schedules retry
+        XCTAssertEqual(decrypt.callCount, 1, "the cold open made exactly one decrypt attempt")
+        XCTAssertNotNil(model.rosterUnavailableBanner, "a shortfall pass is fail-closed (everyone blurred)")
+
+        // The chain self-heals: retry 1 throws (call 2), retry 2 decrypts clean (call 3), then it stops.
+        let healed = await waitUntil { model.rosterUnavailableBanner == nil }
+        XCTAssertTrue(healed, "the bounded retry chain must self-heal once the key 'lands' (clean decrypt)")
+        XCTAssertEqual(decrypt.callCount, 3, "cold open + 1 failed retry + 1 clean retry = 3 calls, then STOP")
+
+        // Settle: no further retry is ever scheduled after the clean pass — the count holds at 3.
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(decrypt.callCount, 3, "no retry fires after a clean pass — the chain is torn down")
+    }
+
+    /// A persistent shortfall (the key never lands) must give up at the BOUNDED budget — never retry forever.
+    /// With a 5-attempt budget and a decrypt that always throws, the chain makes exactly the cold open + 5
+    /// retries = 6 decrypt calls and then stops; it never grows unbounded.
+    @MainActor
+    func test_refreshRoster_retryChainStopsAtBudget_whenShortfallNeverClears() async {
+        let store = tempStore()
+        let decrypt = CountingDecrypt(failFirst: .max, cleanRoster: [:])   // never clears
+        let model = ViewfinderModel(store: store, backendRoster: countingProvider(store: store, decrypt: decrypt))
+        let budget = 5
+        model.setRosterRetryBackoffsForTesting(Array(repeating: 0.02, count: budget))
+        await settleInitRefresh(model)
+        decrypt.arm()
+
+        await model.refreshRoster()                       // cold open (call 1) → schedules retry 1
+
+        // The chain runs the full bounded budget then stops: cold open + `budget` retries = budget + 1 calls.
+        let reached = await waitUntil { decrypt.callCount >= budget + 1 }
+        XCTAssertTrue(reached, "the chain must run the full bounded budget of retries")
+
+        // And then it MUST stop — no unbounded retrying. Give it ample time and assert the count never exceeds.
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(decrypt.callCount, budget + 1,
+                       "cold open + \(budget) bounded retries = \(budget + 1) calls, then STOP — never infinite")
+        XCTAssertNotNil(model.rosterUnavailableBanner, "still fail-closed: everyone stays blurred while degraded")
+    }
+
+    /// A fresh EVENT-DRIVEN `refreshRoster()` resets the retry budget, so cold-start retries can't permanently
+    /// consume it. After the first chain spends its budget, calling `refreshRoster()` again starts a brand-new
+    /// bounded chain (another full budget of retries), rather than being starved by the exhausted first one.
+    @MainActor
+    func test_eventDrivenRefresh_resetsTheRetryBudget() async {
+        let store = tempStore()
+        let decrypt = CountingDecrypt(failFirst: .max, cleanRoster: [:])   // always shortfall
+        let model = ViewfinderModel(store: store, backendRoster: countingProvider(store: store, decrypt: decrypt))
+        let budget = 3
+        model.setRosterRetryBackoffsForTesting(Array(repeating: 0.02, count: budget))
+        await settleInitRefresh(model)
+        decrypt.arm()
+
+        await model.refreshRoster()                       // chain 1: cold open (call 1) + up to `budget` retries
+        _ = await waitUntil { decrypt.callCount >= budget + 1 }
+        try? await Task.sleep(nanoseconds: 200_000_000)   // let chain 1 give up at the budget
+        let afterFirstChain = decrypt.callCount
+        XCTAssertEqual(afterFirstChain, budget + 1, "chain 1 spent exactly its bounded budget then stopped")
+
+        // A NEW event-driven refresh resets the counter and starts a fresh bounded chain — proving the budget
+        // is per-trigger, never permanently consumed by an earlier cold-start chain.
+        await model.refreshRoster()                       // chain 2: another cold open + up to `budget` retries
+        let grew = await waitUntil { decrypt.callCount >= afterFirstChain + budget + 1 }
+        XCTAssertTrue(grew, "a fresh event-driven refresh must reset the budget and start a new bounded chain")
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(decrypt.callCount, afterFirstChain + budget + 1,
+                       "chain 2 ran its own full bounded budget (cold open + \(budget) retries), then stopped")
+    }
+
+    /// Surface deactivation (`stop()` — true scene-background teardown) tears down the in-flight retry chain:
+    /// no retry fires after the camera stops being the recognition surface, even while a shortfall persists.
+    @MainActor
+    func test_surfaceDeactivation_cancelsTheRetryChain() async {
+        let store = tempStore()
+        let decrypt = CountingDecrypt(failFirst: .max, cleanRoster: [:])   // would retry forever if uncancelled
+        let model = ViewfinderModel(store: store, backendRoster: countingProvider(store: store, decrypt: decrypt))
+        // Longer per-attempt delay so there is a clear window to deactivate BEFORE the next retry fires.
+        model.setRosterRetryBackoffsForTesting(Array(repeating: 0.4, count: 5))
+        await settleInitRefresh(model)
+        decrypt.arm()
+
+        await model.refreshRoster()                       // cold open (call 1) → schedules a retry in 0.4s
+        XCTAssertEqual(decrypt.callCount, 1)
+        model.stop()                                       // surface deactivates: the pending retry is cancelled
+        let countAtStop = decrypt.callCount
+
+        // Wait well past the scheduled retry delay: a cancelled chain fires NOTHING more.
+        try? await Task.sleep(nanoseconds: 700_000_000)
+        XCTAssertEqual(decrypt.callCount, countAtStop,
+                       "deactivating the recognition surface must cancel the retry chain — no further attempts")
+    }
+
+    /// A NON-decrypt fail-closed outcome (here: signed out) must NOT trigger any retry — only a genuine
+    /// decrypt shortfall self-heals. This guards against retry-spam on place/sign-in/empty states.
+    @MainActor
+    func test_nonDecryptOutcome_doesNotRetry() async {
+        let store = tempStore()
+        // Signed out: `currentRoster` returns `.empty(.signedOut)` with `hadDecryptShortfall == false`. The
+        // decrypt seam is never even reached, so any retry would be visible as a banner that keeps the
+        // signed-out card — but more directly, there is no shortfall to react to.
+        let model = ViewfinderModel(store: store, backendRoster: BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: nil),               // signed out
+            crypto: FakeDecrypt(result: .success([:])),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: RosterStoreNameSource(store: store)))
+        model.setRosterRetryBackoffsForTesting(Array(repeating: 0.02, count: 5))
+
+        await model.refreshRoster()
+        XCTAssertEqual(model.rosterOutcome, .signedOut)
+        // Give a retry chain (if one were wrongly scheduled) ample time to fire and change the outcome.
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(model.rosterOutcome, .signedOut,
+                       "a non-decrypt outcome (signed out) must not be retried — no retry-spam on these states")
+    }
+
+    /// The provider sets `hadDecryptShortfall` ONLY on a genuine decrypt-boundary shortfall, never on a
+    /// non-decrypt fail-closed outcome — the contract the model's retry decision rests on.
+    func test_snapshot_hadDecryptShortfall_isSetOnlyOnDecryptShortfall() {
+        // A non-decrypt empty snapshot (the `.empty(...)` factory default) never claims a shortfall.
+        XCTAssertFalse(BackendRosterProvider.RosterSnapshot.empty(.signedOut).hadDecryptShortfall)
+        XCTAssertFalse(BackendRosterProvider.RosterSnapshot.empty(.outOfPremises).hadDecryptShortfall)
+        XCTAssertFalse(BackendRosterProvider.RosterSnapshot.empty(.premisesUnavailable).hadDecryptShortfall)
+        XCTAssertFalse(BackendRosterProvider.RosterSnapshot.empty(.emptyRoster).hadDecryptShortfall)
+        // The all-applicable-failed early return is the one fail-closed path that IS a shortfall.
+        XCTAssertTrue(BackendRosterProvider.RosterSnapshot
+            .empty(.decryptFailed, hadDecryptShortfall: true).hadDecryptShortfall)
+    }
+
     #if MYCLICK_DEVELOPER
     /// BUG 2: re-pointing the local roster through the model bumps `localRosterGeneration` (the signal
     /// the People / Family list observes) AND the shared store reflects the new account's people at
