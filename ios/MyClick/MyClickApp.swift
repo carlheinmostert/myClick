@@ -401,15 +401,14 @@ struct MyClickApp: App {
     @ViewBuilder
     private var mainScene: some View {
             NavigationStack {
-                // PEER-NAV SHELL TEMPORARILY REVERTED (orientation regression). CameraStreamShell wrapped the
-                // viewfinder in a constrained GeometryReader + double-width column, which broke the viewfinder's
-                // landscape adaptation (chrome stopped repositioning; the preview locked to a portrait-shaped,
-                // letterboxed box). Restoring the direct, full-screen, orientation-adaptive mount (the staging-
-                // proven path) so the camera works in both orientations again. The CameraStreamShell + Stream
-                // surfaces remain on the branch; the peer-nav will be re-introduced via a redesign that never
-                // constrains the viewfinder's own geometry (camera stays the full-screen root; Stream slides as
-                // a separate layer). docs/myclick-streaming.md §15.
-                ViewfinderView(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
+                // THE THREE-SURFACE RING IS NOW THE DEFAULT (Carl, build 951+). RingNavShell makes the camera
+                // (ViewfinderView) its OUTERMOST view and rides the Stream / Light Table as plain `.overlay`
+                // surfaces that slide over it — so the camera still sizes itself and full-bleeds exactly like the
+                // direct mount (the hard-won build-946 recipe; see RingNavShell.swift), and landscape adaptation is
+                // preserved because the viewfinder's own geometry is never constrained. This replaces the bare
+                // `ViewfinderView` mount that the peer-nav revert had restored; the ring graduated from the
+                // `-RingNav` dev gate to the default once it was proven on glass. docs/myclick-streaming.md §15.
+                RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
                     // No coral anywhere (issue #135). The viewfinder's People / Clicks / Settings glyphs are
                     // tinted plain white to match the rest of the viewfinder chrome — but that tint is scoped
                     // INSIDE ViewfinderView (on the floating nav-chip cluster, see `navChips`), NOT applied here

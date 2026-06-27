@@ -207,7 +207,7 @@ final class StreamViewModel: ObservableObject {
                 }
                 decryptedImages[id] = img
                 // DOWNLOAD is the receive-side verb (data-model §4.4): write the developed shared copy to
-                // Apple Photos. This is the gated leak-boundary act — `StreamActionToolbar` two-tap arm-confirms
+                // Apple Photos. This is the gated leak-boundary act — the FloatingToolPill's Stream card two-tap arm-confirms
                 // it before we get here. The copy carries the ADR-0014 provenance stamp recomputed for THIS
                 // recipient: the single target Click this copy was published to, develop time = now. (kept =
                 // the entry's clear-face count; a precise obscured split from the face-region sidecar is a
