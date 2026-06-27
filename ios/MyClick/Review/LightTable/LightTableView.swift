@@ -2249,7 +2249,8 @@ struct LightTableView: View {
                          isEnabled: { true },
                          activate: { showingImportSource = true }),
             ]
-        case .viewfinder:
+        case .viewfinder, .stream:
+            // Neither is a Light Table surface — the Light Table never serves the camera or Stream pill.
             return []
         }
     }
