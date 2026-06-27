@@ -261,8 +261,8 @@ final class ClickRecognisedPeopleModel: ObservableObject {
                 state = .loaded(current)
             }
             distributeFailure = distribute
-                ? "Couldn't turn sharing on for this child right now. Their setting is unchanged — try again in a moment."
-                : "Couldn't turn sharing off for this child right now. Their setting is unchanged — try again in a moment."
+                ? "Couldn't turn sharing (streaming) on for this dependent right now. Their setting is unchanged — try again in a moment."
+                : "Couldn't turn sharing (streaming) off for this dependent right now. Their setting is unchanged — try again in a moment."
         }
     }
 }

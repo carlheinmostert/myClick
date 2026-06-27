@@ -70,6 +70,11 @@ struct MyClicksHubView: View {
     }
     @State private var route: HubRoute?
 
+    /// True when the `.family` route was opened by a Click's "Enrol someone new" link (vs the family row
+    /// tap) — it ARMS enrolment on the pushed `RosterListView` so the user lands ready to enrol. Reset
+    /// whenever the route changes so a later plain family-row tap never inherits the armed state.
+    @State private var familyAutoEnrol = false
+
     @MainActor
     init(model: ViewfinderModel,
          session: AuthSessionModel,
@@ -197,6 +202,7 @@ struct MyClicksHubView: View {
                         store: model.store,
                         pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
                         rosterGeneration: accountGeneration,
+                        autoStartEnrolment: familyAutoEnrol,
                         onChange: { Task { await model.refreshRoster(); await reload() } })
                 case .click(let clickID):
                     if let row = clicks.clicks.first(where: { $0.clickID == clickID }) {
@@ -207,6 +213,20 @@ struct MyClicksHubView: View {
                     }
                 }
             }
+        }
+        // IN-APP "Enrol someone new" route (Recognised-people screen). A Click's Recognised-people subscreen
+        // can't enrol itself (enrolment needs the camera pipeline, which only My Family holds), so its link
+        // calls this action: arm enrolment, then push the family / My Family roster page — which on appear
+        // opens the enrol flow (responsibility gate and all). Installed on the hub's NavigationStack so it's
+        // available to everything pushed from it (ClickDetailView → Recognised people → the link).
+        .enrolNewDependentAction {
+            familyAutoEnrol = true
+            route = .family
+        }
+        // Reset the armed flag whenever the route changes away from the family enrol push, so a later plain
+        // family-row tap (route set directly to `.family` with the flag already false) never inherits it.
+        .onChange(of: route) { _, newRoute in
+            if newRoute != .family { familyAutoEnrol = false }
         }
         .task { await reload() }
         // Freshness (§8): recompute the social counts whenever the hub returns to the foreground.
@@ -283,6 +303,9 @@ struct MyClicksHubView: View {
         HStack(spacing: 12) {
             eyeToggle(for: row, recognising: recognisingIDs.contains(row.clickID))
             Button {
+                // A plain family-row tap opens the roster to browse/enrol manually — it must NOT inherit
+                // the armed-enrolment state the "Enrol someone new" link sets, so clear it first.
+                familyAutoEnrol = false
                 route = .family
             } label: {
                 HStack(spacing: 8) {

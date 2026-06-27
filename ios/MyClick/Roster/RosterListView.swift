@@ -13,6 +13,14 @@ struct RosterListView: View {
     /// production / single-account build this never changes (default 0), so the list behaves exactly as
     /// before — it reloads only on `.onAppear`.
     let rosterGeneration: Int
+    /// When true, the screen ARMS enrolment on first appear — exactly as if the user had tapped "Enroll a
+    /// Person", responsibility gate and all. This is how the Clicks "Enrol someone new" link lands the user
+    /// here READY TO ENROL (the Clicks screens can't enrol themselves; enrolment needs this view's
+    /// `RecognitionPipeline`). Default `false` — every existing call site is unchanged, so a plain push to
+    /// My Family still just shows the roster. Consumed once (a `@State` latch) so a back-navigation doesn't
+    /// re-trigger it.
+    let autoStartEnrolment: Bool
+    @State private var didAutoStartEnrolment = false
     @State private var people: [EnrolledPerson] = []
     /// #473 — the DISPLAY pivot. The subset of server-sourced `people` whose CAPTURES could NOT be
     /// rebuilt from the server (no family Click, a decrypt failure, or a fail-closed roster miss), so the
@@ -37,12 +45,14 @@ struct RosterListView: View {
          enrolmentWriter: EnrolmentBackendWriter = Backend.enrolmentWriter,
          exposure: PeopleExposureModel? = nil,
          rosterGeneration: Int = 0,
+         autoStartEnrolment: Bool = false,
          onChange: @escaping () -> Void) {
         self.store = store
         self.pipeline = pipeline
         self.enrolmentWriter = enrolmentWriter
         _exposure = StateObject(wrappedValue: exposure ?? PeopleExposureModel())
         self.rosterGeneration = rosterGeneration
+        self.autoStartEnrolment = autoStartEnrolment
         self.onChange = onChange
     }
 
@@ -235,7 +245,21 @@ struct RosterListView: View {
         }
         .translucentCardList()
         .navigationTitle("My Family")
-        .onAppear(perform: reload)
+        .onAppear {
+            reload()
+            // In-app "Enrol someone new" landing (from a Click's Recognised-people screen): arm enrolment
+            // exactly as tapping "Enroll a Person" would — present the responsibility sheet if the gate
+            // fires, else push straight into enrolment. Latched so a back-navigation here doesn't re-fire it.
+            if autoStartEnrolment && !didAutoStartEnrolment {
+                didAutoStartEnrolment = true
+                if ResponsibilityGate.requiresAcknowledgment(
+                    acknowledgedVersion: settings.acknowledgedResponsibilityVersion) {
+                    showResponsibilitySheet = true
+                } else {
+                    startEnrolment = true
+                }
+            }
+        }
         // BUG 2: when the DEBUG switcher re-points the shared local roster to a different account, the
         // owner bumps `localRosterGeneration`. Re-read promptly so this list reflects the now-active
         // account at once — no multi-second window showing the previous account's people. A no-op in a
