@@ -85,10 +85,27 @@ struct StreamCrypto {
     ///   - clickID: the target Click.
     ///   - crypto: the app's bootstrapped `CryptoCore` (`Backend.crypto`) — the held group-key source.
     func seal(jpeg: Data, faceRegions: Data, clickID: UUID, crypto: CryptoCore) async throws -> SealedBlob {
+        // Recover the Click's CURRENT group key. This is the ONLY step that may touch the Secure Enclave /
+        // keychain (CryptoCore owns that), so it stays on the caller's normal async path — NOT inside any
+        // offloaded background closure (build 897). It is cheap (a small key recovery), not the multi-MB
+        // bulk crypto.
         guard let gkv = try await crypto.heldGroupKeyVersion(forClick: clickID) else {
             throw StreamCryptoError.notAMemberOrNoGroupKey(clickID: clickID)
         }
-        let groupKey = gkv.key.symmetricKey
+        // The heavy, purely-SYMMETRIC seal (bulk AES-GCM on the multi-MB JPEG + the two small wraps). No
+        // Enclave, no actor state — safe to run on any thread. The caller offloads it (build 897).
+        return try Self.sealWithGroupKey(jpeg: jpeg, faceRegions: faceRegions,
+                                         groupKey: gkv.key.symmetricKey, groupKeyVersionID: gkv.versionID)
+    }
+
+    /// The pure-symmetric half of `seal` (build 897): given an ALREADY-RECOVERED group key, do only the
+    /// CryptoKit AES-GCM bulk seal + the two small wraps. `nonisolated static` and Enclave-free, so the
+    /// caller can run it off the main actor in a detached task — the output is byte-identical to the inline
+    /// path (same fresh per-blob key, same `BlobCrypto` calls in the same order). Still `throws` (fail-loud,
+    /// unchanged): a `BlobCrypto` failure surfaces exactly as before. Group-key recovery — the Enclave step —
+    /// stays in `seal`, above, never inside an offloaded closure.
+    nonisolated static func sealWithGroupKey(jpeg: Data, faceRegions: Data,
+                                             groupKey: SymmetricKey, groupKeyVersionID: UUID) throws -> SealedBlob {
         // Fresh per-blob content key — one lock per published copy (PROTOCOL.md §11.3). Never reused.
         let contentKey = SymmetricKey(size: .bits256)
         let ciphertext = try BlobCrypto.seal(jpeg, with: contentKey)
@@ -100,7 +117,7 @@ struct StreamCrypto {
             wrappedBlobKeyB64: wrapped.base64EncodedString(),
             faceRegionsCiphertextB64: faceRegionsCT.base64EncodedString(),
             ciphertext: ciphertext,
-            groupKeyVersionID: gkv.versionID)
+            groupKeyVersionID: groupKeyVersionID)
     }
 
     /// Open a received blob's ciphertext into the plaintext JPEG (PROTOCOL.md §11.3). Recovers the Click

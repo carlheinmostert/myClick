@@ -170,7 +170,7 @@ final class PublishViewModel: ObservableObject {
         Task {
             for clickID in clickTargets {
                 do {
-                    let blob = try await api.publishStreamBlob(capture: cap, into: clickID, publishBatchID: batch)
+                    let blob = try await api.publishStreamBlob(capture: cap, into: clickID, publishBatchID: batch, onProgress: nil)
                     addFlowingGlyph(blob: blob, capture: cap)
                 } catch {
                     flash("Publish to \(name(clickID)) failed — \(describe(error))")

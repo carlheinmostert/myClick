@@ -262,6 +262,12 @@ struct MyClickApp: App {
                 // deterministic teach collaborator, so the camera-less sim can real-tap the dialog, the un-blur,
                 // and "Show anyway". Gated by `-WhoIsThisRig`.
                 WhoIsThisRig()
+            } else if TeleportSimRig.isActive {
+                // The publish TELEPORT rig (build 901): mounts the REAL PublishBandRack + root TeleportRootOverlay
+                // over a seeded strip-photo rect and auto-fires flickPublish, so the time-based teleport (drain,
+                // channel, bottom-up reconstitution, one-glyph-per-lane handoff) can be screenshotted on the
+                // camera-less sim. Gated by `-TeleportSimDemo`.
+                TeleportSimRig()
             } else if CompassCardRig.isActive {
                 // The compass pose-grid person-card rig (items 53/54): seeds a partial-pose person + a
                 // two-look person through the real stores and lands on the first person's card, so the
@@ -359,6 +365,14 @@ struct MyClickApp: App {
     @ViewBuilder
     private var mainScene: some View {
             NavigationStack {
+                // PEER-NAV SHELL TEMPORARILY REVERTED (orientation regression). CameraStreamShell wrapped the
+                // viewfinder in a constrained GeometryReader + double-width column, which broke the viewfinder's
+                // landscape adaptation (chrome stopped repositioning; the preview locked to a portrait-shaped,
+                // letterboxed box). Restoring the direct, full-screen, orientation-adaptive mount (the staging-
+                // proven path) so the camera works in both orientations again. The CameraStreamShell + Stream
+                // surfaces remain on the branch; the peer-nav will be re-introduced via a redesign that never
+                // constrains the viewfinder's own geometry (camera stays the full-screen root; Stream slides as
+                // a separate layer). docs/myclick-streaming.md §15.
                 ViewfinderView(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
                     // No coral anywhere (issue #135). The viewfinder's People / Clicks / Settings glyphs are
                     // tinted plain white to match the rest of the viewfinder chrome — but that tint is scoped

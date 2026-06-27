@@ -725,6 +725,51 @@ struct ViewfinderView: View {
                         LightTableView(session: lightTable,
                                        liveFrame: model.displayImage,
                                        saver: PhotoLibrarySaver(),
+                                       // §13 Publish context — NOW LIVE (INV-3). The Light Table publishes
+                                       // through the real `SupabaseStreamRelayApiClient` (the same staging relay
+                                       // + device-side crypto the StreamingUIRig builds), so a downward flick
+                                       // actually seals the reviewed obscured copy, uploads its ciphertext (with
+                                       // REAL byte progress, INV-4), and lands `publish_stream_blob`. The on-device
+                                       // Click-name resolver is the SAME `contributingClicks` source the viewfinder
+                                       // chip + provenance report use (the relay never sees a name). The cleared
+                                       // subject set = the recognised-and-kept faces on the open table (the
+                                       // photographer's review already obscured anyone hidden; the shared copy then
+                                       // equals the reviewed copy) — the held interim until per-subject
+                                       // distribution consent lands. The My Photos band stays the real
+                                       // leak-boundary save. `-StreamingPublishMock` swaps in the in-memory mock
+                                       // for feel-only testing on the camera-less simulator.
+                                       publishContext: PublishContext.live(
+                                           contributingClicks: model.contributingClicks.map {
+                                               (clickID: $0.clickID, name: $0.name)
+                                           },
+                                           // LIVE name resolver (rename bug fix): read the CURRENT
+                                           // `contributingClicks` at call time, not a frozen snapshot. The
+                                           // camera re-decrypts the roster on every onAppear / scene-active
+                                           // refreshRoster(), so a Click renamed in settings shows its new
+                                           // name on the band with no relaunch. nil → not currently
+                                           // contributing (the context falls back to the id prefix).
+                                           liveClickName: { id in
+                                               model.contributingClicks.first(where: { $0.clickID == id })?.name
+                                           },
+                                           // #480 LIVE family filter (corrected, build 892): hide ONLY the
+                                           // family Click from publish destinations — the SAME signal the
+                                           // Clicks list uses to hide My Family. A peer/school Click ALWAYS
+                                           // shows, even single-member (My Photos still stands). Read the
+                                           // camera model's live `familyClickIDs` by id at render time.
+                                           liveFamilyClick: { id in
+                                               model.familyClickIDs.contains(id)
+                                           },
+                                           pocket: model.pocketStore,
+                                           keptRecognisedPersonIDs: {
+                                               guard let table = model.lightTable else { return [] }
+                                               var ids = Set<UUID>()
+                                               for f in table.frames {
+                                                   for face in f.faces where face.isMatch && !face.isHidden {
+                                                       if let id = face.id { ids.insert(id) }
+                                                   }
+                                               }
+                                               return ids
+                                           }),
                                        // The DEVICE-TRUE safe area + size captured at the viewfinder root (items
                                        // 12 + 14 + 22): the table's own GeometryReader reports zeros AND an
                                        // inflated width at this overlay depth on device, so the loupe must inset

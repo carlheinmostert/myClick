@@ -162,7 +162,8 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
     // MARK: Publish — publish_stream_blob
 
-    public func publishStreamBlob(capture: StreamCapture, into click: ClickID, publishBatchID: UUID) async throws -> PublishedBlob {
+    public func publishStreamBlob(capture: StreamCapture, into click: ClickID, publishBatchID: UUID,
+                                  onProgress: (@Sendable (Double) -> Void)?) async throws -> PublishedBlob {
         guard capture.contributingClickIDs.contains(click) else { throw StreamRelayError.nothingToPublish }
         let subjects = capture.subjectPersonIDs
 
@@ -172,8 +173,12 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         let bytes: (storagePath: String, wrappedBlobKeyB64: String, faceRegionsCiphertextB64: String, groupKeyVersionID: UUID)
 
         if let ready = realCryptoReady(for: capture.id) {
+            // REAL byte plane: the upload reports genuine bytes-on-the-wire to `onProgress` via a URLSession
+            // upload task (didSendBodyData). Progress only reaches ~1.0 as the last byte is sent; the caller
+            // departs the glyph (server ack) when THIS method returns (the publish RPC after the upload).
             bytes = try await sealAndUpload(pocketID: ready.pocketID, into: click,
-                                            crypto: ready.crypto, pocket: ready.pocket)
+                                            crypto: ready.crypto, pocket: ready.pocket,
+                                            onProgress: onProgress)
         } else {
             // FALLBACK (no real photo source supplied): metadata-only stub. The `expected_*` arg still
             // needs the current group-key version; without one we fail loud (never publish wrong-keyed).
@@ -181,6 +186,10 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
                 throw StreamRelayError.groupKeyUnavailable
             }
             Self.log.notice("publishStreamBlob: crypto deps absent for capture \(capture.id, privacy: .public) — METADATA-ONLY STUB (no bytes uploaded)")
+            // No real upload happens on the stub path, so there are no real bytes to report. Drive the
+            // progress straight to full so the caller's glyph completes its travel and departs on the RPC
+            // ack — honest: the stub has nothing on the wire to pace against, and the row still lands.
+            onProgress?(1)
             bytes = (storagePath: "stub/\(click.uuidString)/\(capture.id.uuidString).enc",
                      wrappedBlobKeyB64: Self.kStubWrappedBlobKeyB64,
                      faceRegionsCiphertextB64: Self.kStubFaceRegionsB64,
@@ -210,30 +219,55 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     /// group-key version id for the publish RPC. FAIL-LOUD at every step (no silent fallback to the stub
     /// once we are on the real path — that would publish wrong/absent bytes).
     private func sealAndUpload(pocketID: UUID, into click: ClickID,
-                               crypto: CryptoCore, pocket: EncryptedPocketStore)
+                               crypto: CryptoCore, pocket: EncryptedPocketStore,
+                               onProgress: (@Sendable (Double) -> Void)? = nil)
         async throws -> (storagePath: String, wrappedBlobKeyB64: String, faceRegionsCiphertextB64: String, groupKeyVersionID: UUID) {
-        // 1. The reviewed obscured copy + its face set (no Photos write, no shred).
-        let reviewed = try pocket.sealableReviewedCopy(for: pocketID)
-        // 2. The per-Click shared copy: blur any sharing-off / unknown subject (fail-closed). A FRESH
-        //    distribution read for THIS Click.
-        let distribute = await distributeByPerson(click)
-        let shared = try sharedCopy.build(reviewedJPEG: reviewed.jpeg, faces: reviewed.faces,
-                                          distributeByPerson: distribute)
-        // 3. The face-region sidecar carries the COMPLETE subject set with blurred flags matching pixels.
-        let sidecar = FaceRegionSidecar.from(faces: reviewed.faces, blurredPersonIDs: shared.blurredPersonIDs)
-        let faceRegions = try sidecar.encoded()
-        // 4. Seal: fresh per-blob key, JPEG under it, key wrapped under the Click group key, sidecar under
-        //    the group key. Throws notAMemberOrNoGroupKey if we hold no group key (fail loud).
-        let sealed: StreamCrypto.SealedBlob
-        do {
-            sealed = try await streamCrypto.seal(jpeg: shared.jpeg, faceRegions: faceRegions,
-                                                 clickID: click, crypto: crypto)
-        } catch StreamCrypto.StreamCryptoError.notAMemberOrNoGroupKey {
-            throw StreamRelayError.groupKeyUnavailable   // hold no group key for this Click — not a rotation; fail loud
+        // THREADING (build 897). The seal path used to run ALL of its CPU work INLINE on the @MainActor
+        // (this client is @MainActor): decrypt the reviewed pocket copy, blur sharing-off subjects + RE-ENCODE
+        // the multi-MB JPEG, and AES-GCM encrypt that JPEG. On a real publish that froze the UI (the Matrix
+        // flow + the glyph stopped) for the whole seal, only resuming once the off-main URLSession upload
+        // began. Fix: keep ONLY the Enclave-touching group-key recovery + the async distribution read on the
+        // main path, and run the heavy decrypt + blur/encode + bulk symmetric seal in a DETACHED task off the
+        // main actor. The output is byte-identical (same fresh per-blob key, same BlobCrypto calls); only the
+        // thread changes. Marshalling back to UI/@Published is unaffected — this method returns its plain
+        // result and the caller (LightTablePublishModel, @MainActor) hops back for the UI updates.
+
+        // (a) ENCLAVE STEP — on the main path. Recover the Click's current group key; this is the only step
+        //     that may touch the Secure Enclave / keychain (CryptoCore owns that). Fail loud if we hold none.
+        guard let gkv = try await crypto.heldGroupKeyVersion(forClick: click) else {
+            throw StreamRelayError.groupKeyUnavailable   // hold no group key — not a rotation; fail loud
         }
-        // 5. Signed upload slot from the edge fn, then upload the ciphertext to the bucket.
+        let groupKey = gkv.key.symmetricKey
+        let groupKeyVersionID = gkv.versionID
+
+        // (b) The FRESH per-Click distribution read (async; not CPU-heavy) — on the main path.
+        let distribute = await distributeByPerson(click)
+
+        // (c) HEAVY CPU — OFF the main actor. Decrypt the reviewed pocket copy, build the per-Click shared
+        //     copy (blur sharing-off subjects + JPEG re-encode), serialise the sidecar, and run the bulk
+        //     symmetric seal (AES-GCM on the multi-MB JPEG + the two small wraps). Enclave-FREE: the group key
+        //     is already a recovered `SymmetricKey` here. `pocket` is `@unchecked Sendable`; `groupKey`/`Data`/
+        //     ids are Sendable; we build a fresh `StreamSharedCopy()` inside rather than capture `self`.
+        let sealed: StreamCrypto.SealedBlob = try await Task.detached(priority: .userInitiated) {
+            // 1. The reviewed obscured copy + its face set (no Photos write, no shred).
+            let reviewed = try pocket.sealableReviewedCopy(for: pocketID)
+            // 2. The per-Click shared copy: blur any sharing-off / unknown subject (fail-closed).
+            let shared = try StreamSharedCopy().build(reviewedJPEG: reviewed.jpeg, faces: reviewed.faces,
+                                                      distributeByPerson: distribute)
+            // 3. The face-region sidecar: the COMPLETE subject set with blurred flags matching the pixels.
+            let sidecar = FaceRegionSidecar.from(faces: reviewed.faces, blurredPersonIDs: shared.blurredPersonIDs)
+            let faceRegions = try sidecar.encoded()
+            // 4. Seal: fresh per-blob key, JPEG under it, the key wrapped under the (already-recovered) group
+            //    key, sidecar under the group key. Pure symmetric crypto — byte-identical to the inline path.
+            return try StreamCrypto.sealWithGroupKey(jpeg: shared.jpeg, faceRegions: faceRegions,
+                                                     groupKey: groupKey, groupKeyVersionID: groupKeyVersionID)
+        }.value
+
+        // (d) Signed upload slot from the edge fn, then upload the ciphertext to the bucket. The upload reports
+        //     REAL bytes-on-the-wire to `onProgress` (a URLSession upload task's didSendBodyData) so the Light
+        //     Table's flowing glyph + ring track genuine progress, never a cosmetic timer.
         let slot = try await requestUploadSlot(clickID: click)
-        try await uploadCiphertext(slot: slot, ciphertext: sealed.ciphertext)
+        try await uploadCiphertext(slot: slot, ciphertext: sealed.ciphertext, onProgress: onProgress)
         return (storagePath: slot.storagePath,
                 wrappedBlobKeyB64: sealed.wrappedBlobKeyB64,
                 faceRegionsCiphertextB64: sealed.faceRegionsCiphertextB64,
@@ -476,11 +510,69 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         }
     }
 
-    /// Upload the AES-256-GCM ciphertext to the private `stream-blobs` bucket via the signed slot. The
-    /// `storage_path` is bucket-relative; `uploadToSignedURL` takes the same path + the slot token.
-    private func uploadCiphertext(slot: UploadSlot, ciphertext: Data) async throws {
-        try await client.storage.from("stream-blobs").uploadToSignedURL(
-            slot.storagePath, token: slot.token, data: ciphertext)
+    /// Upload the AES-256-GCM ciphertext to the private `stream-blobs` bucket via the signed slot, reporting
+    /// REAL bytes-on-the-wire to `onProgress` (0...1, monotone) as the body uploads.
+    ///
+    /// supabase-swift's `uploadToSignedURL` gives no byte-progress hook, so this drives the SAME signed
+    /// endpoint (`PUT {storageURL}/object/upload/sign/{bucket}/{path}?token={token}`, multipart/form-data,
+    /// the exact body `StorageFileApi` builds) directly with a `URLSession` upload task whose delegate's
+    /// `urlSession(_:task:didSendBodyData:…)` yields genuine `totalBytesSent / totalBytesExpectedToSend`.
+    /// That value — NOT a timer — paces the Light Table glyph + ring (INV-4). Cooperative cancellation:
+    /// cancelling the awaiting task (a grabbed-back glyph) cancels the URLSession task, aborting the
+    /// in-flight upload so a caught glyph never reaches the server.
+    private func uploadCiphertext(slot: UploadSlot, ciphertext: Data,
+                                  onProgress: (@Sendable (Double) -> Void)?) async throws {
+        let base = client.storage.configuration.url   // .../storage/v1
+        let fileName = (slot.storagePath as NSString).lastPathComponent
+        guard var components = URLComponents(
+            url: base.appendingPathComponent("object/upload/sign/stream-blobs/\(slot.storagePath)"),
+            resolvingAgainstBaseURL: false) else { throw StreamRelayError.notLive }
+        components.queryItems = [URLQueryItem(name: "token", value: slot.token)]
+        guard let url = components.url else { throw StreamRelayError.notLive }
+
+        // The multipart body StorageFileApi.encode builds for `.data`: a `cacheControl` text field, then the
+        // file part under name "" with the storage object's filename + the ciphertext's content type.
+        let boundary = "myclick.\(UUID().uuidString)"
+        var body = Data()
+        func append(_ s: String) { body.append(Data(s.utf8)) }
+        append("--\(boundary)\r\n")
+        append("Content-Disposition: form-data; name=\"cacheControl\"\r\n\r\n3600\r\n")
+        append("--\(boundary)\r\n")
+        append("Content-Disposition: form-data; name=\"\"; filename=\"\(fileName)\"\r\n")
+        append("Content-Type: application/octet-stream\r\n\r\n")
+        body.append(ciphertext)
+        append("\r\n--\(boundary)--\r\n")
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "PUT"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.setValue(SupabaseConfig.publishableKey, forHTTPHeaderField: "apikey")
+        request.setValue("true", forHTTPHeaderField: "x-upsert")
+        // The signing token in the query authorises the write; attach the caller's JWT too (the storage
+        // gateway accepts it) so an apikey-only deployment still authenticates.
+        if let token = try? await client.auth.session.accessToken {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+
+        let delegate = StreamUploadProgressDelegate(onProgress: onProgress)
+        let session = URLSession(configuration: .default, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            let (_, response) = try await session.upload(for: request, from: body, delegate: delegate)
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                Self.log.error("uploadCiphertext: signed upload returned HTTP \(http.statusCode, privacy: .public)")
+                throw StreamRelayError.notLive
+            }
+            // All bytes are on the server (the response came back). The last didSendBodyData may have stopped
+            // a hair short of 1.0; settle it so the ring reads full at the server-ack beat.
+            onProgress?(1)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let urlError as URLError where urlError.code == .cancelled {
+            // The URLSession task was cancelled (the grabbed-back glyph) — surface as cancellation so the
+            // caller treats it as a caught-not-failed glyph, never a delivered one.
+            throw CancellationError()
+        }
     }
 
     /// Download the ciphertext bytes from a signed download URL (a plain authenticated GET — the URL already
@@ -587,6 +679,26 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             }
             return nil
         }
+    }
+}
+
+// MARK: - StreamUploadProgressDelegate — real bytes-on-the-wire for the publish glyph (INV-4)
+//
+// A `URLSessionTaskDelegate` whose `didSendBodyData` reports genuine upload progress (the only honest
+// source — `totalBytesSent / totalBytesExpectedToSend`). The Light Table maps the reported 0...1 onto the
+// flowing glyph's drift position + the progress ring, so the photo-square only travels as the device
+// actually pushes bytes. Never a timer. `@unchecked Sendable`: the only mutable touch is forwarding the
+// closure on the session's delegate queue; the closure itself is `@Sendable`.
+private final class StreamUploadProgressDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let onProgress: (@Sendable (Double) -> Void)?
+    init(onProgress: (@Sendable (Double) -> Void)?) { self.onProgress = onProgress }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        guard totalBytesExpectedToSend > 0 else { return }
+        let p = Double(totalBytesSent) / Double(totalBytesExpectedToSend)
+        onProgress?(min(max(p, 0), 1))
     }
 }
 

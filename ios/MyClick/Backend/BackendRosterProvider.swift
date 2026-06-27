@@ -275,12 +275,20 @@ struct BackendRosterProvider {
         /// Empty in the clean case and on every fail-closed path. UUIDs only (no key/template bytes).
         let undecryptablePersonIDs: Set<UUID>
 
+        /// #480 (corrected, build 892): the entitled Clicks that are the FAMILY Click (`category ==
+        /// .family`). The Publish bands hide ONLY the family Click — the SAME signal the Clicks list uses to
+        /// hide My Family. A peer/school Click ALWAYS shows, even single-member (the earlier member_count<=1
+        /// rule wrongly hid a solo tester's every Click). Carried here so the on-device Publish band rack can
+        /// filter without a second round-trip. Empty on every fail-closed path. UUIDs only.
+        let familyClickIDs: Set<UUID>
+
         init(roster: [EnrolledPerson], outcome: RosterOutcome, locationNeeded: Bool = false,
-             undecryptablePersonIDs: Set<UUID> = []) {
+             undecryptablePersonIDs: Set<UUID> = [], familyClickIDs: Set<UUID> = []) {
             self.roster = roster
             self.outcome = outcome
             self.locationNeeded = locationNeeded
             self.undecryptablePersonIDs = undecryptablePersonIDs
+            self.familyClickIDs = familyClickIDs
         }
 
         /// The canonical fail-closed snapshot: an empty roster (everyone obscured) with a reason. No
@@ -330,6 +338,15 @@ struct BackendRosterProvider {
         guard !entitled.isEmpty else {
             return .empty(.noCaptureClick)
         }
+
+        // #480 (corrected, build 892): hide ONLY the FAMILY Click from the Publish bands — NOT every
+        // single-member Click. Carl's real ask was "don't show My Family"; the earlier member_count<=1 rule
+        // was too broad (a solo tester's peer/school Clicks all have 1 member and were wrongly hidden too).
+        // Use the SAME family signal the Clicks list uses to hide My Family (`category == .family`); a peer
+        // or school Click ALWAYS shows, even single-member. Archived Clicks are already excluded by the
+        // `state == .active` entitlement filter above. Carried on the snapshot so the rack filters with no
+        // second round-trip.
+        let familyClickIDs = Set(entitled.filter { $0.category == .family }.map(\.clickID))
 
         // (3) Resolve premises per Click and partition into APPLICABLE vs out-of-scope. A premises read
         //     FAILURE is load-bearing for safety: we then CANNOT tell "this Click genuinely has no
@@ -472,7 +489,8 @@ struct BackendRosterProvider {
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         return RosterSnapshot(roster: roster, outcome: .ready(contributing: contributing),
                               locationNeeded: locationNeeded,
-                              undecryptablePersonIDs: undecryptableFinal)
+                              undecryptablePersonIDs: undecryptableFinal,
+                              familyClickIDs: familyClickIDs)
     }
 
     /// The neutral chip label for a Click whose name could not be decrypted (fail-closed on the name,

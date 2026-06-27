@@ -34,9 +34,24 @@ public protocol StreamRelayApiClient: AnyObject {
     /// client seals the ciphertext + builds the wraps internally, so the UI passes only the capture and
     /// the target. `publishBatchID` is the per-flick idempotency key (one id for a multi-Click flick),
     /// so a retry of a multi-Click dispatch re-drives the same batch with no duplicates (PROTOCOL.md
-    /// §11.14). Returns the minted blob (id + expiry + version) so the band can pace its glyph drift.
+    /// §11.14). Returns the minted blob (id + expiry + version) ONLY after the server confirms receipt —
+    /// the return is the true two-ticks, so the band may drop its glyph off the channel only once this
+    /// resolves (a flowing glyph that is still drifting is mid-upload, not yet on the server).
     /// `is_member` + `can_capture`-gated. Throws `.staleGroupKeyVersion` if wrapped under a superseded key.
-    func publishStreamBlob(capture: StreamCapture, into click: ClickID, publishBatchID: UUID) async throws -> PublishedBlob
+    ///
+    /// `onProgress` reports REAL bytes-on-the-wire as the ciphertext uploads (0...1, monotone). On the
+    /// live Supabase client it is driven by a `URLSession` upload task's `didSendBodyData`
+    /// (`bytesSent / totalBytesExpected`); on the Mock it is a SIMULATED smooth curve (feel-only, clearly
+    /// the mock). It NEVER reaches 1.0 until the bytes are actually all sent — the Light Table maps it
+    /// onto the flowing glyph's drift position + progress ring, and the glyph only departs (server ack)
+    /// when this method RETURNS. A thrown error means the upload did NOT complete: the caller freezes the
+    /// glyph where the bytes stopped and fails loud (CLAUDE.md no-silent-fallbacks, fail-closed).
+    ///
+    /// CANCELLATION: the call honours Swift task cancellation cooperatively — cancelling the awaiting task
+    /// (the Light Table's per-glyph publish task, cancelled when the user grabs a still-drifting glyph
+    /// back) aborts the in-flight `URLSession` upload so a caught glyph never lands on the server.
+    func publishStreamBlob(capture: StreamCapture, into click: ClickID, publishBatchID: UUID,
+                           onProgress: (@Sendable (Double) -> Void)?) async throws -> PublishedBlob
 
     /// `retract_stream_blob` — stop serving a published blob and crypto-shred it, anywhere in the
     /// retention window. The CAS handle is `(version, state)`: pass the version you last saw; on a

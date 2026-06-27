@@ -119,7 +119,7 @@ final class EncryptedPocketStore: @unchecked Sendable {
                 }
                 return PocketItem(id: record.id, thumbnail: thumbnail, state: record.state,
                                   createdAt: record.createdAt, faces: record.faces,
-                                  displayOrder: record.effectiveOrder)
+                                  displayOrder: record.effectiveOrder, clickRefs: record.clickRefs)
             }
     }
 
@@ -264,6 +264,27 @@ final class EncryptedPocketStore: @unchecked Sendable {
         }
     }
 
+    /// Save ONE item's obscured render to Apple Photos — the §13 My Photos band of the Publish gesture (the
+    /// rename of the old "Develop"-to-Photos action; there is no "develop" verb any more). This is the LEAK
+    /// BOUNDARY: writing to Apple Photos can reach iCloud and cannot be taken back, so the caller (the band
+    /// rack) inherits the table's irreversible-write discipline. Unlike `commit`, this saves a SINGLE item and
+    /// does NOT crypto-shred it — the photo stays on the Light Table (you may also Publish it into a Click).
+    /// The identity-free provenance stamp is built from the full record exactly as `commit` does (ADR-0014).
+    /// Idempotent: an already-saved item is a no-op (its sidecar's `savedToPhotos` is set). Fail-loud (throws).
+    func saveOneToPhotos(_ id: UUID, using saver: PhotoSaving) async throws {
+        guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        guard !record.savedToPhotos else { return }
+        let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
+        let render = try ImageCodec.decode(
+            try BlobCrypto.open(try blobs.read(name: record.renderBlob), with: key))
+        let appVersion = "\(BuildInfo.number) · \(SupabaseConfig.environmentName)"
+        let stamp = ProvenanceStamp.from(record: record, appVersion: appVersion)
+        try await saver.save(render, stamp: stamp)
+        var updated = record
+        updated.savedToPhotos = true
+        try journal.upsert(updated)     // persist "saved" so a re-flick into My Photos is idempotent
+    }
+
     /// Verify the pocket on launch (ADR-0008 §Reconcile): enumerate the SIDECARS, drop any whose blobs vanished
     /// (a torn write), and delete orphan blob files with no sidecar. The pocket persists — it is not emptied.
     /// Sidecar-driven instead of journal-driven, but the same reconcile: torn writes and orphans heal
@@ -324,4 +345,10 @@ struct PocketItem: Identifiable {
     let createdAt: Date
     let faces: [FaceRecord]
     var displayOrder: Double
+    /// The opaque Click ids that gave this capture its recognition context (the provenance stamp's set,
+    /// ADR-0014). Surfaced from the per-item sidecar's `clickRefs` so the Light Table's Publish band rack
+    /// knows which Clicks this photo may be published into — the SAME "publish only to contributing Clicks,
+    /// never auto-fan" rule the streaming model enforces at the gesture. nil/empty for a legacy or a
+    /// zero-Click (solo / Normal-Mode) capture, which is publishable only to the My Photos band.
+    var clickRefs: [UUID]? = nil
 }
