@@ -35,6 +35,9 @@ final class StreamViewModel: ObservableObject {
 
     private let api: StreamRelayApiClient
     let readState: ReadStateStore
+    /// Writes a developed copy to Apple Photos on Download (the receive-side verb). Injectable for tests;
+    /// the real path goes through `PHPhotoLibrary` add-only authorization + `performChanges`.
+    private let photoSaver: PhotoSaving
 
     /// True when the bound client supports the dev-only synthetic-arrival affordance (the Mock). The
     /// live `SupabaseStreamRelayApiClient` does not conform, so the `+` "new arrival" button is hidden
@@ -59,8 +62,9 @@ final class StreamViewModel: ObservableObject {
 
     /// In-memory cache of DECRYPTED photos (PROTOCOL.md §11.3): blob id → the opened UIImage, populated when
     /// the real client downloads + decrypts a blob's ciphertext on Download. The view renders `Image(uiImage:)`
-    /// for any blob present here instead of the "Encrypted" placeholder. Memory-only — never written to
-    /// Photos here (develop is a separate, gated act); cleared with the view model.
+    /// for any blob present here instead of the "Encrypted" placeholder. Memory-only DISPLAY cache; the
+    /// Download act ALSO develops the copy to Apple Photos (the gated leak-boundary write — see `download`).
+    /// Cleared with the view model.
     @Published private(set) var decryptedImages: [BlobID: UIImage] = [:]
 
     func decryptedImage(_ id: BlobID) -> UIImage? { decryptedImages[id] }
@@ -71,9 +75,11 @@ final class StreamViewModel: ObservableObject {
     private var flashTask: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
 
-    init(api: StreamRelayApiClient, readState: ReadStateStore) {
+    init(api: StreamRelayApiClient, readState: ReadStateStore,
+         photoSaver: PhotoSaving = PhotoLibrarySaver()) {
         self.api = api
         self.readState = readState
+        self.photoSaver = photoSaver
         // Re-derive the heatmap whenever a read flag flips.
         readState.objectWillChangePublisher
             .sink { [weak self] in self?.objectWillChange.send() }
@@ -188,32 +194,52 @@ final class StreamViewModel: ObservableObject {
         Task {
             do {
                 let ref = try await api.fetchStreamBlobCiphertext(blobID: id)
-                readState.markDownloaded(id)
-                if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].downloaded = true }
-                // REAL decrypt (PROTOCOL.md §11.3): if the client downloaded + decrypted the ciphertext on
-                // device, it hands back the plaintext JPEG — cache the UIImage so the feed renders the real
-                // photo instead of the "Encrypted" placeholder. The bytes are memory-only; we do NOT write
-                // to Photos here (develop is a separate, gated act — the leak boundary).
-                if let jpeg = ref.decryptedJPEG, let img = UIImage(data: jpeg) {
-                    decryptedImages[id] = img
-                    flash("Decrypted on device — showing the real photo")
-                } else {
-                    // No plaintext returned: the mock path, or the live byte plane had no object to sign.
+                // REAL decrypt (PROTOCOL.md §11.3): the client unsealed the ciphertext on-device → plaintext
+                // JPEG. Cache the UIImage so the feed renders the real photo, then DEVELOP it to Apple Photos.
+                guard let jpeg = ref.decryptedJPEG, let img = UIImage(data: jpeg), let cg = img.cgImage else {
+                    // No plaintext returned: the Mock path, or the live byte plane had no object to sign.
+                    // Nothing to SAVE — never claim a Photos write, and do NOT mark downloaded (no copy persisted).
                     flash(bytesEncrypted
                           ? "Fetched encrypted bytes — no plaintext returned (stub / missing object)"
-                          : "Downloaded to Photos")
+                          : "Fetched — no image to save")
+                    Haptics.cutTear()
+                    return
                 }
+                decryptedImages[id] = img
+                // DOWNLOAD is the receive-side verb (data-model §4.4): write the developed shared copy to
+                // Apple Photos. This is the gated leak-boundary act — `StreamActionToolbar` two-tap arm-confirms
+                // it before we get here. The copy carries the ADR-0014 provenance stamp recomputed for THIS
+                // recipient: the single target Click this copy was published to, develop time = now. (kept =
+                // the entry's clear-face count; a precise obscured split from the face-region sidecar is a
+                // documented follow-up — the stamp is a marker, never court-proof, and degrades gracefully.)
+                let entry = entries.first(where: { $0.id == id })
+                let stamp = ProvenanceStamp(
+                    mode: .capture,
+                    clickIDs: entry.map { [$0.clickID] } ?? [],
+                    kept: entry?.faceCount ?? 0,
+                    obscured: 0,
+                    timestamp: Date(),
+                    appVersion: Self.developAppVersion)
+                try await photoSaver.save(cg, stamp: stamp)
+                readState.markDownloaded(id)
+                if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].downloaded = true }
+                flash("Saved to your Photos")
                 Haptics.keepLanded()
             } catch StreamRelayError.noEntitlement {
                 flash("Subscribe to download — you can only see a waiting count")
                 Haptics.cutTear()
             } catch {
-                // Fail-CLOSED + LOUD (e.g. an undecryptable blob): explicit failure, never a blank-but-fine.
+                // Fail-CLOSED + LOUD: an undecryptable blob OR a Photos-write failure — explicit, never a
+                // silent or LYING "saved". Not marked downloaded (no copy persisted).
                 flash("Download failed — \(describeDownloadError(error))")
                 Haptics.cutTear()
             }
         }
     }
+
+    /// The provenance `appVersion` string for a developed copy — the SAME format the capture/import develop
+    /// path stamps (`EncryptedPocketStore`): the build number + environment.
+    private static var developAppVersion: String { "\(BuildInfo.number) · \(SupabaseConfig.environmentName)" }
 
     private func describeDownloadError(_ error: Error) -> String {
         switch error {
