@@ -46,6 +46,53 @@ final class PasskeyService: NSObject {
         case serverRejected
         /// The user cancelled the Face ID / passkey sheet, or the OS reported failure.
         case authorizationFailed(Error)
+        /// RECOVERY (spec §5.4): the account lost all its passkeys and a new one can only be
+        /// issued after the cooldown elapses. `availableAt` is when it unlocks (nil if the
+        /// server didn't supply it). Surfaced from `registerPasskey` so the UI can show the
+        /// "add a passkey after <time> / cancel" message instead of a generic failure.
+        case recoveryCooldown(availableAt: Date?)
+        /// RECOVERY (spec §5.4): the armed recovery was CANCELED (by the owner) and is still
+        /// within its window, so a new passkey is blocked until it expires.
+        case recoveryCanceled
+    }
+
+    /// The account's recovery state, mirrored from `passkey-recovery-status` (spec §5.4).
+    enum RecoveryState: Equatable {
+        /// No active recovery cooldown.
+        case none
+        /// A cooldown is running; a new passkey may be added at `availableAt`.
+        case cooldown(availableAt: Date?)
+        /// The cooldown was canceled (and is still within its window).
+        case canceled(availableAt: Date?)
+    }
+
+    /// One registered passkey, as returned by `passkey-list` (spec §5.5). The public key is
+    /// never sent to the device, so it is not modelled here.
+    struct PasskeyInfo: Decodable, Identifiable, Equatable {
+        /// The WebAuthn credential id (base64url) — the stable identity used for deletion.
+        let credentialID: String
+        /// A human label (device name at registration). Nullable.
+        let label: String?
+        /// The authenticator model id (AAGUID), informational. Nullable.
+        let aaguid: String?
+        /// The transports the authenticator advertised. Nullable.
+        let transports: [String]?
+        /// When the passkey was registered.
+        let createdAt: Date?
+        /// When the passkey was last used to sign in. Nullable until first use.
+        let lastUsedAt: Date?
+
+        /// `Identifiable` id — the credential id is unique per row.
+        var id: String { credentialID }
+
+        enum CodingKeys: String, CodingKey {
+            case credentialID = "credential_id"
+            case label
+            case aaguid
+            case transports
+            case createdAt = "created_at"
+            case lastUsedAt = "last_used_at"
+        }
     }
 
     private let client: SupabaseClient
@@ -73,7 +120,16 @@ final class PasskeyService: NSObject {
         guard await currentSessionExists() else { throw PasskeyError.notSignedIn }
 
         // 1. Ask the server for registration options (authenticated — the SDK attaches the JWT).
-        let options: RegistrationOptions = try await invoke("passkey-register-begin", body: EmptyBody())
+        //    register-begin may instead REFUSE with a recovery gate (spec §5.4) when the account
+        //    lost all its passkeys: HTTP 425 recovery_cooldown or 403 recovery_canceled. We map
+        //    those to typed errors the UI can present calmly, rather than a generic failure.
+        let options: RegistrationOptions
+        do {
+            options = try await invoke("passkey-register-begin", body: EmptyBody())
+        } catch let error as FunctionsError {
+            if let recovery = Self.recoveryError(from: error) { throw recovery }
+            throw error
+        }
 
         // 2. Build the platform registration request.
         guard let challenge = Self.base64urlDecode(options.challenge),
@@ -93,7 +149,8 @@ final class PasskeyService: NSObject {
             throw PasskeyError.unexpectedCredential
         }
 
-        // 4. Send the attestation to the finish function.
+        // 4. Send the attestation to the finish function. Default the label to the device name
+        //    (e.g. "Carl's iPhone") so the passkey-management list is human-readable (spec §5.5).
         let attestation = RegistrationResponseJSON(
             id: Self.base64urlEncode(reg.credentialID),
             rawId: Self.base64urlEncode(reg.credentialID),
@@ -104,7 +161,15 @@ final class PasskeyService: NSObject {
             clientExtensionResults: .init())
         let _: OkResponse = try await invoke(
             "passkey-register-finish",
-            body: RegisterFinishBody(attestation: attestation, label: nil))
+            body: RegisterFinishBody(attestation: attestation, label: Self.defaultPasskeyLabel))
+    }
+
+    /// The default label for a newly-registered passkey — the device name, so the management
+    /// list reads "Carl's iPhone" rather than a bare credential id (spec §5.5). Falls back to a
+    /// generic "iPhone" if the device name is somehow empty.
+    private static var defaultPasskeyLabel: String {
+        let name = UIDevice.current.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "iPhone" : name
     }
 
     // MARK: - Sign in (signed out)
@@ -167,6 +232,79 @@ final class PasskeyService: NSObject {
         try await client.auth.verifyOTP(tokenHash: mint.tokenHash, type: .email)
     }
 
+    // MARK: - Passkey management (needs an existing session) — spec §5.5
+
+    /// List the signed-in account's registered passkeys (spec §5.5). The server never returns
+    /// the public key, only the management metadata (label, last-used, model, transports).
+    func listPasskeys() async throws -> [PasskeyInfo] {
+        let response: PasskeyListResponse = try await invoke("passkey-list", body: EmptyBody())
+        return response.passkeys
+    }
+
+    /// Delete one of the signed-in account's passkeys by its credential id (spec §5.5). Returns
+    /// the number of credentials the account has LEFT, so the UI can reflect the new state (and
+    /// the management view warns before the delete that empties the account).
+    @discardableResult
+    func deletePasskey(credentialId: String) async throws -> Int {
+        let response: PasskeyDeleteResponse = try await invoke(
+            "passkey-delete",
+            body: PasskeyDeleteBody(credential_id: credentialId))
+        return response.remaining
+    }
+
+    // MARK: - Recovery (spec §5.4)
+
+    /// The account's current recovery state (spec §5.4), read from `passkey-recovery-status`.
+    /// Used by the set-up-passkey screen to show the cooldown message + cancel affordance.
+    func recoveryStatus() async throws -> RecoveryState {
+        let response: RecoveryStatusResponse = try await invoke(
+            "passkey-recovery-status",
+            method: .get,
+            body: EmptyBody())
+        let availableAt = response.available_at.flatMap(Self.parseISODate)
+        switch response.state {
+        case "cooldown": return .cooldown(availableAt: availableAt)
+        case "canceled": return .canceled(availableAt: availableAt)
+        default: return .none
+        }
+    }
+
+    /// Self-cancel the armed recovery for the signed-in account (spec §5.4) — the in-app
+    /// equivalent of tapping the email cancel link. Idempotent.
+    func cancelRecovery() async throws {
+        let _: OkResponse = try await invoke(
+            "passkey-recovery-status",
+            body: RecoveryCancelActionBody(action: "cancel"))
+    }
+
+    /// Map a `FunctionsError.httpError` from `passkey-register-begin` to a typed recovery error
+    /// (spec §5.4) when the body carries one, else nil (a real failure the caller rethrows). The
+    /// 425 `recovery_cooldown` body carries `available_at`; 403 is `recovery_canceled`.
+    private static func recoveryError(from error: FunctionsError) -> PasskeyError? {
+        guard case let .httpError(_, data) = error,
+              let body = try? JSONDecoder().decode(RecoveryGateBody.self, from: data) else {
+            return nil
+        }
+        switch body.error {
+        case "recovery_cooldown":
+            return .recoveryCooldown(availableAt: body.available_at.flatMap(parseISODate))
+        case "recovery_canceled":
+            return .recoveryCanceled
+        default:
+            return nil
+        }
+    }
+
+    /// Parse an ISO-8601 timestamp (with fractional seconds, as Postgres emits) from the server.
+    private static func parseISODate(_ s: String) -> Date? {
+        let withFraction = ISO8601DateFormatter()
+        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = withFraction.date(from: s) { return d }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: s)
+    }
+
     // MARK: - ASAuthorization plumbing
 
     /// Run an `ASAuthorizationController` for the given request and await its single result,
@@ -195,9 +333,20 @@ final class PasskeyService: NSObject {
         _ name: String,
         body: Body
     ) async throws -> Result {
-        try await client.functions.invoke(
-            name,
-            options: FunctionInvokeOptions(method: .post, body: body))
+        try await invoke(name, method: .post, body: body)
+    }
+
+    /// Invoke variant that lets the caller pick the HTTP method. GET carries no body (the
+    /// recovery-status read is a GET); POST sends the encoded body as before.
+    private func invoke<Body: Encodable, Result: Decodable>(
+        _ name: String,
+        method: FunctionInvokeOptions.Method,
+        body: Body
+    ) async throws -> Result {
+        let options = method == .get
+            ? FunctionInvokeOptions(method: .get)
+            : FunctionInvokeOptions(method: method, body: body)
+        return try await client.functions.invoke(name, options: options)
     }
 
     // MARK: - base64url helpers
@@ -281,6 +430,32 @@ private struct LoginFinishBody: Encodable { let assertion: AuthenticationRespons
 private struct RegisterFinishBody: Encodable {
     let attestation: RegistrationResponseJSON
     let label: String?
+}
+
+// --- Slice D: management + recovery wire types (spec §5.4 / §5.5) ----------------------
+
+/// `{ passkeys: [...] }` from `passkey-list`.
+private struct PasskeyListResponse: Decodable { let passkeys: [PasskeyService.PasskeyInfo] }
+
+/// `{ credential_id }` body for `passkey-delete`.
+private struct PasskeyDeleteBody: Encodable { let credential_id: String }
+
+/// `{ ok, remaining }` from `passkey-delete`.
+private struct PasskeyDeleteResponse: Decodable { let ok: Bool; let remaining: Int }
+
+/// `{ action }` body for `passkey-recovery-status` POST (self-cancel).
+private struct RecoveryCancelActionBody: Encodable { let action: String }
+
+/// `{ state, available_at? }` from `passkey-recovery-status` GET.
+private struct RecoveryStatusResponse: Decodable {
+    let state: String
+    let available_at: String?
+}
+
+/// The recovery-gate body from `passkey-register-begin` (425 / 403): `{ error, available_at? }`.
+private struct RecoveryGateBody: Decodable {
+    let error: String
+    let available_at: String?
 }
 
 /// `PublicKeyCredentialCreationOptionsJSON` (subset) — the registration options begin returns.

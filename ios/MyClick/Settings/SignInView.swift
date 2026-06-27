@@ -52,6 +52,14 @@ struct SignInView: View {
         var isError: Bool
     }
 
+    /// When set, the account is in recovery cooldown (spec §5.4): a new passkey can only be
+    /// added after `availableAt`. Drives a calm banner with a Cancel-recovery button. Set when
+    /// `registerPasskey` reports the cooldown; cleared on a successful cancel.
+    @State private var recoveryCooldownUntil: Date?
+
+    /// True while the cancel-recovery call is in flight.
+    @State private var isCancelingRecovery = false
+
     private var trimmedEmail: String {
         email.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -249,6 +257,20 @@ struct SignInView: View {
                 actionLabel("Set up a passkey")
             }
             .disabled(isWorking)
+
+            // Manage existing passkeys (spec §5.5): list / add / remove, with the last-passkey
+            // guardrail. Pushes the dedicated management screen.
+            NavigationLink {
+                PasskeyManagementView(session: session)
+            } label: {
+                Text("Passkeys")
+            }
+
+            // Recovery cooldown banner (spec §5.4). Only appears after register-begin refused
+            // with a cooldown — the account lost all its passkeys and is in the protective wait.
+            if let until = recoveryCooldownUntil {
+                recoveryCooldownBanner(until: until)
+            }
         } header: {
             Text("Passkey")
         } footer: {
@@ -258,6 +280,37 @@ struct SignInView: View {
             )
         }
         .cardSurface()
+    }
+
+    /// The recovery-cooldown banner (spec §5.4). Honest and calm: explains the wait is a security
+    /// measure, when it lifts, and offers the one-tap cancel for the owner who didn't start it.
+    @ViewBuilder private func recoveryCooldownBanner(until: Date) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("For your security, you can add a passkey after \(Self.formatAvailableAt(until)). Didn't start this? Cancel it.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            Button(role: .destructive) {
+                Task { await cancelRecovery() }
+            } label: {
+                HStack {
+                    Text("Cancel recovery")
+                    if isCancelingRecovery {
+                        Spacer()
+                        ProgressView()
+                    }
+                }
+            }
+            .disabled(isCancelingRecovery)
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// Format a cooldown-end instant for the banner — short date + time, the user's locale.
+    private static func formatAvailableAt(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return formatter.string(from: date)
     }
 
     // MARK: - shared bits
@@ -344,15 +397,44 @@ struct SignInView: View {
         }
         isWorking = true
         accountStatus = nil
+        recoveryCooldownUntil = nil
         defer { isWorking = false }
         do {
             try await Backend.passkey.registerPasskey(email: address)
             accountStatus = StatusLine(text: "Passkey set up. You can sign in with it next time.", isError: false)
+        } catch PasskeyService.PasskeyError.recoveryCooldown(let availableAt) {
+            // Lost all passkeys: the protective cooldown is running. Show the banner (with its
+            // cancel), not a generic failure. availableAt may be nil if the server omitted it.
+            recoveryCooldownUntil = availableAt ?? Date()
+            accountStatus = nil
+        } catch PasskeyService.PasskeyError.recoveryCanceled {
+            // The owner already canceled this recovery; a new passkey is blocked until it expires.
+            accountStatus = StatusLine(
+                text: "This recovery was canceled. You can try again once it expires.",
+                isError: true)
         } catch {
             accountStatus = StatusLine(
                 text: AuthDiagnostics.userFacingMessage(for: error, context: .registerPasskey),
                 isError: true
             )
+        }
+    }
+
+    /// Cancel an armed recovery (spec §5.4) — the owner saw the cooldown and didn't start it.
+    /// On success the banner clears; the cooldown row is marked canceled server-side.
+    private func cancelRecovery() async {
+        isCancelingRecovery = true
+        defer { isCancelingRecovery = false }
+        do {
+            try await Backend.passkey.cancelRecovery()
+            recoveryCooldownUntil = nil
+            accountStatus = StatusLine(
+                text: "Recovery canceled. Your account is safe — no new passkey was added.",
+                isError: false)
+        } catch {
+            accountStatus = StatusLine(
+                text: AuthDiagnostics.userFacingMessage(for: error, context: .registerPasskey),
+                isError: true)
         }
     }
 
