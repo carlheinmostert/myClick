@@ -58,18 +58,32 @@ final class ClickRecognisedPeopleModel: ObservableObject {
     /// A non-guardian's call is rejected server-side and lands here; the optimistic row is reverted so the
     /// shown state never diverges from the server (an over-claimed "shared" must be impossible).
     @Published var distributeFailure: String?
+    /// The person ids the CURRENT account guards (`fetch_my_persons`, guardianship-gated server-side),
+    /// loaded alongside the roster. The row uses this to decide GUARDIAN (editable distribute toggle) vs
+    /// read-only — a SERVER-truth signal that SURVIVES A REINSTALL, unlike the local roster (which a
+    /// reinstall wipes, leaving a guardian unable to edit their own child's sharing). Empty on a fetch
+    /// failure → the row falls back to the local-roster check. The server re-checks `is_guardian` on
+    /// every write regardless, so this only gates which control SHOWS — never trusted as authorization.
+    @Published private(set) var guardedPersonIDs: Set<UUID> = []
 
     private let clickID: UUID
     private let api: RecognisedPeopleApi
     /// Decrypt one person's name ciphertext on-device (via the Click group key → content key), or `nil`
     /// (fail-closed). Default wires `CryptoCore.openRecognisedPersonName`. Injectable for tests.
     private let decryptName: (RecognisedPersonRow) async -> String?
+    /// The current account's guarded person ids (server-truth). Default reads `fetch_my_persons`; fail-
+    /// soft — an empty set on error, so the row falls back to the local-roster guardian check.
+    private let myGuardedPersonIDs: () async -> Set<UUID>
 
     init(clickID: UUID,
          api: RecognisedPeopleApi = Backend.api,
-         decryptName: ((RecognisedPersonRow) async -> String?)? = nil) {
+         decryptName: ((RecognisedPersonRow) async -> String?)? = nil,
+         myGuardedPersonIDs: (() async -> Set<UUID>)? = nil) {
         self.clickID = clickID
         self.api = api
+        self.myGuardedPersonIDs = myGuardedPersonIDs ?? {
+            Set(((try? await Backend.api.fetchMyPersons()) ?? []).map(\.personID))
+        }
         let clickIDForDecrypt = clickID
         self.decryptName = decryptName ?? { row in
             let nameBytes = row.displayNameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
@@ -86,6 +100,9 @@ final class ClickRecognisedPeopleModel: ObservableObject {
     /// empty list), then decrypt each person's name on-device. Fails loud into `.failed`.
     func load() async {
         state = .loading
+        // Server-truth guardian set first (fail-soft — an error leaves it empty and the row falls back to
+        // the local-roster check). Loaded before the list so the rows render with the right control.
+        guardedPersonIDs = await myGuardedPersonIDs()
         do {
             let rows = try await api.listClickRecognisedPeople(clickID: clickID)
             await resolveNames(rows)

@@ -291,10 +291,13 @@ struct ClickRecognisedPeopleSubscreen: View {
     /// viewing another's child) sees a READ-ONLY word indicator. Distribution-off blurs the child in every
     /// published copy while keeping them recognised + clear in the photographer's own My Photos copy.
     @ViewBuilder private func recognisedRow(_ row: RecognisedPersonRow) -> some View {
-        // Guardian-of-THIS-child via the LOCAL roster: a person whose biometrics this account controls is in
-        // `enrolledChildren()` (its `EnrolledPerson.id` is the server `person_id`, == `row.personID`). The
+        // Guardian-of-THIS-child via SERVER truth FIRST (`fetch_my_persons`, guardianship-gated): a person
+        // this account guards is in `model.guardedPersonIDs`. This SURVIVES A REINSTALL, unlike the local
+        // roster (which a reinstall wipes — leaving a guardian shown the read-only "Not shared" with no way
+        // to edit their own child). Union with the local check for the offline / just-enrolled case. The
         // server re-checks `is_guardian` on the write, so this only gates which control we SHOW — never trust.
-        let isGuardianOfThisChild = enrolledChildren().contains { $0.id == row.personID }
+        let isGuardianOfThisChild = model.guardedPersonIDs.contains(row.personID)
+            || enrolledChildren().contains { $0.id == row.personID }
         HStack(spacing: 12) {
             // FAIL-CLOSED: a name that didn't resolve shows a neutral placeholder — never a leaked stub,
             // plaintext, or another person's name. Reads as a KNOWN face whose name hasn't synced yet, NOT
