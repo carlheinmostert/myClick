@@ -328,6 +328,12 @@ struct MyClickApp: App {
                 // people" (opted-in persons) lists render camera-less (migrations 0027/0028 live on the
                 // Supabase staging branch). Gated by `-WhoIsInRig`.
                 WhoIsInRig()
+            } else if DependentsListRig.isActive {
+                // The restructured Recognised-people DEPENDENTS-LIST rig: mounts the REAL
+                // ClickRecognisedPeopleSubscreen for an admin viewer with a mix of own + others' dependents,
+                // so the compact one-list (yours marker + state pills) and the per-dependent sub-page render
+                // camera-less. Gated by `-DependentsListRig`.
+                DependentsListRig()
             } else if ProcessInfo.processInfo.arguments.contains("-ShutterFeedbackRig") {
                 // The synchronous-shutter-feedback rig (item 55): the real viewfinder + shutter button over a
                 // camera-less SimRig backend, with the event log on, so a rig can real-tap and assert timing.

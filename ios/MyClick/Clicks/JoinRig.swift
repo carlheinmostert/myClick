@@ -1,5 +1,6 @@
 #if DEBUG
 import SwiftUI
+import RecognitionKit
 
 /// THE JOIN VISUAL RIG. Mounts the REAL `JoinView` on the camera-less Simulator with its
 /// `JoinViewModel` seeded by a fake `InvitesApi` returning a sample `PeekInviteRow` and
@@ -213,5 +214,52 @@ private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unche
     func optOutPerson(clickID: UUID, personID: UUID) async throws {}
     func setDistribution(clickID: UUID, personID: UUID, distribute: Bool) async throws {}
     func adminRemovePerson(clickID: UUID, personID: UUID) async throws {}
+}
+
+/// THE DEPENDENTS-LIST VISUAL RIG. Mounts the REAL `ClickRecognisedPeopleSubscreen` (the restructured
+/// compact dependents LIST) for an ADMIN viewer who BOTH guards a dependent of their own AND has another
+/// guardian's dependent recognised here — so the proof shot shows the ONE mixed list (own + others), the
+/// "yours" marker (only present because the list is mixed), the read-only state pills (Recognised /
+/// Streamed / Hidden), and the "Enrol someone new" link rendered as a live in-app button (a no-op route is
+/// installed so the affordance shows without leaving the rig). Tapping a row pushes the real
+/// `ClickDependentDetailView` sub-page (the two switches + guidance copy). Gated by `-DependentsListRig`;
+/// DEBUG-only, never in a release build.
+struct DependentsListRig: View {
+    static var isActive: Bool {
+        ProcessInfo.processInfo.arguments.contains("-DependentsListRig")
+    }
+
+    private static let clickID = UUID()
+    private static let selfID = UUID(uuidString: "AAAAAAAA-0000-0000-0000-0000000000AA")!
+    /// The viewer's OWN dependent (in the local roster + guarded server-side) — id D1, matching the fake.
+    private static let ownID = UUID(uuidString: "DDDDDDDD-0000-0000-0000-0000000000D1")!
+    private static let ownPerson = EnrolledPerson(id: ownID, name: "Mila", captures: [])
+
+    /// The seeded model — held by the rig so its `load()` can be kicked on appear (the production
+    /// `ClickRecognisedPeopleRow` does this via its own `.task`; the rig mounts the subscreen directly).
+    @StateObject private var model = ClickRecognisedPeopleModel(
+        clickID: clickID,
+        api: FakeWhoIsInApi(selfID: selfID),
+        decryptName: { row in
+            row.displayNameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } }
+        },
+        // Guard ONLY the own dependent (D1); the other recognised person (D2, "Theo") is then an admin's
+        // view of someone else's dependent — exercising the mixed list + the "yours" marker.
+        myGuardedPersonIDs: { [ownID] })
+
+    var body: some View {
+        NavigationStack {
+            ClickRecognisedPeopleSubscreen(
+                clickID: Self.clickID, clickName: "Greenfield 3B", category: .school,
+                accountID: Self.selfID,
+                enrolledChildren: { [Self.ownPerson] }, isActiveMember: true, isAdmin: true,
+                model: model)
+        }
+        .environmentObject(AuthSessionModel())
+        // Install a no-op enrol route so the "Enrol someone new" link renders as a live button in the rig
+        // (production wires this to the My Family enrol push from MyClicksHubView).
+        .enrolNewDependentAction { }
+        .task { await model.load() }
+    }
 }
 #endif
