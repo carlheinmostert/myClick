@@ -164,6 +164,61 @@ final class ViewfinderModel: NSObject, ObservableObject {
     private let pipelineLock = NSLock()
     private let rosterLock = NSLock()
     private var rosterSnapshot: [EnrolledPerson] = []
+
+    // MARK: Cold-start roster auto-retry (peer-Click key-race self-heal)
+    //
+    // On a COLD app start a peer Click can drop out of the recognition union because its per-Click group key
+    // hasn't finished downloading / unwrapping by the time the first `refreshRoster()` runs — its decrypt
+    // throws, that Click is dropped per-Click fail-closed, and (without this) it stays dark until the user
+    // reopens the camera. The provider now flags that exact symptom on the snapshot (`hadDecryptShortfall`);
+    // here we react with a BOUNDED, self-cancelling auto-retry that re-runs the EXISTING fail-closed path a
+    // few times over ~10s. A later pass — once the key has landed — decrypts the Click cleanly and folds it
+    // back in. No new crypto, no decrypt-boundary change: each retry is just another `refreshRoster()`.
+
+    /// Guards the three cold-start retry fields below so they are consistent regardless of the calling
+    /// thread: the publish hop and the retry task run on the main actor, but `stop()` is a plain method
+    /// invoked from SwiftUI lifecycle callbacks. A small dedicated lock (mirroring `rosterLock`/`pipelineLock`)
+    /// keeps schedule / cancel / reset atomic against each other. Held only for the brief field mutations,
+    /// NEVER across the `await`-ing `refreshRoster` body (the retry task re-enters that outside the lock).
+    private let retryLock = NSLock()
+    /// The single pending retry task. At most ONE retry is ever scheduled — a new schedule cancels the prior
+    /// pending one first (`scheduleColdStartRetry`), so retry chains never stack in parallel. Cancelled
+    /// outright when the surface deactivates (`stop()`), and reset by every event-driven `refreshRoster()`.
+    /// Guarded by `retryLock`.
+    private var rosterRetryTask: Task<Void, Never>?
+    /// How many cold-start retries have fired in the CURRENT chain. Reset to 0 by every event-driven
+    /// `refreshRoster()` (so a fresh trigger always gets the full budget) and incremented only by a
+    /// scheduled retry. When it reaches `rosterRetryBackoffs.count` the chain gives up (logged loudly).
+    /// Guarded by `retryLock`.
+    private var rosterRetryAttempt = 0
+    /// Whether the recognition surface (the camera viewfinder) is currently active. The cold-start retry
+    /// chain runs ONLY while it is — a retry is pointless once the camera is no longer the recognition
+    /// surface, and would needlessly wake the app. Set true on each event-driven `refreshRoster()` (the
+    /// surface is live whenever a refresh is triggered) and false in `stop()` (true scene-background
+    /// teardown, the one place the camera stops). Guarded by `retryLock`.
+    private var recognitionSurfaceActive = true
+    /// The DEFAULT bounded back-off schedule (seconds) for the cold-start retry chain: ~0.6, 1.2, 2, 3, 4 —
+    /// five attempts capping the total wait near ~10s, after which the chain gives up (the peer Click stays
+    /// blurred until the next event-driven refresh). Short at first (the key usually lands within a second
+    /// or two), widening so a slow key fetch still gets a couple of late tries without battery-draining spam.
+    static let defaultRosterRetryBackoffs: [Double] = [0.6, 1.2, 2, 3, 4]
+    /// The LIVE back-off schedule the chain uses. Defaults to `defaultRosterRetryBackoffs`; tests shrink it to
+    /// near-zero delays via `setRosterRetryBackoffsForTesting(_:)` so the bounded-retry behaviour (schedule /
+    /// stop-on-clean / stop-at-budget / event-reset) is asserted without ~10s of real sleeping. Read under
+    /// `retryLock` alongside the rest of the retry state. `.count` is the attempt budget.
+    private var rosterRetryBackoffs: [Double] = ViewfinderModel.defaultRosterRetryBackoffs
+    /// The cold-start retry chain's loud, privacy-safe log (no key/plaintext bytes — only attempt counts and
+    /// delays), so the bench/device log shows a retry being scheduled and the chain giving up after the budget.
+    private static let rosterLog = Logger(subsystem: "camera.myclick", category: "RosterRetry")
+
+    #if DEBUG
+    /// TEST SEAM: shrink the cold-start retry back-off schedule so the bounded-retry unit tests run in
+    /// milliseconds instead of the ~10s production chain. Same code path, only the delays change. DEBUG-only,
+    /// so no production path can alter the real schedule. `retryLock`-guarded.
+    func setRosterRetryBackoffsForTesting(_ backoffs: [Double]) {
+        retryLock.lock(); rosterRetryBackoffs = backoffs; retryLock.unlock()
+    }
+    #endif
     /// Builds the recognition roster from the DECRYPTED BACKEND roster (Slice 3) — the camera now
     /// recognises the people opted into the active Click by decrypting their templates on-device with
     /// the Secure Enclave identity key + held group keys, NOT by reading the local plaintext roster.
@@ -514,6 +569,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
         location.stopUpdating()
         // Clear the recompute-on-fix edge (#455) so no late fix re-scopes after the camera is gone.
         location.onCoordinateUpdate = nil
+        // COLD-START SELF-HEAL: the camera is no longer the recognition surface (true scene-background
+        // teardown — the one place the camera stops), so tear down any in-flight cold-start retry chain. A
+        // retry off the surface is pointless and would needlessly wake the app; returning to `.active`
+        // re-runs `start()` + an event-driven `refreshRoster()`, which re-arms the chain with a full budget.
+        // `retryLock`-guarded so this is safe whatever thread `stop()` is called on.
+        retryLock.lock()
+        recognitionSurfaceActive = false
+        let pending = rosterRetryTask
+        rosterRetryTask = nil
+        rosterRetryAttempt = 0
+        retryLock.unlock()
+        pending?.cancel()
     }
 
     /// Stop foreground location sampling without tearing down the camera session — used on a scene-phase
@@ -671,6 +738,30 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// publish the banner and takes `rosterLock` for the snapshot write (the same lock the camera-queue
     /// reader takes), so it is safe to call alongside the frame callback.
     func refreshRoster() async {
+        await refreshRoster(resetRetryBudget: true)
+    }
+
+    /// The shared refresh body. `resetRetryBudget` distinguishes the two ways a refresh is triggered:
+    ///   * `true` — an EVENT-DRIVEN refresh (init, app-foreground, location fix, teach, mute, the soft-gate
+    ///     Retry button). It cancels any pending cold-start retry and RESETS the attempt counter, so a fresh
+    ///     trigger always starts the bounded retry budget over (cold-start retries never permanently consume
+    ///     it) and marks the recognition surface active. This is the only signature callers use.
+    ///   * `false` — a SCHEDULED cold-start retry continuing an existing chain (see `scheduleColdStartRetry`).
+    ///     It must NOT reset the counter (that would let the chain run forever); the schedule already
+    ///     incremented the attempt before invoking this.
+    private func refreshRoster(resetRetryBudget: Bool) async {
+        if resetRetryBudget {
+            // An event-driven trigger: the surface is live, cancel any in-flight cold-start retry chain and
+            // hand the next one the full budget. Cancelling here also means a normal refresh never races a
+            // stale retry (the retry checks `Task.isCancelled` after its sleep before re-entering).
+            retryLock.lock()
+            recognitionSurfaceActive = true
+            let pending = rosterRetryTask
+            rosterRetryTask = nil
+            rosterRetryAttempt = 0
+            retryLock.unlock()
+            pending?.cancel()
+        }
         // Snapshot the session mute set on the main actor (where it is mutated) before the async union,
         // so the live camera respects the hub's eye-off toggles. Empty in the common case — no-op.
         let muted = await MainActor.run { self.mutedClickIDs }
@@ -718,7 +809,92 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // unavailable) can stamp with the same Click set the healthy path reads off the pocket record.
             // Names never leave the device — only the opaque ids ride into the best-effort fallback stamp.
             self.reviewQueue.contributingClickIDs = contributing.map(\.clickID)
+            // COLD-START SELF-HEAL: react to a decrypt shortfall on the just-published snapshot. If a peer
+            // Click dropped out because its group key hadn't arrived yet, schedule a bounded auto-retry; if
+            // this pass was clean, stop any chain in flight (the surface has healed). Done on the main actor,
+            // inside the same publish hop, so the retry-task state and the @Published snapshot stay coherent.
+            self.reactToDecryptShortfall(snapshot.hadDecryptShortfall)
         }
+    }
+
+    /// React to the decrypt-shortfall flag on a freshly-published snapshot (cold-start self-heal). The
+    /// retry-state mutations are `retryLock`-guarded, so this is safe to call from the publish hop (main
+    /// actor) regardless of the model's actor isolation.
+    ///
+    ///   * SHORTFALL + surface active + budget left -> schedule the next bounded retry (cancelling any prior
+    ///     pending one first, so chains never stack).
+    ///   * NO shortfall (a clean pass) -> the surface has self-healed: cancel the chain and reset the budget,
+    ///     so a future cold start gets the full budget again.
+    ///   * Surface inactive, or budget exhausted -> let the chain die (the exhaustion case is logged loudly in
+    ///     `scheduleColdStartRetry`); `stop()` also cancels on deactivation.
+    private func reactToDecryptShortfall(_ hadDecryptShortfall: Bool) {
+        guard hadDecryptShortfall else {
+            // A clean pass: nothing dropped out (or whatever dropped has healed). Tear down any retry chain
+            // and reset the budget so the NEXT cold start starts fresh. No-op if no chain was running.
+            retryLock.lock()
+            let pending = rosterRetryTask
+            let hadChain = pending != nil || rosterRetryAttempt != 0
+            rosterRetryTask = nil
+            rosterRetryAttempt = 0
+            retryLock.unlock()
+            pending?.cancel()
+            if hadChain {
+                Self.rosterLog.notice("cold-start roster retry chain cleared — a clean pass decrypted every applicable Click")
+            }
+            return
+        }
+        scheduleColdStartRetry()
+    }
+
+    /// Schedule the NEXT cold-start retry in the bounded chain, or give up loudly when the budget is spent.
+    /// Cancels any prior pending retry before scheduling a new one, so exactly one retry is ever in flight —
+    /// retry chains never stack in parallel. The scheduled task sleeps the current back-off, re-checks it
+    /// wasn't cancelled (a deactivation / event-driven refresh in the meantime) and that the surface is still
+    /// active, then re-runs the EXISTING fail-closed path via `refreshRoster(resetRetryBudget: false)` so the
+    /// budget keeps counting down. Retry-state mutations are `retryLock`-guarded.
+    private func scheduleColdStartRetry() {
+        retryLock.lock()
+        // Pointless to retry off the recognition surface — bail without consuming budget.
+        guard recognitionSurfaceActive else { retryLock.unlock(); return }
+        let backoffs = rosterRetryBackoffs
+        guard rosterRetryAttempt < backoffs.count else {
+            // Budget spent: give up. Fail-loud (privacy-safe — no key/plaintext bytes) so the bench/device log
+            // shows the chain stopped. The dropped peer Click stays blurred until the next event-driven
+            // refresh (foreground, a teach, a location fix) re-arms recognition.
+            let pending = rosterRetryTask
+            rosterRetryTask = nil
+            retryLock.unlock()
+            pending?.cancel()
+            Self.rosterLog.error(
+                "cold-start roster retry gave up after \(backoffs.count, privacy: .public) attempts — a Click's key may still be unavailable; everyone in it stays blurred until the next refresh")
+            return
+        }
+        let delay = backoffs[rosterRetryAttempt]
+        let attempt = rosterRetryAttempt + 1   // 1-based for the log
+        rosterRetryAttempt += 1
+        // Cancel the prior pending retry BEFORE installing the new one — never two chains in parallel.
+        let prior = rosterRetryTask
+        let task = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            // Cancelled while sleeping (surface deactivated, or a normal refresh superseded us)? Stop — do
+            // not re-run, do not consume more budget.
+            if Task.isCancelled { return }
+            guard let self else { return }
+            // Re-check the surface one more time after the sleep (a deactivation may have raced the cancel).
+            self.retryLock.lock()
+            let active = self.recognitionSurfaceActive
+            self.retryLock.unlock()
+            guard active else { return }
+            // Re-run the existing fail-closed path WITHOUT resetting the budget — a clean pass clears the
+            // chain in `reactToDecryptShortfall`, a still-short pass schedules the next bounded retry.
+            await self.refreshRoster(resetRetryBudget: false)
+        }
+        rosterRetryTask = task
+        retryLock.unlock()
+        prior?.cancel()
+        // Fail-loud (privacy-safe) when scheduling, so the cold-start self-heal is visible in the log.
+        Self.rosterLog.error(
+            "scheduling cold-start roster retry \(attempt, privacy: .public)/\(backoffs.count, privacy: .public) in \(delay, privacy: .public)s (a Click dropped out — its key may still be downloading)")
     }
 
     #if DEBUG

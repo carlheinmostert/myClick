@@ -455,20 +455,40 @@ struct BackendRosterProvider {
         /// filter without a second round-trip. Empty on every fail-closed path. UUIDs only.
         let familyClickIDs: Set<UUID>
 
+        /// COLD-START SELF-HEAL signal: TRUE when at least one APPLICABLE Click failed its roster decrypt
+        /// THIS pass — the symptom of a peer Click whose per-Click group key hasn't finished downloading /
+        /// unwrapping yet on a cold app start, so its decrypt threw and that Click silently dropped out of the
+        /// premises-scoped union. It is set ONLY for a genuine decrypt-boundary shortfall (the all-applicable-
+        /// failed early return, where `anyDecryptFailed` is true, and the `.ready` path where SOME Clicks
+        /// decrypted but at least one failed). Every NON-decrypt outcome (`.signedOut`/`.noCaptureClick`/
+        /// `.outOfPremises`/`.preciseLocationOff`/`.premisesUnavailable`/`.emptyRoster`, and the malformed-
+        /// blobs `.decryptFailed` where the decrypt itself SUCCEEDED) is `false` — those are not transient key-
+        /// race shortfalls and must NOT drive a retry (no retry-spam on a place/sign-in state). The viewfinder
+        /// reads this to schedule a BOUNDED auto-retry of `refreshRoster()` so the dropped peer Click self-heals
+        /// within a few seconds, instead of staying dark until the user reopens the camera. Defaults `false`.
+        let hadDecryptShortfall: Bool
+
         init(roster: [EnrolledPerson], outcome: RosterOutcome, locationNeeded: Bool = false,
-             undecryptablePersonIDs: Set<UUID> = [], familyClickIDs: Set<UUID> = []) {
+             undecryptablePersonIDs: Set<UUID> = [], familyClickIDs: Set<UUID> = [],
+             hadDecryptShortfall: Bool = false) {
             self.roster = roster
             self.outcome = outcome
             self.locationNeeded = locationNeeded
             self.undecryptablePersonIDs = undecryptablePersonIDs
             self.familyClickIDs = familyClickIDs
+            self.hadDecryptShortfall = hadDecryptShortfall
         }
 
         /// The canonical fail-closed snapshot: an empty roster (everyone obscured) with a reason. No
         /// undecryptable signal is carried on the fail-closed paths — there is no roster to compare it
-        /// against and the loud `outcome` banner already covers the degraded state.
-        static func empty(_ outcome: RosterOutcome, locationNeeded: Bool = false) -> RosterSnapshot {
-            RosterSnapshot(roster: [], outcome: outcome, locationNeeded: locationNeeded)
+        /// against and the loud `outcome` banner already covers the degraded state. `hadDecryptShortfall`
+        /// is `false` by default and set TRUE only by the all-applicable-failed early return (the one
+        /// fail-closed path that IS a decrypt-boundary shortfall) — every other `.empty(...)` outcome is a
+        /// place/sign-in/empty state, never a key-race shortfall.
+        static func empty(_ outcome: RosterOutcome, locationNeeded: Bool = false,
+                          hadDecryptShortfall: Bool = false) -> RosterSnapshot {
+            RosterSnapshot(roster: [], outcome: outcome, locationNeeded: locationNeeded,
+                           hadDecryptShortfall: hadDecryptShortfall)
         }
     }
 
@@ -626,9 +646,14 @@ struct BackendRosterProvider {
         }
 
         // EVERY applicable Click failed to decrypt -> genuine fault (or the simulator's software-key
-        // unwrap failure) -> fail-closed `.decryptFailed`.
+        // unwrap failure) -> fail-closed `.decryptFailed`. This IS a decrypt-boundary shortfall when at least
+        // one applicable Click actually threw (the cold-start key race: the group key hadn't arrived yet), so
+        // the snapshot carries `hadDecryptShortfall` and the viewfinder schedules a bounded auto-retry. The
+        // `!anyDecryptFailed` branch is `.emptyRoster` (no Click threw — every applicable one was muted/empty),
+        // which is NOT a shortfall and must not retry.
         if !anyDecryptSucceeded {
-            return .empty(anyDecryptFailed ? .decryptFailed : .emptyRoster, locationNeeded: locationNeeded)
+            return .empty(anyDecryptFailed ? .decryptFailed : .emptyRoster, locationNeeded: locationNeeded,
+                          hadDecryptShortfall: anyDecryptFailed)
         }
 
         // (5) Merge + reconstruct. The merge yields one [personID: [Data]] de-duped by person, plus
@@ -664,10 +689,17 @@ struct BackendRosterProvider {
         let contributing = merged.contributingClickIDs.map { clickID in
             ClickRef(clickID: clickID, name: clickNameByID[clickID] ?? Self.neutralChipName)
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        // COLD-START SELF-HEAL: recognition is live (`.ready`), but if SOME applicable Click still failed to
+        // decrypt this pass (`anyDecryptFailed`), a peer Click dropped out of the union — almost always its
+        // group key hadn't finished downloading/unwrapping yet on a cold start. Carry the shortfall so the
+        // viewfinder schedules a bounded auto-retry: a later pass, once the key has landed, decrypts it cleanly
+        // and folds it back in. The recognition roster here is correct and safe in the meantime (the dropped
+        // Click's people are simply obscured until a retry succeeds) — this only flags that a retry is worth it.
         return RosterSnapshot(roster: roster, outcome: .ready(contributing: contributing),
                               locationNeeded: locationNeeded,
                               undecryptablePersonIDs: undecryptableFinal,
-                              familyClickIDs: familyClickIDs)
+                              familyClickIDs: familyClickIDs,
+                              hadDecryptShortfall: anyDecryptFailed)
     }
 
     /// The neutral chip label for a Click whose name could not be decrypted (fail-closed on the name,
