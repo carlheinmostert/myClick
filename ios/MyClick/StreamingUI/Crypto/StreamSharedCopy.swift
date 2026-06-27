@@ -48,7 +48,11 @@ struct StreamSharedCopy {
         var blurredPersonIDs: Set<UUID> = []
         var addRects: [CGRect] = []
         for face in faces {
-            guard let personID = face.id else { continue }   // a stranger / unidentified face: already obscured at review
+            // Key on the REAL server person id, NOT the per-face review `id`: distribute consent is keyed by
+            // `person_id`, so resolving it against the review UUID would never match → every child unknown →
+            // fail-closed over-blur. A face with NO person id is a stranger / unidentified / manual face — it is
+            // already obscured in the reviewed render, so skip it (`continue`).
+            guard let personID = face.personID else { continue }
             if face.isHidden { continue }                    // already blurred in the reviewed render
             let cleared = distributeByPerson[personID] == true
             if !cleared {

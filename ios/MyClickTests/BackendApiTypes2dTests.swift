@@ -152,6 +152,14 @@ final class BackendApiTypes2dTests: XCTestCase {
         XCTAssertEqual(obj["p_person_id"] as? String, person.uuidString)
     }
 
+    func test_setDistributionParams_mapsKeysAndFlag() throws {
+        let click = UUID(), person = UUID()
+        let obj = try jsonObject(SetDistributionParams(personID: person, clickID: click, distribute: false))
+        XCTAssertEqual(obj["p_person_id"] as? String, person.uuidString)
+        XCTAssertEqual(obj["p_click_id"] as? String, click.uuidString)
+        XCTAssertEqual(obj["p_distribute"] as? Bool, false)
+    }
+
     // MARK: - Family 5: premises + GeoJSON polygon
 
     func test_geoJSONPolygon_roundTripsTypeAndCoordinates() throws {

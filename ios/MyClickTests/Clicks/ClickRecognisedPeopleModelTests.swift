@@ -14,6 +14,14 @@ private final class FakeRecognisedPeopleApi: RecognisedPeopleApi, @unchecked Sen
         optedOut.append((clickID, personID))
         try optOutResult.get()
     }
+
+    /// Records the last distribute call and lets a test force a guardian-gated rejection.
+    var setDistributionResult: Result<Void, Error> = .success(())
+    private(set) var distributionSet: [(clickID: UUID, personID: UUID, distribute: Bool)] = []
+    func setDistribution(clickID: UUID, personID: UUID, distribute: Bool) async throws {
+        distributionSet.append((clickID, personID, distribute))
+        try setDistributionResult.get()
+    }
 }
 
 @MainActor
@@ -147,5 +155,50 @@ final class ClickRecognisedPeopleModelTests: XCTestCase {
 
         XCTAssertEqual(m.displayName(forPerson: good.personID), "Mila")
         XCTAssertNil(m.displayName(forPerson: bad.personID), "a single undecryptable row doesn't blank the others")
+    }
+
+    /// A row seeded with a known `distribute` flag (the per-child sharing state the toggle drives).
+    private func row(_ name: String, id: UUID = UUID(), distribute: Bool) -> RecognisedPersonRow {
+        RecognisedPersonRow(personID: id,
+                            displayNameCiphertextBase64: Data(name.utf8).base64EncodedString(),
+                            nameNeedsBackfill: false,
+                            groupKeyVersionID: UUID(), wrappedContentKeyBase64: "d3JhcA==",
+                            optedInAt: Date(timeIntervalSince1970: 1_718_000_000),
+                            distribute: distribute)
+    }
+
+    /// DISTRIBUTE TOGGLE success: a guardian turns sharing OFF — the local row flips immediately and the RPC
+    /// runs for the right (click, person, false) triple. No failure surfaces.
+    func test_setDistribution_success_flipsRowAndCallsRPC() async {
+        let api = FakeRecognisedPeopleApi()
+        let mila = row("Mila", distribute: true)
+        api.people = .success([mila])
+        let m = model(api: api)
+        await m.load()
+
+        await m.setDistribution(mila.personID, to: false)
+
+        guard case .loaded(let rows) = m.state else { return XCTFail("expected loaded") }
+        XCTAssertEqual(rows.first?.distribute, false, "the row flips to sharing-off")
+        XCTAssertEqual(api.distributionSet.last?.distribute, false, "the RPC ran with the new flag")
+        XCTAssertEqual(api.distributionSet.last?.personID, mila.personID)
+        XCTAssertNil(m.distributeFailure, "a successful toggle surfaces no failure")
+    }
+
+    /// FAIL-LOUD + REVERT: a rejected toggle (e.g. a non-guardian) reverts the optimistic flip to the prior
+    /// value and surfaces a message — the shown state must never over-claim a state the server didn't accept.
+    func test_setDistribution_failure_revertsAndFailsLoud() async {
+        let api = FakeRecognisedPeopleApi()
+        let mila = row("Mila", distribute: true)
+        api.people = .success([mila])
+        api.setDistributionResult = .failure(URLError(.userAuthenticationRequired))
+        let m = model(api: api)
+        await m.load()
+
+        await m.setDistribution(mila.personID, to: false)
+
+        guard case .loaded(let rows) = m.state else { return XCTFail("expected loaded") }
+        XCTAssertEqual(rows.first?.distribute, true, "a failed toggle reverts to the prior (true) value")
+        XCTAssertNotNil(m.distributeFailure, "a failed toggle fails loud")
     }
 }

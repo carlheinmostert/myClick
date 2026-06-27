@@ -759,17 +759,7 @@ struct ViewfinderView: View {
                                            liveFamilyClick: { id in
                                                model.familyClickIDs.contains(id)
                                            },
-                                           pocket: model.pocketStore,
-                                           keptRecognisedPersonIDs: {
-                                               guard let table = model.lightTable else { return [] }
-                                               var ids = Set<UUID>()
-                                               for f in table.frames {
-                                                   for face in f.faces where face.isMatch && !face.isHidden {
-                                                       if let id = face.id { ids.insert(id) }
-                                                   }
-                                               }
-                                               return ids
-                                           }),
+                                           pocket: model.pocketStore),
                                        // The DEVICE-TRUE safe area + size captured at the viewfinder root (items
                                        // 12 + 14 + 22): the table's own GeometryReader reports zeros AND an
                                        // inflated width at this overlay depth on device, so the loupe must inset

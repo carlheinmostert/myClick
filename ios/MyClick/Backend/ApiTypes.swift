@@ -1103,6 +1103,22 @@ struct OptOutPersonParams: Encodable, Sendable {
     }
 }
 
+/// `set_distribution(p_person_id, p_click_id, p_distribute)` (migration 0052) — a GUARDIAN sets whether one
+/// recognised child APPEARS in shared (published) copies for one Click. `is_guardian`-gated server-side: a
+/// non-guardian's call fails (the model surfaces it fail-loud and reverts). PostgREST keys the RPC body by
+/// NAME, so the property order here is not load-bearing; the CodingKeys map to the RPC's exact arg names.
+struct SetDistributionParams: Encodable, Sendable {
+    var personID: UUID
+    var clickID: UUID
+    var distribute: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "p_person_id"
+        case clickID = "p_click_id"
+        case distribute = "p_distribute"
+    }
+}
+
 // MARK: - Family 5: premises (0008)
 
 /// `public.premises_kind` (0003). A premises is `permanent` (always active for the Click) or

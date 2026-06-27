@@ -21,15 +21,24 @@ struct PublishContext {
     /// First-publish blast-radius copy: Click id → subscriber count, for the one-time confirm. Empty until
     /// the real subscriber count lands; absent ids fall back to a generic note.
     let blastRadius: [UUID: Int]
+    /// A FRESH per-Click read of per-CHILD distribution consent, keyed by SERVER person id → `distribute`.
+    /// Given a Click id, returns `[personID: distribute]` for that Click's recognised people. FAIL-CLOSED:
+    /// on ANY error it returns an EMPTY map, so every subject resolves unknown → blurred (over-blur, never a
+    /// leak). The SAME read backs both the seal path (the relay's `distributeByPerson`) and the on-device
+    /// coverage chip, so the green/red band count and the published pixels agree. Defaults to the
+    /// always-empty reader so the mock / repro contexts compile (and read everyone as sharing-off — safe).
+    let distributeByClick: (UUID) async -> [UUID: Bool]
 
     init(relay: StreamRelayApiClient,
          clickName: @escaping (UUID) -> String,
          isFamilyClick: @escaping (UUID) -> Bool = { _ in false },
-         blastRadius: [UUID: Int] = [:]) {
+         blastRadius: [UUID: Int] = [:],
+         distributeByClick: @escaping (UUID) async -> [UUID: Bool] = { _ in [:] }) {
         self.relay = relay
         self.clickName = clickName
         self.isFamilyClick = isFamilyClick
         self.blastRadius = blastRadius
+        self.distributeByClick = distributeByClick
     }
 
     // MARK: - The LIVE Publish context (INV-3) — the default for the real Light Table
@@ -56,11 +65,11 @@ struct PublishContext {
     ///   - pocket       = the open Light Table pocket store (the reviewed obscured bytes + face set).
     ///   - captureToPocketID = identity (StreamCapture.id == frame.id == pocket id).
     ///   - currentGroupKeyVersionID = the Click's current held group-key version (the publish gate's arg).
-    ///   - distributeByPerson = clears the recognised-and-KEPT subjects on the table (the photographer's
-    ///                    review already obscured anyone hidden; the shared copy then equals the reviewed
-    ///                    copy). The held per-subject `OptIn.distribute` consent map is not yet on-device,
-    ///                    so this is the structural interim (flagged in the model). Fail-closed by
-    ///                    construction: any subject NOT kept-clear is absent from the map and stays blurred.
+    ///   - distributeByPerson = the REAL per-Click read of per-CHILD distribution consent (keyed by SERVER
+    ///                    person id → `distribute`), via `list_click_recognised_people`. FAIL-CLOSED: on any
+    ///                    error it returns an EMPTY map, so every subject resolves unknown → blurred (over-
+    ///                    blur, never a leak). The SAME read backs the on-device coverage chip (the model),
+    ///                    so the band count and the published pixels agree.
     //
     // LIVE NAME (rename bug fix): the band's Click name resolves through `liveClickName`, a closure the
     // host hands in that reads the CURRENT `contributingClicks` at call time — NOT a dictionary frozen at
@@ -78,16 +87,27 @@ struct PublishContext {
     static func live(contributingClicks: [(clickID: UUID, name: String)],
                      liveClickName: @escaping (UUID) -> String?,
                      liveFamilyClick: @escaping (UUID) -> Bool,
-                     pocket: EncryptedPocketStore?,
-                     keptRecognisedPersonIDs: @escaping () -> Set<UUID>) -> PublishContext {
+                     pocket: EncryptedPocketStore?) -> PublishContext {
         // Resolve LIVE from the host's current roster; fall back to the id prefix only when the Click is no
         // longer in the contributing set (e.g. it dropped out of premises since the table opened).
         let clickName: (UUID) -> String = { liveClickName($0) ?? String($0.uuidString.prefix(8)) }
 
+        // THE ONE real per-Click distribution read — keyed by SERVER person id → `distribute` — shared by the
+        // seal path (the relay) and the on-device coverage chip (the model), so they never disagree. FAIL-
+        // CLOSED: any thrown read returns an EMPTY map, so every subject resolves unknown and stays blurred
+        // (over-blur, never a leak). `list_click_recognised_people` is member-gated server-side and already
+        // carries `distribute` (migration 0052).
+        let distributeByClick: (UUID) async -> [UUID: Bool] = { clickID in
+            guard let rows = try? await Backend.api.listClickRecognisedPeople(clickID: clickID) else { return [:] }
+            return Dictionary(rows.map { ($0.personID, $0.distribute) }, uniquingKeysWith: { $1 })
+        }
+
         if useMockRelay || pocket == nil {
-            // Feel-only / no-pocket fallback: the in-memory mock so the rack still renders + flicks.
+            // Feel-only / no-pocket fallback: the in-memory mock so the rack still renders + flicks. The real
+            // distribute read still flows in so a mock-relay session shows truthful coverage counts.
             let mock = MockStreamRelayApiClient()
-            return PublishContext(relay: mock, clickName: { mock.clickName($0) }, isFamilyClick: liveFamilyClick)
+            return PublishContext(relay: mock, clickName: { mock.clickName($0) },
+                                  isFamilyClick: liveFamilyClick, distributeByClick: distributeByClick)
         }
 
         let clickWorld: [StreamClick] = contributingClicks.map {
@@ -102,10 +122,9 @@ struct PublishContext {
             crypto: Backend.crypto,
             pocket: pocket,
             captureToPocketID: { $0 },   // StreamCapture.id == frame.id == pocket id
-            distributeByPerson: { _ in
-                Dictionary(uniqueKeysWithValues: keptRecognisedPersonIDs().map { ($0, true) })
-            })
-        return PublishContext(relay: relay, clickName: clickName, isFamilyClick: liveFamilyClick)
+            distributeByPerson: distributeByClick)   // the REAL per-child read (fail-closed empty on error)
+        return PublishContext(relay: relay, clickName: clickName,
+                              isFamilyClick: liveFamilyClick, distributeByClick: distributeByClick)
     }
 }
 
@@ -145,7 +164,10 @@ final class PublishModelHolder: ObservableObject {
                                            saveToMyPhotos: saveToMyPhotos,
                                            onPublishOutcome: onPublishOutcome,
                                            onTeleportEnd: onTeleportEnd,
-                                           blastRadius: context.blastRadius)
+                                           blastRadius: context.blastRadius,
+                                           // The SAME real per-Click distribute read the seal path uses — so the
+                                           // on-device coverage chip and the published pixels agree (fail-closed).
+                                           distributeByClick: context.distributeByClick)
         } else {
             // No host context (repro harness / tests / previews): a mock relay so the rack still renders.
             let mock = MockStreamRelayApiClient()

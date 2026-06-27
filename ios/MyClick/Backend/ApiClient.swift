@@ -516,6 +516,18 @@ final class ApiClient {
         )
     }
 
+    /// A guardian sets whether one recognised child APPEARS in shared (published) copies for THIS Click —
+    /// the per-child "distribute" / "Appear in shared photos" toggle (`optin.distribute`, migration 0052).
+    /// `is_guardian`-gated server-side: a non-guardian's call fails loud (the model reverts the optimistic
+    /// row). Distribution-OFF makes the child blurred in every published copy while staying recognised /
+    /// clear in the photographer's own My Photos copy; the seal path enforces it fail-closed.
+    func setDistribution(clickID: UUID, personID: UUID, distribute: Bool) async throws {
+        try await callVoid(
+            "set_distribution",
+            params: SetDistributionParams(personID: personID, clickID: clickID, distribute: distribute)
+        )
+    }
+
     // MARK: - Family 5: premises (data-model.md §7.6)
 
     /// List every premises of the caller's Clicks (active+pending memberships) — the read the

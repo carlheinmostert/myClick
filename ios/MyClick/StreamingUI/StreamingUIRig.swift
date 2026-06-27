@@ -199,10 +199,12 @@ struct StreamingLiveRealPocket {
                 let w = CGFloat(original.width), h = CGFloat(original.height)
                 let side = min(w, h) * 0.42
                 let faceRect = CGRect(x: (w - side) / 2, y: (h - side) / 2, width: side, height: side)
-                // A recognised, NOT-hidden subject (it stays clear in the shared copy). Its id is the demo
-                // subject so the publish carries it + the shared-copy build clears it.
-                let face = FaceRecord(id: personID, rect: faceRect, isMatch: true, isHidden: false,
-                                      source: "detected", shape: "rect", name: "Demo Subject")
+                // A recognised, NOT-hidden subject (it stays clear in the shared copy). Its REAL person id is
+                // the demo subject so the publish carries it + the shared-copy build clears it — keyed on
+                // `personID` (the masker reads `personID`, not the per-face review `id`).
+                let face = FaceRecord(id: UUID(), rect: faceRect, isMatch: true, isHidden: false,
+                                      source: "detected", shape: "rect", name: "Demo Subject",
+                                      personID: personID)
                 // The reviewed render: the original with NO hidden faces blurred (the subject is clear);
                 // a stranger would be blurred at review, but this seed has only the one cleared subject.
                 let render = original
@@ -215,7 +217,7 @@ struct StreamingLiveRealPocket {
             var captures: [StreamCapture] = []
             var subjects: [CaptureID: [PersonID]] = [:]
             for item in existing {
-                let subjectIDs = item.faces.compactMap { $0.id }
+                let subjectIDs = item.faces.compactMap { $0.personID }   // the REAL person ids the masker keys on
                 captures.append(StreamCapture(id: item.id, contributingClickIDs: [clickID],
                                               coverageByClick: [clickID: subjectIDs.count],
                                               faceCount: item.faces.count, renderSeed: 1))
