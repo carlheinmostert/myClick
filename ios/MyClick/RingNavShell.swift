@@ -44,6 +44,18 @@ struct RingNavShell: View {
     /// launch-arg path), where there is nothing to dismiss back to.
     var onClose: (() -> Void)? = nil
 
+    /// THE TRUE GLASS WIDTH, measured at the app ROOT (above the NavigationStack, with `.ignoresSafeArea()`
+    /// applied BEFORE the read) and injected in — see the `-RingNav` mount in MyClickApp.swift. This is the
+    /// SAME device-true measurement ViewfinderView captures for `deviceScreenSize`. The shell's own interposed
+    /// GeometryReader (`proxy.size.width` below) is NOT the true glass on a real device — it is a safe-area /
+    /// phantom-inflated value — so sizing the panels from it letterboxes the camera into a too-narrow column and
+    /// lets the neighbour panels peek at the screen edges. We size BOTH the panel `.frame(width:)` AND the offset
+    /// math from THIS value so they move together. It re-measures on interface-size change at the root, so it is
+    /// correct in BOTH portrait and landscape (it is NOT a one-shot `UIScreen.main.bounds` capture — that is the
+    /// landscape-letterbox regression that reverted the original shell). 0 until the first root layout pass, in
+    /// which case the body falls back to the interposed reader for that one frame.
+    var glassWidth: CGFloat = 0
+
     /// The three surfaces of the ring, laid out left -> right in the linear HStack. The WRAP closes the loop
     /// between `.stream` (the left end) and `.lightTable` (the right end).
     private enum Surface: Int, CaseIterable { case stream = 0, camera = 1, lightTable = 2 }
@@ -66,7 +78,13 @@ struct RingNavShell: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let w = proxy.size.width
+            // Size the panels + the offset math from the INJECTED true-glass width (measured at the app root,
+            // above the NavigationStack). The interposed reader's `proxy.size.width` is phantom-inflated on a
+            // real device, which is what letterboxed the camera and let the neighbour panels peek; we use it
+            // ONLY as the first-frame fallback before the root measurement has landed (glassWidth == 0). Because
+            // the SAME `w` drives both `.frame(width:)` and `restingOffset`, the panel size and the slide offset
+            // always change together — so there is no residual neighbour-peek and the fix can't invert.
+            let w = glassWidth > 0 ? glassWidth : proxy.size.width
 
             // Three panels in ring order, each one screen wide; the row is shifted LEFT by `surface * w` so the
             // current surface fills the viewport and its neighbours wait just off each edge.
@@ -82,8 +100,9 @@ struct RingNavShell: View {
         // The reader MUST span the full glass (CameraStreamShell's orientation fix, carried over VERBATIM): a
         // safe-area-inset reader re-bases ViewfinderView's full-bleed preview into a wrongly-shaped box and reads
         // as rotated in portrait. Ignoring the safe area makes proxy.size the true glass and lets descendants'
-        // own `.ignoresSafeArea()` reach the device edges. Panels stay one screen wide; the offset math is
-        // unchanged.
+        // own `.ignoresSafeArea()` reach the device edges. The panel width itself comes from `glassWidth` (above)
+        // because even an `.ignoresSafeArea()` reader interposed below the NavigationStack reads inflated on
+        // device; the root measurement is the truth.
         .ignoresSafeArea()
         .ignoresSafeArea(.keyboard)
     }
@@ -285,10 +304,18 @@ struct RingNavShell: View {
 //   - BOTTOM lobe: a notification COUNT, ALWAYS shown (default "0"), muted white when 0, RED NUMERAL when >= 1
 //     (a red numeral only — NOT a red background fill).
 //
-// The handle sits 50% OFF the screen edge (only the inner half visible at rest). The icon + number are OPTICALLY
-// CENTRED within the visible half-slice (shifted toward the visible side ~0.42·R in from the cut), so they read
-// fully without pulling. No dynamic glide/recentre — static at 50% off. Both orientations: anchored via
-// `.overlay(alignment:)` against the safe area; the icon/number do NOT counter-rotate.
+// REVEAL: the handle sits 45% OFF the screen edge — so 55% of its width is visible at rest (the founder's
+// tuned reveal). The icon + number are OPTICALLY positioned within that VISIBLE slice: each is placed
+// 0.275·W IN FROM THE VISIBLE (inner) edge, then nudged +2pt further toward the visible side (and the glyph
+// −2pt up / the count +2pt down), so they read fully without pulling. No dynamic glide/recentre — static at
+// 45% off. Both orientations: anchored via `.overlay(alignment:)` against the safe area; the icon/number do
+// NOT counter-rotate.
+//
+// LEFT/RIGHT SYMMETRY (founder-reported fix): a leading (left) handle and a trailing (right) handle are exact
+// MIRROR IMAGES — identical 45%-off reveal magnitude, identical 0.275·W content inset measured from the
+// VISIBLE edge, identical sizes. Every left/right-dependent value is expressed as a single magnitude times a
+// mirrored sign (`visibleEdgeX` / `inwardSign` below), so there is no path by which one edge can stick out
+// further than the other.
 
 struct PeanutHandle: View {
     enum Edge {
@@ -319,10 +346,17 @@ struct PeanutHandle: View {
     let onTap: () -> Void
 
     // MARK: Tunable geometry (Carl tunes on glass)
+    //
+    // The mockup basis the founder tuned against: W = 2·R (peanut width), H = 3.2·R (height), the TOP lobe
+    // centre at 0.3125·H from the top and the BOTTOM lobe centre at 0.6875·H. The existing PeanutShape already
+    // realises exactly this — with `lobeGapFactor = 1.2`, shapeHeight = 2R + 1.2R = 3.2R, the top lobe centre
+    // sits at R = 0.3125·H and the bottom at 2.2R = 0.6875·H — so the smoothed Shape geometry is UNCHANGED and
+    // the tuned values below map straight onto it.
 
-    /// Lobe radius. Everything else scales off this.
-    static let R: CGFloat = 26
-    /// Vertical centre-to-centre distance between the two lobes, as a multiple of R.
+    /// Lobe radius. Everything else scales off this. R = 20 gives the handle W = 2R ≈ 40pt (size 100%).
+    static let R: CGFloat = 20
+    /// Vertical centre-to-centre distance between the two lobes, as a multiple of R (gives H = 3.2·R and the
+    /// 0.3125·H / 0.6875·H lobe centres).
     static let lobeGapFactor: CGFloat = 1.2
     /// Waist fillet (concave smoothing) radius, as a multiple of R. ~0.5·R is a soft pinch, not a cusp.
     static let waistFilletFactor: CGFloat = 0.5
@@ -330,32 +364,58 @@ struct PeanutHandle: View {
     static let fillOpacity: Double = 0.34
     static let hairlineOpacity: Double = 0.28
     static let hairlineWidth: CGFloat = 1
-    /// How far the content is shifted toward the VISIBLE side from the lobe centre, as a multiple of R, so it is
-    /// optically centred in the inner visible half-slice (the outer half is off-screen).
-    static let opticalShiftFactor: CGFloat = 0.42
+
+    /// REVEAL: the fraction of the handle width that is pushed OFF the screen edge at rest. 0.45 off => 55%
+    /// visible (the founder's tuned reveal). The SAME magnitude is used on both edges (mirrored sign), so the
+    /// left and right handles reveal identically.
+    static let offEdgeFraction: CGFloat = 0.45
+    /// Content inset from the VISIBLE (inner) edge, as a fraction of W: the optical centre of the visible slice.
+    static let contentInsetFraction: CGFloat = 0.275
+    /// Per-axis nudge after the base placement (founder's tuning): X toward the VISIBLE side; the glyph up, the
+    /// count down. Mirrored in sign on the opposite edge so both handles stay mirror images.
+    static let contentNudgeX: CGFloat = 2
+    static let glyphNudgeY: CGFloat = -2
+    static let countNudgeY: CGFloat = 2
+    /// Glyph + count point sizes (founder's tuning), fixed in points (not R-scaled) so 13pt stays 13pt.
+    static let glyphPointSize: CGFloat = 13
+    static let countPointSize: CGFloat = 13
 
     private var R: CGFloat { Self.R }
-    /// Full peanut width (= one lobe diameter) and height (two lobes + the gap).
+    /// Full peanut width (W = one lobe diameter = 2R) and height (H = two lobes + the gap = 3.2R).
     private var shapeWidth: CGFloat { R * 2 }
     private var shapeHeight: CGFloat { R * 2 + R * Self.lobeGapFactor }
 
-    /// Horizontal shift applied to BOTH the whole peanut (to push half of it off-screen) and, separately, to the
-    /// content (to optically re-centre it on the visible half). Leading edge pushes LEFT (negative); trailing
-    /// pushes RIGHT (positive).
+    // MARK: Mirror helpers — every left/right value is a magnitude × a mirrored sign, so the two edges match.
+
+    /// The local x of the VISIBLE (inner) edge of the shape frame: leading handle pushes off the LEFT, so its
+    /// visible edge is the RIGHT (x = W); trailing pushes off the RIGHT, so its visible edge is the LEFT (x = 0).
+    private var visibleEdgeX: CGFloat { edge == .leading ? shapeWidth : 0 }
+    /// The sign that points from the visible edge INWARD (toward the shape centre): leading visible edge is the
+    /// right, so inward is −x; trailing visible edge is the left, so inward is +x.
+    private var inwardSign: CGFloat { edge == .leading ? -1 : 1 }
+
+    /// Horizontal offset that pushes 45% of the peanut off the screen edge. Leading pushes LEFT (negative);
+    /// trailing pushes RIGHT (positive) — the same magnitude, mirrored.
     private var offEdgeShift: CGFloat {
-        // 50% off the edge => shift by half the shape width.
-        let half = shapeWidth / 2
-        return edge == .leading ? -half : half
+        let off = shapeWidth * Self.offEdgeFraction
+        return edge == .leading ? -off : off
     }
-    private var contentOpticalShift: CGFloat {
-        // Toward the VISIBLE side: leading edge's visible half is on the RIGHT (positive), trailing's on the LEFT.
-        let s = R * Self.opticalShiftFactor
-        return edge == .leading ? s : -s
+
+    /// Shared content X (glyph + count): 0.275·W in from the visible edge, then +2pt nudge TOWARD the visible
+    /// side. Expressed in the shape's local frame so `.position(x:)` lands it identically (mirrored) on both edges.
+    private var contentX: CGFloat {
+        let base = visibleEdgeX + inwardSign * (shapeWidth * Self.contentInsetFraction)
+        // Toward the visible side = opposite of inward.
+        return base - inwardSign * Self.contentNudgeX
     }
+    /// Glyph Y = 0.3125·H (top lobe centre) − 2pt up.
+    private var glyphY: CGFloat { shapeHeight * 0.3125 + Self.glyphNudgeY }
+    /// Count Y = 0.6875·H (bottom lobe centre) + 2pt down.
+    private var countY: CGFloat { shapeHeight * 0.6875 + Self.countNudgeY }
 
     var body: some View {
         Button(action: onTap) {
-            ZStack {
+            ZStack(alignment: .topLeading) {
                 PeanutShape(lobeRadius: R,
                             lobeGap: R * Self.lobeGapFactor,
                             waistFillet: R * Self.waistFilletFactor)
@@ -368,34 +428,32 @@ struct PeanutHandle: View {
                     )
                     .frame(width: shapeWidth, height: shapeHeight)
 
-                // Content stack: TOP lobe glyph, BOTTOM lobe count. Centred on each lobe's centre, then the whole
-                // stack is nudged toward the visible side so it reads on the inner half-slice.
-                VStack(spacing: R * Self.lobeGapFactor - R * 0.18) {
-                    Image(systemName: destination.symbol)
-                        .font(.system(size: R * 0.62, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.92))
-                        .frame(height: R, alignment: .center)
-                    Text("\(count)")
-                        .font(.system(size: R * 0.66, weight: .bold))
-                        .monospacedDigit()
-                        // RED numeral only when there's something to see; muted white at zero. No red background.
-                        .foregroundStyle(count >= 1 ? Color.red : Color.white.opacity(0.55))
-                        .frame(height: R, alignment: .center)
-                }
-                .frame(width: shapeWidth, height: shapeHeight)
-                .offset(x: contentOpticalShift)
+                // Glyph + count placed ABSOLUTELY in the shape's local frame, each `contentX` in from the
+                // visible edge — so a left handle and a right handle are exact mirror images.
+                Image(systemName: destination.symbol)
+                    .font(.system(size: Self.glyphPointSize, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.92))
+                    .position(x: contentX, y: glyphY)
+                Text("\(count)")
+                    .font(.system(size: Self.countPointSize, weight: .bold))
+                    .monospacedDigit()
+                    // RED numeral only when there's something to see; muted white at zero. No red background.
+                    .foregroundStyle(count >= 1 ? Color.red : Color.white.opacity(0.55))
+                    .position(x: contentX, y: countY)
             }
             .frame(width: shapeWidth, height: shapeHeight)
-            // Push 50% of the handle off the screen edge — static, no dynamic glide.
+            // Push 45% of the handle off the screen edge — static, no dynamic glide.
             .offset(x: offEdgeShift)
-            // Clip the off-screen half so it doesn't overdraw the neighbouring panel during a slide.
+            // Clip the off-screen part so it doesn't overdraw the neighbouring panel during a slide.
             .contentShape(PeanutShape(lobeRadius: R,
                                       lobeGap: R * Self.lobeGapFactor,
                                       waistFillet: R * Self.waistFilletFactor)
                 .offset(x: offEdgeShift))
         }
         .buttonStyle(.plain)
-        // Anchor against the safe area so it re-resolves in both orientations, like the existing EdgeHandle.
+        // Anchor against the safe area so it re-resolves in both orientations, like the existing EdgeHandle. The
+        // root frame is exactly the shape width and pinned hard to the matching screen edge, so the off-edge
+        // reveal is the SOLE source of how far the peanut tucks — identical on both sides.
         .frame(maxHeight: .infinity, alignment: .center)
         .frame(maxWidth: shapeWidth, alignment: edge == .leading ? .leading : .trailing)
         .accessibilityLabel(label)

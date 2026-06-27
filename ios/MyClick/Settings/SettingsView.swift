@@ -57,6 +57,11 @@ struct SettingsView: View {
     /// cover, so it is reachable on-device without relaunching with `-RingNav`. DEBUG-only (RingNavShell is
     /// `#if DEBUG`). See `RingNavShell.swift`.
     @State private var showRingNav = false
+    /// The TRUE GLASS WIDTH for the in-app Ring-nav cover, measured at the cover's ROOT (a fullScreenCover
+    /// presents at the window level, so this reader, with `.ignoresSafeArea()` applied before the read, captures
+    /// the device-true glass) and injected into `RingNavShell` so its panels + offset full-bleed the camera.
+    /// Re-measured on interface-size change (rotation) — correct in both orientations. See RingNavShell.glassWidth.
+    @State private var ringNavGlassWidth: CGFloat = 0
     #endif
 
     #if DEBUG
@@ -198,7 +203,20 @@ struct SettingsView: View {
                         RingNavShell(model: viewfinder,
                                      queue: viewfinder.reviewQueue,
                                      settings: settings,
-                                     onClose: { showRingNav = false })
+                                     onClose: { showRingNav = false },
+                                     // The TRUE-glass width measured at the cover root below, so the camera
+                                     // full-bleeds and the neighbour panels stay off-screen.
+                                     glassWidth: ringNavGlassWidth)
+                            // Measure the true glass at the cover ROOT (window-level), `.ignoresSafeArea()` before
+                            // the read — same pattern as ViewfinderView's deviceScreenSize. Re-measures on rotation.
+                            .background(
+                                GeometryReader { proxy in
+                                    Color.clear
+                                        .onAppear { ringNavGlassWidth = proxy.size.width }
+                                        .onChange(of: proxy.size) { _, new in ringNavGlassWidth = new.width }
+                                }
+                                .ignoresSafeArea()
+                            )
                             .environmentObject(session)
                             .liveFrameStore(viewfinder.liveFrameStore)
                     }

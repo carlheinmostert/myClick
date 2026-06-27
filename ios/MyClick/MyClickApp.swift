@@ -35,6 +35,16 @@ struct MyClickApp: App {
     /// dismisses. Identifiable so it drives `.sheet(item:)`.
     @State private var pendingJoin: JoinToken?
 
+    #if DEBUG
+    /// The TRUE GLASS WIDTH for the `-RingNav` prototype mount, measured at the app ROOT (above the
+    /// NavigationStack, with `.ignoresSafeArea()` applied BEFORE the read) and injected into `RingNavShell`.
+    /// The shell's own interposed GeometryReader reads a phantom-inflated width on device (the documented
+    /// camera-letterbox / neighbour-peek defect), so we measure the truth here — the SAME pattern ViewfinderView
+    /// uses for `deviceScreenSize` — and thread it down. Re-measured on interface-size change (rotation), so it
+    /// is correct in BOTH orientations; NOT a one-shot `UIScreen.main.bounds`. 0 until the first root layout.
+    @State private var ringNavGlassWidth: CGFloat = 0
+    #endif
+
     /// A one-shot wrapper so a fresh token (even the same value twice) re-presents the sheet. Carries
     /// the LINK-borne Click name + inviter name (server-blind — the inviter chose to tell the invitee
     /// out-of-band; they never touch our server), so the join preview can name both in English. Both
@@ -368,9 +378,26 @@ struct MyClickApp: App {
                 // is byte-unchanged. Gated by `-RingNav`; also reachable in-app via Settings > Developer > "Ring nav
                 // (prototype)". See RingNavShell.swift.
                 NavigationStack {
-                    RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
+                    RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings,
+                                 // The TRUE-glass width, measured at the ROOT below. The shell sizes its panels
+                                 // and offset from this (not its own interposed reader), so the camera full-bleeds
+                                 // and the neighbour panels stay off-screen — see RingNavShell.glassWidth.
+                                 glassWidth: ringNavGlassWidth)
                         .toolbar(.hidden, for: .navigationBar)
                 }
+                // MEASURE THE TRUE GLASS WIDTH AT THE ROOT (above the NavigationStack), with `.ignoresSafeArea()`
+                // applied BEFORE the read — the SAME pattern ViewfinderView uses for `deviceScreenSize`. This is
+                // the device-true width the shell needs; an `.ignoresSafeArea()` reader interposed BELOW the
+                // NavigationStack still reads inflated on device. `.onChange(of: proxy.size)` re-measures on
+                // rotation, so it stays correct in portrait AND landscape (no one-shot `UIScreen.main.bounds`).
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { ringNavGlassWidth = proxy.size.width }
+                            .onChange(of: proxy.size) { _, new in ringNavGlassWidth = new.width }
+                    }
+                    .ignoresSafeArea()
+                )
                 .environmentObject(settings)
                 .environmentObject(session)
                 .liveFrameStore(viewfinder.liveFrameStore)
