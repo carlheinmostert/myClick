@@ -15,24 +15,38 @@ import CoreGraphics
 //
 // Camera is the HOME/landing surface (centre).
 //
-// LAYOUT — OFFSET + CLIP, NOT SUMMED FIXED-WIDTH PANELS (the camera-letterbox fix). The three surfaces are
-// FULL-SCREEN layers in a ZStack, each offset by its ring distance from the surface in view:
-// `(index - current) * containerW + dragTranslation`. The ACTIVE surface lands at x = 0 and is laid out
-// UNCONSTRAINED (`maxWidth/maxHeight: .infinity`, NO `.frame(width:)`), so it expands to the reader's full
-// size and full-bleeds EXACTLY like the direct `mainScene` mount of ViewfinderView — same
-// `Color.black.ignoresSafeArea()` + preview `.frame(maxWidth:.infinity,maxHeight:.infinity).ignoresSafeArea()`
-// contract. The neighbours sit one `containerW` to the left/right (off-screen) and slide in on the cross-drag.
-// The shell is `.clipped()` to its own bounds: even if `containerW` slightly UNDER-shoots the true glass, a
-// neighbour can never bleed into the active surface — the camera is full-bleed regardless of `containerW`'s
-// exactness. `containerW` prefers the TRUE glass measured ABOVE the NavigationStack (injected `glassWidth`,
-// reactive to rotation); the active surface NEVER takes its width from it, only the neighbour offsets do, so a
-// wrong `containerW` cannot box the camera. This REPLACES the old three-panel HStack with per-panel
-// `.frame(width: w)` — the model that letterboxed the camera whenever `w` was off and let neighbours peek.
+// LAYOUT — CAMERA IS THE UNTOUCHED FULL-SCREEN ROOT; STREAM + LIGHT TABLE SLIDE OVER IT (the camera-letterbox
+// fix, this time PERMANENT). FIVE prior attempts boxed the camera by putting ViewfinderView inside a
+// width-constrained / offset / GeometryReader-sized container and ALL letterboxed/split on device — ViewfinderView
+// is designed to OWN the whole screen (it self-measures its own glass via `deviceScreenSize`, owns its own
+// `Color.black.ignoresSafeArea()`, and lays its preview out `.frame(maxWidth:.infinity,maxHeight:.infinity).ignoresSafeArea()`),
+// and it splits the moment it is a constrained child. So this shell NEVER constrains it:
 //
-// The two ADJACENT transitions (Stream<->Camera, Camera<->Light Table) use the narrow `crossDragStrip`
-// finger-tracking cross-drag (`.highPriorityGesture`). The WRAP (Stream<->Light Table — the two ends of the
-// line) is taken via the handle only, as a direct animated jump (a clean cross-fade). The whole shell is
-// `.ignoresSafeArea()` so `proxy.size` is the true glass, exactly the orientation fix CameraStreamShell carries.
+//   ZStack {
+//     BOTTOM = the CAMERA — `ViewfinderView(model:queue:settings:)` mounted EXACTLY as `mainScene` does:
+//              NO `.frame(width:)`, NO GeometryReader-sized box, NO `.offset`. It is the ZStack root and fills the
+//              screen, full-bleeding in BOTH orientations, BYTE-IDENTICAL to the production direct mount.
+//     TOP    = an OVERLAY container hosting the Stream + Light Table as full-screen surfaces, positioned by a
+//              horizontal `.offset(x:)` and `.clipped()` to the screen so a parked surface can NEVER peek:
+//                - surface == .camera     : Stream parked off the LEFT (x = -screenW), Light Table off the RIGHT
+//                                           (x = +screenW) — both fully off-screen; ONLY the camera shows.
+//                - surface == .stream     : Stream at x = 0 (covering the camera); the right handle / right
+//                                           cross-drag slides it back off the LEFT to reveal the camera.
+//                - surface == .lightTable : Light Table at x = 0; the left handle / left cross-drag slides it off
+//                                           the RIGHT to the camera.
+//                - WRAP (Stream <-> Light Table, handle only): a direct animated slide (one off as the other in).
+//   }
+//
+// `screenW` (the off-screen offset magnitude) prefers the injected `glassWidth`, else the overlay reader's width;
+// it ONLY positions the overlays — the CAMERA does not depend on it and full-bleeds regardless. The overlay
+// container is `.clipped()` to the screen, so any imperfect `screenW` can only fail to push a surface fully
+// off-screen and the clip then hides the sliver — the camera is robust to ANY measurement error.
+//
+// The two ADJACENT transitions (Camera<->Stream, Camera<->Light Table) use the narrow `crossDragStrip`
+// finger-tracking cross-drag (`.highPriorityGesture`): the incoming surface tracks the finger (`dragTranslation`)
+// sliding over the camera; release commits or settles back. The WRAP (Stream<->Light Table — the two ends of the
+// line) is taken via the handle only, as a direct animated jump (a clean slide). The shell is `.ignoresSafeArea()`
+// so the overlay reader's `proxy.size` is the true glass, exactly the orientation fix CameraStreamShell carries.
 //
 // EACH surface carries a `PeanutHandle` on BOTH its ring-edges, each wearing its DESTINATION's icon + a
 // notification count:
@@ -64,28 +78,22 @@ struct RingNavShell: View {
 
     /// THE TRUE GLASS WIDTH, measured at the app ROOT (above the NavigationStack, with `.ignoresSafeArea()`
     /// applied BEFORE the read) and injected in — see the `-RingNav` mount in MyClickApp.swift. This is the
-    /// SAME device-true measurement ViewfinderView captures for `deviceScreenSize`. The shell's own interposed
-    /// GeometryReader (`proxy.size.width` below) is NOT the true glass on a real device — it is a safe-area /
-    /// phantom-inflated value. It drives ONLY the NEIGHBOUR OFFSETS (`(index - current) * containerW`), so the
-    /// neighbours park one screen off each edge; the ACTIVE surface is laid out unconstrained and never takes its
-    /// width from this value — so even a wrong `glassWidth` cannot box or letterbox the camera (the `.clipped()`
-    /// shell hides any neighbour sliver a too-small width leaves on screen). It re-measures on interface-size
-    /// change at the root, so it is correct in BOTH portrait and landscape (it is NOT a one-shot
-    /// `UIScreen.main.bounds` capture — that is the landscape regression that reverted the original shell). 0
-    /// until the first root layout pass, in which case the body falls back to the interposed reader for the
-    /// offsets that one frame (the camera is still full-bleed; only the neighbours' resting position is briefly
-    /// approximate, and clipped anyway).
+    /// SAME device-true measurement ViewfinderView captures for `deviceScreenSize`. It is used for ONE thing
+    /// only: the magnitude of the OFF-SCREEN OFFSET that parks the Stream / Light Table overlays one screen off
+    /// each edge (`-screenW` / `+screenW`). The CAMERA does NOT depend on it — the camera is the ZStack root,
+    /// laid out unconstrained, and full-bleeds regardless. So even a wrong `glassWidth` cannot box or letterbox
+    /// the camera: at worst a parked overlay isn't pushed fully off-screen, and the overlay container's `.clipped()`
+    /// then hides the sliver. The overlay reader's own width is the fallback before this lands / where it isn't
+    /// injected. It re-measures on interface-size change at the root, so it is correct in BOTH portrait and
+    /// landscape (it is NOT a one-shot `UIScreen.main.bounds` capture — that is the landscape regression that
+    /// reverted the original shell). 0 until the first root layout pass, in which case the body falls back to the
+    /// overlay reader for the offsets that one frame (the camera is full-bleed throughout; only a parked overlay's
+    /// resting position is briefly approximate, and clipped anyway).
     var glassWidth: CGFloat = 0
 
-    /// THE TRUE GLASS HEIGHT, measured at the same app ROOT as `glassWidth` and injected in. The ZStack is framed
-    /// to (`glassWidth` x `glassHeight`) — the device-true glass — so the ACTIVE surface (camera) fills the REAL
-    /// screen, not the shell's interposed reader's phantom size (the lie that boxed the camera to ~265 wide and
-    /// letterboxed it top/bottom). 0 until the first root pass, then falls back to `proxy.size.height`.
-    var glassHeight: CGFloat = 0
-
-    /// The three surfaces of the ring, in left -> right order. The `rawValue` is the ring index that drives the
-    /// per-surface horizontal offset (`(index - current) * containerW`). The WRAP closes the loop between
-    /// `.stream` (the left end) and `.lightTable` (the right end).
+    /// The three surfaces of the ring, in left -> right order. The WRAP closes the loop between `.stream` (the
+    /// left end) and `.lightTable` (the right end). Only `.stream` and `.lightTable` are OVERLAY surfaces that
+    /// slide over the camera; `.camera` is the untouched full-screen ROOT beneath them.
     private enum Surface: Int, CaseIterable { case stream = 0, camera = 1, lightTable = 2 }
     @State private var surface: Surface = .camera
 
@@ -101,158 +109,84 @@ struct RingNavShell: View {
     static let edgeStripWidth: CGFloat = 32
 
     var body: some View {
-        GeometryReader { proxy in
-            // `containerW` drives ONLY the neighbour OFFSETS — never the active surface's width. Prefer the
-            // true glass measured ABOVE the NavigationStack (injected `glassWidth`); fall back to the interposed
-            // reader's width before that first root pass lands (and as a belt for any path where it isn't
-            // injected). Crucially, even if this number is WRONG, the camera is still full-bleed: the active
-            // surface is laid out UNCONSTRAINED (no `.frame(width:)`), it sits at offset 0, and the whole shell
-            // is `.clipped()` — so a too-small `containerW` can only fail to push a neighbour fully off-screen,
-            // and the clip then hides whatever sliver remains. The camera owns the screen regardless.
-            let containerW = glassWidth > 0 ? glassWidth : proxy.size.width
-            let containerH = glassHeight > 0 ? glassHeight : proxy.size.height
+        ZStack {
+            // ── BOTTOM LAYER: THE CAMERA — the untouched full-screen ROOT ──────────────────────────────────────
+            // Mounted EXACTLY as `mainScene` mounts it: `ViewfinderView(model:queue:settings:)` with NOTHING
+            // wrapped around its geometry — NO `.frame(width:)`, NO GeometryReader-sized box, NO `.offset`. It is
+            // the ZStack root and fills the whole screen. ViewfinderView self-measures its own glass
+            // (`deviceScreenSize`), owns its own `Color.black.ignoresSafeArea()`, and lays its preview out
+            // `.frame(maxWidth:.infinity,maxHeight:.infinity).ignoresSafeArea()` — so it full-bleeds in BOTH
+            // orientations, byte-identical to the production direct mount. This is THE WHOLE POINT: the five prior
+            // attempts that put it inside a constrained container letterboxed/split on device; here it is never a
+            // constrained child, so it can't.
+            ViewfinderView(model: model, queue: queue, settings: settings)
 
-            // EACH surface is its OWN full-screen layer in a ZStack, offset by its ring distance from the
-            // current surface: `(index - current) * containerW`. The ACTIVE surface lands at x = 0 with NO
-            // width constraint, so it expands to the reader's full size and full-bleeds EXACTLY like the direct
-            // `mainScene` mount of ViewfinderView (same `Color.black.ignoresSafeArea()` + preview
-            // `.frame(maxWidth:.infinity,maxHeight:.infinity).ignoresSafeArea()` contract, carried in each
-            // panel). Neighbours sit one `containerW` to the left/right, off-screen, and slide in on the
-            // cross-drag (`+ dragTranslation`). This replaces the old summed-fixed-width HStack — the model that
-            // boxed the camera into a too-narrow column and letterboxed it whenever `containerW` was off.
-            ZStack {
-                surfaceLayer(.stream,    containerW: containerW) { streamPanel }
-                surfaceLayer(.camera,    containerW: containerW) { cameraPanel }
-                surfaceLayer(.lightTable, containerW: containerW) { lightTablePanel }
+            // ── TOP LAYER: THE OVERLAYS — Stream + Light Table slide over the camera ────────────────────────────
+            // A reader-sized container holding the two overlay surfaces, each positioned by a horizontal offset
+            // (`overlayOffset`) and CLIPPED to the screen so a parked one can never peek over the camera. The
+            // camera does NOT live in here — it is the root above. `screenW` (the off-screen offset magnitude)
+            // prefers the injected `glassWidth`, else this reader's width; it only positions overlays. The edge
+            // handles ride on top of EVERYTHING (added after the clip, so they are not clipped).
+            GeometryReader { proxy in
+                let screenW = glassWidth > 0 ? glassWidth : proxy.size.width
+
+                ZStack {
+                    // Stream overlay (ring index 0, parks off the LEFT when the camera shows).
+                    streamPanel
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .offset(x: overlayOffset(for: .stream, screenW: screenW))
+
+                    // Light Table overlay (ring index 2, parks off the RIGHT when the camera shows).
+                    lightTablePanel
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .offset(x: overlayOffset(for: .lightTable, screenW: screenW))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(crossAnimation, value: surface)
+                // CLIP THE OVERLAY CONTAINER to the screen so a parked surface can NEVER bleed over the camera
+                // even if `screenW` slightly UNDER-shoots the true glass — the camera's robustness guarantee.
+                .clipped()
+                // The edge handles + cross-drag strips ride ON TOP of everything, OUTSIDE the clip, so they are
+                // always reachable (the camera's handles especially, which sit over the full-bleed preview).
+                .overlay { edgeAffordances }
             }
-            // FRAME THE ZSTACK TO THE TRUE GLASS (injected glass W x H), NOT the interposed reader's phantom
-            // proxy.size. That lie is exactly what sized the camera to ~265pt and letterboxed it: the surfaces
-            // fill the ZStack, so the ZStack MUST be the real screen. The active surface then full-bleeds the
-            // real glass identically to the direct mount. Falls back to proxy.size only before the first root pass.
-            .frame(width: containerW, height: containerH)
-            .animation(crossAnimation, value: surface)
-            // SAFETY BELT: clip the shell to its own bounds so a neighbour can NEVER bleed into the active
-            // surface even if `containerW` slightly UNDER-shoots the true glass. The active (camera) surface is
-            // full-bleed; the clip guarantees nothing overlaps it, making the camera robust to ANY measurement
-            // error in `containerW`.
-            .clipped()
-            // DEV-ONLY READOUT: the numbers behind the layout, so the founder can read them on glass if anything
-            // still looks off. Top-leading, faint, clearly marked, trivially removable later. Only under the
-            // prototype gate (the whole shell is `#if DEBUG`, mounted only via `-RingNav` / Settings > Developer).
-            .overlay(alignment: .topLeading) {
-                Text("DEV glass \(Int(containerW))x\(Int(containerH)) · proxy \(Int(proxy.size.width)) · scr \(Int(UIScreen.main.bounds.width))")
-                    .font(.system(size: 9, weight: .regular, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.7))
-                    .padding(.horizontal, 6).padding(.vertical, 3)
-                    .background(.black.opacity(0.4), in: Capsule())
-                    .padding(.leading, 10).padding(.top, 8)
-                    .allowsHitTesting(false)
-            }
+            // The overlay reader MUST span the full glass (CameraStreamShell's orientation fix): a safe-area-inset
+            // reader would re-base the overlays into a wrongly-shaped box. Ignoring the safe area makes proxy.size
+            // the true glass and lets the overlay surfaces' own `.ignoresSafeArea()` reach the device edges. This
+            // is on the OVERLAY reader only — the camera root above is never inside this reader.
+            .ignoresSafeArea()
+            .ignoresSafeArea(.keyboard)
         }
-        // The reader MUST span the full glass (CameraStreamShell's orientation fix, carried over VERBATIM): a
-        // safe-area-inset reader re-bases ViewfinderView's full-bleed preview into a wrongly-shaped box and reads
-        // as rotated in portrait. Ignoring the safe area makes proxy.size the true glass and lets descendants'
-        // own `.ignoresSafeArea()` reach the device edges. The active surface takes its full-bleed size from THIS
-        // reader (unconstrained); `containerW` is used ONLY for the neighbour offsets.
-        .ignoresSafeArea()
-        .ignoresSafeArea(.keyboard)
     }
 
-    /// One full-screen surface layer in the ring's ZStack. The surface is laid out UNCONSTRAINED to the full
-    /// reader size (`maxWidth/maxHeight: .infinity`) — so the active one (offset 0) full-bleeds identically to
-    /// the direct ViewfinderView mount — and pushed `(index - current) * containerW` horizontally so neighbours
-    /// wait one screen off each edge and slide in with the finger (`dragTranslation`). The off-screen neighbours
-    /// keep mounting (their gestures gate on `surface ==` inside each panel), but the `.clipped()` shell hides
-    /// them; the active surface is never given a measured width it can get wrong.
-    @ViewBuilder
-    private func surfaceLayer<Content: View>(_ s: Surface,
-                                             containerW: CGFloat,
-                                             @ViewBuilder _ content: () -> Content) -> some View {
-        content()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .offset(x: ringOffset(for: s, containerW: containerW))
+    /// The horizontal offset (points) for an OVERLAY surface, given the current `surface` and the off-screen
+    /// magnitude `screenW`:
+    ///   - When that overlay is the active surface, it sits at `0 + dragTranslation` (centred over the camera).
+    ///   - Otherwise it parks one screen off its ring side: the Stream off the LEFT (`-screenW`), the Light Table
+    ///     off the RIGHT (`+screenW`) — plus the live drag so an incoming surface tracks the finger as it slides
+    ///     over the camera. Released drag commits (the `surface` flips) or settles back (`dragTranslation -> 0`).
+    /// `screenW` is passed in per-pass (true glass when injected, else the reader) so it re-resolves on rotation.
+    private func overlayOffset(for s: Surface, screenW: CGFloat) -> CGFloat {
+        if surface == s { return dragTranslation }            // active overlay: centred (+ live drag)
+        let parked: CGFloat = (s == .stream) ? -screenW : screenW   // Stream off LEFT, Light Table off RIGHT
+        return parked + dragTranslation                       // incoming surface tracks the finger
     }
 
-    /// The horizontal offset for a surface relative to the one in view: its ring index minus the current index,
-    /// times one container width, plus the live drag. The active surface resolves to `0 + dragTranslation`, so
-    /// it sits dead-centre / full-bleed at rest. `containerW` is the body's per-pass width (true glass when
-    /// injected, else the interposed-reader fallback) — passed in, never stored, so it stays purely a function
-    /// of the current layout and re-resolves correctly on rotation.
-    private func ringOffset(for s: Surface, containerW: CGFloat) -> CGFloat {
-        CGFloat(s.rawValue - surface.rawValue) * containerW + dragTranslation
-    }
+    // MARK: - Stream surface (overlay, ring index 0 — parks off the LEFT)
 
-    // MARK: - Stream room (ring index 0, left end)
-
+    /// PURE Stream CONTENT — no edge overlays (the handles + cross-drag now ride on the shared `edgeAffordances`
+    /// layer above the clip). The SAME live Stream composition the dev Settings entry builds, landing on Inbound,
+    /// its own back handle wired to slide the shell home to the camera.
     @ViewBuilder
     private var streamPanel: some View {
-        ZStack {
-            // The SAME live Stream composition the dev Settings entry builds, landing on Inbound, with its
-            // back handle wired to slide the shell home to the camera.
-            StreamingUIRig.liveStreamEntry(onBack: { cross(to: .camera) })
-        }
-        // RIGHT ring-edge -> Camera (the linear neighbour). Handle + edge cross-drag both live here (Stream feed
-        // scrolls vertically, so a horizontal edge-pan is safe). Camera glyph, count 0.
-        .overlay(alignment: .trailing) {
-            edgeWithDrag(
-                edge: .trailing,
-                handle: PeanutHandle(edge: .trailing, destination: .camera, count: 0,
-                                     label: "Back to the camera",
-                                     identifier: "ring-handle-stream-to-camera") { cross(to: .camera) },
-                visible: surface == .stream,
-                commit: { shouldCross in shouldCross ? cross(to: .camera) : settleBack() }
-            )
-        }
-        // LEFT ring-edge -> Light Table (the WRAP — the two ends of the line meet). HANDLE ONLY (no cross-drag):
-        // the wrap is not in the linear HStack, so it is a direct animated jump.
-        .overlay(alignment: .leading) {
-            handleOnly(
-                PeanutHandle(edge: .leading, destination: .lightTable,
-                             count: lightTableReviewCount,
-                             label: "Wrap to the Light Table",
-                             identifier: "ring-handle-stream-to-lighttable") { wrap(to: .lightTable) },
-                visible: surface == .stream
-            )
-        }
+        StreamingUIRig.liveStreamEntry(onBack: { cross(to: .camera) })
     }
 
-    // MARK: - Camera room (ring index 1, centre / home)
+    // MARK: - Light Table surface (overlay, ring index 2 — parks off the RIGHT)
 
-    @ViewBuilder
-    private var cameraPanel: some View {
-        ZStack {
-            // The REAL camera, completely unchanged — same model/queue/settings. The shell only wraps it, and
-            // the `.ignoresSafeArea()` above keeps its full-bleed preview orientation-correct.
-            ViewfinderView(model: model, queue: queue, settings: settings)
-        }
-        // LEFT ring-edge -> Stream (the linear neighbour). Handle + edge cross-drag both live here.
-        .overlay(alignment: .leading) {
-            edgeWithDrag(
-                edge: .leading,
-                handle: PeanutHandle(edge: .leading, destination: .stream,
-                                     count: inboundUnseenCount,
-                                     label: "Open the Stream",
-                                     identifier: "ring-handle-camera-to-stream") { cross(to: .stream) },
-                visible: surface == .camera,
-                commit: { shouldCross in shouldCross ? cross(to: .stream) : settleBack() }
-            )
-        }
-        // RIGHT ring-edge -> Light Table (the linear neighbour). Handle + edge cross-drag both live here.
-        .overlay(alignment: .trailing) {
-            edgeWithDrag(
-                edge: .trailing,
-                handle: PeanutHandle(edge: .trailing, destination: .lightTable,
-                                     count: lightTableReviewCount,
-                                     label: "Open the Light Table",
-                                     identifier: "ring-handle-camera-to-lighttable") { cross(to: .lightTable) },
-                visible: surface == .camera,
-                commit: { shouldCross in shouldCross ? cross(to: .lightTable) : settleBack() }
-            )
-        }
-    }
-
-    // MARK: - Light Table room (ring index 2, right end)
-
+    /// PURE Light Table CONTENT — no edge overlays (handles live on `edgeAffordances`). The SAME REAL
+    /// `LightTableSession` the camera's ViewfinderView owns (`model.lightTable`) — so the founder's ACTUAL
+    /// captures appear here, and a clean REAL empty table when there are none. No seeded mock content.
     @ViewBuilder
     private var lightTablePanel: some View {
         ZStack {
@@ -281,36 +215,97 @@ struct RingNavShell: View {
                     .overlay(Text("Light Table unavailable").foregroundStyle(.white.opacity(0.6)))
             }
         }
-        // LEFT ring-edge -> Camera (the linear neighbour). HANDLE ONLY — the Light Table's filmstrip pages photos
-        // with a horizontal swipe, so an edge cross-drag would collide (the critical gesture rule).
-        .overlay(alignment: .leading) {
+    }
+
+    // MARK: - Edge affordances — the handles + cross-drag strips, riding ABOVE everything (outside the clip)
+
+    /// The edge handles for the CURRENT surface, mounted on a full-screen layer that sits ON TOP of the camera
+    /// AND the (clipped) overlay surfaces — so the camera's own handles are reachable over the full-bleed preview,
+    /// and no handle is ever clipped. Only ONE surface's pair is hit-testable at a time (the others are
+    /// `opacity 0` + `allowsHitTesting(false)` via the `visible:` flag), so the inactive handles never steal
+    /// touches. Gesture rules (UNCHANGED): Camera + Stream edges allow BOTH the peanut handle AND the edge
+    /// cross-drag (`edgeWithDrag`); the Light Table is handle-ONLY (`handleOnly`) because its filmstrip pages
+    /// horizontally and an edge-pan would collide.
+    @ViewBuilder
+    private var edgeAffordances: some View {
+        ZStack {
+            // ── CAMERA surface (home) ──────────────────────────────────────────────────────────────────────
+            // LEFT edge -> Stream (cross-drag + handle): drag RIGHT slides the Stream in from the left.
+            edgeWithDrag(
+                edge: .leading,
+                handle: PeanutHandle(edge: .leading, destination: .stream,
+                                     count: inboundUnseenCount,
+                                     label: "Open the Stream",
+                                     identifier: "ring-handle-camera-to-stream") { cross(to: .stream) },
+                alignment: .leading,
+                visible: surface == .camera,
+                commit: { shouldCross in shouldCross ? cross(to: .stream) : settleBack() }
+            )
+            // RIGHT edge -> Light Table (cross-drag + handle): drag LEFT slides the Light Table in from the right.
+            edgeWithDrag(
+                edge: .trailing,
+                handle: PeanutHandle(edge: .trailing, destination: .lightTable,
+                                     count: lightTableReviewCount,
+                                     label: "Open the Light Table",
+                                     identifier: "ring-handle-camera-to-lighttable") { cross(to: .lightTable) },
+                alignment: .trailing,
+                visible: surface == .camera,
+                commit: { shouldCross in shouldCross ? cross(to: .lightTable) : settleBack() }
+            )
+
+            // ── STREAM surface ─────────────────────────────────────────────────────────────────────────────
+            // RIGHT edge -> Camera (cross-drag + handle): drag LEFT slides the Stream off to the left, revealing
+            // the camera (Stream feed scrolls vertically, so a horizontal edge-pan is safe).
+            edgeWithDrag(
+                edge: .trailing,
+                handle: PeanutHandle(edge: .trailing, destination: .camera, count: 0,
+                                     label: "Back to the camera",
+                                     identifier: "ring-handle-stream-to-camera") { cross(to: .camera) },
+                alignment: .trailing,
+                visible: surface == .stream,
+                commit: { shouldCross in shouldCross ? cross(to: .camera) : settleBack() }
+            )
+            // LEFT edge -> Light Table (the WRAP — handle ONLY, a direct animated jump).
+            handleOnly(
+                PeanutHandle(edge: .leading, destination: .lightTable,
+                             count: lightTableReviewCount,
+                             label: "Wrap to the Light Table",
+                             identifier: "ring-handle-stream-to-lighttable") { wrap(to: .lightTable) },
+                alignment: .leading,
+                visible: surface == .stream
+            )
+
+            // ── LIGHT TABLE surface (handle-ONLY both edges — the filmstrip owns horizontal swipes) ──────────
+            // LEFT edge -> Camera.
             handleOnly(
                 PeanutHandle(edge: .leading, destination: .camera, count: 0,
                              label: "Back to the camera",
                              identifier: "ring-handle-lighttable-to-camera") { cross(to: .camera) },
+                alignment: .leading,
                 visible: surface == .lightTable
             )
-        }
-        // RIGHT ring-edge -> Stream (the WRAP — the two ends of the line meet). HANDLE ONLY, same reason.
-        .overlay(alignment: .trailing) {
+            // RIGHT edge -> Stream (the WRAP).
             handleOnly(
                 PeanutHandle(edge: .trailing, destination: .stream,
                              count: inboundUnseenCount,
                              label: "Wrap to the Stream",
                              identifier: "ring-handle-lighttable-to-stream") { wrap(to: .stream) },
+                alignment: .trailing,
                 visible: surface == .lightTable
             )
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - Edge composition helpers
 
     /// A live edge STRIP carrying both the cross-drag AND the peanut handle (Camera + Stream edges). A full-height
     /// clear strip owns the horizontal cross-drag; the handle rides its centre as the affordance + tap target.
-    /// Mounted/hit-testable only when its surface is in view.
+    /// Pinned to its screen edge via `alignment` and mounted/hit-testable only when its surface is in view.
     @ViewBuilder
     private func edgeWithDrag(edge: PeanutHandle.Edge,
                               handle: PeanutHandle,
+                              alignment: Alignment,
                               visible: Bool,
                               commit: @escaping (_ shouldCross: Bool) -> Void) -> some View {
         Color.clear
@@ -319,17 +314,17 @@ struct RingNavShell: View {
             .contentShape(Rectangle())
             .crossDragStrip(edge: edge.crossEdge, translation: $dragTranslation, commit: commit)
             .overlay(handle)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
             .opacity(visible ? 1 : 0)
             .allowsHitTesting(visible)
     }
 
     /// A handle-ONLY edge (Light Table edges + the two wrap edges): the peanut handle alone, NO cross-drag strip.
-    /// Anchored against the safe area like the existing EdgeHandle. Mounted/hit-testable only when its surface is
-    /// in view.
+    /// Pinned to its screen edge via `alignment` and mounted/hit-testable only when its surface is in view.
     @ViewBuilder
-    private func handleOnly(_ handle: PeanutHandle, visible: Bool) -> some View {
+    private func handleOnly(_ handle: PeanutHandle, alignment: Alignment, visible: Bool) -> some View {
         handle
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
             .opacity(visible ? 1 : 0)
             .allowsHitTesting(visible)
     }

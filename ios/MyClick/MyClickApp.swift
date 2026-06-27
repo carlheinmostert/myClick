@@ -38,15 +38,11 @@ struct MyClickApp: App {
     #if DEBUG
     /// The TRUE GLASS WIDTH for the `-RingNav` prototype mount, measured at the app ROOT (above the
     /// NavigationStack, with `.ignoresSafeArea()` applied BEFORE the read) and injected into `RingNavShell`.
-    /// The shell's own interposed GeometryReader reads a phantom-inflated width on device (the documented
-    /// camera-letterbox / neighbour-peek defect), so we measure the truth here — the SAME pattern ViewfinderView
-    /// uses for `deviceScreenSize` — and thread it down. Re-measured on interface-size change (rotation), so it
-    /// is correct in BOTH orientations; NOT a one-shot `UIScreen.main.bounds`. 0 until the first root layout.
+    /// The shell uses it for ONE thing — parking the Stream / Light Table overlays one screen off each edge.
+    /// The camera is the untouched full-screen root and does not depend on it. Measured the SAME way
+    /// ViewfinderView captures `deviceScreenSize`. Re-measured on interface-size change (rotation), so it is
+    /// correct in BOTH orientations; NOT a one-shot `UIScreen.main.bounds`. 0 until the first root layout.
     @State private var ringNavGlassWidth: CGFloat = 0
-    /// The TRUE GLASS HEIGHT for the `-RingNav` mount, measured at the same root reader as the width. The shell
-    /// frames its ZStack to (width x height) so the camera surface fills the REAL screen vertically too (the
-    /// black top/bottom letterbox was the same phantom lie on the vertical axis).
-    @State private var ringNavGlassHeight: CGFloat = 0
     #endif
 
     /// A one-shot wrapper so a fresh token (even the same value twice) re-presents the sheet. Carries
@@ -383,23 +379,23 @@ struct MyClickApp: App {
                 // (prototype)". See RingNavShell.swift.
                 NavigationStack {
                     RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings,
-                                 // The TRUE-glass width, measured at the ROOT below. The shell sizes its panels
-                                 // and offset from this (not its own interposed reader), so the camera full-bleeds
-                                 // and the neighbour panels stay off-screen — see RingNavShell.glassWidth.
-                                 glassWidth: ringNavGlassWidth,
-                                 glassHeight: ringNavGlassHeight)
+                                 // The TRUE-glass width, measured at the ROOT below. The shell uses it ONLY to
+                                 // park the Stream / Light Table OVERLAYS one screen off each edge; the CAMERA is
+                                 // the untouched full-screen root and does not depend on it — see
+                                 // RingNavShell.glassWidth.
+                                 glassWidth: ringNavGlassWidth)
                         .toolbar(.hidden, for: .navigationBar)
                 }
                 // MEASURE THE TRUE GLASS WIDTH AT THE ROOT (above the NavigationStack), with `.ignoresSafeArea()`
-                // applied BEFORE the read — the SAME pattern ViewfinderView uses for `deviceScreenSize`. This is
-                // the device-true width the shell needs; an `.ignoresSafeArea()` reader interposed BELOW the
-                // NavigationStack still reads inflated on device. `.onChange(of: proxy.size)` re-measures on
-                // rotation, so it stays correct in portrait AND landscape (no one-shot `UIScreen.main.bounds`).
+                // applied BEFORE the read — the SAME pattern ViewfinderView uses for `deviceScreenSize`. The shell
+                // uses it only for the overlay off-screen offset; the camera root self-measures and full-bleeds
+                // independently. `.onChange(of: proxy.size)` re-measures on rotation, so it stays correct in
+                // portrait AND landscape (no one-shot `UIScreen.main.bounds`).
                 .background(
                     GeometryReader { proxy in
                         Color.clear
-                            .onAppear { ringNavGlassWidth = proxy.size.width; ringNavGlassHeight = proxy.size.height }
-                            .onChange(of: proxy.size) { _, new in ringNavGlassWidth = new.width; ringNavGlassHeight = new.height }
+                            .onAppear { ringNavGlassWidth = proxy.size.width }
+                            .onChange(of: proxy.size) { _, new in ringNavGlassWidth = new.width }
                     }
                     .ignoresSafeArea()
                 )
