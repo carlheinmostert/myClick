@@ -294,6 +294,20 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// from `snapshot.orphanedClickIDs`. Founder-voice.
     @Published private(set) var orphanedClickBanner: String?
 
+    /// FAIL-LOUD (#496 part E): a SEPARATE, non-blocking, CLICK-NAMED banner shown when one or more of the
+    /// photographer's Clicks HELD the group key on this device but at least one of that Click's enrolled
+    /// people would not decrypt — the reinstall re-enrolment orphan (a peer/school Click's `.group` wrap
+    /// points at a content key the re-minted embeddings are no longer sealed under). A DIFFERENT case from
+    /// both `undecryptableBanner` (#457, the MASKED per-person miss, count-only) and `orphanedClickBanner`
+    /// (ADR-0019 D, the WHOLE-CLICK "no key at all"): here the device HOLDS the key, so #496's whole point is
+    /// to surface the breakage EVEN WHEN the same person is still recognised via the family Click (the
+    /// masking gap). Names the Click ("Your <ClickName> enrolment can't be read on this device — re-enrol to
+    /// fix it.") so the fix is obvious; ids never reach copy, names never leave the device. FALSE-POSITIVE
+    /// GATED: only set after a SETTLED pass (no cold-start decrypt shortfall), so a half-downloaded group key
+    /// never flashes "broken." Set on the main thread by `refreshRoster()` from
+    /// `snapshot.brokenEnrolmentClickNames`. Founder-voice.
+    @Published private(set) var brokenEnrolmentBanner: String?
+
     /// The SESSION-ONLY set of muted Click ids — the My Clicks hub's eye-off toggle (item 19). A muted
     /// Click is dropped from the recognition union (`BackendRosterProvider.currentRoster(mutedClickIDs:)`)
     /// so ITS people are blurred for the session, exactly like a non-recognised face. NON-DESTRUCTIVE and
@@ -795,6 +809,16 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // this device (rows on the wire, no held group key) — independent of the `outcome` and the #457
         // banner. Recognition can be `.ready` from other Clicks AND still carry an orphaned one.
         let orphaned = Self.orphanedClickBanner(count: snapshot.orphanedClickIDs.count)
+        // FAIL-LOUD (#496 part E): a SEPARATE, CLICK-NAMED banner when one or more Clicks held the key here
+        // but their people would not decrypt (the reinstall re-enrolment orphan). FALSE-POSITIVE GATE: only
+        // surface on a SETTLED pass — when this pass had NO cold-start decrypt shortfall — so a half-
+        // downloaded group key (which shows as a shortfall, and as orphaned/groupKeyUnavailable, NOT as
+        // undecryptable) never flashes "broken, re-enrol." A genuine held-key-but-wrap-won't-open miss is
+        // PERSISTENT, so it survives to the next settled pass and surfaces then. When gated out, publish nil
+        // (don't keep a stale banner from a prior pass during a transient shortfall).
+        let broken = snapshot.hadDecryptShortfall
+            ? nil
+            : Self.brokenEnrolmentBanner(clickNames: snapshot.brokenEnrolmentClickNames)
         // Drive the location lifecycle (recognition-union spec §5.2): request *When In Use* ONLY when
         // an entitled Click is premises-gated (the all-unrestricted user is never prompted), and start
         // sampling so the NEXT refresh has a fix to scope against. A premises-gated Click that had no
@@ -823,6 +847,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // FAIL-LOUD (ADR-0019 Option D, #495): publish the separate orphaned-Click banner (nil when
             // no Click is orphaned). Independent of `outcome` and the #457 banner.
             self.orphanedClickBanner = orphaned
+            // FAIL-LOUD (#496 part E): publish the separate, Click-named broken-enrolment banner (nil when
+            // nothing is broken OR gated out by a transient cold-start shortfall). Independent of `outcome`,
+            // the #457 banner, and the D banner.
+            self.brokenEnrolmentBanner = broken
             // Publish the raw outcome too (Slice 4): the soft-gate CARD reads this richer value via
             // `nudge(for:)`, so a durable outcome shows an honest card + CTA while the transient one
             // stays the thin banner. The two never disagree — both derive from the SAME outcome.
@@ -935,6 +963,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         rosterUnavailableBanner = nil
         undecryptableBanner = nil
         orphanedClickBanner = nil
+        brokenEnrolmentBanner = nil
     }
 
     /// DEV-ONLY (#457): force the undecryptable-enrolment banner copy so a camera-less rig can screenshot
@@ -949,6 +978,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// the sim). Pass the Click COUNT; `nil`/0 clears it. No production path calls it (compiled out of release).
     @MainActor func debugSeedOrphanedClickBanner(count: Int) {
         orphanedClickBanner = Self.orphanedClickBanner(count: count)
+    }
+
+    /// DEV-ONLY (#496 part E): force the Click-named broken-enrolment banner copy so a camera-less rig can
+    /// screenshot it without an actual reinstall orphan (not reproducible on the sim). Pass the Click NAMES;
+    /// empty clears it. No production path calls it (compiled out of release).
+    @MainActor func debugSeedBrokenEnrolmentBanner(clickNames: [String]) {
+        brokenEnrolmentBanner = Self.brokenEnrolmentBanner(clickNames: clickNames)
     }
     #endif
 
@@ -998,6 +1034,24 @@ final class ViewfinderModel: NSObject, ObservableObject {
             return "One of your Clicks can't be opened on this device — its people won't be recognised here until it's re-keyed (re-join, or have an admin re-admit you)."
         default:
             return "\(count) of your Clicks can't be opened on this device — their people won't be recognised here until they're re-keyed (re-join, or have an admin re-admit you)."
+        }
+    }
+
+    /// FAIL-LOUD (#496 part E): the non-blocking, CLICK-NAMED banner for the Clicks whose enrolment can't be
+    /// read on this device after a reinstall re-enrolment (held the key, but the people won't decrypt — the
+    /// masking-gap orphan). NAMES the Click(s) so the fix ("re-enrol") is obvious, and ids never reach this
+    /// copy (only the on-device-resolved names do). `nil` when `clickNames` is empty (nothing broken). Calm
+    /// and factual — founder voice, honest about the one fix (re-enrol). Singular names one Click; plural
+    /// joins them. A pure static mapping so it is unit-testable (the false-positive gate lives in the caller).
+    static func brokenEnrolmentBanner(clickNames: [String]) -> String? {
+        switch clickNames.count {
+        case ..<1:
+            return nil
+        case 1:
+            return "Your \(clickNames[0]) enrolment can't be read on this device — re-enrol to fix it."
+        default:
+            let joined = clickNames.joined(separator: ", ")
+            return "Some of your Clicks (\(joined)) can't be read on this device — re-enrol to fix them."
         }
     }
 

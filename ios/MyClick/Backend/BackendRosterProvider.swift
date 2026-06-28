@@ -471,6 +471,27 @@ struct BackendRosterProvider {
         /// case. UUIDs only (no key/template bytes).
         let orphanedClickIDs: Set<UUID>
 
+        /// FAIL-LOUD (#496 part E — the masking-gap "broken Click" signal): the applicable Click ids whose
+        /// decrypt reported a NON-EMPTY `undecryptablePersonIDs` — i.e. this device HELD the Click's group
+        /// key, but at least one of that Click's enrolled people would not decrypt (the #496 reinstall
+        /// orphan: a peer/school Click's `.group` wrap points at a content key the re-minted embeddings are
+        /// no longer sealed under). CRITICAL DIFFERENCE from `undecryptablePersonIDs`: this set is NOT
+        /// subtracted by the merged recognition roster — the whole point of #496 is to surface a broken
+        /// enrolment EVEN WHEN the same person is still recognised via the FAMILY Click (so it would
+        /// otherwise be masked and never flagged). A DIFFERENT case from `orphanedClickIDs` (ADR-0019 D,
+        /// whole-Click "no key at all") and from `undecryptablePersonIDs` (#457, the masked per-person miss).
+        /// Drives a Click-NAMED, non-blocking informational banner. INDEPENDENT of `outcome`. Empty in the
+        /// clean case and on every fail-closed path. UUIDs only (no key/template bytes).
+        let brokenEnrolmentClickIDs: Set<UUID>
+
+        /// The human-readable NAMES of the `brokenEnrolmentClickIDs`, resolved ON-DEVICE this pass from the
+        /// already-decrypted Click names (the same `clickNameByID` the chip uses) — so the #496 banner can
+        /// name the broken Click ("Your <ClickName> enrolment can't be read…") without an id ever reaching
+        /// copy and without a name ever leaving the device. Sorted for stable copy. Empty when nothing is
+        /// broken. Carried alongside the ids so the model needs no second name lookup; the ids remain the
+        /// authoritative set, the names are the display projection.
+        let brokenEnrolmentClickNames: [String]
+
         /// #480 (corrected, build 892): the entitled Clicks that are the FAMILY Click (`category ==
         /// .family`). The Publish bands hide ONLY the family Click — the SAME signal the Clicks list uses to
         /// hide My Family. A peer/school Click ALWAYS shows, even single-member (the earlier member_count<=1
@@ -493,12 +514,15 @@ struct BackendRosterProvider {
 
         init(roster: [EnrolledPerson], outcome: RosterOutcome, locationNeeded: Bool = false,
              undecryptablePersonIDs: Set<UUID> = [], orphanedClickIDs: Set<UUID> = [],
+             brokenEnrolmentClickIDs: Set<UUID> = [], brokenEnrolmentClickNames: [String] = [],
              familyClickIDs: Set<UUID> = [], hadDecryptShortfall: Bool = false) {
             self.roster = roster
             self.outcome = outcome
             self.locationNeeded = locationNeeded
             self.undecryptablePersonIDs = undecryptablePersonIDs
             self.orphanedClickIDs = orphanedClickIDs
+            self.brokenEnrolmentClickIDs = brokenEnrolmentClickIDs
+            self.brokenEnrolmentClickNames = brokenEnrolmentClickNames
             self.familyClickIDs = familyClickIDs
             self.hadDecryptShortfall = hadDecryptShortfall
         }
@@ -648,6 +672,12 @@ struct BackendRosterProvider {
         // group-key version despite having opted-in rows — the lost-device-identity-key orphan. Carried
         // independently of `outcome`; one orphaned Click never blocks recognition from the survivors.
         var orphanedClickIDs: Set<UUID> = []
+        // FAIL-LOUD (#496 part E): the applicable Click ids whose decrypt found AT LEAST ONE held-but-
+        // undecryptable person — the masking-gap "broken Click" signal. Built here per-Click and, unlike
+        // the #457 `undecryptableUnion`, NEVER subtracted by the merged recognition roster: the #496 point
+        // is to surface a broken peer/school enrolment EVEN WHEN that same person is still recognised via
+        // the family Click (otherwise the breakage is masked and never flagged).
+        var brokenEnrolmentClickIDs: Set<UUID> = []
         let rowByClick = Dictionary(entitled.map { ($0.clickID, $0) },
                                     uniquingKeysWith: { first, _ in first })
         for click in scope.applicable {
@@ -660,6 +690,10 @@ struct BackendRosterProvider {
                 let decrypted = try await crypto.decryptRoster(clickID: click.clickID)
                 anyDecryptSucceeded = true
                 undecryptableUnion.formUnion(decrypted.undecryptablePersonIDs)
+                // #496 part E: this Click HELD the key but ≥1 of its people would not decrypt → flag the
+                // WHOLE Click as broken (masking-gap signal). Deliberately NOT subtracted by the merged
+                // roster below — surface it even when the person is still recognised via the family Click.
+                if !decrypted.undecryptablePersonIDs.isEmpty { brokenEnrolmentClickIDs.insert(click.clickID) }
                 // ADR-0019 Option D (#495): a Click with opted-in rows we hold NO group key for is
                 // orphaned this device — flag it for the loud banner. INDEPENDENT of recognition: the
                 // decrypt itself "succeeded" (it threw nothing; it simply found no held version), so the
@@ -701,6 +735,13 @@ struct BackendRosterProvider {
         // still carry it.
         let undecryptableFinal = undecryptableUnion.subtracting(merged.roster.keys)
 
+        // #496 part E: resolve the broken Clicks' NAMES on-device from the names already decrypted this
+        // pass (the chip's `clickNameByID`), so the banner can name the Click without an id reaching copy.
+        // Sorted for stable copy. A broken Click whose name didn't decrypt falls back to the neutral label.
+        let brokenEnrolmentClickNames = brokenEnrolmentClickIDs
+            .map { clickNameByID[$0] ?? Self.neutralChipName }
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+
         guard !merged.roster.isEmpty else {
             // Applicable Clicks decrypted but nobody is opted in to any of them. ADR-0019 Option D
             // (#495): if the ONLY applicable Click(s) are orphaned (rows on the wire but no held key),
@@ -709,7 +750,9 @@ struct BackendRosterProvider {
             // loud D banner fires instead of the silent "no one's in your Clicks yet" being the only
             // signal. Built directly (the `.empty(...)` factory carries no orphan set).
             return RosterSnapshot(roster: [], outcome: .emptyRoster, locationNeeded: locationNeeded,
-                                  orphanedClickIDs: orphanedClickIDs)
+                                  orphanedClickIDs: orphanedClickIDs,
+                                  brokenEnrolmentClickIDs: brokenEnrolmentClickIDs,
+                                  brokenEnrolmentClickNames: brokenEnrolmentClickNames)
         }
 
         // #473: re-source names from the durable server store BEFORE reading the cache, so a reinstall
@@ -738,6 +781,8 @@ struct BackendRosterProvider {
                               locationNeeded: locationNeeded,
                               undecryptablePersonIDs: undecryptableFinal,
                               orphanedClickIDs: orphanedClickIDs,
+                              brokenEnrolmentClickIDs: brokenEnrolmentClickIDs,
+                              brokenEnrolmentClickNames: brokenEnrolmentClickNames,
                               familyClickIDs: familyClickIDs,
                               hadDecryptShortfall: anyDecryptFailed)
     }

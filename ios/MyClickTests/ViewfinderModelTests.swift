@@ -519,6 +519,99 @@ final class ViewfinderModelTests: XCTestCase {
         XCTAssertNil(model.orphanedClickBanner, "a healthy roster carries no orphaned Click (ADR-0019 D)")
     }
 
+    // MARK: - Fail-loud broken-enrolment banner (#496 part E)
+
+    /// The pure static mapping: a non-empty name list yields founder-voice, Click-NAMED copy; empty yields
+    /// nil; the singular copy names the one Click; the plural copy joins them — and the two differ.
+    func test_brokenEnrolmentBanner_staticMapping() {
+        XCTAssertNil(ViewfinderModel.brokenEnrolmentBanner(clickNames: []))
+        let one = ViewfinderModel.brokenEnrolmentBanner(clickNames: ["Greenfield 3B"])
+        XCTAssertNotNil(one)
+        XCTAssertTrue(one!.contains("Greenfield 3B"), "the singular banner names the broken Click")
+        XCTAssertTrue(one!.localizedCaseInsensitiveContains("re-enrol"), "the banner states the fix (re-enrol)")
+        let many = ViewfinderModel.brokenEnrolmentBanner(clickNames: ["Greenfield 3B", "Swim Squad"])
+        XCTAssertNotNil(many)
+        XCTAssertTrue(many!.contains("Greenfield 3B") && many!.contains("Swim Squad"),
+                      "the plural banner names every broken Click")
+        XCTAssertNotEqual(one, many, "singular vs plural copy differs")
+    }
+
+    /// A provider whose family Click recognises `person` cleanly AND whose peer Click reports `person`
+    /// held-but-undecryptable (the #496 masking-gap orphan). On a SETTLED pass (no decrypt threw, so no
+    /// shortfall) the model publishes the Click-NAMED `brokenEnrolmentBanner`, WHILE recognition is `.ready`.
+    private func brokenEnrolmentProvider(store: RosterStore,
+                                         person: UUID,
+                                         blob: Data) -> BackendRosterProvider {
+        let familyClick = UUID(), peerClick = UUID()
+        return BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: UUID()),
+            crypto: FakeDecrypt(decrypted: [
+                familyClick: .success(DecryptedRoster(roster: [person: [blob]])),
+                peerClick: .success(DecryptedRoster(roster: [:], undecryptablePersonIDs: [person])),
+            ]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(familyClick, name: "My family"),
+                                         clickRow(peerClick, name: "Greenfield 3B")]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: RosterStoreNameSource(store: store))
+    }
+
+    /// On a SETTLED pass, a broken peer Click (held the key, person won't decrypt there) surfaces the
+    /// Click-NAMED banner even though the person is still recognised via the family Click — the masking gap.
+    @MainActor
+    func test_brokenPeerClickSurfacedEvenWhenRecognisedViaFamily() async {
+        let store = tempStore()
+        let person = UUID()
+        let blob = Data(repeating: 5, count: Embedding.byteLength)
+        let model = ViewfinderModel(store: store,
+                                    backendRoster: brokenEnrolmentProvider(store: store, person: person, blob: blob))
+        await model.refreshRoster()
+        XCTAssertNotNil(model.brokenEnrolmentBanner,
+                        "a broken peer Click is surfaced even when the person is recognised via family (#496)")
+        XCTAssertTrue(model.brokenEnrolmentBanner!.contains("Greenfield 3B"),
+                      "the banner NAMES the broken Click")
+        XCTAssertNil(model.rosterUnavailableBanner,
+                     "recognition is .ready via the family Click — the broken banner is independent of outcome")
+        XCTAssertNil(model.undecryptableBanner,
+                     "#457 subtracts the recognised person — only the #496 Click-named banner fires")
+    }
+
+    /// THE FALSE-POSITIVE GATE: during a cold-start decrypt SHORTFALL (a Click's key still downloading, so
+    /// its decrypt THREW this pass), the broken-enrolment banner is SUPPRESSED — a half-downloaded group key
+    /// must never flash "broken, re-enrol." Here one applicable Click throws (the shortfall) while another
+    /// reports a held-but-undecryptable person (broken). The pass is `.ready` (one succeeded) AND
+    /// `hadDecryptShortfall == true`, so the model gates the banner OFF.
+    @MainActor
+    func test_brokenBannerSuppressedDuringColdStartShortfall() async {
+        let store = tempStore()
+        let person = UUID()
+        let throwingClick = UUID(), brokenClick = UUID(), healthyClick = UUID()
+        let blob = Data(repeating: 9, count: Embedding.byteLength)
+        let model = ViewfinderModel(store: store, backendRoster: BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: UUID()),
+            crypto: FakeDecrypt(decrypted: [
+                // A healthy Click so the pass is `.ready` (recognition lives), not all-failed.
+                healthyClick: .success(DecryptedRoster(roster: [person: [blob]])),
+                // A Click whose decrypt THROWS → cold-start shortfall (key still downloading).
+                throwingClick: .failure(FakeDecrypt.DecryptFailed()),
+                // A Click that HELD the key but reports an undecryptable person → broken signal.
+                brokenClick: .success(DecryptedRoster(roster: [:], undecryptablePersonIDs: [UUID()])),
+            ]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(healthyClick, name: "My family"),
+                                         clickRow(throwingClick, name: "Loading Click"),
+                                         clickRow(brokenClick, name: "Greenfield 3B")]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: RosterStoreNameSource(store: store)))
+        // Stop the cold-start retry chain from re-running and racing the assertion (this is a one-pass check).
+        model.setRosterRetryBackoffsForTesting([])
+        await model.refreshRoster()
+        XCTAssertNil(model.brokenEnrolmentBanner,
+                     "a broken signal during a cold-start shortfall is GATED OFF — never flash 'broken' mid key-race (#496)")
+    }
+
     @MainActor
     func test_rapidSuccessiveRefresh_keepsSnapshotConsistentUnderLock() async {
         // Fire the async refreshRoster() many times concurrently. The rosterLock snapshot mechanism is

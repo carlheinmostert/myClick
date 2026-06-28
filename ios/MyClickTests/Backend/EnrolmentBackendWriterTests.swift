@@ -1036,4 +1036,341 @@ final class EnrolmentBackendWriterTests: XCTestCase {
             .appendingPathComponent("ebw-roster-\(UUID().uuidString).json")
         return RosterStore(fileURL: url, sidecars: nil)
     }
+
+    // MARK: - #496: re-enrolment REUSES the content key (never re-mints, never orphans peers)
+
+    /// A `PersonProvisioningApi` whose `reenroll` clears the stateful double's embedding rows — so the
+    /// re-enrolment RESYNC shape (#496 reuse branch) can be observed: the slots are cleared and refilled
+    /// under the SAME content key. Mirrors `ResyncPersonApi`; the name seam is unused here.
+    private final class ReuseReenrollApi: PersonProvisioningApi {
+        private let api: StatefulKeyDistributionApi
+        private(set) var reenrollCalls: [UUID] = []
+        init(api: StatefulKeyDistributionApi) { self.api = api }
+        @discardableResult
+        func createPerson(id: UUID, displayNameCiphertextBase64: String, isSelf: Bool, ageBandCiphertextBase64: String?) async throws -> UUID { id }
+        func updateDisplayName(personID: UUID, displayNameCiphertextBase64: String) async throws {}
+        func reenroll(personID: UUID) async throws {
+            reenrollCalls.append(personID)
+            api.clearEmbeddings(personID: personID)
+        }
+    }
+
+    /// A `CryptoCore` subclass-style spy is not possible (CryptoCore is final), so instead this records
+    /// whether a FRESH content key was minted by observing the vault wrap CHANGING. A re-enrolment that
+    /// REUSES the key leaves the vault wrap byte-identical; a (buggy) re-mint would replace it. The test
+    /// snapshots the vault wrap before/after to assert no re-mint.
+
+    /// Distribute group-key v1 for an ADDITIONAL (peer/school) Click to SELF + a separate member, so the
+    /// writer's account holds the peer Click's key and a peer member can later decrypt its roster. Returns
+    /// the peer member's identity AND account id (the test sets `currentAccountID` to it before reading the
+    /// peer roster, since the stateful double gates the member fetch on `currentAccountID`).
+    private func distributePeerClick(_ peerClickID: UUID, ctx: ClickContext) async throws -> (identity: IdentityKey, accountID: UUID) {
+        let peerMemberIdentity = IdentityKey(backing: .software(P256.KeyAgreement.PrivateKey()))
+        let peerMemberID = UUID()
+        let selfPub = try ctx.core.ownIdentityPublicKey()
+        _ = try await ctx.core.groupKeyService().createAndDistribute(
+            clickID: peerClickID, groupKey: GroupKey.generate(),
+            members: [(ctx.accountID, selfPub), (peerMemberID, peerMemberIdentity.publicKey)])
+        return (peerMemberIdentity, peerMemberID)
+    }
+
+    /// THE CORE #496 TEST. Enrol P into the home Click H and opt P into a peer Click S. Then re-run
+    /// `write()` on a FRESH writer instance (simulating a reinstall — empty in-process guard, SAME vault
+    /// key). P must STILL be decryptable in BOTH H and S afterwards, and the peer Click's `.group` wrap
+    /// must be UNTOUCHED (the content key never changed). This is the regression the old "re-mint + only
+    /// re-propagate to family" behaviour failed (R-RE1).
+    func test_reEnrolmentReusesContentKey_allOptedInClicksStayDecryptable() async throws {
+        let homeClickID = UUID()
+        let ctx = try await makeClickContext(clickID: homeClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        // A peer/school Click the account also holds the key for, with its own member who can decrypt it.
+        let peerClickID = UUID()
+        let (peerMemberIdentity, peerMemberID) = try await distributePeerClick(peerClickID, ctx: ctx)
+
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(homeClickID, forAccount: ctx.accountID)
+
+        // First enrolment (the mint): P enrolled into the home Click.
+        let p = person(name: "Priya", embeddingCount: 4)
+        let firstWriter = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: MockPersonApi(), optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
+        _ = try await firstWriter.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+
+        // Opt P into the PEER Click S (the cross-Click opt-in): recover the content key from the home
+        // Click's vault wrap and add S's `.group` wrap of the SAME key.
+        let vaultWrapBase64 = try XCTUnwrap(ctx.api.vaultWrapBase64(personID: p.id))
+        let vaultWrap = try XCTUnwrap(Data(base64Encoded: vaultWrapBase64))
+        let peerVersionOptional = try await ctx.core.heldGroupKeyVersion(forClick: peerClickID)
+        let peerVersion = try XCTUnwrap(peerVersionOptional)
+        try await ctx.core.optInOwnedPerson(
+            personID: p.id, vaultWrappedContentKey: vaultWrap, groupKeyVersion: peerVersion)
+        ctx.api.optins[peerClickID] = [p.id]   // admit P to S's roster scope
+
+        // Snapshot the peer Click's `.group` content-key wrap + the vault wrap BEFORE the re-enrolment.
+        let peerWrapBefore = ctx.api.groupContentWrapBase64(personID: p.id, versionID: peerVersion.versionID)
+        let vaultWrapBefore = ctx.api.vaultWrapBase64(personID: p.id)
+        XCTAssertNotNil(peerWrapBefore, "P is opted into the peer Click before the re-enrolment")
+
+        // ---- REINSTALL: a FRESH writer instance (empty in-process guard), SAME crypto core/vault key. ----
+        let reenrollApi = ReuseReenrollApi(api: ctx.api)
+        let freshWriter = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: reenrollApi, optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
+        let result = try await freshWriter.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v2")
+        XCTAssertTrue(result.newlyWritten, "the reinstall re-write does perform a write (the resync)")
+        XCTAssertEqual(reenrollApi.reenrollCalls, [p.id], "the reuse branch took the RESYNC shape (reenroll_person)")
+
+        // The vault wrap is UNCHANGED — the content key was reused, not re-minted (R-RE1).
+        XCTAssertEqual(ctx.api.vaultWrapBase64(personID: p.id), vaultWrapBefore,
+                       "re-enrolment must NOT re-mint the content key (vault wrap unchanged)")
+        // The peer Click's `.group` wrap is UNTOUCHED — the resync touches ONLY embeddings (R-RE1).
+        XCTAssertEqual(ctx.api.groupContentWrapBase64(personID: p.id, versionID: peerVersion.versionID),
+                       peerWrapBefore, "the peer Click's wrap is left valid by construction (key never changed)")
+
+        // P is STILL decryptable in the HOME Click (read as the home member).
+        ctx.api.currentAccountID = ctx.memberID
+        let homeRoster = try await ctx.core.groupKeyService().decryptRoster(
+            clickID: homeClickID, identity: ctx.memberIdentity).roster
+        XCTAssertNotNil(homeRoster[p.id], "P is still recognised in the home Click after re-enrolment")
+
+        // AND P is STILL decryptable in the PEER Click — the regression #496 fixes (read as the peer member).
+        ctx.api.currentAccountID = peerMemberID
+        let peerRoster = try await ctx.core.groupKeyService().decryptRoster(
+            clickID: peerClickID, identity: peerMemberIdentity).roster
+        XCTAssertNotNil(peerRoster[p.id],
+                        "P is STILL recognised in the PEER Click after re-enrolment — the #496 fix (peer not orphaned)")
+    }
+
+    /// A spy `CryptoCore` is impossible (final), so this proves "no re-mint" structurally: re-enrolment
+    /// leaves the vault wrap byte-identical AND does NOT add a new vault wrap / opt-in. The StatefulEnrolApi
+    /// (the only seam that writes wraps) must NOT be called on the reuse branch — only the resync (reenroll
+    /// + store_embedding) runs. Asserting `enrolApi.calls.isEmpty` after a re-write proves nothing minted.
+    func test_reEnrolmentDoesNotMint() async throws {
+        let homeClickID = UUID()
+        let ctx = try await makeClickContext(clickID: homeClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(homeClickID, forAccount: ctx.accountID)
+
+        let p = person(name: "Quincy", embeddingCount: 3)
+        // Mint via the first writer.
+        _ = try await EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: MockPersonApi(), optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
+            .write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+
+        // Re-write on a fresh writer: the enrol_person (mint) seam must NOT fire.
+        let reenrollApi = ReuseReenrollApi(api: ctx.api)
+        let enrolSpy = StatefulEnrolApi(api: ctx.api)
+        _ = try await EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: reenrollApi, optInApi: MockOptInApi(),
+            enrolApi: enrolSpy, homeClick: stamp)
+            .write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v2")
+
+        XCTAssertTrue(enrolSpy.calls.isEmpty, "re-enrolment must NOT call enrol_person (no mint) — it resyncs")
+        XCTAssertEqual(reenrollApi.reenrollCalls, [p.id], "re-enrolment took the resync (reenroll_person) shape")
+    }
+
+    /// A never-before-seen person (no vault wrap, no server embeddings) STILL MINTS — the happy first-
+    /// enrolment path is intact and unchanged.
+    func test_firstEnrolmentStillMints() async throws {
+        let homeClickID = UUID()
+        let ctx = try await makeClickContext(clickID: homeClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(homeClickID, forAccount: ctx.accountID)
+
+        let enrolApi = StatefulEnrolApi(api: ctx.api)
+        let reenrollApi = ReuseReenrollApi(api: ctx.api)
+        let p = person(name: "Rosa", embeddingCount: 3)
+        let result = try await EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: reenrollApi, optInApi: MockOptInApi(),
+            enrolApi: enrolApi, homeClick: stamp)
+            .write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+
+        XCTAssertEqual(enrolApi.calls.count, 1, "a never-seen person mints via enrol_person")
+        XCTAssertEqual(enrolApi.calls.first?.id, p.id)
+        XCTAssertTrue(reenrollApi.reenrollCalls.isEmpty, "the first enrolment does NOT take the resync shape")
+        XCTAssertTrue(result.newlyWritten)
+        // And it's decryptable as a member — a real round-trip.
+        ctx.api.currentAccountID = ctx.memberID
+        let roster = try await ctx.core.groupKeyService().decryptRoster(
+            clickID: homeClickID, identity: ctx.memberIdentity).roster
+        XCTAssertNotNil(roster[p.id])
+    }
+
+    /// A vault wrap that is PRESENT but will NOT open (wrong/tampered/cross-account) ABORTS fail-loud
+    /// (R-RE3) — the strict recovery throws and NOTHING is written (no mint, no resync). Modelled by
+    /// seeding a garbage vault wrap for a person who has server embeddings.
+    func test_vaultWrapUnreadableAborts() async throws {
+        let homeClickID = UUID()
+        let ctx = try await makeClickContext(clickID: homeClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(homeClickID, forAccount: ctx.accountID)
+
+        // Enrol P legitimately first (so it has embeddings + a real vault wrap), then CORRUPT the vault wrap.
+        let p = person(name: "Sven", embeddingCount: 2)
+        _ = try await EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: MockPersonApi(), optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
+            .write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.seedCorruptVaultWrap(personID: p.id, garbageBase64: Data("not a real wrap".utf8).base64EncodedString())
+
+        let enrolApi = StatefulEnrolApi(api: ctx.api)
+        let reenrollApi = ReuseReenrollApi(api: ctx.api)
+        do {
+            _ = try await EnrolmentBackendWriter(
+                crypto: ctx.core, personApi: reenrollApi, optInApi: MockOptInApi(),
+                enrolApi: enrolApi, homeClick: stamp)
+                .write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v2")
+            XCTFail("expected a fail-loud abort when the vault wrap won't open (R-RE3)")
+        } catch is CryptoCore.ContentKeyUnrecoverableError {
+            // expected — the strict recovery threw.
+        }
+        XCTAssertTrue(enrolApi.calls.isEmpty, "nothing minted on the unreadable-vault-wrap abort")
+        XCTAssertTrue(reenrollApi.reenrollCalls.isEmpty, "nothing resynced on the unreadable-vault-wrap abort")
+    }
+
+    /// A TRANSPORT error reading the vault wrap ABORTS fail-loud (R-RE3) — the strict recovery propagates
+    /// the read error (NOT `try?`), so the write throws and nothing is written.
+    func test_vaultWrapTransportErrorAborts() async throws {
+        let homeClickID = UUID()
+        let ctx = try await makeClickContext(clickID: homeClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(homeClickID, forAccount: ctx.accountID)
+
+        let p = person(name: "Tara", embeddingCount: 2)
+        _ = try await EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: MockPersonApi(), optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
+            .write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+
+        // Prime the vault-wrap read to throw a transport error on the NEXT read.
+        ctx.api.vaultWrapReadError = StatefulKeyDistributionApi.RpcError.invalid("transport down")
+
+        let enrolApi = StatefulEnrolApi(api: ctx.api)
+        let reenrollApi = ReuseReenrollApi(api: ctx.api)
+        do {
+            _ = try await EnrolmentBackendWriter(
+                crypto: ctx.core, personApi: reenrollApi, optInApi: MockOptInApi(),
+                enrolApi: enrolApi, homeClick: stamp)
+                .write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v2")
+            XCTFail("expected the vault-wrap transport error to propagate (R-RE3 fail-loud)")
+        } catch {
+            // expected — the transport error propagated (any error type; it is NOT swallowed).
+        }
+        XCTAssertTrue(enrolApi.calls.isEmpty, "nothing minted on the vault-wrap transport abort")
+        XCTAssertTrue(reenrollApi.reenrollCalls.isEmpty, "nothing resynced on the vault-wrap transport abort")
+    }
+
+    /// The strict recovery on the write path NEVER consults the group-key path (R-RE3): even when a stale
+    /// home-Click group wrap COULD recover a (different) content key, a missing vault wrap is treated as
+    /// "absent" (→ mint-vs-abort), NOT silently rescued by the group path. Here the vault wrap is cleared
+    /// but the home-Click group wrap (+ embeddings) remain → the write must ABORT (legacy-hole), proving
+    /// the group path was not used to rescue recovery.
+    func test_noGroupFallbackOnWritePath() async throws {
+        let homeClickID = UUID()
+        let ctx = try await makeClickContext(clickID: homeClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(homeClickID, forAccount: ctx.accountID)
+
+        let p = person(name: "Uma", embeddingCount: 2)
+        _ = try await EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: MockPersonApi(), optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
+            .write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[homeClickID] = [p.id]   // P is in the home roster (group wrap recoverable)
+
+        // Drop ONLY the vault wrap. The home-Click group wrap + embeddings remain, so a (forbidden) group
+        // fallback WOULD recover a key — but the strict write path must NOT use it.
+        ctx.api.clearVaultWrap(personID: p.id)
+
+        let enrolApi = StatefulEnrolApi(api: ctx.api)
+        do {
+            _ = try await EnrolmentBackendWriter(
+                crypto: ctx.core, personApi: ReuseReenrollApi(api: ctx.api), optInApi: MockOptInApi(),
+                enrolApi: enrolApi, homeClick: stamp)
+                .write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v2")
+            XCTFail("expected an abort — the strict write path must not group-fallback to rescue recovery (R-RE3)")
+        } catch is EnrolmentBackendWriter.ContentKeyUnrecoverableError {
+            // expected — absent vault wrap + existing embeddings = the legacy-hole abort (NOT a group rescue).
+        }
+        XCTAssertTrue(enrolApi.calls.isEmpty, "no mint when the group path is (correctly) not consulted")
+    }
+
+    /// THE LEGACY-MINT-HOLE correction: a person with NO recoverable vault wrap but WITH server embeddings
+    /// must ABORT, never mint over the existing embeddings (minting a fresh key would re-orphan every peer
+    /// Click — the exact #496 defect).
+    func test_legacyNoVaultWrapButHasEmbeddingsAborts() async throws {
+        let homeClickID = UUID()
+        let ctx = try await makeClickContext(clickID: homeClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(homeClickID, forAccount: ctx.accountID)
+
+        let p = person(name: "Vik", embeddingCount: 2)
+        _ = try await EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: MockPersonApi(), optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
+            .write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[homeClickID] = [p.id]
+        ctx.api.clearVaultWrap(personID: p.id)   // legacy/defect: embeddings present, vault wrap gone
+
+        let enrolApi = StatefulEnrolApi(api: ctx.api)
+        do {
+            _ = try await EnrolmentBackendWriter(
+                crypto: ctx.core, personApi: ReuseReenrollApi(api: ctx.api), optInApi: MockOptInApi(),
+                enrolApi: enrolApi, homeClick: stamp)
+                .write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v2")
+            XCTFail("expected the legacy-mint-hole abort (absent vault wrap + existing embeddings)")
+        } catch is EnrolmentBackendWriter.ContentKeyUnrecoverableError {
+            // expected — never mint over existing embeddings.
+        }
+        XCTAssertTrue(enrolApi.calls.isEmpty, "the legacy-hole case must NOT mint over existing embeddings")
+    }
+
+    /// The write-time self-check (#496 part D): a recovered content key that opens NONE of the person's
+    /// current embeddings (recovery contamination, #337/#472) ABORTS with `ContentKeyDoesNotOpenError`
+    /// BEFORE any write. Modelled by seeding a vault wrap of a DIFFERENT (mismatched) content key over a
+    /// person whose embeddings are sealed under the original key.
+    func test_selfCheckRejectsWrongKey() async throws {
+        let homeClickID = UUID()
+        let ctx = try await makeClickContext(clickID: homeClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(homeClickID, forAccount: ctx.accountID)
+
+        let p = person(name: "Wren", embeddingCount: 2)
+        _ = try await EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: MockPersonApi(), optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
+            .write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[homeClickID] = [p.id]
+
+        // Replace the vault wrap with a wrap of a DIFFERENT content key (recovers a key that opens — but
+        // opens nothing, because the embeddings are sealed under the ORIGINAL key). This is the
+        // #337/#472 contamination shape: a recoverable-but-wrong key.
+        let wrongKey = SymmetricKey(size: .bits256)
+        let wrongVaultWrap = try ctx.core.vaultCrypto().wrapContentKeyUnderVault(wrongKey)
+        ctx.api.seedVaultWrap(personID: p.id, base64: wrongVaultWrap.base64EncodedString())
+
+        let enrolApi = StatefulEnrolApi(api: ctx.api)
+        let reenrollApi = ReuseReenrollApi(api: ctx.api)
+        do {
+            _ = try await EnrolmentBackendWriter(
+                crypto: ctx.core, personApi: reenrollApi, optInApi: MockOptInApi(),
+                enrolApi: enrolApi, homeClick: stamp)
+                .write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v2")
+            XCTFail("expected ContentKeyDoesNotOpenError from the write-time self-check (#496 part D)")
+        } catch let error as EnrolmentBackendWriter.ContentKeyDoesNotOpenError {
+            XCTAssertEqual(error.personID, p.id)
+        }
+        XCTAssertTrue(enrolApi.calls.isEmpty, "the self-check fails BEFORE any write")
+        XCTAssertTrue(reenrollApi.reenrollCalls.isEmpty, "the self-check aborts BEFORE the resync clear")
+    }
 }

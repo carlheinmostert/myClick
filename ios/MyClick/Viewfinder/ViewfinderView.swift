@@ -897,6 +897,34 @@ struct ViewfinderView: View {
                     .accessibilityLabel(message)
             }
         }
+        // THE FAIL-LOUD BROKEN-ENROLMENT BANNER (#496 part E). A FOURTH, separate, non-blocking, CLICK-NAMED
+        // capsule shown when one or more of the photographer's Clicks held the key here but their people
+        // won't decrypt — the reinstall re-enrolment orphan, where the breakage is otherwise MASKED because
+        // the same person is still recognised via the family Click. A DIFFERENT case + fix from the D banner
+        // above (whole-Click "no key," re-join/re-admit) and the #457 banner (masked per-person miss): here
+        // the device HOLDS the key, the named Click's enrolment is stale, and the fix is "re-enrol."
+        // INDEPENDENT of the fail-closed `nudge`. Same capsule styling; offset ONE MORE line down so it
+        // never overlaps the others. `.allowsHitTesting(false)`; hidden in review.
+        .overlay(alignment: .top) {
+            if !model.showReview, let message = model.brokenEnrolmentBanner {
+                Text(message)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(.black.opacity(0.62), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 1))
+                    .padding(.horizontal, 24)
+                    // Sit below the transient banner (+64), the #457 banner (+56), and the D banner (+56):
+                    // when all four show, this is the fourth line down. Each prior banner adds its own clearance.
+                    .padding(.top, (nudge.style == .banner ? 64 : 8)
+                             + (model.undecryptableBanner != nil ? 56 : 0)
+                             + (model.orphanedClickBanner != nil ? 56 : 0))
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+                    .accessibilityLabel(message)
+            }
+        }
         // (The old standalone contributing-Clicks report chip lived here. Clicks UX wave 2 merged it into
         // the Clicks PILL + dropdown in the nav cluster above: the pill shows the contributing COUNT and
         // its dropdown lists each contributing Click. One control, no overflow into the nav buttons.)
@@ -917,6 +945,9 @@ struct ViewfinderView: View {
         // The fail-loud orphaned-Click banner (ADR-0019 Option D, #495) also changes independently, so it
         // gets its own animation key — same easeInOut as the other two banners.
         .animation(.easeInOut(duration: 0.25), value: model.orphanedClickBanner)
+        // The fail-loud broken-enrolment banner (#496 part E) also changes independently — its own
+        // animation key, same easeInOut as the other three banners.
+        .animation(.easeInOut(duration: 0.25), value: model.brokenEnrolmentBanner)
         // The soft-gate card's CTA destinations (Slice 4), driven separately from the nav-chip links so
         // the card can push without touching them. People is wired EXACTLY like the People chip (same
         // store, pipeline, and async refresh-on-change); SignIn binds the shared session. A successful

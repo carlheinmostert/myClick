@@ -280,6 +280,89 @@ final class CryptoCore {
             personID: personID, fromClick: clickID, identity: identityKey)
     }
 
+    /// Recover an OWNED person's content key — STRICT, VAULT-ONLY, fail-loud (#496 rule R-RE3). This is
+    /// the recovery the RE-ENROLMENT WRITE path uses, and it is DELIBERATELY harsher than the lenient
+    /// `recoverOwnedContentKeyVaultFirst` above:
+    ///
+    ///   * NO group-key fallback. A stale / duplicate home Click (#337) must NEVER rescue recovery on the
+    ///     write path — if it did, a re-enrolment could recover the WRONG content key from a duplicate
+    ///     Click's `.group` wrap, mint nothing, and silently leave every peer/school Click's `.group`
+    ///     wrap pointing at a key the freshly-written embeddings are no longer sealed under. The vault
+    ///     wrap is the ONE canonical, home-Click-independent source, so it is the only one consulted here.
+    ///   * NO `try?`-swallowing. A transport error on the vault-wrap read PROPAGATES (the write must abort,
+    ///     never proceed blind), and a wrap that is present but will NOT open THROWS `ContentKeyDoesNotOpenError`
+    ///     (a recovered-but-wrong key is a hard fault, not a fall-through).
+    ///
+    /// Returns:
+    ///   * the recovered content key when the person has a vault wrap that opens — the ALREADY-ENROLLED
+    ///     case the writer routes through the resync (key-reuse) shape;
+    ///   * `nil` when the vault wrap is genuinely ABSENT (no row on the server) — the writer then probes
+    ///     for server embeddings to distinguish a true first-enrolment (mint) from the legacy-defect case
+    ///     (abort).
+    ///
+    /// FAIL LOUD: throws `notBootstrapped` if the identity/vault key isn't established (never a fresh key).
+    func recoverOwnedContentKeyVaultFirstStrict(personID: UUID) async throws -> SymmetricKey? {
+        guard identityKey != nil else { throw CryptoCoreError.notBootstrapped }
+        // NOT `try?`: a transport error must propagate so the write aborts rather than proceeding blind
+        // (R-RE3 — no silent fallback on the write path).
+        let wrap = try await storagePort.fetchMyPersonVaultWrap(personID: personID)
+        // Genuinely absent (no vault wrap row on the server) → nil; the caller decides mint-vs-abort by
+        // probing for existing server embeddings.
+        guard let wrap else { return nil }
+        // NOT `try?`: a present-but-won't-open wrap (wrong / tampered / cross-account) is a hard fault.
+        // The vault unwrap is authenticated (AES-GCM), so a key that doesn't belong throws — surface it.
+        do {
+            return try vaultCrypto().unwrapContentKeyFromVault(wrap)
+        } catch {
+            throw ContentKeyUnrecoverableError(personID: personID)
+        }
+    }
+
+    /// Verify a RECOVERED content key actually OPENS at least one of the person's CURRENT server embedding
+    /// ciphertexts (#496 part D — the write-time self-check). The structural #496 guarantee is R-RE1 (never
+    /// re-mint on re-enrolment); THIS check guards recovery-CORRECTNESS — it catches a content key recovered
+    /// from #337/#472-contaminated state that would not open the embeddings we are about to leave in place.
+    /// If the recovered key opens no slot, the re-enrolment write must abort (the writer throws
+    /// `ContentKeyDoesNotOpenError`) rather than re-store embeddings under a key the existing wraps don't match.
+    ///
+    /// Reuses the SAME roster-ciphertext read `recoverContentKey` walks (`fetchRosterCiphertext` for the
+    /// person's home Click), but OPENS an embedding ciphertext with the recovered content key rather than
+    /// recovering the key — a direct "does this key actually decrypt this person's stored face?" probe.
+    /// Returns true iff `BlobCrypto.open` succeeds for ≥1 of the person's slots under the recovered key.
+    ///
+    /// FAIL LOUD: throws `notBootstrapped` if the identity key isn't established. Privacy: logs only the
+    /// personID + slot count, never key or template bytes.
+    func verifyContentKeyOpensExistingEmbedding(personID: UUID, inClick clickID: UUID, contentKey: SymmetricKey) async throws -> Bool {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        _ = identityKey   // bootstrap gate; the read below is membership-gated server-side.
+        let rows = try await storagePort.fetchRosterCiphertext(clickID: clickID)
+        var checked = 0
+        for row in rows where row.personID == personID {
+            checked += 1
+            if (try? BlobCrypto.open(row.embeddingCiphertext, with: contentKey)) != nil {
+                return true   // ≥1 slot opens under the recovered key — the key is correct for this person.
+            }
+        }
+        AuthDiagnostics.log.info(
+            "content-key self-check: 0/\(checked, privacy: .public) embedding slots opened for person \(personID, privacy: .public)")
+        return false
+    }
+
+    /// Does this person have ANY embedding ciphertexts on the server (within the given home Click's
+    /// roster scope)? — the legacy-mint-hole probe (#496 part A). When the vault wrap is genuinely
+    /// ABSENT, the writer must distinguish a true FIRST enrolment (no embeddings → mint) from the
+    /// legacy/defect case (embeddings present but no recoverable vault wrap → ABORT, never mint over
+    /// existing embeddings — that would re-orphan every peer/school Click). Reuses the SAME membership-
+    /// gated roster-ciphertext read as the self-check; returns true iff ≥1 slot exists for `personID`.
+    ///
+    /// FAIL LOUD: throws `notBootstrapped` if the identity key isn't established, and propagates any
+    /// transport error from the read (the writer must not mint on an unknowable server state).
+    func hasServerEmbeddings(personID: UUID, inClick clickID: UUID) async throws -> Bool {
+        guard identityKey != nil else { throw CryptoCoreError.notBootstrapped }
+        let rows = try await storagePort.fetchRosterCiphertext(clickID: clickID)
+        return rows.contains { $0.personID == personID }
+    }
+
     /// The newest Click group-key version this account currently holds for `clickID`, or `nil`
     /// when it holds none (PROTOCOL.md §7.3). Recovers the held versions with the account's own
     /// bootstrapped identity key — the private half performs the ECDH on the Secure Enclave —
@@ -759,12 +842,17 @@ final class CryptoCore {
         modelVersion: String,
         clearStaleSlots: () async throws -> Void
     ) async throws {
-        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
-        // 1. Recover the person's EXISTING content key from the Click roster (the same value the
-        //    vault wrap holds — "one embedding, many locks"). Never re-minted. MUST run while the
-        //    embedding rows still exist, so it happens before the clear below.
-        let contentKey = try await groupKeyService().recoverContentKey(
-            personID: personID, fromClick: clickID, identity: identityKey)
+        guard identityKey != nil else { throw CryptoCoreError.notBootstrapped }
+        // 1. Recover the person's EXISTING content key — VAULT-FIRST (#496 part C; the #472 fix). This
+        //    path is now LOAD-BEARING because the re-enrolment writer reuses `resyncOwnedPerson` for the
+        //    already-enrolled re-write (#496 part A): recovering vault-first makes it robust to the #337
+        //    stale/duplicate-home-Click vector — the vault wrap is the canonical, home-Click-independent
+        //    source of the SAME content key ("one embedding, many locks"). A stale home Click's `.group`
+        //    wrap can no longer slip a different key into the re-store. (It still falls back to the
+        //    home-Click group recovery for the legitimate vault-wrap-absent case, so the existing
+        //    look-mutation callers are strictly more robust than before, never less.) Never re-minted.
+        //    MUST run while the embedding rows still exist, so it happens before the clear below.
+        let contentKey = try await recoverOwnedContentKeyVaultFirst(personID: personID, homeClick: clickID)
         // 2. Re-seal the new template set under that same content key. The vault + group wraps are
         //    untouched and still open these ciphertexts.
         let ciphertexts = try vaultCrypto().resealTemplateSet(templates, under: contentKey)
@@ -932,6 +1020,13 @@ final class CryptoCore {
     /// key — there is nothing to distribute. Surfaced loudly so the admit orchestration aborts
     /// before flipping the membership active (no keyless member, §6.2).
     struct NoCurrentGroupKeyError: Error, Equatable { let clickID: UUID }
+
+    /// Raised (#496 part B / R-RE3) when an owned person's vault `content_key_wrap` IS present on the
+    /// server but will NOT open with this account's vault key — wrong / tampered / cross-account. On the
+    /// re-enrolment write path this is a HARD fault: the write aborts rather than silently falling through
+    /// to a group-key path that could recover a different (wrong) key. Distinct from a GENUINELY ABSENT
+    /// vault wrap (which `recoverOwnedContentKeyVaultFirstStrict` returns as `nil`, the mint-vs-abort fork).
+    struct ContentKeyUnrecoverableError: Error, Equatable { let personID: UUID }
 
     enum CryptoCoreError: Error, Equatable {
         case notBootstrapped

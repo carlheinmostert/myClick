@@ -333,6 +333,137 @@ final class CryptoCoreTests: XCTestCase {
         }
     }
 
+    // MARK: - #496: strict vault-only recovery + write-time self-check + has-server-embeddings probe
+
+    /// `recoverOwnedContentKeyVaultFirstStrict` returns the canonical content key when a vault wrap exists
+    /// and opens — the already-enrolled REUSE case (#496 R-RE3). The key it returns is the IDENTICAL content
+    /// key the vault wrap holds (never re-minted).
+    func test_strictRecovery_returnsKey_whenVaultWrapOpens() async throws {
+        let api = StatefulKeyDistributionApi()
+        let (core, idStore, vaultStore) = makeCore(api: api)
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        let personID = UUID()
+        try await core.enrolOwnedPerson(personID: personID, templates: [Data("FACE".utf8)], modelVersion: "mfn-v1")
+        let recovered = try await core.recoverOwnedContentKeyVaultFirstStrict(personID: personID)
+        let expected = try core.vaultCrypto().unwrapContentKeyFromVault(
+            try await firstVaultWrap(api: api, personID: personID))
+        XCTAssertNotNil(recovered)
+        XCTAssertEqual(recovered, expected, "strict recovery returns the canonical (vault-held) content key")
+    }
+
+    /// A genuinely ABSENT vault wrap returns `nil` (the mint-vs-abort fork) — NOT a throw — and crucially
+    /// does NOT consult the group-key path even when a home-Click group wrap could recover a key (#496 R-RE3:
+    /// no group fallback on the strict write path).
+    func test_strictRecovery_returnsNil_whenVaultWrapAbsent_noGroupFallback() async throws {
+        let api = StatefulKeyDistributionApi()
+        let (core, idStore, vaultStore) = makeCore(api: api)
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        // Enrol + opt into a home Click this account holds the key for (a real group wrap exists), then drop
+        // the vault wrap. The LENIENT recovery would group-fallback; the STRICT one must NOT — it returns nil.
+        let personID = UUID()
+        try await core.enrolOwnedPerson(personID: personID, templates: [Data("FACE".utf8)], modelVersion: "mfn-v1")
+        let vaultWrap = try await firstVaultWrap(api: api, personID: personID)
+        let selfAccountID = UUID()
+        api.currentAccountID = selfAccountID
+        let homeClickID = UUID()
+        let groupKey = GroupKey.generate()
+        let v1 = try await core.groupKeyService().createAndDistribute(
+            clickID: homeClickID, groupKey: groupKey, members: [(selfAccountID, try core.ownIdentityPublicKey())])
+        api.optins[homeClickID] = [personID]
+        try await core.optInOwnedPerson(
+            personID: personID, vaultWrappedContentKey: vaultWrap,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: groupKey, version: v1.version))
+        api.clearVaultWrap(personID: personID)
+
+        let recovered = try await core.recoverOwnedContentKeyVaultFirstStrict(personID: personID)
+        XCTAssertNil(recovered, "strict recovery returns nil for an absent vault wrap — NO group fallback (R-RE3)")
+    }
+
+    /// A vault wrap PRESENT but corrupt (won't open) THROWS `ContentKeyUnrecoverableError` — a hard fault,
+    /// never a fall-through (#496 R-RE3).
+    func test_strictRecovery_throws_whenVaultWrapWontOpen() async throws {
+        let api = StatefulKeyDistributionApi()
+        let (core, idStore, vaultStore) = makeCore(api: api)
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        let personID = UUID()
+        try await core.enrolOwnedPerson(personID: personID, templates: [Data("FACE".utf8)], modelVersion: "mfn-v1")
+        api.seedCorruptVaultWrap(personID: personID, garbageBase64: Data("garbage".utf8).base64EncodedString())
+        do {
+            _ = try await core.recoverOwnedContentKeyVaultFirstStrict(personID: personID)
+            XCTFail("expected ContentKeyUnrecoverableError for a present-but-won't-open vault wrap")
+        } catch let error as CryptoCore.ContentKeyUnrecoverableError {
+            XCTAssertEqual(error.personID, personID)
+        }
+    }
+
+    /// The write-time self-check (#496 part D): the RECOVERED key opens ≥1 of the person's embeddings → true;
+    /// a WRONG key opens none → false (the abort signal). Drives the writer's `ContentKeyDoesNotOpenError`.
+    func test_selfCheck_trueForRightKey_falseForWrong() async throws {
+        let api = StatefulKeyDistributionApi()
+        let (core, idStore, vaultStore) = makeCore(api: api)
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        // Enrol + opt into a home Click this account holds, so `fetchRosterCiphertext` returns the embeddings.
+        let personID = UUID()
+        try await core.enrolOwnedPerson(personID: personID, templates: [Data("FACE-0".utf8), Data("FACE-1".utf8)], modelVersion: "mfn-v1")
+        let vaultWrap = try await firstVaultWrap(api: api, personID: personID)
+        let selfAccountID = UUID()
+        api.currentAccountID = selfAccountID
+        let homeClickID = UUID()
+        let groupKey = GroupKey.generate()
+        let v1 = try await core.groupKeyService().createAndDistribute(
+            clickID: homeClickID, groupKey: groupKey, members: [(selfAccountID, try core.ownIdentityPublicKey())])
+        api.optins[homeClickID] = [personID]
+        try await core.optInOwnedPerson(
+            personID: personID, vaultWrappedContentKey: vaultWrap,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: groupKey, version: v1.version))
+
+        let rightKey = try core.vaultCrypto().unwrapContentKeyFromVault(vaultWrap)
+        let opensRight = try await core.verifyContentKeyOpensExistingEmbedding(
+            personID: personID, inClick: homeClickID, contentKey: rightKey)
+        XCTAssertTrue(opensRight, "the canonical content key opens the person's embeddings")
+
+        let wrongKey = SymmetricKey(size: .bits256)
+        let opensWrong = try await core.verifyContentKeyOpensExistingEmbedding(
+            personID: personID, inClick: homeClickID, contentKey: wrongKey)
+        XCTAssertFalse(opensWrong, "a wrong content key opens none of the embeddings (the abort signal)")
+    }
+
+    /// The has-server-embeddings probe (#496 part A): true once the person is opted into a Click this
+    /// account holds the key for (embeddings on the wire); false for a never-seen person.
+    func test_hasServerEmbeddings_trueAfterOptIn_falseForUnknown() async throws {
+        let api = StatefulKeyDistributionApi()
+        let (core, idStore, vaultStore) = makeCore(api: api)
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        _ = try core.bootstrap()
+
+        let personID = UUID()
+        try await core.enrolOwnedPerson(personID: personID, templates: [Data("FACE".utf8)], modelVersion: "mfn-v1")
+        let vaultWrap = try await firstVaultWrap(api: api, personID: personID)
+        let selfAccountID = UUID()
+        api.currentAccountID = selfAccountID
+        let homeClickID = UUID()
+        let groupKey = GroupKey.generate()
+        let v1 = try await core.groupKeyService().createAndDistribute(
+            clickID: homeClickID, groupKey: groupKey, members: [(selfAccountID, try core.ownIdentityPublicKey())])
+        api.optins[homeClickID] = [personID]
+        try await core.optInOwnedPerson(
+            personID: personID, vaultWrappedContentKey: vaultWrap,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: groupKey, version: v1.version))
+
+        let hasIt = try await core.hasServerEmbeddings(personID: personID, inClick: homeClickID)
+        XCTAssertTrue(hasIt, "an opted-in person has server embeddings")
+        let unknown = try await core.hasServerEmbeddings(personID: UUID(), inClick: homeClickID)
+        XCTAssertFalse(unknown, "a never-seen person has no server embeddings")
+    }
+
     /// The owner can read their whole template set back through the single vault wrap.
     func test_ownerCanDecryptWholeSet_throughTheVault() async throws {
         let mock = MockKeyDistributionApi()

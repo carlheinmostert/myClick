@@ -269,20 +269,45 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
     func fetchAccountPubkey(accountID: UUID) async throws -> String? { pubkeys[accountID] }
     var pubkeys: [UUID: String] = [:]
 
+    /// A transport error to throw on the NEXT `fetchMyPersonVaultWrap` read — models a network fault so a
+    /// test can prove the STRICT write-path recovery PROPAGATES it (R-RE3, #496) rather than swallowing it.
+    /// Consumed on the read (reset to nil after firing once), so a single primed error doesn't poison later
+    /// reads in the same test. Set per test.
+    var vaultWrapReadError: Error?
+
     /// Model `fetch_my_person_vault_wrap` (0029): the owner-private vault wrap recorded at
     /// `putContentKeyWraps`, returned as base64 (or nil when none). The real RPC is is_guardian-gated;
     /// this double trusts the caller is the owner (the same simplification the other fetches make for
-    /// `currentAccountID`), since the vault-recovery tests drive it as the owner.
-    func fetchMyPersonVaultWrap(personID: UUID) async throws -> String? { vaultWraps[personID] }
+    /// `currentAccountID`), since the vault-recovery tests drive it as the owner. If a `vaultWrapReadError`
+    /// is primed it is thrown ONCE (the transport-fault path the strict #496 recovery must propagate).
+    func fetchMyPersonVaultWrap(personID: UUID) async throws -> String? {
+        if let error = vaultWrapReadError { vaultWrapReadError = nil; throw error }
+        return vaultWraps[personID]
+    }
 
     /// Test mutator: drop a person's vault wrap, to simulate the "vault wrap somehow absent" fallback
     /// branch (the recovery must then fall back to the home-Click group-key path).
     func clearVaultWrap(personID: UUID) { vaultWraps[personID] = nil }
 
+    /// Test mutator (#496): seed a person's vault wrap directly to a given base64 — used to install a wrap
+    /// of a DIFFERENT (wrong) content key so the write-time self-check can reject a recoverable-but-wrong key.
+    func seedVaultWrap(personID: UUID, base64: String) { vaultWraps[personID] = base64 }
+
+    /// Test mutator (#496): seed a CORRUPT vault wrap — opaque bytes that are NOT a valid wrap of the
+    /// person's content key under the vault key. The strict #496 recovery must THROW
+    /// `ContentKeyUnrecoverableError` on a present-but-won't-open wrap (R-RE3), aborting the write.
+    func seedCorruptVaultWrap(personID: UUID, garbageBase64: String) { vaultWraps[personID] = garbageBase64 }
+
     /// Test accessor: the owner-private vault wrap stored for a person (base64). The owner
     /// can fetch their own person's vault wrap back; family-6 has no group-less roster fetch,
     /// so the test reads it through the recorded state.
     func vaultWrapBase64(personID: UUID) -> String? { vaultWraps[personID] }
+
+    /// Test accessor (#496): the `.group` content-key wrap stored for `(personID, versionID)` (base64), so a
+    /// test can prove a re-enrolment left a peer Click's wrap UNTOUCHED (the content key never changed).
+    func groupContentWrapBase64(personID: UUID, versionID: UUID) -> String? {
+        groupContentWraps[PersonVersion(personID: personID, versionID: versionID)]
+    }
 
     // MARK: - Helpers
 

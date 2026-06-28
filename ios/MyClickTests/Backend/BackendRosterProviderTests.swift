@@ -575,6 +575,67 @@ final class BackendRosterProviderTests: XCTestCase {
                       "nobody opted in (empty rows) is the legitimate case, never flagged orphaned (ADR-0019 D)")
     }
 
+    // MARK: - (2d) fail-loud: masking-gap "broken Click" surfaced even when MASKED via the family Click (#496 E)
+
+    /// THE #496 MASKING-GAP TEST. A person is BROKEN in a peer Click (held the key, but won't decrypt there)
+    /// yet RECOGNISED via the FAMILY Click (decrypts cleanly). The #457 `undecryptablePersonIDs` SUBTRACTS
+    /// the merged roster, so it would NOT flag her (she's recognised) — that is exactly the masking gap #496
+    /// closes. The new `brokenEnrolmentClickIDs` is NOT subtracted, so the broken PEER Click IS flagged, with
+    /// its NAME resolved on-device, even though recognition is fully `.ready`.
+    func test_brokenPeerClickSurfacedEvenWhenRecognisedViaFamily() async {
+        let familyClick = UUID(), peerClick = UUID()
+        let person = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(decrypted: [
+                // The family Click recognises her cleanly.
+                familyClick: .success(DecryptedRoster(roster: [person: [blob(seed: 1)]])),
+                // The peer/school Click HELD the key but her enrolment won't decrypt there (the #496 orphan).
+                peerClick: .success(DecryptedRoster(roster: [:], undecryptablePersonIDs: [person])),
+            ]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(familyClick, name: "My family"),
+                                         clickRow(peerClick, name: "Greenfield 3B")]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [person: "Mila"]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+        // Recognition is live (she's recognised via family) — #496 surfacing never blocks survivors.
+        guard case .ready = snapshot.outcome else { return XCTFail("expected .ready, got \(snapshot.outcome)") }
+        XCTAssertEqual(snapshot.roster.map(\.id), [person], "she is still recognised via the family Click")
+        // #457 would NOT flag her (subtracted by the merged roster) — proving the masking gap exists.
+        XCTAssertTrue(snapshot.undecryptablePersonIDs.isEmpty,
+                      "#457 subtracts the recognised person — that is the masking gap #496 closes")
+        // #496: the broken PEER Click IS flagged, NAMED, even though she's recognised elsewhere.
+        XCTAssertEqual(snapshot.brokenEnrolmentClickIDs, [peerClick],
+                       "the broken peer Click is surfaced even when the person is masked-recognised via family (#496)")
+        XCTAssertEqual(snapshot.brokenEnrolmentClickNames, ["Greenfield 3B"],
+                       "the broken Click's name is resolved on-device for the banner copy (#496)")
+    }
+
+    /// A healthy-ONLY roster carries an EMPTY `brokenEnrolmentClickIDs` / names.
+    func test_brokenEnrolment_healthyOnly_isEmpty() async {
+        let click = UUID(), person = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(decrypted: [
+                click: .success(DecryptedRoster(roster: [person: [blob(seed: 1)]])),
+            ]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(click, name: "Greenfield 3B")]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [person: "Mila"]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+        guard case .ready = snapshot.outcome else { return XCTFail("expected .ready, got \(snapshot.outcome)") }
+        XCTAssertTrue(snapshot.brokenEnrolmentClickIDs.isEmpty, "no broken Click ⇒ empty set (#496)")
+        XCTAssertTrue(snapshot.brokenEnrolmentClickNames.isEmpty, "no broken Click ⇒ empty names (#496)")
+    }
+
     /// CAPTURE ELIGIBILITY BY ACL (migration 0026 / ADR-0012): a `.peer` Click with `canCapture: true`
     /// and `state: .active` is capture-ELIGIBLE by its symmetric ACL — decoupled from the deferred
     /// billing licence — so it CONTRIBUTES to the recognition union. This locks in the fix for the

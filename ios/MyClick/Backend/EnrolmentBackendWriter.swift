@@ -207,6 +207,20 @@ actor EnrolmentBackendWriter {
     /// always opts into the HOME Click — recognition's premises-scoped union is a separate concern.)
     struct NoHomeClickError: Error { let accountID: UUID }
 
+    /// Raised (#496) when the re-enrolment write recovered the person's existing content key but that key
+    /// opens NONE of the person's current server embeddings (the write-time self-check, part D, failed).
+    /// This is recovery-contamination (#337/#472): the recovered key would not match the embeddings we are
+    /// about to leave in place, so the re-store must ABORT rather than corrupt the roster. Distinct from a
+    /// genuinely unrecoverable key (`ContentKeyUnrecoverableError`).
+    struct ContentKeyDoesNotOpenError: Error, Equatable { let personID: UUID }
+
+    /// Raised (#496 — the adversary's legacy-mint-hole correction) when an owned person has NO recoverable
+    /// vault `content_key_wrap` yet DOES have server embeddings already. Minting a FRESH content key over
+    /// existing embeddings would re-orphan every peer/school Click's `.group` wrap (the exact #496 defect),
+    /// so the write aborts fail-loud instead. The ONLY legitimate mint is a never-before-seen person (no
+    /// vault wrap AND no server embeddings).
+    struct ContentKeyUnrecoverableError: Error, Equatable { let personID: UUID }
+
     /// The outcome of a `write`: the canonical person id (== the client-supplied `person.id`,
     /// since the phone owns the id — there is nothing to reconcile), and whether THIS call
     /// actually performed the backend write (vs short-circuited because the person was already
@@ -250,7 +264,68 @@ actor EnrolmentBackendWriter {
             throw NoHomeClickError(accountID: accountID)
         }
 
-        // ============================ COMPUTE ALL CRYPTO IN MEMORY ============================
+        // ===================== #496: BRANCH ON ALREADY-ENROLLED (REUSE, NEVER RE-MINT) ====================
+        // The structural #496 fix (rule R-RE1: one content key per person, recovered vault-first, NEVER
+        // re-minted on a re-enrolment). A re-enrolment after a reinstall MUST NOT mint a fresh content key
+        // and re-wrap it into only the home Click — that orphans every peer/school Click's `.group` wrap
+        // (the original bug). So before deciding mint-vs-reuse we STRICTLY recover the canonical content key
+        // from the account's vault wrap (R-RE3: vault-only, fail-loud, NO group-key fallback — a stale /
+        // duplicate home Click (#337) must not rescue recovery and feed a wrong key into the re-store).
+        //
+        //   * key recovered  → ALREADY ENROLLED → route through the RESYNC shape under that recovered key
+        //                       (touches ONLY embedding ciphertexts: no wraps, no opt-ins — so every peer /
+        //                       school Click's wrap stays valid BY CONSTRUCTION, the key never changed).
+        //   * key == nil     → vault wrap genuinely absent → first-enrolment ONLY IF the person has NO
+        //                       server embeddings (mint); if absent BUT embeddings exist (legacy/defect),
+        //                       ABORT fail-loud (never mint over existing embeddings — that re-orphans peers).
+        //
+        // A present-but-won't-open vault wrap throws `ContentKeyUnrecoverableError` from the strict recover
+        // (a hard fault), so it never reaches either branch.
+        let recoveredContentKey = try await crypto.recoverOwnedContentKeyVaultFirstStrict(personID: personID)
+
+        if let contentKey = recoveredContentKey {
+            // -------------------- ALREADY ENROLLED → REUSE (resync shape) --------------------
+            // Write-time self-check FIRST (#496 part D): the recovered key MUST open at least one of the
+            // person's current server embeddings. If it opens none, recovery is contaminated (#337/#472) —
+            // abort BEFORE writing rather than re-store ciphertexts under a key the existing wraps don't
+            // match. Guards recovery-correctness; the #496 structural guarantee is R-RE1 (never re-mint).
+            let opens = try await crypto.verifyContentKeyOpensExistingEmbedding(
+                personID: personID, inClick: clickID, contentKey: contentKey)
+            guard opens else { throw ContentKeyDoesNotOpenError(personID: personID) }
+
+            // Re-sync the CURRENT template set under the SAME (recovered) content key: clear the stale
+            // slots (reenroll_person) and re-store the fresh ciphertexts (store_embedding), re-sealed
+            // under the existing key. NO content key is minted, NO wrap is re-written, NO opt-in is
+            // touched — so the home Click AND every peer/school Click keep opening this person's
+            // embeddings (R-RE1 "one content key per person, never re-minted"). The plaintext templates
+            // are zeroed inside `resyncOwnedPerson`'s own `defer` (§4.6), so they never linger here.
+            var templates: [Data] = person.embeddings.map(\.blob)
+            defer {
+                for i in templates.indices { templates[i].resetBytes(in: 0..<templates[i].count) }
+                onTemplatesZeroed?(templates)
+                templates.removeAll(keepingCapacity: false)
+            }
+            try await crypto.resyncOwnedPerson(
+                personID: personID,
+                inClick: clickID,
+                templates: templates,
+                modelVersion: modelVersion,
+                clearStaleSlots: { try await self.personApi.reenroll(personID: personID) })
+
+            writtenPersonIDs.insert(personID)
+            return Result(serverPersonID: personID, newlyWritten: true)
+        }
+
+        // -------------------- VAULT WRAP ABSENT → MINT (first enrolment) OR ABORT (legacy hole) --------------------
+        // The legacy-mint-hole correction (#496): a vault wrap can be genuinely absent for TWO reasons — a
+        // never-before-seen person (the legitimate FIRST enrolment, mint), OR a legacy/defect row that has
+        // embeddings on the server but no recoverable vault wrap. Minting a fresh key in the SECOND case
+        // would re-orphan every peer/school Click (the exact #496 defect), so probe the server FIRST and
+        // ABORT fail-loud if embeddings already exist — only a truly empty person mints.
+        let alreadyHasEmbeddings = try await crypto.hasServerEmbeddings(personID: personID, inClick: clickID)
+        guard !alreadyHasEmbeddings else { throw ContentKeyUnrecoverableError(personID: personID) }
+
+        // ============================ COMPUTE ALL CRYPTO IN MEMORY (FIRST ENROLMENT) ============================
         // The whole point of atomic enrolment: nothing is sent to the backend until EVERY piece the
         // single `enrol_person` RPC needs has been computed locally. A failure in any of these steps
         // (a seal error, a missing held group key, a vault-wrap that won't open) throws BEFORE the
@@ -267,7 +342,9 @@ actor EnrolmentBackendWriter {
         //    read the name + age; the server, neither). The local model carries no age band today,
         //    so the default `.unknown` is sealed — but the path is uniform: even `.unknown` goes up
         //    as ciphertext, never a plaintext enum. FAIL-LOUD: a seal error throws and aborts the
-        //    write before anything is sent; never a plaintext field.
+        //    write before anything is sent; never a plaintext field. This is the ONLY place a fresh
+        //    content key is minted, and ONLY for a person with no vault wrap AND no server embeddings
+        //    (R-RE1 — a re-enrolment NEVER reaches here; it took the reuse branch above).
         let displayName = person.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let sealed = try crypto.sealEnrolment(
             templates: templates,
@@ -456,6 +533,70 @@ actor EnrolmentBackendWriter {
                 "biometric re-sync failed for person \(personID, privacy: .public): \(error.localizedDescription, privacy: .private)")
         }
     }
+
+    // MARK: - repairClickEnrolment — heal an ALREADY-broken Click's content-key wrap (#496 part F, DEBUG)
+
+    #if DEBUG
+    /// The outcome of a repair pass over one Click: per-person, what happened. DEBUG-only.
+    struct RepairOutcome: Equatable {
+        var repaired: [UUID] = []     // persons whose `.group` wrap was re-sealed under the current key
+        var skipped: [UUID] = []      // persons not opted into the target Click (nothing to repair)
+        var failed: [UUID] = []       // persons whose recover/wrap threw (logged; the pass continues)
+    }
+
+    /// DEBUG-ONLY (#496 part F): heal an ALREADY-broken Click — re-seal each of the account's biometrically-
+    /// opted-in persons' `content_key_wrap` for `targetClickID` under the Click's CURRENT group-key version,
+    /// using the CORRECTED recover+wrap pair (the adversary's correction):
+    ///
+    ///   1. `recoverOwnedContentKey(personID:, fromFamilyClick: homeClickID)` — already vault-first / #472-
+    ///      hardened; returns the canonical content key (NEVER re-minted).
+    ///   2. `wrapRecoveredContentKey(personID:, contentKey:, intoGroupKeyVersion:)` — upserts the `.group`
+    ///      wrap idempotently under the target Click's held version.
+    ///
+    /// This is the manual heal for devices that were already orphaned by the #496 defect BEFORE the structural
+    /// fix landed (the structural fix prevents NEW orphans; this repairs OLD ones). It does NOT use
+    /// `optInOwnedPerson` (that takes vault-wrap BYTES, not a recovered key — the adversary's correction).
+    ///
+    /// Targets one Click (e.g. MostertVille, 844b0f51) by iterating the account's OWN persons
+    /// (`fetch_my_persons`, guardianship-gated). FAIL-SOFT per person (one failure is logged and the pass
+    /// continues); throws only for a precondition that makes the whole pass impossible (no home Click, no held
+    /// group key for the target Click). Privacy: logs ids + counts only, never key/template bytes.
+    @discardableResult
+    func repairClickEnrolment(targetClickID: UUID, accountID: UUID) async throws -> RepairOutcome {
+        guard let homeClickID = homeClick.homeClickID(forAccount: accountID) else {
+            throw NoHomeClickError(accountID: accountID)
+        }
+        // The current held group-key version for the TARGET Click — what we re-wrap each content key under.
+        // FAIL LOUD if the account holds none (it can't re-seal under a key it doesn't hold).
+        guard let targetVersion = try await crypto.heldGroupKeyVersion(forClick: targetClickID) else {
+            throw NoHeldGroupKeyError(clickID: targetClickID)
+        }
+
+        var outcome = RepairOutcome()
+        let persons = try await myPersonsApi.fetchMyPersons()
+        for person in persons {
+            let personID = person.personID
+            do {
+                // Recover the canonical content key (vault-first, #472-hardened) from the HOME Click. Never
+                // re-minted — this is the SAME content key the embeddings are sealed under.
+                let contentKey = try await crypto.recoverOwnedContentKey(
+                    personID: personID, fromFamilyClick: homeClickID)
+                // Re-seal (.group wrap) under the TARGET Click's current version — idempotent upsert.
+                try await crypto.wrapRecoveredContentKey(
+                    personID: personID, contentKey: contentKey, intoGroupKeyVersion: targetVersion)
+                outcome.repaired.append(personID)
+            } catch {
+                // One person's recover/wrap failure must not stop the others — log privately and continue.
+                outcome.failed.append(personID)
+                AuthDiagnostics.log.error(
+                    "#496 repair failed for person \(personID, privacy: .public) in Click \(targetClickID, privacy: .public): \(error.localizedDescription, privacy: .private)")
+            }
+        }
+        AuthDiagnostics.log.info(
+            "#496 repair of Click \(targetClickID, privacy: .public): repaired \(outcome.repaired.count, privacy: .public), failed \(outcome.failed.count, privacy: .public)")
+        return outcome
+    }
+    #endif
 
     // MARK: - backfillLegacyPersonNames — self-healing legacy person-name backfill (migration 0020)
 

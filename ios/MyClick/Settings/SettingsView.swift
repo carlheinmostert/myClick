@@ -79,6 +79,10 @@ struct SettingsView: View {
     @State private var breakdownLines: [(name: String, mb: Double)] = []
     /// false = showing the at-peak breakdown (matches the peak number); true = showing a live walk of now.
     @State private var breakdownIsLive = false
+
+    /// Outcome of the most recent "Repair Click enrolment" run (#496 part F) — a plain sentence
+    /// (repaired N, failed M) or a loud failure reason. `nil` until first run. DEBUG-only.
+    @State private var repairResult: String?
     #endif
     #endif
 
@@ -221,6 +225,18 @@ struct SettingsView: View {
                             .liveFrameStore(viewfinder.liveFrameStore)
                     }
                 devCaption("Mounts the three-surface RING navigation prototype: Stream — Camera — Light Table arranged as a wrapping ring, with the new peanut edge handles (destination icon + notification count). The camera is the real viewfinder; the Light Table is a seeded sample session. The real drag feel and the camera orientation are device-only — the sim can't prove them. Same gate as `-RingNav` at launch.")
+
+                // #496 part F — Repair Click enrolment (heal an already-broken Click). Re-seals each of the
+                // account's biometrically-opted-in persons' content-key wrap for the target Click under the
+                // Click's CURRENT group key, using the corrected recover(vault-first)+wrap pair. Targets
+                // MostertVille (844b0f51) specifically — the Click the #496 defect orphaned. DEBUG-only.
+                Button("Repair Click enrolment (MostertVille)") { repairMostertVille() }
+                if let repairResult {
+                    Text(repairResult)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                devCaption("#496: re-seals each opted-in person's content-key wrap for MostertVille (844b0f51) under its current group key, healing a Click that a pre-fix reinstall orphaned. Recovers the canonical content key vault-first (never re-minted) and upserts the .group wrap idempotently. Needs a signed-in account that holds MostertVille's group key.")
 
                 // Session peak memory (wave-suspend-detect — the measurement instrument). The highest
                 // process `phys_footprint` seen this session, the metric Jetsam scores. The watchdog
@@ -572,6 +588,47 @@ struct SettingsView: View {
     private func showLiveBreakdown() {
         breakdownIsLive = true
         breakdownLines = MemoryWatchdog.shared.currentBreakdown.categories.map { (name: $0.name, mb: $0.mb) }
+    }
+
+    /// The id PREFIX the #496 repair targets — MostertVille (the Click a pre-fix reinstall orphaned). The
+    /// full UUID isn't hardcoded (it lives on the production backend, not in source); instead the repair
+    /// resolves the full id at runtime by prefix-matching the account's own Clicks, so the constant stays
+    /// stable across environments and a copy-paste of the wrong tail can't silently no-op.
+    private static let mostertVilleClickIDPrefix = "844b0f51"
+
+    /// #496 part F: heal MostertVille's content-key wraps. Resolves the full Click id from the account's
+    /// Clicks by prefix, then re-seals each of the account's opted-in persons' `.group` wrap for that Click
+    /// under its current group key, via the writer's DEBUG repair pass. Fail-loud into `repairResult` rather
+    /// than silently. Needs a signed-in account that is a member of MostertVille (holds its group key).
+    private func repairMostertVille() {
+        repairResult = nil
+        guard let accountID = session.accountID else {
+            repairResult = "Sign in first — the repair re-seals YOUR opted-in persons' wraps."
+            return
+        }
+        Task {
+            do {
+                // Resolve MostertVille's full id from the account's Clicks by the known prefix.
+                let myClicks = try await Backend.api.listMyClicks()
+                guard let target = myClicks.first(where: {
+                    $0.clickID.uuidString.lowercased().hasPrefix(Self.mostertVilleClickIDPrefix.lowercased())
+                }) else {
+                    await MainActor.run {
+                        repairResult = "MostertVille (\(Self.mostertVilleClickIDPrefix)…) isn't in your Clicks — sign in as the right account."
+                    }
+                    return
+                }
+                let outcome = try await Backend.enrolmentWriter.repairClickEnrolment(
+                    targetClickID: target.clickID, accountID: accountID)
+                await MainActor.run {
+                    repairResult = "Repaired \(outcome.repaired.count), failed \(outcome.failed.count) of \(outcome.repaired.count + outcome.failed.count + outcome.skipped.count) persons in MostertVille."
+                }
+            } catch {
+                await MainActor.run {
+                    repairResult = "Repair failed: \(error.localizedDescription)"
+                }
+            }
+        }
     }
     #endif
     #endif
