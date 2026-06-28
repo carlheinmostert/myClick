@@ -330,6 +330,17 @@ final class StreamViewModel: ObservableObject {
         }
     }
 
+    /// FULL-FEED WARMING (Stream-speed): decrypt + cache EVERY listed entry (bounded by the limiter, at
+    /// `.utility` priority) so the WHOLE feed — not just the rows scrolled past — lands on disk, and the next
+    /// cold relaunch renders entirely from cache with no network. Cache-first + de-duped, so an
+    /// already-cached entry is cheap (a read, no fetch); the first open warms everything, later opens hit.
+    /// Called by the view AFTER the feed is shown (NOT from `reload`, so the visible rows render first at
+    /// `.userInitiated` and the per-scroll prefetch window stays observable). Server-side thumbnails (part c)
+    /// are the scalable replacement for very large feeds; this warms the full current side for now.
+    func warmEntireFeed() {
+        for e in entries { ensureDecryptedForDisplay(e.id, priority: .utility) }
+    }
+
     /// Logger for the display-cache fail-loud paths (must-fix 2 — a swallowed shred must still be VISIBLE).
     private static let cacheLog = Logger(subsystem: "camera.myclick", category: "stream-display-cache")
 

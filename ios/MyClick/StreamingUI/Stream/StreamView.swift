@@ -80,7 +80,11 @@ struct StreamView: View {
             // must NOT wipe the cache or re-list. `loadIfNeeded` loads exactly once (the first mount);
             // subsequent mounts refresh the entry list in place WITHOUT clearing `decryptedImages` /
             // `displayDecrypting`, so returning to the Stream shows the already-decrypted feed instantly.
-            .task { await model.loadIfNeeded() }
+            // Load the feed (once), then warm the WHOLE feed into the on-disk cache in the background
+            // (bounded, .utility) so a later cold relaunch renders entirely from cache with no network
+            // (Stream-speed full-feed warming). The visible rows already decrypted at .userInitiated render
+            // first; warming trickles in the rest behind them.
+            .task { await model.loadIfNeeded(); model.warmEntireFeed() }
         }
     }
 
