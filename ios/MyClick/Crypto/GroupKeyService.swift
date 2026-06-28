@@ -18,9 +18,18 @@ struct GroupKeyVersionRef: Equatable {
 }
 
 /// The result of distributing or rotating: the new version row's id and its integer stamp.
+///
+/// `newGroupKey` carries the GroupKey material the operation established (create) or freshly minted
+/// (rotate), so a caller can escrow it under the account's vault key (ADR-0019 Option B) without the
+/// service having to load it again. It is OPTIONAL and defaults to `nil` purely for source
+/// compatibility — every existing caller that only reads `versionID`/`version` is unaffected, and a
+/// test double that fabricates a result need not supply a key. The two real producers
+/// (`createAndDistribute`, `rotate`) DO populate it.
 struct DistributedGroupKey: Equatable {
     let versionID: UUID
     let version: Int
+    /// The group-key material this operation established/minted, for vault escrow (ADR-0019 Option B).
+    var newGroupKey: GroupKey? = nil
 }
 
 /// The per-Click group-key ratchet — the composition root for the three roles (PROTOCOL.md
@@ -80,7 +89,7 @@ struct GroupKeyService {
         }
         let versionID = try await storagePort.distributeGroupKey(
             clickID: clickID, version: version, memberWraps: wraps)
-        return DistributedGroupKey(versionID: versionID, version: version)
+        return DistributedGroupKey(versionID: versionID, version: version, newGroupKey: groupKey)
     }
 
     // MARK: - Admin: admit a new member → distribute the CURRENT key (§6.2)
@@ -539,7 +548,10 @@ struct GroupKeyService {
             rewrappedContentKeys: rewrapped,
             nameReseals: GroupNameReSeals(clickNameCiphertext: reSealedClickName, members: reSealedMembers),
             removedAccountID: removedAccountID)
-        return DistributedGroupKey(versionID: versionID, version: newVersion)
+        // Thread the freshly-minted key out so the caller can escrow it under the vault key (ADR-0019
+        // Option B): without this, an escrow-on-rotation would back up a stale version and recovery
+        // would re-wrap the wrong (superseded) key.
+        return DistributedGroupKey(versionID: versionID, version: newVersion, newGroupKey: newKey)
     }
 
     private struct ContentKeyCacheKey: Hashable {

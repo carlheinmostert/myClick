@@ -778,6 +778,34 @@ struct FetchClickParams: Encodable, Sendable {
 
 // MARK: - Family 6 row types (table-returning fetch RPCs)
 
+/// Params for `put_group_key_vault_wrap` (0054, ADR-0019 Option B) — escrow the caller's own
+/// group-key vault wrap for one version. The wrap is base64 of the group key sealed under the
+/// account's vault key (AES-256-GCM); the server stores opaque bytea and interprets nothing.
+struct PutGroupKeyVaultWrapParams: Encodable, Sendable {
+    var groupKeyVersionID: UUID
+    var wrappedGroupKeyBase64: String
+
+    enum CodingKeys: String, CodingKey {
+        case groupKeyVersionID = "p_group_key_version_id"
+        case wrappedGroupKeyBase64 = "p_wrapped_group_key"
+    }
+}
+
+/// One row of `fetch_my_group_key_vault_wraps` (0054, ADR-0019 Option B). The caller's own
+/// group-key vault wrap for one version, opaque base64 — the iCloud-escrowed vault key unseals it.
+struct GroupKeyVaultWrapRow: Decodable, Sendable {
+    let groupKeyVersionID: UUID
+    let version: Int
+    /// The group key wrapped under the account's vault key, base64.
+    let wrappedGroupKeyBase64: String
+
+    enum CodingKeys: String, CodingKey {
+        case groupKeyVersionID = "group_key_version_id"
+        case version
+        case wrappedGroupKeyBase64 = "wrapped_group_key"
+    }
+}
+
 /// One row of `fetch_my_group_key_wraps` (0009). Opaque base64.
 struct GroupKeyWrapRow: Decodable, Sendable {
     let groupKeyVersionID: UUID

@@ -266,6 +266,51 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
         return rows
     }
 
+    // MARK: - Group-key vault escrow (migration 0054, ADR-0019 Option B)
+
+    /// (versionID, accountID) -> the group key wrapped under THAT account's vault key (base64). The
+    /// escrow store, keyed exactly like `group_key_wrap` but written under the vault key, not the
+    /// identity key — so it survives an identity-key swap. `put` writes for `currentAccountID`
+    /// (the real RPC writes for `auth.uid()`).
+    private var groupKeyVaultWraps: [VersionAccount: String] = [:]
+
+    /// Model `put_group_key_vault_wrap` (0054): escrow the CURRENT account's group-key vault wrap for
+    /// one version. The real RPC is admin-gated on the resolved Click AND writes only for `auth.uid()`;
+    /// this double resolves the Click via the version row and applies the same is-current-member gate
+    /// the rest of this double uses for the admin/member predicates (faithful to the contract that
+    /// matters to the crypto: only a member of the version's Click escrows, keyed to that account).
+    func putGroupKeyVaultWrap(groupKeyVersionID: UUID, wrappedGroupKey: String) async throws {
+        guard let row = versionRow(groupKeyVersionID) else {
+            throw RpcError.invalid("put_group_key_vault_wrap: unknown group_key_version_id")
+        }
+        guard isMember(currentAccountID, of: row.clickID) else {
+            throw RpcError.invalid("put_group_key_vault_wrap: caller is not a member/admin of the click")
+        }
+        groupKeyVaultWraps[VersionAccount(versionID: groupKeyVersionID, accountID: currentAccountID)] = wrappedGroupKey
+    }
+
+    /// Model `fetch_my_group_key_vault_wraps` (0054): the CURRENT account's escrowed vault wraps for a
+    /// Click, all versions, ordered by version. Member-gated, like `fetch_my_group_key_wraps`. Crucially
+    /// this read does NOT depend on the identity key at all — it is what lets recovery work AFTER an
+    /// identity-key swap, when `fetchMyGroupKeyWraps` (identity-keyed) returns nothing openable.
+    func fetchMyGroupKeyVaultWraps(clickID: UUID) async throws -> [GroupKeyVaultWrapRow] {
+        guard isMember(currentAccountID, of: clickID) else { return [] }
+        return versions
+            .filter { $0.clickID == clickID }
+            .sorted { $0.version < $1.version }
+            .compactMap { vr -> GroupKeyVaultWrapRow? in
+                guard let wrapped = groupKeyVaultWraps[VersionAccount(versionID: vr.id, accountID: currentAccountID)]
+                else { return nil }
+                return GroupKeyVaultWrapRow(groupKeyVersionID: vr.id, version: vr.version, wrappedGroupKeyBase64: wrapped)
+            }
+    }
+
+    /// Test accessor: the escrowed group-key vault wrap stored for (account, version), base64 — so a
+    /// test can assert backup wrote it (and under which version), independent of the recovery read.
+    func groupKeyVaultWrapBase64(versionID: UUID, accountID: UUID) -> String? {
+        groupKeyVaultWraps[VersionAccount(versionID: versionID, accountID: accountID)]
+    }
+
     func fetchAccountPubkey(accountID: UUID) async throws -> String? { pubkeys[accountID] }
     var pubkeys: [UUID: String] = [:]
 

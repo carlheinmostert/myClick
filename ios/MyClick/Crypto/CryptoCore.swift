@@ -1,5 +1,12 @@
 import Foundation
 import CryptoKit
+import os
+
+/// Loggers for `CryptoCore`'s best-effort paths (the durability escrow/recovery, ADR-0019 Option B),
+/// following the `Logger(subsystem:category:)` convention used across the crypto layer.
+private enum CryptoCoreLog {
+    static let durability = Logger(subsystem: "camera.myclick", category: "CryptoCore.durability")
+}
 
 /// The owner-path crypto composition root (PROTOCOL.md §3, §4, §10).
 ///
@@ -668,6 +675,45 @@ final class CryptoCore {
         GroupKeyService(storagePort: storagePort)
     }
 
+    /// The ADR-0019 Option B group-key durability service, bound to the same Storage Port and the
+    /// established vault key (the vault key is required, so `bootstrap()` must have run first — fail
+    /// loud with `notBootstrapped`, never a fresh key).
+    func groupKeyDurabilityService() throws -> GroupKeyDurabilityService {
+        GroupKeyDurabilityService(storagePort: storagePort, vaultCrypto: try vaultCrypto())
+    }
+
+    /// Best-effort escrow of a Click group-key version under the account's vault key (ADR-0019 Option
+    /// B). Never throws into the caller — the durability write must not block click-create / admit /
+    /// rotation (a crypto setup error before the seal is the only thing that could throw here, and it
+    /// is logged + swallowed). Call after a key is established/minted, with the version id the server
+    /// assigned. `bootstrap()` must have run (the vault key is required); if it has not, the failure is
+    /// logged inside the service rather than propagated.
+    func backUpGroupKey(_ groupKey: GroupKey, versionID: UUID, clickID: UUID) async {
+        guard let durability = try? groupKeyDurabilityService() else {
+            CryptoCoreLog.durability.error(
+                "Group-key vault escrow skipped for Click \(clickID, privacy: .public): vault key not bootstrapped — key not yet durable across identity-key loss.")
+            return
+        }
+        await durability.backUpGroupKey(groupKey, versionID: versionID, clickID: clickID)
+    }
+
+    /// Recover + re-wrap every escrowed group-key version for a Click under the account's FRESH
+    /// identity key (ADR-0019 Option B) — the durability payoff on identity-key loss. Idempotent;
+    /// run at provisioning for a Click the device holds NO current group key for. Best-effort: returns
+    /// the count recovered (0 when there is nothing escrowed or every re-wrap was rejected — e.g. a
+    /// non-admin Click); never throws. `bootstrap()` must have run (identity + vault keys required);
+    /// if not, the attempt is logged + skipped.
+    @discardableResult
+    func recoverGroupKeysFromVault(forClick clickID: UUID, accountID: UUID) async -> Int {
+        guard let identityKey, let durability = try? groupKeyDurabilityService() else {
+            CryptoCoreLog.durability.error(
+                "Group-key vault recovery skipped for Click \(clickID, privacy: .public): identity/vault key not bootstrapped.")
+            return 0
+        }
+        return await durability.recoverAndReWrap(
+            clickID: clickID, accountID: accountID, identityPublicKey: identityKey.publicKey)
+    }
+
     // MARK: - Guardian: opt an owned person into a Click (§6.3)
 
     /// Compute the `.group` content-key wrap BYTES of an owned person's content key, under a Click
@@ -857,6 +903,11 @@ final class CryptoCore {
         }
         try await groupKeyService().distributeCurrentKey(
             toNewMember: newMemberID, currentVersion: current, inClick: clickID)
+
+        // ADR-0019 Option B (site 2 — admit-as-admin): the admin holds the current key; escrow it
+        // under the vault key too (idempotent), so this admin's durability covers the current version.
+        // Best-effort — never blocks the admit; a failure is logged inside the service.
+        await backUpGroupKey(current.key, versionID: current.versionID, clickID: clickID)
     }
 
     // MARK: - Admin: rotate the group key on member removal / leave (§6.4, §9, §9.6)
@@ -917,7 +968,7 @@ final class CryptoCore {
 
         // 5. Rotate: mint + wrap + re-wrap + re-seal, atomically server-side. The removed member's
         //    old wraps are deleted server-side via removedAccountID.
-        return try await groupKeyService().rotate(
+        let rotated = try await groupKeyService().rotate(
             clickID: clickID,
             expectedVersion: current.version,
             oldGroupKey: current.key,
@@ -926,6 +977,14 @@ final class CryptoCore {
             clickNameCiphertext: inputs.clickNameCiphertext,
             memberNames: memberNames,
             removedAccountID: removedAccountID)
+
+        // 6. ADR-0019 Option B (site 3 — rotation): escrow the NEW (live) key under the vault key, so
+        //    recovery re-wraps the LATEST version — the one the roster is now sealed under — not a stale
+        //    one. The new key is threaded out of `rotate`. Best-effort — never undoes the rotation.
+        if let newGroupKey = rotated.newGroupKey {
+            await backUpGroupKey(newGroupKey, versionID: rotated.versionID, clickID: clickID)
+        }
+        return rotated
     }
 
     /// Raised when an admin tries to admit a member to a Click for which the admin holds no group

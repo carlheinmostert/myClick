@@ -64,6 +64,16 @@ struct RotationReSealInputEntry: Equatable {
     let memberNameVersion: Int?
 }
 
+/// One row of a member's group-key VAULT wraps for a Click (migration 0054, ADR-0019 Option B).
+/// The escrow counterpart of `GroupKeyWrapEntry`: the Click group key sealed under THIS account's
+/// vault key (not its identity key), so it survives identity-key loss. Opaque bytes — the recovered
+/// vault key unseals `wrappedGroupKey` on-device.
+struct GroupKeyVaultWrapEntry: Equatable {
+    let groupKeyVersionID: UUID
+    let version: Int
+    let wrappedGroupKey: Data
+}
+
 /// One row of a Click's roster ciphertext (PROTOCOL.md §7.3, §6.3). Per opted-in person and
 /// template slot: the embedding ciphertext and the person's content key wrapped under the
 /// Click group-key version named by `groupKeyVersionID`. All opaque bytes; the member
@@ -192,6 +202,20 @@ protocol StoragePort {
     /// (is_member-gated; secrecy beyond membership is crypto-gated, not access-gated). Opaque
     /// bytes — the member decrypts on-device with the held group key of the matching version.
     func fetchRosterCiphertext(clickID: UUID) async throws -> [RosterCiphertextEntry]
+
+    // MARK: - Group-key vault escrow (ADR-0019 Option B)
+
+    /// Escrow the calling account's group key for one version UNDER ITS VAULT KEY (migration 0054,
+    /// ADR-0019 Option B). The durability write: the group key sealed under the iCloud-escrowed vault
+    /// key survives identity-key loss, so a peer Click the account administers keeps recognising after
+    /// a reinstall / sign-out mints a fresh identity key. Maps to `put_group_key_vault_wrap`
+    /// (is_admin-gated on the resolved Click, idempotent on (account, version)). Opaque bytes.
+    func putGroupKeyVaultWrap(groupKeyVersionID: UUID, wrappedGroupKey: Data) async throws
+
+    /// Fetch the calling account's group-key vault wraps for a Click, all versions (migration 0054,
+    /// ADR-0019 Option B recovery). One row per escrowed version; the recovered vault key unseals each.
+    /// Maps to `fetch_my_group_key_vault_wraps` (is_member-gated). Opaque bytes.
+    func fetchMyGroupKeyVaultWraps(clickID: UUID) async throws -> [GroupKeyVaultWrapEntry]
 
     /// Fetch an OWNED person's `vault_key` content-key wrap — the HOME-CLICK-INDEPENDENT recovery
     /// seam (migration 0029, PROTOCOL.md §4.2 / §6.3). The owner always holds this wrap (written at
@@ -395,6 +419,25 @@ struct ApiClientStoragePort: StoragePort {
                 modelVersion: row.modelVersion,
                 groupKeyVersionID: row.groupKeyVersionID,
                 wrappedContentKey: Self.decodeServerBase64(row.wrappedContentKeyBase64) ?? Data())
+        }
+    }
+
+    func putGroupKeyVaultWrap(groupKeyVersionID: UUID, wrappedGroupKey: Data) async throws {
+        // Pure translation: opaque Data → base64 → RPC. The sealing (the group key under the vault key)
+        // happens in `GroupKeyDurabilityService` before the bytes reach the port (ADR-0019 Option B).
+        try await api.putGroupKeyVaultWrap(
+            groupKeyVersionID: groupKeyVersionID,
+            wrappedGroupKey: wrappedGroupKey.base64EncodedString())
+    }
+
+    func fetchMyGroupKeyVaultWraps(clickID: UUID) async throws -> [GroupKeyVaultWrapEntry] {
+        try await api.fetchMyGroupKeyVaultWraps(clickID: clickID).map { row in
+            GroupKeyVaultWrapEntry(
+                groupKeyVersionID: row.groupKeyVersionID,
+                version: row.version,
+                // Same `.ignoreUnknownCharacters` discipline as every server-base64 read (Postgres
+                // `encode(bytea,'base64')` inserts newlines every 64 chars).
+                wrappedGroupKey: Self.decodeServerBase64(row.wrappedGroupKeyBase64) ?? Data())
         }
     }
 
