@@ -1,5 +1,6 @@
 // Generated from the live myClick Supabase schema (staging branch gjwsgizrruxhviuffhqj)
-// via the Supabase `generate_typescript_types` API after Slice 2 (2b — RPC surface).
+// via the Supabase `generate_typescript_types` API, regenerated after the
+// group-key vault escrow migration (0054, ADR-0019 Option B, #495).
 // REGENERATE after any schema change: `supabase gen types typescript`
 // (or the MCP generate_typescript_types tool). Do not hand-edit.
 //
@@ -109,6 +110,8 @@ export type Database = {
           name: string
           name_ciphertext: string | null
           needs_rotation: boolean
+          stream_ttl_days: number
+          streaming_enabled: boolean
         }
         Insert: {
           archived_at?: string | null
@@ -118,6 +121,8 @@ export type Database = {
           name: string
           name_ciphertext?: string | null
           needs_rotation?: boolean
+          stream_ttl_days?: number
+          streaming_enabled?: boolean
         }
         Update: {
           archived_at?: string | null
@@ -127,8 +132,33 @@ export type Database = {
           name?: string
           name_ciphertext?: string | null
           needs_rotation?: boolean
+          stream_ttl_days?: number
+          streaming_enabled?: boolean
         }
         Relationships: []
+      }
+      click_distribution_epoch: {
+        Row: {
+          click_id: string
+          epoch: number
+        }
+        Insert: {
+          click_id: string
+          epoch?: number
+        }
+        Update: {
+          click_id?: string
+          epoch?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "click_distribution_epoch_click_id_fkey"
+            columns: ["click_id"]
+            isOneToOne: true
+            referencedRelation: "click"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       content_key_wrap: {
         Row: {
@@ -165,6 +195,45 @@ export type Database = {
           },
           {
             foreignKeyName: "content_key_wrap_person_id_fkey"
+            columns: ["person_id"]
+            isOneToOne: false
+            referencedRelation: "person"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      distribution_revocation: {
+        Row: {
+          click_id: string
+          created_at: string
+          id: string
+          person_id: string
+          revoked_epoch: number
+        }
+        Insert: {
+          click_id: string
+          created_at?: string
+          id?: string
+          person_id: string
+          revoked_epoch: number
+        }
+        Update: {
+          click_id?: string
+          created_at?: string
+          id?: string
+          person_id?: string
+          revoked_epoch?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "distribution_revocation_click_id_fkey"
+            columns: ["click_id"]
+            isOneToOne: false
+            referencedRelation: "click"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "distribution_revocation_person_id_fkey"
             columns: ["person_id"]
             isOneToOne: false
             referencedRelation: "person"
@@ -239,6 +308,42 @@ export type Database = {
             columns: ["premises_id"]
             isOneToOne: false
             referencedRelation: "premises"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      group_key_vault_wrap: {
+        Row: {
+          account_id: string
+          created_at: string
+          group_key_version_id: string
+          wrapped_group_key: string
+        }
+        Insert: {
+          account_id: string
+          created_at?: string
+          group_key_version_id: string
+          wrapped_group_key: string
+        }
+        Update: {
+          account_id?: string
+          created_at?: string
+          group_key_version_id?: string
+          wrapped_group_key?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "group_key_vault_wrap_account_id_fkey"
+            columns: ["account_id"]
+            isOneToOne: false
+            referencedRelation: "account"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "group_key_vault_wrap_group_key_version_id_fkey"
+            columns: ["group_key_version_id"]
+            isOneToOne: false
+            referencedRelation: "group_key_version"
             referencedColumns: ["id"]
           },
         ]
@@ -575,6 +680,7 @@ export type Database = {
           member_name_ciphertext: string | null
           member_name_version: number | null
           pending_name_ciphertext: string | null
+          receive_scope: Database["public"]["Enums"]["receive_scope"]
           state: Database["public"]["Enums"]["membership_state"]
         }
         Insert: {
@@ -587,6 +693,7 @@ export type Database = {
           member_name_ciphertext?: string | null
           member_name_version?: number | null
           pending_name_ciphertext?: string | null
+          receive_scope?: Database["public"]["Enums"]["receive_scope"]
           state?: Database["public"]["Enums"]["membership_state"]
         }
         Update: {
@@ -599,6 +706,7 @@ export type Database = {
           member_name_ciphertext?: string | null
           member_name_version?: number | null
           pending_name_ciphertext?: string | null
+          receive_scope?: Database["public"]["Enums"]["receive_scope"]
           state?: Database["public"]["Enums"]["membership_state"]
         }
         Relationships: [
@@ -623,6 +731,7 @@ export type Database = {
           click_id: string
           consent_ref: string | null
           created_at: string
+          distribute: boolean
           id: string
           opted_in_at: string
           person_id: string
@@ -632,6 +741,7 @@ export type Database = {
           click_id: string
           consent_ref?: string | null
           created_at?: string
+          distribute?: boolean
           id?: string
           opted_in_at?: string
           person_id: string
@@ -641,6 +751,7 @@ export type Database = {
           click_id?: string
           consent_ref?: string | null
           created_at?: string
+          distribute?: boolean
           id?: string
           opted_in_at?: string
           person_id?: string
@@ -734,6 +845,173 @@ export type Database = {
           },
         ]
       }
+      stream_blob: {
+        Row: {
+          click_id: string
+          consent_epoch: number
+          expires_at: string
+          face_regions_ciphertext: string
+          group_key_version_id: string
+          id: string
+          publish_batch_id: string | null
+          shredded_at: string | null
+          state: Database["public"]["Enums"]["stream_blob_state"]
+          storage_path: string
+          uploaded_at: string
+          uploaded_by: string
+          version: number
+          wrapped_blob_key: string | null
+        }
+        Insert: {
+          click_id: string
+          consent_epoch: number
+          expires_at: string
+          face_regions_ciphertext: string
+          group_key_version_id: string
+          id?: string
+          publish_batch_id?: string | null
+          shredded_at?: string | null
+          state?: Database["public"]["Enums"]["stream_blob_state"]
+          storage_path: string
+          uploaded_at?: string
+          uploaded_by: string
+          version?: number
+          wrapped_blob_key?: string | null
+        }
+        Update: {
+          click_id?: string
+          consent_epoch?: number
+          expires_at?: string
+          face_regions_ciphertext?: string
+          group_key_version_id?: string
+          id?: string
+          publish_batch_id?: string | null
+          shredded_at?: string | null
+          state?: Database["public"]["Enums"]["stream_blob_state"]
+          storage_path?: string
+          uploaded_at?: string
+          uploaded_by?: string
+          version?: number
+          wrapped_blob_key?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "stream_blob_click_id_fkey"
+            columns: ["click_id"]
+            isOneToOne: false
+            referencedRelation: "click"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "stream_blob_group_key_version_id_fkey"
+            columns: ["group_key_version_id"]
+            isOneToOne: false
+            referencedRelation: "group_key_version"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "stream_blob_uploaded_by_fkey"
+            columns: ["uploaded_by"]
+            isOneToOne: false
+            referencedRelation: "account"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      stream_blob_subject: {
+        Row: {
+          blob_id: string
+          id: string
+          person_id: string
+        }
+        Insert: {
+          blob_id: string
+          id?: string
+          person_id: string
+        }
+        Update: {
+          blob_id?: string
+          id?: string
+          person_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "stream_blob_subject_blob_id_fkey"
+            columns: ["blob_id"]
+            isOneToOne: false
+            referencedRelation: "stream_blob"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "stream_blob_subject_person_id_fkey"
+            columns: ["person_id"]
+            isOneToOne: false
+            referencedRelation: "person"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      stream_entitlement: {
+        Row: {
+          account_id: string
+          source:
+            | Database["public"]["Enums"]["stream_entitlement_source"]
+            | null
+          sponsoring_click_id: string | null
+          status: Database["public"]["Enums"]["stream_entitlement_status"]
+          subscription_id: string | null
+          trial_expires_at: string | null
+          trial_started_at: string | null
+          updated_at: string
+        }
+        Insert: {
+          account_id: string
+          source?:
+            | Database["public"]["Enums"]["stream_entitlement_source"]
+            | null
+          sponsoring_click_id?: string | null
+          status?: Database["public"]["Enums"]["stream_entitlement_status"]
+          subscription_id?: string | null
+          trial_expires_at?: string | null
+          trial_started_at?: string | null
+          updated_at?: string
+        }
+        Update: {
+          account_id?: string
+          source?:
+            | Database["public"]["Enums"]["stream_entitlement_source"]
+            | null
+          sponsoring_click_id?: string | null
+          status?: Database["public"]["Enums"]["stream_entitlement_status"]
+          subscription_id?: string | null
+          trial_expires_at?: string | null
+          trial_started_at?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "stream_entitlement_account_id_fkey"
+            columns: ["account_id"]
+            isOneToOne: true
+            referencedRelation: "account"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "stream_entitlement_sponsoring_click_id_fkey"
+            columns: ["sponsoring_click_id"]
+            isOneToOne: false
+            referencedRelation: "click"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "stream_entitlement_subscription_id_fkey"
+            columns: ["subscription_id"]
+            isOneToOne: false
+            referencedRelation: "subscription"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       subscription: {
         Row: {
           created_at: string
@@ -778,11 +1056,120 @@ export type Database = {
           },
         ]
       }
+      webauthn_account_state: {
+        Row: {
+          account_id: string
+          first_registered_at: string
+        }
+        Insert: {
+          account_id: string
+          first_registered_at?: string
+        }
+        Update: {
+          account_id?: string
+          first_registered_at?: string
+        }
+        Relationships: []
+      }
+      webauthn_challenge: {
+        Row: {
+          account_id: string | null
+          challenge: string
+          created_at: string
+          expires_at: string
+          id: string
+          kind: string
+        }
+        Insert: {
+          account_id?: string | null
+          challenge: string
+          created_at?: string
+          expires_at: string
+          id?: string
+          kind: string
+        }
+        Update: {
+          account_id?: string | null
+          challenge?: string
+          created_at?: string
+          expires_at?: string
+          id?: string
+          kind?: string
+        }
+        Relationships: []
+      }
+      webauthn_credential: {
+        Row: {
+          aaguid: string | null
+          account_id: string
+          created_at: string
+          credential_id: string
+          id: string
+          label: string | null
+          last_used_at: string | null
+          public_key: string
+          sign_count: number
+          transports: string[] | null
+        }
+        Insert: {
+          aaguid?: string | null
+          account_id: string
+          created_at?: string
+          credential_id: string
+          id?: string
+          label?: string | null
+          last_used_at?: string | null
+          public_key: string
+          sign_count?: number
+          transports?: string[] | null
+        }
+        Update: {
+          aaguid?: string | null
+          account_id?: string
+          created_at?: string
+          credential_id?: string
+          id?: string
+          label?: string | null
+          last_used_at?: string | null
+          public_key?: string
+          sign_count?: number
+          transports?: string[] | null
+        }
+        Relationships: []
+      }
+      webauthn_recovery: {
+        Row: {
+          account_id: string
+          armed_at: string
+          cancel_token: string
+          canceled_at: string | null
+          expires_at: string
+          id: string
+        }
+        Insert: {
+          account_id: string
+          armed_at?: string
+          cancel_token: string
+          canceled_at?: string | null
+          expires_at: string
+          id?: string
+        }
+        Update: {
+          account_id?: string
+          armed_at?: string
+          cancel_token?: string
+          canceled_at?: string | null
+          expires_at?: string
+          id?: string
+        }
+        Relationships: []
+      }
     }
     Views: {
       [_ in never]: never
     }
     Functions: {
+      _advance_click_epoch: { Args: { p_click_id: string }; Returns: number }
       _audit_append: {
         Args: {
           p_action: string
@@ -793,10 +1180,28 @@ export type Database = {
         }
         Returns: undefined
       }
+      _install_blob_reseals: {
+        Args: {
+          p_blob_reseals: Json
+          p_click_id: string
+          p_new_group_key_version_id: string
+        }
+        Returns: number
+      }
       _licence_applies_to_click: {
         Args: { p_account_id: string; p_click_id: string }
         Returns: boolean
       }
+      _shred_blob_object: { Args: { p_blob_id: string }; Returns: undefined }
+      _stream_blob_deliverable_to: {
+        Args: { p_account_id: string; p_blob_id: string }
+        Returns: boolean
+      }
+      _stream_entitlement_admits: {
+        Args: { p_account_id: string }
+        Returns: boolean
+      }
+      _ttl_shred_expired_blobs: { Args: never; Returns: number }
       accept_capture: { Args: { p_click_id: string }; Returns: undefined }
       accept_guardian: { Args: { p_person_id: string }; Returns: undefined }
       accept_guardianship_request: {
@@ -819,6 +1224,14 @@ export type Database = {
         Args: { p_click_id: string; p_label: string; p_polygon: Json }
         Returns: string
       }
+      admin_remove_person: {
+        Args: { p_click_id: string; p_person_id: string }
+        Returns: undefined
+      }
+      admin_retract_stream_blob: {
+        Args: { p_blob_id: string; p_expected_version: number }
+        Returns: undefined
+      }
       admit_member: {
         Args: { p_account_id: string; p_click_id: string }
         Returns: undefined
@@ -828,6 +1241,10 @@ export type Database = {
       assign_licence: {
         Args: { p_assignee_account_id: string; p_licence_id: string }
         Returns: undefined
+      }
+      authorize_stream_upload: {
+        Args: { p_click_id: string }
+        Returns: boolean
       }
       bulk_approve: { Args: { p_optin_ids: string[] }; Returns: number }
       bulk_reject: {
@@ -874,6 +1291,21 @@ export type Database = {
         Args: { p_click_id: string; p_member_wraps: Json; p_version: number }
         Returns: string
       }
+      enrol_person: {
+        Args: {
+          p_age_band_ciphertext: string
+          p_click_id: string
+          p_display_name_ciphertext: string
+          p_embeddings: Json
+          p_group_key_version_id: string
+          p_group_wrapped_content_key: string
+          p_is_self: boolean
+          p_model_version: string
+          p_person_id: string
+          p_vault_wrapped_content_key: string
+        }
+        Returns: string
+      }
       event_exclude_person: {
         Args: { p_person_id: string; p_premises_id: string }
         Returns: undefined
@@ -894,6 +1326,28 @@ export type Database = {
           id: string
           target_id: string
           target_kind: string
+        }[]
+      }
+      fetch_for_reblur: {
+        Args: { p_blob_id: string }
+        Returns: {
+          blob_id: string
+          click_id: string
+          consent_epoch: number
+          expires_at: string
+          face_regions_ciphertext_b64: string
+          group_key_version_id: string
+          storage_path: string
+          version: number
+          wrapped_blob_key_b64: string
+        }[]
+      }
+      fetch_my_group_key_vault_wraps: {
+        Args: { p_click_id: string }
+        Returns: {
+          group_key_version_id: string
+          version: number
+          wrapped_group_key: string
         }[]
       }
       fetch_my_group_key_wraps: {
@@ -931,6 +1385,21 @@ export type Database = {
           wrapped_content_key: string
         }[]
       }
+      fetch_rotation_reseal_blobs: {
+        Args: {
+          p_after?: string
+          p_click_id: string
+          p_limit?: number
+          p_old_group_key_version_id: string
+        }
+        Returns: {
+          blob_id: string
+          face_regions_ciphertext_b64: string
+          group_key_version_id: string
+          version: number
+          wrapped_blob_key_b64: string
+        }[]
+      }
       fetch_rotation_reseal_inputs: {
         Args: { p_click_id: string }
         Returns: {
@@ -939,6 +1408,17 @@ export type Database = {
           identity_public_key: string
           member_name_ciphertext: string
           member_name_version: number
+        }[]
+      }
+      fetch_stream_blob_ciphertext: {
+        Args: { p_blob_id: string }
+        Returns: {
+          blob_id: string
+          click_id: string
+          expires_at: string
+          group_key_version_id: string
+          storage_path: string
+          wrapped_blob_key_b64: string
         }[]
       }
       get_pending_approvals: {
@@ -959,6 +1439,14 @@ export type Database = {
         Args: { p_new_account_id: string; p_person_id: string }
         Returns: undefined
       }
+      install_rotation_blob_reseals: {
+        Args: {
+          p_blob_reseals: Json
+          p_click_id: string
+          p_new_group_key_version_id: string
+        }
+        Returns: number
+      }
       is_admin: { Args: { p_click_id: string }; Returns: boolean }
       is_assignee: { Args: { p_licence_id: string }; Returns: boolean }
       is_guardian: { Args: { p_person_id: string }; Returns: boolean }
@@ -975,12 +1463,14 @@ export type Database = {
           is_admin: boolean
           member_name_ciphertext: string
           member_name_version: number
+          receive_scope: Database["public"]["Enums"]["receive_scope"]
         }[]
       }
       list_click_recognised_people: {
         Args: { p_click_id: string }
         Returns: {
           display_name_ciphertext: string
+          distribute: boolean
           group_key_version_id: string
           name_needs_backfill: boolean
           opted_in_at: string
@@ -1010,6 +1500,8 @@ export type Database = {
           name_needs_backfill: boolean
           name_plaintext_for_backfill: string
           state: Database["public"]["Enums"]["membership_state"]
+          stream_ttl_days: number
+          streaming_enabled: boolean
         }[]
       }
       list_my_people_click_exposure: {
@@ -1039,12 +1531,34 @@ export type Database = {
           start_at: string
         }[]
       }
+      list_my_published_stream: {
+        Args: { p_click_id: string }
+        Returns: {
+          blobs: Json
+        }[]
+      }
       list_pending_members: {
         Args: { p_click_id: string }
         Returns: {
           account_id: string
           joined_at: string
           pending_name_ciphertext: string
+        }[]
+      }
+      list_stream: {
+        Args: { p_click_id: string }
+        Returns: {
+          blobs: Json
+          deliverable_count: number
+          entitled: boolean
+        }[]
+      }
+      my_actionable_counts: {
+        Args: never
+        Returns: {
+          click_id: string
+          pending_admits: number
+          pending_approvals: number
         }[]
       }
       opt_in_person: {
@@ -1083,9 +1597,25 @@ export type Database = {
         Returns: undefined
       }
       publish_identity_key: { Args: { p_pubkey: string }; Returns: undefined }
+      publish_stream_blob: {
+        Args: {
+          p_click_id: string
+          p_expected_group_key_version_id: string
+          p_face_regions_ciphertext_b64: string
+          p_publish_batch_id: string
+          p_storage_path: string
+          p_subject_person_ids: string[]
+          p_wrapped_blob_key_b64: string
+        }
+        Returns: string
+      }
       put_content_key_wraps: {
         Args: { p_person_id: string; p_wraps: Json }
         Returns: number
+      }
+      put_group_key_vault_wrap: {
+        Args: { p_group_key_version_id: string; p_wrapped_group_key: string }
+        Returns: undefined
       }
       reenroll_person: { Args: { p_person_id: string }; Returns: undefined }
       reject_optin: {
@@ -1096,9 +1626,24 @@ export type Database = {
         Args: { p_account_id: string; p_click_id: string }
         Returns: undefined
       }
+      republish_stream_blob: {
+        Args: {
+          p_expected_version: number
+          p_face_regions_ciphertext_b64: string
+          p_old_blob_id: string
+          p_storage_path: string
+          p_subject_person_ids: string[]
+          p_wrapped_blob_key_b64: string
+        }
+        Returns: string
+      }
       request_guardianship: {
         Args: { p_click_id: string; p_person_id: string }
         Returns: string
+      }
+      retract_stream_blob: {
+        Args: { p_blob_id: string; p_expected_version: number }
+        Returns: undefined
       }
       revoke_guardian_proposal: {
         Args: { p_person_id: string; p_proposed_account_id: string }
@@ -1108,6 +1653,7 @@ export type Database = {
       revoke_licence: { Args: { p_licence_id: string }; Returns: undefined }
       rotate_group_key: {
         Args: {
+          p_blob_reseals?: Json
           p_click_id: string
           p_expected_version: number
           p_member_wraps: Json
@@ -1126,6 +1672,10 @@ export type Database = {
         Args: { p_person_id: string; p_reason?: string }
         Returns: undefined
       }
+      set_distribution: {
+        Args: { p_click_id: string; p_distribute: boolean; p_person_id: string }
+        Returns: undefined
+      }
       set_member_name: {
         Args: { p_click_id: string; p_name_ciphertext_b64: string }
         Returns: undefined
@@ -1138,6 +1688,29 @@ export type Database = {
         Args: { p_invite_token: string; p_name_ciphertext_b64: string }
         Returns: undefined
       }
+      set_premises_window: {
+        Args: {
+          p_ends_at?: string
+          p_premises_id: string
+          p_starts_at?: string
+        }
+        Returns: undefined
+      }
+      set_receive_scope: {
+        Args: {
+          p_click_id: string
+          p_scope: Database["public"]["Enums"]["receive_scope"]
+        }
+        Returns: undefined
+      }
+      set_stream_ttl_days: {
+        Args: { p_click_id: string; p_days: number }
+        Returns: undefined
+      }
+      set_streaming_enabled: {
+        Args: { p_click_id: string; p_enabled: boolean }
+        Returns: undefined
+      }
       store_embedding: {
         Args: {
           p_ciphertext: string
@@ -1146,6 +1719,16 @@ export type Database = {
           p_template_index: number
         }
         Returns: string
+      }
+      sync_stream_subscription: {
+        Args: {
+          p_external_ref: string
+          p_provider: Database["public"]["Enums"]["subscription_provider"]
+          p_renews_at: string
+          p_tier: string
+          p_trial_ends_at: string
+        }
+        Returns: undefined
       }
       sync_subscription: {
         Args: {
@@ -1170,6 +1753,10 @@ export type Database = {
         }
         Returns: undefined
       }
+      update_event_window: {
+        Args: { p_ends_at: string; p_event_id: string; p_starts_at: string }
+        Returns: undefined
+      }
       update_person: {
         Args: {
           p_age_band_ciphertext?: string
@@ -1181,6 +1768,10 @@ export type Database = {
       update_premises: {
         Args: { p_label?: string; p_polygon?: Json; p_premises_id: string }
         Returns: undefined
+      }
+      withdraw_distribution: {
+        Args: { p_click_id: string; p_person_id: string }
+        Returns: number
       }
     }
     Enums: {
@@ -1194,6 +1785,14 @@ export type Database = {
       membership_state: "pending" | "active" | "left" | "removed"
       optin_state: "pending" | "approved" | "rejected" | "opted_out"
       premises_kind: "permanent" | "event"
+      receive_scope: "off" | "mine" | "all"
+      stream_blob_state: "live" | "superseded" | "shredded"
+      stream_entitlement_source:
+        | "own_subscription"
+        | "family_shared"
+        | "trial"
+        | "school_sponsored"
+      stream_entitlement_status: "active" | "trial" | "lapsed" | "none"
       subscription_provider: "apple_iap" | "web" | "invoice"
       wrapped_under: "vault_key" | "group_key"
     }
@@ -1333,6 +1932,15 @@ export const Constants = {
       membership_state: ["pending", "active", "left", "removed"],
       optin_state: ["pending", "approved", "rejected", "opted_out"],
       premises_kind: ["permanent", "event"],
+      receive_scope: ["off", "mine", "all"],
+      stream_blob_state: ["live", "superseded", "shredded"],
+      stream_entitlement_source: [
+        "own_subscription",
+        "family_shared",
+        "trial",
+        "school_sponsored",
+      ],
+      stream_entitlement_status: ["active", "trial", "lapsed", "none"],
       subscription_provider: ["apple_iap", "web", "invoice"],
       wrapped_under: ["vault_key", "group_key"],
     },
