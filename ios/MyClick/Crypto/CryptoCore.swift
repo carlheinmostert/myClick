@@ -688,10 +688,36 @@ final class CryptoCore {
     /// is logged + swallowed). Call after a key is established/minted, with the version id the server
     /// assigned. `bootstrap()` must have run (the vault key is required); if it has not, the failure is
     /// logged inside the service rather than propagated.
-    func backUpGroupKey(_ groupKey: GroupKey, versionID: UUID, clickID: UUID) async {
+    ///
+    /// **VALIDATE-BEFORE-ESCROW (issue #503 A2).** A divergent key must never ENTER the escrow — once
+    /// escrowed, the #502 recovery guard is the only thing that stops it being re-installed, and a second
+    /// device that fetches the escrow could re-propagate it. So before the seal, prove the key opens this
+    /// version's roster content (authenticated AES-GCM); a divergent key is logged loud and the escrow is
+    /// SKIPPED. The carve-out is unchanged: a version with no opted-in content to witness (a childless
+    /// Click) escrows as before. The caller may pass `validatedRosterRows` it already read (admit does), to
+    /// avoid a second roster fetch; otherwise this reads the roster itself. A roster-read failure does NOT
+    /// block the escrow (best-effort: we fall back to escrowing, since the #502 recovery guard still
+    /// protects the install side) — it is only an OPPORTUNISTIC pre-filter here.
+    func backUpGroupKey(
+        _ groupKey: GroupKey, versionID: UUID, clickID: UUID, validatedRosterRows: [RosterCiphertextEntry]? = nil
+    ) async {
         guard let durability = try? groupKeyDurabilityService() else {
             CryptoCoreLog.durability.error(
                 "Group-key vault escrow skipped for Click \(clickID, privacy: .public): vault key not bootstrapped — key not yet durable across identity-key loss.")
+            return
+        }
+        // Validate-before-escrow (#503 A2). Use the rows the caller already read, else read them now.
+        let rosterRows: [RosterCiphertextEntry]?
+        if let validatedRosterRows {
+            rosterRows = validatedRosterRows
+        } else {
+            rosterRows = try? await storagePort.fetchRosterCiphertext(clickID: clickID)
+        }
+        if let rosterRows,
+           !GroupKeyContentValidator.keyOpensContent(
+               groupKey.symmetricKey, forVersionID: versionID, against: rosterRows, clickID: clickID) {
+            CryptoCoreLog.durability.error(
+                "Group-key vault escrow REFUSED for Click \(clickID, privacy: .public) version-id \(versionID, privacy: .public): the key does NOT decrypt this version's content — a DIVERGENT key (issue #503 A2). Not escrowing a key that opens nothing; re-key the Click to heal.")
             return
         }
         await durability.backUpGroupKey(groupKey, versionID: versionID, clickID: clickID)
@@ -901,13 +927,45 @@ final class CryptoCore {
         guard let current = held.values.max(by: { $0.version < $1.version }) else {
             throw NoCurrentGroupKeyError(clickID: clickID)
         }
+
+        // VALIDATE-BEFORE-SHARE (issue #503). Admit is the CARRIER of the #502 byte-divergence class: it
+        // unwraps the admin's OWN current group key and hands it to the new member, then escrows it. If the
+        // admin's held bytes ever DIVERGE from the bytes the Click's content was sealed under, an unguarded
+        // admit would PROPAGATE the bad key to the new member AND re-escrow it — so BOTH members then hold a
+        // key that decrypts nothing. So before anything is shared or escrowed, prove the current key opens a
+        // roster content wrap for its version (authenticated AES-GCM throws on a wrong key). A divergent key
+        // ABORTS the admit loud: nothing is wrapped for the new member, nothing is re-escrowed, and the
+        // caller MUST NOT proceed to `admit_member` (the membership flip). A childless Click with no
+        // opted-in content to witness validates trivially (the #502 no-witness carve-out — it can still be
+        // shared). The roster read failing is treated as "cannot prove safe" → abort this admit (it heals
+        // when the roster syncs), never a silent share.
+        let rosterRows = try await storagePort.fetchRosterCiphertext(clickID: clickID)
+        guard GroupKeyContentValidator.keyOpensContent(
+            current.key.symmetricKey, forVersionID: current.versionID, against: rosterRows, clickID: clickID)
+        else {
+            CryptoCoreLog.durability.error(
+                "Admit ABORTED for Click \(clickID, privacy: .public): the admin's held current group key (version \(current.version, privacy: .public)) does NOT decrypt this Click's content — a DIVERGENT key (issue #502/#503). Refusing to propagate it to the new member or re-escrow it; the membership flip must NOT proceed. Re-key the Click (re-admit) to heal.")
+            #if DEBUG || MYCLICK_DEVELOPER
+            // Share-diag (#503): the admin caught its OWN held key as divergent at admit time. Record the
+            // held-key fingerprint + a witness wrap so a device read confirms the byte-divergence on this
+            // phone (and can be compared against the new member's phone).
+            ShareDiagnostic.record(
+                clickID: clickID, reason: "admit.validateFailed",
+                heldKey: current.key.symmetricKey, heldVersion: current.version,
+                witnessContentWrap: rosterRows.first(where: { $0.groupKeyVersionID == current.versionID })?.wrappedContentKey)
+            #endif
+            throw DivergentGroupKeyError(clickID: clickID, version: current.version)
+        }
+
         try await groupKeyService().distributeCurrentKey(
             toNewMember: newMemberID, currentVersion: current, inClick: clickID)
 
         // ADR-0019 Option B (site 2 — admit-as-admin): the admin holds the current key; escrow it
         // under the vault key too (idempotent), so this admin's durability covers the current version.
-        // Best-effort — never blocks the admit; a failure is logged inside the service.
-        await backUpGroupKey(current.key, versionID: current.versionID, clickID: clickID)
+        // Best-effort — never blocks the admit; a failure is logged inside the service. The key was just
+        // validated above, so this re-escrow can only write a key proven to open the content (#503 A2 also
+        // guards `backUpGroupKey` itself for any other escrow site).
+        await backUpGroupKey(current.key, versionID: current.versionID, clickID: clickID, validatedRosterRows: rosterRows)
     }
 
     // MARK: - Admin: rotate the group key on member removal / leave (§6.4, §9, §9.6)
@@ -991,6 +1049,13 @@ final class CryptoCore {
     /// key — there is nothing to distribute. Surfaced loudly so the admit orchestration aborts
     /// before flipping the membership active (no keyless member, §6.2).
     struct NoCurrentGroupKeyError: Error, Equatable { let clickID: UUID }
+
+    /// Raised when an admin's HELD current group key is proven NOT to decrypt the Click's content at
+    /// admit time (issue #502/#503 — the byte-divergence class). Admit is the carrier: propagating a
+    /// divergent key would key the new member to nothing AND re-escrow the breakage. Surfaced loudly so
+    /// the admit orchestration ABORTS before wrapping for the new member, before escrowing, and before
+    /// flipping the membership active. The Click must be re-keyed (re-admit) to heal.
+    struct DivergentGroupKeyError: Error, Equatable { let clickID: UUID; let version: Int }
 
     enum CryptoCoreError: Error, Equatable {
         case notBootstrapped

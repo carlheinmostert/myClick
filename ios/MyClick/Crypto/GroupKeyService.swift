@@ -217,6 +217,14 @@ struct GroupKeyService {
             } catch {
                 Self.log.error(
                     "Group-key unwrap failed for version \(row.version, privacy: .public); skipping (fail-closed). wrapBytes=\(row.wrappedGroupKey.count, privacy: .public) error=\(String(describing: error), privacy: .public)")
+                #if DEBUG || MYCLICK_DEVELOPER
+                // Share-diag (#503): the identity unwrap of a group-key wrap failed — the device cannot
+                // recover this version at all (no held key to fingerprint, no witness here). Records the
+                // bare signature so a device read sees WHICH version the device could not unwrap.
+                ShareDiagnostic.record(
+                    clickID: clickID, reason: "fetchHeldGroupKeys.unwrapFailed",
+                    heldKey: nil, heldVersion: row.version, witnessContentWrap: nil)
+                #endif
                 continue
             }
             held[row.groupKeyVersionID] = GroupKeyVersionRef(
@@ -319,6 +327,19 @@ struct GroupKeyService {
             // on-device read pinpoint WHICH enrolments to re-enrol; the count drives the banner.
             Self.log.error(
                 "Undecryptable enrolment(s) in Click \(clickID, privacy: .public): \(undecryptable.count, privacy: .public) person(s) \(undecryptable.map(\.uuidString).sorted().joined(separator: ","), privacy: .public) — held the group key but content-key/embedding would not open — orphaned/corrupt enrolment, fail-loud (#457)")
+            #if DEBUG || MYCLICK_DEVELOPER
+            // Share-diag (#503): we DO hold a version for these persons yet their content won't open.
+            // Record the held key for one affected person's version + that person's content wrap as the
+            // witness, so the device read shows whether the held-key fingerprint actually opens the content.
+            if let person = undecryptable.first,
+               let row = rows.first(where: { $0.personID == person && held[$0.groupKeyVersionID] != nil }),
+               let versionRef = held[row.groupKeyVersionID] {
+                ShareDiagnostic.record(
+                    clickID: clickID, reason: "decryptRoster.undecryptablePerson",
+                    heldKey: versionRef.key.symmetricKey, heldVersion: versionRef.version,
+                    witnessContentWrap: row.wrappedContentKey)
+            }
+            #endif
         }
 
         // FAIL-LOUD (ADR-0019 Option D, #495): the WHOLE-CLICK orphan signature — this Click HAS
@@ -333,6 +354,13 @@ struct GroupKeyService {
         if groupKeyUnavailable {
             Self.log.error(
                 "Group key UNAVAILABLE for Click \(clickID, privacy: .public): \(rows.count, privacy: .public) opted-in row(s) on the wire but this device holds NO group-key version for it — its people won't be recognised here until it is re-keyed (re-join / admin re-admit). Fail-loud (ADR-0019 Option D, #495)")
+            #if DEBUG || MYCLICK_DEVELOPER
+            // Share-diag (#503): the device holds NO key for a Click that HAS roster rows — record the
+            // orphan signature (held key nil) plus a witness wrap so a device read can compare across phones.
+            ShareDiagnostic.record(
+                clickID: clickID, reason: "decryptRoster.groupKeyUnavailable",
+                heldKey: nil, heldVersion: nil, witnessContentWrap: rows.first?.wrappedContentKey)
+            #endif
         }
         return DecryptedRoster(roster: roster, undecryptablePersonIDs: undecryptable,
                                groupKeyUnavailable: groupKeyUnavailable)

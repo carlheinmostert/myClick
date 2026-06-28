@@ -346,6 +346,167 @@ final class GroupKeyDurabilityServiceTests: XCTestCase {
             clickID: UUID(), accountID: UUID(), identityPublicKey: makeIdentity().publicKey)
         XCTAssertEqual(recovered, 0, "no escrow → nothing to recover, and no throw")
     }
+
+    // MARK: - Admit validate-before-share: a DIVERGENT held key must NOT propagate or escrow (#503 A1)
+
+    /// Build a bootstrapped admin `CryptoCore` over the stateful family-6 double (software identity key —
+    /// the SE path is device-only). Returns the core, its published identity public key, and the matching
+    /// `GroupKeyService` so the test can establish a Click's group key for the admin's own identity.
+    private func makeAdminCore(accountID: UUID, api: StatefulKeyDistributionApi)
+        throws -> (core: CryptoCore, pub: P256.KeyAgreement.PublicKey, service: GroupKeyService,
+                   idStore: IdentityKeyStore, vaultStore: VaultKeyStore) {
+        let suffix = UUID().uuidString
+        let idStore = IdentityKeyStore(account: "gkd.id.\(suffix)", forceSoftwareKey: true)
+        let vaultStore = VaultKeyStore(account: "gkd.vault.\(suffix)")
+        let port = ApiClientStoragePort(api: api)
+        let core = CryptoCore(identityKeyStore: idStore, vaultKeyStore: vaultStore, storagePort: port)
+        let pubData = try core.bootstrap()
+        let pub = try P256.KeyAgreement.PublicKey(x963Representation: pubData)
+        return (core, pub, GroupKeyService(storagePort: port), idStore, vaultStore)
+    }
+
+    /// THE issue-#503 regression (admit, the carrier). The admin HOLDS a v1 group key whose bytes DIVERGE
+    /// from the key the Click's content was sealed under (the #502 byte-divergence class, reached here by
+    /// upsert-overwriting the admin's own v1 wrap with a different key AFTER the child was opted in under
+    /// the correct one). An unguarded admit would unwrap that divergent held key, hand it to the new member,
+    /// and re-escrow it — so BOTH members would then hold a key that decrypts nothing. The fix VALIDATES the
+    /// admin's held key against the roster content BEFORE sharing; a divergent key THROWS
+    /// `DivergentGroupKeyError` and aborts — nothing wrapped for the new member, nothing escrowed.
+    func test_admit_divergentHeldKey_throws_doesNotPropagateNorEscrow() async throws {
+        let newcomer = makeIdentity()
+        let adminID = UUID(), newcomerID = UUID()
+        let clickID = UUID()
+        let vault = VaultCryptoService(vaultKey: VaultKey.generate())
+
+        let api = StatefulKeyDistributionApi(currentAccountID: adminID)
+        let (core, adminPub, service, idStore, vaultStore) = try makeAdminCore(accountID: adminID, api: api)
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+
+        // The newcomer publishes an identity key (so a missing-pubkey throw can't be confused with the
+        // validation throw).
+        api.pubkeys[newcomerID] = newcomer.publicKey.x963Representation.base64EncodedString()
+
+        // 1. Establish v1 with the CORRECT key, distributed to the admin's identity.
+        let correctKey = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: correctKey, members: [(adminID, adminPub)])
+
+        // 2. Opt a child in under the CORRECT key (so the roster has a content wrap to witness).
+        let (childCK, childCT) = try enrol(Data("child face".utf8), vault: vault)
+        let childID = UUID()
+        _ = try await api.storeEmbedding(personID: childID, templateIndex: 0,
+                                         ciphertextBase64: childCT.base64EncodedString(), modelVersion: "mfn-v1")
+        api.optins[clickID] = [childID]
+        try await service.optInPerson(
+            personID: childID, contentKey: childCK,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: correctKey, version: v1.version))
+
+        // 3. DIVERGE the admin's held key: upsert-overwrite the admin's OWN v1 wrap with a DIFFERENT key,
+        //    wrapped under the admin's real identity public key. `distribute_group_key` upserts per
+        //    (version, account), so the admin now recovers `divergentKey` for v1 — but the content is still
+        //    sealed under `correctKey`. Wrapping directly through the port (no pubkey lookup) keeps the
+        //    divergence setup self-contained.
+        let divergentKey = GroupKey.generate()
+        XCTAssertNotEqual(divergentKey, correctKey)
+        let port = ApiClientStoragePort(api: api)
+        _ = try await port.distributeGroupKey(
+            clickID: clickID, version: v1.version,
+            memberWraps: [GroupKeyMemberWrap(
+                accountID: adminID,
+                wrappedGroupKey: try KeyWrap.wrap(divergentKey.symmetricKey, under: adminPub))])
+
+        // Sanity: the admin now holds the DIVERGENT key for v1 (the overwrite landed). `loadOrCreate` is
+        // idempotent — it returns the SAME identity the bootstrap established.
+        let adminIdentity = try idStore.loadOrCreate()
+        let adminHeld = try await service.fetchHeldGroupKeys(clickID: clickID, identity: adminIdentity)
+        XCTAssertEqual(adminHeld[v1.versionID]?.key, divergentKey, "the admin's v1 wrap was overwritten with the divergent key")
+
+        // 4. ADMIT the newcomer. The admin's held key is divergent → validation fails → throw + abort.
+        do {
+            try await core.distributeCurrentGroupKey(toNewMember: newcomerID, inClick: clickID)
+            XCTFail("admit must ABORT when the admin's held key diverges from the content (#503)")
+        } catch let error as CryptoCore.DivergentGroupKeyError {
+            XCTAssertEqual(error.clickID, clickID)
+            XCTAssertEqual(error.version, v1.version)
+        }
+
+        // 5a. The new member was NOT wrapped — they hold nothing for the Click.
+        api.currentAccountID = newcomerID
+        let newcomerHeld = try await service.fetchHeldGroupKeys(clickID: clickID, identity: newcomer)
+        XCTAssertTrue(newcomerHeld.isEmpty, "a divergent admit must NOT wrap the current key for the new member")
+
+        // 5b. Nothing was re-escrowed for the admin (the divergent key never entered the vault escrow).
+        XCTAssertNil(api.groupKeyVaultWrapBase64(versionID: v1.versionID, accountID: adminID),
+                     "a divergent admit must NOT escrow the bad key")
+    }
+
+    /// The admit happy path through the SAME validation: a CORRECT held key proceeds normally — the new
+    /// member is wrapped for the current key (and recovers it byte-for-byte), and the key is escrowed. This
+    /// proves the #503 guard discriminates a correct key from a divergent one (it does not block the good case).
+    func test_admit_correctHeldKey_proceedsNormally_andEscrows() async throws {
+        let newcomer = makeIdentity()
+        let adminID = UUID(), newcomerID = UUID()
+        let clickID = UUID()
+        let vault = VaultCryptoService(vaultKey: VaultKey.generate())
+
+        let api = StatefulKeyDistributionApi(currentAccountID: adminID)
+        let (core, adminPub, service, idStore, vaultStore) = try makeAdminCore(accountID: adminID, api: api)
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        api.pubkeys[newcomerID] = newcomer.publicKey.x963Representation.base64EncodedString()
+
+        // v1 with the CORRECT key, a child opted in under it (a content wrap to witness).
+        let correctKey = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: correctKey, members: [(adminID, adminPub)])
+        let (childCK, childCT) = try enrol(Data("child face".utf8), vault: vault)
+        let childID = UUID()
+        _ = try await api.storeEmbedding(personID: childID, templateIndex: 0,
+                                         ciphertextBase64: childCT.base64EncodedString(), modelVersion: "mfn-v1")
+        api.optins[clickID] = [childID]
+        try await service.optInPerson(
+            personID: childID, contentKey: childCK,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: correctKey, version: v1.version))
+
+        // ADMIT — the held key is correct, so this proceeds: wraps for the new member + escrows.
+        try await core.distributeCurrentGroupKey(toNewMember: newcomerID, inClick: clickID)
+
+        // The new member recovers the SAME current key (byte-for-byte), still at v1 (no rotation).
+        api.currentAccountID = newcomerID
+        let newcomerHeld = try await service.fetchHeldGroupKeys(clickID: clickID, identity: newcomer)
+        XCTAssertEqual(newcomerHeld[v1.versionID]?.key, correctKey,
+                       "a correct admit hands the new member the current key, byte-for-byte")
+
+        // The current key was escrowed under the admin's vault key (validated-before-escrow, #503 A2).
+        XCTAssertNotNil(api.groupKeyVaultWrapBase64(versionID: v1.versionID, accountID: adminID),
+                        "a correct admit escrows the validated current key")
+    }
+
+    /// The childless-Click carve-out: a Click with NO opted-in content to witness still SHARES fine. The
+    /// admit validation treats the no-witness case as validated (mirrors the #502 carve-out), so a
+    /// brand-new childless Click can still admit a member.
+    func test_admit_childlessClick_noWitness_sharesFine() async throws {
+        let newcomer = makeIdentity()
+        let adminID = UUID(), newcomerID = UUID()
+        let clickID = UUID()
+
+        let api = StatefulKeyDistributionApi(currentAccountID: adminID)
+        let (core, adminPub, service, idStore, vaultStore) = try makeAdminCore(accountID: adminID, api: api)
+        defer { idStore.deleteForTesting(); vaultStore.deleteForTesting() }
+        api.pubkeys[newcomerID] = newcomer.publicKey.x963Representation.base64EncodedString()
+
+        // v1 distributed to the admin, but NO child opted in (no roster content wrap → no witness).
+        let groupKey = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: groupKey, members: [(adminID, adminPub)])
+
+        // ADMIT — with no witness the validation passes (carve-out), so the share proceeds.
+        try await core.distributeCurrentGroupKey(toNewMember: newcomerID, inClick: clickID)
+
+        api.currentAccountID = newcomerID
+        let newcomerHeld = try await service.fetchHeldGroupKeys(clickID: clickID, identity: newcomer)
+        XCTAssertEqual(newcomerHeld[v1.versionID]?.key, groupKey,
+                       "a childless Click (no witness) still shares its current key to the new member")
+    }
 }
 
 // MARK: - A StoragePort whose escrow write always throws (best-effort backup test)

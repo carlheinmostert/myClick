@@ -210,33 +210,17 @@ struct GroupKeyDurabilityService {
         recoveredKey: SymmetricKey, forVersionID versionID: UUID,
         against rosterRows: [RosterCiphertextEntry], clickID: UUID
     ) -> Bool {
-        // The content wraps the roster carries FOR THIS VERSION — the only witnesses the recovered key
-        // must be able to open. Distinct wraps suffice (one per opted-in person); we de-dup so a
-        // multi-slot person doesn't inflate the witness count.
-        var contentWrapsForVersion: [Data] = []
-        var seen = Set<Int>()
-        for row in rosterRows where row.groupKeyVersionID == versionID {
-            let fingerprint = row.wrappedContentKey.hashValue
-            if seen.insert(fingerprint).inserted { contentWrapsForVersion.append(row.wrappedContentKey) }
+        // The witness logic is shared with the admit + escrow-write sites (issue #503) via
+        // `GroupKeyContentValidator`: AES-GCM is authenticated, so a divergent key fails to open any of
+        // this version's roster content wraps; a version with no wrap to witness is treated as validated
+        // (the genuine wipe-recovery case). The validator logs the divergence loud; on a `false` the
+        // caller SKIPS the overwrite, leaving the existing (working, if any) self-wrap in place.
+        let opens = GroupKeyContentValidator.keyOpensContent(
+            recoveredKey, forVersionID: versionID, against: rosterRows, clickID: clickID)
+        if !opens {
+            Self.log.error(
+                "Group-key vault recovery: the escrowed key for Click \(clickID, privacy: .public) version-id \(versionID, privacy: .public) does NOT decrypt this version's content — a DIVERGENT escrow (issue #502). Refusing to overwrite the existing wrap with an unvalidated key; skipping this version. The Click keeps whatever working wrap it already has.")
         }
-        if contentWrapsForVersion.isEmpty {
-            // No witness for this version — nothing to silently break. Treat as validated (the genuine
-            // wipe-recovery case: the device lost its held key, the escrow is correct, and the roster
-            // simply has no opted-in person under this version yet).
-            return true
-        }
-        for wrappedContentKey in contentWrapsForVersion {
-            // Authenticated AES-GCM: a correct key opens this; a divergent one throws.
-            if (try? BlobCrypto.unwrap(wrappedContentKey, under: recoveredKey)) != nil {
-                return true
-            }
-        }
-        // EVERY content wrap for this version failed to open with the recovered key — the escrow's
-        // unsealed bytes DIVERGE from the key the content was sealed under (issue #502). Do NOT install
-        // it: replacing a working self-wrap with this would make the device "hold" a key that decrypts
-        // nothing, silently dropping the Click's people. Privacy-safe — ids + count only.
-        Self.log.error(
-            "Group-key vault recovery: the escrowed key for Click \(clickID, privacy: .public) version-id \(versionID, privacy: .public) does NOT decrypt this version's content (\(contentWrapsForVersion.count, privacy: .public) roster content wrap(s) tested, none opened) — a DIVERGENT escrow (issue #502). Refusing to overwrite the existing wrap with an unvalidated key; skipping this version. The Click keeps whatever working wrap it already has.")
-        return false
+        return opens
     }
 }
