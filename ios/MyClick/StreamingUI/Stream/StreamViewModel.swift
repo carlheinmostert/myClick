@@ -300,10 +300,30 @@ final class StreamViewModel: ObservableObject {
         // miss a blob never listed this session). A failed shred is logged loudly (must-fix 2) and retried
         // on the next reload — never reported as a successful drop.
         if let displayCache {
-            let liveIDs = Set(raw.map { $0.id })
-            let liveVersions = Dictionary(raw.map { ($0.id, $0.version) }, uniquingKeysWith: { a, _ in a })
+            // The cache holds display copies from BOTH directions (your own OUTBOUND publishes AND the
+            // INBOUND receive feed). The absent-shred (must-fix 1) treats anything NOT in the live set as
+            // retracted, so it MUST reconcile against the COMPLETE live set across BOTH sides. Reconciling
+            // against only the currently-shown `side` (`raw`) wrongly shreds every cached blob from the
+            // OTHER side — e.g. while the feed sits on the empty inbound side, every cached outbound photo
+            // looks "absent" and the whole cache is wiped on Stream-open (the cold-relaunch re-download bug).
+            // listStream returns the whole live window per side (no paging, nextCursor==nil), so two listings
+            // are the complete set. CRUCIALLY: only absent-shred when BOTH listings SUCCEED — a failed (nil)
+            // listing is an INCOMPLETE view, so pass `nil` (launch-style: TTL/version/orphan sweeps only, NO
+            // absent-shred) rather than wipe the cache on a transient list error. A genuinely-empty-but-
+            // successful side is fine (its blobs really are all gone).
+            let inbound = try? await api.listAllStreams(side: .inbound)
+            let outbound = try? await api.listAllStreams(side: .outbound)
             do {
-                try displayCache.reconcile(liveBlobIDs: liveIDs, now: Date(), liveVersions: liveVersions)
+                if let inbound, let outbound {
+                    let allLive = inbound + outbound
+                    try displayCache.reconcile(
+                        liveBlobIDs: Set(allLive.map { $0.id }),
+                        now: Date(),
+                        liveVersions: Dictionary(allLive.map { ($0.id, $0.version) }, uniquingKeysWith: { a, _ in a }))
+                } else {
+                    // Incomplete view (a listing failed) — do NOT absent-shred; only sweep TTL/version/orphan.
+                    try displayCache.reconcile(liveBlobIDs: nil, now: Date())
+                }
             } catch {
                 Self.cacheLog.error("display-cache reconcile shred incomplete (retried next reload): \(String(describing: error), privacy: .public)")
             }
