@@ -30,9 +30,10 @@ struct MyClickApp: App {
     @StateObject private var accountSwitcher = DevAccountSwitcher()
     #endif
 
-    /// A pending Click-invite token captured from a `myclick://join?code=…` deep-link (Plan 3).
-    /// Setting it presents the join sheet over whatever's on screen; cleared when the sheet
-    /// dismisses. Identifiable so it drives `.sheet(item:)`.
+    /// A pending Click-invite token captured from a Click-invite link (Plan 3) — either the
+    /// `https://myclick.camera/join?code=…` universal link (via `onContinueUserActivity`) or the legacy
+    /// `myclick://join?code=…` scheme (via `onOpenURL`). Setting it presents the join sheet over
+    /// whatever's on screen; cleared when the sheet dismisses. Identifiable so it drives `.sheet(item:)`.
     @State private var pendingJoin: JoinToken?
 
     /// A one-shot wrapper so a fresh token (even the same value twice) re-presents the sheet. Carries
@@ -107,6 +108,16 @@ struct MyClickApp: App {
                             AuthDiagnostics.log.error("magic-link callback / provisioning failed: \(error.localizedDescription, privacy: .private)")
                         }
                     }
+                }
+                // Universal-link Click invite. A tapped https://myclick.camera/join?code=… link is
+                // delivered here (as an NSUserActivity), NOT to .onOpenURL — that path only sees custom
+                // schemes. Route it to the same join sheet the onOpenURL myclick://join branch uses; the
+                // legacy scheme handler above stays for back-compat and the magic-link callback.
+                .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                    guard let url = activity.webpageURL, let ctx = InviteLinks.context(from: url) else { return }
+                    pendingJoin = JoinToken(value: ctx.token,
+                                            clickName: ctx.clickName,
+                                            inviterName: ctx.inviterName)
                 }
                 // Restore the persisted auth session AND bootstrap the crypto (identity + vault
                 // keys) on COLD LAUNCH, so the signed-in account is fully live app-wide before the

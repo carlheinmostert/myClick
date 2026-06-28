@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Join a Click — myClick</title>
+  <meta name="description" content="You've been invited to a Click on myClick." />
+  <meta name="robots" content="noindex" />
+  <style>
+    :root { --bg:#ffffff; --fg:#111111; --muted:#6b6b6b; --line:#e6e6e6; --btn:#111111; --btnfg:#ffffff; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg:#0b0b0c; --fg:#f4f4f5; --muted:#9a9a9f; --line:#232326; --btn:#f4f4f5; --btnfg:#0b0b0c; }
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body { margin:0; background:var(--bg); color:var(--fg);
+      font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+      -webkit-font-smoothing:antialiased; display:flex; align-items:center; justify-content:center; padding:32px; }
+    main { max-width:32rem; text-align:center; }
+    .wordmark { font-size:clamp(2rem,7vw,3rem); font-weight:600; letter-spacing:-0.02em; margin:0 0 1.5rem; line-height:1; }
+    .wordmark b { font-weight:700; }
+    .invite { font-size:clamp(1.125rem,4vw,1.4rem); line-height:1.5; margin:0 0 0.5rem; }
+    .sub { color:var(--muted); font-size:1rem; line-height:1.6; margin:0 0 2rem; }
+    .btn { display:inline-block; background:var(--btn); color:var(--btnfg); text-decoration:none;
+      font-weight:600; font-size:1.0625rem; padding:0.85rem 1.6rem; border-radius:0.75rem; }
+    .secondary { display:block; margin-top:1.25rem; color:var(--muted); font-size:0.95rem; }
+    .secondary a { color:inherit; }
+    .hint { margin-top:2.5rem; padding-top:1.5rem; border-top:1px solid var(--line);
+      font-size:0.875rem; color:var(--muted); line-height:1.6; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1 class="wordmark">my<b>Click</b></h1>
+    <p class="invite" id="invite">You're invited to join a Click on myClick.</p>
+    <p class="sub">myClick is a camera that keeps your people in the photo and quietly obscures everyone else's children. On-device, end-to-end encrypted.</p>
+    <a class="btn" id="get" href="#">Get myClick</a>
+    <span class="secondary">Already have myClick? <a id="open" href="#">Tap to join</a></span>
+    <p class="hint">Once myClick is installed, tap your invite link again to finish joining.</p>
+  </main>
+  <script>
+    // TODO(carl): replace with the PUBLIC TestFlight link from App Store Connect
+    // (External group > Enable Public Link). One-line swap; becomes the App Store URL at launch.
+    var TESTFLIGHT_URL = "https://testflight.apple.com/join/PLACEHOLDER";
+
+    function b64urlDecode(s) {
+      if (!s) return null;
+      try {
+        var b64 = s.replace(/-/g, "+").replace(/_/g, "/");
+        while (b64.length % 4) b64 += "=";
+        var bin = atob(b64);
+        var bytes = Uint8Array.from(bin, function (c) { return c.charCodeAt(0); });
+        return new TextDecoder("utf-8").decode(bytes);
+      } catch (e) { return null; }
+    }
+
+    var p = new URLSearchParams(location.search);
+    var code = p.get("code");
+    var clickName = b64urlDecode(p.get("c"));
+    var inviter = b64urlDecode(p.get("i"));
+
+    var inviteEl = document.getElementById("invite");
+    if (!code) {
+      inviteEl.textContent = "This invite link looks incomplete.";
+    } else if (inviter && clickName) {
+      inviteEl.textContent = inviter + " invited you to join " + clickName + " on myClick.";
+    } else if (clickName) {
+      inviteEl.textContent = "You're invited to join " + clickName + " on myClick.";
+    } else {
+      inviteEl.textContent = "You're invited to join a Click on myClick.";
+    }
+
+    document.getElementById("get").href = TESTFLIGHT_URL;
+    // The in-app fallback: same params, custom scheme, for the rare case the universal link did not intercept.
+    document.getElementById("open").href = "myclick://join" + location.search;
+  </script>
+</body>
+</html>
