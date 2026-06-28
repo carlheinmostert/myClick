@@ -456,6 +456,11 @@
           "file": "docs/superpowers/plans/2026-06-19-clicks-invite-join.md",
           "title": "Plan — Clicks invite & join (slice 1, plan 3 of 4)",
           "desc": "Implementation plan for invite generation + the two-link myclick://join?code= deep-link + the join screen: an InviteLinks helper (build/parse/share), a JoinView + JoinViewModel (peek -> preview -> join, signed-in-gated), the onOpenURL join branch, and the Click-detail Invite section (createInvite -> ShareLink -> revoke). Membership only; per-child opt-in + crypto wrap + approval are Plan 4. Unit + rig verified. Third of four plans."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-06-28-universal-link-invite-design.md",
+          "title": "Spec — one-link Click invites (universal link)",
+          "desc": "Replaces the two-link invite (an install link + a custom-scheme myclick://join link that silently fails when the app is not installed) with a single universal link https://myclick.camera/join?code=… that the OS routes to the app if installed and to the website if not. Extends the existing apple-app-site-association (passkeys) with an applinks block, adds applinks:myclick.camera to the Associated Domains entitlement, generalises InviteLinks.context(from:) to parse both the https link and the legacy myclick:// link (back-compat), adds the onContinueUserActivity universal-link handler, and adds a static /join web page that previews the invite from the link's own server-blind name params (no server call) and sends a not-yet-installed recipient to a public TestFlight build. Server-blindness and what-we-store are unchanged. The true zero-tap path (install carries the code straight into the Click) is an App Clip, deferred to App Store launch because its seamless web-link experience needs the App Store; fingerprinting SDKs and clipboard bridges are rejected as tracking/privacy-hostile. Locked decisions: TestFlight install target now; universal link now, App Clip at launch. Supersedes the deep-link half of the 2026-06-19 invite plan."
         }
       ]
     },
