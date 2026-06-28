@@ -159,7 +159,17 @@ struct RingNavShell: View {
                         }
                         edgeAffordances
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // PIN THE OVERLAY LAYER TO THE TRUE DEVICE SCREEN (build 957). An `.overlay` inherits the
+                    // BASE view's size — and the live `ViewfinderView` base collapses/inflates its reported
+                    // geometry on device the instant a heavy surface co-mounts. That corrupted size flowed into
+                    // this layer: the edge handles pinned to the collapsed column's edges (mid-screen, so they
+                    // looked MISSING) and the Stream / Light Table laid out against a phantom width (content
+                    // spilling off the edges). Framing this layer to the device-true screen size breaks that
+                    // dependency — the handles pin to the REAL edges and the surfaces are proposed the correct
+                    // width, so their own readers report the truth. The app is PORTRAIT-LOCKED, so
+                    // `UIScreen.main.bounds` is the device-true glass here (the same source the off-screen
+                    // park offset already uses), correct in the one orientation the UI ever lays out in.
+                    .frame(width: UIScreen.main.bounds.width, height: UIScreen.main.bounds.height)
                     .animation(crossAnimation, value: surface)
                     .clipped()
                 }
