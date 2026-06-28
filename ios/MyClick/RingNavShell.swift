@@ -109,6 +109,10 @@ final class StreamHolder: ObservableObject {
             // every cached photo, re-downloading the whole feed on every cold open. Loud-logged on a failed shred.
             do { try cache.reconcile(liveBlobIDs: nil, now: Date()) }
             catch { StreamHolder.cacheLog.error("display-cache launch reconcile incomplete: \(String(describing: error), privacy: .public)") }
+            // ADR-0021 Slice 1: trim a relaunch that comes up over the size/count caps BEFORE warming
+            // continues, so the persistent cache stays bounded up front. Loud-logged on a failed shred.
+            do { try cache.enforceSizeCap() }
+            catch { StreamHolder.cacheLog.error("display-cache launch size-cap incomplete: \(String(describing: error), privacy: .public)") }
         }
         self.model = StreamViewModel(api: client, readState: readState, displayCache: cache)
     }
