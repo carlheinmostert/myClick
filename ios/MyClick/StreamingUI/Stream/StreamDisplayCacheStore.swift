@@ -55,23 +55,45 @@ final class StreamDisplayCacheStore {
     /// The cache's TTL (must-fix / should-fix): a single named constant. An entry's effective expiry is the
     /// MIN of the relay entry's own `expiresAt` and `cachedAt + cacheTTL`, so a cache copy never outlives
     /// either the relay blob's retention window or this local ceiling.
-    static let cacheTTL: TimeInterval = 7 * 24 * 3600   // 7 days
+    ///
+    /// ADR-0021 decision A (smart pocket — persistence by default): this local ceiling is the relay's MAX
+    /// retention TTL, so `effectiveExpiry = min(relay expires_at, cachedAt + 90d)` keeps the relay's OWN
+    /// `expires_at` the binding constraint in normal operation — a local copy can NEVER live longer than the
+    /// relay would have served it (a copy never outlives the relay retention it was published under). The
+    /// `min(...)` formula is unchanged; only this constant moves from the old 7-day display-cache TTL to the
+    /// 90-day relay ceiling, flipping the receive cache from a ~7-day scratch to the full relay-life pocket.
+    static let cacheTTL: TimeInterval = 90 * 24 * 3600   // 90 days — the relay's MAX retention TTL
 
     /// The default byte cap of the on-disk cache (must-fix 3). Application Support is NOT OS-evicted, so the
     /// cache caps itself; once a `store` would push the total over this, LRU eviction crypto-shreds the
     /// least-recently-used entries (by `lastReadAt`, falling back to `cachedAt`) until it fits.
-    static let maxBytes: Int = 500 * 1024 * 1024   // 500 MB
+    ///
+    /// ADR-0021 Slice 1: raised from 500 MB to 2 GB now the cache keeps photos for their full relay life. The
+    /// literal is `Int` and well within Int64 range on the 64-bit-only deployment targets.
+    static let maxBytes: Int = 2 * 1024 * 1024 * 1024   // 2 GB
+
+    /// The default entry-COUNT cap of the on-disk cache (ADR-0021 Slice 1). A second bound alongside `maxBytes`
+    /// so a feed of many small photos can't accumulate unbounded entries under the byte cap; `enforceSizeCap`
+    /// evicts LRU until BOTH the byte total AND the entry count fit.
+    static let maxCount: Int = 20_000
 
     /// The effective byte cap for THIS instance — `maxBytes` in production; a test may inject a tiny cap to
     /// exercise LRU eviction deterministically.
     private let byteCap: Int
 
-    init(directory: URL, keyProvider: StoreKeyProviding, byteCap: Int = StreamDisplayCacheStore.maxBytes) throws {
+    /// The effective entry-COUNT cap for THIS instance — `maxCount` in production; a test may inject a tiny
+    /// cap to exercise count-bounded LRU eviction deterministically (mirrors `byteCap`).
+    private let countCap: Int
+
+    init(directory: URL, keyProvider: StoreKeyProviding,
+         byteCap: Int = StreamDisplayCacheStore.maxBytes,
+         countCap: Int = StreamDisplayCacheStore.maxCount) throws {
         self.directory = directory
         self.storeKey = try keyProvider.storeKey()
         self.blobs = try EncryptedBlobStore(directory: directory)
         self.journal = DisplayCacheJournal(directory: directory, storeKey: storeKey)
         self.byteCap = byteCap
+        self.countCap = countCap
     }
 
     // MARK: Read
@@ -105,6 +127,19 @@ final class StreamDisplayCacheStore {
         record.lastReadAt = now
         try journal.upsert(record)
         return jpeg
+    }
+
+    /// Cheap read-only presence probe (ADR-0021 Slice 1 — backs incremental warming). Returns true iff a
+    /// NON-EXPIRED sidecar exists for `blobID` whose stored `version` matches the supplied `version`. Unlike
+    /// `read`, this NEVER shreds and NEVER mutates recency (`lastReadAt` is untouched), so a warm pass can ask
+    /// "is this already cached at this version?" without disturbing the cache or paying a decrypt — it only
+    /// decodes the sidecar via the journal. An absent / expired / version-mismatched / unopenable entry
+    /// returns false (the warm pass then fetches that delta; a stale entry is left for the loud reconcile /
+    /// TTL-on-read path to shred, not this probe).
+    func has(_ blobID: BlobID, version: Int, now: Date = Date()) -> Bool {
+        guard let record = try? journal.loadOne(blobID) else { return false }
+        guard record.expiresAt > now else { return false }
+        return record.version == version
     }
 
     // MARK: Write
@@ -238,26 +273,30 @@ final class StreamDisplayCacheStore {
 
     // MARK: - Size cap + LRU eviction (must-fix 3)
 
-    /// Enforce the byte cap (must-fix 3). If the total on-disk size of the cached `.display.enc` blobs +
-    /// their sidecars exceeds `maxBytes`, crypto-shred the LEAST-recently-used entries (ordered by
-    /// `lastReadAt`, then `cachedAt`) — through the SAME loud `shred` path, never a bare delete — until the
-    /// cache fits. Fail-loud: a failed eviction shred raises `shredIncomplete` (the entry stays and is
-    /// retried).
+    /// Enforce the size caps (must-fix 3 + ADR-0021 Slice 1). If EITHER the total on-disk size of the cached
+    /// `.display.enc` blobs + their sidecars exceeds `byteCap`, OR the entry count exceeds `countCap`,
+    /// crypto-shred the LEAST-recently-used entries (ordered by `lastReadAt`, then `cachedAt`) — through the
+    /// SAME loud `shred` path, never a bare delete — until BOTH bounds are satisfied. Fail-loud: a failed
+    /// eviction shred raises `shredIncomplete` (the entry stays and is retried).
     func enforceSizeCap(now: Date = Date()) throws {
         var total = directorySizeBytes()
-        guard total > byteCap else { return }
+        let records = (try? loadRecords()) ?? []
+        var count = records.count
+        guard total > byteCap || count > countCap else { return }
         // Oldest-first by recency: lastReadAt ascending, then cachedAt ascending.
-        let lru = (try? loadRecords())?.sorted {
+        let lru = records.sorted {
             ($0.lastReadAt, $0.cachedAt) < ($1.lastReadAt, $1.cachedAt)
-        } ?? []
+        }
         var unshreddable: [BlobID] = []
         for record in lru {
-            guard total > byteCap else { break }
+            // Stop once BOTH the byte total and the entry count fit.
+            guard total > byteCap || count > countCap else { break }
             let entrySize = sizeOf(name: record.displayBlob)
                 + sizeOf(name: "\(record.blobID)\(DisplayCacheJournal.sidecarSuffix)")
             do {
                 try shred(record.blobID)
                 total -= entrySize
+                count -= 1
             } catch {
                 unshreddable.append(record.blobID)
             }

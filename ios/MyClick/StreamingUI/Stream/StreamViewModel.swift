@@ -343,8 +343,24 @@ final class StreamViewModel: ObservableObject {
     /// Called by the view AFTER the feed is shown (NOT from `reload`, so the visible rows render first at
     /// `.userInitiated` and the per-scroll prefetch window stays observable). Server-side thumbnails (part c)
     /// are the scalable replacement for very large feeds; this warms the full current side for now.
+    ///
+    /// INCREMENTAL (ADR-0021 Slice 1 — smart pocket persistence): with the cache now keeping photos for their
+    /// full relay life, a re-open only warms the NEW delta. Skip any entry the on-disk cache already holds at
+    /// a MATCHING version via the cheap `has(_:version:)` probe (no shred, no recency mutation) — so warming
+    /// the whole feed every open doesn't re-decrypt photos already on disk. A version-changed entry (a re-blur
+    /// supersede) is NOT skipped: its stored version no longer matches, so it re-warms. Bounded / `.utility` /
+    /// de-duped exactly as before (`ensureDecryptedForDisplay` keeps the per-blob de-dupe).
     func warmEntireFeed() {
-        for e in entries { ensureDecryptedForDisplay(e.id, priority: .utility) }
+        for e in entries {
+            if let displayCache, displayCache.has(e.id, version: e.version) { continue }
+            ensureDecryptedForDisplay(e.id, priority: .utility)
+        }
+        // TAIL trim (ADR-0021 Slice 1): a cold start over-cap trims before warming continues. LOUD on a failed
+        // shred (must-fix 2) — match the reconcile log pattern; never `try?`-swallowed silently.
+        if let displayCache {
+            do { try displayCache.enforceSizeCap() }
+            catch { Self.cacheLog.error("warmEntireFeed: display-cache size-cap shred incomplete (retried next pass): \(String(describing: error), privacy: .public)") }
+        }
     }
 
     /// Logger for the display-cache fail-loud paths (must-fix 2 — a swallowed shred must still be VISIBLE).

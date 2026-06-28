@@ -132,6 +132,38 @@ final class StreamViewModelCacheTests: XCTestCase {
         }
     }
 
+    // MARK: INCREMENTAL WARM (ADR-0021 Slice 1) — re-open warms only the NEW delta
+
+    func test_warmFeed_skipsAlreadyCachedMatchingVersion_warmsNewAndVersionChanged() async throws {
+        // Three listed entries: `cached` is already on disk at the matching version (a prior session warmed
+        // it), `stale` is on disk but the listing now reports a BUMPED version (a re-blur supersede), and
+        // `fresh` is not cached at all. warmEntireFeed must skip `cached` (NO fetch) but warm `stale` and
+        // `fresh` (the delta).
+        let click = UUID()
+        let cached = UUID(), stale = UUID(), fresh = UUID()
+        let cache = try makeCache()
+        // Seed: `cached` at version 3 (matches the listing), `stale` at version 1 (listing will report 2).
+        try cache.store(blobID: cached, displayJPEG: try tinyJPEG(), expiresAt: Date().addingTimeInterval(3600), version: 3)
+        try cache.store(blobID: stale, displayJPEG: try tinyJPEG(), expiresAt: Date().addingTimeInterval(3600), version: 1)
+
+        let listed = [entry(cached, click: click, version: 3),
+                      entry(stale, click: click, version: 2),   // version bumped vs the cached copy (v1)
+                      entry(fresh, click: click, version: 0)]
+        let api = CountingFakeRelay(entries: listed, plaintext: try tinyJPEG())
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        let fetchesBefore = api.fetchCount
+
+        vm.warmEntireFeed()
+        // Only `stale` (version-changed) and `fresh` (absent) are warmed => exactly those two are fetched.
+        try await waitFor { api.fetchedIDs.contains(stale) && api.fetchedIDs.contains(fresh) }
+        try await Task.sleep(nanoseconds: 30_000_000)   // give a (wrongly-issued) `cached` fetch time to appear
+        XCTAssertFalse(api.fetchedIDs.contains(cached),
+                       "an entry already cached at the matching version must NOT be re-fetched on warm")
+        XCTAssertEqual(api.fetchCount - fetchesBefore, 2,
+                       "incremental warm fetches only the new + version-changed delta")
+    }
+
     // MARK: a cache MISS does fetch + then populates the cache
 
     func test_cacheMiss_fetchesOnce_andPopulatesCache() async throws {
