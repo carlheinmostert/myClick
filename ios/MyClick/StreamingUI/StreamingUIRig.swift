@@ -461,12 +461,19 @@ struct StreamingUIRoot: View {
                 self.probeClickID = realClickID
                 self.probeCapture = realPocket.captures.first
             } else {
-                // Control-plane-only live path (no real photo source): the metadata-only stub.
+                // In-app live path WITHOUT a seeded pocket (the real ring). Still hand the client `crypto`
+                // (Backend.crypto) — it is REQUIRED for the account-driven `subscribedClicks()` (which reads the
+                // user's real streaming Clicks + decrypts their names) AND for the receive/outbound DECRYPT. The
+                // ONLY thing dropped vs the realPocket branch is the seeded publish SOURCE (`pocket` /
+                // `captureWorld`), so no fake "Demo Subject" is written to the device pocket. (Build 958 removed
+                // the seed but accidentally dropped crypto too, since crypto was only passed in the realPocket
+                // branch — that emptied the Stream by sending `subscribedClicks` down its mock fallback.)
                 StreamCapture.subjectsByCapture = cfg.captureSubjects
                 self.api = SupabaseStreamRelayApiClient(
                     clickWorld: cfg.clicks,
                     captureWorld: cfg.captures,
-                    currentGroupKeyVersionID: { clickID in await cfg.groupKeyVersionID(clickID) })
+                    currentGroupKeyVersionID: { clickID in await cfg.groupKeyVersionID(clickID) },
+                    crypto: Backend.crypto)
                 self.probeClickID = nil
                 self.probeCapture = nil
             }
