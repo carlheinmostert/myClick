@@ -69,6 +69,31 @@ struct StreamingUIRig: View {
         StreamingUIRig(forcedLive: true, landOnStream: true, externalStreamBack: onBack)
     }
 
+    /// Build the LONG-LIVED live Stream client for the ring (Task A — model hoist). This is EXACTLY the
+    /// NON-seeded in-app live composition `StreamingUIRoot.init`'s `else` branch builds for the
+    /// `forceLive:true` path (the real ring): a live `SupabaseStreamRelayApiClient` constructed WITH
+    /// `crypto: Backend.crypto` (so `subscribedClicks()` reads the account's real streaming Clicks +
+    /// decrypts their names, and the receive/outbound DECRYPT path runs), the launch-arg-overridable
+    /// `StreamingLiveConfig` world, and the live `currentGroupKeyVersionID` resolver. It does NOT seed a
+    /// `StreamingLiveRealPocket` (that stays gated on `StreamingLiveRealPocket.isActive` in the rig path
+    /// only — the ring publishes from the camera's Light Table, never from a Stream-seeded pocket). The
+    /// `StreamCapture.subjectsByCapture` side table is populated with the config's subjects, identical to
+    /// the rig's non-seeded branch. Built ONCE by `RingNavShell`'s `@StateObject` holder so the client +
+    /// model survive surface switches; only the heavy `StreamView` mounts/unmounts.
+    @MainActor
+    static func liveStreamClient() -> SupabaseStreamRelayApiClient {
+        let mockTemplate = MockStreamRelayApiClient(entitlement: .active)
+        let cfg = StreamingLiveConfig.fromLaunchArgs(fallback: mockTemplate)
+        // Mirror the rig's non-seeded live branch (no StreamingLiveRealPocket): the subject side table is
+        // the config's, and the client carries Backend.crypto for the account-driven + decrypt paths.
+        StreamCapture.subjectsByCapture = cfg.captureSubjects
+        return SupabaseStreamRelayApiClient(
+            clickWorld: cfg.clicks,
+            captureWorld: cfg.captures,
+            currentGroupKeyVersionID: { clickID in await cfg.groupKeyVersionID(clickID) },
+            crypto: Backend.crypto)
+    }
+
     /// When true the rig lands directly on the Stream surface (used by `liveStreamEntry`), skipping the
     /// chooser. `nil`/false keeps the launch-arg-driven landing.
     private let landOnStream: Bool
@@ -511,7 +536,7 @@ struct StreamingUIRoot: View {
                     // In the peer-shell the Stream's back handle slides the shell to the camera; in the dev
                     // rig (no externalStreamBack) it returns to the chooser. The slide animation itself is
                     // owned by the shell — here we just invoke the right action.
-                    StreamView(api: api, readState: readState, onBack: {
+                    StreamViewHosting(api: api, readState: readState, onBack: {
                         if let externalStreamBack { externalStreamBack() } else { route = nil }
                     })
                         .transition(.move(edge: .trailing))

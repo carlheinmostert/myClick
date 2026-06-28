@@ -1,5 +1,6 @@
 import Foundation
 import Supabase
+import CryptoKit
 import os
 
 // MARK: - SupabaseStreamRelayApiClient — the LIVE relay client (control plane + REAL device-side crypto)
@@ -424,16 +425,41 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         let signed = try await invokeStreamBlobURL(blobID: blobID, path: "deliver")
         // REAL decrypt path (PROTOCOL.md §11.3) when crypto is present AND the deliver response carried the
         // group-key version + wrapped key + we know the blob's Click: download the ciphertext from the
-        // signed URL and `StreamCrypto.open` it to plaintext JPEG, surfaced for the view to render.
+        // signed URL and open it to plaintext JPEG, surfaced for the view to render.
+        //
+        // THREADING (Task B). This client is `@MainActor`, so the download + AES-GCM decrypt used to run
+        // INLINE on main — a per-photo main-thread stall the user felt as "slow" (the publish path already
+        // hops off-main in `sealAndUpload`; this mirrors it). We keep ONLY the Enclave/keychain-touching
+        // GROUP-KEY recovery on the main path (it yields a Sendable `SymmetricKey`), then run the heavy
+        // ciphertext download + the pure-symmetric unwrap+open in a DETACHED task off the main actor. The
+        // result hops back to main only as this method returns. Byte-identical to the inline path.
         if let crypto,
            let clickID = blobClickID[blobID],
            let gkvID = signed.groupKeyVersionID,
            let wrappedB64 = signed.wrappedBlobKeyB64 {
-            let ciphertext = try await downloadCiphertext(from: signed.signedURL)
+            // (a) ENCLAVE STEP — on the main path. Recover the group key for the blob's version (mirrors
+            //     `StreamCrypto.open`'s selection: exact version, else newest held). Fail-closed if none.
+            let groupKey: SymmetricKey
+            if let exact = try? await crypto.heldGroupKey(forClick: clickID, versionID: gkvID) {
+                groupKey = exact
+            } else if let newest = try? await crypto.heldGroupKeyVersion(forClick: clickID)?.key.symmetricKey {
+                groupKey = newest
+            } else {
+                Self.log.error("fetchStreamBlobCiphertext: no held group key for blob \(blobID, privacy: .public)")
+                throw StreamRelayError.cannotDecrypt
+            }
+            // (b) HEAVY — OFF the main actor: download the ciphertext + the pure-symmetric unwrap+open. All
+            //     captured values are Sendable (`SymmetricKey`, `Data`, `String`); no `self`, no `CryptoCore`.
+            let signedURL = signed.signedURL
             do {
-                let jpeg = try await streamCrypto.open(
-                    ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64,
-                    clickID: clickID, groupKeyVersionID: gkvID, crypto: crypto)
+                let jpeg: Data = try await Task.detached(priority: .userInitiated) {
+                    let ciphertext = try await Self.downloadCiphertextDetached(from: signedURL)
+                    guard let wrapped = Data(base64Encoded: wrappedB64, options: .ignoreUnknownCharacters) else {
+                        throw StreamCrypto.StreamCryptoError.malformedWrappedBlobKey
+                    }
+                    let contentKey = try BlobCrypto.unwrap(wrapped, under: groupKey)
+                    return try BlobCrypto.open(ciphertext, with: contentKey)
+                }.value
                 return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL, decryptedJPEG: jpeg)
             } catch {
                 // Fail-CLOSED + LOUD: an undecryptable blob surfaces as an explicit error, never a blank.
@@ -627,10 +653,17 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     /// Download the ciphertext bytes from a signed download URL (a plain authenticated GET — the URL already
     /// carries the short-lived signing token). Fail loud on a non-200 / transport error.
     private func downloadCiphertext(from signedURL: String) async throws -> Data {
+        try await Self.downloadCiphertextDetached(from: signedURL)
+    }
+
+    /// `nonisolated static` twin of `downloadCiphertext` (Task B): callable from the off-main `Task.detached`
+    /// in `fetchStreamBlobCiphertext` without hopping back to the `@MainActor`. Captures nothing isolated —
+    /// only the Sendable `signedURL` String. Same fail-loud behaviour.
+    nonisolated static func downloadCiphertextDetached(from signedURL: String) async throws -> Data {
         guard let url = URL(string: signedURL) else { throw StreamRelayError.notLive }
         let (data, response) = try await URLSession.shared.data(from: url)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            Self.log.error("downloadCiphertext: signed URL returned HTTP \(http.statusCode, privacy: .public)")
+            log.error("downloadCiphertext: signed URL returned HTTP \(http.statusCode, privacy: .public)")
             throw StreamRelayError.notLive
         }
         return data

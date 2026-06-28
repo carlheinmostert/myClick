@@ -12,13 +12,19 @@ import SwiftUI
 // sit side by side; a wide layout just gives the feed more width.
 
 struct StreamView: View {
-    @StateObject private var model: StreamViewModel
+    // The model is OWNED EXTERNALLY and injected (Task A — model hoist). The ring's `RingNavShell` holds
+    // a single long-lived `StreamViewModel` in a `@StateObject` holder so leaving + returning to the
+    // Stream reuses the SAME model (its filters AND its in-memory decrypt cache persist; no re-list /
+    // re-decrypt on return). The heavy VIEW still mounts/unmounts with the surface (a co-mounted Stream
+    // collapses the live camera — see RingNavShell). The dev rig path injects its model via
+    // `StreamViewHosting`, which owns the `@StateObject` for that (rig-only) lifetime.
+    @ObservedObject var model: StreamViewModel
     let onBack: () -> Void
 
     @State private var scrollFraction: CGFloat = 0
 
-    init(api: StreamRelayApiClient, readState: ReadStateStore, onBack: @escaping () -> Void) {
-        _model = StateObject(wrappedValue: StreamViewModel(api: api, readState: readState))
+    init(model: StreamViewModel, onBack: @escaping () -> Void) {
+        self.model = model
         self.onBack = onBack
     }
 
@@ -70,7 +76,11 @@ struct StreamView: View {
                         else if value < 0.8 { model.stepZoom(inward: false) }
                     }
             )
-            .task { await model.load() }
+            // IDEMPOTENT (Task A): the hoisted model survives surface switches, so a re-mount of this view
+            // must NOT wipe the cache or re-list. `loadIfNeeded` loads exactly once (the first mount);
+            // subsequent mounts refresh the entry list in place WITHOUT clearing `decryptedImages` /
+            // `displayDecrypting`, so returning to the Stream shows the already-decrypted feed instantly.
+            .task { await model.loadIfNeeded() }
         }
     }
 
@@ -191,6 +201,25 @@ struct StreamView: View {
             }
         }
     }
+}
+
+// MARK: - StreamViewHosting — owns the model for callers without a long-lived holder (the dev rig)
+//
+// `StreamView` now takes its `StreamViewModel` as an `@ObservedObject` (Task A — model hoist), so the
+// ring's `RingNavShell` can hold ONE long-lived model across surface switches. Callers that DON'T hold a
+// long-lived model (the dev `StreamingUIRoot`, whose `StreamView` is mounted once for the rig's lifetime)
+// use this thin wrapper, which owns the model in a `@StateObject` and builds it from the api + readState —
+// preserving the previous `StreamView(api:readState:onBack:)` behaviour exactly.
+struct StreamViewHosting: View {
+    @StateObject private var model: StreamViewModel
+    let onBack: () -> Void
+
+    init(api: StreamRelayApiClient, readState: ReadStateStore, onBack: @escaping () -> Void) {
+        _model = StateObject(wrappedValue: StreamViewModel(api: api, readState: readState))
+        self.onBack = onBack
+    }
+
+    var body: some View { StreamView(model: model, onBack: onBack) }
 }
 
 // MARK: - Scroll offset plumbing

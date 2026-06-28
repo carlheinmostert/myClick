@@ -67,10 +67,47 @@ import CoreGraphics
 // DEV-GATED: mounted ONLY under `-RingNav` (see MyClickApp.rootView) or via Settings > Developer > "Ring nav
 // (prototype)". The default/production camera path is byte-unchanged.
 
+// MARK: - StreamHolder — the LONG-LIVED Stream composition (Task A — model hoist)
+//
+// Root cause (diagnosed): the ring mounts the Stream subtree only while `surface == .stream` (or dragging
+// toward it). Leaving the Stream TEARS THE SUBTREE OUT, which used to recreate a fresh `StreamingUIRoot`
+// (its `@StateObject ReadStateStore` + the `SupabaseStreamRelayApiClient` built in its `init`) AND a fresh
+// `StreamView` (`@StateObject StreamViewModel`) — resetting `side`/`zoom`/`hiddenClicks` AND wiping the
+// in-memory decrypt cache (`decryptedImages`/`displayDecrypting`), so returning re-fetched + re-decrypted
+// every photo.
+//
+// The heavy VIEW must keep unmounting (a co-mounted Stream view collapses the live camera — see the body
+// comments ~lines 120-160). So this holder keeps the MODEL + caches alive for the app session, while
+// `StreamView` still mounts/unmounts with the surface. It builds the client / read-state / model EXACTLY
+// as the rig's non-seeded in-app live path does — `StreamingUIRig.liveStreamClient()` mirrors
+// `StreamingUIRoot`'s `forceLive:true` `else` branch (live `SupabaseStreamRelayApiClient` WITH
+// `crypto: Backend.crypto`, NO `StreamingLiveRealPocket` seeding, the launch-arg world + group-key
+// resolver) — and constructs the `ReadStateStore` + `StreamViewModel` once. Net effect: leaving and
+// returning to the Stream reuses the same model, so filters AND decrypted photos persist.
+@MainActor
+final class StreamHolder: ObservableObject {
+    let readState: ReadStateStore
+    let model: StreamViewModel
+
+    init() {
+        let client = StreamingUIRig.liveStreamClient()
+        let readState = ReadStateStore()
+        self.readState = readState
+        self.model = StreamViewModel(api: client, readState: readState)
+    }
+}
+
 struct RingNavShell: View {
     @ObservedObject var model: ViewfinderModel
     @ObservedObject var queue: ReviewQueue
     @ObservedObject var settings: AppSettings
+
+    /// The LONG-LIVED Stream composition (Task A). Owned here as a `@StateObject` so the
+    /// `StreamViewModel` (with its `decryptedImages` / `displayDecrypting` / `side` / `zoom` /
+    /// `hiddenClicks`), its `SupabaseStreamRelayApiClient`, and the `ReadStateStore` are created ONCE and
+    /// persist for the app session. `streamPanel` hands this model to a fresh `StreamView` on each mount;
+    /// only the heavy view comes and goes with the surface, never the model or its caches.
+    @StateObject private var streamHolder = StreamHolder()
 
     /// Dismiss handle for the Settings fullScreenCover entry. nil when mounted as the app root (the `-RingNav`
     /// launch-arg path), where there is nothing to dismiss back to.
@@ -227,11 +264,16 @@ struct RingNavShell: View {
     // MARK: - Stream surface (overlay, ring index 0 — parks off the LEFT)
 
     /// PURE Stream CONTENT — no edge overlays (the handles + cross-drag now ride on the shared `edgeAffordances`
-    /// layer above the clip). The SAME live Stream composition the dev Settings entry builds, landing on Inbound,
-    /// its own back handle wired to slide the shell home to the camera.
+    /// layer above the clip). Mounts a fresh `StreamView` bound to the HOISTED, long-lived `StreamViewModel`
+    /// (Task A) so leaving + returning reuses the same filters AND decrypted-photo cache (no re-list /
+    /// re-decrypt). The back handle is wired to slide the shell home to the camera (the ring's
+    /// `externalStreamBack`). The model is built exactly as the rig's non-seeded live path builds it (live
+    /// relay + `Backend.crypto`, no pocket seed) — see `StreamHolder`.
     @ViewBuilder
     private var streamPanel: some View {
-        StreamingUIRig.liveStreamEntry(onBack: { cross(to: .camera) })
+        StreamView(model: streamHolder.model, onBack: { cross(to: .camera) })
+            .environment(\.colorScheme, .dark)
+            .preferredColorScheme(.dark)
     }
 
     // MARK: - Light Table surface (overlay, ring index 2 — parks off the RIGHT)

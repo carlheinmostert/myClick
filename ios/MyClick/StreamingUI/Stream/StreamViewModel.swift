@@ -1,5 +1,7 @@
 import SwiftUI
 import Combine
+import ImageIO
+import UniformTypeIdentifiers
 
 // MARK: - StreamViewModel — all receive-side Stream logic (no business logic in the view)
 //
@@ -53,7 +55,13 @@ final class StreamViewModel: ObservableObject {
     /// The raw entries for the current side, newest-first (the relay's delivered set).
     @Published private(set) var entries: [StreamEntry] = []
 
-    @Published var side: StreamSide = .inbound { didSet { if oldValue != side { Task { await reload() } } } }
+    @Published var side: StreamSide = .inbound {
+        didSet {
+            guard oldValue != side else { return }
+            AppSettings.storeStreamSide(side)   // Task C — persist the direction across full relaunch
+            Task { await reload() }
+        }
+    }
     @Published var zoom: StreamZoom = .feed
     /// Clicks whose pills are OFF (a pure display filter — never changes what is received).
     @Published var hiddenClicks: Set<ClickID> = []
@@ -85,9 +93,45 @@ final class StreamViewModel: ObservableObject {
         Task { @MainActor in
             defer { displayDecrypting.remove(id) }
             guard let ref = try? await api.fetchStreamBlobCiphertext(blobID: id),
-                  let jpeg = ref.decryptedJPEG, let img = UIImage(data: jpeg) else { return }
+                  let jpeg = ref.decryptedJPEG else { return }
+            // Task B — DISPLAY downsample: decode-time downsampling client-side (no backend change) caps the
+            // cached + shown image at a sensible on-screen size. The feed's big rows are ~full-width and the
+            // cluster thumbs are 34-104pt, so a longest-side ~1024px cap is ample for the feed yet far
+            // cheaper to decode + hold than a multi-MB full-res frame. This is the DISPLAY cache only —
+            // `download(_:)` decodes the SAME ciphertext at FULL resolution for the Apple Photos write
+            // (`UIImage(data: jpeg)` there, never this thumbnail). The decode itself runs off the main actor.
+            let img = await Self.downsampledImage(jpeg: jpeg, maxPixel: Self.displayMaxPixel)
+            guard let img else { return }
             decryptedImages[id] = img
         }
+    }
+
+    /// The longest-side pixel cap for the DISPLAY decrypt cache (Task B). The feed never shows more than a
+    /// full-width row, so this is generous; it keeps decode time + memory down vs the full-res original,
+    /// which only the gated `download(_:)` path needs.
+    private static let displayMaxPixel: CGFloat = 1024
+
+    /// Decode-time downsample (Task B): build a thumbnail UIImage from JPEG bytes capped at `maxPixel` on its
+    /// longest side, using ImageIO's `createThumbnailFromImageAlways` so the full-res image is never fully
+    /// decoded into memory. Runs in a detached task off the main actor (decode is the CPU cost). Returns the
+    /// original-data decode as a fallback if thumbnailing fails (never a blank when bytes are valid).
+    nonisolated private static func downsampledImage(jpeg: Data, maxPixel: CGFloat) async -> UIImage? {
+        await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+            guard let src = CGImageSourceCreateWithData(jpeg as CFData, srcOpts as CFDictionary) else {
+                return UIImage(data: jpeg)
+            }
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: Int(maxPixel)
+            ]
+            guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) else {
+                return UIImage(data: jpeg)
+            }
+            return UIImage(cgImage: cg)
+        }.value
     }
     /// `true` when the inbound side is entitlement-gated (a lapsed member) — show a count-only state.
     @Published private(set) var entitlementGated: Bool = false
@@ -96,11 +140,22 @@ final class StreamViewModel: ObservableObject {
     private var flashTask: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
 
+    /// True once `load()` has completed at least once. A re-mount of the (hoisted) view then refreshes the
+    /// list in place via `loadIfNeeded()` WITHOUT clearing the decrypt cache or re-listing from scratch —
+    /// the persistence half of Task A's "leaving + returning reuses the same model".
+    private var loadedOnce = false
+
     init(api: StreamRelayApiClient, readState: ReadStateStore,
          photoSaver: PhotoSaving = PhotoLibrarySaver()) {
         self.api = api
         self.readState = readState
         self.photoSaver = photoSaver
+        // Task C — seed the persisted filters BEFORE the publishers below could fire, so the first render
+        // already shows the user's last direction / zoom / hidden-Click selection. Set the backing stored
+        // properties directly (the `side` didSet would otherwise re-write the same value it just read).
+        self.side = AppSettings.storedStreamSide()
+        self.zoom = AppSettings.storedStreamZoom()
+        self.hiddenClicks = AppSettings.storedStreamHiddenClicks()
         // Re-derive the heatmap whenever a read flag flips.
         readState.objectWillChangePublisher
             .sink { [weak self] in self?.objectWillChange.send() }
@@ -109,6 +164,18 @@ final class StreamViewModel: ObservableObject {
 
     func load() async {
         clicks = (try? await api.subscribedClicks()) ?? []
+        await reload()
+        loadedOnce = true
+    }
+
+    /// IDEMPOTENT entry for the view's `.task` (Task A). The FIRST mount runs the full `load()` (list +
+    /// resolve Clicks). A LATER mount (returning to the Stream after leaving — the hoisted model is still
+    /// alive) only `reload()`s the entry list, which NEVER touches `decryptedImages` / `displayDecrypting`,
+    /// so the already-decrypted feed shows instantly with no re-fetch. Clicks are re-resolved too cheaply
+    /// only if they're empty (a prior failure), never re-clearing a populated set.
+    func loadIfNeeded() async {
+        guard loadedOnce else { await load(); return }
+        if clicks.isEmpty { clicks = (try? await api.subscribedClicks()) ?? [] }
         await reload()
     }
 
@@ -162,6 +229,7 @@ final class StreamViewModel: ObservableObject {
 
     func toggleHidden(_ click: ClickID) {
         if hiddenClicks.contains(click) { hiddenClicks.remove(click) } else { hiddenClicks.insert(click) }
+        AppSettings.storeStreamHiddenClicks(hiddenClicks)   // Task C — persist the display filter
     }
 
     func isHidden(_ click: ClickID) -> Bool { hiddenClicks.contains(click) }
@@ -190,6 +258,7 @@ final class StreamViewModel: ObservableObject {
         let next = zoom.rawValue + (inward ? -1 : 1)
         guard let z = StreamZoom(rawValue: max(0, min(3, next))), z != zoom else { return }
         withAnimation(.easeInOut(duration: 0.22)) { zoom = z }
+        AppSettings.storeStreamZoom(z)   // Task C — persist the zoom level
         flash(z == .feed ? "Feed — the actual photos" : "Zoomed out · grouped by \(z.label)")
         Haptics.tap()
     }
@@ -197,6 +266,7 @@ final class StreamViewModel: ObservableObject {
     func setZoom(_ z: StreamZoom) {
         guard z != zoom else { return }
         withAnimation(.easeInOut(duration: 0.2)) { zoom = z }
+        AppSettings.storeStreamZoom(z)   // Task C — persist the zoom level
     }
 
     /// The clustered groups for a zoomed-out level: bucket key → entries (earliest-left within a bucket).
