@@ -432,9 +432,14 @@ struct StreamingUIRoot: View {
             // that clears the demo subject). Without that arg the client runs the metadata-only stub (logged).
             let realClickID = cfg.clicks.first?.id ?? UUID()
             let demoPersonID = cfg.captureSubjects.values.first?.first
-            // The in-app entry forces the real-pocket source on (forceLive == true) so it uses the SAME
-            // device-crypto byte path as `-StreamingLiveRealPocket`; the launch-arg path keeps its gate.
-            let realPocketActive = (forceLive == true) || StreamingLiveRealPocket.isActive
+            // SEED ONLY UNDER THE EXPLICIT DEV LAUNCH ARG (fix, build 958). `StreamingLiveRealPocket.make`
+            // WRITES a fake "Demo Subject" capture into the REAL device pocket when it's empty — that is a dev
+            // publish-probe source for the camera-less sim, NOT something the real in-app Stream should ever do.
+            // The old `forceLive == true` clause ran it on every in-app Stream open, so deleting the artifact and
+            // reopening the Stream RESEEDED it ("test code generating in real time"). The real ring publishes
+            // from the camera's Light Table flick, never from a Stream-seeded pocket, so the in-app Stream needs
+            // NO local pocket source — receive reads the real relay. Gate the seed strictly on the launch arg.
+            let realPocketActive = StreamingLiveRealPocket.isActive
             let realPocket = realPocketActive
                 ? StreamingLiveRealPocket.make(clickID: realClickID, personID: demoPersonID)
                 : nil
