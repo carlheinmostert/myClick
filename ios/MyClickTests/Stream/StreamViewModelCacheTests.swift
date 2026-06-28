@@ -93,6 +93,28 @@ final class StreamViewModelCacheTests: XCTestCase {
                         "reload on the empty inbound side must NOT shred the outbound cache (both-sides reconcile)")
     }
 
+    // MARK: REGRESSION — an EMPTY (not-yet-loaded) live listing must NOT shred the cache
+
+    func test_reload_emptyLiveListing_doesNotShredCache() async throws {
+        // The CONFIRMED cold-relaunch wipe (on-device: reconcile liveCount=0 → absent=N): at a cold relaunch
+        // the per-Click listing returns [] for a beat (before subscribed Clicks + group keys resolve), then the
+        // real set arrives a moment later. The reload reconcile must treat that successful-but-EMPTY listing as
+        // an INCOMPLETE view (pass nil — no absent-shred), NOT as "everything was retracted". Otherwise the
+        // whole freshly-warmed cache is crypto-shredded and the feed re-downloads on every launch.
+        let id = UUID()
+        let cache = try makeCache()
+        try cache.store(blobID: id, displayJPEG: try tinyJPEG(), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        XCTAssertNotNil(try cache.read(id))   // a blob warmed "last session"
+
+        // The relay lists EMPTY on both sides (the cold-start not-yet-loaded view).
+        let api = CountingFakeRelay(entries: [])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()   // reload() reconciles against the EMPTY listing — must KEEP the cache, not absent-shred
+
+        XCTAssertNotNil(try cache.read(id),
+                        "an empty (not-yet-loaded) live listing must be treated as incomplete, NOT absent-shredded")
+    }
+
     // MARK: FULL-FEED WARMING — reload caches EVERY listed entry, not just scrolled rows
 
     func test_warmFeed_cachesEveryListedEntry() async throws {

@@ -307,21 +307,27 @@ final class StreamViewModel: ObservableObject {
             // OTHER side — e.g. while the feed sits on the empty inbound side, every cached outbound photo
             // looks "absent" and the whole cache is wiped on Stream-open (the cold-relaunch re-download bug).
             // listStream returns the whole live window per side (no paging, nextCursor==nil), so two listings
-            // are the complete set. CRUCIALLY: only absent-shred when BOTH listings SUCCEED — a failed (nil)
-            // listing is an INCOMPLETE view, so pass `nil` (launch-style: TTL/version/orphan sweeps only, NO
-            // absent-shred) rather than wipe the cache on a transient list error. A genuinely-empty-but-
-            // successful side is fine (its blobs really are all gone).
+            // are the complete set. CRUCIALLY: only absent-shred against a TRUSTWORTHY live set — BOTH listings
+            // succeeded AND the combined set is NON-EMPTY. An empty (or nil) set is an INCOMPLETE/not-yet-loaded
+            // view, so pass `nil` (launch-style: TTL/version/orphan sweeps only, NO absent-shred).
             let inbound = try? await api.listAllStreams(side: .inbound)
             let outbound = try? await api.listAllStreams(side: .outbound)
             do {
-                if let inbound, let outbound {
-                    let allLive = inbound + outbound
+                let allLive = (inbound ?? []) + (outbound ?? [])
+                if inbound != nil, outbound != nil, !allLive.isEmpty {
                     try displayCache.reconcile(
                         liveBlobIDs: Set(allLive.map { $0.id }),
                         now: Date(),
                         liveVersions: Dictionary(allLive.map { ($0.id, $0.version) }, uniquingKeysWith: { a, _ in a }))
                 } else {
-                    // Incomplete view (a listing failed) — do NOT absent-shred; only sweep TTL/version/orphan.
+                    // INCOMPLETE / UNTRUSTED view — do NOT absent-shred; only sweep TTL/version/orphan. Covers
+                    // BOTH (a) a FAILED (nil) listing AND (b) a SUCCESSFUL-BUT-EMPTY listing. At a cold relaunch
+                    // the per-Click listing returns [] for a beat (before subscribed Clicks + group keys
+                    // resolve); treating that empty set as "everything was retracted" crypto-shredded the whole
+                    // freshly-warmed cache, then the real (non-empty) listing arrived too late — the cold-
+                    // relaunch re-download bug (confirmed on-device: reconcile liveCount=0 → absent=N, then a
+                    // second reconcile liveCount=224 once resolved). A genuinely-empty feed is harmless to
+                    // defer: its cache entries TTL-expire, and any later non-empty listing absent-shreds it.
                     try displayCache.reconcile(liveBlobIDs: nil, now: Date())
                 }
             } catch {
