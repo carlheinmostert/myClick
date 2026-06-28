@@ -154,6 +154,22 @@ final class StreamDisplayCacheStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: displayURL(retracted).path))
     }
 
+    // MARK: Launch reconcile must NOT nuke the cache (the cold-relaunch re-download bug)
+
+    func test_reconcile_nilLiveSet_keepsLiveEntries_acrossLaunch() throws {
+        // REGRESSION: the LAUNCH reconcile runs before the first feed list, so the live set is UNKNOWN (nil).
+        // It must drop only expired / orphan entries and KEEP everything else. Passing an empty Set here
+        // (treating "unknown" as "nothing is live") nuked the whole cache on every cold open and forced a
+        // full re-download — the bug this guards. With `nil`, live entries survive the relaunch.
+        let store = try makeStore()
+        let a = UUID(), b = UUID()
+        try store.store(blobID: a, displayJPEG: bytes(6), expiresAt: nil, version: 0)
+        try store.store(blobID: b, displayJPEG: bytes(7), expiresAt: nil, version: 0)
+        try store.reconcile(liveBlobIDs: nil, now: Date())   // launch: live set not known yet
+        XCTAssertNotNil(try store.read(a))   // survives the launch reconcile (was nuked before the fix)
+        XCTAssertNotNil(try store.read(b))
+    }
+
     // MARK: size-cap LRU eviction (must-fix 3)
 
     func test_sizeCap_evictsLeastRecentlyUsed_throughCryptoShred() throws {

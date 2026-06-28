@@ -186,7 +186,13 @@ final class StreamDisplayCacheStore {
     /// id that could not be confirmed shredded — the caller logs it loudly and the entries are retried on
     /// the next reconcile (they were NOT reported as dropped). It does NOT abort the whole sweep on the
     /// first failure: it shreds everything it can, then raises with the survivors.
-    func reconcile(liveBlobIDs: Set<BlobID>, now: Date = Date(), liveVersions: [BlobID: Int] = [:]) throws {
+    /// `liveBlobIDs == nil` means "the live set is NOT known yet" — the LAUNCH reconcile, before the first
+    /// feed list. In that case the absent-from-live shred is SKIPPED (only TTL + version + orphan sweeps
+    /// run), because treating an unknown live set as "everything is absent" would crypto-shred the entire
+    /// cache on every launch — the cold-relaunch re-download bug. Pass a real (possibly empty) Set ONLY
+    /// when reconciling against a freshly-fetched listing (in `reload()`), where an empty set genuinely
+    /// means "nothing is live, drop it all."
+    func reconcile(liveBlobIDs: Set<BlobID>?, now: Date = Date(), liveVersions: [BlobID: Int] = [:]) throws {
         var unshreddable: [BlobID] = []
 
         // 1. Orphan-KEY sweep: drop entries whose sidecar won't open under the current store key.
@@ -202,7 +208,9 @@ final class StreamDisplayCacheStore {
         for record in try loadRecords() {
             let blobID = record.blobID
             let expired = record.expiresAt <= now
-            let absent = !liveBlobIDs.contains(blobID)
+            // A NIL live set (launch, before the first list) must NOT mark entries absent — that would nuke
+            // the whole cache on every cold open. Only a KNOWN live set (from a real listing) shreds absentees.
+            let absent = liveBlobIDs.map { !$0.contains(blobID) } ?? false
             let versionStale = liveVersions[blobID].map { $0 != record.version } ?? false
             if expired || absent || versionStale {
                 do { try shred(blobID) }
