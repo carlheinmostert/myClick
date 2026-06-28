@@ -46,6 +46,15 @@ struct ViewfinderView: View {
     @ObservedObject var model: ViewfinderModel
     @ObservedObject var queue: ReviewQueue
     @ObservedObject var settings: AppSettings
+
+    /// STANDARD (banner safety): every top informational banner (the transient fail-closed nudge, the
+    /// #457 undecryptable, the ADR-0019/#495 orphaned-Click, and the #496 broken-enrolment capsules)
+    /// sits BELOW this inset from the safe-area top, so it can NEVER cover the top-trailing control
+    /// cluster (the My Clicks pill + the Settings gear, `navChips`, which sit at `.padding(.top, 8)`
+    /// with ~44pt height). Banners are also `.allowsHitTesting(false)` (informational — they must never
+    /// intercept a tap meant for a control). The two rules together are the invariant: a banner can
+    /// neither block a control's touches nor visually obscure it. New banners MUST start at this inset.
+    static let bannerSafeTopInset: CGFloat = 56
     /// The signed-in auth session, injected at the app root over the whole nav stack (same instance the
     /// nav-chip-pushed SignInView + RosterListView bind to). The Slice-4 soft-gate card's "Try again" CTA
     /// re-runs `refreshAndProvision()` through it; reading it here also lets the People-route push the
@@ -839,7 +848,8 @@ struct ViewfinderView: View {
                     .background(.black.opacity(0.62), in: Capsule())
                     .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 1))
                     .padding(.horizontal, 24)
-                    .padding(.top, 8)
+                    // STANDARD: start below the top control cluster (see `bannerSafeTopInset`).
+                    .padding(.top, Self.bannerSafeTopInset)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .allowsHitTesting(false)
                     .accessibilityLabel("Recognition unavailable. \(nudge.message)")
@@ -862,9 +872,9 @@ struct ViewfinderView: View {
                     .background(.black.opacity(0.62), in: Capsule())
                     .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 1))
                     .padding(.horizontal, 24)
-                    // Sit below the transient fail-closed banner: when both show, this one is the second
-                    // line down rather than stacked on top of it. Harmless extra offset when it's alone.
-                    .padding(.top, nudge.style == .banner ? 64 : 8)
+                    // Sit below the top control cluster (STANDARD: bannerSafeTopInset), and one line
+                    // further down when the transient banner is also showing.
+                    .padding(.top, nudge.style == .banner ? Self.bannerSafeTopInset + 56 : Self.bannerSafeTopInset)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .allowsHitTesting(false)
                     .accessibilityLabel(message)
@@ -888,10 +898,9 @@ struct ViewfinderView: View {
                     .background(.black.opacity(0.62), in: Capsule())
                     .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 1))
                     .padding(.horizontal, 24)
-                    // Sit below BOTH the transient fail-closed banner and the #457 undecryptable banner:
-                    // when all three show, this is the third line down. The base offset clears the
-                    // transient banner (when present); the extra +56 clears the #457 banner (when present).
-                    .padding(.top, (nudge.style == .banner ? 64 : 8) + (model.undecryptableBanner != nil ? 56 : 0))
+                    // Sit below the top control cluster (STANDARD: bannerSafeTopInset), then below the
+                    // transient banner and the #457 banner when those are present (third line down).
+                    .padding(.top, (nudge.style == .banner ? Self.bannerSafeTopInset + 56 : Self.bannerSafeTopInset) + (model.undecryptableBanner != nil ? 56 : 0))
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .allowsHitTesting(false)
                     .accessibilityLabel(message)
@@ -915,9 +924,9 @@ struct ViewfinderView: View {
                     .background(.black.opacity(0.62), in: Capsule())
                     .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 1))
                     .padding(.horizontal, 24)
-                    // Sit below the transient banner (+64), the #457 banner (+56), and the D banner (+56):
-                    // when all four show, this is the fourth line down. Each prior banner adds its own clearance.
-                    .padding(.top, (nudge.style == .banner ? 64 : 8)
+                    // Sit below the top control cluster (STANDARD: bannerSafeTopInset), then below the
+                    // transient banner, the #457 banner, and the D banner when present (fourth line down).
+                    .padding(.top, (nudge.style == .banner ? Self.bannerSafeTopInset + 56 : Self.bannerSafeTopInset)
                              + (model.undecryptableBanner != nil ? 56 : 0)
                              + (model.orphanedClickBanner != nil ? 56 : 0))
                     .transition(.move(edge: .top).combined(with: .opacity))
