@@ -185,6 +185,156 @@ final class GroupKeyDurabilityServiceTests: XCTestCase {
                        "after recovery the child decrypts under the re-wrapped LATEST version")
     }
 
+    // MARK: - Validate-before-overwrite: a DIVERGENT escrow must NOT clobber a working wrap (#502)
+
+    /// THE issue-#502 regression. The escrow row holds bytes that unseal CLEANLY under the vault key but
+    /// to a group key that is NOT the one the Click's content was sealed under (a "divergent escrow" —
+    /// field-proven on iPhone A: held v1, 10 rows on the wire, 0 decrypted). Before the fix,
+    /// `recoverAndReWrap` re-wrapped that divergent key under the fresh identity and UPSERT-overwrote the
+    /// account's working self-wrap, so the device then "held" a v1 key that decrypted NOTHING — its
+    /// people silently vanished from recognition. The fix VALIDATES the unsealed key against a roster
+    /// content wrap (authenticated AES-GCM) before the overwrite and SKIPS a version that does not open.
+    ///
+    /// This test installs a WORKING v1 wrap for the fresh identity (the roster decrypts), then escrows a
+    /// DIVERGENT key, then runs recovery, and asserts: (a) recovery reports 0 versions recovered (the
+    /// divergent version was skipped), and (b) the roster STILL decrypts via the original good wrap — the
+    /// working wrap was never clobbered.
+    func test_divergentEscrow_doesNotOverwriteWorkingWrap_rosterStillDecrypts() async throws {
+        let freshIdentity = makeIdentity()
+        let accountID = UUID()
+        let clickID = UUID()
+        let vault = VaultCryptoService(vaultKey: VaultKey.generate())
+
+        let api = StatefulKeyDistributionApi(currentAccountID: accountID)
+        let port = ApiClientStoragePort(api: api)
+        let service = GroupKeyService(storagePort: port)
+        let durability = GroupKeyDurabilityService(storagePort: port, vaultCrypto: vault)
+
+        // 1. Establish v1 with the CORRECT group key, distributed to the fresh identity (so this device
+        //    already HOLDS a working wrap — the "installed working wrap" the bug would clobber).
+        let correctKey = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: correctKey, members: [(accountID, freshIdentity.publicKey)])
+
+        // 2. Opt a child in under the CORRECT key (so the roster has a content wrap to witness, and the
+        //    roster genuinely decrypts under the good wrap).
+        let (childCK, childCT) = try enrol(Data("child face".utf8), vault: vault)
+        let childID = UUID()
+        _ = try await api.storeEmbedding(personID: childID, templateIndex: 0,
+                                         ciphertextBase64: childCT.base64EncodedString(), modelVersion: "mfn-v1")
+        api.optins[clickID] = [childID]
+        try await service.optInPerson(
+            personID: childID, contentKey: childCK,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: correctKey, version: v1.version))
+
+        // Sanity: BEFORE recovery the roster decrypts the child under the good wrap.
+        let before = try await service.decryptRoster(clickID: clickID, identity: freshIdentity)
+        XCTAssertEqual(before.roster[childID]?.count, 1, "pre-recovery: the good wrap decrypts the roster")
+        XCTAssertFalse(before.groupKeyUnavailable)
+
+        // 3. Escrow a DIVERGENT key for v1 — a DIFFERENT random group key sealed under the vault key.
+        //    This is the corrupt-escrow shape: it unseals cleanly (the vault key is correct) but to the
+        //    WRONG group key. `putGroupKeyVaultWrap` writes for `currentAccountID` (= accountID).
+        let divergentKey = GroupKey.generate()
+        XCTAssertNotEqual(divergentKey, correctKey, "the escrow must hold a different key than the content")
+        let divergentEscrow = try vault.wrapContentKeyUnderVault(divergentKey.symmetricKey)
+        try await port.putGroupKeyVaultWrap(groupKeyVersionID: v1.versionID, wrappedGroupKey: divergentEscrow)
+        XCTAssertNotNil(api.groupKeyVaultWrapBase64(versionID: v1.versionID, accountID: accountID),
+                        "setup: the divergent escrow row is present")
+
+        // 4. RECOVERY runs. With the fix, the unsealed divergent key fails to open the roster's v1
+        //    content wrap, so the version is SKIPPED — nothing recovered, no overwrite.
+        let recovered = await durability.recoverAndReWrap(
+            clickID: clickID, accountID: accountID, identityPublicKey: freshIdentity.publicKey)
+        XCTAssertEqual(recovered, 0,
+                       "the divergent escrow must NOT be installed — validate-before-overwrite skips it (#502)")
+
+        // 5. PAYOFF: the roster STILL decrypts the child — the working wrap was never clobbered.
+        let after = try await service.decryptRoster(clickID: clickID, identity: freshIdentity)
+        XCTAssertFalse(after.groupKeyUnavailable,
+                       "after the skipped recovery the device still holds a WORKING group key for the Click")
+        XCTAssertEqual(after.roster[childID]?.count, 1,
+                       "the child is STILL recognisable — the divergent escrow did not silently break recognition (#502)")
+    }
+
+    /// The validate-before-overwrite guard must NOT block the genuine wipe-recovery case: held key lost
+    /// AND the escrow holds the CORRECT key. This is the happy path the existing
+    /// `test_backupThenIdentityLossThenRecover_rosterDecryptsAgain` covers; this companion asserts the
+    /// SAME outcome holds specifically against the new validation — a correct escrow validates and
+    /// recovers, proving the guard discriminates divergent escrows from correct ones.
+    func test_correctEscrow_afterWipe_stillValidatesAndRecovers() async throws {
+        let oldIdentity = makeIdentity()
+        let newIdentity = makeIdentity()
+        let accountID = UUID()
+        let clickID = UUID()
+        let vault = VaultCryptoService(vaultKey: VaultKey.generate())
+
+        let api = StatefulKeyDistributionApi(currentAccountID: accountID)
+        let port = ApiClientStoragePort(api: api)
+        let service = GroupKeyService(storagePort: port)
+        let durability = GroupKeyDurabilityService(storagePort: port, vaultCrypto: vault)
+
+        // v1 under the OLD identity, CORRECT escrow, a child opted in.
+        let groupKey = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: groupKey, members: [(accountID, oldIdentity.publicKey)])
+        await durability.backUpGroupKey(groupKey, versionID: v1.versionID, clickID: clickID)
+        let (childCK, childCT) = try enrol(Data("child face".utf8), vault: vault)
+        let childID = UUID()
+        _ = try await api.storeEmbedding(personID: childID, templateIndex: 0,
+                                         ciphertextBase64: childCT.base64EncodedString(), modelVersion: "mfn-v1")
+        api.optins[clickID] = [childID]
+        try await service.optInPerson(
+            personID: childID, contentKey: childCK,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: groupKey, version: v1.version))
+
+        // WIPE: the fresh identity holds nothing → orphaned.
+        let orphaned = try await service.decryptRoster(clickID: clickID, identity: newIdentity)
+        XCTAssertTrue(orphaned.groupKeyUnavailable, "pre-recovery: orphaned by the identity-key swap")
+
+        // RECOVERY: the CORRECT escrow validates against the v1 content wrap → re-wrapped + installed.
+        let recovered = await durability.recoverAndReWrap(
+            clickID: clickID, accountID: accountID, identityPublicKey: newIdentity.publicKey)
+        XCTAssertEqual(recovered, 1, "a correct escrow validates and recovers (the guard does not block it)")
+
+        let after = try await service.decryptRoster(clickID: clickID, identity: newIdentity)
+        XCTAssertFalse(after.groupKeyUnavailable, "after recovery the device holds the correct group key again")
+        XCTAssertEqual(after.roster[childID]?.count, 1, "the child is recognisable again — wipe-recovery intact")
+    }
+
+    /// A correct escrow for a Click with NO opted-in roster yet (no content wrap to witness) must still
+    /// recover — the no-witness case is treated as validated so Option B's genuine wipe-recovery isn't
+    /// defeated when the roster simply hasn't synced an opt-in. (Without this carve-out a freshly-created
+    /// Click with no children could never recover its key after a wipe.)
+    func test_correctEscrow_withNoRosterWitness_stillRecovers() async throws {
+        let oldIdentity = makeIdentity()
+        let newIdentity = makeIdentity()
+        let accountID = UUID()
+        let clickID = UUID()
+        let vault = VaultCryptoService(vaultKey: VaultKey.generate())
+
+        let api = StatefulKeyDistributionApi(currentAccountID: accountID)
+        let port = ApiClientStoragePort(api: api)
+        let service = GroupKeyService(storagePort: port)
+        let durability = GroupKeyDurabilityService(storagePort: port, vaultCrypto: vault)
+
+        // v1 under the OLD identity, CORRECT escrow, but NO child opted in (empty roster → no witness).
+        let groupKey = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: groupKey, members: [(accountID, oldIdentity.publicKey)])
+        await durability.backUpGroupKey(groupKey, versionID: v1.versionID, clickID: clickID)
+
+        // RECOVERY: no roster content wrap exists for v1, so validation treats it as "nothing to break"
+        // and recovers. Without the carve-out this would be wrongly skipped.
+        let recovered = await durability.recoverAndReWrap(
+            clickID: clickID, accountID: accountID, identityPublicKey: newIdentity.publicKey)
+        XCTAssertEqual(recovered, 1, "a correct escrow with no roster witness still recovers (no-witness = validated)")
+
+        // The fresh identity now holds v1 (heldGroupKeyVersion is non-nil for the version it re-wrapped).
+        let held = try await service.fetchHeldGroupKeys(clickID: clickID, identity: newIdentity)
+        XCTAssertEqual(held[v1.versionID]?.key, groupKey, "the correct v1 key is installed under the fresh identity")
+    }
+
     // MARK: - Recovery with nothing escrowed is a graceful no-op
 
     func test_recovery_withNoEscrow_isNoOp() async throws {
