@@ -93,6 +93,23 @@ final class StreamViewModelCacheTests: XCTestCase {
                         "reload on the empty inbound side must NOT shred the outbound cache (both-sides reconcile)")
     }
 
+    // MARK: FULL-FEED WARMING — reload caches EVERY listed entry, not just scrolled rows
+
+    func test_warmFeed_cachesEveryListedEntry() async throws {
+        let click = UUID()
+        let ids = (0..<5).map { _ in UUID() }
+        let cache = try makeCache()                                   // starts empty
+        let api = CountingFakeRelay(entries: ids.map { entry($0, click: click) }, plaintext: try tinyJPEG())
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()                                              // lists the feed (no warm here)
+        vm.warmEntireFeed()                                          // the view-driven full warm
+        // The warm is bounded + async; wait for every entry to land on disk.
+        try await waitFor { ids.allSatisfy { (try? cache.read($0)) != nil } }
+        for id in ids {
+            XCTAssertNotNil(try cache.read(id), "warmFeed must decrypt + cache every listed entry, not just viewed rows")
+        }
+    }
+
     // MARK: a cache MISS does fetch + then populates the cache
 
     func test_cacheMiss_fetchesOnce_andPopulatesCache() async throws {
