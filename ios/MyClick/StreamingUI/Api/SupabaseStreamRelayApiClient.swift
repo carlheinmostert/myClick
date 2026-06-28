@@ -200,7 +200,13 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     public func publishStreamBlob(capture: StreamCapture, into click: ClickID, publishBatchID: UUID,
                                   onProgress: (@Sendable (Double) -> Void)?) async throws -> PublishedBlob {
         guard capture.contributingClickIDs.contains(click) else { throw StreamRelayError.nothingToPublish }
-        let subjects = capture.subjectPersonIDs
+        // The subjects FOR THE CLICK BEING PUBLISHED INTO — the recognised, sharing-on (kept-clear) people of
+        // this capture in `click` (per-Click because distribution is per-Click). These become the relay's
+        // `p_subject_person_ids`, which the `receive_scope='mine'` gate (`_stream_blob_deliverable_to`) reads to
+        // route the blob to members who guardian one of its subjects. Empty when the capture has no kept-clear
+        // subject in this Click — the blob still lands (visible to `.all` members), it just reaches no
+        // 'mine'-scope member, which is correct (there's no own-child subject to match).
+        let subjects = capture.subjectPersonIDs(in: click)
 
         // The byte-carrying args: a REAL seal+upload when crypto deps are present, else the metadata-only
         // stub (logged) so the control-plane gate can still run. Either way the gate's `expected_*` arg is
@@ -351,7 +357,9 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             storagePath: storagePath,
             wrappedBlobKeyB64: wrappedBlobKeyB64,
             faceRegionsCiphertextB64: faceRegionsCiphertextB64,
-            subjectPersonIDs: capture.subjectPersonIDs,
+            // Republish targets the predecessor's single Click (`targetClick`), so its subjects are that Click's
+            // kept-clear subjects — the same per-Click set the original publish carried.
+            subjectPersonIDs: capture.subjectPersonIDs(in: targetClick),
             expectedVersion: expectedVersion
         )
         let newID: UUID = try await rpcReturning("republish_stream_blob", params, mapping: casErrorMap(expectedVersion))
@@ -782,20 +790,6 @@ private final class StreamUploadProgressDelegate: NSObject, URLSessionTaskDelega
         let p = Double(totalBytesSent) / Double(totalBytesExpectedToSend)
         onProgress?(min(max(p, 0), 1))
     }
-}
-
-// MARK: - StreamCapture subject ids (drives the gate/consent on publish)
-
-extension StreamCapture {
-    /// The recognised-subject person ids this capture carries into a publish. The real Light Table
-    /// supplies these from on-device recognition; the rig's `StreamCapture` doesn't model them, so when
-    /// absent this is empty (a publish with no subjects: it lands, but `scope='mine'` delivery — which
-    /// needs the caller to guard a subject — won't return it). The demo seeds explicit subjects.
-    var subjectPersonIDs: [PersonID] { Self.subjectsByCapture[id] ?? [] }
-
-    /// A process-local side table mapping a capture to its subject person ids, so the rig/demo can attach
-    /// real subjects without changing the value type's stored shape. Set by the live rig's seed.
-    nonisolated(unsafe) static var subjectsByCapture: [CaptureID: [PersonID]] = [:]
 }
 
 // MARK: - Param structs (snake_case = the deployed RPC arg names; bytea as base64 TEXT)

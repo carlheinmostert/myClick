@@ -293,6 +293,26 @@ final class LightTablePublishModel: ObservableObject {
         }.count
     }
 
+    /// The kept-clear (sharing-ON) recognised subject person ids of `frame` for Click `click` — the SAME face
+    /// set `coverage(of:in:)` counts, but as the id LIST the relay's `p_subject_person_ids` needs (the `'mine'`
+    /// receive-scope gate delivers a blob to a member only if they guardian one of its subjects, so a publish
+    /// with no subjects reaches no 'mine'-scope member). Byte-for-byte the same predicate as `coverage` —
+    /// recognised match, NOT hidden, a REAL server person id, AND that person's cached flag for THIS Click is an
+    /// explicit `true` — over the same cached `distributeCache` read, so `subjectIDs(...).count == coverage(...)`
+    /// always holds and the id list never disagrees with the chip. FAIL-CLOSED + de-duped (one id per subject).
+    func subjectIDs(of frame: LightTableFrame, in click: UUID) -> [PersonID] {
+        guard frame.contributingClickIDs.contains(click) else { return [] }
+        let distribute = distributeCache[click] ?? [:]   // absent Click → empty map → no subjects (fail-closed)
+        var seen = Set<PersonID>()
+        var out: [PersonID] = []
+        for face in frame.faces {
+            guard face.isMatch, !face.isHidden, let personID = face.personID else { continue }
+            guard distribute[personID] == true else { continue }
+            if seen.insert(personID).inserted { out.append(personID) }
+        }
+        return out
+    }
+
     // MARK: Sticky arming (INV-1 — keyed by identity, NEVER reset per frame)
 
     /// Track which frame is centred — for coverage display + flick validity ONLY. Does NOT touch the sticky
@@ -594,6 +614,11 @@ final class LightTablePublishModel: ObservableObject {
                       contributingClickIDs: frame.contributingClickIDs,
                       coverageByClick: Dictionary(uniqueKeysWithValues:
                         frame.contributingClickIDs.map { ($0, coverage(of: frame, in: $0)) }),
+                      // The per-Click kept-clear subject ids — the SAME face set the coverage counts, so the
+                      // relay's `p_subject_person_ids` (and the `'mine'` delivery gate) agree with the chip. The
+                      // client picks the published Click's list at publish time (`subjectPersonIDs(in:)`).
+                      subjectPersonIDsByClick: Dictionary(uniqueKeysWithValues:
+                        frame.contributingClickIDs.map { ($0, subjectIDs(of: frame, in: $0)) }),
                       faceCount: frame.faces.count,
                       renderSeed: abs(frame.id.hashValue % 7))
     }
