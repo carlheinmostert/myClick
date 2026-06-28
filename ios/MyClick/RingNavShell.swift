@@ -97,6 +97,16 @@ struct RingNavShell: View {
     private enum Surface: Int, CaseIterable { case stream = 0, camera = 1, lightTable = 2 }
     @State private var surface: Surface = .camera
 
+    /// The RELIABLE true screen size for the overlay layer + the off-screen park offset. `ViewfinderView`
+    /// measures the device-true glass at its own full-bleed root and mirrors it to `model.deviceScreenSize`;
+    /// that is correct on both the simulator and device. `UIScreen.main.bounds` is the last-resort fallback
+    /// ONLY until the camera's first layout pass lands — it cannot be trusted as the primary source (it
+    /// reported a phantom ~655pt width on a 402pt screen, inflating the whole ring overlay in build 957).
+    private var ringScreenSize: CGSize {
+        let s = model.deviceScreenSize
+        return (s.width > 1 && s.height > 1) ? s : UIScreen.main.bounds.size
+    }
+
     /// The live horizontal drag offset while a cross-drag is in progress (points), added on top of the resting
     /// offset so the panels track the finger. Zeroed (animated) when the drag ends. Same role as CameraStreamShell.
     @State private var dragTranslation: CGFloat = 0
@@ -150,26 +160,24 @@ struct RingNavShell: View {
                         if surface == .stream || (surface == .camera && dragTranslation > 0) {
                             streamPanel
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .offset(x: overlayOffset(for: .stream, screenW: UIScreen.main.bounds.width))
+                                .offset(x: overlayOffset(for: .stream, screenW: ringScreenSize.width))
                         }
                         if surface == .lightTable || (surface == .camera && dragTranslation < 0) {
                             lightTablePanel
                                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .offset(x: overlayOffset(for: .lightTable, screenW: UIScreen.main.bounds.width))
+                                .offset(x: overlayOffset(for: .lightTable, screenW: ringScreenSize.width))
                         }
                         edgeAffordances
                     }
-                    // PIN THE OVERLAY LAYER TO THE TRUE DEVICE SCREEN (build 957). An `.overlay` inherits the
-                    // BASE view's size — and the live `ViewfinderView` base collapses/inflates its reported
-                    // geometry on device the instant a heavy surface co-mounts. That corrupted size flowed into
-                    // this layer: the edge handles pinned to the collapsed column's edges (mid-screen, so they
-                    // looked MISSING) and the Stream / Light Table laid out against a phantom width (content
-                    // spilling off the edges). Framing this layer to the device-true screen size breaks that
-                    // dependency — the handles pin to the REAL edges and the surfaces are proposed the correct
-                    // width, so their own readers report the truth. The app is PORTRAIT-LOCKED, so
-                    // `UIScreen.main.bounds` is the device-true glass here (the same source the off-screen
-                    // park offset already uses), correct in the one orientation the UI ever lays out in.
-                    .frame(width: UIScreen.main.bounds.width, height: UIScreen.main.bounds.height)
+                    // PIN THE OVERLAY LAYER TO THE TRUE SCREEN SIZE (build 959). An `.overlay` inherits the BASE
+                    // view's size, and `ViewfinderView`'s reported geometry collapses/inflates when a heavy surface
+                    // co-mounts — that corrupted size pinned the handles to the wrong edges and spilled the Stream /
+                    // Light Table off-screen. We pin this layer to a RELIABLE true size: `model.deviceScreenSize`,
+                    // which `ViewfinderView` measures at its own (full-bleed) root and mirrors to the model — proven
+                    // correct by the camera-home handles. `UIScreen.main.bounds` is NOT reliable here (it reported a
+                    // phantom ~655pt width on a 402pt screen, which INFLATED the whole overlay — build 957's bug);
+                    // it is only the last-resort fallback before the camera's first layout pass lands.
+                    .frame(width: ringScreenSize.width, height: ringScreenSize.height)
                     .animation(crossAnimation, value: surface)
                     .clipped()
                 }
@@ -199,16 +207,21 @@ struct RingNavShell: View {
     /// frame yet (the same fail-soft the camera shows).
     @ViewBuilder
     private var cameraFreeze: some View {
-        if let frame = model.displayImage {
-            Image(decorative: frame, scale: 1, orientation: .up)
-                .resizable()
-                .scaledToFill()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .ignoresSafeArea()
-                .clipped()
-        } else {
-            Color.black.ignoresSafeArea()
-        }
+        // NON-INFLATING (build 960): the layout size is a flexible `Color` that fills the (correctly-sized)
+        // overlay; the frozen frame rides as a CLIPPED overlay on top, so `scaledToFill` can fill without its
+        // scaled-up size becoming the layout size. The earlier version used `Image…scaledToFill…ignoresSafeArea`
+        // directly, whose layout size ballooned to the scaled image (~655pt on a 402pt screen) and corrupted the
+        // whole ring overlay — handles flew off-edge, surfaces spilled. NO `ignoresSafeArea` here: the overlay
+        // layer is already pinned to the device-true screen, so a flexible `Color` covers it edge to edge.
+        Color.black
+            .overlay {
+                if let frame = model.displayImage {
+                    Image(decorative: frame, scale: 1, orientation: .up)
+                        .resizable()
+                        .scaledToFill()
+                }
+            }
+            .clipped()
     }
 
     // MARK: - Stream surface (overlay, ring index 0 — parks off the LEFT)
