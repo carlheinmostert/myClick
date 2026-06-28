@@ -68,6 +68,31 @@ final class StreamViewModelCacheTests: XCTestCase {
         XCTAssertEqual(api.fetchCount, fetchesBefore, "a cold-open cache hit must make NO fetchStreamBlobCiphertext")
     }
 
+    // MARK: REGRESSION — reload must reconcile against BOTH sides, not just the shown one
+
+    func test_reload_onEmptyShownSide_doesNotShredOffSideCache() async throws {
+        // The cold-relaunch re-download bug: the cache holds an OUTBOUND blob (your own publish); the feed
+        // sits on the empty INBOUND side. reload() must reconcile the cache against the COMPLETE live set
+        // (inbound ∪ outbound) — reconciling against only the shown (empty inbound) side made the absent-shred
+        // treat every cached outbound photo as retracted and wipe the whole cache on Stream-open.
+        let click = UUID()
+        let id = UUID()
+        let cache = try makeCache()
+        try cache.store(blobID: id, displayJPEG: try tinyJPEG(), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        XCTAssertNotNil(try cache.read(id))   // present before reload
+
+        // The blob is OUTBOUND only; the feed side is INBOUND (empty for this account).
+        let outbound = StreamEntry(id: id, clickID: click, side: .outbound, uploadedAt: Date(),
+                                   expiresAt: Date().addingTimeInterval(3600), faceCount: 1, renderSeed: 1, version: 0)
+        let api = CountingFakeRelay(entries: [outbound])
+        AppSettings.storeStreamSide(.inbound)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()   // reload() reconciles — must see BOTH sides and KEEP the outbound cache
+
+        XCTAssertNotNil(try cache.read(id),
+                        "reload on the empty inbound side must NOT shred the outbound cache (both-sides reconcile)")
+    }
+
     // MARK: a cache MISS does fetch + then populates the cache
 
     func test_cacheMiss_fetchesOnce_andPopulatesCache() async throws {
