@@ -104,21 +104,35 @@ public struct StreamCapture: Identifiable, Hashable, Sendable {
     /// in that Click (the faces that stay clear in that copy). Computed on-device; drives band pre-arming.
     /// Data-model §4.4: "Coverage is an on-device computation, not a stored field."
     public let coverageByClick: [ClickID: Int]
+    /// Per-contributing-Click subject person ids = the SAME recognised, sharing-on (kept-clear, distributed)
+    /// subjects `coverageByClick` counts, but as the id LIST the relay needs (`publish_stream_blob`'s
+    /// `p_subject_person_ids`, data-model §4.4 `StreamBlobSubject`). Per-Click because distribution is per-Click
+    /// and a blob is published into ONE Click at a time, so the subject set is THAT Click's kept-clear subjects.
+    /// INVARIANT: `subjectPersonIDsByClick[c].count == coverageByClick[c]` — the list and the count are the same
+    /// face set under the same per-Click sharing-on filter, so the `receive_scope='mine'` gate (deliver iff the
+    /// receiver guardians a subject) and the coverage chip never disagree. Empty for a Click with no kept-clear
+    /// recognised subjects (and for a zero-Click / Normal-Mode shot).
+    public let subjectPersonIDsByClick: [ClickID: [PersonID]]
     /// Total recognised faces in the capture (UI affordance only — the real pixels live on-device).
     public let faceCount: Int
     /// A deterministic seed the mock scene-renderer uses to draw a distinct neutral placeholder.
     public let renderSeed: Int
 
     public init(id: CaptureID = UUID(), contributingClickIDs: [ClickID],
-                coverageByClick: [ClickID: Int], faceCount: Int, renderSeed: Int) {
+                coverageByClick: [ClickID: Int], subjectPersonIDsByClick: [ClickID: [PersonID]] = [:],
+                faceCount: Int, renderSeed: Int) {
         self.id = id
         self.contributingClickIDs = contributingClickIDs
         self.coverageByClick = coverageByClick
+        self.subjectPersonIDsByClick = subjectPersonIDsByClick
         self.faceCount = faceCount
         self.renderSeed = renderSeed
     }
 
     public func coverage(in click: ClickID) -> Int { coverageByClick[click] ?? 0 }
+
+    /// The kept-clear (sharing-on) recognised subjects published into `click` — the relay's `p_subject_person_ids`.
+    public func subjectPersonIDs(in click: ClickID) -> [PersonID] { subjectPersonIDsByClick[click] ?? [] }
 }
 
 // MARK: Publish-side: the result of a publish/retract

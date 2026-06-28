@@ -379,6 +379,56 @@ final class AppSettings: ObservableObject {
         defaults.set(try? JSONEncoder().encode(map), forKey: pillRestsKey)
     }
 
+    // MARK: - Stream filters (direction / zoom / hidden Clicks) — survive full app relaunch (Task C)
+    //
+    // The Stream's `side` (Inbound|Outbound), `zoom` (Feed/5-min/30-min/Day) and `hiddenClicks` display
+    // filter persist across a kill, mirroring the `storedPillRest` / `pillRest` construction-free idiom.
+    // `StreamViewModel.init` seeds from these and writes back on change (the `side` didSet, `setZoom`,
+    // `toggleHidden`). Stored as the enum raw values (String / Int) + an array of UUID strings; an absent /
+    // un-decodable key falls back to the model's own default (Inbound / Feed / nothing hidden).
+
+    private static let streamSideKey = "stream.side"
+    private static let streamZoomKey = "stream.zoom"
+    private static let streamHiddenClicksKey = "stream.hiddenClicks"
+
+    /// The persisted Stream direction (`StreamSide.rawValue` String). Absent / unrecognised -> `.inbound`
+    /// (the model's default — the receive view a member lands on).
+    static func storedStreamSide(defaults: UserDefaults = .standard) -> StreamSide {
+        guard let raw = defaults.string(forKey: streamSideKey), let s = StreamSide(rawValue: raw) else {
+            return .inbound
+        }
+        return s
+    }
+    static func storeStreamSide(_ side: StreamSide, defaults: UserDefaults = .standard) {
+        defaults.set(side.rawValue, forKey: streamSideKey)
+    }
+
+    /// The persisted Stream zoom level (`StreamZoom.rawValue` Int). Absent / unrecognised -> `.feed` (the
+    /// model's default — the actual-photos level). An absent key reads `0` from `integer(forKey:)`, which
+    /// IS `.feed`, but guard the decode anyway so an out-of-range stored Int can never crash the rawValue.
+    static func storedStreamZoom(defaults: UserDefaults = .standard) -> StreamZoom {
+        guard defaults.object(forKey: streamZoomKey) != nil,
+              let z = StreamZoom(rawValue: defaults.integer(forKey: streamZoomKey)) else {
+            return .feed
+        }
+        return z
+    }
+    static func storeStreamZoom(_ zoom: StreamZoom, defaults: UserDefaults = .standard) {
+        defaults.set(zoom.rawValue, forKey: streamZoomKey)
+    }
+
+    /// The persisted set of hidden-Click ids (the OFF display-filter pills), stored as an array of UUID
+    /// strings under one key. Absent / un-decodable -> empty (nothing hidden — the model's default).
+    static func storedStreamHiddenClicks(defaults: UserDefaults = .standard) -> Set<ClickID> {
+        guard let data = defaults.data(forKey: streamHiddenClicksKey),
+              let raw = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        return Set(raw.compactMap(UUID.init(uuidString:)))
+    }
+    static func storeStreamHiddenClicks(_ clicks: Set<ClickID>, defaults: UserDefaults = .standard) {
+        let raw = clicks.map { $0.uuidString }
+        defaults.set(try? JSONEncoder().encode(raw), forKey: streamHiddenClicksKey)
+    }
+
     // MARK: - Home (family) Click — the self-enrolment target + first-Click idempotency stamp
 
     /// The persisted **home (family) Click** id PER ACCOUNT. Stored as a `[accountID: clickID]`

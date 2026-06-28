@@ -185,7 +185,7 @@ struct CameraStreamShell: View {
 /// a handle without competing with the camera chrome or the feed. The chevron points toward the destination
 /// room (left = to the Stream, right = back to the camera), which is meaningful in both orientations, so the
 /// glyph is NOT counter-rotated.
-private struct EdgeHandle: View {
+struct EdgeHandle: View {
     enum Edge { case leading, trailing }
     let edge: Edge
     let label: String
@@ -213,7 +213,7 @@ private struct EdgeHandle: View {
 
 // MARK: - crossDragStrip — the narrow cross-drag zone wrapped around an edge handle
 
-private extension View {
+extension View {
     /// Attach a horizontal cross-drag recognised ONLY within the narrow strip this handle occupies (so it
     /// never competes with the camera's gestures or the Stream feed's vertical scroll). A horizontal drag
     /// past a small distance threshold tracks the two rooms with the finger (via `translation`); on release,

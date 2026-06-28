@@ -314,6 +314,140 @@ final class GroupKeyServiceTests: XCTestCase {
                       "partial success (≥1 good slot) is never flagged undecryptable (#457)")
     }
 
+    // MARK: - Fail-loud on a whole-Click orphan (ADR-0019 Option D, #495)
+
+    /// D's orphan signature — the LOST-DEVICE-IDENTITY-KEY case. The account is still a MEMBER (so the
+    /// server returns its roster rows AND its wrapped group keys), but the device identity key that those
+    /// wraps were sealed under is gone, so EVERY group-key unwrap fails and `held` ends up EMPTY. The Click
+    /// HAS opted-in rows but the device holds NO usable group-key version → `groupKeyUnavailable` must be
+    /// TRUE (the whole-Click signal D adds), while the per-person #457 set stays empty (no row was ever
+    /// `attempted`, since none of their versions were held). Modelled by decrypting with a FRESH identity
+    /// key (the new device's key) that did not seal any of the member's wraps.
+    func test_groupKeyUnavailable_rowsButNoHeldKey_isFlagged() async throws {
+        let admin = makeIdentity()
+        let member = makeIdentity()
+        let lostKeyDevice = makeIdentity()   // the SAME member account on a new device — a fresh, wrong key
+        let adminID = UUID(), memberID = UUID()
+        let clickID = UUID()
+        let childID = UUID()
+
+        let api = StatefulKeyDistributionApi()
+        let service = GroupKeyService(storagePort: ApiClientStoragePort(api: api))
+        let vault = VaultCryptoService(vaultKey: VaultKey.generate())
+
+        let plain = Data("CHILD".utf8)
+        let child = try enrol(plain, vault: vault)
+        api.optins[clickID] = [childID]
+        _ = try await api.storeEmbedding(personID: childID, templateIndex: 0,
+            ciphertextBase64: child.ciphertext.base64EncodedString(), modelVersion: "mfn-v1")
+
+        // v1 to admin + member; child opted in. The member IS a member of the Click.
+        let groupKey = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: groupKey,
+            members: [(adminID, admin.publicKey), (memberID, member.publicKey)])
+        try await service.optInPerson(personID: childID, contentKey: child.contentKey,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: groupKey))
+
+        // The member account is STILL a member (rows + wraps return), but the device decrypts with a FRESH
+        // identity key (lost original) → every group-key unwrap fails → held empty, rows non-empty → orphan.
+        api.currentAccountID = memberID
+        let orphaned = try await service.decryptRoster(clickID: clickID, identity: lostKeyDevice)
+        XCTAssertTrue(orphaned.roster.isEmpty, "the orphaned device decrypts nothing (fail-closed)")
+        XCTAssertTrue(orphaned.groupKeyUnavailable,
+                      "rows on the wire + no held key for the Click = orphaned, fail-loud (ADR-0019 D, #495)")
+        XCTAssertTrue(orphaned.undecryptablePersonIDs.isEmpty,
+                      "D is the whole-Click signal; the per-person #457 set stays empty (no version was held)")
+
+        // The SAME member on the ORIGINAL device key is not orphaned — it holds the group key.
+        let healthy = try await service.decryptRoster(clickID: clickID, identity: member)
+        XCTAssertFalse(healthy.groupKeyUnavailable, "a member holding the key is never orphaned (D)")
+        XCTAssertFalse(healthy.roster.isEmpty, "the member decrypts the child")
+    }
+
+    /// D must NOT flag an EMPTY roster (no opted-in rows = the legitimate "nobody opted in" case). Even
+    /// when the device holds no key, with zero rows there is nothing being silently dropped.
+    func test_groupKeyUnavailable_emptyRoster_isNotFlagged() async throws {
+        let admin = makeIdentity()
+        let member = makeIdentity()
+        let outsider = makeIdentity()
+        let adminID = UUID(), memberID = UUID(), outsiderID = UUID()
+        let clickID = UUID()
+
+        let api = StatefulKeyDistributionApi()
+        let service = GroupKeyService(storagePort: ApiClientStoragePort(api: api))
+
+        // A Click with members but NOBODY opted in (no rows).
+        let groupKey = GroupKey.generate()
+        _ = try await service.createAndDistribute(
+            clickID: clickID, groupKey: groupKey,
+            members: [(adminID, admin.publicKey), (memberID, member.publicKey)])
+
+        // Even an outsider holding no key is NOT flagged — there are no rows to drop.
+        api.currentAccountID = outsiderID
+        let outsiderRoster = try await service.decryptRoster(clickID: clickID, identity: outsider)
+        XCTAssertTrue(outsiderRoster.roster.isEmpty)
+        XCTAssertFalse(outsiderRoster.groupKeyUnavailable,
+                       "no rows = nobody opted in = the legitimate case, never flagged orphaned (D)")
+
+        // A member holding the key, also empty roster → not flagged.
+        api.currentAccountID = memberID
+        let memberRoster = try await service.decryptRoster(clickID: clickID, identity: member)
+        XCTAssertFalse(memberRoster.groupKeyUnavailable)
+    }
+
+    /// D must NOT flag the "I hold an OLDER version but not the row's version" per-row miss — that device
+    /// DOES hold a group key for the Click (`held` non-empty), so it is not the no-key orphan. After a
+    /// rotation a removed member keeps only the dead v1; the live rows are sealed under v2 it cannot read,
+    /// but `held` still carries v1 → `groupKeyUnavailable` stays FALSE.
+    func test_groupKeyUnavailable_holdsOlderVersionButNotRowVersion_isNotFlagged() async throws {
+        let admin = makeIdentity()
+        let removed = makeIdentity()
+        let staying = makeIdentity()
+        let adminID = UUID(), removedID = UUID(), stayingID = UUID()
+        let clickID = UUID()
+        let childID = UUID()
+
+        let api = StatefulKeyDistributionApi()
+        let service = GroupKeyService(storagePort: ApiClientStoragePort(api: api))
+        let vault = VaultCryptoService(vaultKey: VaultKey.generate())
+
+        let plain = Data("CHILD".utf8)
+        let child = try enrol(plain, vault: vault)
+        api.optins[clickID] = [childID]
+        _ = try await api.storeEmbedding(personID: childID, templateIndex: 0,
+            ciphertextBase64: child.ciphertext.base64EncodedString(), modelVersion: "mfn-v1")
+
+        // v1 to admin + removed + staying; child opted in under v1.
+        let groupKeyV1 = GroupKey.generate()
+        let v1 = try await service.createAndDistribute(
+            clickID: clickID, groupKey: groupKeyV1,
+            members: [(adminID, admin.publicKey), (removedID, removed.publicKey), (stayingID, staying.publicKey)])
+        try await service.optInPerson(personID: childID, contentKey: child.contentKey,
+            groupKeyVersion: GroupKeyVersionRef(versionID: v1.versionID, key: groupKeyV1))
+
+        // Rotate to v2 for admin + staying ONLY (removed is locked out), re-sealing the child under v2.
+        api.currentAccountID = adminID
+        let v2 = try await service.rotate(
+            clickID: clickID,
+            expectedVersion: 1,
+            oldGroupKey: groupKeyV1,
+            remainingMembers: [(adminID, admin.publicKey), (stayingID, staying.publicKey)],
+            rosterContentKeys: [(childID, child.contentKey)],
+            clickNameCiphertext: nil,
+            memberNames: [],
+            removedAccountID: removedID)
+        XCTAssertEqual(v2.version, 2)
+
+        // The removed member still HOLDS v1 (held non-empty) but the live row is v2 → decrypts nothing,
+        // yet is NOT the no-key orphan: it holds a version, just not the row's. D must stay FALSE.
+        api.currentAccountID = removedID
+        let removedRoster = try await service.decryptRoster(clickID: clickID, identity: removed)
+        XCTAssertTrue(removedRoster.roster.isEmpty, "the removed member decrypts nothing (revocation)")
+        XCTAssertFalse(removedRoster.groupKeyUnavailable,
+                       "holds an older version (held non-empty) → not the no-key orphan, never flagged (D)")
+    }
+
     // MARK: - Child-key recovery (§6.3): recover an opted-in person's content key from a Click roster
 
     func test_recoverContentKey_returnsTheSameContentKeyTheRosterWasSealedUnder() async throws {

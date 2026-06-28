@@ -238,9 +238,59 @@ actor AccountProvisioner {
             authRef: authRef,
             identityPubkeyBase64: identityPublicKey.base64EncodedString())
 
+        // 3. ADR-0019 Option B — group-key DURABILITY recovery. After the identity + vault keys are
+        //    bootstrapped (step 1) and the account row exists (step 2), and BEFORE the first roster
+        //    fetch, re-key any Click whose group key this device lost to an identity-key swap (reinstall
+        //    / sign-out mints a fresh identity key, orphaning every group_key_wrap sealed to the old
+        //    one). Recovery unseals the escrowed group key with the iCloud-recovered vault key and
+        //    re-wraps it under the fresh identity key. Best-effort + idempotent — never blocks sign-in.
+        await recoverDurableGroupKeys(accountID: accountID)
+
         // Only mark provisioned AFTER a successful round-trip, so a failure retries.
         provisioned.insert(accountID)
         return .provisioned
+    }
+
+    /// ADR-0019 Option B recovery pass — re-key the Clicks this device lost to an identity-key swap.
+    ///
+    /// For every Click the account is a member of where the device holds NO current group-key version
+    /// (the orphan signature of identity-key loss), recover + re-wrap the escrowed group key under the
+    /// fresh identity key (`CryptoCore.recoverGroupKeysFromVault`, which fetches the vault wraps and
+    /// re-distributes to self). `distribute_group_key` is admin-gated server-side, so this only
+    /// SUCCEEDS for Clicks the account administers — the Option B scope; a non-admin Click is logged +
+    /// skipped inside the service. A Click with nothing escrowed is a cheap no-op.
+    ///
+    /// **Best-effort, idempotent, never throws.** The account list comes from `list_my_clicks` (the
+    /// existing click-discovery path); if no reader is wired or the read fails, recovery is simply
+    /// skipped (logged) — sign-in must never be blocked by a durability pass. Safe to run on every
+    /// sign-in: a Click that still holds its key is skipped by the `heldGroupKeyVersion != nil` guard,
+    /// and a re-recovered Click just re-writes the same self-wrap (an upsert).
+    private func recoverDurableGroupKeys(accountID: UUID) async {
+        guard let clicksRead else { return }   // no click-discovery wired (a test double) → nothing to do
+        let myClicks: [MyClickRow]
+        do {
+            myClicks = try await clicksRead.listMyClicks()
+        } catch {
+            Self.log.error(
+                "ADR-0019 Option B recovery: list_my_clicks failed; skipping durability recovery this sign-in: \(String(describing: error), privacy: .public)")
+            return
+        }
+        for click in myClicks where click.state == .active {
+            // Only Clicks the device has LOST the key for — the identity-key-loss signature. A Click
+            // that still holds its key needs no recovery (and the guard keeps this idempotent + cheap).
+            let held: GroupKeyVersionRef?
+            do {
+                held = try await crypto.heldGroupKeyVersion(forClick: click.clickID)
+            } catch {
+                Self.log.error(
+                    "ADR-0019 Option B recovery: held-key check failed for Click \(click.clickID, privacy: .public); skipping it: \(String(describing: error), privacy: .public)")
+                continue
+            }
+            guard held == nil else { continue }   // still holds the key → nothing orphaned
+            // Recover + re-wrap every escrowed version (the service fetches the vault wraps; an empty
+            // escrow is a no-op, so a non-admin / non-owned Click costs only the one fetch).
+            await crypto.recoverGroupKeysFromVault(forClick: click.clickID, accountID: accountID)
+        }
     }
 
     /// Ensure the signed-in account has its first (family) Click, with group-key v1 distributed
@@ -487,10 +537,17 @@ actor AccountProvisioner {
         //    our OWN identity public key (reused from the Slice-0 bootstrap, never re-minted). The key
         //    that sealed the name is the key every member recovers, so a member can decrypt the name.
         let myPublicKey = try crypto.ownIdentityPublicKey()
-        try await crypto.groupKeyService().createAndDistribute(
+        let distributed = try await crypto.groupKeyService().createAndDistribute(
             clickID: clickID,
             groupKey: groupKey,
             members: [(accountID: accountID, identityPublicKey: myPublicKey)])
+
+        // ADR-0019 Option B (site 1 — click-create): escrow this Click's group key v1 under the
+        // account's vault key, so it survives identity-key loss (reinstall / sign-out) and the Click
+        // keeps recognising after a fresh identity key is minted. Best-effort + fail-loud-LOGGED — the
+        // Click and its group key already exist; a durability write that fails must NOT fail Click
+        // creation (it heals on the next backup / admit / rotation). Uses the server-assigned version id.
+        await crypto.backUpGroupKey(groupKey, versionID: distributed.versionID, clickID: clickID)
 
         // 4. Seal the creator's OWN display name under the SAME group key (now held by self) and store
         //    it as this member's name (migration 0027 / design §3.2), so the creator shows up named in

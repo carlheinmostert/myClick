@@ -69,6 +69,30 @@ struct StreamingUIRig: View {
         StreamingUIRig(forcedLive: true, landOnStream: true, externalStreamBack: onBack)
     }
 
+    /// Build the LONG-LIVED live Stream client for the ring (Task A — model hoist). This is EXACTLY the
+    /// NON-seeded in-app live composition `StreamingUIRoot.init`'s `else` branch builds for the
+    /// `forceLive:true` path (the real ring): a live `SupabaseStreamRelayApiClient` constructed WITH
+    /// `crypto: Backend.crypto` (so `subscribedClicks()` reads the account's real streaming Clicks +
+    /// decrypts their names, and the receive/outbound DECRYPT path runs), the launch-arg-overridable
+    /// `StreamingLiveConfig` world, and the live `currentGroupKeyVersionID` resolver. It does NOT seed a
+    /// `StreamingLiveRealPocket` (that stays gated on `StreamingLiveRealPocket.isActive` in the rig path
+    /// only — the ring publishes from the camera's Light Table, never from a Stream-seeded pocket). The
+    /// config's captures already carry their per-Click subjects on `StreamCapture.subjectPersonIDsByClick`,
+    /// identical to the rig's non-seeded branch. Built ONCE by `RingNavShell`'s `@StateObject` holder so the
+    /// client + model survive surface switches; only the heavy `StreamView` mounts/unmounts.
+    @MainActor
+    static func liveStreamClient() -> SupabaseStreamRelayApiClient {
+        let mockTemplate = MockStreamRelayApiClient(entitlement: .active)
+        let cfg = StreamingLiveConfig.fromLaunchArgs(fallback: mockTemplate)
+        // Mirror the rig's non-seeded live branch (no StreamingLiveRealPocket): the captures carry their own
+        // subjects, and the client carries Backend.crypto for the account-driven + decrypt paths.
+        return SupabaseStreamRelayApiClient(
+            clickWorld: cfg.clicks,
+            captureWorld: cfg.captures,
+            currentGroupKeyVersionID: { clickID in await cfg.groupKeyVersionID(clickID) },
+            crypto: Backend.crypto)
+    }
+
     /// When true the rig lands directly on the Stream surface (used by `liveStreamEntry`), skipping the
     /// chooser. `nil`/false keeps the launch-arg-driven landing.
     private let landOnStream: Bool
@@ -136,9 +160,13 @@ struct StreamingLiveConfig {
 
         // A single-Click world: the demo Click, with one capture that names the guarded subject so a
         // publish lands a deliverable blob (the `scope='mine'` gate needs the caller to guard a subject).
+        // The subject id is carried on the capture's per-Click `subjectPersonIDsByClick` (the relay's
+        // `p_subject_person_ids` source), matching its coverage count.
         let demoClick = StreamClick(id: clickID, name: clickName, streamingEnabled: true, streamTTLDays: 30)
+        let perClickSubjects: [ClickID: [PersonID]] = personID.map { [clickID: [$0]] } ?? [:]
         let capture = StreamCapture(contributingClickIDs: [clickID],
                                     coverageByClick: [clickID: personID == nil ? 0 : 1],
+                                    subjectPersonIDsByClick: perClickSubjects,
                                     faceCount: personID == nil ? 0 : 1, renderSeed: 1)
         let subjects: [CaptureID: [PersonID]] = personID.map { [capture.id: [$0]] } ?? [:]
         return StreamingLiveConfig(
@@ -220,6 +248,7 @@ struct StreamingLiveRealPocket {
                 let subjectIDs = item.faces.compactMap { $0.personID }   // the REAL person ids the masker keys on
                 captures.append(StreamCapture(id: item.id, contributingClickIDs: [clickID],
                                               coverageByClick: [clickID: subjectIDs.count],
+                                              subjectPersonIDsByClick: [clickID: subjectIDs],
                                               faceCount: item.faces.count, renderSeed: 1))
                 subjects[item.id] = subjectIDs
             }
@@ -432,16 +461,21 @@ struct StreamingUIRoot: View {
             // that clears the demo subject). Without that arg the client runs the metadata-only stub (logged).
             let realClickID = cfg.clicks.first?.id ?? UUID()
             let demoPersonID = cfg.captureSubjects.values.first?.first
-            // The in-app entry forces the real-pocket source on (forceLive == true) so it uses the SAME
-            // device-crypto byte path as `-StreamingLiveRealPocket`; the launch-arg path keeps its gate.
-            let realPocketActive = (forceLive == true) || StreamingLiveRealPocket.isActive
+            // SEED ONLY UNDER THE EXPLICIT DEV LAUNCH ARG (fix, build 958). `StreamingLiveRealPocket.make`
+            // WRITES a fake "Demo Subject" capture into the REAL device pocket when it's empty — that is a dev
+            // publish-probe source for the camera-less sim, NOT something the real in-app Stream should ever do.
+            // The old `forceLive == true` clause ran it on every in-app Stream open, so deleting the artifact and
+            // reopening the Stream RESEEDED it ("test code generating in real time"). The real ring publishes
+            // from the camera's Light Table flick, never from a Stream-seeded pocket, so the in-app Stream needs
+            // NO local pocket source — receive reads the real relay. Gate the seed strictly on the launch arg.
+            let realPocketActive = StreamingLiveRealPocket.isActive
             let realPocket = realPocketActive
                 ? StreamingLiveRealPocket.make(clickID: realClickID, personID: demoPersonID)
                 : nil
 
             if let realPocket {
-                // Real captures from the pocket; their ids ARE pocket ids (identity resolver).
-                StreamCapture.subjectsByCapture = realPocket.captureSubjects
+                // Real captures from the pocket; their ids ARE pocket ids (identity resolver). Each capture
+                // already carries its per-Click subjects on `subjectPersonIDsByClick` (the publish source).
                 let cleared = realPocket.clearedSubjects
                 self.api = SupabaseStreamRelayApiClient(
                     clickWorld: cfg.clicks,
@@ -456,12 +490,19 @@ struct StreamingUIRoot: View {
                 self.probeClickID = realClickID
                 self.probeCapture = realPocket.captures.first
             } else {
-                // Control-plane-only live path (no real photo source): the metadata-only stub.
-                StreamCapture.subjectsByCapture = cfg.captureSubjects
+                // In-app live path WITHOUT a seeded pocket (the real ring). Still hand the client `crypto`
+                // (Backend.crypto) — it is REQUIRED for the account-driven `subscribedClicks()` (which reads the
+                // user's real streaming Clicks + decrypts their names) AND for the receive/outbound DECRYPT. The
+                // ONLY thing dropped vs the realPocket branch is the seeded publish SOURCE (`pocket` /
+                // `captureWorld`), so no fake "Demo Subject" is written to the device pocket. (Build 958 removed
+                // the seed but accidentally dropped crypto too, since crypto was only passed in the realPocket
+                // branch — that emptied the Stream by sending `subscribedClicks` down its mock fallback.)
+                // The config's captures carry their own per-Click subjects (`subjectPersonIDsByClick`).
                 self.api = SupabaseStreamRelayApiClient(
                     clickWorld: cfg.clicks,
                     captureWorld: cfg.captures,
-                    currentGroupKeyVersionID: { clickID in await cfg.groupKeyVersionID(clickID) })
+                    currentGroupKeyVersionID: { clickID in await cfg.groupKeyVersionID(clickID) },
+                    crypto: Backend.crypto)
                 self.probeClickID = nil
                 self.probeCapture = nil
             }
@@ -499,7 +540,7 @@ struct StreamingUIRoot: View {
                     // In the peer-shell the Stream's back handle slides the shell to the camera; in the dev
                     // rig (no externalStreamBack) it returns to the chooser. The slide animation itself is
                     // owned by the shell — here we just invoke the right action.
-                    StreamView(api: api, readState: readState, onBack: {
+                    StreamViewHosting(api: api, readState: readState, onBack: {
                         if let externalStreamBack { externalStreamBack() } else { route = nil }
                     })
                         .transition(.move(edge: .trailing))

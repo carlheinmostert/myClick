@@ -1,5 +1,6 @@
 import Foundation
 import Supabase
+import CryptoKit
 import os
 
 // MARK: - SupabaseStreamRelayApiClient — the LIVE relay client (control plane + REAL device-side crypto)
@@ -68,7 +69,11 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     /// On-device roster of the Clicks this account streams to/from. Injected so the live client can
     /// resolve Click facets (name, TTL, asymmetric, staff) WITHOUT the relay ever seeing a name — the
     /// relay is blind. The rig passes the same world the Mock vends, scoped to the live test account.
-    private let clickWorld: [StreamClick]
+    /// The Clicks this client reads/publishes against. SEEDED from the rig config (mock/launch-args), then —
+    /// in the live, account-driven path — REPLACED by the account's REAL streaming-enabled Clicks on the first
+    /// `subscribedClicks()` (so `listAllStreams`/`ttlDays` follow the real world, not the seed). `var` for that
+    /// one in-place swap.
+    private var clickWorld: [StreamClick]
     /// The capture pocket the Light Table publishes from (local, ADR-0006). Injected for the same reason.
     private let captureWorld: [StreamCapture]
     /// Resolver for a Click's CURRENT group-key-version id (the publish gate's `expected_*` arg). The
@@ -157,7 +162,37 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
     // MARK: Read-side scaffolding (resolved on-device; not relay RPCs)
 
-    public func subscribedClicks() async throws -> [StreamClick] { clickWorld }
+    public func subscribedClicks() async throws -> [StreamClick] {
+        // ACCOUNT-DRIVEN (live): the REAL streaming-enabled Clicks this account is a member of, sourced from
+        // `list_my_clicks` (migration 0016 + the `streaming_enabled` / `stream_ttl_days` columns from 0052) and
+        // names decrypted ON-DEVICE with the held group key (the relay never returns a readable name). This
+        // replaces the launch-arg/mock `clickWorld` seed so the ring's Stream shows the user's real received
+        // photos — `listStream` then gates entitlement server-side per Click. The result is cached into
+        // `clickWorld` so `listAllStreams` + `ttlDays` follow the same real world.
+        //
+        // The fallback (no crypto — the camera-less mock world) keeps returning the seeded `clickWorld`, so the
+        // dev chooser / sim rigs are unchanged.
+        guard let crypto else { return clickWorld }
+        let rows = try await Backend.api.listMyClicks()
+        var out: [StreamClick] = []
+        for row in rows where row.streamingEnabled {
+            // Decrypt the Click name on-device (the exact pattern the Clicks list uses); fall back to the
+            // member-only legacy plaintext, then to an id stub — never a blank.
+            let bytes = row.nameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
+            let decrypted = try? await crypto.openClickName(bytes, forClick: row.clickID)
+            let name = decrypted ?? row.namePlaintextForBackfill ?? String(row.clickID.uuidString.prefix(8))
+            out.append(StreamClick(id: row.clickID,
+                                   name: name,
+                                   streamingEnabled: true,
+                                   streamTTLDays: row.streamTtlDays,
+                                   // Receive-side defaults; the asymmetric/staff flags only gate the publish
+                                   // "Everything" scope, wired with the publish side in a follow-up.
+                                   isAsymmetric: false,
+                                   viewerIsStaff: row.isAdmin || row.canCapture))
+        }
+        clickWorld = out
+        return out
+    }
     public func lightTableCaptures() async throws -> [StreamCapture] { captureWorld }
 
     // MARK: Publish — publish_stream_blob
@@ -165,7 +200,13 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     public func publishStreamBlob(capture: StreamCapture, into click: ClickID, publishBatchID: UUID,
                                   onProgress: (@Sendable (Double) -> Void)?) async throws -> PublishedBlob {
         guard capture.contributingClickIDs.contains(click) else { throw StreamRelayError.nothingToPublish }
-        let subjects = capture.subjectPersonIDs
+        // The subjects FOR THE CLICK BEING PUBLISHED INTO — the recognised, sharing-on (kept-clear) people of
+        // this capture in `click` (per-Click because distribution is per-Click). These become the relay's
+        // `p_subject_person_ids`, which the `receive_scope='mine'` gate (`_stream_blob_deliverable_to`) reads to
+        // route the blob to members who guardian one of its subjects. Empty when the capture has no kept-clear
+        // subject in this Click — the blob still lands (visible to `.all` members), it just reaches no
+        // 'mine'-scope member, which is correct (there's no own-child subject to match).
+        let subjects = capture.subjectPersonIDs(in: click)
 
         // The byte-carrying args: a REAL seal+upload when crypto deps are present, else the metadata-only
         // stub (logged) so the control-plane gate can still run. Either way the gate's `expected_*` arg is
@@ -316,7 +357,9 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             storagePath: storagePath,
             wrappedBlobKeyB64: wrappedBlobKeyB64,
             faceRegionsCiphertextB64: faceRegionsCiphertextB64,
-            subjectPersonIDs: capture.subjectPersonIDs,
+            // Republish targets the predecessor's single Click (`targetClick`), so its subjects are that Click's
+            // kept-clear subjects — the same per-Click set the original publish carried.
+            subjectPersonIDs: capture.subjectPersonIDs(in: targetClick),
             expectedVersion: expectedVersion
         )
         let newID: UUID = try await rpcReturning("republish_stream_blob", params, mapping: casErrorMap(expectedVersion))
@@ -333,6 +376,21 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
     public func listStream(clickID: ClickID, side: StreamSide, cursor: String?) async throws -> StreamPage {
         let me = try await myAccountID()
+        // OUTBOUND — the caller's OWN published live blobs, via the dedicated `list_my_published_stream` RPC.
+        // `list_stream` is RECEIVE-only: it returns the receive-deliverable set (`_stream_blob_deliverable_to`),
+        // which EXCLUDES your own publishes — so the outbound view (built by filtering `uploaded_by == me`) was
+        // always empty. Your own publishes are always yours to see (ungated by receive_scope), so outbound has
+        // its own path. Same blob shape, so the row decodes identically.
+        if side == .outbound {
+            let rows: [MyPublishedStreamRow] = try await rpcReturning(
+                "list_my_published_stream", FetchClickParams(clickID: clickID), mapping: memberErrorMap)
+            guard let row = rows.first else { throw StreamRelayError.malformedResponse }
+            let entries = (row.blobs ?? []).map { $0.toEntry(clickID: clickID, side: .outbound) }
+            // Learn each blob's Click so a Download from the outbound view can pick the right group key.
+            for b in (row.blobs ?? []) { blobClickID[b.blobID] = clickID }
+            let sorted = entries.sorted { $0.uploadedAt > $1.uploadedAt }
+            return StreamPage(entries: sorted, waitingCount: sorted.count, nextCursor: nil, entitlementGated: false)
+        }
         // `list_stream` is a single-row `RETURNS TABLE` RPC; PostgREST serialises it as a ONE-element
         // JSON array (the app-wide `callTable` convention — see ApiClient.peekInvite/listPendingMembers),
         // never a bare object. Decode the array and take its single row; an empty array means the wire
@@ -375,16 +433,41 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         let signed = try await invokeStreamBlobURL(blobID: blobID, path: "deliver")
         // REAL decrypt path (PROTOCOL.md §11.3) when crypto is present AND the deliver response carried the
         // group-key version + wrapped key + we know the blob's Click: download the ciphertext from the
-        // signed URL and `StreamCrypto.open` it to plaintext JPEG, surfaced for the view to render.
+        // signed URL and open it to plaintext JPEG, surfaced for the view to render.
+        //
+        // THREADING (Task B). This client is `@MainActor`, so the download + AES-GCM decrypt used to run
+        // INLINE on main — a per-photo main-thread stall the user felt as "slow" (the publish path already
+        // hops off-main in `sealAndUpload`; this mirrors it). We keep ONLY the Enclave/keychain-touching
+        // GROUP-KEY recovery on the main path (it yields a Sendable `SymmetricKey`), then run the heavy
+        // ciphertext download + the pure-symmetric unwrap+open in a DETACHED task off the main actor. The
+        // result hops back to main only as this method returns. Byte-identical to the inline path.
         if let crypto,
            let clickID = blobClickID[blobID],
            let gkvID = signed.groupKeyVersionID,
            let wrappedB64 = signed.wrappedBlobKeyB64 {
-            let ciphertext = try await downloadCiphertext(from: signed.signedURL)
+            // (a) ENCLAVE STEP — on the main path. Recover the group key for the blob's version (mirrors
+            //     `StreamCrypto.open`'s selection: exact version, else newest held). Fail-closed if none.
+            let groupKey: SymmetricKey
+            if let exact = try? await crypto.heldGroupKey(forClick: clickID, versionID: gkvID) {
+                groupKey = exact
+            } else if let newest = try? await crypto.heldGroupKeyVersion(forClick: clickID)?.key.symmetricKey {
+                groupKey = newest
+            } else {
+                Self.log.error("fetchStreamBlobCiphertext: no held group key for blob \(blobID, privacy: .public)")
+                throw StreamRelayError.cannotDecrypt
+            }
+            // (b) HEAVY — OFF the main actor: download the ciphertext + the pure-symmetric unwrap+open. All
+            //     captured values are Sendable (`SymmetricKey`, `Data`, `String`); no `self`, no `CryptoCore`.
+            let signedURL = signed.signedURL
             do {
-                let jpeg = try await streamCrypto.open(
-                    ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64,
-                    clickID: clickID, groupKeyVersionID: gkvID, crypto: crypto)
+                let jpeg: Data = try await Task.detached(priority: .userInitiated) {
+                    let ciphertext = try await Self.downloadCiphertextDetached(from: signedURL)
+                    guard let wrapped = Data(base64Encoded: wrappedB64, options: .ignoreUnknownCharacters) else {
+                        throw StreamCrypto.StreamCryptoError.malformedWrappedBlobKey
+                    }
+                    let contentKey = try BlobCrypto.unwrap(wrapped, under: groupKey)
+                    return try BlobCrypto.open(ciphertext, with: contentKey)
+                }.value
                 return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL, decryptedJPEG: jpeg)
             } catch {
                 // Fail-CLOSED + LOUD: an undecryptable blob surfaces as an explicit error, never a blank.
@@ -578,10 +661,17 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     /// Download the ciphertext bytes from a signed download URL (a plain authenticated GET — the URL already
     /// carries the short-lived signing token). Fail loud on a non-200 / transport error.
     private func downloadCiphertext(from signedURL: String) async throws -> Data {
+        try await Self.downloadCiphertextDetached(from: signedURL)
+    }
+
+    /// `nonisolated static` twin of `downloadCiphertext` (Task B): callable from the off-main `Task.detached`
+    /// in `fetchStreamBlobCiphertext` without hopping back to the `@MainActor`. Captures nothing isolated —
+    /// only the Sendable `signedURL` String. Same fail-loud behaviour.
+    nonisolated static func downloadCiphertextDetached(from signedURL: String) async throws -> Data {
         guard let url = URL(string: signedURL) else { throw StreamRelayError.notLive }
         let (data, response) = try await URLSession.shared.data(from: url)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            Self.log.error("downloadCiphertext: signed URL returned HTTP \(http.statusCode, privacy: .public)")
+            log.error("downloadCiphertext: signed URL returned HTTP \(http.statusCode, privacy: .public)")
             throw StreamRelayError.notLive
         }
         return data
@@ -702,20 +792,6 @@ private final class StreamUploadProgressDelegate: NSObject, URLSessionTaskDelega
     }
 }
 
-// MARK: - StreamCapture subject ids (drives the gate/consent on publish)
-
-extension StreamCapture {
-    /// The recognised-subject person ids this capture carries into a publish. The real Light Table
-    /// supplies these from on-device recognition; the rig's `StreamCapture` doesn't model them, so when
-    /// absent this is empty (a publish with no subjects: it lands, but `scope='mine'` delivery — which
-    /// needs the caller to guard a subject — won't return it). The demo seeds explicit subjects.
-    var subjectPersonIDs: [PersonID] { Self.subjectsByCapture[id] ?? [] }
-
-    /// A process-local side table mapping a capture to its subject person ids, so the rig/demo can attach
-    /// real subjects without changing the value type's stored shape. Set by the live rig's seed.
-    nonisolated(unsafe) static var subjectsByCapture: [CaptureID: [PersonID]] = [:]
-}
-
 // MARK: - Param structs (snake_case = the deployed RPC arg names; bytea as base64 TEXT)
 
 private struct PublishStreamBlobParams: Encodable, Sendable {
@@ -814,6 +890,13 @@ private struct ListStreamRow: Decodable, Sendable {
         case deliverableCount = "deliverable_count"
         case blobs
     }
+}
+
+/// The single row `list_my_published_stream(p_click_id)` returns: `(blobs jsonb)` — the caller's OWN published
+/// live blobs (the outbound view), ungated by receive_scope. Same `blobs` element shape as `list_stream`.
+private struct MyPublishedStreamRow: Decodable, Sendable {
+    let blobs: [ListStreamBlob]?
+    enum CodingKeys: String, CodingKey { case blobs }
 }
 
 /// One element of the `blobs` JSONB array (object fields, NOT prefixed RPC params).

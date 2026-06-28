@@ -534,9 +534,14 @@ struct ViewfinderView: View {
                 .background(
                     GeometryReader { proxy in
                         Color.clear
-                            .onAppear { deviceSafeArea = proxy.safeAreaInsets; deviceScreenSize = proxy.size }
-                            .onChange(of: proxy.safeAreaInsets) { _, new in deviceSafeArea = new }
-                            .onChange(of: proxy.size) { _, new in deviceScreenSize = new }
+                            .onAppear {
+                                deviceSafeArea = proxy.safeAreaInsets; deviceScreenSize = proxy.size
+                                // Mirror to the model so the ring's Light Table mount reads the SAME device-true
+                                // values (it can't measure its own without a camera-collapsing reader).
+                                model.deviceSafeArea = proxy.safeAreaInsets; model.deviceScreenSize = proxy.size
+                            }
+                            .onChange(of: proxy.safeAreaInsets) { _, new in deviceSafeArea = new; model.deviceSafeArea = new }
+                            .onChange(of: proxy.size) { _, new in deviceScreenSize = new; model.deviceScreenSize = new }
                     }
                     .ignoresSafeArea()
                 )
@@ -865,6 +870,33 @@ struct ViewfinderView: View {
                     .accessibilityLabel(message)
             }
         }
+        // THE FAIL-LOUD ORPHANED-CLICK BANNER (ADR-0019 Option D, #495). A THIRD, separate, non-blocking
+        // informational capsule shown when one or more of the photographer's Clicks have opted-in people
+        // on the wire but this device holds NO group key for them — the lost-device-identity-key orphan,
+        // where the whole Click vanishes and is otherwise indistinguishable from "nobody opted in." A
+        // DIFFERENT case + fix from the #457 banner above (whole-Click "no key," fix = re-join/re-admit),
+        // and INDEPENDENT of the fail-closed `nudge` (recognition can be `.ready` from other Clicks AND
+        // still carry an orphaned one). Same capsule styling; offset ONE MORE line down so it never
+        // overlaps the #457 banner or the transient banner. `.allowsHitTesting(false)`; hidden in review.
+        .overlay(alignment: .top) {
+            if !model.showReview, let message = model.orphanedClickBanner {
+                Text(message)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(.black.opacity(0.62), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 1))
+                    .padding(.horizontal, 24)
+                    // Sit below BOTH the transient fail-closed banner and the #457 undecryptable banner:
+                    // when all three show, this is the third line down. The base offset clears the
+                    // transient banner (when present); the extra +56 clears the #457 banner (when present).
+                    .padding(.top, (nudge.style == .banner ? 64 : 8) + (model.undecryptableBanner != nil ? 56 : 0))
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+                    .accessibilityLabel(message)
+            }
+        }
         // (The old standalone contributing-Clicks report chip lived here. Clicks UX wave 2 merged it into
         // the Clicks PILL + dropdown in the nav cluster above: the pill shows the contributing COUNT and
         // its dropdown lists each contributing Click. One control, no overflow into the nav buttons.)
@@ -882,6 +914,9 @@ struct ViewfinderView: View {
         // The fail-loud undecryptable banner (#457) changes independently of `rosterOutcome`, so it gets
         // its own animation key — it fades in/out on the same easeInOut as the fail-closed banner.
         .animation(.easeInOut(duration: 0.25), value: model.undecryptableBanner)
+        // The fail-loud orphaned-Click banner (ADR-0019 Option D, #495) also changes independently, so it
+        // gets its own animation key — same easeInOut as the other two banners.
+        .animation(.easeInOut(duration: 0.25), value: model.orphanedClickBanner)
         // The soft-gate card's CTA destinations (Slice 4), driven separately from the nav-chip links so
         // the card can push without touching them. People is wired EXACTLY like the People chip (same
         // store, pipeline, and async refresh-on-change); SignIn binds the shared session. A successful

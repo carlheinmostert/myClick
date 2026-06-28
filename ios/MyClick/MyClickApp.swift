@@ -35,6 +35,16 @@ struct MyClickApp: App {
     /// dismisses. Identifiable so it drives `.sheet(item:)`.
     @State private var pendingJoin: JoinToken?
 
+    #if DEBUG
+    /// The TRUE GLASS WIDTH for the `-RingNav` prototype mount, measured at the app ROOT (above the
+    /// NavigationStack, with `.ignoresSafeArea()` applied BEFORE the read) and injected into `RingNavShell`.
+    /// The shell uses it for ONE thing — parking the Stream / Light Table overlays one screen off each edge.
+    /// The camera is the untouched full-screen root and does not depend on it. Measured the SAME way
+    /// ViewfinderView captures `deviceScreenSize`. Re-measured on interface-size change (rotation), so it is
+    /// correct in BOTH orientations; NOT a one-shot `UIScreen.main.bounds`. 0 until the first root layout.
+    @State private var ringNavGlassWidth: CGFloat = 0
+    #endif
+
     /// A one-shot wrapper so a fresh token (even the same value twice) re-presents the sheet. Carries
     /// the LINK-borne Click name + inviter name (server-blind — the inviter chose to tell the invitee
     /// out-of-band; they never touch our server), so the join preview can name both in English. Both
@@ -360,6 +370,26 @@ struct MyClickApp: App {
                 // pipeline. Gated by `-StreamingUI` (chooser), `-StreamingUIPublish`, `-StreamingUIStream`
                 // (deep-launch for screenshots), `-StreamingUILapsed` (the count-only entitlement gate).
                 StreamingUIRig()
+            } else if ProcessInfo.processInfo.arguments.contains("-RingNav") {
+                // The THREE-surface RING navigation prototype (dev-gated): Stream — Camera — Light Table arranged
+                // as a wrapping ring, extending the proven CameraStreamShell peer pattern, with the new PeanutHandle
+                // edge handles. Mounts the REAL ViewfinderView (camera), the REAL live Stream composition, and a
+                // seeded REAL Light Table session. Additive + isolated — the default camera path (mainScene below)
+                // is byte-unchanged. Gated by `-RingNav`; also reachable in-app via Settings > Developer > "Ring nav
+                // (prototype)". See RingNavShell.swift.
+                // STRUCTURALLY IDENTICAL to `mainScene` — just `RingNavShell` instead of `ViewfinderView`, with NO
+                // extra wrapping reader. RingNavShell makes the camera (ViewfinderView) its OUTERMOST view, so the
+                // camera sizes itself and full-bleeds exactly like the direct mount; the overlays measure their own
+                // width for the off-screen offset, so no injected glass width is needed.
+                NavigationStack {
+                    RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
+                        .toolbar(.hidden, for: .navigationBar)
+                }
+                .environmentObject(settings)
+                .environmentObject(session)
+                .liveFrameStore(viewfinder.liveFrameStore)
+                .cardSurfaceOpacity(settings.cardOpacity)
+                .injectDevAccountSwitcher(devAccountSwitcher)
             } else {
                 mainScene
             }
@@ -371,15 +401,14 @@ struct MyClickApp: App {
     @ViewBuilder
     private var mainScene: some View {
             NavigationStack {
-                // PEER-NAV SHELL TEMPORARILY REVERTED (orientation regression). CameraStreamShell wrapped the
-                // viewfinder in a constrained GeometryReader + double-width column, which broke the viewfinder's
-                // landscape adaptation (chrome stopped repositioning; the preview locked to a portrait-shaped,
-                // letterboxed box). Restoring the direct, full-screen, orientation-adaptive mount (the staging-
-                // proven path) so the camera works in both orientations again. The CameraStreamShell + Stream
-                // surfaces remain on the branch; the peer-nav will be re-introduced via a redesign that never
-                // constrains the viewfinder's own geometry (camera stays the full-screen root; Stream slides as
-                // a separate layer). docs/myclick-streaming.md §15.
-                ViewfinderView(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
+                // THE THREE-SURFACE RING IS NOW THE DEFAULT (Carl, build 951+). RingNavShell makes the camera
+                // (ViewfinderView) its OUTERMOST view and rides the Stream / Light Table as plain `.overlay`
+                // surfaces that slide over it — so the camera still sizes itself and full-bleeds exactly like the
+                // direct mount (the hard-won build-946 recipe; see RingNavShell.swift), and landscape adaptation is
+                // preserved because the viewfinder's own geometry is never constrained. This replaces the bare
+                // `ViewfinderView` mount that the peer-nav revert had restored; the ring graduated from the
+                // `-RingNav` dev gate to the default once it was proven on glass. docs/myclick-streaming.md §15.
+                RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
                     // No coral anywhere (issue #135). The viewfinder's People / Clicks / Settings glyphs are
                     // tinted plain white to match the rest of the viewfinder chrome — but that tint is scoped
                     // INSIDE ViewfinderView (on the floating nav-chip cluster, see `navChips`), NOT applied here

@@ -12,36 +12,61 @@ import SwiftUI
 // sit side by side; a wide layout just gives the feed more width.
 
 struct StreamView: View {
-    @StateObject private var model: StreamViewModel
+    // The model is OWNED EXTERNALLY and injected (Task A — model hoist). The ring's `RingNavShell` holds
+    // a single long-lived `StreamViewModel` in a `@StateObject` holder so leaving + returning to the
+    // Stream reuses the SAME model (its filters AND its in-memory decrypt cache persist; no re-list /
+    // re-decrypt on return). The heavy VIEW still mounts/unmounts with the surface (a co-mounted Stream
+    // collapses the live camera — see RingNavShell). The dev rig path injects its model via
+    // `StreamViewHosting`, which owns the `@StateObject` for that (rig-only) lifetime.
+    @ObservedObject var model: StreamViewModel
     let onBack: () -> Void
 
     @State private var scrollFraction: CGFloat = 0
 
-    init(api: StreamRelayApiClient, readState: ReadStateStore, onBack: @escaping () -> Void) {
-        _model = StateObject(wrappedValue: StreamViewModel(api: api, readState: readState))
+    init(model: StreamViewModel, onBack: @escaping () -> Void) {
+        self.model = model
         self.onBack = onBack
     }
 
     var body: some View {
-        GeometryReader { geo in
+        GeometryReader { _ in
             ZStack(alignment: .top) {
                 StreamingTheme.Palette.bg.ignoresSafeArea()
 
-                VStack(spacing: 0) {
-                    header
-                    HStack(spacing: 0) {
-                        TimelineSpine(model: model, scrollFraction: $scrollFraction)
-                            .frame(width: StreamingTheme.Metrics.spineWidth)
-                        feed
-                    }
+                // The Stream surface is now just THREE things (§15.2 / #494): the LEFT-EDGE timeline spine, the
+                // vertical photo FEED, and the ONE floating pill (the overlay below). No top app bar, no bottom
+                // action bar — all chrome moved into the pill.
+                HStack(spacing: 0) {
+                    TimelineSpine(model: model, scrollFraction: $scrollFraction)
+                        .frame(width: StreamingTheme.Metrics.spineWidth)
+                    feed
                 }
-
-                StreamActionToolbar(model: model, screenSize: geo.size)
+                .padding(.top, 8)
 
                 if let status = model.status {
                     StatusBanner(text: status, bottomInset: 72, accessibilityID: "stream-status")
                         .transition(.opacity)
                 }
+            }
+            // THE ONE FLOATING PILL — the Stream's consolidated chrome (Inbound|Outbound direction, the per-Click
+            // display filters, the Feed/5-min/30-min/Day zoom, and the selected-photo Download / Retract), all on
+            // the SAME FloatingToolPill the camera and Light Table use (§15.2 / #494). Mounted in its own
+            // full-screen reader (`.ignoresSafeArea`) so it free-floats + drags edge to edge, exactly like the
+            // camera pill. Its rest position persists per-orientation under the `.stream` surface key.
+            .overlay {
+                GeometryReader { proxy in
+                    FloatingToolPill(
+                        surface: .stream,
+                        tools: [],
+                        safeFrame: streamPillSafeFrame(proxy: proxy),
+                        coordinateSpaceName: Self.streamPillSpace,
+                        restFor: { AppSettings.storedPillRest(for: $0, orientation: $1) },
+                        onRestChanged: { AppSettings.storedSetPillRest($2, for: $0, orientation: $1) },
+                        streamChrome: streamChrome
+                    )
+                    .coordinateSpace(name: Self.streamPillSpace)
+                }
+                .ignoresSafeArea()
             }
             .animation(.easeInOut(duration: 0.2), value: model.status)
             .gesture(
@@ -51,96 +76,63 @@ struct StreamView: View {
                         else if value < 0.8 { model.stepZoom(inward: false) }
                     }
             )
-            .task { await model.load() }
+            // IDEMPOTENT (Task A): the hoisted model survives surface switches, so a re-mount of this view
+            // must NOT wipe the cache or re-list. `loadIfNeeded` loads exactly once (the first mount);
+            // subsequent mounts refresh the entry list in place WITHOUT clearing `decryptedImages` /
+            // `displayDecrypting`, so returning to the Stream shows the already-decrypted feed instantly.
+            // Load the feed (once), then warm the WHOLE feed into the on-disk cache in the background
+            // (bounded, .utility) so a later cold relaunch renders entirely from cache with no network
+            // (Stream-speed full-feed warming). The visible rows already decrypted at .userInitiated render
+            // first; warming trickles in the rest behind them.
+            .task { await model.loadIfNeeded(); model.warmEntireFeed() }
         }
     }
 
-    // MARK: Header (title + direction toggle + filter pills + zoom readout)
+    // MARK: The one floating pill — chrome consolidation (§15.2 / #494)
 
-    private var header: some View {
-        VStack(spacing: 9) {
-            HStack {
-                Button(action: onBack) {
-                    Image(systemName: "chevron.left").font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(StreamingTheme.Palette.inkDim)
-                }
-                .accessibilityIdentifier("stream-back")
-                Text("Stream").font(StreamingTheme.Fonts.title()).foregroundStyle(StreamingTheme.Palette.ink)
-                Spacer()
-                directionToggle
-                if model.supportsArrivalSimulation {
-                    Spacer().frame(width: 8)
-                    Button(action: { model.injectArrival() }) {
-                        Image(systemName: "plus.circle").font(.system(size: 16))
-                            .foregroundStyle(StreamingTheme.Palette.inkDim)
-                    }
-                    .accessibilityIdentifier("stream-newarrival")
-                }
-            }
-            pillRow
-            zoomReadout
-            if model.unseenVisibleCount == 0 && model.hiddenUnseenCount > 0 {
-                HStack {
-                    Text("All caught up here — \(model.hiddenUnseenCount) more under hidden Clicks")
-                        .font(StreamingTheme.Fonts.caption(10)).foregroundStyle(StreamingTheme.Palette.inkFaint)
-                    Spacer()
-                }
-            }
-        }
-        .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 9)
-        .background(StreamingTheme.Palette.panel
-            .overlay(Rectangle().fill(StreamingTheme.Palette.hairline2).frame(height: 1), alignment: .bottom))
+    private static let streamPillSpace = "streamPill"
+
+    /// The device-true safe frame the Stream pill free-floats + clamps inside. Insets the full reader so the
+    /// default top-centre rest clears the Dynamic Island and the pill never tucks under a screen edge; the user
+    /// can then drag it anywhere on-screen (the rest persists per-orientation).
+    private func streamPillSafeFrame(proxy: GeometryProxy) -> CGRect {
+        let f = proxy.frame(in: .local)
+        let top: CGFloat = 56
+        let bottom: CGFloat = 40
+        let side: CGFloat = 8
+        return CGRect(x: f.minX + side, y: f.minY + top,
+                      width: max(0, f.width - side * 2),
+                      height: max(0, f.height - top - bottom))
     }
 
-    private var directionToggle: some View {
-        HStack(spacing: 2) {
-            seg("↓ Inbound", on: model.side == .inbound) { model.side = .inbound; model.selectedID = nil }
-            seg("↑ Outbound", on: model.side == .outbound) { model.side = .outbound; model.selectedID = nil }
-        }
-        .padding(2)
-        .background(RoundedRectangle(cornerRadius: StreamingTheme.Metrics.pillCorner).fill(Color.black.opacity(0.5))
-            .overlay(RoundedRectangle(cornerRadius: StreamingTheme.Metrics.pillCorner).strokeBorder(StreamingTheme.Palette.hairline2, lineWidth: 1)))
-    }
-
-    private func seg(_ text: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: { withAnimation(.easeInOut(duration: 0.12)) { action() } }) {
-            Text(text).font(.system(size: 11, weight: on ? .semibold : .regular))
-                .foregroundStyle(on ? StreamingTheme.Palette.ink : StreamingTheme.Palette.inkFaint)
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(RoundedRectangle(cornerRadius: 7).fill(on ? StreamingTheme.Palette.panel2 : .clear)
-                    .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(on ? StreamingTheme.Palette.lit : .clear, lineWidth: 1)))
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("stream-dir-\(text.contains("In") ? "in" : "out")")
-    }
-
-    private var pillRow: some View {
-        HStack(spacing: 6) {
-            ForEach(model.clicks) { c in
-                FilterPill(title: c.name, on: !model.isHidden(c.id)) {
+    /// Build the pill's Stream chrome from the live model — pure closures into `StreamViewModel`, rebuilt each
+    /// render so the pill always reads the current direction / filters / zoom / selection.
+    private var streamChrome: StreamPillChrome {
+        let clicks = model.clicks
+        let sel = model.selectedEntry()
+        return StreamPillChrome(
+            isOutbound: model.side == .outbound,
+            setOutbound: { wantsOutbound in
+                model.side = wantsOutbound ? .outbound : .inbound
+                model.selectedID = nil
+            },
+            clicks: clicks.map { c in
+                StreamPillChrome.ClickChip(id: c.id.uuidString, name: c.name, on: !model.isHidden(c.id))
+            },
+            toggleClick: { idString in
+                if let c = clicks.first(where: { $0.id.uuidString == idString }) {
                     withAnimation { model.toggleHidden(c.id) }
                 }
-            }
-            Spacer()
-        }
-    }
-
-    private var zoomReadout: some View {
-        HStack(spacing: 6) {
-            ForEach(StreamZoom.allCases, id: \.self) { z in
-                let on = model.zoom == z
-                Text(z.label)
-                    .font(.system(size: 10, weight: on ? .semibold : .regular))
-                    .foregroundStyle(on ? StreamingTheme.Palette.ink : StreamingTheme.Palette.inkFaint)
-                    .padding(.horizontal, 8).padding(.vertical, 3)
-                    .background(Capsule().fill(on ? StreamingTheme.Palette.panel2 : .clear)
-                        .overlay(Capsule().strokeBorder(on ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2, lineWidth: 1)))
-                    .onTapGesture { model.setZoom(z) }
-                    .accessibilityIdentifier("stream-zoom-\(z.label)")
-            }
-            Spacer()
-            Text("pinch to zoom").font(.system(size: 9.5)).foregroundStyle(StreamingTheme.Palette.inkFaint)
-        }
+            },
+            zoomLabels: StreamZoom.allCases.map { $0.label },
+            zoomIndex: model.zoom.rawValue,
+            setZoom: { idx in if let z = StreamZoom(rawValue: idx) { model.setZoom(z) } },
+            selectedLabel: sel.map { "\(model.clickName($0.clickID)) · \(StreamViewModel.fmt($0.uploadedAt))" },
+            canDownload: sel != nil,
+            canRetract: sel?.side == .outbound,
+            onDownload: { if let s = sel { model.download(s.id) } },
+            onRetract: { if let s = sel { model.retract(s.id) } }
+        )
     }
 
     // MARK: The feed
@@ -192,7 +184,8 @@ struct StreamView: View {
                     .foregroundStyle(StreamingTheme.Palette.inkFaint)
                     .padding(.vertical, 2)
             }
-            BigPhotoRow(entry: p, model: model)
+            // Plumb the per-row index so the row can drive `prefetchAround` on appear (Part b — prefetch).
+            BigPhotoRow(entry: p, index: i, model: model)
         }
     }
 
@@ -215,6 +208,25 @@ struct StreamView: View {
     }
 }
 
+// MARK: - StreamViewHosting — owns the model for callers without a long-lived holder (the dev rig)
+//
+// `StreamView` now takes its `StreamViewModel` as an `@ObservedObject` (Task A — model hoist), so the
+// ring's `RingNavShell` can hold ONE long-lived model across surface switches. Callers that DON'T hold a
+// long-lived model (the dev `StreamingUIRoot`, whose `StreamView` is mounted once for the rig's lifetime)
+// use this thin wrapper, which owns the model in a `@StateObject` and builds it from the api + readState —
+// preserving the previous `StreamView(api:readState:onBack:)` behaviour exactly.
+struct StreamViewHosting: View {
+    @StateObject private var model: StreamViewModel
+    let onBack: () -> Void
+
+    init(api: StreamRelayApiClient, readState: ReadStateStore, onBack: @escaping () -> Void) {
+        _model = StateObject(wrappedValue: StreamViewModel(api: api, readState: readState))
+        self.onBack = onBack
+    }
+
+    var body: some View { StreamView(model: model, onBack: onBack) }
+}
+
 // MARK: - Scroll offset plumbing
 
 private struct ScrollOffsetKey: PreferenceKey {
@@ -234,6 +246,8 @@ private struct ScrollOffsetReader: View {
 
 private struct BigPhotoRow: View {
     let entry: StreamEntry
+    /// This row's index in the visible feed — drives `prefetchAround` (Part b — prefetch the look-ahead).
+    let index: Int
     @ObservedObject var model: StreamViewModel
 
     var body: some View {
@@ -243,7 +257,7 @@ private struct BigPhotoRow: View {
                     // REAL decrypted photo (PROTOCOL.md §11.3) — rendered once Download decrypted it on device.
                     Image(uiImage: img).resizable().scaledToFill()
                 } else if model.bytesEncrypted {
-                    EncryptedScenePlaceholder(big: true)
+                    EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(entry.id))
                 } else {
                     ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
                 }
@@ -289,6 +303,12 @@ private struct BigPhotoRow: View {
         .contentShape(Rectangle())
         .onTapGesture { model.select(entry.id) }
         .onAppear {
+            // Decrypt this photo for DISPLAY (lazy, on-appear) so the row shows the real image instead of the
+            // "Encrypted" placeholder. No save — that's the gated Download action. Then prefetch the
+            // look-ahead window (Part b) so the next few rows are warm (cache-fronted + de-duped +
+            // limiter-bounded) before they scroll into view.
+            model.ensureDecryptedForDisplay(entry.id)
+            model.prefetchAround(index: index)
             // The dwell rule (≥50% in viewport for ~400ms) approximated as a short post-appear delay.
             let id = entry.id
             Task { @MainActor in
@@ -344,11 +364,12 @@ private struct ClusterRow: View {
                 if let img = model.decryptedImage(p.id) {
                     Image(uiImage: img).resizable().scaledToFill()
                 } else if model.bytesEncrypted {
-                    EncryptedScenePlaceholder(big: false)
+                    EncryptedScenePlaceholder(big: false, loading: model.displayDecrypting.contains(p.id))
                 } else {
                     ScenePlaceholder(seed: p.renderSeed, faceCount: p.faceCount, big: false)
                 }
             }
+                .onAppear { model.ensureDecryptedForDisplay(p.id) }
                 .frame(width: thumb, height: thumb)
                 .clipShape(RoundedRectangle(cornerRadius: zoom == .day ? 7 : 11, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: zoom == .day ? 7 : 11, style: .continuous)

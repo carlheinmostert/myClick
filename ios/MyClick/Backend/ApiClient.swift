@@ -312,6 +312,23 @@ final class ApiClient {
         try await callTable("fetch_roster_ciphertext", params: FetchClickParams(clickID: clickID))
     }
 
+    /// Escrow the caller's own group-key vault wrap for one version (migration 0054, ADR-0019
+    /// Option B). Admin-gated on the resolved Click; idempotent on (account, version). The wrap is
+    /// base64 of the group key sealed under the account's iCloud-escrowed vault key. A `void` RPC.
+    func putGroupKeyVaultWrap(groupKeyVersionID: UUID, wrappedGroupKey: String) async throws {
+        try await callVoid(
+            "put_group_key_vault_wrap",
+            params: PutGroupKeyVaultWrapParams(
+                groupKeyVersionID: groupKeyVersionID, wrappedGroupKeyBase64: wrappedGroupKey))
+    }
+
+    /// Read back the caller's own group-key vault wraps for a Click, all versions (migration 0054,
+    /// ADR-0019 Option B recovery). Member-gated. Opaque base64 — the recovered vault key unseals
+    /// each on-device. A table-returning RPC.
+    func fetchMyGroupKeyVaultWraps(clickID: UUID) async throws -> [GroupKeyVaultWrapRow] {
+        try await callTable("fetch_my_group_key_vault_wraps", params: FetchClickParams(clickID: clickID))
+    }
+
     /// List a Click's APPROVED recognised PEOPLE — the opted-in persons (distinct from members/
     /// accounts), for the member-facing "Recognised people" list (Clicks UX wave-2 #6, migration
     /// 0028). Member-gated server-side (a non-member gets an empty list). Each row carries the

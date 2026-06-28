@@ -52,21 +52,34 @@ public struct ScenePlaceholder: View {
 /// the bytes are encrypted and decryption is pending the crypto pipeline. This is the honest stub.
 public struct EncryptedScenePlaceholder: View {
     let big: Bool
-    public init(big: Bool) { self.big = big }
+    /// When true the photo is actively fetching + unlocking on-device (display-decrypt in flight): show a
+    /// SPINNER over the lock and a "Decrypting…" caption, so a row that scrolls in reads as working, not frozen.
+    var loading: Bool = false
+    public init(big: Bool, loading: Bool = false) { self.big = big; self.loading = loading }
 
     public var body: some View {
         ZStack {
             StreamingTheme.sceneGradient(7)
                 .overlay(Color.black.opacity(0.45))
             VStack(spacing: big ? 8 : 3) {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: big ? 26 : 14, weight: .semibold))
-                    .foregroundStyle(StreamingTheme.Palette.inkDim)
+                ZStack {
+                    Image(systemName: "lock.fill")
+                        .font(.system(size: big ? 26 : 14, weight: .semibold))
+                        .foregroundStyle(StreamingTheme.Palette.inkDim)
+                        .opacity(loading ? 0.35 : 1)
+                    if loading {
+                        // The "it's working" cue Carl asked for — an on-glyph spinner while the row decrypts.
+                        ProgressView()
+                            .progressViewStyle(.circular)
+                            .tint(StreamingTheme.Palette.ink)
+                            .scaleEffect(big ? 1.0 : 0.6)
+                    }
+                }
                 if big {
-                    Text("Encrypted")
+                    Text(loading ? "Decrypting…" : "Encrypted")
                         .font(StreamingTheme.Fonts.body(13).weight(.semibold))
                         .foregroundStyle(StreamingTheme.Palette.ink)
-                    Text("decryption pending the crypto pipeline")
+                    Text(loading ? "fetching + unlocking on your device" : "decryption pending the crypto pipeline")
                         .font(StreamingTheme.Fonts.caption(10))
                         .foregroundStyle(StreamingTheme.Palette.inkFaint)
                         .multilineTextAlignment(.center)
@@ -75,7 +88,7 @@ public struct EncryptedScenePlaceholder: View {
             .padding(6)
         }
         .clipped()
-        .accessibilityIdentifier("stream-encrypted-placeholder")
+        .accessibilityIdentifier(loading ? "stream-decrypting-placeholder" : "stream-encrypted-placeholder")
     }
 }
 

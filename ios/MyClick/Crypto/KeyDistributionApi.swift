@@ -34,6 +34,19 @@ protocol KeyDistributionApi {
     func fetchRosterCiphertext(clickID: UUID) async throws -> [RosterCiphertextRow]
     func fetchAccountPubkey(accountID: UUID) async throws -> String?
 
+    /// Escrow the caller's OWN group-key vault wrap for one version (migration 0054, ADR-0019
+    /// Option B): the group key sealed under the account's iCloud-escrowed vault key, base64. Admin-
+    /// gated on the resolved Click. Idempotent on (account, version). This is the durability write —
+    /// it lets the group key survive identity-key loss (reinstall / sign-out), so a peer Click the
+    /// account administers keeps recognising after a fresh identity key is minted.
+    func putGroupKeyVaultWrap(groupKeyVersionID: UUID, wrappedGroupKey: String) async throws
+
+    /// Read back the caller's OWN group-key vault wraps for a Click, all versions (migration 0054,
+    /// ADR-0019 Option B). Member-gated. The recovery seam: on identity-key loss the client unseals
+    /// each wrap with the recovered vault key and re-wraps the group key under the fresh identity key
+    /// via `distribute_group_key`. Opaque base64.
+    func fetchMyGroupKeyVaultWraps(clickID: UUID) async throws -> [GroupKeyVaultWrapRow]
+
     /// Fetch the admin device's pre-rotation re-seal inputs (migration 0031, PROTOCOL.md §9.6):
     /// the Click name ciphertext + each active member's account_id, identity public key, and
     /// member-name ciphertext/version, all opaque base64. Admin-gated. The admin re-seals every
