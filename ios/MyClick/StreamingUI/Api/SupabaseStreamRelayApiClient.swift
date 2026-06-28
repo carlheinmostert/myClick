@@ -367,6 +367,21 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
     public func listStream(clickID: ClickID, side: StreamSide, cursor: String?) async throws -> StreamPage {
         let me = try await myAccountID()
+        // OUTBOUND — the caller's OWN published live blobs, via the dedicated `list_my_published_stream` RPC.
+        // `list_stream` is RECEIVE-only: it returns the receive-deliverable set (`_stream_blob_deliverable_to`),
+        // which EXCLUDES your own publishes — so the outbound view (built by filtering `uploaded_by == me`) was
+        // always empty. Your own publishes are always yours to see (ungated by receive_scope), so outbound has
+        // its own path. Same blob shape, so the row decodes identically.
+        if side == .outbound {
+            let rows: [MyPublishedStreamRow] = try await rpcReturning(
+                "list_my_published_stream", FetchClickParams(clickID: clickID), mapping: memberErrorMap)
+            guard let row = rows.first else { throw StreamRelayError.malformedResponse }
+            let entries = (row.blobs ?? []).map { $0.toEntry(clickID: clickID, side: .outbound) }
+            // Learn each blob's Click so a Download from the outbound view can pick the right group key.
+            for b in (row.blobs ?? []) { blobClickID[b.blobID] = clickID }
+            let sorted = entries.sorted { $0.uploadedAt > $1.uploadedAt }
+            return StreamPage(entries: sorted, waitingCount: sorted.count, nextCursor: nil, entitlementGated: false)
+        }
         // `list_stream` is a single-row `RETURNS TABLE` RPC; PostgREST serialises it as a ONE-element
         // JSON array (the app-wide `callTable` convention — see ApiClient.peekInvite/listPendingMembers),
         // never a bare object. Decode the array and take its single row; an empty array means the wire
@@ -848,6 +863,13 @@ private struct ListStreamRow: Decodable, Sendable {
         case deliverableCount = "deliverable_count"
         case blobs
     }
+}
+
+/// The single row `list_my_published_stream(p_click_id)` returns: `(blobs jsonb)` — the caller's OWN published
+/// live blobs (the outbound view), ungated by receive_scope. Same `blobs` element shape as `list_stream`.
+private struct MyPublishedStreamRow: Decodable, Sendable {
+    let blobs: [ListStreamBlob]?
+    enum CodingKeys: String, CodingKey { case blobs }
 }
 
 /// One element of the `blobs` JSONB array (object fields, NOT prefixed RPC params).
