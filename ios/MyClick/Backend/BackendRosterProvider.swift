@@ -41,10 +41,22 @@ struct DecryptedRoster: Equatable {
     /// open failed for EVERY slot — orphaned/corrupt enrolment, NOT "not distributed to me." Empty
     /// in the clean case. UUIDs only ever leave this set as ids + counts (never key/template bytes).
     let undecryptablePersonIDs: Set<UUID>
+    /// FAIL-LOUD (ADR-0019 Option D, #495): TRUE when this Click HAS opted-in roster rows but this
+    /// device holds NO group-key version for it at all — the orphan signature of a lost device
+    /// identity key (every wrap fails to unwrap, so `held` is empty even though rows exist). This is a
+    /// DIFFERENT, WHOLE-CLICK case from `undecryptablePersonIDs` (#457, the per-person "held the key
+    /// but the template wouldn't open"): here the device holds NO key, so the Click vanishes entirely
+    /// and is otherwise indistinguishable from "nobody opted in." Set ONLY for `held.isEmpty &&
+    /// !rows.isEmpty`; the legitimate empty-roster case (no rows) and the "I hold an older version but
+    /// not the row's version" per-row miss are NOT flagged here. UUIDs/counts only ever leave the
+    /// crypto boundary (never key/template bytes).
+    let groupKeyUnavailable: Bool
 
-    init(roster: [UUID: [Data]], undecryptablePersonIDs: Set<UUID> = []) {
+    init(roster: [UUID: [Data]], undecryptablePersonIDs: Set<UUID> = [],
+         groupKeyUnavailable: Bool = false) {
         self.roster = roster
         self.undecryptablePersonIDs = undecryptablePersonIDs
+        self.groupKeyUnavailable = groupKeyUnavailable
     }
 }
 
@@ -448,6 +460,17 @@ struct BackendRosterProvider {
         /// Empty in the clean case and on every fail-closed path. UUIDs only (no key/template bytes).
         let undecryptablePersonIDs: Set<UUID>
 
+        /// FAIL-LOUD (ADR-0019 Option D, #495): the applicable Click ids whose roster decrypt reported
+        /// `groupKeyUnavailable` — they HAVE opted-in rows but this device holds NO group-key version
+        /// for them (the lost-device-identity-key orphan), so their people vanish from recognition and
+        /// are otherwise indistinguishable from "nobody opted in." INDEPENDENT of `outcome`: recognition
+        /// can be fully `.ready` from OTHER Clicks while one Click is orphaned. A DIFFERENT case from
+        /// `undecryptablePersonIDs` (#457, per-person "held the key but a template wouldn't open"); this
+        /// is the WHOLE-CLICK "no key at all." Drives a separate, non-blocking informational banner;
+        /// never changes the recognition roster, `outcome`, or `anyDecryptSucceeded`. Empty in the clean
+        /// case. UUIDs only (no key/template bytes).
+        let orphanedClickIDs: Set<UUID>
+
         /// #480 (corrected, build 892): the entitled Clicks that are the FAMILY Click (`category ==
         /// .family`). The Publish bands hide ONLY the family Click — the SAME signal the Clicks list uses to
         /// hide My Family. A peer/school Click ALWAYS shows, even single-member (the earlier member_count<=1
@@ -469,12 +492,13 @@ struct BackendRosterProvider {
         let hadDecryptShortfall: Bool
 
         init(roster: [EnrolledPerson], outcome: RosterOutcome, locationNeeded: Bool = false,
-             undecryptablePersonIDs: Set<UUID> = [], familyClickIDs: Set<UUID> = [],
-             hadDecryptShortfall: Bool = false) {
+             undecryptablePersonIDs: Set<UUID> = [], orphanedClickIDs: Set<UUID> = [],
+             familyClickIDs: Set<UUID> = [], hadDecryptShortfall: Bool = false) {
             self.roster = roster
             self.outcome = outcome
             self.locationNeeded = locationNeeded
             self.undecryptablePersonIDs = undecryptablePersonIDs
+            self.orphanedClickIDs = orphanedClickIDs
             self.familyClickIDs = familyClickIDs
             self.hadDecryptShortfall = hadDecryptShortfall
         }
@@ -620,6 +644,10 @@ struct BackendRosterProvider {
         // the merged recognition roster below — a person undecryptable in one Click but decryptable in
         // another is being recognised, so is subtracted out before the snapshot carries it.
         var undecryptableUnion: Set<UUID> = []
+        // FAIL-LOUD (ADR-0019 Option D, #495): the applicable Click ids whose decrypt reported NO held
+        // group-key version despite having opted-in rows — the lost-device-identity-key orphan. Carried
+        // independently of `outcome`; one orphaned Click never blocks recognition from the survivors.
+        var orphanedClickIDs: Set<UUID> = []
         let rowByClick = Dictionary(entitled.map { ($0.clickID, $0) },
                                     uniquingKeysWith: { first, _ in first })
         for click in scope.applicable {
@@ -632,6 +660,11 @@ struct BackendRosterProvider {
                 let decrypted = try await crypto.decryptRoster(clickID: click.clickID)
                 anyDecryptSucceeded = true
                 undecryptableUnion.formUnion(decrypted.undecryptablePersonIDs)
+                // ADR-0019 Option D (#495): a Click with opted-in rows we hold NO group key for is
+                // orphaned this device — flag it for the loud banner. INDEPENDENT of recognition: the
+                // decrypt itself "succeeded" (it threw nothing; it simply found no held version), so the
+                // survivors' union is untouched and `outcome` can still be `.ready`.
+                if decrypted.groupKeyUnavailable { orphanedClickIDs.insert(click.clickID) }
                 perClick.append(RosterUnion.ClickContribution(
                     clickID: click.clickID,
                     name: resolvedName,
@@ -669,8 +702,14 @@ struct BackendRosterProvider {
         let undecryptableFinal = undecryptableUnion.subtracting(merged.roster.keys)
 
         guard !merged.roster.isEmpty else {
-            // Applicable Clicks decrypted but nobody is opted in to any of them.
-            return .empty(.emptyRoster, locationNeeded: locationNeeded)
+            // Applicable Clicks decrypted but nobody is opted in to any of them. ADR-0019 Option D
+            // (#495): if the ONLY applicable Click(s) are orphaned (rows on the wire but no held key),
+            // the roster is empty for the SAME reason "nobody opted in" produces an empty roster — so
+            // we still carry `orphanedClickIDs` here, INDEPENDENT of the `.emptyRoster` outcome, so the
+            // loud D banner fires instead of the silent "no one's in your Clicks yet" being the only
+            // signal. Built directly (the `.empty(...)` factory carries no orphan set).
+            return RosterSnapshot(roster: [], outcome: .emptyRoster, locationNeeded: locationNeeded,
+                                  orphanedClickIDs: orphanedClickIDs)
         }
 
         // #473: re-source names from the durable server store BEFORE reading the cache, so a reinstall
@@ -698,6 +737,7 @@ struct BackendRosterProvider {
         return RosterSnapshot(roster: roster, outcome: .ready(contributing: contributing),
                               locationNeeded: locationNeeded,
                               undecryptablePersonIDs: undecryptableFinal,
+                              orphanedClickIDs: orphanedClickIDs,
                               familyClickIDs: familyClickIDs,
                               hadDecryptShortfall: anyDecryptFailed)
     }

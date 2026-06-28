@@ -283,6 +283,17 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// the main thread by `refreshRoster()` from `snapshot.undecryptablePersonIDs`. Founder-voice.
     @Published private(set) var undecryptableBanner: String?
 
+    /// FAIL-LOUD (ADR-0019 Option D, #495): a SEPARATE, non-blocking informational banner shown when one
+    /// or more of the photographer's Clicks have opted-in people on the wire but this device holds NO
+    /// group key for them — the lost-device-identity-key orphan, where the Click vanishes entirely and is
+    /// otherwise indistinguishable from "nobody opted in." A DIFFERENT case from `undecryptableBanner`
+    /// (#457, the per-PERSON "held the key but a template wouldn't open"): this is the WHOLE-CLICK "no key
+    /// at all," with a different fix (re-join the Click, or have an admin re-admit you). INDEPENDENT of the
+    /// fail-closed `rosterOutcome` banner: recognition can be fully `.ready` from OTHER Clicks AND still
+    /// carry an orphaned one. `nil` when no Click is orphaned. Set on the main thread by `refreshRoster()`
+    /// from `snapshot.orphanedClickIDs`. Founder-voice.
+    @Published private(set) var orphanedClickBanner: String?
+
     /// The SESSION-ONLY set of muted Click ids — the My Clicks hub's eye-off toggle (item 19). A muted
     /// Click is dropped from the recognition union (`BackendRosterProvider.currentRoster(mutedClickIDs:)`)
     /// so ITS people are blurred for the session, exactly like a non-recognised face. NON-DESTRUCTIVE and
@@ -780,6 +791,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // group key here but would not decrypt — independent of the fail-closed `outcome` banner above
         // (recognition can be `.ready` AND still have an undecryptable person). Founder-voice, calm.
         let undecryptable = Self.undecryptableBanner(count: snapshot.undecryptablePersonIDs.count)
+        // FAIL-LOUD (ADR-0019 Option D, #495): a SEPARATE banner when one or more Clicks are orphaned on
+        // this device (rows on the wire, no held group key) — independent of the `outcome` and the #457
+        // banner. Recognition can be `.ready` from other Clicks AND still carry an orphaned one.
+        let orphaned = Self.orphanedClickBanner(count: snapshot.orphanedClickIDs.count)
         // Drive the location lifecycle (recognition-union spec §5.2): request *When In Use* ONLY when
         // an entitled Click is premises-gated (the all-unrestricted user is never prompted), and start
         // sampling so the NEXT refresh has a fix to scope against. A premises-gated Click that had no
@@ -805,6 +820,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
             self.rosterUnavailableBanner = banner
             // FAIL-LOUD (#457): publish the separate undecryptable-enrolment banner (nil when clean).
             self.undecryptableBanner = undecryptable
+            // FAIL-LOUD (ADR-0019 Option D, #495): publish the separate orphaned-Click banner (nil when
+            // no Click is orphaned). Independent of `outcome` and the #457 banner.
+            self.orphanedClickBanner = orphaned
             // Publish the raw outcome too (Slice 4): the soft-gate CARD reads this richer value via
             // `nudge(for:)`, so a durable outcome shows an honest card + CTA while the transient one
             // stays the thin banner. The two never disagree — both derive from the SAME outcome.
@@ -916,6 +934,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         rosterOutcome = .ready(contributing: clicks)
         rosterUnavailableBanner = nil
         undecryptableBanner = nil
+        orphanedClickBanner = nil
     }
 
     /// DEV-ONLY (#457): force the undecryptable-enrolment banner copy so a camera-less rig can screenshot
@@ -923,6 +942,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// COUNT; `nil`/0 clears it. No production path calls it (compiled out of release).
     @MainActor func debugSeedUndecryptableBanner(count: Int) {
         undecryptableBanner = Self.undecryptableBanner(count: count)
+    }
+
+    /// DEV-ONLY (ADR-0019 Option D, #495): force the orphaned-Click banner copy so a camera-less rig can
+    /// screenshot it without an actual orphaned Click (a lost device identity key isn't reproducible on
+    /// the sim). Pass the Click COUNT; `nil`/0 clears it. No production path calls it (compiled out of release).
+    @MainActor func debugSeedOrphanedClickBanner(count: Int) {
+        orphanedClickBanner = Self.orphanedClickBanner(count: count)
     }
     #endif
 
@@ -955,6 +981,23 @@ final class ViewfinderModel: NSObject, ObservableObject {
             return "One enrolled face can't be read on this device, so it won't be recognised here. Re-enrol that person to fix it."
         default:
             return "\(count) enrolled faces can't be read on this device, so they won't be recognised here. Re-enrol them to fix it."
+        }
+    }
+
+    /// FAIL-LOUD (ADR-0019 Option D, #495): the non-blocking informational banner for `count` Clicks that
+    /// have opted-in people on the wire but no group key on THIS device — the lost-device-identity-key
+    /// orphan, where the whole Click vanishes and looks like "nobody opted in." `nil` when `count == 0`.
+    /// Calm and factual, founder voice — honest about the limit and the fix (re-join, or have an admin
+    /// re-admit you). A DIFFERENT case + fix from `undecryptableBanner` (#457, the per-person miss).
+    /// Singular/plural. A pure mapping so it is unit-testable.
+    static func orphanedClickBanner(count: Int) -> String? {
+        switch count {
+        case ..<1:
+            return nil
+        case 1:
+            return "One of your Clicks can't be opened on this device — its people won't be recognised here until it's re-keyed (re-join, or have an admin re-admit you)."
+        default:
+            return "\(count) of your Clicks can't be opened on this device — their people won't be recognised here until they're re-keyed (re-join, or have an admin re-admit you)."
         }
     }
 

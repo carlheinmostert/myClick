@@ -496,6 +496,85 @@ final class BackendRosterProviderTests: XCTestCase {
                        "a person decryptable in ANOTHER Click is not flagged (false-alarm guard, #457)")
     }
 
+    // MARK: - (2c) fail-loud: whole-Click orphan surfaced on the snapshot (ADR-0019 Option D, #495)
+
+    /// One orphaned Click (decrypt reports `groupKeyUnavailable`) ALONGSIDE one healthy Click. Recognition
+    /// stays `.ready` from the healthy Click, AND the snapshot carries the orphaned Click's id in
+    /// `orphanedClickIDs` so the camera can say so out loud. INDEPENDENT of `outcome` — D never blocks the
+    /// survivors. This is a DIFFERENT signal from #457's per-person `undecryptablePersonIDs`.
+    func test_orphanedClick_readyFromHealthyClick_stillCarriesTheOrphanedClick() async {
+        let healthy = UUID(), orphaned = UUID()
+        let person = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(decrypted: [
+                // The healthy Click decrypts a person normally.
+                healthy: .success(DecryptedRoster(roster: [person: [blob(seed: 1)]])),
+                // The orphaned Click: no people decrypted, no held key — D's signature.
+                orphaned: .success(DecryptedRoster(roster: [:], groupKeyUnavailable: true)),
+            ]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(healthy, name: "Greenfield 3B"),
+                                         clickRow(orphaned, name: "Lost Click")]),
+            premises: FakePremises([]),                       // both unrestricted ⇒ both applicable
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [person: "Mila"]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+        // Recognition is live from the healthy Click — D never blocks survivors.
+        guard case .ready = snapshot.outcome else { return XCTFail("expected .ready, got \(snapshot.outcome)") }
+        XCTAssertEqual(snapshot.roster.map(\.id), [person], "the healthy Click's person is still recognised")
+        // FAIL-LOUD: the orphaned Click is surfaced, independent of outcome.
+        XCTAssertEqual(snapshot.orphanedClickIDs, [orphaned],
+                       "a Click with rows but no held key is flagged orphaned, not silently dropped (ADR-0019 D, #495)")
+    }
+
+    /// A healthy-ONLY roster (no Click orphaned) carries an EMPTY `orphanedClickIDs`.
+    func test_orphanedClick_healthyOnly_isEmpty() async {
+        let click = UUID(), person = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(decrypted: [
+                click: .success(DecryptedRoster(roster: [person: [blob(seed: 1)]])),
+            ]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(click, name: "Greenfield 3B")]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [person: "Mila"]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+        guard case .ready = snapshot.outcome else { return XCTFail("expected .ready, got \(snapshot.outcome)") }
+        XCTAssertTrue(snapshot.orphanedClickIDs.isEmpty, "no orphaned Click ⇒ empty set (ADR-0019 D)")
+    }
+
+    /// An EMPTY-roster Click (decrypt succeeds, no people, NOT orphaned: `groupKeyUnavailable == false`)
+    /// is NOT flagged — it is the legitimate "nobody opted in" case. The outcome is `.emptyRoster` and
+    /// `orphanedClickIDs` stays empty.
+    func test_orphanedClick_emptyRosterClick_isNotFlagged() async {
+        let click = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(decrypted: [
+                click: .success(DecryptedRoster(roster: [:])),   // succeeds, empty, NOT orphaned
+            ]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(click, name: "Greenfield 3B")]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [:]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+        guard case .emptyRoster = snapshot.outcome else {
+            return XCTFail("expected .emptyRoster, got \(snapshot.outcome)")
+        }
+        XCTAssertTrue(snapshot.orphanedClickIDs.isEmpty,
+                      "nobody opted in (empty rows) is the legitimate case, never flagged orphaned (ADR-0019 D)")
+    }
+
     /// CAPTURE ELIGIBILITY BY ACL (migration 0026 / ADR-0012): a `.peer` Click with `canCapture: true`
     /// and `state: .active` is capture-ELIGIBLE by its symmetric ACL — decoupled from the deferred
     /// billing licence — so it CONTRIBUTES to the recognition union. This locks in the fix for the

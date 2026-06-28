@@ -311,7 +311,22 @@ struct GroupKeyService {
             Self.log.error(
                 "Undecryptable enrolment(s) in Click \(clickID, privacy: .public): \(undecryptable.count, privacy: .public) person(s) \(undecryptable.map(\.uuidString).sorted().joined(separator: ","), privacy: .public) — held the group key but content-key/embedding would not open — orphaned/corrupt enrolment, fail-loud (#457)")
         }
-        return DecryptedRoster(roster: roster, undecryptablePersonIDs: undecryptable)
+
+        // FAIL-LOUD (ADR-0019 Option D, #495): the WHOLE-CLICK orphan signature — this Click HAS
+        // opted-in roster rows but this device holds NO group-key version for it (`held` is empty),
+        // so EVERY row fails the version lookup and the Click vanishes entirely, otherwise looking
+        // identical to "nobody opted in." This is the classic lost-device-identity-key symptom. It is
+        // DISTINCT from #457's per-person miss (where we DO hold the key but a template won't open).
+        // We do NOT flag the legitimate cases: an empty roster (no rows → nobody opted in), or "I hold
+        // an older version but not THIS row's version" (that is the per-row `held[...]` miss handled
+        // above and left as-is). Privacy-safe log: clickID + row count only — never key/template bytes.
+        let groupKeyUnavailable = held.isEmpty && !rows.isEmpty
+        if groupKeyUnavailable {
+            Self.log.error(
+                "Group key UNAVAILABLE for Click \(clickID, privacy: .public): \(rows.count, privacy: .public) opted-in row(s) on the wire but this device holds NO group-key version for it — its people won't be recognised here until it is re-keyed (re-join / admin re-admit). Fail-loud (ADR-0019 Option D, #495)")
+        }
+        return DecryptedRoster(roster: roster, undecryptablePersonIDs: undecryptable,
+                               groupKeyUnavailable: groupKeyUnavailable)
     }
 
     // MARK: - Guardian: recover an opted-in person's content key from a Click's roster (§6.3)

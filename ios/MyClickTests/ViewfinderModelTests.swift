@@ -457,6 +457,68 @@ final class ViewfinderModelTests: XCTestCase {
         XCTAssertNil(model.rosterUnavailableBanner, "a non-empty decrypted roster is the healthy .ready state")
     }
 
+    // MARK: - Fail-loud orphaned-Click banner (ADR-0019 Option D, #495)
+
+    /// A provider with ONE healthy Click (decrypts `person`) AND one orphaned Click (`groupKeyUnavailable`,
+    /// rows on the wire but no held key). Recognition is `.ready` from the healthy Click; the snapshot
+    /// carries the orphaned Click in `orphanedClickIDs`, so the model must publish `orphanedClickBanner`.
+    private func orphanedBackendProvider(store: RosterStore,
+                                         healthyPerson: UUID,
+                                         healthyBlob: Data) -> BackendRosterProvider {
+        let healthyClick = UUID(), orphanedClick = UUID()
+        return BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: UUID()),
+            crypto: FakeDecrypt(decrypted: [
+                healthyClick: .success(DecryptedRoster(roster: [healthyPerson: [healthyBlob]])),
+                orphanedClick: .success(DecryptedRoster(roster: [:], groupKeyUnavailable: true)),
+            ]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(healthyClick, name: "Greenfield 3B"),
+                                         clickRow(orphanedClick, name: "Lost Click")]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: RosterStoreNameSource(store: store))
+    }
+
+    /// The pure static mapping: a non-zero count yields founder-voice copy; zero/negative yields nil.
+    func test_orphanedClickBanner_staticMapping() {
+        XCTAssertNil(ViewfinderModel.orphanedClickBanner(count: 0))
+        XCTAssertNotNil(ViewfinderModel.orphanedClickBanner(count: 1))
+        XCTAssertNotNil(ViewfinderModel.orphanedClickBanner(count: 3))
+        XCTAssertNotEqual(ViewfinderModel.orphanedClickBanner(count: 1),
+                          ViewfinderModel.orphanedClickBanner(count: 3),
+                          "singular vs plural copy differs")
+    }
+
+    /// An orphaned Click in the snapshot ⇒ the model publishes `orphanedClickBanner`, WHILE recognition is
+    /// `.ready` from the healthy Click (so the fail-closed `rosterUnavailableBanner` stays nil).
+    @MainActor
+    func test_refreshRoster_orphanedClick_setsOrphanedClickBanner() async {
+        let store = tempStore()
+        let person = UUID()
+        let blob = Data(repeating: 5, count: Embedding.byteLength)
+        let model = ViewfinderModel(store: store,
+                                    backendRoster: orphanedBackendProvider(store: store,
+                                                                           healthyPerson: person,
+                                                                           healthyBlob: blob))
+        await model.refreshRoster()
+        XCTAssertNotNil(model.orphanedClickBanner, "an orphaned Click is surfaced loudly (ADR-0019 D, #495)")
+        XCTAssertNil(model.rosterUnavailableBanner,
+                     "recognition is .ready from the healthy Click — the orphan banner is independent of outcome")
+    }
+
+    /// No orphaned Click ⇒ `orphanedClickBanner` is nil.
+    @MainActor
+    func test_refreshRoster_noOrphanedClick_clearsOrphanedClickBanner() async {
+        let store = tempStore()
+        let id = UUID()
+        let blob = Data(repeating: 7, count: Embedding.byteLength)
+        let model = ViewfinderModel(store: store,
+                                    backendRoster: fakeBackendProvider(store: store, decrypt: [id: [blob]]))
+        await model.refreshRoster()
+        XCTAssertNil(model.orphanedClickBanner, "a healthy roster carries no orphaned Click (ADR-0019 D)")
+    }
+
     @MainActor
     func test_rapidSuccessiveRefresh_keepsSnapshotConsistentUnderLock() async {
         // Fire the async refreshRoster() many times concurrently. The rosterLock snapshot mechanism is
