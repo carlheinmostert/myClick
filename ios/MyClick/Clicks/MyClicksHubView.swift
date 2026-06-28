@@ -212,10 +212,15 @@ struct MyClicksHubView: View {
                         onChange: { Task { await model.refreshRoster(); await reload() } })
                 case .click(let clickID):
                     if let row = clicks.clicks.first(where: { $0.clickID == clickID }) {
+                        // No explicit `enrolledChildren` closure: ClickDetailView resolves the opt-in picker
+                        // to the injected `RosterAuthority.people` (the live, reinstall-HEALED list, #473)
+                        // instead of `model.store.all()` — a raw, UNOBSERVED snapshot that could read 0
+                        // people straight after a reinstall until a re-navigation. The authority is in scope
+                        // here because the hub sheet re-injects it (ViewfinderView), so the pushed detail
+                        // resolves it. Recognition is unaffected; this only feeds the picker.
                         ClickDetailView(click: row,
                                         decryptedName: clicks.displayName(forClick: clickID),
-                                        onChange: { Task { await reload() } },
-                                        enrolledChildren: { model.store.all() })
+                                        onChange: { Task { await reload() } })
                     }
                 }
             }
