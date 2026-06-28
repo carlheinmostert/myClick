@@ -1,6 +1,6 @@
 # ADR 0019 — Identity-key durability: surviving reinstall / sign-out without orphaning peer-Click group keys
 
-*Status: PROPOSED — decision needed (2026-06-28). The device **identity key** that unwraps per-Click **group keys** is Secure-Enclave-bound and deliberately never escrowed ([ADR-0013](0013-roster-key-wrapping-secure-enclave-self-ecdh.md); PROTOCOL.md §3.1 / §10.2). When a device loses it — a full app-delete, a sign-out, or a new device — every `group_key_wrap` sealed to it is **orphaned**, and those Clicks **silently stop recognising**, while the owner's own family keeps working (it is reconstructed from the **iCloud-escrowed vault key**, a different path). This ADR frames the durability fix as a threat-model decision between four options and recommends one, pending the founder's call. It owns a forthcoming `PROTOCOL.md` §3.1 / §10.2 / §6 update once decided (protocol spec first, code second). Tracks issue [#495](https://github.com/carlheinmostert/myClick/issues/495).*
+*Status: ACCEPTED (2026-06-28) — Options **B + D** chosen: keep the identity key Enclave-bound, escrow the group keys for Clicks you own/admin (seal under the vault key, stored server-side; recover + re-wrap to a fresh identity key on identity-key loss), and fail loud when a Click's key can't be opened. Option A (escrow the identity key) and Option C (peer-only re-wrap) are rejected as the primary fix — A weakens the device-bound posture for all keys, C cannot help a sole-member Click. Owns the PROTOCOL.md §3.1 / §6.7 / §10.2 delta (landing in the public myclick-protocol repo, spec-first before the crypto code). Tracks [#495](https://github.com/carlheinmostert/myClick/issues/495).*
 
 ## Table of contents
 
@@ -73,6 +73,8 @@ Rationale: the product's whole pitch is the strongest device-bound posture, and 
 Counter-argument to weigh: the vault key is **already** in iCloud, so Option A is "only" extending an accepted mechanism, and it is dramatically simpler (one key-store change vs a backup + re-wrap flow) and covers every case (incl. non-admin members). If simplicity and completeness outweigh the marginal posture loss, A is defensible. **This is a founder threat-model call.**
 
 Either way: neither A nor B can recover the **currently** orphaned MostertVille — its key predates any fix — so it is being **recreated** now. The chosen fix prevents *future* orphans.
+
+**Decision (2026-06-28):** accepted as recommended — **Option B + Option D**. The PROTOCOL.md §3.1 / §6.7 / §10.2 delta lands spec-first in the public myclick-protocol repo before the crypto code.
 
 ## 4. Honest limits
 
