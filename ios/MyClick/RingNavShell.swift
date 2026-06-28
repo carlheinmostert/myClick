@@ -99,14 +99,15 @@ final class StreamHolder: ObservableObject {
         // device-cache key (`com.myclick.displaycache`) so the cache drops independently of the pocket
         // (`com.myclick.pocket`). Mirrors `StreamingLiveRealPocket`'s dir/keyProvider construction:
         // Application Support (NOT Caches), the sim dev key on the simulator. Reconciled ONCE at launch
-        // (empty live set => drop expired + orphan-key entries; the first `reload` then reconciles against
-        // the live listing). `nil` if the cache can't open — the feed simply runs cache-less (fail-soft;
-        // the cache is non-load-bearing).
+        // (liveBlobIDs: nil => "live set not known yet" => drop only expired / orphan-key / orphan-blob
+        // entries and KEEP the rest; the first `reload` then reconciles against the real live listing).
+        // `nil` cache if it can't open — the feed simply runs cache-less (fail-soft; non-load-bearing).
         let cache = StreamHolder.makeDisplayCache()
         if let cache {
-            // Launch reconcile: sweep expired / orphan-key / orphan-blob entries up front. Loud on a failed
-            // shred (logged); never bricks the feed.
-            do { try cache.reconcile(liveBlobIDs: [], now: Date()) }
+            // Launch reconcile: sweep expired / orphan-key / orphan-blob entries up front. Pass nil (NOT [])
+            // so the cache is PRESERVED across relaunch — an empty Set would mean "nothing is live" and nuke
+            // every cached photo, re-downloading the whole feed on every cold open. Loud-logged on a failed shred.
+            do { try cache.reconcile(liveBlobIDs: nil, now: Date()) }
             catch { StreamHolder.cacheLog.error("display-cache launch reconcile incomplete: \(String(describing: error), privacy: .public)") }
         }
         self.model = StreamViewModel(api: client, readState: readState, displayCache: cache)
