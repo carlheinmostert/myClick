@@ -68,6 +68,25 @@ final class StreamViewModel: ObservableObject {
     @Published private(set) var decryptedImages: [BlobID: UIImage] = [:]
 
     func decryptedImage(_ id: BlobID) -> UIImage? { decryptedImages[id] }
+
+    /// Blobs whose DISPLAY-decrypt is in flight, so a row re-appearing doesn't kick a duplicate fetch.
+    private var displayDecrypting: Set<BlobID> = []
+
+    /// Decrypt a blob's bytes FOR DISPLAY ONLY — cache the UIImage so the feed renders the real photo instead
+    /// of the "Encrypted" placeholder. NO save to Apple Photos and NO downloaded mark (that is the gated
+    /// leak-boundary `download(_:)` act). Lazy: the view calls this as a row appears, so only on-screen blobs
+    /// are fetched. Fail-soft: on any error the encrypted placeholder simply stays (a tap-Download still
+    /// surfaces the loud error). Only meaningful on the live encrypted path; a no-op for the mock.
+    func ensureDecryptedForDisplay(_ id: BlobID) {
+        guard bytesEncrypted, decryptedImages[id] == nil, !displayDecrypting.contains(id) else { return }
+        displayDecrypting.insert(id)
+        Task { @MainActor in
+            defer { displayDecrypting.remove(id) }
+            guard let ref = try? await api.fetchStreamBlobCiphertext(blobID: id),
+                  let jpeg = ref.decryptedJPEG, let img = UIImage(data: jpeg) else { return }
+            decryptedImages[id] = img
+        }
+    }
     /// `true` when the inbound side is entitlement-gated (a lapsed member) — show a count-only state.
     @Published private(set) var entitlementGated: Bool = false
     @Published private(set) var waitingCount: Int = 0

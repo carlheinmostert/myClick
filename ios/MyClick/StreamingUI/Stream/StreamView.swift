@@ -267,6 +267,9 @@ private struct BigPhotoRow: View {
         .contentShape(Rectangle())
         .onTapGesture { model.select(entry.id) }
         .onAppear {
+            // Decrypt this photo for DISPLAY (lazy, on-appear) so the row shows the real image instead of the
+            // "Encrypted" placeholder. No save — that's the gated Download action.
+            model.ensureDecryptedForDisplay(entry.id)
             // The dwell rule (≥50% in viewport for ~400ms) approximated as a short post-appear delay.
             let id = entry.id
             Task { @MainActor in
