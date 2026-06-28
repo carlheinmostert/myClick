@@ -69,8 +69,10 @@ final class StreamViewModel: ObservableObject {
 
     func decryptedImage(_ id: BlobID) -> UIImage? { decryptedImages[id] }
 
-    /// Blobs whose DISPLAY-decrypt is in flight, so a row re-appearing doesn't kick a duplicate fetch.
-    private var displayDecrypting: Set<BlobID> = []
+    /// Blobs whose DISPLAY-decrypt is in flight. `@Published` so a row can show a spinner while it fetches +
+    /// unlocks (the feed reads `displayDecrypting.contains(id)`); also guards against a re-appearing row kicking
+    /// a duplicate fetch.
+    @Published private(set) var displayDecrypting: Set<BlobID> = []
 
     /// Decrypt a blob's bytes FOR DISPLAY ONLY — cache the UIImage so the feed renders the real photo instead
     /// of the "Encrypted" placeholder. NO save to Apple Photos and NO downloaded mark (that is the gated

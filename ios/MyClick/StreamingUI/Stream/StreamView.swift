@@ -221,7 +221,7 @@ private struct BigPhotoRow: View {
                     // REAL decrypted photo (PROTOCOL.md §11.3) — rendered once Download decrypted it on device.
                     Image(uiImage: img).resizable().scaledToFill()
                 } else if model.bytesEncrypted {
-                    EncryptedScenePlaceholder(big: true)
+                    EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(entry.id))
                 } else {
                     ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
                 }
@@ -325,11 +325,12 @@ private struct ClusterRow: View {
                 if let img = model.decryptedImage(p.id) {
                     Image(uiImage: img).resizable().scaledToFill()
                 } else if model.bytesEncrypted {
-                    EncryptedScenePlaceholder(big: false)
+                    EncryptedScenePlaceholder(big: false, loading: model.displayDecrypting.contains(p.id))
                 } else {
                     ScenePlaceholder(seed: p.renderSeed, faceCount: p.faceCount, big: false)
                 }
             }
+                .onAppear { model.ensureDecryptedForDisplay(p.id) }
                 .frame(width: thumb, height: thumb)
                 .clipShape(RoundedRectangle(cornerRadius: zoom == .day ? 7 : 11, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: zoom == .day ? 7 : 11, style: .continuous)
