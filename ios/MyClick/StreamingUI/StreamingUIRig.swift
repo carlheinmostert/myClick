@@ -77,16 +77,15 @@ struct StreamingUIRig: View {
     /// `StreamingLiveConfig` world, and the live `currentGroupKeyVersionID` resolver. It does NOT seed a
     /// `StreamingLiveRealPocket` (that stays gated on `StreamingLiveRealPocket.isActive` in the rig path
     /// only — the ring publishes from the camera's Light Table, never from a Stream-seeded pocket). The
-    /// `StreamCapture.subjectsByCapture` side table is populated with the config's subjects, identical to
-    /// the rig's non-seeded branch. Built ONCE by `RingNavShell`'s `@StateObject` holder so the client +
-    /// model survive surface switches; only the heavy `StreamView` mounts/unmounts.
+    /// config's captures already carry their per-Click subjects on `StreamCapture.subjectPersonIDsByClick`,
+    /// identical to the rig's non-seeded branch. Built ONCE by `RingNavShell`'s `@StateObject` holder so the
+    /// client + model survive surface switches; only the heavy `StreamView` mounts/unmounts.
     @MainActor
     static func liveStreamClient() -> SupabaseStreamRelayApiClient {
         let mockTemplate = MockStreamRelayApiClient(entitlement: .active)
         let cfg = StreamingLiveConfig.fromLaunchArgs(fallback: mockTemplate)
-        // Mirror the rig's non-seeded live branch (no StreamingLiveRealPocket): the subject side table is
-        // the config's, and the client carries Backend.crypto for the account-driven + decrypt paths.
-        StreamCapture.subjectsByCapture = cfg.captureSubjects
+        // Mirror the rig's non-seeded live branch (no StreamingLiveRealPocket): the captures carry their own
+        // subjects, and the client carries Backend.crypto for the account-driven + decrypt paths.
         return SupabaseStreamRelayApiClient(
             clickWorld: cfg.clicks,
             captureWorld: cfg.captures,
@@ -161,9 +160,13 @@ struct StreamingLiveConfig {
 
         // A single-Click world: the demo Click, with one capture that names the guarded subject so a
         // publish lands a deliverable blob (the `scope='mine'` gate needs the caller to guard a subject).
+        // The subject id is carried on the capture's per-Click `subjectPersonIDsByClick` (the relay's
+        // `p_subject_person_ids` source), matching its coverage count.
         let demoClick = StreamClick(id: clickID, name: clickName, streamingEnabled: true, streamTTLDays: 30)
+        let perClickSubjects: [ClickID: [PersonID]] = personID.map { [clickID: [$0]] } ?? [:]
         let capture = StreamCapture(contributingClickIDs: [clickID],
                                     coverageByClick: [clickID: personID == nil ? 0 : 1],
+                                    subjectPersonIDsByClick: perClickSubjects,
                                     faceCount: personID == nil ? 0 : 1, renderSeed: 1)
         let subjects: [CaptureID: [PersonID]] = personID.map { [capture.id: [$0]] } ?? [:]
         return StreamingLiveConfig(
@@ -245,6 +248,7 @@ struct StreamingLiveRealPocket {
                 let subjectIDs = item.faces.compactMap { $0.personID }   // the REAL person ids the masker keys on
                 captures.append(StreamCapture(id: item.id, contributingClickIDs: [clickID],
                                               coverageByClick: [clickID: subjectIDs.count],
+                                              subjectPersonIDsByClick: [clickID: subjectIDs],
                                               faceCount: item.faces.count, renderSeed: 1))
                 subjects[item.id] = subjectIDs
             }
@@ -470,8 +474,8 @@ struct StreamingUIRoot: View {
                 : nil
 
             if let realPocket {
-                // Real captures from the pocket; their ids ARE pocket ids (identity resolver).
-                StreamCapture.subjectsByCapture = realPocket.captureSubjects
+                // Real captures from the pocket; their ids ARE pocket ids (identity resolver). Each capture
+                // already carries its per-Click subjects on `subjectPersonIDsByClick` (the publish source).
                 let cleared = realPocket.clearedSubjects
                 self.api = SupabaseStreamRelayApiClient(
                     clickWorld: cfg.clicks,
@@ -493,7 +497,7 @@ struct StreamingUIRoot: View {
                 // `captureWorld`), so no fake "Demo Subject" is written to the device pocket. (Build 958 removed
                 // the seed but accidentally dropped crypto too, since crypto was only passed in the realPocket
                 // branch — that emptied the Stream by sending `subscribedClicks` down its mock fallback.)
-                StreamCapture.subjectsByCapture = cfg.captureSubjects
+                // The config's captures carry their own per-Click subjects (`subjectPersonIDsByClick`).
                 self.api = SupabaseStreamRelayApiClient(
                     clickWorld: cfg.clicks,
                     captureWorld: cfg.captures,
