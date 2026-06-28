@@ -161,6 +161,16 @@ public protocol StreamArrivalSimulating: AnyObject {
     func injectArrival() -> StreamEntry
 }
 
+// MARK: - StreamBytesEncrypting — opt-in marker for "this client returns real (encrypted) bytes"
+//
+// `StreamViewModel.bytesEncrypted` drives the encrypted-display path (cache-first decrypt + the "Encrypted"
+// placeholder). The PRODUCTION signal is `api is SupabaseStreamRelayApiClient`; this marker lets a test
+// fake opt into the SAME path without being the concrete Supabase client, so the display-cache + bounded-
+// decrypt behaviour is unit-testable. The Mock and the live client are unaffected (the live client matches
+// on its concrete type; the Mock conforms to neither and keeps its synthetic-scene path).
+@MainActor
+public protocol StreamBytesEncrypting: AnyObject {}
+
 /// An opaque handle to a blob's ciphertext — a CDN URL in the real client, decrypted by the
 /// protocol-port layer. The UI never inspects its contents; it exists only so the seam's return type
 /// is honest about what `fetch*` yields (a fetch handle, not plaintext pixels).

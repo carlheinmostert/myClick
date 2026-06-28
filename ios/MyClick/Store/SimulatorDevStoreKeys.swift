@@ -44,6 +44,11 @@ enum SimulatorDevStoreKeys {
     /// Deterministic key sealing the encrypted pocket (Light Table) blobs on the simulator.
     static let pocket = derive("camera.myclick.sim-dev.pocket-store-key")
 
+    /// Deterministic key sealing the encrypted on-disk Stream DISPLAY cache on the simulator (Part a,
+    /// PROTOCOL.md §8.x). DISTINCT from `pocket` so the cache drops independently of the pocket — mirrors
+    /// the distinct `com.myclick.displaycache` Keychain service the device path uses.
+    static let displayCache = derive("camera.myclick.sim-dev.display-cache-store-key")
+
     private static func derive(_ label: String) -> SymmetricKey {
         SymmetricKey(data: Data(SHA256.hash(data: Data(label.utf8))))
     }

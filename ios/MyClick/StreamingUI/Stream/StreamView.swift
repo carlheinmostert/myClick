@@ -180,7 +180,8 @@ struct StreamView: View {
                     .foregroundStyle(StreamingTheme.Palette.inkFaint)
                     .padding(.vertical, 2)
             }
-            BigPhotoRow(entry: p, model: model)
+            // Plumb the per-row index so the row can drive `prefetchAround` on appear (Part b — prefetch).
+            BigPhotoRow(entry: p, index: i, model: model)
         }
     }
 
@@ -241,6 +242,8 @@ private struct ScrollOffsetReader: View {
 
 private struct BigPhotoRow: View {
     let entry: StreamEntry
+    /// This row's index in the visible feed — drives `prefetchAround` (Part b — prefetch the look-ahead).
+    let index: Int
     @ObservedObject var model: StreamViewModel
 
     var body: some View {
@@ -297,8 +300,11 @@ private struct BigPhotoRow: View {
         .onTapGesture { model.select(entry.id) }
         .onAppear {
             // Decrypt this photo for DISPLAY (lazy, on-appear) so the row shows the real image instead of the
-            // "Encrypted" placeholder. No save — that's the gated Download action.
+            // "Encrypted" placeholder. No save — that's the gated Download action. Then prefetch the
+            // look-ahead window (Part b) so the next few rows are warm (cache-fronted + de-duped +
+            // limiter-bounded) before they scroll into view.
             model.ensureDecryptedForDisplay(entry.id)
+            model.prefetchAround(index: index)
             // The dwell rule (≥50% in viewport for ~400ms) approximated as a short post-appear delay.
             let id = entry.id
             Task { @MainActor in
