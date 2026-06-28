@@ -1,6 +1,7 @@
 #if DEBUG
 import SwiftUI
 import CoreGraphics
+import os
 
 // MARK: - RingNavShell — a THREE-surface RING: Stream — Camera — Light Table (prototype, dev-gated)
 //
@@ -93,7 +94,52 @@ final class StreamHolder: ObservableObject {
         let client = StreamingUIRig.liveStreamClient()
         let readState = ReadStateStore()
         self.readState = readState
-        self.model = StreamViewModel(api: client, readState: readState)
+        // The encrypted on-disk DISPLAY cache (Part a, PROTOCOL.md §8.x) — built at
+        // <ApplicationSupport>/displaycache (a SIBLING of the pocket), keyed under a DISTINCT
+        // device-cache key (`com.myclick.displaycache`) so the cache drops independently of the pocket
+        // (`com.myclick.pocket`). Mirrors `StreamingLiveRealPocket`'s dir/keyProvider construction:
+        // Application Support (NOT Caches), the sim dev key on the simulator. Reconciled ONCE at launch
+        // (empty live set => drop expired + orphan-key entries; the first `reload` then reconciles against
+        // the live listing). `nil` if the cache can't open — the feed simply runs cache-less (fail-soft;
+        // the cache is non-load-bearing).
+        let cache = StreamHolder.makeDisplayCache()
+        if let cache {
+            // Launch reconcile: sweep expired / orphan-key / orphan-blob entries up front. Loud on a failed
+            // shred (logged); never bricks the feed.
+            do { try cache.reconcile(liveBlobIDs: [], now: Date()) }
+            catch { StreamHolder.cacheLog.error("display-cache launch reconcile incomplete: \(String(describing: error), privacy: .public)") }
+        }
+        self.model = StreamViewModel(api: client, readState: readState, displayCache: cache)
+    }
+
+    private static let cacheLog = Logger(subsystem: "camera.myclick", category: "stream-display-cache")
+
+    /// Build the encrypted on-disk display cache at <ApplicationSupport>/displaycache with the DISTINCT
+    /// display-cache device key. Returns nil (fail-soft) if Application Support / the Keychain key is
+    /// unavailable — the feed then runs cache-less.
+    @MainActor
+    private static func makeDisplayCache() -> StreamDisplayCacheStore? {
+        do {
+            let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                   appropriateFor: nil, create: true)
+            let dir = base.appendingPathComponent("displaycache", isDirectory: true)
+            // DISTINCT service/account from the pocket's `com.myclick.pocket` so the cache key (and thus the
+            // whole cache) can drop without touching the pocket. Device-bound, non-synchronizable (free from
+            // KeychainStoreKeyProvider's defaults). On the simulator use the dev key so a seeded cache
+            // survives relaunch the same way the pocket does.
+            let keyProvider: StoreKeyProviding = {
+                #if targetEnvironment(simulator)
+                if SimulatorDevStoreKeys.isActive {
+                    return InMemoryStoreKeyProvider(key: SimulatorDevStoreKeys.displayCache)
+                }
+                #endif
+                return KeychainStoreKeyProvider(service: "com.myclick.displaycache", account: "device-store-key")
+            }()
+            return try StreamDisplayCacheStore(directory: dir, keyProvider: keyProvider)
+        } catch {
+            cacheLog.error("display-cache open failed (running cache-less): \(String(describing: error), privacy: .public)")
+            return nil
+        }
     }
 }
 
