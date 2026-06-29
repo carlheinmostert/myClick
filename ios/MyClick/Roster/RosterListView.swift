@@ -1587,7 +1587,13 @@ struct PersonDetailView: View {
             editedName = person.name   // revert invalid / unchanged edits
             return
         }
-        try? store.rename(person.id, to: trimmed)
+        // Route the rename through the SHARED `RosterAuthority` (not `store.rename` directly), exactly
+        // as the #504 delete fix and the ITEM 2 enrol fix routed delete/upsert through it. `roster.rename`
+        // forwards to the same owned store (so recognition stays byte-identical — `model.store` IS
+        // `authority.store`) and then re-reads the store to re-publish `roster.people`. Without this, an
+        // inline rename mid-session never reached the Clicks opt-in picker / the live recognised list
+        // (which bind `RosterAuthority.people`) until a restart re-seeded the publisher from disk.
+        try? roster.rename(person.id, to: trimmed)
         person.name = trimmed
         onChange()
         // Sync the rename to the server too, so the chosen name reaches every OTHER account (an

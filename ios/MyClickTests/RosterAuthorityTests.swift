@@ -260,6 +260,26 @@ final class RosterAuthorityTests: XCTestCase {
         XCTAssertEqual(authority.people.map(\.name), ["Bob"], "the deleted person disappears from the live list at once")
     }
 
+    /// FIX 1 — an inline RENAME must immediately refresh the published `people` (the twin of the #504
+    /// delete fix). The person-detail edit historically called `store.rename` directly, which persisted
+    /// the new name but never re-published `RosterAuthority.people`, so the Clicks opt-in picker / the
+    /// live recognised list kept the OLD name until a restart re-seeded the publisher from disk. Routing
+    /// through `authority.rename` re-reads the store and re-publishes at once.
+    @MainActor
+    func test_rename_refreshesPublishedPeople() throws {
+        let store = tempStore()
+        let ada = person("Ada")
+        try store.add(ada)
+        let authority = RosterAuthority(store: store, tombstone: tombstone(), deleteApi: SpyDeletionApi())
+        XCTAssertEqual(authority.people.map(\.name), ["Ada"])
+
+        try authority.rename(ada.id, to: "Annie")
+        XCTAssertEqual(authority.people.first?.name, "Annie",
+                       "the renamed person shows the new name in the live list at once (the picker source)")
+        XCTAssertEqual(authority.people.first?.id, ada.id, "same row, renamed in place — no duplicate")
+        XCTAssertEqual(store.all().first?.name, "Annie", "and the rename was forwarded to the one writer")
+    }
+
     /// A transport failure on the server purge must NOT lose the tombstone (the tombstone is what prevents
     /// resurrection until a later purge succeeds), and must NOT abort the local removal. It surfaces by
     /// rethrowing so a caller can retry — but the tombstone + local delete have already landed.
