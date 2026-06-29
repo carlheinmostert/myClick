@@ -4,8 +4,10 @@ import Supabase
 /// The app's authentication surface: email magic-link sign-in, session inspection,
 /// and sign-out.
 ///
-/// v1 auth is **email magic link only** (data-model.md §8.4, supabase/README.md).
-/// There are no federated logins. The flow:
+/// Auth is **passwordless** (ADR-0017). The PRIMARY credential is a **passkey** (handled by
+/// ``PasskeyService``); this type owns the **email magic-link** rail, which is the
+/// **recovery and bootstrap** path. There are no passwords (removed entirely — not even a
+/// hidden path) and no federated / social logins. The magic-link flow:
 ///
 /// 1. `signIn(email:)` asks Supabase to email a one-time magic link / OTP.
 /// 2. The user taps the link; the app's deep-link / universal-link handler hands the
@@ -19,31 +21,10 @@ import Supabase
 /// `auth.uid()` inside every RPC resolves to this signed-in account, so the typed
 /// `ApiClient` calls automatically carry the principal — no account id is passed.
 ///
-/// ## Password is the reliable primary path
-///
-/// Magic link works end-to-end, but it depends on Supabase's built-in email sender,
-/// which is rate-limited and unreliable. Email + password (``signInPassword(email:password:)``,
-/// ``signUpPassword(email:password:)``, ``setPassword(_:)``) is the dependable path that
-/// needs no email round-trip to sign in. The two coexist: magic link stays a secondary
-/// option, password is primary.
+/// `setSession(accessToken:refreshToken:)` and the passkey sign-in's `verifyOTP` exchange (in
+/// ``PasskeyService``) are how a server-minted session becomes the live session this surface
+/// then reports.
 final class AuthService {
-    /// The outcome of ``signUpPassword(email:password:)``.
-    ///
-    /// `signUp` behaves differently depending on the production dashboard's "Confirm email"
-    /// setting, and we surface that honestly rather than pretending sign-up always logs the
-    /// user in:
-    ///
-    /// - ``signedIn``: a `Session` came back — the account is provisioned and signed in
-    ///   right now ("Confirm email" is disabled on the dashboard).
-    /// - ``confirmationEmailSent``: no session yet — Supabase emailed a confirmation link the
-    ///   user must tap before they can sign in ("Confirm email" is enabled).
-    enum SignUpOutcome: Equatable {
-        /// A session exists immediately; the user is signed in.
-        case signedIn
-        /// No session yet; a confirmation email was sent and must be acted on first.
-        case confirmationEmailSent
-    }
-
     /// The deep-link the magic link returns to, reopening the app.
     ///
     /// Matches the `myclick` URL scheme registered in `project.yml`'s
@@ -71,49 +52,6 @@ final class AuthService {
     /// owns (supabase/README.md).
     func signIn(email: String, redirectTo: URL? = callbackURL) async throws {
         try await client.auth.signInWithOTP(email: email, redirectTo: redirectTo)
-    }
-
-    /// Sign in an existing account with email + password — the reliable primary path.
-    ///
-    /// Unlike ``signIn(email:)`` (magic link), this needs no email round-trip: on success a
-    /// `Session` exists immediately and subsequent RPC calls are authenticated. Wrong
-    /// password / unknown account / unconfirmed email surface as a thrown error — fail-loud,
-    /// no silent fallback. The UI maps it to a short public message via `AuthDiagnostics` and
-    /// logs the full technical error privately (it never shows the raw `localizedDescription`).
-    func signInPassword(email: String, password: String) async throws {
-        try await client.auth.signIn(email: email, password: password)
-    }
-
-    /// Create a new account with email + password.
-    ///
-    /// The outcome depends on the production Supabase dashboard's **"Confirm email"** setting
-    /// (`Authentication > Providers > Email`):
-    ///
-    /// - **Disabled** → Supabase returns a `Session` immediately and the user is signed in.
-    ///   This method reports ``SignUpOutcome/signedIn``.
-    /// - **Enabled** → no session yet; Supabase emails a confirmation link the user must tap
-    ///   before they can sign in. This method reports ``SignUpOutcome/confirmationEmailSent``
-    ///   so the UI can say "check your email to confirm" rather than falsely claiming the user
-    ///   is signed in.
-    ///
-    /// We branch on the presence of a session in the `AuthResponse` (not on a thrown error):
-    /// the confirmation-email case is an expected outcome, not a failure, so it is not
-    /// exception-driven. Only genuine errors throw; the UI surfaces a short public message via
-    /// `AuthDiagnostics` (the full technical error is logged privately, never shown as-is).
-    @discardableResult
-    func signUpPassword(email: String, password: String) async throws -> SignUpOutcome {
-        let response = try await client.auth.signUp(email: email, password: password)
-        return response.session != nil ? .signedIn : .confirmationEmailSent
-    }
-
-    /// Set or change the password of the **already-signed-in** user. No email involved.
-    ///
-    /// This is the path a magic-link user takes to gain a password: sign in via the link,
-    /// then call this to set a password they can use next time with ``signInPassword(email:password:)``.
-    /// Requires a live session (it updates `auth.uid()`'s own user record); throws if there is
-    /// no session or the update is rejected.
-    func setPassword(_ password: String) async throws {
-        try await client.auth.update(user: UserAttributes(password: password))
     }
 
     /// Complete sign-in from the magic-link URL the OS handed back to the app.

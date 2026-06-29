@@ -1,0 +1,21 @@
+{
+  "applinks": {
+    "details": [
+      {
+        "appIDs": [
+          "J9R837QRR6.camera.myclick.ios",
+          "J9R837QRR6.camera.myclick.ios.dev"
+        ],
+        "components": [
+          { "/": "/join", "?": { "code": "?*" }, "comment": "Click invite links" }
+        ]
+      }
+    ]
+  },
+  "webcredentials": {
+    "apps": [
+      "J9R837QRR6.camera.myclick.ios",
+      "J9R837QRR6.camera.myclick.ios.dev"
+    ]
+  }
+}
