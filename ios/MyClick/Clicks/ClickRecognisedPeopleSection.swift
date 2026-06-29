@@ -20,13 +20,14 @@ import RecognitionKit
 ///     destructive action.
 ///
 /// THE TWO SWITCHES per dependent (NO pending state anywhere; switch 1 is instant):
-///   * SWITCH 1 — "Recognise [dependent] in/at [Click]" = the opt-in association. ON (from off) presents the
-///     EXISTING cross-Click opt-in (`OptInChildView` / `OptInChildModel`), seeded to that ONE dependent, so
-///     the consent read-back gate + the recover→wrap→opt-in crypto are reused VERBATIM (never duplicated).
-///     The opt-in lands APPROVED immediately. OFF (from on) is the guardian-gated `opt_out_person` revoke,
-///     behind a confirmation.
-///   * SWITCH 2 — "Appear in the streamed photos" = `set_distribution`. ENABLED only when switch 1 is ON;
-///     defaults OFF when newly recognised (fail-closed); disabled when switch 1 is OFF.
+///   * SWITCH 1 — "Recognise [dependent] in/at [Click]" = the opt-in association. ITEM 3 — ON (from off)
+///     runs the cross-Click opt-in INLINE, behind a gated-consent checklist (four checkboxes + an armed
+///     flip), reusing `OptInChildModel`'s recover→wrap→opt-in crypto + #339 duplicate check VERBATIM (never
+///     duplicated; the old `OptInChildView` modal is no longer presented). It is ONE-TIME per (person ×
+///     Click): once recognised, the toggle is a free off/on switch with no re-consent. The opt-in lands
+///     APPROVED immediately. OFF (from on) is the guardian-gated `opt_out_person` revoke, behind a confirmation.
+///   * SWITCH 2 — "Appear in the streamed photos" = `set_distribution`. LIGHTER (no checklist gate):
+///     enabled only when switch 1 is ON; defaults OFF when newly recognised (fail-closed); disabled when off.
 ///
 /// Names are E2EE at rest (migration 0020/0028); the model decrypts on-device and fails closed to a
 /// neutral placeholder (never a leaked or wrong name). The guardian's own-dependent names read from the
@@ -169,6 +170,15 @@ struct ClickRecognisedPeopleSubscreen: View {
     /// The in-app route to My Family enrol — installed by the hub, inert otherwise (an honest fallback).
     @Environment(\.enrolNewDependent) private var enrolNewDependent
 
+    /// ITEM 5: whether the "Shared With You" external-faces list is expanded. Collapsed by default (just a
+    /// count row), so a 400-person school Click stays sane until the viewer asks to see the names.
+    @State private var sharedExpanded = false
+    /// ITEM 5: how many "Shared With You" names are currently shown — paged so a huge Click never renders
+    /// hundreds of rows at once. Bumped by `sharedPageSize` on "Show more".
+    @State private var sharedShown = ClickRecognisedPeopleSubscreen.sharedPageSize
+    /// The page size for the "Shared With You" name list — how many names a single page reveals.
+    static let sharedPageSize = 25
+
     init(clickID: UUID, clickName: String, category: ClickCategory, accountID: UUID?,
          enrolledChildren: @escaping () -> [EnrolledPerson], isActiveMember: Bool, isAdmin: Bool = false,
          model: ClickRecognisedPeopleModel, onChanged: @escaping () -> Void = {}) {
@@ -203,25 +213,25 @@ struct ClickRecognisedPeopleSubscreen: View {
         return local.filter { model.guardedPersonIDs.contains($0.id) }
     }
 
-    /// The ONE compact list (admin-aware). For a non-admin: only the dependents the viewer guards. For an
-    /// ADMIN: ALL recognised dependents in the Click — the viewer's own first (editable), then everyone
-    /// else's (`othersRecognisedHere`, read-only + removable) — in one list. Each carries `isOwn` so the
-    /// row's "yours" marker and the sub-page's editability are decided per dependent.
+    /// ITEM 5: the "Your People" list — ONLY the dependents the viewer guards (editable sub-pages). The
+    /// people the viewer does NOT guard now live in their OWN "Shared With You" section (`sharedWithYou`),
+    /// view-only for everyone, rather than being folded into this list for an admin. Each carries
+    /// `isOwn: true` so the sub-page stays editable.
     private var dependents: [Dependent] {
-        let mine = myDependents.map { Dependent(id: $0.id, name: $0.name, isOwn: true) }
-        guard isAdmin else { return mine }
-        let others = model.othersRecognisedHere.map {
+        myDependents.map { Dependent(id: $0.id, name: $0.name, isOwn: true) }
+    }
+
+    /// ITEM 5: the "Shared With You" people — the recognised people in this Click the viewer does NOT
+    /// guard (other guardians' children), shown to EVERYONE (not just admins) as a view-only list. Names
+    /// come from `model.displayName` (decrypted on-device, fail-closed to a neutral placeholder). An admin
+    /// can still drill in to curate (read-only switches + "Remove from [Click]"); a non-admin's rows are
+    /// inert. Empty for a viewer who guards everyone recognised here.
+    private var sharedWithYou: [Dependent] {
+        model.othersRecognisedHere.map {
             Dependent(id: $0.personID,
                       name: model.displayName(forPerson: $0.personID) ?? "Recognised · name not set yet",
                       isOwn: false)
         }
-        return mine + others
-    }
-
-    /// Show the "yours" marker ONLY when the list is mixed — an admin who also guards others. For a normal
-    /// parent whose list is entirely their own it's redundant, so it's hidden.
-    private var showsYoursMarker: Bool {
-        dependents.contains { $0.isOwn } && dependents.contains { !$0.isOwn }
     }
 
     var body: some View {
@@ -264,15 +274,29 @@ struct ClickRecognisedPeopleSubscreen: View {
         }
     }
 
-    /// The loaded list: the compact dependent rows (own + — for an admin — others, in ONE list), then the
-    /// "Enrol someone new" link.
+    /// The loaded list: a top-line summary, then "Your People" (own, editable) with its OWN empty state,
+    /// then "Shared With You" (others' children, view-only, an expandable paged count) when non-empty, then
+    /// the "Enrol someone new" link.
     @ViewBuilder private var loadedBody: some View {
-        // THE DEPENDENTS LIST — one compact row each. Only shown to a member with a session (the controls
-        // act under the viewer's identity); an empty list shows the honest hint.
+        // Only shown to a member with a session (the controls act under the viewer's identity).
         if accountID != nil {
+            // ITEM 5 — TOP-LINE SUMMARY: "your camera keeps N clear — X yours, Y shared". Shown only once
+            // someone is recognised here at all (no "keeps 0 clear" noise on an empty Click).
+            if clearTotal > 0 {
+                Section {
+                    Text(summaryLine)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("recognised-summary")
+                }
+                .cardSurface()
+            }
+
+            // YOUR PEOPLE — the dependents the viewer guards, each an editable row. The empty state is
+            // SCOPED to this section (ITEM 5): it must NOT show when external "Shared With You" faces exist.
             Section {
                 if dependents.isEmpty {
-                    Text("No one's recognised here yet. Enrol a face below, then switch a dependent on.")
+                    Text("No one of yours is recognised here yet. Enrol a face below, then switch a dependent on.")
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
                     ForEach(dependents) { dependent in
@@ -280,12 +304,19 @@ struct ClickRecognisedPeopleSubscreen: View {
                     }
                 }
             } header: {
-                Text("Dependents")
+                Text("Your People")
             } footer: {
                 Text("Tap a dependent to switch recognition on or off and choose whether they appear in this Click's streamed photos. Only members can recognise them, and the server can't read any of it.")
                     .font(.caption)
             }
             .cardSurface()
+
+            // SHARED WITH YOU — other guardians' children recognised here, view-only. Shown only when
+            // non-empty (ITEM 5). A count row that expands to a paged name list, so a 400-person school
+            // Click stays sane.
+            if !sharedWithYou.isEmpty {
+                sharedWithYouSection
+            }
         }
 
         // ENROL SOMEONE NEW — navigates IN-APP to the My Family enrol flow when a host installed the route
@@ -332,12 +363,9 @@ struct ClickRecognisedPeopleSubscreen: View {
                 DependentAvatar(name: dependent.name)
 
                 VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        Text(dependent.name)
-                            .font(.body)
-                            .lineLimit(1)
-                        if showsYoursMarker && dependent.isOwn { yoursMarker }
-                    }
+                    Text(dependent.name)
+                        .font(.body)
+                        .lineLimit(1)
                     // The two read-only state pills. The Streamed pill only shows once recognised (it's
                     // meaningless before that); the Recognise pill always shows.
                     HStack(spacing: 6) {
@@ -359,29 +387,161 @@ struct ClickRecognisedPeopleSubscreen: View {
         .accessibilityIdentifier("dependent-row-\(dependent.id.uuidString)")
     }
 
-    /// The "yours" marker — text/weight, not colour (matches the Admin marker's house style). Shown only on
-    /// the viewer's own dependents, and only when the list is mixed (an admin who also guards others).
-    private var yoursMarker: some View {
-        Text("yours")
-            .font(.caption2.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 6).padding(.vertical, 1)
-            .overlay(Capsule().stroke(.secondary, lineWidth: 1))
+    // MARK: - ITEM 5 — top-line summary
+
+    /// The count of YOUR dependents recognised here (switch-1 ON among the people you guard).
+    private var yoursClearCount: Int {
+        dependents.filter { model.isRecognisedHere($0.id) }.count
+    }
+
+    /// The count of OTHER guardians' children recognised here (the "Shared With You" set).
+    private var sharedClearCount: Int { sharedWithYou.count }
+
+    /// The total faces this Click's camera keeps clear for the viewer — yours + shared.
+    private var clearTotal: Int { yoursClearCount + sharedClearCount }
+
+    /// The top-line summary: "your camera keeps N clear — X yours, Y shared". Plain pluralisation
+    /// (markdown `inflect:` only works inside a `LocalizedStringKey` literal, not an interpolation).
+    private var summaryLine: String {
+        let n = clearTotal
+        let people = n == 1 ? "person" : "people"
+        return "Your camera keeps \(n) \(people) clear here — \(yoursClearCount) yours, \(sharedClearCount) shared."
+    }
+
+    // MARK: - ITEM 5 — "Shared With You" (other guardians' children, view-only)
+
+    /// The view-only "Shared With You" section: a COUNT row that expands to a PAGED name list, so a
+    /// 400-person school Click never renders hundreds of rows. Collapsed by default. Each name is a
+    /// view-only row (name + recognised/streamed pills, no toggles — these are other guardians' children);
+    /// for an ADMIN it still drills into the read-only detail (with the "Remove from [Click]" lever), for a
+    /// non-admin the row is inert. "Show more" pages another `sharedPageSize` names in.
+    @ViewBuilder private var sharedWithYouSection: some View {
+        let people = sharedWithYou
+        let shown = min(sharedShown, people.count)
+        Section {
+            // The count row — tap to expand/collapse the name list.
+            Button {
+                withAnimation { sharedExpanded.toggle() }
+            } label: {
+                HStack {
+                    Label {
+                        Text(sharedCountLabel(people.count))
+                            .foregroundStyle(.primary)
+                    } icon: {
+                        Image(systemName: "person.2.fill").foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Image(systemName: sharedExpanded ? "chevron.up" : "chevron.down")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("shared-with-you-toggle")
+
+            if sharedExpanded {
+                ForEach(people.prefix(shown)) { dependent in
+                    sharedRow(dependent)
+                }
+                // PAGING — reveal another page of names when the list is longer than what's shown.
+                if shown < people.count {
+                    Button {
+                        sharedShown = min(sharedShown + Self.sharedPageSize, people.count)
+                    } label: {
+                        Text("Show \(min(Self.sharedPageSize, people.count - shown)) more")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityIdentifier("shared-with-you-show-more")
+                }
+            }
+        } header: {
+            Text("Shared With You")
+        } footer: {
+            Text("Other guardians brought these people into \(clickName) — your camera keeps them clear too. You can't change their settings; only their own guardian can.")
+                .font(.caption)
+        }
+        .cardSurface()
+    }
+
+    /// The count-row label, plain-pluralised: "N people shared with you" / "1 person shared with you".
+    private func sharedCountLabel(_ count: Int) -> String {
+        count == 1 ? "1 person shared with you" : "\(count) people shared with you"
+    }
+
+    /// One view-only "Shared With You" row. For an ADMIN it drills into the read-only detail (which carries
+    /// the admin "Remove from [Click]" lever); for a non-admin it's a plain inert row (no navigation,
+    /// no toggles). State reads via the same read-only pills as the own-dependent rows.
+    @ViewBuilder private func sharedRow(_ dependent: Dependent) -> some View {
+        if isAdmin {
+            NavigationLink {
+                ClickDependentDetailView(
+                    clickID: clickID, clickName: clickName, category: category, accountID: accountID,
+                    personID: dependent.id, name: dependent.name, isOwn: false,
+                    isActiveMember: isActiveMember, model: model, onChanged: onChanged,
+                    ownDependent: nil)
+            } label: {
+                sharedRowLabel(dependent)
+            }
+            .accessibilityIdentifier("shared-row-\(dependent.id.uuidString)")
+        } else {
+            sharedRowLabel(dependent)
+                .accessibilityIdentifier("shared-row-\(dependent.id.uuidString)")
+        }
+    }
+
+    /// The shared row's content: avatar + name + the read-only recognised/streamed pills. No "yours"
+    /// marker (these are never the viewer's own), no toggles.
+    @ViewBuilder private func sharedRowLabel(_ dependent: Dependent) -> some View {
+        let recognised = model.isRecognisedHere(dependent.id)
+        let distributes = model.distributes(dependent.id)
+        HStack(spacing: 12) {
+            DependentAvatar(name: dependent.name)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(dependent.name)
+                    .font(.body)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    StatePill(systemImage: "faceid",
+                              text: recognised ? "Recognised" : "Not recognised",
+                              filled: recognised)
+                    if recognised {
+                        StatePill(systemImage: distributes ? "eye" : "eye.slash",
+                                  text: distributes ? "Streamed" : "Hidden",
+                                  filled: distributes)
+                    }
+                }
+            }
+            Spacer(minLength: 8)
+        }
+        .padding(.vertical, 2)
     }
 }
 
 // MARK: - Per-dependent sub-page
 
 /// The per-dependent sub-page: the two switches with their full category-aware guidance copy + the icons
-/// reinforcing each (`faceid` for Recognise, `eye` for Streamed). The model + its actions are unchanged —
-/// this screen is the new home of the verbose copy the list rows no longer carry.
+/// reinforcing each (`faceid` for Recognise, `eye` for Streamed).
 ///
-///   * YOUR OWN dependent (`isOwn`): both switches editable. Switch 1 ON presents the existing opt-in
-///     (`OptInChildView`, immediate); OFF confirms then revokes (`opt_out_person`). Switch 2 = `set_
-///     distribution`, enabled only when recognised.
+///   * YOUR OWN dependent (`isOwn`): both switches editable. ITEM 3 — Switch 1 ON now runs the opt-in
+///     INLINE behind a gated-consent checklist (four checkboxes + an armed flip), reusing
+///     `OptInChildModel`'s crypto + duplicate check VERBATIM (no modal). OFF confirms then revokes
+///     (`opt_out_person`). Switch 2 = `set_distribution`, lighter (no checklist), enabled only when
+///     recognised.
 ///   * ADMIN viewing ANOTHER guardian's dependent (`!isOwn`): the same two switches READ-ONLY (their
 ///     consent isn't yours to change), PLUS a "Remove from [Click]" destructive action (`admin_remove_
 ///     person`) with a confirm.
+///
+/// ## ITEM 3 — inline gated consent (no modal, no timers)
+///
+/// The old "Bring someone in" modal (`OptInChildView`) is gone. For an OWN, NOT-yet-recognised dependent
+/// this screen shows the FOUR consent statements as inline CHECKBOXES under a quiet "Confirm these to
+/// enable" header. The Recognise toggle is DIMMED and ARMS only once all four are checked; the guardian
+/// then makes the FINAL FLIP themselves (consent = "I understand"; flip = "do it"). The flip runs the opt-
+/// in inline via `OptInChildModel.optInSelectedChild(consentRef:)`, stamping an on-device consent marker.
+/// It is ONE-TIME per (person × Click): once recognised the checklist disappears and the toggle is a free
+/// off/on switch with no re-consent; a DIFFERENT Click re-asks (a fresh screen instance, not recognised
+/// there). The duplicate-child nudge (#339) surfaces inline as a confirmation dialog.
 struct ClickDependentDetailView: View {
     let clickID: UUID
     let clickName: String
@@ -395,23 +555,64 @@ struct ClickDependentDetailView: View {
 
     @ObservedObject var model: ClickRecognisedPeopleModel
     var onChanged: () -> Void = {}
-    /// The local `EnrolledPerson` (own dependents only) — what switch-1-ON's opt-in sheet is seeded with,
-    /// the same value the old card passed. `nil` for a non-own dependent (the switches are read-only then).
+    /// The local `EnrolledPerson` (own dependents only) — what the inline opt-in is seeded with. `nil` for a
+    /// non-own dependent (the switches are read-only then).
     let ownDependent: EnrolledPerson?
+
+    /// ITEM 3: the inline opt-in engine (own dependents only) — reuses `OptInChildModel`'s crypto +
+    /// duplicate check verbatim, seeded to THIS one dependent. `nil` when there's nothing to opt in (no
+    /// account, or a non-own / model-less dependent), in which case the consent block + the inline flip
+    /// are inert. Held as `@StateObject` so its `@Published` duplicate / failure / working state drives the
+    /// view. Built in `init` from the passed-in data.
+    @StateObject private var optIn: InlineOptInController
+
+    init(clickID: UUID, clickName: String, category: ClickCategory, accountID: UUID?,
+         personID: UUID, name: String, isOwn: Bool, isActiveMember: Bool,
+         model: ClickRecognisedPeopleModel, onChanged: @escaping () -> Void = {},
+         ownDependent: EnrolledPerson?) {
+        self.clickID = clickID
+        self.clickName = clickName
+        self.category = category
+        self.accountID = accountID
+        self.personID = personID
+        self.name = name
+        self.isOwn = isOwn
+        self.isActiveMember = isActiveMember
+        self._model = ObservedObject(wrappedValue: model)
+        self.onChanged = onChanged
+        self.ownDependent = ownDependent
+        // Build the inline opt-in engine only when there's a real own-dependent + account to act under.
+        let engine: OptInChildModel?
+        if isOwn, let accountID, let person = ownDependent {
+            engine = OptInChildModel(targetClickID: clickID, targetClickName: clickName,
+                                     accountID: accountID, children: [person])
+        } else {
+            engine = nil
+        }
+        _optIn = StateObject(wrappedValue: InlineOptInController(model: engine))
+    }
 
     @Environment(\.dismiss) private var dismiss
 
-    /// Switch-1-ON sheet (the cross-Click opt-in), or `nil`. Drives `.sheet(item:)`.
-    @State private var optingIn: EnrolledPerson?
     /// A pending switch-1-OFF (own dependent) awaiting confirmation.
     @State private var pendingRevoke = false
     /// A pending admin removal (a non-own dependent) awaiting confirmation.
     @State private var pendingAdminRemove = false
+    /// ITEM 3: the four inline consent checkboxes (no timers). The toggle arms only once all are `true`.
+    @State private var consent = [false, false, false, false]
 
     private var isSchool: Bool { category == .school }
     private var recognised: Bool { model.isRecognisedHere(personID) }
     private var distributes: Bool { model.distributes(personID) }
-    private var working: Bool { model.removing == personID }
+    private var working: Bool { model.removing == personID || optIn.isWorking }
+
+    /// ITEM 3: all four consent statements checked — the toggle ARMS.
+    private var allConsented: Bool { consent.allSatisfy { $0 } }
+    /// ITEM 3: show the inline consent checklist — an OWN dependent the viewer can opt in (active member),
+    /// who is NOT yet recognised here. Once recognised it disappears (one-time per person × Click).
+    private var showsConsentChecklist: Bool {
+        isOwn && !recognised && isActiveMember && optIn.canOptIn
+    }
 
     var body: some View {
         List {
@@ -426,16 +627,28 @@ struct ClickDependentDetailView: View {
                     Toggle(isOn: switch1Binding) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(switch1Title).font(.callout.weight(.medium))
+                                // Dim the title while the toggle is still gated (not-yet-consented), so the
+                                // disabled switch reads as "confirm first", not broken.
+                                .foregroundStyle(switch1Armed || recognised || !isOwn ? .primary : .secondary)
                             Text(switch1Detail).font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    .disabled(!isOwn || working || (!recognised && !isActiveMember))
+                    // ITEM 3: an own, not-yet-recognised dependent's toggle ARMS only once all four consent
+                    // boxes are checked. A recognised dependent's toggle is a FREE off/on switch (no re-
+                    // consent). A non-own / inactive / model-less case stays disabled as before.
+                    .disabled(!switch1Enabled)
+                }
+            } footer: {
+                // ITEM 3 — the inline consent checklist (own + not-yet-recognised + can opt in). Shown
+                // UNDER the dimmed switch (not hidden behind a dead control), with a quiet header.
+                if showsConsentChecklist {
+                    consentChecklist
                 }
             }
             .cardSurface()
 
-            // SWITCH 2 — Appear in the streamed photos. A leading `eye` icon (accent) reinforces it.
-            // Enabled only when switch 1 is ON (and the dependent is the viewer's own); disabled otherwise.
+            // SWITCH 2 — Appear in the streamed photos. A leading `eye` icon (accent) reinforces it. ITEM 3:
+            // LIGHTER treatment — no checklist gate; simply enabled when switch 1 is ON (recognised).
             Section {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: "eye")
@@ -488,19 +701,31 @@ struct ClickDependentDetailView: View {
         .translucentCardList()
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
-        // SWITCH-1-ON sheet: present the EXISTING cross-Click opt-in for this dependent, seeded to that ONE
-        // person so the consent read-back gate + the recover→wrap→opt-in crypto are reused verbatim. On
-        // dismiss, reload so the now-recognised dependent reads switch-1 ON (no duplicated crypto, no approve).
-        .sheet(item: $optingIn, onDismiss: { Task { await model.load(); onChanged() } }) { person in
-            if let accountID {
-                OptInChildView(
-                    model: OptInChildModel(
-                        targetClickID: clickID,
-                        targetClickName: clickName,
-                        accountID: accountID,
-                        children: [person]),
-                    onOptedIn: { Task { await model.load(); onChanged() } })
-            }
+        // ITEM 3 — the inline opt-in landed (the guardian flipped after consenting): reload so the now-
+        // recognised dependent reads switch-1 ON, and tell the host to refresh its counts. `didOptIn` only
+        // ever goes false→true, so this fires once on success.
+        .onChange(of: optIn.didOptIn) { _, didOptIn in
+            if didOptIn { Task { await model.load(); onChanged() } }
+        }
+        // ITEM 3 — a failed inline opt-in fails loud (the crypto/RPC threw): nothing changed.
+        .alert("Couldn't switch \(name) on",
+               isPresented: Binding(get: { optIn.failure != nil },
+                                    set: { if !$0 { optIn.clearFailure() } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(optIn.failure ?? "")
+        }
+        // ITEM 3 — the duplicate-child nudge (#339), surfaced INLINE as a dialog instead of the modal's own
+        // screen. "Join as co-guardian" sends the request; "Different child" proceeds with a fresh opt-in.
+        .confirmationDialog("\(name) looks already enrolled in \(clickName)",
+                            isPresented: Binding(get: { optIn.hasDuplicate },
+                                                 set: { if !$0 { optIn.dismissDuplicate() } }),
+                            titleVisibility: .visible) {
+            Button("Join as co-guardian") { Task { await optIn.requestCoGuardian() } }
+            Button("This is a different child") { Task { await optIn.proceedAsDifferentChild(consentRef: inlineConsentRef()) } }
+            Button("Cancel", role: .cancel) { optIn.dismissDuplicate() }
+        } message: {
+            Text("Someone else in \(clickName) seems to have already brought this child in. Join their record as a co-guardian to keep a single record, or say it's a different child to add a new one.")
         }
         // SWITCH-1-OFF confirm (the guardian opts their OWN dependent back out) — honest about the one-Click,
         // forward-only scope.
@@ -530,22 +755,98 @@ struct ClickDependentDetailView: View {
         }
     }
 
-    // MARK: - Switch bindings
+    // MARK: - ITEM 3 — switch-1 gating + inline consent
 
-    /// Switch 1: ON presents the opt-in sheet (own dependent only); OFF confirms then revokes. A read-only
-    /// (non-own) dependent's binding never fires the setter (the Toggle is `.disabled`), but the get still
-    /// reflects the server-truth recognition state so the admin sees the real value.
+    /// ITEM 3: whether the Recognise toggle is interactive at all. A RECOGNISED own dependent's toggle is a
+    /// free off/on switch (turn back off). A NOT-yet-recognised own dependent's toggle ARMS only once all
+    /// four consent boxes are checked (the gated flip). A non-own / inactive / busy / model-less case is
+    /// disabled. (A recognised dependent never needs re-consent — the one-time-per-(person × Click) rule.)
+    private var switch1Enabled: Bool {
+        guard isOwn, !working else { return false }
+        if recognised { return true }                 // free toggle once recognised (turn off)
+        guard isActiveMember, optIn.canOptIn else { return false }
+        return allConsented                            // arms only after the four boxes are ticked
+    }
+
+    /// ITEM 3: the toggle is ARMED (ready for the deliberate flip) — own, not-yet-recognised, all consented.
+    private var switch1Armed: Bool {
+        isOwn && !recognised && isActiveMember && optIn.canOptIn && allConsented
+    }
+
+    /// Switch 1. ON (from off) runs the INLINE opt-in (own dependent, after consent) — the deliberate flip.
+    /// OFF (from on) confirms then revokes. A read-only (non-own) dependent's binding never fires the setter
+    /// (the Toggle is `.disabled`), but the get still reflects server-truth recognition so the admin sees
+    /// the real value.
     private var switch1Binding: Binding<Bool> {
         Binding(
             get: { recognised },
             set: { wantOn in
-                guard isOwn, let person = ownDependent else { return }
+                guard isOwn else { return }
                 if wantOn {
-                    if isActiveMember { optingIn = person }
+                    // The deliberate flip — only reachable when the toggle is armed (all four consented).
+                    guard switch1Armed else { return }
+                    Task { await optIn.optIn(consentRef: inlineConsentRef()) }
                 } else {
                     pendingRevoke = true
                 }
             })
+    }
+
+    /// ITEM 3: the on-device consent marker stamped into the opt-in (`p_consent_ref`) when the guardian
+    /// flips after checking the four statements. Identity-free and on-device — it records THAT consent was
+    /// given inline (and when), never who or any PII.
+    private func inlineConsentRef() -> String {
+        "inline-consent-v1:\(ISO8601DateFormatter().string(from: Date()))"
+    }
+
+    /// ITEM 3 — the four inline consent statements (no timers). Lifted from the old modal's consent copy
+    /// (`OptInChildView.consentLine` headlines), category-neutralised to "this Click".
+    private var consentStatements: [String] {
+        [
+            "\(name)'s face becomes recognisable to everyone in \(clickName).",
+            "Only this Click's members can recognise them — the server never sees their face.",
+            "You can switch this back off later, but it's forward-only.",
+            "You stay \(name)'s steward — this doesn't hand them over."
+        ]
+    }
+
+    /// ITEM 3 — the inline consent checklist: a quiet "Confirm these to enable" header, then the four
+    /// statements as tappable checkbox rows. Shown UNDER the dimmed Recognise switch (not hidden behind a
+    /// dead control), so the guardian sees exactly what arms it. Monochrome: the check is the accent fill.
+    @ViewBuilder private var consentChecklist: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Confirm these to enable")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("consent-checklist-header")
+            ForEach(Array(consentStatements.enumerated()), id: \.offset) { index, statement in
+                Button {
+                    consent[index].toggle()
+                } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: consent[index] ? "checkmark.circle.fill" : "circle")
+                            .font(.body)
+                            .foregroundStyle(consent[index] ? Color.accentColor : Color.secondary)
+                        Text(statement)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.leading)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("consent-checkbox-\(index)")
+                .accessibilityAddTraits(consent[index] ? [.isSelected] : [])
+            }
+            Text(allConsented
+                 ? "All set — flip the switch above to switch \(name) on."
+                 : "Tick each statement, then the switch above turns on.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .padding(.top, 2)
+        }
+        .padding(.top, 6)
     }
 
     /// Switch 2: set whether this recognised dependent appears in the streamed photos (`set_distribution`).
@@ -589,6 +890,73 @@ struct ClickDependentDetailView: View {
     private var switch2DisabledHint: String {
         "Turn on 'Recognise \(name)' first."
     }
+}
+
+// MARK: - ITEM 3 — inline opt-in controller
+
+/// A thin `ObservableObject` wrapper around an OPTIONAL `OptInChildModel`, so `ClickDependentDetailView`
+/// can drive the inline opt-in from a `@StateObject` even when there is nothing to opt in (a non-own /
+/// no-account / model-less dependent → `model == nil`, every action a no-op, `canOptIn == false`). It
+/// re-publishes the few `OptInChildModel` signals the detail view reacts to (working / failure / duplicate
+/// / didOptIn) by forwarding the wrapped model's `objectWillChange`, and exposes the same crypto path
+/// VERBATIM — the opt-in logic itself is never duplicated, only routed through here.
+@MainActor
+final class InlineOptInController: ObservableObject {
+    /// The wrapped opt-in model, or `nil` when there's nothing to opt in. Private — the view reads only
+    /// the derived flags below.
+    private let model: OptInChildModel?
+    private var forwarder: Task<Void, Never>?
+
+    init(model: OptInChildModel?) {
+        self.model = model
+        // Forward the wrapped model's change notifications so SwiftUI re-renders the detail view when the
+        // opt-in's working / failure / duplicate / didOptIn state changes. A `nil` model never changes.
+        if let model {
+            forwarder = Task { [weak self] in
+                for await _ in model.objectWillChange.values {
+                    self?.objectWillChange.send()
+                }
+            }
+        }
+    }
+
+    deinit { forwarder?.cancel() }
+
+    /// True when there is a real opt-in engine (own dependent + account) — gates whether the inline consent
+    /// + flip are live at all.
+    var canOptIn: Bool { model != nil }
+    /// The wrapped model's in-flight flag (drives the detail view's "Updating…" + the disabled toggle).
+    var isWorking: Bool { model?.isWorking ?? false }
+    /// The wrapped model's fail-loud message, or `nil`.
+    var failure: String? { model?.failure }
+    /// True while the duplicate-child nudge (#339) is up.
+    var hasDuplicate: Bool { model?.duplicateMatch != nil }
+    /// True once the opt-in landed (the dependent is now recognised). Drives the detail view's reload.
+    var didOptIn: Bool { model?.didOptIn ?? false }
+
+    /// Run the inline opt-in, stamping the on-device consent marker (`p_consent_ref`). A no-op when there's
+    /// no engine. Reuses `OptInChildModel.optInSelectedChild` verbatim — including its #339 duplicate check.
+    func optIn(consentRef: String) async {
+        await model?.optInSelectedChild(consentRef: consentRef)
+    }
+
+    /// "Join as co-guardian" — forward to the wrapped model's request path (#339).
+    func requestCoGuardian() async { await model?.requestCoGuardian() }
+
+    /// "Different child" — proceed with a fresh opt-in. The consent marker captured by the first
+    /// `optIn(consentRef:)` call is preserved across the override inside `OptInChildModel`, so the eventual
+    /// write still records it (`consentRef` here is accepted for call-site symmetry; the model owns the
+    /// preserved value).
+    func proceedAsDifferentChild(consentRef _: String) async {
+        await model?.proceedAsDifferentChild()
+    }
+
+    /// Dismiss the duplicate nudge without acting (the model clears it on the next selection/override; here
+    /// we just let the dialog close — re-tapping the armed flip re-runs the check).
+    func dismissDuplicate() {}
+
+    /// Clear a surfaced failure so the alert can be re-shown on a later failure.
+    func clearFailure() { model?.failure = nil }
 }
 
 // MARK: - Row pieces

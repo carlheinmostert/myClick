@@ -505,6 +505,58 @@ final class AppSettings: ObservableObject {
         return decoded
     }
 
+    // MARK: - Link-carried PENDING Click name (ITEM 1 — server-blind, on-device)
+
+    /// The friendly Click name carried IN AN INVITE LINK (`&c=`), stashed locally when the user asks to
+    /// join, keyed by Click id. Stored as a `[clickID: name]` string→string map under one key (the same
+    /// idiom as the home-Click + display-name stamps), so adding more pending joins never adds a
+    /// UserDefaults key.
+    ///
+    /// **Why it exists (ITEM 1).** A PENDING Click (asked-to-join, not yet admitted) holds no group key,
+    /// so its name ciphertext can never decrypt — the "Awaiting approval" row would otherwise read the
+    /// opaque id-stub `Click 6E6A`. But the invite LINK already told the joiner the real name
+    /// (server-blind — the inviter set `&c=` from its own cleartext; see `InviteLinks` / `JoinViewModel.
+    /// linkClickName`). Persisting that name at join time lets the pending row render the real name
+    /// instead of the stub, with NO server lookup (it never touched our server, so this stays
+    /// server-blind). Pruned when the Click resolves a real (decrypted) name — once admitted, the group
+    /// key decrypts the canonical name and this local stash is redundant.
+    private static let pendingClickNamesKey = "pendingClickNamesByClick"
+
+    /// The locally-stashed link-carried name for a pending Click, or `nil` if none was carried (an old
+    /// token-only link, or never joined via a named link). Absent / un-decodable map reads back `nil`.
+    static func storedPendingClickName(forClick clickID: UUID, defaults: UserDefaults = .standard) -> String? {
+        guard let map = decodePendingClickNameMap(defaults),
+              let name = map[clickID.uuidString]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else { return nil }
+        return name
+    }
+
+    /// Persist the link-carried Click name for a pending Click (set at join time from
+    /// `JoinViewModel.linkClickName`). Patches only this Click's entry; others are untouched. A blank /
+    /// whitespace-only name is ignored (we never stash an empty stub). Idempotent in effect.
+    static func storePendingClickName(_ name: String, forClick clickID: UUID, defaults: UserDefaults = .standard) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var map = decodePendingClickNameMap(defaults) ?? [:]
+        map[clickID.uuidString] = trimmed
+        defaults.set(try? JSONEncoder().encode(map), forKey: pendingClickNamesKey)
+    }
+
+    /// Drop the stashed pending name for a Click — called once the Click resolves a real decrypted name
+    /// (admitted; the group key now serves the canonical name, so the local stash is redundant). A no-op
+    /// when there is nothing to drop.
+    static func clearPendingClickName(forClick clickID: UUID, defaults: UserDefaults = .standard) {
+        guard var map = decodePendingClickNameMap(defaults), map[clickID.uuidString] != nil else { return }
+        map[clickID.uuidString] = nil
+        defaults.set(try? JSONEncoder().encode(map), forKey: pendingClickNamesKey)
+    }
+
+    private static func decodePendingClickNameMap(_ defaults: UserDefaults) -> [String: String]? {
+        guard let data = defaults.data(forKey: pendingClickNamesKey),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else { return nil }
+        return decoded
+    }
+
     // MARK: - Local-roster import stamp (Slice 4 — the ONE-TIME legacy import)
 
     /// The set of accounts that have already run the one-time "bring my saved people into my Click"

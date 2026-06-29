@@ -160,6 +160,10 @@ final class OptInChildModel: ObservableObject {
     /// Accept skips the duplicate check and proceeds with the normal opt-in (the guardian has asserted
     /// it is a genuinely different child).
     private var duplicateOverridden = false
+    /// ITEM 3: the consent marker carried into `optInPerson` (`p_consent_ref`), captured from the first
+    /// `optInSelectedChild(consentRef:)` call and preserved across a duplicate-override re-entry so the
+    /// eventual write still records it. Reset on a new selection. `nil` for the legacy modal path.
+    private var lastConsentRef: String?
 
     /// - Parameters:
     ///   - targetClickID/Name: the Click the child is brought into.
@@ -208,6 +212,7 @@ final class OptInChildModel: ObservableObject {
         duplicateMatch = nil
         duplicateOverridden = false
         didRequestCoGuardian = false
+        lastConsentRef = nil
     }
 
     /// Run the cross-Click opt-in for the selected child. Before opting in, run the CLICK-SCOPED
@@ -219,10 +224,19 @@ final class OptInChildModel: ObservableObject {
     /// Fail-loud at every step; nothing partial is left that recognises the child until both the group
     /// wrap and the opt-in have landed. Idempotent enough to retry: a repeated `opt_in_person` returns the
     /// existing opt-in, and the `.group` wrap upserts in place.
-    func optInSelectedChild() async {
+    ///
+    /// ITEM 3: `consentRef` stamps the on-device consent marker the opt-in carries (`opt_in_person`'s
+    /// `p_consent_ref`) so the guardian's act of consent is recorded with the opt-in. The modal sheet
+    /// passed `nil` (its consent was the timed read-back gate); the new INLINE gated-consent toggle passes
+    /// a real marker when the guardian flips after checking the four statements. Defaults to `nil` so every
+    /// existing caller is unchanged.
+    func optInSelectedChild(consentRef: String? = nil) async {
         guard !isWorking, let child = selectedChild else { return }
         isWorking = true
         defer { isWorking = false }
+        // Carry the consent marker through any re-entry from the duplicate-override path so the eventual
+        // write still stamps it.
+        lastConsentRef = consentRef ?? lastConsentRef
 
         // #339: Click-scoped duplicate detection FIRST (unless the guardian already overrode it for this
         // selection by choosing "Different child"). A match surfaces the nudge and stops here — no opt-in
@@ -276,7 +290,8 @@ final class OptInChildModel: ObservableObject {
 
             // d. Opt the child in. Under migration 0053 this lands APPROVED immediately — no admin pre-
             //    approval. NO approve call (vestigial); the admin's lever is removal, not gatekeeping.
-            try await optInApi.optInPerson(clickID: targetClickID, personID: child.id, consentRef: nil)
+            //    ITEM 3: stamp the on-device consent marker (nil for the legacy modal path).
+            try await optInApi.optInPerson(clickID: targetClickID, personID: child.id, consentRef: lastConsentRef)
 
             // e. Done — and recognised NOW. The opt-in is approved on landing, so the wrapped child is in
             //    the Click's recognition roster immediately.

@@ -482,8 +482,16 @@ struct RosterListView: View {
     /// atomic enrolment this runs ONLY after the backend `enrol_person` succeeds (or, when not
     /// signed in, as the sole local-only write) — never optimistically before the server is known
     /// to have committed.
+    ///
+    /// ITEM 2: routes the write through the SHARED `RosterAuthority` (not `store.upsert` directly),
+    /// exactly as the #504 delete fix routed delete through it. `roster.upsert` forwards to the same
+    /// owned store (so recognition stays byte-identical — `model.store` IS `authority.store`) and then
+    /// re-reads the store to re-publish `roster.people`. Without this, a person enrolled mid-session
+    /// never appeared in the Clicks opt-in picker (which binds `RosterAuthority.people`) until a
+    /// restart re-seeded the publisher from disk. `reload()` still refreshes THIS view's local
+    /// `people` array + fires `onChange`.
     private func persistEnrolledPersonLocally(_ person: EnrolledPerson) {
-        try? store.upsert(person)
+        try? roster.upsert(person)
         reload()
     }
 

@@ -93,6 +93,31 @@ final class RosterAuthorityTests: XCTestCase {
         XCTAssertTrue(store.all().isEmpty)
     }
 
+    /// ITEM 2 — the "add" twin of the #504 delete-refresh test. Enrolment persists a person via
+    /// `RosterAuthority.upsert` (the enrolment site now routes through the shared authority instead of
+    /// `store.upsert` directly), so the just-enrolled person must appear in the published `people` AT ONCE
+    /// — which is exactly what the Clicks opt-in picker binds. Before the fix, enrolment wrote to the store
+    /// directly and the publisher never re-fired, so the picker stayed stale until a restart re-seeded it.
+    @MainActor
+    func test_enrol_viaUpsert_immediatelyRepublishesPeople() throws {
+        let store = tempStore()
+        let authority = RosterAuthority(store: store, tombstone: tombstone(), deleteApi: SpyDeletionApi())
+        XCTAssertTrue(authority.people.isEmpty, "precondition: no one enrolled yet")
+
+        // Enrol a brand-new person the way the enrolment site now does (through the shared authority).
+        let mila = person("Mila")
+        try authority.upsert(mila)
+
+        XCTAssertEqual(authority.people.map(\.name), ["Mila"],
+                       "the just-enrolled person appears in the published people at once (the picker source)")
+        XCTAssertEqual(store.all().map(\.id), [mila.id], "and it was forwarded to the one writer")
+
+        // A second enrol (e.g. enrolment's idempotent auto-save under one id) keeps a single, refreshed row.
+        try authority.upsert(EnrolledPerson(id: mila.id, name: "Mila R", captures: mila.captures))
+        XCTAssertEqual(authority.people.map(\.name), ["Mila R"], "a re-enrol under one id re-publishes in place")
+        XCTAssertEqual(authority.people.count, 1, "no duplicate row from the idempotent re-save")
+    }
+
     // MARK: - #473 rehydrate: persists rebuilt-capture people, NOT cloud-only rows
 
     @MainActor

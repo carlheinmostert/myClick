@@ -58,6 +58,9 @@ private final class FakeGuardianOptInApi: GuardianOptInApi, @unchecked Sendable 
     var result: Result<UUID, Error> = .success(UUID())
     private(set) var optedInClick: UUID?
     private(set) var optedInPerson: UUID?
+    /// ITEM 3 — the consent marker the opt-in carried (`p_consent_ref`), captured so a test can assert it
+    /// was stamped (or left nil for the legacy modal path).
+    private(set) var optedInConsentRef: String?
 
     init(log: CrossClickCallLog) { self.log = log }
 
@@ -65,6 +68,7 @@ private final class FakeGuardianOptInApi: GuardianOptInApi, @unchecked Sendable 
         log.append(.optIn)
         optedInClick = clickID
         optedInPerson = personID
+        optedInConsentRef = consentRef
         return try result.get()
     }
 }
@@ -268,6 +272,56 @@ final class OptInChildModelTests: XCTestCase {
         XCTAssertEqual(log.calls, [.heldKey, .recover, .wrap, .optIn])
         XCTAssertFalse(model.didOptIn)
         XCTAssertNotNil(model.failure)
+    }
+
+    // MARK: - ITEM 3: the inline gated-consent toggle stamps the consent marker
+
+    /// The new inline toggle passes a consent marker to `optInSelectedChild(consentRef:)`, which must reach
+    /// `opt_in_person`'s `p_consent_ref`. The legacy modal path passed nil; this proves the marker is
+    /// carried end-to-end so the guardian's act of consent is recorded with the opt-in.
+    func test_optIn_withConsentRef_stampsItOnTheOptIn() async {
+        let log = CrossClickCallLog()
+        let crypto = FakeCrossClickCrypto(log: log, heldKey: heldVersion())
+        let api = FakeGuardianOptInApi(log: log)
+        let model = makeModel(log: log, crypto: crypto, api: api, source: UUID(), children: [makeChild()])
+
+        await model.optInSelectedChild(consentRef: "inline-consent-v1:2026-06-29T00:00:00Z")
+
+        XCTAssertTrue(model.didOptIn)
+        XCTAssertEqual(api.optedInConsentRef, "inline-consent-v1:2026-06-29T00:00:00Z",
+                       "the inline consent marker is stamped on opt_in_person's consent_ref")
+    }
+
+    /// The legacy (no-arg) path still passes nil — the default keeps every existing caller unchanged.
+    func test_optIn_withoutConsentRef_stampsNil() async {
+        let log = CrossClickCallLog()
+        let crypto = FakeCrossClickCrypto(log: log, heldKey: heldVersion())
+        let api = FakeGuardianOptInApi(log: log)
+        let model = makeModel(log: log, crypto: crypto, api: api, source: UUID(), children: [makeChild()])
+
+        await model.optInSelectedChild()
+
+        XCTAssertTrue(model.didOptIn)
+        XCTAssertNil(api.optedInConsentRef, "the default path stamps no consent ref (unchanged behaviour)")
+    }
+
+    /// The consent marker survives the duplicate-override re-entry: a guardian who consents, hits the #339
+    /// nudge, then chooses "Different child" still records the consent on the eventual opt-in.
+    func test_optIn_consentRef_survivesDuplicateOverride() async {
+        let log = CrossClickCallLog()
+        let crypto = FakeCrossClickCrypto(log: log, heldKey: heldVersion())
+        let api = FakeGuardianOptInApi(log: log)
+        let dup = FakeDuplicateCheck(result: .success(makeMatch()))
+        let model = makeModel(log: log, crypto: crypto, api: api, source: UUID(),
+                              children: [makeChild()], duplicateCheck: dup)
+
+        await model.optInSelectedChild(consentRef: "inline-consent-v1:marker")  // surfaces the nudge
+        XCTAssertNotNil(model.duplicateMatch)
+        await model.proceedAsDifferentChild()                                    // re-enters opt-in
+
+        XCTAssertTrue(model.didOptIn)
+        XCTAssertEqual(api.optedInConsentRef, "inline-consent-v1:marker",
+                       "the consent marker captured before the nudge is preserved across the override")
     }
 
     // MARK: - Selection
