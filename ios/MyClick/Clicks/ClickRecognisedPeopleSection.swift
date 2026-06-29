@@ -616,33 +616,46 @@ struct ClickDependentDetailView: View {
 
     var body: some View {
         List {
-            // SWITCH 1 — Recognise. A leading `faceid` icon (accent) reinforces it; the full category-aware
-            // description sits under the title. Own dependent = editable; admin-on-another = read-only.
+            // SWITCH 1 — Recognise. ONE card (founder layout): title + description at the TOP, then — only
+            // while not-yet-opted-in — the four consent checkboxes that ARM the flip, then the switch at the
+            // BOTTOM with a simple "Opt-In" label. Once opted in (recognised) the checklist COLLAPSES,
+            // leaving just the description + the bottom toggle (a free off/on switch). A leading `faceid`
+            // icon (accent) heads the card. Own dependent = editable; admin-on-another = read-only.
             Section {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: "faceid")
-                        .font(.title3)
-                        .foregroundStyle(Color.accentColor)
-                        .frame(width: 26)
-                    Toggle(isOn: switch1Binding) {
+                VStack(alignment: .leading, spacing: 14) {
+                    // 1 — TITLE + DESCRIPTION at the top of the card (the On/Off explanation).
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: "faceid")
+                            .font(.title3)
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 26)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(switch1Title).font(.callout.weight(.medium))
                                 // Dim the title while the toggle is still gated (not-yet-consented), so the
-                                // disabled switch reads as "confirm first", not broken.
+                                // disabled switch below reads as "confirm first", not broken.
                                 .foregroundStyle(switch1Armed || recognised || !isOwn ? .primary : .secondary)
                             Text(switch1Detail).font(.caption).foregroundStyle(.secondary)
                         }
+                    }
+
+                    // 2 — the four consent checkboxes, INSIDE the card, below the description. Shown ONLY for
+                    // a not-yet-opted-in own dependent (arms the switch); COLLAPSES once opted in.
+                    if showsConsentChecklist {
+                        consentChecklist
+                    }
+
+                    // 3 — the switch at the BOTTOM of the card, with a simple "Opt-In" label.
+                    Divider().opacity(0.4)
+                    Toggle(isOn: switch1Binding) {
+                        Text("Opt-In")
+                            .font(.callout.weight(.medium))
+                            // Match the gated/dimmed treatment so a disabled control reads as "confirm first".
+                            .foregroundStyle(switch1Armed || recognised || !isOwn ? .primary : .secondary)
                     }
                     // ITEM 3: an own, not-yet-recognised dependent's toggle ARMS only once all four consent
                     // boxes are checked. A recognised dependent's toggle is a FREE off/on switch (no re-
                     // consent). A non-own / inactive / model-less case stays disabled as before.
                     .disabled(!switch1Enabled)
-                }
-            } footer: {
-                // ITEM 3 — the inline consent checklist (own + not-yet-recognised + can opt in). Shown
-                // UNDER the dimmed switch (not hidden behind a dead control), with a quiet header.
-                if showsConsentChecklist {
-                    consentChecklist
                 }
             }
             .cardSurface()
