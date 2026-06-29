@@ -68,6 +68,51 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertNil(vm.viewTimes[id], "a retracted photo's ViewTime is dropped from the heatmap source")
     }
 
+    // MARK: Item 2 — the per-photo live ViewTime label (one decimal + "s")
+
+    func test_viewTimeLabel_formatsOneDecimalWithSuffix() async throws {
+        let click = UUID()
+        let a = UUID(), b = UUID()
+        let cache = try makeCache()
+        try cache.store(blobID: a, displayJPEG: bytes(0x21), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        try cache.store(blobID: b, displayJPEG: bytes(0x22), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        try cache.addViewTime(a, delta: 12.36)   // rounds to 12.4
+        // b stays at 0.
+        let api = CountingFakeRelay(entries: [entry(a, click: click, at: Date()), entry(b, click: click, at: Date())])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        XCTAssertEqual(vm.viewTimeLabel(a), "12.4s", "one decimal + s suffix, rounded")
+        XCTAssertEqual(vm.viewTimeLabel(b), "0.0s", "a never-viewed photo reads 0.0s")
+        XCTAssertEqual(vm.viewTimeSeconds(a), 12.36, accuracy: 1e-9, "the raw seconds are the Spine's number")
+    }
+
+    // MARK: Item 4 — dev-only resetAllViewTimes zeroes disk + the published map (Spine goes black)
+
+    func test_resetAllViewTimes_zeroesPublishedMapAndDisk() async throws {
+        let click = UUID()
+        let a = UUID(), b = UUID()
+        let cache = try makeCache()
+        try cache.store(blobID: a, displayJPEG: bytes(0x31), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        try cache.store(blobID: b, displayJPEG: bytes(0x32), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        try cache.addViewTime(a, delta: 9)
+        try cache.addViewTime(b, delta: 4)
+        let api = CountingFakeRelay(entries: [entry(a, click: click, at: Date()), entry(b, click: click, at: Date())])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        XCTAssertEqual(vm.viewTimePeak, 9, "precondition: the heatmap has attention before reset")
+
+        let zeroed = try vm.resetAllViewTimes()
+        XCTAssertEqual(zeroed, 2, "both viewed photos were zeroed")
+        // Published map empty => the Spine is all black.
+        XCTAssertTrue(vm.viewTimes.isEmpty, "the published heatmap source is cleared")
+        XCTAssertEqual(vm.viewTimePeak, 0, "peak is 0 — the whole strip goes black")
+        XCTAssertEqual(vm.viewTimeLabel(a), "0.0s", "the per-photo label reads 0.0s after reset")
+        // Disk is zeroed too (not just the in-memory projection): a fresh refresh stays at 0.
+        vm.refreshViewTimes()
+        XCTAssertEqual(vm.viewTimeSeconds(a), 0, "disk ViewTime is zeroed — a refresh does not resurrect it")
+        XCTAssertEqual(cache.viewTime(a), 0, "the on-disk sidecar is zeroed in place (not shredded)")
+    }
+
     // MARK: Slice D — zoom-aware spineMarks + bucket averaging (§2.4)
 
     func test_spineMarks_atFeedLevel_arePerPhoto() async throws {

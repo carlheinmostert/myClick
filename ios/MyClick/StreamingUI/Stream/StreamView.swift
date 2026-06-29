@@ -59,7 +59,12 @@ struct StreamView: View {
                     TimelineSpine(model: model,
                                   scrollFraction: $scrollFraction,
                                   thumbHeightFraction: $thumbHeightFraction,
-                                  isDragging: $isDraggingThumb)
+                                  isDragging: $isDraggingThumb,
+                                  // DEV-ONLY (Item 4): a secret double-tap on the scrubber thumb zeroes ALL
+                                  // ViewTime so the heatmap can be re-tested from black. `#if DEBUG` so the
+                                  // closure is nil on the production (Release / App Store / TestFlight) build —
+                                  // the gesture is then never even attached (see SecretResetGesture).
+                                  onSecretReset: secretViewTimeReset)
                         .frame(width: StreamingTheme.Metrics.spineWidth)
                     feed
                 }
@@ -210,6 +215,12 @@ struct StreamView: View {
                 })
             }
             .coordinateSpace(name: "streamFeed")
+            // PULL-TO-REFRESH (Item 3) — drag the feed down past the top to re-pull the Stream (the same pull
+            // as a reload). `.refreshable` is the native ScrollView top-overscroll gesture: it composes with
+            // the feed's own vertical scroll + the pinch zoom and with the Spine thumb's DragGesture (which
+            // lives on a SIBLING view, not this ScrollView), so none starves another. Fail-loud lives in
+            // `model.refresh()` (a status flash on error — no silent swallow).
+            .refreshable { await model.refresh() }
             // Measure the VIEWPORT height (for the viewport-proportional thumb).
             .background(GeometryReader { g in
                 Color.clear.preference(key: FeedViewportHeightKey.self, value: g.size.height)
@@ -244,6 +255,27 @@ struct StreamView: View {
                 scrollFeed(to: frac, proxy: proxy)
             }
         }
+    }
+
+    /// DEV-ONLY (Item 4): the secret-reset closure handed to the Spine's double-tap. `#if DEBUG` returns a
+    /// real closure (zero all ViewTime, fail-loud via a status flash); the Release build returns `nil`, so the
+    /// Spine never even attaches the double-tap gesture (defence in depth on the build gate).
+    private var secretViewTimeReset: (() -> Void)? {
+        #if DEBUG
+        return {
+            do {
+                let n = try model.resetAllViewTimes()
+                model.flash("ViewTime reset — \(n) photo\(n == 1 ? "" : "s") back to 0")
+                Haptics.tap()
+            } catch {
+                // FAIL-LOUD (no silent fallbacks): a partial / failed disk zero surfaces.
+                model.flash("ViewTime reset failed")
+                Haptics.cutTear()
+            }
+        }
+        #else
+        return nil
+        #endif
     }
 
     /// The viewport-proportional thumb height (ADR-0022 §2.5): `viewport / content`, clamped. 1.0 when
@@ -442,6 +474,16 @@ private struct BigPhotoRow: View {
                         .padding(.horizontal, 6).padding(.vertical, 1)
                         .background(Capsule().fill(Color.black.opacity(0.4))
                             .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
+                    // LIVE VIEWTIME READOUT (Item 2) — the photo's current ViewTime in seconds (persisted +
+                    // live accumulator, the same number the Spine heatmap uses), incrementing ~1 Hz while you
+                    // dwell. Matches the source-Click label's font + capsule treatment, placed right beside it.
+                    // ON-DEVICE ONLY (ADR-0022 §3) — it never leaves the device.
+                    Text(model.viewTimeLabel(entry.id)).font(.system(size: 10))
+                        .monospacedDigit()
+                        .padding(.horizontal, 6).padding(.vertical, 1)
+                        .background(Capsule().fill(Color.black.opacity(0.4))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
+                        .accessibilityIdentifier("stream-viewtime-\(entry.id.uuidString.prefix(4))")
                     if model.readState.isDownloaded(entry.id) {
                         Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
                             .foregroundStyle(.white)

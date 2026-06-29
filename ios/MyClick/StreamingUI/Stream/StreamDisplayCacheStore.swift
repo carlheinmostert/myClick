@@ -160,6 +160,23 @@ final class StreamDisplayCacheStore {
         return out
     }
 
+    /// DEV-ONLY (Item 4): zero EVERY cached record's persisted ViewTime in place so the user can re-test the
+    /// heatmap from black repeatedly. For each decodable sidecar, set `viewTime = 0` and re-seal via the SAME
+    /// journal path `addViewTime` uses (no shred, no display-byte change, no version/expiry/recency change) —
+    /// so a reset photo is byte-identical except its ViewTime field. Returns the count of records zeroed.
+    /// ON-DEVICE ONLY: it re-seals sidecars in place; no server write, ever. Throws on a true I/O/crypto error
+    /// (fail-loud) — a partial reset surfaces rather than silently leaving stale ViewTime.
+    @discardableResult
+    func resetAllViewTimes() throws -> Int {
+        var zeroed = 0
+        for var record in try loadRecords() where record.viewTime != 0 {
+            record.viewTime = 0
+            try journal.upsert(record)
+            zeroed += 1
+        }
+        return zeroed
+    }
+
     /// ADD `delta` seconds of ViewTime onto `blobID`'s persisted total — the periodic flush from the
     /// in-memory ViewTime accumulator (ADR-0022 §2.6). Idempotent-by-accumulation: each flush ADDS the
     /// seconds accrued since the last flush, never overwrites. A `delta <= 0` is a no-op. A blob with no

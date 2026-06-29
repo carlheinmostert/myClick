@@ -86,6 +86,12 @@ struct TimelineSpine: View {
     /// SETS this true on drag, false on end). True only while the finger is down on the thumb.
     @Binding var isDragging: Bool
 
+    /// DEV-ONLY (Item 4): the secret "zero all ViewTime" action, fired by a DOUBLE-TAP on the scrubber thumb.
+    /// The view passes a closure (build-gated to DEBUG at the call site) that resets ViewTime so the heatmap
+    /// can be re-tested from black. `nil` on the production build, where the gesture is NOT even attached —
+    /// the double-tap then does nothing at all (defence in depth alongside the `#if DEBUG` call site).
+    var onSecretReset: (() -> Void)? = nil
+
     var body: some View {
         GeometryReader { geo in
             let H = geo.size.height
@@ -133,6 +139,13 @@ struct TimelineSpine: View {
                             }
                             .onEnded { _ in isDragging = false }
                     )
+                    // DEV-ONLY (Item 4): the secret double-tap reset. A `TapGesture(count: 2)` recognises ONLY
+                    // a discrete double-tap and never a continuous drag, and `.highPriorityGesture` lets it win
+                    // a genuine double-tap without starving the DragGesture above for scrubbing (the
+                    // SwiftUI drag-starvation class — drag stays the dominant continuous gesture; the tap only
+                    // fires on a clean double). Attached ONLY when `onSecretReset` is non-nil, i.e. the DEBUG
+                    // call site — on the production build the gesture is entirely absent.
+                    .modifier(SecretResetGesture(onSecretReset: onSecretReset))
                     .accessibilityIdentifier("stream-spine-scrubber")
             }
         }
@@ -191,5 +204,24 @@ struct TimelineSpine: View {
             if d != last { out.append(i); last = d }
         }
         return out
+    }
+}
+
+// MARK: - SecretResetGesture (Item 4) — DEV-ONLY double-tap-to-zero-ViewTime on the scrubber thumb
+//
+// Attaches a high-priority double-tap to the thumb ONLY when a reset closure is supplied (the DEBUG call
+// site). When `onSecretReset` is nil — the production build, where `StreamView` passes nil — it attaches
+// NOTHING, so the double-tap has no effect at all (defence in depth on top of the `#if DEBUG` gate). The
+// `count: 2` tap recognises only a discrete double-tap and never a drag, and `.highPriorityGesture` lets it
+// win a clean double-tap without starving the thumb's continuous scrub DragGesture.
+private struct SecretResetGesture: ViewModifier {
+    let onSecretReset: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let onSecretReset {
+            content.highPriorityGesture(TapGesture(count: 2).onEnded { onSecretReset() })
+        } else {
+            content
+        }
     }
 }

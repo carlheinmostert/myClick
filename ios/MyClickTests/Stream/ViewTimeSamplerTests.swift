@@ -99,6 +99,46 @@ final class ViewTimeSamplerTests: XCTestCase {
         XCTAssertGreaterThan(box.flushed[a] ?? 0, 0, "the pause flushed the pending accumulator")
     }
 
+    // MARK: Item 1 — live repaint: onTick fires every ACCRUING tick, decoupled from the periodic flush
+
+    func test_onTick_firesEveryAccruingTick_notEveryFlush() async throws {
+        let a = id()
+        let box = Box()
+        var tickCount = 0
+        // flushEvery very high so almost no flush happens during the run — the onTick count must still climb
+        // every tick (the live-repaint decoupling: repaint per tick, persist per flushEvery).
+        let sampler = ViewTimeSampler(tickInterval: 0.02, flushEvery: 10_000,
+                                      areaShares: { [ViewTimeAreaShare(blobID: a, share: 1.0)] },
+                                      flush: { deltas in
+                                          box.flushCount += 1
+                                          for (k, v) in deltas { box.flushed[k, default: 0] += v }
+                                      },
+                                      onTick: { tickCount += 1 })
+        sampler.setStreamOnScreen(true); sampler.setAppActive(true); sampler.setDeviceUnlocked(true)
+        try await Task.sleep(nanoseconds: 220_000_000)   // ~11 ticks eligible
+        sampler.setStreamOnScreen(false)
+        XCTAssertGreaterThan(tickCount, 3, "onTick fired on multiple ticks (live repaint each ~1 Hz tick)")
+        XCTAssertGreaterThan(tickCount, box.flushCount,
+                             "repaint (onTick) is more frequent than persist (flush) — decoupled cadences")
+    }
+
+    func test_onTick_doesNotFireWhilePaused() async throws {
+        let a = id()
+        let box = Box()
+        var tickCount = 0
+        let sampler = ViewTimeSampler(tickInterval: 0.02, flushEvery: 3,
+                                      areaShares: { [ViewTimeAreaShare(blobID: a, share: 1.0)] },
+                                      flush: { deltas in
+                                          box.flushCount += 1
+                                          for (k, v) in deltas { box.flushed[k, default: 0] += v }
+                                      },
+                                      onTick: { tickCount += 1 })
+        // Only two gates up — no tick should fire (no accrual, no repaint).
+        sampler.setStreamOnScreen(true); sampler.setAppActive(true)
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(tickCount, 0, "onTick does not fire while a gate is down")
+    }
+
     /// A reference box the flush closure writes into (the sampler is @MainActor so this is single-threaded).
     @MainActor private final class Box {
         var flushCount = 0

@@ -261,10 +261,37 @@ final class StreamViewModel: ObservableObject {
         viewTimes = merged
     }
 
+    /// DEV-ONLY (Item 4 — secret double-tap reset on the scrubber thumb): zero ALL ViewTime so the heatmap can
+    /// be re-tested from black repeatedly. Order matters: (1) ZERO the on-disk sidecars, (2) DROP the sampler's
+    /// in-memory accumulator WITHOUT flushing (so a pending flush can't re-add the seconds we just discarded),
+    /// (3) clear the published `viewTimes` so the Spine goes black and every per-photo label reads `0.0s`
+    /// immediately. ON-DEVICE ONLY. A no-op (returns 0) when there is no display cache (the mock path).
+    /// Fail-loud: a failed disk zero propagates so the caller can surface it (no silent fallbacks).
+    @discardableResult
+    func resetAllViewTimes() throws -> Int {
+        guard let displayCache else { return 0 }
+        let zeroed = try displayCache.resetAllViewTimes()
+        viewTimeSampler?.clearAccumulator()
+        viewTimes = [:]
+        return zeroed
+    }
+
     /// The stream's PEAK ViewTime — the single most-viewed photo's seconds (ADR-0022 §2.3 relative scale).
     /// The heatmap maps this to full blue and scales every other photo against it. `0` when nothing has been
     /// viewed yet (the whole strip is then black, which is correct).
     var viewTimePeak: Double { viewTimes.values.max() ?? 0 }
+
+    /// One photo's CURRENT ViewTime in seconds — the SAME number the Spine projects: the persisted seconds
+    /// plus the live in-memory accumulator (because `refreshViewTimes` folds the accumulator into `viewTimes`
+    /// every tick, Item 1). Drives the per-photo live readout label (Item 2). `0` for a never-viewed photo.
+    /// ON-DEVICE ONLY — `viewTimes` never leaves the device (ADR-0022 §3).
+    func viewTimeSeconds(_ id: BlobID) -> Double { viewTimes[id] ?? 0 }
+
+    /// The per-photo ViewTime readout (Item 2): one decimal + an `s` suffix, e.g. `12.4s`. Increments live
+    /// while you dwell (it reads `viewTimeSeconds`, which the ~1 Hz live repaint keeps current).
+    func viewTimeLabel(_ id: BlobID) -> String {
+        String(format: "%.1fs", viewTimeSeconds(id))
+    }
 
     /// One mark on the Timeline Spine: an entry (or the FIRST entry of a zoomed-out bucket) plus the ViewTime
     /// the heatmap should render for it. At the feed level that ViewTime is the photo's own; at a zoomed-out
@@ -357,7 +384,11 @@ final class StreamViewModel: ObservableObject {
                     guard let self else { return }
                     for (id, secs) in deltas { try displayCache.addViewTime(id, delta: secs) }
                     self.refreshViewTimes()
-                })
+                },
+                // LIVE REPAINT (Item 1): every ~1 Hz accruing tick re-merges the in-memory accumulator into
+                // the published `viewTimes` so the Spine heatmap AND the per-photo ViewTime labels increment
+                // live while you dwell — decoupled from the ~10 s disk flush (battery: no disk write here).
+                onTick: { [weak self] in self?.refreshViewTimes() })
         }
     }
 
@@ -365,6 +396,29 @@ final class StreamViewModel: ObservableObject {
         clicks = (try? await api.subscribedClicks()) ?? []
         await reload()
         loadedOnce = true
+    }
+
+    /// PULL-TO-REFRESH (Item 3) — the same Stream pull a reload runs, driven by the feed's drag-down. Unlike
+    /// the silent `reload()` (which `try?`-swallows a transient list failure during normal surface re-mounts),
+    /// this surfaces a FAILED pull LOUDLY (a status flash — no silent swallow), because a deliberate
+    /// pull-to-refresh that fetched nothing must tell the user, not look like a successful empty refresh. It
+    /// re-resolves Clicks if they are missing (a prior failure) and then reloads the entry list + heatmap.
+    /// Real-time push is the eventual replacement; this is the stop-gap manual pull (#508 follow-on).
+    func refresh() async {
+        do {
+            if clicks.isEmpty { clicks = try await api.subscribedClicks() }
+            // The list pull itself — fail loud if it throws (the deliberate-pull contract).
+            let raw = try await api.listAllStreams(side: side)
+            entries = raw
+            // Reuse the full reconcile / entitlement / heatmap-refresh path so a manual pull behaves exactly
+            // like an automatic reload once the fetch succeeded.
+            await reload()
+            Haptics.tap()
+        } catch {
+            // FAIL-LOUD (no silent fallbacks): a deliberate pull that could not fetch tells the user.
+            flash("Couldn't refresh — \(describeDownloadError(error))")
+            Haptics.cutTear()
+        }
     }
 
     /// IDEMPOTENT entry for the view's `.task` (Task A). The FIRST mount runs the full `load()` (list +

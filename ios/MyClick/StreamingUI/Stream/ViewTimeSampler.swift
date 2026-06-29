@@ -94,6 +94,14 @@ final class ViewTimeSampler {
     /// flushed cleanly, so a failed flush is retried on the next one (no lost seconds, no double-count).
     private let flush: ([BlobID: Double]) throws -> Void
 
+    /// The LIVE-REPAINT hook (Item 1). Fired EVERY accrued tick (~1 Hz), AFTER the tick folds its deltas into
+    /// the in-memory accumulator and INDEPENDENTLY of the periodic disk flush. The view-model uses it to
+    /// re-merge the accumulator into the published `viewTimes` each second, so the heatmap + the per-photo
+    /// labels update live while you dwell — WITHOUT touching disk (persistence stays on the `flushEvery`
+    /// cadence; this is a pure in-memory→published repaint). Non-throwing: a repaint is best-effort UI and
+    /// must never disturb accrual. `nil` = no live repaint (the default, and the mock/test path).
+    private let onTick: (() -> Void)?
+
     /// The IN-MEMORY accumulator: seconds accrued since the last successful flush, per photo. Periodically
     /// drained into the on-device store. Never crosses a server boundary.
     private(set) var accumulator: [BlobID: Double] = [:]
@@ -111,11 +119,13 @@ final class ViewTimeSampler {
     init(tickInterval: TimeInterval = ViewTimeSampler.defaultTickInterval,
          flushEvery: Int = ViewTimeSampler.defaultFlushEvery,
          areaShares: @escaping () -> [ViewTimeAreaShare],
-         flush: @escaping ([BlobID: Double]) throws -> Void) {
+         flush: @escaping ([BlobID: Double]) throws -> Void,
+         onTick: (() -> Void)? = nil) {
         self.tickInterval = tickInterval
         self.flushEvery = max(1, flushEvery)
         self.areaShares = areaShares
         self.flush = flush
+        self.onTick = onTick
     }
 
     // MARK: Gate updates (the view + app drive these)
@@ -173,6 +183,10 @@ final class ViewTimeSampler {
         let deltas = ViewTimeAccrual.perPhotoSeconds(elapsed: bounded, shares: areaShares())
         guard !deltas.isEmpty else { return }
         for (id, secs) in deltas { accumulator[id, default: 0] += secs }
+        // LIVE REPAINT (Item 1): re-merge the in-memory accumulator into the published heatmap EVERY tick,
+        // decoupled from the disk flush below. Fires only on an ACCRUING tick (deltas non-empty), so a static
+        // / off-screen view does not repaint needlessly. This is in-memory only — no disk write here.
+        onTick?()
         ticksSinceFlush += 1
         if ticksSinceFlush >= flushEvery { flushNow() }
     }
@@ -198,6 +212,17 @@ final class ViewTimeSampler {
         } catch {
             Self.log.error("ViewTime flush failed (retried next flush): \(String(describing: error), privacy: .public)")
         }
+    }
+
+    /// DEV-ONLY (Item 4): drop every accrued-but-not-yet-flushed second from the in-memory accumulator and
+    /// reset the flush counter, WITHOUT flushing (the caller has already zeroed the on-disk store, so flushing
+    /// would re-add seconds we are deliberately discarding). The elapsed clock is re-anchored to now so the
+    /// NEXT eligible tick does not back-fill the gap. Used by the secret double-tap reset; never on the
+    /// production path.
+    func clearAccumulator() {
+        accumulator.removeAll()
+        ticksSinceFlush = 0
+        if timer != nil { lastTickAt = Date() }   // re-anchor so the next tick measures from now, not the past
     }
 
     deinit { timer?.cancel() }

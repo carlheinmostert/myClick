@@ -126,6 +126,37 @@ final class DisplayCacheViewTimeTests: XCTestCase {
         XCTAssertEqual(store.viewTime(id), 0, "an expired entry's ViewTime is shredded with it")
     }
 
+    // MARK: Item 4 — dev-only resetAllViewTimes zeroes every record in place (no shred, bytes intact)
+
+    func test_resetAllViewTimes_zeroesEveryRecord_keepingDisplayBytes() throws {
+        let store = try makeStore()
+        let a = UUID(), b = UUID(), c = UUID()
+        let payloadA = bytes(0x11, 96)
+        try store.store(blobID: a, displayJPEG: payloadA, expiresAt: nil, version: 5)
+        try store.store(blobID: b, displayJPEG: bytes(0x12), expiresAt: nil, version: 0)
+        try store.store(blobID: c, displayJPEG: bytes(0x13), expiresAt: nil, version: 0)
+        try store.addViewTime(a, delta: 8)
+        try store.addViewTime(b, delta: 3)
+        // c stays at 0 — it must NOT be counted as zeroed (only non-zero records are touched).
+
+        let zeroed = try store.resetAllViewTimes()
+        XCTAssertEqual(zeroed, 2, "only the two records with non-zero ViewTime were zeroed")
+        XCTAssertEqual(store.viewTime(a), 0)
+        XCTAssertEqual(store.viewTime(b), 0)
+        XCTAssertEqual(store.viewTime(c), 0)
+        // The display bytes + version fingerprint are untouched — reset is ViewTime-only.
+        XCTAssertEqual(try store.read(a), payloadA, "reset leaves the display bytes byte-identical")
+        XCTAssertTrue(store.has(a, version: 5), "reset leaves the version fingerprint intact")
+        // The records still exist (NOT shredded) — both files remain on disk.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: metaURL(a).path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: displayURL(a).path))
+    }
+
+    func test_resetAllViewTimes_emptyCache_returnsZero() throws {
+        let store = try makeStore()
+        XCTAssertEqual(try store.resetAllViewTimes(), 0, "an empty cache zeroes nothing")
+    }
+
     // MARK: backward-compat — a sidecar written WITHOUT the field decodes as 0
 
     func test_oldSidecarWithoutViewTime_decodesAsZero() throws {
