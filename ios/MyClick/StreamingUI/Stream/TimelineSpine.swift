@@ -130,6 +130,27 @@ enum TimelineSpineGeometry {
     /// re-arms the timer — but expressed as a named predicate so the reveal policy lives in one tested place
     /// rather than scattered across the gesture/scroll closures.
     static func revealOnSignal() -> Bool { true }
+
+    // MARK: - Tap-to-jump (Item 6 — tap a cold spot on the EXPANDED spine to scroll the feed there)
+
+    /// Map a TAP's y within the spine to a scroll fraction (0 = top/Now, 1 = bottom/oldest), over the SAME
+    /// scrollable track the thumb travels (`trackHeight - 2*topInset`, matching `markLayout`'s usable band).
+    /// Clamped to `[0, 1]`. A non-positive track yields 0 (top). Used by the expanded spine's track-tap to jump
+    /// the feed via the existing `scrollFeed(to:)` path, so it works at every zoom (feed photo anchors AND
+    /// zoomed-out cluster-head anchors).
+    static func fractionForTap(y: CGFloat, trackHeight: CGFloat, topInset: CGFloat) -> CGFloat {
+        let usable = trackHeight - 2 * topInset
+        guard usable > 0 else { return 0 }
+        return max(0, min(1, (y - topInset) / usable))
+    }
+
+    /// Whether a tap at `y` falls on the grabbable THUMB HANDLE rather than a cold spot on the track. The handle
+    /// spans `[handleTop, handleTop + handleHeight]`. A tap on the handle must be left to the thumb's own
+    /// drag-to-scrub / dev double-tap gestures (gesture arbitration — the track-tap excludes the handle's hit
+    /// area so it never steals those). A small `slop` pads the handle so a near-miss still favours the handle.
+    static func tapHitsHandle(y: CGFloat, handleTop: CGFloat, handleHeight: CGFloat, slop: CGFloat = 6) -> Bool {
+        y >= (handleTop - slop) && y <= (handleTop + handleHeight + slop)
+    }
 }
 
 struct TimelineSpine: View {
@@ -156,16 +177,100 @@ struct TimelineSpine: View {
     /// the measured heights win and this is unused. The Stream view passes the feed column's width.
     var feedWidth: CGFloat = 0
 
+    /// COLLAPSED SLIVER mode (4-refine). When true the spine renders as a slim, always-visible strip: a faint
+    /// COMPRESSED heatmap (the same marks, squeezed into ~`sliverWidth`) plus a small position tick — no
+    /// grabbable thumb, no day ticks, no gestures (those belong to the expanded spine). When false the full
+    /// ~spineWidth spine renders. The Stream view animates the width + opacity between the two.
+    var collapsed: Bool = false
+
+    /// The collapsed-sliver width in points (4-refine tunable). Slim enough to barely occlude the full-width
+    /// photo under it.
+    var sliverWidth: CGFloat = 5
+
+    /// TAP-TO-JUMP (Item 6) — called when the user taps a COLD SPOT on the EXPANDED spine's track (anywhere that
+    /// is NOT the grabbable thumb handle). The argument is the tapped scroll fraction (0 = top/Now, 1 =
+    /// bottom/oldest); the Stream view animates the feed to it via the existing `scrollFeed(to:)` path so it
+    /// works at every zoom. `nil` ⇒ no track-tap attached (e.g. when collapsed, the Stream view passes nil).
+    var onTrackJump: ((CGFloat) -> Void)? = nil
+
     var body: some View {
+        if collapsed { sliverBody } else { expandedBody }
+    }
+
+    // MARK: Collapsed sliver (4-refine) — always-visible compressed heatmap + position tick
+
+    /// The slim always-present sliver: the SAME marks compressed into `sliverWidth`, plus a faint tick at the
+    /// current scroll position. Frosted, barely occluding, no gestures (the Stream view's edge-reveal + scroll
+    /// signals expand it). The heatmap colour/curve is untouched — only the width compresses.
+    private var sliverBody: some View {
+        GeometryReader { geo in
+            let H = geo.size.height
+            let marks = model.spineMarks
+            let peak = model.spinePeak
+            ZStack(alignment: .top) {
+                StreamingTheme.Palette.panel.opacity(0.35)
+
+                if !marks.isEmpty {
+                    let layout = TimelineSpineGeometry.markLayout(
+                        weights: model.spineMarkWeights(feedWidth: feedWidth), trackHeight: H, topInset: 8)
+                    ForEach(Array(marks.enumerated()), id: \.element.id) { (i, m) in
+                        // The compressed mark: same colour, full sliver width, the block's proportional height.
+                        Rectangle()
+                            .fill(markColor(for: m, peak: peak))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: max(1.5, layout[i].height - 1))
+                            .offset(y: layout[i].y)
+                    }
+                }
+
+                // A small position tick at the current scroll fraction, over the same usable track band the
+                // marks + the expanded thumb use, so the sliver still shows roughly where you are.
+                let usable = max(0, H - 16)
+                Rectangle()
+                    .fill(StreamingTheme.Palette.lit)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 2)
+                    .offset(y: 8 + scrollFraction * usable - 1)
+                    .shadow(color: .white.opacity(0.25), radius: 2)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+        }
+        .accessibilityIdentifier("stream-spine-sliver")
+    }
+
+    // MARK: Expanded spine (Item 4 + Item 6) — full heatmap, day ticks, grabbable thumb, tap-to-jump track
+
+    private var expandedBody: some View {
         GeometryReader { geo in
             let H = geo.size.height
             // The marks the Spine projects (§2.4): per-photo at the feed level, one-per-bucket (AVERAGE
             // ViewTime) when zoomed out. `spinePeak` is the relative-scale peak across exactly these marks.
             let marks = model.spineMarks
             let peak = model.spinePeak
+            // The draggable scrubber's geometry, computed up front so the track-tap can EXCLUDE the handle's hit
+            // area (Item 6 gesture arbitration — a track-tap must not steal the thumb's drag-to-scrub or the dev
+            // double-tap reset). `track`/`handleH`/`travel` mirror the thumb's own layout below exactly.
+            let track = max(1, H - 16)
+            let handleH = max(28, min(track, thumbHeightFraction * track))
+            let travel = max(0, track - handleH)
+            let handleTop = 8 + scrollFraction * travel
             ZStack(alignment: .top) {
                 StreamingTheme.Palette.panel.opacity(0.4)
                     .overlay(Rectangle().fill(StreamingTheme.Palette.hairline2).frame(width: 1), alignment: .trailing)
+                    // TAP-TO-JUMP TRACK (Item 6) — a single tap on the spine BACKGROUND (the track) jumps the
+                    // feed to that vertical fraction, but ONLY when the tap misses the thumb handle. The handle
+                    // carries its own DragGesture (scrub) + double-tap (dev reset); this background tap is a
+                    // SEPARATE, lower layer in the ZStack, so the handle (drawn above) naturally wins a tap on
+                    // itself, and the explicit `tapHitsHandle` guard is a second backstop against the slop band.
+                    .contentShape(Rectangle())
+                    .onTapGesture { location in
+                        guard let onTrackJump else { return }
+                        guard !TimelineSpineGeometry.tapHitsHandle(
+                            y: location.y, handleTop: handleTop, handleHeight: handleH) else { return }
+                        let frac = TimelineSpineGeometry.fractionForTap(y: location.y, trackHeight: H, topInset: 8)
+                        onTrackJump(frac)
+                    }
 
                 if !marks.isEmpty {
                     // ITEM 8 / must-fix 3 — each mark's HEIGHT is proportional to its block's RENDERED height, so
@@ -183,6 +288,9 @@ struct TimelineSpine: View {
                             .shadow(color: glow(for: m, peak: peak), radius: 4)
                             .offset(x: 0, y: layout[i].y)
                             .frame(maxWidth: .infinity)
+                            // The marks must NOT swallow the track-tap — they sit above the tappable background
+                            // but are decorative, so let taps fall through to the background's jump handler.
+                            .allowsHitTesting(false)
                     }
                     dayTicks(marks: marks, layout: layout)
                 }
@@ -194,19 +302,16 @@ struct TimelineSpine: View {
                 // the feed content can be SHORTER than the viewport (the device repro: content=198, view=866).
                 // `thumbHeightFraction` then arrives ALREADY clamped to 1.0 by
                 // `TimelineSpineGeometry.thumbHeightFraction` (`min(1, viewport/content)`), so the handle is at
-                // most a FULL track — never taller. The `min(track, …)` here is a second, independent clamp so a
+                // most a FULL track — never taller. The `min(track, …)` above is a second, independent clamp so a
                 // stale or unclamped fraction can still never size the handle past the track, and the ZStack is
                 // `.clipped()` below so the handle physically cannot paint outside the spine onto the photos.
-                let track = max(1, H - 16)
-                let handleH = max(28, min(track, thumbHeightFraction * track))
-                let travel = max(0, track - handleH)
                 RoundedRectangle(cornerRadius: 7)
                     .fill(Color.white.opacity(isDragging ? 0.18 : 0.10))
                     .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(StreamingTheme.Palette.lit, lineWidth: 1))
                     .overlay(DragGrip(horizontal: true, width: 12))
                     .frame(width: 42, height: handleH)
                     .shadow(color: .white.opacity(0.12), radius: 8)
-                    .offset(y: 8 + scrollFraction * travel)
+                    .offset(y: handleTop)
                     .gesture(
                         DragGesture()
                             .onChanged { v in
@@ -247,13 +352,13 @@ struct TimelineSpine: View {
         return outboundBrightness(for: m.entry)
     }
 
-    /// A blue glow under a strongly-viewed inbound mark so attention reads above the dark UI; none on a
-    /// never-viewed (black) mark or on the outbound side.
+    /// A glow under a strongly-viewed inbound mark so attention reads above the dark UI; none on a never-viewed
+    /// (black) mark or on the outbound side. The hue is DERIVED FROM `hotColour` (a lightened red), so a
+    /// strongly-viewed mark glows RED to match the ramp — `ViewTimeHeatmap.glow(value:)` owns that. Pure
+    /// absolute (the photo's own seconds); `peak` is unused for colour now.
     private func glow(for m: StreamViewModel.SpineMark, peak: Double) -> Color {
         guard model.side == .inbound else { return .clear }
-        let i = ViewTimeHeatmap.intensity(value: m.viewTime, peak: peak)
-        guard i > 0.4 else { return .clear }
-        return Color(red: 0.2, green: 0.5, blue: 1.0).opacity(i * 0.6)
+        return ViewTimeHeatmap.glow(value: m.viewTime)
     }
 
     /// Outbound: map remaining-life into brightness (soonest-to-expire = brightest) — unchanged monochrome.

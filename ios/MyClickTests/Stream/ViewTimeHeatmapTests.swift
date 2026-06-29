@@ -2,110 +2,140 @@ import XCTest
 import SwiftUI
 @testable import MyClick
 
-/// Slice D — the black-to-blue ATTENTION ramp with the BLENDED absolute-saturating + faint-relative-tilt
-/// curve (single hue) and the average-SECONDS-per-bucket aggregation. Pure math + colour, no SwiftUI view
-/// needed (only `Color` resolution). Brightness now MEANS real seconds, not "the max of the set".
+/// Slice D — the black-to-RED ATTENTION ramp, PURE-ABSOLUTE saturating curve (single configurable hot hue)
+/// + the average-SECONDS-per-bucket aggregation. The tuner's locked model: a photo's colour depends ONLY on
+/// its own seconds (no relative `value/peak` re-normalisation). Pure math + colour, no SwiftUI view needed.
+///
+/// Tuner values (locked): hotColour = RED, fullyHotSeconds = 29 (tau ≈ 12.59), gamma = 2.45, floor = 0.23.
+/// Model:
+///   intensity(s) = (s<=0) ? 0 : 1 - exp(-s/tau)
+///   lift(s)      = floor + (1-floor)*pow(intensity, gamma)   // 0 for s<=0
+///   rgb          = hotColour * lift
 final class ViewTimeHeatmapTests: XCTestCase {
 
-    // MARK: Absolute saturating curve (a photo's brightness tracks its OWN seconds, not the set's max)
-
-    func test_twentySecondsAlone_readsBright() {
-        // A single 20s photo (it IS its own peak) must read bright — real dwell lights up.
-        let i = ViewTimeHeatmap.intensity(value: 20, peak: 20)
-        XCTAssertGreaterThan(i, 0.75, "a 20s photo alone reads bright (absolute attention), not just 'the max'")
-    }
-
-    func test_twoSecondsAlone_readsDim() {
-        // A single 2s glance (also its own peak) must stay DIM — a glance is not a dwell, even when it's the max.
-        let i = ViewTimeHeatmap.intensity(value: 2, peak: 2)
-        XCTAssertLessThan(i, 0.25, "a 2s glance stays dim even though it is the most-viewed of the set")
-    }
-
-    func test_twentyVsFive_twentyClearlyBrighter_bothNonTrivial() {
-        // 20s and 5s in the same stream (peak 20): the 20s is clearly brighter, both are non-trivial.
-        let hot = ViewTimeHeatmap.intensity(value: 20, peak: 20)
-        let warm = ViewTimeHeatmap.intensity(value: 5, peak: 20)
-        XCTAssertGreaterThan(hot, warm + 0.2, "20s reads clearly brighter than 5s")
-        XCTAssertGreaterThan(warm, 0.1, "5s is still a non-trivial mark, not black")
-        XCTAssertLessThan(warm, hot, "the two are distinguishable")
-    }
-
-    func test_topPhoto_neverDimmedByTilt() {
-        // The faint relative tilt must NEVER dim the leader: the peak photo keeps its FULL pure-absolute value.
-        for s in [3.0, 8.0, 20.0, 40.0] {
-            let blended = ViewTimeHeatmap.intensity(value: s, peak: s)        // leader: value == peak
-            let pureAbsolute = 1 - exp(-s / (ViewTimeHeatmap.fullyHotSeconds / 2.303))
-            XCTAssertGreaterThanOrEqual(blended, pureAbsolute - 1e-9,
-                                        "the tilt never dims the leader (s=\(s))")
-            XCTAssertEqual(blended, pureAbsolute, accuracy: 1e-9,
-                           "the leader's blended intensity equals its pure absolute value (s=\(s))")
-        }
-    }
-
-    func test_tilt_nudgesNonLeadersDimmer_butAboveZero() {
-        // A non-leader is nudged slightly below its pure-absolute value (the leader edges ahead), but stays > 0.
-        let pureAbs5 = 1 - exp(-5 / (ViewTimeHeatmap.fullyHotSeconds / 2.303))
-        let blended5 = ViewTimeHeatmap.intensity(value: 5, peak: 20)   // 5s with a 20s leader present
-        XCTAssertLessThan(blended5, pureAbs5, "a non-leader is nudged slightly dimmer than its pure absolute")
-        XCTAssertGreaterThan(blended5, 0, "but still lit, not black")
-    }
+    // MARK: Pure-absolute saturating curve (a photo's brightness tracks its OWN seconds, ignores any peak)
 
     func test_neverViewed_isZeroIntensity() {
-        XCTAssertEqual(ViewTimeHeatmap.intensity(value: 0, peak: 100), 0, "a never-viewed photo is black")
+        XCTAssertEqual(ViewTimeHeatmap.intensity(value: 0), 0, "a never-viewed photo is black")
     }
 
-    func test_brightnessIsMonotonicInSeconds() {
-        // More seconds → more brightness (within one stream, holding peak fixed at the largest sample).
-        var last = -1.0
-        for s in stride(from: 0.0, through: 60.0, by: 2.0) {
-            let i = ViewTimeHeatmap.intensity(value: s, peak: 60)
-            XCTAssertGreaterThanOrEqual(i, last, "intensity rises with seconds (s=\(s))")
-            last = i
+    func test_intensity_isPureAbsolute_ignoresPeak() {
+        // The colour model is pure-absolute: the same seconds give the same intensity regardless of `peak`.
+        let a = ViewTimeHeatmap.intensity(value: 12, peak: 12)
+        let b = ViewTimeHeatmap.intensity(value: 12, peak: 1000)
+        let c = ViewTimeHeatmap.intensity(value: 12, peak: 0)
+        XCTAssertEqual(a, b, accuracy: 1e-12, "intensity does not depend on the stream peak")
+        XCTAssertEqual(a, c, accuracy: 1e-12, "intensity does not depend on the stream peak")
+    }
+
+    func test_intensity_matchesTunerFormula() {
+        // 1 - exp(-s/tau), tau = 29/2.303.
+        let tau = 29.0 / 2.303
+        for s in [2.0, 5.0, 20.0, 29.0, 60.0] {
+            XCTAssertEqual(ViewTimeHeatmap.intensity(value: s), 1 - exp(-s / tau), accuracy: 1e-9,
+                           "intensity matches the absolute saturating formula (s=\(s))")
         }
     }
 
-    func test_intensity_clampsToOne() {
-        // Defensive: an absurdly long dwell still clamps to full, never beyond.
-        let i = ViewTimeHeatmap.intensity(value: 100_000, peak: 100_000)
+    func test_intensity_clampsTowardOne() {
+        let i = ViewTimeHeatmap.intensity(value: 100_000)
         XCTAssertLessThanOrEqual(i, 1.0)
         XCTAssertGreaterThan(i, 0.99, "a huge dwell saturates near full")
     }
 
-    func test_zeroPeak_absoluteCurveStillCarries() {
-        // A non-positive peak collapses the tilt to neutral; the absolute base still lights real seconds.
-        XCTAssertEqual(ViewTimeHeatmap.intensity(value: 0, peak: 0), 0, "0s is still black")
-        let i = ViewTimeHeatmap.intensity(value: 20, peak: 0)
-        XCTAssertGreaterThan(i, 0.75, "with no relative info, 20s still reads bright off the absolute curve")
+    func test_brightnessIsMonotonicInSeconds() {
+        var last = -1.0
+        for s in stride(from: 0.0, through: 60.0, by: 2.0) {
+            let l = ViewTimeHeatmap.lift(value: s)
+            XCTAssertGreaterThanOrEqual(l, last, "lift rises with seconds (s=\(s))")
+            last = l
+        }
     }
 
-    // MARK: The black-to-blue ramp (single hue, black at 0, bright blue at full)
+    // MARK: The lift (floor + gamma) — the tuner's exact expected anchors
 
-    func test_zeroIntensity_isPureBlack() {
-        let c = ViewTimeHeatmap.color(intensity: 0)
-        let (r, g, b) = rgb(c)
+    func test_lift_neverViewed_isZero_noFloorPedestal() {
+        XCTAssertEqual(ViewTimeHeatmap.lift(value: 0), 0, "0 seconds stays pure black — the floor never lifts it")
+    }
+
+    func test_lift_twoSeconds_darkRedNearFloor() {
+        // ~2s: intensity ~0.147, shaped tiny (~0.009), lift ~0.24 (just above the floor) — a DARK red.
+        let l = ViewTimeHeatmap.lift(value: 2)
+        XCTAssertEqual(l, 0.24, accuracy: 0.02, "a 2s glance sits just above the floor (~0.24): dark red")
+        XCTAssertGreaterThan(l, ViewTimeHeatmap.floor, "a real (if brief) view is at least the floor")
+    }
+
+    func test_lift_twentySeconds_midRed() {
+        // ~20s: intensity ~0.796, shaped ~0.571, lift ~0.67 — mid red.
+        let l = ViewTimeHeatmap.lift(value: 20)
+        XCTAssertEqual(l, 0.67, accuracy: 0.03, "a 20s dwell reads mid red (~0.67)")
+    }
+
+    func test_lift_twentyNineSeconds_brightRed() {
+        // ~29s (fullyHotSeconds): intensity ~0.900, shaped ~0.773, lift ~0.82 — bright red.
+        let l = ViewTimeHeatmap.lift(value: 29)
+        XCTAssertEqual(l, 0.82, accuracy: 0.03, "a full ~29s dwell reads bright red (~0.82)")
+    }
+
+    func test_gamma_keepsLowSecondsDark_highContrast() {
+        // gamma 2.45 steepens the low end: a brief view stays much darker than a real dwell (high contrast).
+        let glance = ViewTimeHeatmap.lift(value: 2)
+        let dwell = ViewTimeHeatmap.lift(value: 20)
+        XCTAssertGreaterThan(dwell, glance + 0.35, "a real dwell is far brighter than a glance (gamma contrast)")
+    }
+
+    // MARK: The black-to-RED ramp (single hot hue, black at 0, bright red at full)
+
+    func test_zeroSeconds_isPureBlack() {
+        let (r, g, b) = rgb(ViewTimeHeatmap.color(value: 0))
         XCTAssertEqual(r, 0, accuracy: 1e-6)
         XCTAssertEqual(g, 0, accuracy: 1e-6)
         XCTAssertEqual(b, 0, accuracy: 1e-6, "never-viewed renders pure black")
     }
 
-    func test_rampIsMonotonicInBlue_andStaysBlue() {
-        // As intensity rises the blue channel rises monotonically and stays the dominant channel (single hue).
-        var lastB: CGFloat = -1
-        for step in stride(from: 0.0, through: 1.0, by: 0.1) {
-            let (r, g, b) = rgb(ViewTimeHeatmap.color(intensity: step))
-            XCTAssertGreaterThanOrEqual(b, lastB, "blue rises monotonically with ViewTime")
-            lastB = b
-            if step > 0 {
-                XCTAssertGreaterThan(b, r, "blue dominates red (the hue stays blue, never drifts warm)")
-                XCTAssertGreaterThanOrEqual(b, g, "blue dominates green (single blue hue)")
-            }
+    func test_rampIsRed_redDominates_greenBlueZero() {
+        // The hot hue is RED: as seconds rise, RED rises and green/blue stay ~0 (no hue drift).
+        var lastR: CGFloat = -1
+        for s in stride(from: 0.0, through: 40.0, by: 4.0) {
+            let (r, g, b) = rgb(ViewTimeHeatmap.color(value: s))
+            XCTAssertGreaterThanOrEqual(r, lastR, "red rises monotonically with ViewTime (s=\(s))")
+            lastR = r
+            XCTAssertEqual(g, 0, accuracy: 1e-6, "green stays 0 — pure red hue (s=\(s))")
+            XCTAssertEqual(b, 0, accuracy: 1e-6, "blue stays 0 — pure red hue (s=\(s))")
+        }
+    }
+
+    func test_redChannelEqualsLift() {
+        // rgb = hotColour * lift, and hotColour.r == 1, so the red channel IS the lift.
+        for s in [2.0, 20.0, 29.0] {
+            let (r, _, _) = rgb(ViewTimeHeatmap.color(value: s))
+            XCTAssertEqual(Double(r), ViewTimeHeatmap.lift(value: s), accuracy: 1e-5,
+                           "the red channel equals the lift (hotColour.r == 1), s=\(s)")
         }
     }
 
     func test_peakIsBrighterThanMidtone() {
-        let (_, _, midB) = rgb(ViewTimeHeatmap.color(intensity: 0.5))
-        let (_, _, fullB) = rgb(ViewTimeHeatmap.color(intensity: 1.0))
-        XCTAssertGreaterThan(fullB, midB, "the most-viewed photo is the brightest blue on the strip")
+        let (midR, _, _) = rgb(ViewTimeHeatmap.color(value: 8))
+        let (fullR, _, _) = rgb(ViewTimeHeatmap.color(value: 40))
+        XCTAssertGreaterThan(fullR, midR, "a long dwell is a brighter red than a short one")
+    }
+
+    // MARK: Glow — derived from hotColour (a lightened RED), threshold ~0.4
+
+    func test_glow_strongMarkGlowsRed() {
+        // A strongly-viewed mark glows in the hot hue (RED-biased), not blue.
+        let c = ViewTimeHeatmap.glow(value: 29)
+        let (r, g, b) = rgb(c)
+        XCTAssertGreaterThan(r, g, "the glow is red-biased (red > green)")
+        XCTAssertGreaterThan(r, b, "the glow is red-biased (red > blue)")
+    }
+
+    func test_glow_briefViewBelowThresholdIsClear() {
+        // A brief view (lift below the ~0.4 threshold) has no glow.
+        let c = ViewTimeHeatmap.glow(value: 2)
+        let (r, g, b, a) = rgba(c)
+        XCTAssertEqual(a, 0, accuracy: 1e-6, "below the glow threshold there is no halo")
+        _ = (r, g, b)
     }
 
     // MARK: Bucket averaging — AVERAGE SECONDS, then the curve (§2.4, zoom coherence)
@@ -122,10 +152,9 @@ final class ViewTimeHeatmapTests: XCTestCase {
         let allModerate = ViewTimeHeatmap.bucketAverage(Array(repeating: 50.0, count: 10))   // average 50s
         XCTAssertLessThan(oneHot, allModerate,
                           "averaging keeps a single hot photo from lighting up a mostly-unseen bucket")
-        // And once curved: the dim bucket's intensity is below the moderate bucket's.
-        let dim = ViewTimeHeatmap.intensity(value: oneHot, peak: allModerate)
-        let bright = ViewTimeHeatmap.intensity(value: allModerate, peak: allModerate)
-        XCTAssertLessThan(dim, bright, "the curve preserves the dim-vs-bright ordering of the averages")
+        // And once curved (pure absolute): the dim bucket's lift is below the moderate bucket's.
+        XCTAssertLessThan(ViewTimeHeatmap.lift(value: oneHot), ViewTimeHeatmap.lift(value: allModerate),
+                          "the curve preserves the dim-vs-bright ordering of the averages")
     }
 
     func test_bucketAverage_emptyIsZero() {
@@ -135,9 +164,14 @@ final class ViewTimeHeatmapTests: XCTestCase {
     // MARK: helpers
 
     private func rgb(_ color: Color) -> (CGFloat, CGFloat, CGFloat) {
+        let (r, g, b, _) = rgba(color)
+        return (r, g, b)
+    }
+
+    private func rgba(_ color: Color) -> (CGFloat, CGFloat, CGFloat, CGFloat) {
         let ui = UIColor(color)
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         ui.getRed(&r, green: &g, blue: &b, alpha: &a)
-        return (r, g, b)
+        return (r, g, b, a)
     }
 }

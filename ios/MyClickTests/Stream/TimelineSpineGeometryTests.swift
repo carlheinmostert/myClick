@@ -282,4 +282,56 @@ final class TimelineSpineGeometryTests: XCTestCase {
         // Concretely well above the viewport in the repro (~866pt) so the feed genuinely scrolls past one screen.
         XCTAssertGreaterThan(big, 800, "the big bucket block is a tall, scrollable grid (~10 rows)")
     }
+
+    // MARK: Item 6 — tap-to-jump (tap position → fraction; handle-hit exclusion for gesture arbitration)
+
+    func test_fractionForTap_topInsetIsZero_bottomIsOne() {
+        // A tap at the very top of the usable band → 0 (Now); at the very bottom → 1 (oldest). topInset 8.
+        let H: CGFloat = 408   // usable = 408 - 16 = 392
+        XCTAssertEqual(TimelineSpineGeometry.fractionForTap(y: 8, trackHeight: H, topInset: 8),
+                       0, accuracy: 1e-9, "a tap at the top inset is fraction 0 (Now)")
+        XCTAssertEqual(TimelineSpineGeometry.fractionForTap(y: 8 + 392, trackHeight: H, topInset: 8),
+                       1, accuracy: 1e-9, "a tap at the bottom of the usable band is fraction 1 (oldest)")
+        XCTAssertEqual(TimelineSpineGeometry.fractionForTap(y: 8 + 196, trackHeight: H, topInset: 8),
+                       0.5, accuracy: 1e-9, "a tap at the middle is fraction 0.5")
+    }
+
+    func test_fractionForTap_clampsOutOfBand() {
+        let H: CGFloat = 408
+        XCTAssertEqual(TimelineSpineGeometry.fractionForTap(y: -50, trackHeight: H, topInset: 8), 0, accuracy: 1e-9)
+        XCTAssertEqual(TimelineSpineGeometry.fractionForTap(y: 9999, trackHeight: H, topInset: 8), 1, accuracy: 1e-9)
+    }
+
+    func test_fractionForTap_degenerateTrack_isZero() {
+        // A track shorter than 2*inset has no usable band → fraction 0 (no NaN / divide-by-zero).
+        let f = TimelineSpineGeometry.fractionForTap(y: 5, trackHeight: 10, topInset: 8)
+        XCTAssertEqual(f, 0, accuracy: 1e-9)
+        XCTAssertFalse(f.isNaN)
+    }
+
+    func test_tapHitsHandle_insideHandleIsTrue_coldSpotIsFalse() {
+        // The handle spans [handleTop, handleTop+handleHeight]; a cold-spot tap outside (plus slop) is NOT the
+        // handle, so tap-to-jump fires there and NEVER steals the thumb's drag / dev double-tap.
+        let handleTop: CGFloat = 100
+        let handleHeight: CGFloat = 60   // handle occupies 100...160
+        XCTAssertTrue(TimelineSpineGeometry.tapHitsHandle(y: 130, handleTop: handleTop, handleHeight: handleHeight),
+                      "a tap in the middle of the handle is on the handle (left to the thumb's own gestures)")
+        XCTAssertTrue(TimelineSpineGeometry.tapHitsHandle(y: 102, handleTop: handleTop, handleHeight: handleHeight),
+                      "a tap at the handle top edge is on the handle")
+        XCTAssertFalse(TimelineSpineGeometry.tapHitsHandle(y: 40, handleTop: handleTop, handleHeight: handleHeight),
+                       "a cold spot well above the handle is a jump target")
+        XCTAssertFalse(TimelineSpineGeometry.tapHitsHandle(y: 300, handleTop: handleTop, handleHeight: handleHeight),
+                       "a cold spot well below the handle is a jump target")
+    }
+
+    func test_tapHitsHandle_slopFavoursHandleOnNearMiss() {
+        // A near-miss within the slop band still counts as the handle (favours the thumb's gestures), so a
+        // fat-fingered tap right at the handle edge scrubs rather than jumping.
+        let handleTop: CGFloat = 100
+        let handleHeight: CGFloat = 60
+        XCTAssertTrue(TimelineSpineGeometry.tapHitsHandle(y: 96, handleTop: handleTop, handleHeight: handleHeight),
+                      "4pt above the handle is inside the default slop ⇒ treated as the handle")
+        XCTAssertFalse(TimelineSpineGeometry.tapHitsHandle(y: 90, handleTop: handleTop, handleHeight: handleHeight),
+                       "10pt above (beyond the slop) is a cold spot ⇒ a jump target")
+    }
 }

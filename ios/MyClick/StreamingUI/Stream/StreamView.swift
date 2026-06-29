@@ -47,31 +47,44 @@ struct StreamView: View {
     /// and feed THAT to the model so the continuous scale tracks the finger. Reset to 1 on gesture end.
     @State private var lastMagnification: CGFloat = 1
 
-    // MARK: - Auto-hiding spine overlay (Item 4)
+    // MARK: - Sliver ⇄ expanding spine overlay (Item 4 + 4-refine)
     //
     // The spine is no longer a fixed HStack column — the feed is FULL-WIDTH and the spine renders as a
-    // translucent frosted OVERLAY pinned to the feed's leading edge, appearing only on demand and auto-hiding
-    // after a short idle. This keeps the photos at full width (the spine is a transient layer ON TOP of the
-    // leftmost ~spineWidth points) while keeping the scrub-to-scroll, the feed→thumb auto-track, the heatmap,
-    // and the dev double-tap reset all reachable when it is up.
+    // translucent frosted OVERLAY pinned to the feed's leading edge. It is ALWAYS present in one of two visual
+    // states (4-refine — no longer ever fully gone):
+    //   - COLLAPSED SLIVER (default): a slim ~`sliverWidth` strip showing a faint COMPRESSED heatmap + a
+    //     position tick. Photos stay full-width; the sliver barely occludes.
+    //   - EXPANDED full ~spineWidth spine: the grabbable thumb, full-size heatmap, day ticks, tap-to-jump track.
+    // It EXPANDS on scroll / a left-edge touch (and briefly on Stream open for discoverability), then COLLAPSES
+    // back to the sliver after `idleHideDelay` idle. The width + opacity animate between the two. Throughout,
+    // the scrub-to-scroll, the feed→thumb auto-track, the heatmap, and the dev double-tap reset stay reachable
+    // when expanded.
 
-    /// Whether the spine overlay is currently shown. Default HIDDEN — the feature is discoverable via a brief
-    /// open pulse, then revealed on scroll or a left-edge touch and hidden again after `idleHideDelay` idle.
-    @State private var spineVisible = false
+    /// Whether the spine is EXPANDED (full spine) vs the collapsed sliver. Default false ⇒ the always-visible
+    /// sliver. Expanded by a scroll, a left-edge touch, or the open pulse; collapsed back after `idleHideDelay`.
+    @State private var spineExpanded = false
 
-    /// The current idle-hide work item. Cancelled + replaced on every reveal signal so the countdown restarts;
-    /// cancelled outright (not replaced) while the thumb is being dragged so the spine never times out from
-    /// under an active scrub.
+    /// The current idle-collapse work item. Cancelled + replaced on every reveal signal so the countdown
+    /// restarts; cancelled outright (not replaced) while the thumb is being dragged so the spine never collapses
+    /// from under an active scrub.
     @State private var hideWorkItem: DispatchWorkItem?
 
-    /// Seconds of idle (no scroll, no spine interaction) after which the spine auto-hides.
+    /// TAP-TO-JUMP plumbing (Item 6). A tap on the EXPANDED spine's cold track bumps `jumpToken` and stores the
+    /// tapped `jumpFraction`; the feed's `ScrollViewReader` watches `jumpToken` and animates `scrollFeed(to:)`.
+    /// A token (not the fraction alone) so two taps at the SAME fraction still each fire a jump.
+    @State private var jumpToken = 0
+    @State private var jumpFraction: CGFloat = 0
+
+    /// Seconds of idle (no scroll, no spine interaction) after which the spine collapses back to the sliver.
     private static let idleHideDelay: TimeInterval = 1.5
-    /// The width of the thin, always-present leading-edge affordance that reveals the spine on a tap or a
-    /// swipe-right. Deliberately narrow so it never blocks the photos' normal vertical scroll or taps when the
-    /// spine is hidden.
+    /// The collapsed-sliver width — a slim always-visible strip (4-refine).
+    private static let sliverWidth: CGFloat = 5
+    /// The width of the thin, leading-edge affordance that EXPANDS the spine on a tap or a swipe-right while it
+    /// is the collapsed sliver. Deliberately narrow so it never blocks the photos' normal vertical scroll or
+    /// taps. Covers the sliver, so a tap on the sliver expands it (reveal-then-jump — Item 6).
     private static let edgeRevealWidth: CGFloat = 18
-    /// How long the spine stays up after the Stream first opens (the discoverability pulse) before it
-    /// auto-hides.
+    /// How long the spine stays expanded after the Stream first opens (the discoverability pulse) before it
+    /// collapses back to the sliver.
     private static let showOnOpenDuration: TimeInterval = 1.5
 
     // MARK: - DEBUG diagnostics (DELIVERABLE 1) — the on-screen auto-track HUD
@@ -300,106 +313,120 @@ struct StreamView: View {
         )
     }
 
-    // MARK: The auto-hiding spine overlay (Item 4)
+    // MARK: The sliver ⇄ expanding spine overlay (Item 4 + 4-refine + Item 6)
 
-    /// The spine as a transient frosted overlay pinned to the feed's leading edge. Shown only while
-    /// `spineVisible`; otherwise it is fully removed from layout (so it never intercepts a touch over the
-    /// photos when hidden). The frosted (`.ultraThinMaterial`) backdrop lets the full-width photo show through
-    /// under it. The pop is a fade + a small slide-in from the left. The model's `spineMarks` /
-    /// `spineMarkWeights(feedWidth:)` read the SAME full grid content width the feed blocks use, so the marks
-    /// stay 1:1 with the blocks even though the feed is now full-width.
-    @ViewBuilder
+    /// The spine as a frosted overlay pinned to the feed's leading edge, ALWAYS present (4-refine). It renders
+    /// either as the slim COLLAPSED sliver (`collapsed: !spineExpanded`) or the full EXPANDED spine; the `.frame`
+    /// width + opacity animate between the two. The frosted (`.ultraThinMaterial`) backdrop lets the full-width
+    /// photo show through under it. The model's `spineMarks` / `spineMarkWeights(feedWidth:)` read the SAME full
+    /// grid content width the feed blocks use, so the marks stay 1:1 with the blocks even though the feed is
+    /// full-width.
     private func spineOverlay(gridContentWidth: CGFloat) -> some View {
-        if spineVisible {
-            TimelineSpine(model: model,
-                          scrollFraction: $scrollFraction,
-                          thumbHeightFraction: $thumbHeightFraction,
-                          isDragging: $isDraggingThumb,
-                          // DEV-ONLY (Item 4): a secret double-tap on the scrubber thumb zeroes ALL ViewTime so
-                          // the heatmap can be re-tested from black. `#if DEBUG` so the closure is nil on the
-                          // production build — the gesture is then never even attached (see SecretResetGesture).
-                          onSecretReset: secretViewTimeReset,
-                          feedWidth: gridContentWidth)
-                // The transient frosted layer: a translucent material backdrop so the photo shows through under
-                // the spine, with the spine's marks + thumb drawn on top of it. Pinned to the leading ~spineWidth
-                // points of the full-width feed.
-                .background(.ultraThinMaterial)
-                .frame(width: StreamingTheme.Metrics.spineWidth)
-                .padding(.top, 8)
-                // Any interaction with the spine itself (a scrub, the dev double-tap) re-reveals + re-arms the
-                // idle countdown — but NOT while the thumb is mid-drag (that pins it open until release).
-                .onChange(of: isDraggingThumb) { _, dragging in
-                    if dragging { cancelHideTimer() } else { revealSpine() }
-                }
-                // Fade + a small slide-in from the left.
-                .transition(.move(edge: .leading).combined(with: .opacity))
-                .accessibilityIdentifier("stream-spine-overlay")
-        }
+        TimelineSpine(model: model,
+                      scrollFraction: $scrollFraction,
+                      thumbHeightFraction: $thumbHeightFraction,
+                      isDragging: $isDraggingThumb,
+                      // DEV-ONLY (Item 4): a secret double-tap on the scrubber thumb zeroes ALL ViewTime so the
+                      // heatmap can be re-tested from black. `#if DEBUG` so the closure is nil on the production
+                      // build — the gesture is then never even attached (see SecretResetGesture).
+                      onSecretReset: secretViewTimeReset,
+                      feedWidth: gridContentWidth,
+                      collapsed: !spineExpanded,
+                      sliverWidth: Self.sliverWidth,
+                      // TAP-TO-JUMP (Item 6): a tap on the expanded spine's cold track jumps the feed there. Only
+                      // wired when expanded — the collapsed sliver's tap EXPANDS instead (reveal-then-jump), and
+                      // the edge affordance below owns that.
+                      onTrackJump: spineExpanded ? { frac in jumpFeed(to: frac) } : nil)
+            // The frosted layer: a translucent material backdrop so the photo shows through, with the marks +
+            // thumb (or the compressed sliver) on top. Width ANIMATES between the sliver and the full spine.
+            .background(.ultraThinMaterial)
+            .frame(width: spineExpanded ? StreamingTheme.Metrics.spineWidth : Self.sliverWidth)
+            .opacity(spineExpanded ? 1 : 0.85)
+            .padding(.top, 8)
+            // Any interaction with the spine itself (a scrub, the dev double-tap) re-expands + re-arms the idle
+            // countdown — but NOT while the thumb is mid-drag (that pins it open until release).
+            .onChange(of: isDraggingThumb) { _, dragging in
+                if dragging { cancelHideTimer() } else { expandSpine() }
+            }
+            .animation(.easeInOut(duration: 0.22), value: spineExpanded)
+            .accessibilityIdentifier("stream-spine-overlay")
     }
 
-    /// The thin, always-present leading-edge affordance that reveals the spine — present ONLY while the spine is
-    /// hidden (once it is up the spine's own thumb/marks own the edge). A tap reveals; a swipe-RIGHT reveals. A
-    /// `minimumDistance` horizontal drag + a tap so a vertical scroll passes straight through to the feed (the
-    /// SwiftUI gesture-starvation class — this strip must never starve the feed's vertical scroll or taps).
+    /// The thin, leading-edge affordance that EXPANDS the spine — present ONLY while it is the collapsed sliver
+    /// (once expanded, the spine's own thumb/marks/track own the edge). A tap expands (reveal-then-jump: the
+    /// sliver tap never jumps — Item 6); a swipe-RIGHT expands. A `minimumDistance` horizontal drag + a tap so a
+    /// vertical scroll passes straight through to the feed (the SwiftUI gesture-starvation class — this strip
+    /// must never starve the feed's vertical scroll or taps). It sits OVER the sliver, so tapping the sliver
+    /// expands it.
     @ViewBuilder
     private var edgeRevealAffordance: some View {
-        if !spineVisible {
+        if !spineExpanded {
             Color.clear
                 .frame(width: Self.edgeRevealWidth)
                 .frame(maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .accessibilityIdentifier("stream-spine-edge-reveal")
                 .accessibilityLabel("Show timeline")
-                .onTapGesture { revealSpine() }
+                .onTapGesture { expandSpine() }
                 .highPriorityGesture(
                     DragGesture(minimumDistance: 12)
                         .onEnded { v in
-                            // Reveal ONLY on a rightward, predominantly-horizontal swipe; a vertical drag is left
+                            // Expand ONLY on a rightward, predominantly-horizontal swipe; a vertical drag is left
                             // to the feed's scroll (we don't consume it).
                             if v.translation.width > 12 && abs(v.translation.width) > abs(v.translation.height) {
-                                revealSpine()
+                                expandSpine()
                             }
                         }
                 )
         }
     }
 
-    /// Reveal the spine (animated) and (re)arm the idle-hide countdown. The single entry point for every reveal
-    /// signal — a scroll tick, the open pulse, the edge tap/swipe, or a spine interaction — so the reveal policy
+    /// TAP-TO-JUMP (Item 6) — bump the jump token + store the fraction so the feed's `ScrollViewReader` animates
+    /// `scrollFeed(to:)` there. Also re-arms the idle-collapse countdown (a jump is an interaction). Reuses the
+    /// existing zoom-aware scroll path, so it works at the feed level AND zoomed out.
+    private func jumpFeed(to frac: CGFloat) {
+        jumpFraction = frac
+        jumpToken &+= 1
+        scheduleHide(after: Self.idleHideDelay)
+        Haptics.tap()
+    }
+
+    /// Expand the spine (animated) and (re)arm the idle-collapse countdown. The single entry point for every
+    /// expand signal — a scroll tick, the open pulse, the edge tap/swipe, or a spine interaction — so the policy
     /// lives in one place (the pure decision is `TimelineSpineGeometry.revealOnSignal()`).
-    private func revealSpine() {
+    private func expandSpine() {
         guard TimelineSpineGeometry.revealOnSignal() else { return }
-        if !spineVisible {
-            withAnimation(.easeOut(duration: 0.22)) { spineVisible = true }
+        if !spineExpanded {
+            withAnimation(.easeOut(duration: 0.22)) { spineExpanded = true }
         }
         scheduleHide(after: Self.idleHideDelay)
     }
 
-    /// The discoverability pulse: show the spine briefly on Stream open, then auto-hide, so a first-time user
-    /// sees it exists.
+    /// The discoverability pulse: expand the spine briefly on Stream open, then collapse back to the sliver, so
+    /// a first-time user sees it exists.
     private func showSpineOnOpen() {
-        withAnimation(.easeOut(duration: 0.22)) { spineVisible = true }
+        withAnimation(.easeOut(duration: 0.22)) { spineExpanded = true }
         scheduleHide(after: Self.showOnOpenDuration)
     }
 
-    /// (Re)arm the idle-hide countdown: cancel any pending hide and schedule a fresh one `delay` seconds out.
-    /// Suppressed while the thumb is being dragged — the pure guard `idleHideTimerShouldArm(isDraggingThumb:)`
-    /// keeps the spine pinned open until the user releases + goes idle (the timer re-arms on the drag-end
-    /// `revealSpine`). The hide itself is an animated fade-out.
+    /// (Re)arm the idle-collapse countdown: cancel any pending collapse and schedule a fresh one `delay` seconds
+    /// out. Suppressed while the thumb is being dragged — the pure guard `idleHideTimerShouldArm(isDraggingThumb:)`
+    /// keeps the spine expanded until the user releases + goes idle (the timer re-arms on the drag-end
+    /// `expandSpine`). The collapse itself animates the width + opacity back to the sliver.
     private func scheduleHide(after delay: TimeInterval) {
         cancelHideTimer()
         guard TimelineSpineGeometry.idleHideTimerShouldArm(isDraggingThumb: isDraggingThumb) else { return }
         let work = DispatchWorkItem {
-            // Never hide mid-scrub — a drag that began after the timer armed re-checks here.
+            // Never collapse mid-scrub — a drag that began after the timer armed re-checks here.
             guard !isDraggingThumb else { return }
-            withAnimation(.easeIn(duration: 0.25)) { spineVisible = false }
+            withAnimation(.easeInOut(duration: 0.25)) { spineExpanded = false }
         }
         hideWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
-    /// Cancel any pending idle-hide (without scheduling a new one). Used when a drag starts so the spine stays
-    /// pinned open for the whole scrub.
+    /// Cancel any pending idle-collapse (without scheduling a new one). Used when a drag starts so the spine
+    /// stays expanded for the whole scrub.
     private func cancelHideTimer() {
         hideWorkItem?.cancel()
         hideWorkItem = nil
@@ -518,6 +545,13 @@ struct StreamView: View {
                 guard TimelineSpineGeometry.dragScrollAllowed(isDragging: isDraggingThumb) else { return }
                 scrollFeed(to: frac, proxy: proxy)
             }
+            // TAP-TO-JUMP → FEED (Item 6). A tap on the expanded spine's cold track bumps `jumpToken`; here the
+            // ScrollViewReader ANIMATES the feed to the stored fraction via the SAME zoom-aware `scrollFeed(to:)`
+            // path the thumb drag uses (feed photo anchors + zoomed-out cluster-head anchors). Animated, not a
+            // teleport. Decoupled from the drag path (its own token) so it never fights the scrub guard.
+            .onChange(of: jumpToken) { _, _ in
+                withAnimation(.easeInOut(duration: 0.3)) { scrollFeed(to: jumpFraction, proxy: proxy) }
+            }
             // The enclosing reader IS the viewport; keep the @State in lockstep so the thumb height (which reads
             // `feedViewportHeight`) stays correct across rotation / pill layout changes.
             .onAppear { feedViewportHeight = outer.size.height; recomputeThumbHeight() }
@@ -571,7 +605,7 @@ struct StreamView: View {
         // keeps it visible via the overlay's own `isDraggingThumb` onChange, so we don't double-reveal here.
         if abs(offsetMinY - lastRevealOffset) > 0.5 {
             lastRevealOffset = offsetMinY
-            if !isDraggingThumb { revealSpine() }
+            if !isDraggingThumb { expandSpine() }
         }
         guard TimelineSpineGeometry.autoTrackAllowed(isDragging: isDraggingThumb) else { return }
         if abs(f - scrollFraction) > 0.002 { scrollFraction = f }
