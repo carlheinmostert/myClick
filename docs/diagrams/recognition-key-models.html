@@ -1,0 +1,917 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myClick — recognition key models: current vs proposed</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
+    --accent:#e6b34d; --leave:#d98a5b;
+    --node:#1b212b; --node-stroke:#3a4452;
+    --flow:#5b6675; --flowhead:#8a93a1;
+    /* ===== instructive colour layer: the ONE axis = divergence risk ===== */
+    --asset:#e6b34d;   /* gold  — the biometric / face itself (the protected asset), same in both panels */
+    --disk:#d9654f;    /* red   — the content-key indirection + the stranded peer wrap (the failure surface) */
+    --ram:#5fbf8f;     /* green — the direct seal + the ripple-to-all-Clicks (the robust, no-divergence path) */
+    --async:#5aa9e6;   /* blue  — the group key (the shared audience key), in both panels */
+    --queue:#b08ad9;   /* violet — dashed ACCESS edges (read / unwrap / open) */
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--bg);color:var(--ink);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:26px;-webkit-font-smoothing:antialiased}
+  .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
+  h1{font-size:22px;margin:0 0 2px;font-weight:650}
+  .sub{color:var(--dim);margin:0 0 16px;max-width:1100px}
+  .sub b{color:var(--ink)} .sub .gold{color:var(--accent);font-weight:600}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .stage{position:relative}
+  svg{display:block;width:100%;height:auto}
+  .row{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:22px;align-items:start;margin-top:18px}
+  @media(max-width:1080px){.row{grid-template-columns:1fr}}
+  h2.h{font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);margin:0 0 12px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  td{padding:6px 4px;border-bottom:1px solid var(--line);vertical-align:top}
+  tr:last-child td{border-bottom:0}
+  td:first-child{color:var(--dim);white-space:nowrap;padding-right:10px}
+  .was{color:var(--dim);text-decoration:line-through;margin-right:6px}
+  .now{color:var(--ram);font-weight:600}
+  .legend li{margin:7px 0;color:var(--dim);font-size:13px}
+  .legend b{color:var(--ink)} .legend .key{color:var(--accent);font-weight:700}
+  .foot{color:var(--dim);font-size:12px;margin-top:16px;max-width:1100px}
+  .foot b{color:var(--ink)} .foot code{color:#cdd5e0;background:#12161c;padding:1px 4px;border-radius:4px;font-size:11px}
+
+  /* ===== pan/zoom control cluster ===== */
+  .zoomctl{
+    position:absolute;top:14px;right:14px;z-index:30;
+    display:flex;flex-direction:column;gap:6px;align-items:stretch;
+    background:rgba(12,14,18,.82);border:1px solid var(--node-stroke);
+    border-radius:11px;padding:6px;backdrop-filter:blur(6px);
+    box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  .zoomctl button{
+    appearance:none;cursor:pointer;font:600 15px -apple-system,Segoe UI,Roboto,sans-serif;
+    color:var(--ink);background:#1b212b;border:1px solid var(--node-stroke);
+    border-radius:8px;width:34px;height:30px;line-height:1;
+    display:flex;align-items:center;justify-content:center;
+    transition:background .12s ease,border-color .12s ease}
+  .zoomctl button:hover{background:#232c39;border-color:var(--accent)}
+  .zoomctl button:active{background:#2a3543}
+  .zoomctl button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .zoomctl .reset{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;
+    width:34px;height:26px;color:var(--dim)}
+  .zoomctl .reset:hover{color:var(--ink)}
+  .zoomlevel{font:600 10px ui-monospace,Menlo,monospace;color:var(--dim);
+    text-align:center;padding:1px 0 2px;user-select:none}
+
+  /* drag affordance on the diagram surface */
+  #diagram{touch-action:none}
+  #diagram.grab{cursor:grab}
+  #diagram.grabbing{cursor:grabbing}
+
+  /* tooltip */
+  #tip{
+    position:fixed;z-index:50;max-width:380px;pointer-events:none;opacity:0;
+    transform:translateY(4px);transition:opacity .09s ease, transform .09s ease;
+    background:#0c0e12;color:var(--ink);border:1px solid var(--node-stroke);
+    border-left:3px solid var(--accent);border-radius:9px;
+    padding:11px 13px;font-size:12.5px;line-height:1.5;
+    box-shadow:0 10px 30px rgba(0,0,0,.55)}
+  #tip.show{opacity:1;transform:translateY(0)}
+  #tip .tt-title{font-weight:700;font-size:13px;margin:0 0 5px;color:var(--ink)}
+  #tip .tt-title .num{display:inline-block;min-width:18px;height:18px;line-height:18px;
+    text-align:center;border-radius:50%;background:var(--accent);color:#0f1115;
+    font-weight:800;font-size:11px;margin-right:7px}
+  #tip .tt-title .num.edge{border-radius:4px}
+  #tip .tt-body{color:#cfd6df}
+  /* tooltip accent by kind, mirroring the semantic axis */
+  #tip.kind-disk{border-left-color:var(--disk)}
+  #tip.kind-disk .tt-title .num{background:var(--disk)}
+  #tip.kind-ram{border-left-color:var(--ram)}
+  #tip.kind-ram .tt-title .num{background:var(--ram)}
+  #tip.kind-async{border-left-color:var(--async)}
+  #tip.kind-async .tt-title .num{background:var(--async)}
+
+  /* svg interactive affordance */
+  .hit{cursor:default}
+  g.node-g{cursor:default}
+  g.node-g:hover .node-bg{stroke:var(--accent)}
+</style>
+</head>
+<body>
+  <h2 class="sr-only">This diagram sets two myClick recognition key models side by side, comparing how a person's face embedding is encrypted so each Click that consents can read it. On the left is the current model, one embedding many locks: the face is sealed once under a single per-person content key, and that content key is then wrapped separately under the owner's vault key, the family Click's group key, and each peer Click's group key; a Click member reads by unwrapping the content key with their own group key and then opening the face with the content key, two steps. The structural fragility is that the face has many locks and a key change must update them all atomically, but a re-enrolment mints a new content key and re-seals the face and only re-wraps the vault and family wraps, leaving the peer Click wrap stranded under the dead old content key, so the peer member unwraps the old content key and fails to open the face while the owner reading through the family wrap is fine, which is why only the peer fails. On the right is the proposed model, seal the face under each Click's key: the face is sealed directly under each Click's group key, one sealed copy per Click, with no content-key middle layer and no wraps, so a member reads in one step with their group key; the invariant is that any update to the face ripples to every Click that holds a copy, re-sealing under each Click's group key, which is exactly what the old re-enrolment failed to do, so there is no separate key to fall out of sync and the divergence bug class is structurally eliminated; the only trade-off is that the face is stored once per Click, a few kilobytes, instead of once total. Colour carries one axis, divergence risk: gold marks the face, the protected asset, in both panels; red marks the content-key indirection and the stranded peer wrap, the failure surface, on the left; green marks the direct seal and the ripple to all Clicks, the robust path, on the right; blue marks the group key, the shared audience key, in both. The diagram can be zoomed, panned by dragging, and reset; every node carries a round number, every solid flow edge a square F badge, and every dashed access edge a square A badge.</h2>
+
+  <h1>myClick — recognition key models: current vs proposed</h1>
+  <p class="sub">Colour marks one axis — <b>divergence risk</b>. <b style="color:var(--asset)">Gold = the face</b> (the biometric embedding, the protected asset), same in both panels. <b style="color:var(--disk)">Red = the content-key indirection + the stranded wrap</b> (the failure surface, current model). <b style="color:var(--ram)">Green = the direct seal + the ripple-to-all-Clicks</b> (the robust, no-divergence path, proposed model). <b style="color:var(--async)">Blue = the group key</b> (the shared per-Click audience key), in both. The <b style="color:var(--disk)">left bug (5)</b> is the live defect from <b>ADR-0020 / #496</b>: a re-enrol re-keys some wraps but not the peer Click's. Numbers and the solid-vs-dashed lines carry the diagram on their own — colour just reinforces it. Hover any node or edge for detail; zoom top-right (or scroll / pinch), drag to pan, Reset returns to the start.</p>
+
+  <div class="card stage">
+    <!-- ===== floating zoom / pan controls ===== -->
+    <div class="zoomctl" role="group" aria-label="Diagram zoom and pan controls">
+      <button id="zoomIn"  type="button" aria-label="Zoom in"  title="Zoom in">+</button>
+      <div class="zoomlevel" id="zoomLevel" aria-hidden="true">100%</div>
+      <button id="zoomOut" type="button" aria-label="Zoom out" title="Zoom out">&minus;</button>
+      <button id="zoomReset" class="reset" type="button" aria-label="Reset zoom and pan to default" title="Reset view">Reset</button>
+    </div>
+
+    <svg id="diagram" viewBox="0 0 1400 1060" role="img"
+         aria-label="Two recognition key models side by side: the current one-embedding-many-locks model with its stranded-peer-wrap bug, and the proposed seal-the-face-under-each-Click's-key model whose update ripples to every Click. Zoomable and pannable.">
+      <defs>
+        <marker id="flowhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#8a93a1"/></marker>
+        <!-- instructive colour-layer arrowheads -->
+        <marker id="assethead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#e6b34d"/></marker>
+        <marker id="diskhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#d9654f"/></marker>
+        <marker id="ramhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5fbf8f"/></marker>
+        <marker id="asynchead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5aa9e6"/></marker>
+        <marker id="queuehead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#b08ad9"/></marker>
+      </defs>
+      <style>
+        .node-bg{fill:#1b212b;stroke:#3a4452;stroke-width:1.4}
+        .pill-bg{fill:#222a36;stroke:#46546a;stroke-width:1.4}
+        .panel-bg{fill:#12151b;stroke:#262d38;stroke-width:1.3}
+        .panel-bg.left{stroke:#3a2620}
+        .panel-bg.right{stroke:#203329}
+
+        /* ===== INSTRUCTIVE COLOUR LAYER — node tints =====
+           Colour REINFORCES the numbers/shape/labels; the diagram still
+           parses with zero colour (numbering + solid-vs-dashed carry it). */
+        .asset-bg{stroke:var(--asset);stroke-width:2}      /* the face — protected asset, both panels */
+        .disk-bg{stroke:var(--disk);stroke-width:1.9}      /* content-key indirection + stranded wrap (current, fragile) */
+        .disk-bg.bug{stroke-width:2.6}                     /* the bug box, emphasised */
+        .ram-bg{stroke:var(--ram);stroke-width:1.9}        /* direct seal + ripple-to-all (proposed, robust) */
+        .async-bg{stroke:var(--async);stroke-width:1.7}    /* the group key — shared audience key, both panels */
+        /* keep node hover affordance meaningful regardless of base tint */
+        g.node-g:hover .asset-bg{stroke:var(--asset)}
+        g.node-g:hover .disk-bg{stroke:var(--disk)}
+        g.node-g:hover .ram-bg{stroke:var(--ram)}
+        g.node-g:hover .async-bg{stroke:var(--async)}
+
+        .t{fill:#e7ebf0;font:600 13.5px -apple-system,Segoe UI,Roboto,sans-serif}
+        .ts{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .tcode{fill:#cdd5e0;font:10.5px ui-monospace,Menlo,monospace}
+        .tbug{fill:#f0b8ab;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif}
+
+        .fl{stroke:#5b6675;stroke-width:1.8;fill:none;stroke-linejoin:round;stroke-linecap:round}
+        .ac{stroke:#b08ad9;stroke-width:1.5;stroke-dasharray:5 4;fill:none;stroke-linejoin:round}
+        /* ===== INSTRUCTIVE COLOUR LAYER — edge tints (override the base .fl stroke) ===== */
+        .fl.asset{stroke:var(--asset);stroke-width:2}   /* the seal of the face */
+        .fl.disk{stroke:var(--disk);stroke-width:2}     /* content-key wrap fan-out (current) */
+        .fl.ram{stroke:var(--ram);stroke-width:2}       /* direct-seal fan-out + ripple (proposed) */
+        .fl.async{stroke:var(--async);stroke-width:2}   /* a group-key edge */
+        .fl.dead{stroke:#7a4a40;stroke-width:2;stroke-dasharray:6 5} /* the STRANDED (dead) old-CK wrap */
+
+        .nd{fill:#c5a6e6;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .edgelbl{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .badge{fill:#e6b34d}
+        .bt{fill:#0f1115;font:800 12px -apple-system,Segoe UI,Roboto,sans-serif}
+        .sectlbl{fill:#6f7886;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.10em}
+        .sectlbl.left{fill:#c98a78}
+        .sectlbl.right{fill:#79b894}
+        .crosslbl{fill:#d98a5b;font:italic 700 12px -apple-system,Segoe UI,Roboto,sans-serif}
+
+        /* connector reference badges (square, to read distinctly from round step badges) */
+        .ebadge-bg{fill:#0f1115;stroke-width:1.3}
+        .ebadge-flow{stroke:#8a93a1}
+        .ebadge-acc{stroke:#b08ad9}
+        .ebt{font:800 10px ui-monospace,Menlo,monospace}
+        .ebt-flow{fill:#c4ccd8}
+        .ebt-acc{fill:#d9c1ef}
+        g.edge-g{cursor:default}
+        g.edge-g:focus{outline:none}
+        g.edge-g:focus-visible .ebadge-bg{stroke:var(--accent);stroke-width:2}
+      </style>
+
+      <!-- ============================================================
+           VIEWPORT: every diagram element lives inside this single <g>.
+           Pan/zoom is applied as transform="translate(tx,ty) scale(s)"
+           on #viewport — the layout never changes, only the transform.
+           ============================================================ -->
+      <g id="viewport">
+
+      <!-- ================= panel backdrops + headers ================= -->
+      <rect class="panel-bg left"  x="24"  y="44" width="636" height="980" rx="14"/>
+      <rect class="panel-bg right" x="740" y="44" width="636" height="980" rx="14"/>
+      <text class="sectlbl left"  x="342"  y="78" text-anchor="middle">CURRENT — "one embedding, many locks"  (fragile)</text>
+      <text class="sectlbl right" x="1058" y="78" text-anchor="middle">PROPOSED — "seal the face under each Click's key"  (slim)</text>
+      <text class="ts" x="342"  y="98" text-anchor="middle" fill="#9c7368">a single content key, then a small wrap per audience</text>
+      <text class="ts" x="1058" y="98" text-anchor="middle" fill="#6fa888">no middle key — one sealed copy of the face per Click</text>
+
+      <!-- ============================================================
+           LEFT PANEL — CURRENT MODEL
+           ============================================================ -->
+
+      <!-- ===== LEFT solid flow edges (orthogonal, route in clear corridors) ===== -->
+      <!-- face (1) -> content key (2): the SEAL (the face is sealed once under CK) -->
+      <path class="fl asset flowedge" data-edge="F1" data-tip="F1" d="M342,178 L342,212" marker-end="url(#assethead)"/>
+      <!-- content key (2) -> fan to three wraps: drop to a bus line, then split -->
+      <path class="fl disk flowedge" data-edge="F2" data-tip="F2" d="M342,276 L342,320 L150,320 L150,356" marker-end="url(#diskhead)"/>
+      <path class="fl disk flowedge" data-edge="F3" data-tip="F3" d="M342,320 L342,356" marker-end="url(#diskhead)"/>
+      <path class="fl disk flowedge" data-edge="F4" data-tip="F4" d="M342,320 L534,320 L534,356" marker-end="url(#diskhead)"/>
+
+      <!-- ===== LEFT nodes ===== -->
+
+      <!-- 1 face (gold) — the protected asset -->
+      <g class="node-g" data-tip="L1" data-kind="asset">
+        <rect class="node-bg asset-bg" x="222" y="118" width="240" height="60" rx="10"/>
+        <text class="t" x="354" y="143" text-anchor="middle">Face — biometric embedding</text>
+        <text class="ts" x="354" y="162" text-anchor="middle">sealed ONCE under the content key</text>
+        <circle class="badge" cx="240" cy="139" r="11"/><text class="bt" x="240" y="143" text-anchor="middle">1</text>
+      </g>
+
+      <!-- 2 content key CK (red) — the middle layer / indirection -->
+      <g class="node-g" data-tip="L2" data-kind="disk">
+        <rect class="node-bg disk-bg" x="222" y="212" width="240" height="64" rx="10"/>
+        <text class="t" x="354" y="237" text-anchor="middle">Content Key (CK)</text>
+        <text class="ts" x="354" y="256" text-anchor="middle">per-person · seals the face · the MIDDLE layer</text>
+        <text class="tbug" x="354" y="271" text-anchor="middle">one key, wrapped many times ↓</text>
+        <circle class="badge" cx="240" cy="233" r="11"/><text class="bt" x="240" y="237" text-anchor="middle">2</text>
+      </g>
+
+      <!-- 3a vault wrap (red) -->
+      <g class="node-g" data-tip="L3a" data-kind="disk">
+        <rect class="node-bg disk-bg" x="56" y="356" width="188" height="60" rx="9"/>
+        <text class="t" x="150" y="380" text-anchor="middle">Vault wrap</text>
+        <text class="ts" x="150" y="398" text-anchor="middle">CK under the owner's Vault Key</text>
+        <circle class="badge" cx="74" cy="377" r="11"/><text class="bt" x="74" y="381" text-anchor="middle">3</text>
+      </g>
+
+      <!-- 3b family group wrap (red) -->
+      <g class="node-g" data-tip="L3b" data-kind="disk">
+        <rect class="node-bg disk-bg" x="262" y="356" width="160" height="60" rx="9"/>
+        <text class="t" x="342" y="380" text-anchor="middle">Family wrap</text>
+        <text class="ts" x="342" y="398" text-anchor="middle">CK under Family group key</text>
+        <circle class="badge" cx="280" cy="377" r="11"/><text class="bt" x="280" y="381" text-anchor="middle">4</text>
+      </g>
+
+      <!-- 3c peer-Click group wrap (red) — the one that gets stranded -->
+      <g class="node-g" data-tip="L3c" data-kind="disk">
+        <rect class="node-bg disk-bg" x="440" y="356" width="190" height="60" rx="9"/>
+        <text class="t" x="535" y="380" text-anchor="middle">Peer-Click wrap</text>
+        <text class="ts" x="535" y="398" text-anchor="middle">CK under "Test Click 2" group key</text>
+        <circle class="badge" cx="458" cy="377" r="11"/><text class="bt" x="458" y="381" text-anchor="middle">6</text>
+      </g>
+
+      <!-- group keys feeding the wraps (blue) — the shared audience keys -->
+      <g class="node-g" data-tip="Lgkf" data-kind="async">
+        <rect class="node-bg async-bg" x="262" y="452" width="160" height="44" rx="9"/>
+        <text class="t" x="342" y="471" text-anchor="middle">Family group key</text>
+        <text class="ts" x="342" y="487" text-anchor="middle">shared with family members</text>
+      </g>
+      <g class="node-g" data-tip="Lgkp" data-kind="async">
+        <rect class="node-bg async-bg" x="440" y="452" width="190" height="44" rx="9"/>
+        <text class="t" x="535" y="471" text-anchor="middle">Peer-Click group key</text>
+        <text class="ts" x="535" y="487" text-anchor="middle">shared with peer members</text>
+      </g>
+      <!-- group-key -> its wrap (blue, short up arrows) -->
+      <path class="fl async flowedge" data-edge="F5" data-tip="F5" d="M342,452 L342,416" marker-end="url(#asynchead)"/>
+      <path class="fl async flowedge" data-edge="F6" data-tip="F6" d="M535,452 L535,416" marker-end="url(#asynchead)"/>
+
+      <!-- 7 the READ path (peer member): unwrap CK, then open the face — two steps -->
+      <g class="node-g" data-tip="L7" data-kind="disk">
+        <rect class="node-bg disk-bg" x="440" y="556" width="190" height="68" rx="10"/>
+        <text class="t" x="535" y="580" text-anchor="middle">Peer member READ</text>
+        <text class="ts" x="535" y="598" text-anchor="middle">1. unwrap CK with group key</text>
+        <text class="ts" x="535" y="614" text-anchor="middle">2. open the face with CK · TWO steps</text>
+        <circle class="badge" cx="458" cy="577" r="11"/><text class="bt" x="458" y="581" text-anchor="middle">7</text>
+      </g>
+      <!-- peer wrap (6) -> read (7) (dashed access, down the right corridor) -->
+      <path class="ac accedge" data-edge="A1" data-tip="A1" d="M535,496 L535,520 L535,556" marker-end="url(#queuehead)"/>
+
+      <!-- ===== 5 THE BUG box (red, emphasised) ===== -->
+      <g class="node-g" data-tip="L5" data-kind="disk">
+        <rect class="node-bg disk-bg bug" x="56" y="660" width="574" height="148" rx="11"/>
+        <text class="t" x="343" y="686" text-anchor="middle" fill="#f4c9bd">THE BUG · re-enrol mints a NEW content key CK&#8242;</text>
+        <text class="tbug" x="343" y="709" text-anchor="middle">re-seals the face under CK&#8242;  ·  re-wraps Vault (3) + Family (4) under CK&#8242;</text>
+        <text class="tbug" x="343" y="729" text-anchor="middle" fill="#ef9e8c">…but does NOT re-wrap the Peer-Click wrap (6) — left STRANDED under the OLD CK</text>
+        <text class="ts" x="343" y="752" text-anchor="middle" fill="#d9b1a7">Peer member (7) unwraps the stranded old CK → opens face (now CK&#8242;) → FAILS · "undecryptable"</text>
+        <text class="ts" x="343" y="770" text-anchor="middle" fill="#d9b1a7">Owner reads via the Family wrap (CK&#8242;) and is fine → the "only the peer fails" signature</text>
+        <text class="tbug" x="343" y="792" text-anchor="middle" fill="#ef9e8c">many locks, updated NON-atomically — some wraps move to CK&#8242;, one is forgotten</text>
+        <circle class="badge" cx="74" cy="681" r="11"/><text class="bt" x="74" y="685" text-anchor="middle">5</text>
+      </g>
+
+      <!-- bug edges: re-key REFRESHES vault(3)+family(4) [red], STRANDS peer(6) [dead dashed] -->
+      <!-- refresh vault wrap: from bug box straight up to vault wrap bottom (x=150 clear below the wrap) -->
+      <path class="fl disk flowedge" data-edge="F8" data-tip="F8" d="M150,660 L150,416" marker-end="url(#diskhead)"/>
+      <!-- refresh family wrap: from the bug box across the re-key band, HOPPING over F8 (the two refreshed wraps fan out together) -->
+      <path class="fl disk flowedge" data-edge="F7" data-tip="F7" d="M300,660 L300,500 L130,500 L130,440 L342,440 L342,416" marker-end="url(#diskhead)"/>
+      <!-- STRANDED peer wrap: dead dashed — re-key NEVER reaches the peer wrap (far-right margin x=645) -->
+      <path class="fl dead flowedge" data-edge="F9" data-tip="F9" d="M535,660 L535,644 L645,644 L645,432 L590,432 L590,416" marker-end="url(#diskhead)"/>
+      <text class="edgelbl" x="660" y="540" text-anchor="middle" fill="#b06a55" transform="rotate(90 660 540)">never re-keyed</text>
+
+      <!-- ============================================================
+           RIGHT PANEL — PROPOSED MODEL
+           ============================================================ -->
+
+      <!-- 8 face (gold) — same protected asset -->
+      <g class="node-g" data-tip="R8" data-kind="asset">
+        <rect class="node-bg asset-bg" x="938" y="118" width="240" height="60" rx="10"/>
+        <text class="t" x="1070" y="143" text-anchor="middle">Face — biometric embedding</text>
+        <text class="ts" x="1070" y="162" text-anchor="middle">sealed DIRECTLY under each Click's key</text>
+        <circle class="badge" cx="956" cy="139" r="11"/><text class="bt" x="956" y="143" text-anchor="middle">8</text>
+      </g>
+
+      <!-- direct seal fan-out (green): face -> one sealed copy per Click -->
+      <path class="fl ram flowedge" data-edge="F10" data-tip="F10" d="M1058,178 L1058,232 L920,232 L920,268" marker-end="url(#ramhead)"/>
+      <path class="fl ram flowedge" data-edge="F11" data-tip="F11" d="M1058,232 L1196,232 L1196,268" marker-end="url(#ramhead)"/>
+
+      <!-- 9a family copy (green) — face sealed under Family group key -->
+      <g class="node-g" data-tip="R9a" data-kind="ram">
+        <rect class="node-bg ram-bg" x="816" y="268" width="208" height="66" rx="10"/>
+        <text class="t" x="920" y="292" text-anchor="middle">Family copy of the face</text>
+        <text class="ts" x="920" y="310" text-anchor="middle">sealed under Family group key</text>
+        <text class="ts" x="920" y="326" text-anchor="middle">no CK · no wrap</text>
+        <circle class="badge" cx="834" cy="289" r="11"/><text class="bt" x="834" y="293" text-anchor="middle">9</text>
+      </g>
+
+      <!-- 9b peer copy (green) — face sealed under Peer-Click group key -->
+      <g class="node-g" data-tip="R9b" data-kind="ram">
+        <rect class="node-bg ram-bg" x="1092" y="268" width="208" height="66" rx="10"/>
+        <text class="t" x="1196" y="292" text-anchor="middle">Peer-Click copy of the face</text>
+        <text class="ts" x="1196" y="310" text-anchor="middle">sealed under Peer group key</text>
+        <text class="ts" x="1196" y="326" text-anchor="middle">no CK · no wrap</text>
+        <circle class="badge" cx="1110" cy="289" r="11"/><text class="bt" x="1196" y="293" text-anchor="middle" fill="#e7ebf0" font-size="0">10</text>
+        <circle class="badge" cx="1110" cy="289" r="11"/><text class="bt" x="1110" y="293" text-anchor="middle">10</text>
+      </g>
+
+      <!-- group keys (blue) — the only key; already validated -->
+      <g class="node-g" data-tip="Rgkf" data-kind="async">
+        <rect class="node-bg async-bg" x="816" y="372" width="208" height="44" rx="9"/>
+        <text class="t" x="920" y="391" text-anchor="middle">Family group key</text>
+        <text class="ts" x="920" y="407" text-anchor="middle">the ONLY key — already validated</text>
+      </g>
+      <g class="node-g" data-tip="Rgkp" data-kind="async">
+        <rect class="node-bg async-bg" x="1092" y="372" width="208" height="44" rx="9"/>
+        <text class="t" x="1196" y="391" text-anchor="middle">Peer-Click group key</text>
+        <text class="ts" x="1196" y="407" text-anchor="middle">the ONLY key — already validated</text>
+      </g>
+      <!-- group key -> copy (blue, short up arrows) -->
+      <path class="fl async flowedge" data-edge="F12" data-tip="F12" d="M920,372 L920,334" marker-end="url(#asynchead)"/>
+      <path class="fl async flowedge" data-edge="F13" data-tip="F13" d="M1196,372 L1196,334" marker-end="url(#asynchead)"/>
+
+      <!-- 11 READ path: open the face DIRECTLY with the group key — one step -->
+      <g class="node-g" data-tip="R11" data-kind="ram">
+        <rect class="node-bg ram-bg" x="1092" y="472" width="208" height="60" rx="10"/>
+        <text class="t" x="1196" y="496" text-anchor="middle">Peer member READ</text>
+        <text class="ts" x="1196" y="514" text-anchor="middle">open the face directly with the</text>
+        <text class="ts" x="1196" y="528" text-anchor="middle">group key · ONE step</text>
+        <circle class="badge" cx="1110" cy="493" r="11"/><text class="bt" x="1110" y="497" text-anchor="middle">11</text>
+      </g>
+      <!-- peer copy (10) -> read (11) (dashed access) -->
+      <path class="ac accedge" data-edge="A2" data-tip="A2" d="M1196,416 L1196,444 L1196,472" marker-end="url(#queuehead)"/>
+
+      <!-- ===== 12 THE INVARIANT box (green) — update ripples to ALL Clicks ===== -->
+      <g class="node-g" data-tip="R12" data-kind="ram">
+        <rect class="node-bg ram-bg" x="772" y="580" width="572" height="132" rx="11"/>
+        <text class="t" x="1058" y="606" text-anchor="middle" fill="#bfe9d3">THE INVARIANT · any UPDATE ripples to ALL Clicks</text>
+        <text class="ts" x="1058" y="630" text-anchor="middle" fill="#a7d9bf">re-enrol / look change / re-capture → re-seal the face under EVERY Click's group key</text>
+        <text class="ts" x="1058" y="649" text-anchor="middle" fill="#a7d9bf">exactly what the old re-enrol failed to do — here it is the one rule that must hold</text>
+        <text class="ts" x="1058" y="671" text-anchor="middle" fill="#a7d9bf">no separate key to fall out of sync · the only key is the group key (already validated)</text>
+        <text class="ts" x="1058" y="693" text-anchor="middle" fill="#bfe9d3">→ the divergence bug class is structurally eliminated</text>
+        <circle class="badge" cx="790" cy="601" r="11"/><text class="bt" x="790" y="605" text-anchor="middle">12</text>
+      </g>
+
+      <!-- ripple edges (green): update -> EVERY copy, consistently -->
+      <!-- ripple to family copy: up the left margin (x=760, clear left of Rgkf 816) -->
+      <path class="fl ram flowedge" data-edge="F14" data-tip="F14" d="M860,580 L760,580 L760,348 L920,348 L920,334" marker-end="url(#ramhead)"/>
+      <!-- ripple to peer copy: up the right margin (x=1330, clear right of Rgkp 1300) -->
+      <path class="fl ram flowedge" data-edge="F15" data-tip="F15" d="M1256,580 L1330,580 L1330,348 L1196,348 L1196,334" marker-end="url(#ramhead)"/>
+      <text class="edgelbl" x="1058" y="566" text-anchor="middle" fill="#6fa888">re-seal fans out to every copy — consistently</text>
+
+      <!-- ===== centre cross-panel note ===== -->
+      <text class="crosslbl" x="700" y="430" text-anchor="middle">same</text>
+      <text class="crosslbl" x="700" y="446" text-anchor="middle">face,</text>
+      <text class="crosslbl" x="700" y="462" text-anchor="middle">two</text>
+      <text class="crosslbl" x="700" y="478" text-anchor="middle">key</text>
+      <text class="crosslbl" x="700" y="494" text-anchor="middle">models</text>
+
+      <!-- connector reference badges are injected here by script, inside #viewport -->
+      <g id="edgeBadges"></g>
+
+      </g><!-- /#viewport -->
+    </svg>
+  </div>
+
+  <!-- ===================== READ PANELS ===================== -->
+  <div class="row">
+    <div class="card legend">
+      <h2 class="h">What the colours mean</h2>
+      <ul style="padding-left:18px;margin:0 0 14px">
+        <li><b style="color:var(--asset)">Gold = the face.</b> The biometric embedding — the protected asset. Identical in both panels (nodes 1 and 8); only the way it is locked differs.</li>
+        <li><b style="color:var(--disk)">Red = divergence risk.</b> The current model's content-key (CK) indirection and the stranded peer wrap (nodes 2, 3, 4, 6, 7, and the bug 5). Red marks the surface where a key change can leave one lock behind.</li>
+        <li><b style="color:var(--ram)">Green = no divergence.</b> The proposed model's direct seal and the ripple-to-all-Clicks invariant (nodes 9, 10, 11, 12). There is no separate key to fall out of sync.</li>
+        <li><b style="color:var(--async)">Blue = the group key.</b> The shared per-Click audience key, present in both models. In the current model it unwraps the CK; in the proposed model it opens the face directly.</li>
+        <li><b>Greyscale-safe:</b> colour only reinforces — the numbers, the LEFT/RIGHT split, and the solid-vs-dashed lines carry the whole diagram with no colour at all.</li>
+      </ul>
+      <h2 class="h">How to read it</h2>
+      <ul style="padding-left:18px;margin:0">
+        <li><b>Two panels.</b> LEFT = today's model (the fragile one). RIGHT = the proposed model (the slim one). Same face, two ways to lock it.</li>
+        <li><b>Numbered boxes</b> = the steps, 1–12. Reference them by number.</li>
+        <li><b>Connector badges</b> (square): <span class="key">F#</span> = a solid flow edge; <span style="color:var(--queue);font-weight:700">A#</span> = a dashed access/read edge. Round number = a node; square <span class="key">F</span>/<span style="color:var(--queue);font-weight:700">A</span> = an edge.</li>
+        <li><b>The dead dashed edge (F9)</b> on the left is the wrap the re-key never reaches — the stranded peer wrap.</li>
+        <li><b>Line-jumps:</b> where a connector hops over another with a little arc, the two lines cross but do <i>not</i> connect.</li>
+        <li><b>Pan &amp; zoom:</b> +/− buttons or scroll / pinch to zoom; drag the background to pan; <b>Reset</b> restores the default view.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2 class="h">Current vs proposed</h2>
+      <table>
+        <tr><td>Middle key</td><td><span class="was">content key (CK)</span><span class="now">none</span></td></tr>
+        <tr><td>Locks per face</td><td><span class="was">1 seal + N wraps</span><span class="now">N seals</span></td></tr>
+        <tr><td>Read steps</td><td><span class="was">2 (unwrap, open)</span><span class="now">1 (open)</span></td></tr>
+        <tr><td>Update must touch</td><td><span class="was">all N wraps, atomically</span><span class="now">all N seals (same rule, but it is the ONLY rule)</span></td></tr>
+        <tr><td>Divergence bug</td><td><span class="now">structurally impossible</span></td></tr>
+      </table>
+      <h2 class="h" style="margin-top:14px">The honest trade-off</h2>
+      <table>
+        <tr><td>Stored once</td><td><span class="was">total (1 face)</span><span class="now">per Click (a few KB — negligible)</span></td></tr>
+        <tr><td>On a Click re-key</td><td><span class="was">re-wrap a 32-byte key</span><span class="now">re-seal the face per Click</span></td></tr>
+      </table>
+    </div>
+  </div>
+
+  <p class="foot"><b>Why "only the peer fails" (current model).</b> A re-enrolment mints a fresh content key <code>CK&#8242;</code>, re-seals the face under it, and re-wraps the <b>vault</b> and <b>family</b> wraps to <code>CK&#8242;</code> — but the <b>peer-Click wrap</b> is never updated, so it stays sealed to the dead old <code>CK</code>. A peer member unwraps that dead <code>CK</code> with their group key, then tries to open the face (now under <code>CK&#8242;</code>) and fails — "undecryptable". The owner reads through the family wrap (<code>CK&#8242;</code>) and is fine, which masks the corruption on the only device that could fix it. This is the live defect in <b>ADR-0020 / #496</b>. <b>The proposed model removes the failure surface entirely:</b> with no content key, there is no separate key to fall out of sync — the face is sealed directly under each Click's <b>group key</b> (the same per-Click key already validated for membership), and the single invariant is that any update <b>re-seals every Click's copy</b>. The cost is storing the face once per Click (a few kilobytes) instead of once total — negligible against eliminating the divergence bug class.</p>
+
+  <div id="tip" role="status" aria-live="polite" aria-hidden="true"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* ============================================================
+     1) TOOLTIP CONTENT — every tooltip is self-contained:
+        each acronym is expanded inline the first time it appears
+        within that tooltip.
+     ============================================================ */
+  var TIPS = {
+    /* ---------- LEFT panel: CURRENT model ---------- */
+    L1: { n:"1", title:"Face — the biometric embedding (current model)", kind:"asset", body:
+      "The protected asset: a face embedding (a 2048-byte numeric face vector, the only biometric myClick ever stores). In the CURRENT model it is sealed (encrypted) EXACTLY ONCE under a single per-person content key (CK — see node 2). Everything below is about how that one CK is then shared out to the audiences allowed to recognise this person. Gold marks the face in BOTH panels; what differs between the panels is only how it is locked." },
+
+    L2: { n:"2", title:"Content Key (CK) — the middle layer", kind:"disk", body:
+      "CK (Content Key) is a per-person key that seals the face once (node 1). It is the MIDDLE layer of the 'one embedding, many locks' design: the face is sealed once under CK, and CK itself is then wrapped (a small ~32-byte wrap) separately under each audience's key — the owner's vault key (3), the Family Click's group key (4), and each peer Click's group key (6). (A Click = a private circle of people who consent to recognise each other's children; a group key = the shared key all members of one Click hold.) Red marks this indirection because it is the surface where a key change can go wrong: the face has MANY locks, and a key change must update them ALL atomically." },
+
+    L3a: { n:"3", title:"Vault wrap — CK under the owner's Vault Key", kind:"disk", body:
+      "The content key (CK) wrapped (encrypted) under the owner's Vault Key — a per-account key escrowed in iCloud Keychain that survives reinstall, the authoritative durable recovery source. This is one of the two wraps a re-enrolment DOES refresh (see the bug, node 5), which is part of why the owner never sees the failure." },
+
+    L3b: { n:"4", title:"Family wrap — CK under the Family group key", kind:"disk", body:
+      "The content key (CK) wrapped under the Family Click's group key — the shared key every member of the owner's family Click holds. This is the second wrap a re-enrolment refreshes to the new key, so the owner reading through their own family Click still opens the face and the corruption is MASKED on their device." },
+
+    L3c: { n:"6", title:"Peer-Click wrap — CK under a peer Click's group key", kind:"disk", body:
+      "The content key (CK) wrapped under a PEER Click's group key — e.g. 'Test Click 2', a school or class Click the person is also opted into. This is the wrap the re-enrolment FORGETS (see the bug, node 5): it is left sealed to the dead old CK, so a peer member who holds this Click's group key unwraps a dead key and cannot open the face. This is the single stranded lock." },
+
+    Lgkf: { title:"Family group key (shared audience key)", kind:"async", body:
+      "The group key for the Family Click — the shared key every family member holds (a group key = one key per Click, rotated on membership change). Blue marks the group key in BOTH panels. In the current model it is used to UNWRAP the content key (CK), not to open the face directly." },
+
+    Lgkp: { title:"Peer-Click group key (shared audience key)", kind:"async", body:
+      "The group key for the peer Click ('Test Click 2') — the shared key every peer member holds. A peer member legitimately holds this key, unwraps the content-key (CK) wrap (6) with it, and only THEN tries to open the face. When the wrap is stranded under a dead CK (node 5), holding the right group key is not enough — the recovered CK is dead." },
+
+    L7: { n:"7", title:"Peer member READ — two steps", kind:"disk", body:
+      "How a peer Click member reads the face today: STEP 1 — unwrap the content key (CK) using their peer-Click group key; STEP 2 — open (decrypt) the face with that CK. Two steps, because of the CK middle layer. When the peer wrap is stranded (node 5), step 1 returns the DEAD old CK and step 2 fails — 'undecryptable' — even though the member holds exactly the right group key." },
+
+    L5: { n:"5", title:"THE BUG — re-enrol re-keys some wraps, strands one", kind:"disk", body:
+      "The live defect (ADR-0020 / issue #496). A full re-enrolment of the person mints a NEW content key CK' (CK-prime), re-seals the face under CK', and re-wraps the VAULT wrap (3) and the FAMILY wrap (4) to CK' — but it does NOT re-wrap the PEER-CLICK wrap (6), which is left STRANDED under the OLD, now-dead CK. The peer member (7) unwraps that stranded old CK and tries to open the face (now under CK') and FAILS. The owner reads through the family wrap (CK') and is fine — so on the owner's device the child looks recognised and the corruption is masked, while a school photographer in the peer Click silently loses the child. The structural cause: the face has MANY locks and a key change must update them ALL atomically, but the re-enrol updates only some (non-atomic, partial distribution). This is exactly the fragility the proposed model removes." },
+
+    /* ---------- RIGHT panel: PROPOSED model ---------- */
+    R8: { n:"8", title:"Face — the biometric embedding (proposed model)", kind:"asset", body:
+      "The SAME protected asset — the face embedding (a 2048-byte numeric face vector). The only difference from the left panel is how it is locked: in the PROPOSED model the face is sealed (encrypted) DIRECTLY under each Click's group key — one sealed copy per Click — with NO content-key (CK) middle layer and NO wraps. Gold marks the face in both panels precisely to show it is the same asset." },
+
+    R9a: { n:"9", title:"Family copy of the face — sealed directly", kind:"ram", body:
+      "One sealed copy of the face for the Family Click: the embedding encrypted DIRECTLY under the Family group key (the shared key family members hold). There is no content key (CK) and no wrap — the group key opens the face in one step. Green marks the direct seal because it removes the indirection that the left model's red layer represents." },
+
+    R9b: { n:"10", title:"Peer-Click copy of the face — sealed directly", kind:"ram", body:
+      "One sealed copy of the face for the PEER Click: the embedding encrypted DIRECTLY under the peer Click's group key. A separate copy from the family copy (node 9), each sealed under its own Click's key. No content key (CK), no wrap. This is what makes the stranded-wrap bug impossible: there is no shared middle key that some copies could move off and others be left behind on." },
+
+    Rgkf: { title:"Family group key — the only key (proposed)", kind:"async", body:
+      "The Family Click's group key — the shared key every family member holds. In the proposed model this is the ONLY key in play: it seals AND opens the family copy of the face directly. It is the same per-Click key already validated for membership, so no new key type is introduced. Blue marks the group key in both panels." },
+
+    Rgkp: { title:"Peer-Click group key — the only key (proposed)", kind:"async", body:
+      "The peer Click's group key — the shared key every peer member holds, and the ONLY key needed to read the peer copy of the face directly. No content key (CK) sits underneath it, so there is nothing that can fall out of sync with it." },
+
+    R11: { n:"11", title:"Peer member READ — one step", kind:"ram", body:
+      "How a peer Click member reads the face in the proposed model: open (decrypt) the face DIRECTLY with their peer-Click group key. ONE step — no content-key (CK) unwrap first. Because there is no separate CK, there is no dead-key failure mode: holding the current group key is sufficient and always works." },
+
+    R12: { n:"12", title:"THE INVARIANT — update ripples to ALL Clicks", kind:"ram", body:
+      "The one rule the proposed model must keep: any UPDATE to a face — a re-enrolment, a look change, a re-capture — RE-SEALS the face under EVERY Click's group key that holds a copy, consistently. The update fans out to every copy (the green ripple edges F14 / F15). This is exactly what the old re-enrolment failed to do — but here it is the ONLY thing that must hold, because the group key is the only key, and it is already validated for membership. With no separate content key to drift, the divergence bug class (the stranded-wrap failure on the left, node 5) is structurally eliminated. The honest trade-off: the face is stored once PER Click (a few kilobytes — negligible) instead of once total, and a Click re-key re-seals the face per Click instead of re-wrapping a small key." },
+
+    /* ---- LEFT flow edges ---- */
+    F1: { n:"F1", edge:true, title:"flow F1 · face → content key (the SEAL)", kind:"asset", body:
+      "Solid flow edge (gold). The face (1) is sealed ONCE under the content key (CK, node 2). This single seal is the root of the 'one embedding, many locks' design." },
+    F2: { n:"F2", edge:true, title:"flow F2 · CK → Vault wrap", kind:"disk", body:
+      "Solid flow edge (red). The content key (CK) is wrapped (a small ~32-byte wrap) under the owner's vault key to make the vault wrap (3)." },
+    F3: { n:"F3", edge:true, title:"flow F3 · CK → Family wrap", kind:"disk", body:
+      "Solid flow edge (red). The content key (CK) is wrapped under the Family Click's group key to make the family wrap (4)." },
+    F4: { n:"F4", edge:true, title:"flow F4 · CK → Peer-Click wrap", kind:"disk", body:
+      "Solid flow edge (red). The content key (CK) is wrapped under the peer Click's group key to make the peer-Click wrap (6) — the wrap that later gets stranded." },
+    F5: { n:"F5", edge:true, title:"flow F5 · Family group key → Family wrap", kind:"async", body:
+      "Solid flow edge (blue). The Family Click's group key is the key that the family wrap (4) is sealed under — the shared audience key." },
+    F6: { n:"F6", edge:true, title:"flow F6 · Peer group key → Peer-Click wrap", kind:"async", body:
+      "Solid flow edge (blue). The peer Click's group key is the key the peer-Click wrap (6) is sealed under." },
+    F7: { n:"F7", edge:true, title:"flow F7 · re-key REFRESHES the Family wrap", kind:"disk", body:
+      "Solid flow edge (red). On re-enrolment (node 5) the family wrap (4) IS re-wrapped to the new content key CK' — one of the two wraps the re-key remembers, which is why the owner never sees the failure." },
+    F8: { n:"F8", edge:true, title:"flow F8 · re-key REFRESHES the Vault wrap", kind:"disk", body:
+      "Solid flow edge (red). On re-enrolment (node 5) the vault wrap (3) IS re-wrapped to the new content key CK' — the second wrap the re-key remembers." },
+    F9: { n:"F9", edge:true, title:"flow F9 · the STRANDED peer wrap (never re-keyed)", kind:"disk", body:
+      "Dead dashed edge (the re-key never travels here). The re-enrolment (node 5) does NOT re-wrap the peer-Click wrap (6): it is left sealed under the old, dead content key while every other wrap moved to CK'. This single missing edge is the whole bug — the peer member then unwraps a dead key and the face reads as undecryptable." },
+
+    /* ---- RIGHT flow edges ---- */
+    F10:{ n:"F10", edge:true, title:"flow F10 · face → Family copy (direct seal)", kind:"ram", body:
+      "Solid flow edge (green). The face (8) is sealed DIRECTLY under the Family group key to make the family copy (9) — no content key, no wrap." },
+    F11:{ n:"F11", edge:true, title:"flow F11 · face → Peer-Click copy (direct seal)", kind:"ram", body:
+      "Solid flow edge (green). The face (8) is sealed DIRECTLY under the peer Click's group key to make the peer copy (10) — a separate sealed copy, again with no content key and no wrap." },
+    F12:{ n:"F12", edge:true, title:"flow F12 · Family group key → Family copy", kind:"async", body:
+      "Solid flow edge (blue). The Family group key is the only key the family copy (9) is sealed under — and the same key that opens it." },
+    F13:{ n:"F13", edge:true, title:"flow F13 · Peer group key → Peer-Click copy", kind:"async", body:
+      "Solid flow edge (blue). The peer Click's group key is the only key the peer copy (10) is sealed under." },
+    F14:{ n:"F14", edge:true, title:"flow F14 · update RIPPLES to the Family copy", kind:"ram", body:
+      "Solid flow edge (green). The invariant (node 12) in action: any update re-seals the FAMILY copy (9) under the Family group key — part of the fan-out to every Click that holds a copy." },
+    F15:{ n:"F15", edge:true, title:"flow F15 · update RIPPLES to the Peer-Click copy", kind:"ram", body:
+      "Solid flow edge (green). The invariant (node 12) in action: the same update ALSO re-seals the PEER copy (10) — consistently, every copy, which is exactly what the old re-enrolment failed to do for the peer wrap." },
+
+    /* ---- access edges ---- */
+    A1: { n:"A1", edge:true, title:"access A1 · peer wrap → read (unwrap CK)", body:
+      "Dashed access edge. The peer member's READ (node 7) reaches into the peer-Click wrap (6) to unwrap the content key (CK) — step 1 of the two-step read. When that wrap is stranded (node 5), this unwrap returns a dead CK." },
+    A2: { n:"A2", edge:true, title:"access A2 · peer copy → read (open directly)", body:
+      "Dashed access edge. The peer member's READ (node 11) opens the peer copy of the face (10) DIRECTLY with the group key — a single access, no CK unwrap in between." }
+  };
+
+  /* ============================================================
+     2) HOVER TOOLTIP SYSTEM — positioned HTML div (not SVG <title>)
+        The tooltip reads screen-space cursor coordinates
+        (evt.clientX/Y) and getBoundingClientRect(), which already
+        reflect the viewport transform — so hover detection and
+        placement stay correct at any zoom or pan.
+     ============================================================ */
+  var tip = document.getElementById('tip');
+  var current = null;
+
+  function showTip(key, evt){
+    var data = TIPS[key];
+    if(!data){ return; }
+    var numClass = 'num' + (data.edge ? ' edge' : '');
+    var numHtml = data.n ? '<span class="'+numClass+'">'+escapeHtml(data.n)+'</span>' : '';
+    var kindCls = data.kind ? (' kind-' + data.kind) : '';
+    tip.className = 'show' + kindCls;
+    tip.innerHTML =
+      '<div class="tt-title">'+numHtml+escapeHtml(data.title)+'</div>'+
+      '<div class="tt-body">'+escapeHtml(data.body)+'</div>';
+    tip.setAttribute('aria-hidden','false');
+    positionTip(evt);
+  }
+  function hideTip(){
+    tip.className = '';
+    tip.setAttribute('aria-hidden','true');
+    current = null;
+  }
+  function positionTip(evt){
+    var pad = 16;
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var x = evt.clientX + 18;
+    var y = evt.clientY + 18;
+    if(x + tw + pad > window.innerWidth){ x = evt.clientX - tw - 18; }
+    if(x < pad){ x = pad; }
+    if(y + th + pad > window.innerHeight){ y = evt.clientY - th - 18; }
+    if(y < pad){ y = pad; }
+    tip.style.left = x + 'px';
+    tip.style.top  = y + 'px';
+  }
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"']/g, function(c){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+    });
+  }
+
+  // Shared wiring for any element that carries a data-tip key (nodes + edges + badges).
+  function wireTip(el, key, role){
+    el.addEventListener('mouseenter', function(e){ current = key; showTip(key, e); });
+    el.addEventListener('mousemove',  function(e){ if(current === key){ positionTip(e); } });
+    el.addEventListener('mouseleave', hideTip);
+    el.setAttribute('tabindex','0');
+    el.setAttribute('role', role || 'img');
+    var d = TIPS[key];
+    if(d){ el.setAttribute('aria-label', (d.n? d.n+'. ':'') + d.title + '. ' + d.body); }
+    el.addEventListener('focus', function(){
+      var r = el.getBoundingClientRect();
+      showTip(key, { clientX:r.left + r.width/2, clientY:r.top + r.height/2 });
+    });
+    el.addEventListener('blur', hideTip);
+  }
+
+  var groups = document.querySelectorAll('#diagram g.node-g');
+  Array.prototype.forEach.call(groups, function(g){
+    wireTip(g, g.getAttribute('data-tip'), 'img');
+  });
+
+  /* ============================================================
+     3) CONNECTOR REFERENCE BADGES
+        Every routed connector (solid flow F#, dashed access A#)
+        gets a small SQUARE badge at a clear point on the path so it
+        reads distinctly from the ROUND step badges.
+        Computed from the ORIGINAL path geometry, BEFORE the
+        line-jump pass rebuilds the "d" — and injected inside
+        #viewport so badges pan/zoom with everything else.
+     ============================================================ */
+  var svg = document.getElementById('diagram');
+  var badgeLayer = document.getElementById('edgeBadges');
+
+  // Parse a path "d" made only of M/L commands into a list of points.
+  function parsePts(d){
+    var pts = [];
+    var re = /([ML])\s*(-?\d+(?:\.\d+)?)[ ,]+(-?\d+(?:\.\d+)?)/g, m;
+    while((m = re.exec(d))){ pts.push({x:parseFloat(m[2]), y:parseFloat(m[3])}); }
+    return pts;
+  }
+  // Build axis-aligned segments from a point list.
+  function segsOf(pts){
+    var segs = [];
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      if(Math.abs(a.x-b.x) < 0.01 || Math.abs(a.y-b.y) < 0.01){
+        segs.push({a:a, b:b,
+          horiz: Math.abs(a.y-b.y) < 0.01,
+          vert:  Math.abs(a.x-b.x) < 0.01});
+      }
+    }
+    return segs;
+  }
+
+  // Choose a badge anchor: the midpoint of the LONGEST segment of the path.
+  function badgeAnchor(pts){
+    var segs = segsOf(pts);
+    if(!segs.length){
+      var a0 = pts[0], b0 = pts[pts.length-1];
+      return { x:(a0.x+b0.x)/2, y:(a0.y+b0.y)/2 };
+    }
+    var best = segs[0], bestLen = -1;
+    segs.forEach(function(s){
+      var len = s.horiz ? Math.abs(s.b.x-s.a.x) : Math.abs(s.b.y-s.a.y);
+      if(len > bestLen){ bestLen = len; best = s; }
+    });
+    return { x:(best.a.x+best.b.x)/2, y:(best.a.y+best.b.y)/2 };
+  }
+
+  var EDGE_W = 19, EDGE_H = 15; // square-ish badge (clearly not a round step badge)
+
+  function makeEdgeBadge(p, label, isFlow, tipKey){
+    var g = document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.setAttribute('class','edge-g');
+    g.setAttribute('data-tip', tipKey);
+    var rect = document.createElementNS('http://www.w3.org/2000/svg','rect');
+    rect.setAttribute('x', (p.x - EDGE_W/2).toFixed(1));
+    rect.setAttribute('y', (p.y - EDGE_H/2).toFixed(1));
+    rect.setAttribute('width', EDGE_W);
+    rect.setAttribute('height', EDGE_H);
+    rect.setAttribute('rx', 3);
+    rect.setAttribute('class', 'ebadge-bg ' + (isFlow ? 'ebadge-flow' : 'ebadge-acc'));
+    var txt = document.createElementNS('http://www.w3.org/2000/svg','text');
+    txt.setAttribute('x', p.x.toFixed(1));
+    txt.setAttribute('y', (p.y + 3.5).toFixed(1));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('class', 'ebt ' + (isFlow ? 'ebt-flow' : 'ebt-acc'));
+    txt.textContent = label;
+    g.appendChild(rect);
+    g.appendChild(txt);
+    return g;
+  }
+
+  // Build badges from original geometry BEFORE the line-jump rebuild.
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p){
+      var label = p.getAttribute('data-edge');
+      var tipKey = p.getAttribute('data-tip');
+      if(!label){ return; }
+      var isFlow = p.classList.contains('flowedge');
+      var pts = parsePts(p.getAttribute('d'));
+      var anchor = badgeAnchor(pts);
+      var badge = makeEdgeBadge(anchor, label, isFlow, tipKey);
+      badgeLayer.appendChild(badge);
+      wireTip(badge, tipKey, 'img');
+    });
+
+  /* ============================================================
+     4) LINE-JUMPS — post-process every orthogonal connector.
+        (must run AFTER badges are computed, since it mutates
+        each path's "d".)
+     ============================================================ */
+  function crossHV(h, v){
+    var hx1 = Math.min(h.a.x, h.b.x), hx2 = Math.max(h.a.x, h.b.x);
+    var hy  = h.a.y;
+    var vy1 = Math.min(v.a.y, v.b.y), vy2 = Math.max(v.a.y, v.b.y);
+    var vx  = v.a.x;
+    var eps = 2;
+    var insideH = vx > hx1 + eps && vx < hx2 - eps;
+    var insideV = hy > vy1 + eps && hy < vy2 - eps;
+    if(insideH && insideV){ return {x:vx, y:hy}; }
+    return null;
+  }
+
+  var edges = [];
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p, idx){
+      var d = p.getAttribute('d');
+      var pts = parsePts(d);
+      edges.push({ el:p, idx:idx, pts:pts, segs:segsOf(pts) });
+    });
+
+  var R = 7;
+
+  edges.forEach(function(later){
+    var hops = [];
+    later.segs.forEach(function(ls, si){
+      edges.forEach(function(earlier){
+        if(earlier.idx >= later.idx){ return; }
+        earlier.segs.forEach(function(es){
+          var cp = null;
+          if(ls.horiz && es.vert){ cp = crossHV(ls, es); }
+          else if(ls.vert && es.horiz){ cp = crossHV(es, ls); }
+          if(cp){
+            var onH = ls.horiz && Math.abs(cp.y - ls.a.y) < 0.5 &&
+                      cp.x > Math.min(ls.a.x,ls.b.x)+0.5 && cp.x < Math.max(ls.a.x,ls.b.x)-0.5;
+            var onV = ls.vert && Math.abs(cp.x - ls.a.x) < 0.5 &&
+                      cp.y > Math.min(ls.a.y,ls.b.y)+0.5 && cp.y < Math.max(ls.a.y,ls.b.y)-0.5;
+            if(onH || onV){ hops.push({segIndex:si, point:cp, horiz:ls.horiz}); }
+          }
+        });
+      });
+    });
+    if(hops.length){ rebuildWithHops(later, hops); }
+  });
+
+  function rebuildWithHops(edge, hops){
+    var pts = edge.pts;
+    var bySeg = {};
+    hops.forEach(function(h){
+      (bySeg[h.segIndex] = bySeg[h.segIndex] || []).push(h);
+    });
+
+    var d = 'M' + fmt(pts[0]);
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      var segHops = bySeg[i];
+      if(!segHops || !segHops.length){
+        d += ' L' + fmt(b);
+        continue;
+      }
+      var horiz = Math.abs(a.y-b.y) < 0.01;
+      var dir = horiz ? Math.sign(b.x-a.x) : Math.sign(b.y-a.y);
+      var seen = {};
+      segHops = segHops.filter(function(h){
+        var k = Math.round(h.point.x)+','+Math.round(h.point.y);
+        if(seen[k]) return false; seen[k]=1; return true;
+      }).sort(function(p,q){
+        return horiz ? (p.point.x-q.point.x)*dir : (p.point.y-q.point.y)*dir;
+      });
+      segHops.forEach(function(h){
+        if(horiz){
+          var preX = h.point.x - dir*R;
+          var postX = h.point.x + dir*R;
+          d += ' L' + fmt({x:preX, y:a.y});
+          var sweep = dir > 0 ? 1 : 0;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweep + ' ' + fmt({x:postX, y:a.y});
+        } else {
+          var preY = h.point.y - dir*R;
+          var postY = h.point.y + dir*R;
+          d += ' L' + fmt({x:a.x, y:preY});
+          var sweepV = dir > 0 ? 0 : 1;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweepV + ' ' + fmt({x:a.x, y:postY});
+        }
+      });
+      d += ' L' + fmt(b);
+    }
+    edge.el.setAttribute('d', d);
+  }
+  function fmt(p){ return (Math.round(p.x*100)/100) + ',' + (Math.round(p.y*100)/100); }
+
+  /* ============================================================
+     5) PAN + ZOOM — one transform on #viewport.
+     ============================================================ */
+  var viewport = document.getElementById('viewport');
+  var zoomLevelEl = document.getElementById('zoomLevel');
+
+  var VB_W = 1400, VB_H = 1060;     // viewBox user units
+  var MIN_S = 0.4, MAX_S = 4, STEP = 1.2;
+  var state = { s:1, tx:0, ty:0 };
+
+  function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+
+  function applyTransform(){
+    viewport.setAttribute('transform',
+      'translate(' + r2(state.tx) + ',' + r2(state.ty) + ') scale(' + r4(state.s) + ')');
+    zoomLevelEl.textContent = Math.round(state.s * 100) + '%';
+    svg.setAttribute('aria-label',
+      'Two recognition key models side by side, current versus proposed. Zoom ' + Math.round(state.s*100) + ' percent.');
+  }
+  function r2(n){ return Math.round(n*100)/100; }
+  function r4(n){ return Math.round(n*10000)/10000; }
+
+  function clientToUser(clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    var ux = (clientX - rect.left) / rect.width  * VB_W;
+    var uy = (clientY - rect.top)  / rect.height * VB_H;
+    return { x:(ux - state.tx) / state.s, y:(uy - state.ty) / state.s };
+  }
+
+  function zoomBy(factor, clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    if(clientX == null){ clientX = rect.left + rect.width/2; }
+    if(clientY == null){ clientY = rect.top  + rect.height/2; }
+    var fx = (clientX - rect.left) / rect.width  * VB_W;
+    var fy = (clientY - rect.top)  / rect.height * VB_H;
+    var newS = clamp(state.s * factor, MIN_S, MAX_S);
+    if(newS === state.s){ return; }
+    var cx = (fx - state.tx) / state.s;
+    var cy = (fy - state.ty) / state.s;
+    state.tx = fx - cx * newS;
+    state.ty = fy - cy * newS;
+    state.s  = newS;
+    applyTransform();
+  }
+
+  function resetView(){
+    state.s = 1; state.tx = 0; state.ty = 0;
+    applyTransform();
+  }
+
+  document.getElementById('zoomIn').addEventListener('click', function(){ zoomBy(STEP); });
+  document.getElementById('zoomOut').addEventListener('click', function(){ zoomBy(1/STEP); });
+  document.getElementById('zoomReset').addEventListener('click', resetView);
+
+  // ---- wheel / trackpad-pinch zoom, centred on the cursor ----
+  svg.addEventListener('wheel', function(e){
+    e.preventDefault();
+    var factor = e.deltaY < 0 ? STEP : 1/STEP;
+    factor = Math.pow(factor, Math.min(1, Math.abs(e.deltaY)/100 + 0.25));
+    zoomBy(factor, e.clientX, e.clientY);
+  }, { passive:false });
+
+  /* ============================================================
+     6) DRAG-TO-PAN
+     ============================================================ */
+  var panning = false, panStart = null, moved = false;
+
+  svg.classList.add('grab');
+
+  function isInteractive(target){
+    return !!(target.closest && (target.closest('g.node-g') || target.closest('g.edge-g')));
+  }
+
+  svg.addEventListener('pointerdown', function(e){
+    if(e.button !== 0) return;
+    if(isInteractive(e.target)) return;
+    panning = true; moved = false;
+    panStart = { x:e.clientX, y:e.clientY, tx:state.tx, ty:state.ty };
+    svg.classList.add('grabbing');
+    svg.classList.remove('grab');
+    hideTip();
+    try { svg.setPointerCapture(e.pointerId); } catch(_){}
+  });
+
+  svg.addEventListener('pointermove', function(e){
+    if(!panning) return;
+    var rect = svg.getBoundingClientRect();
+    var dx = (e.clientX - panStart.x) / rect.width  * VB_W;
+    var dy = (e.clientY - panStart.y) / rect.height * VB_H;
+    if(Math.abs(e.clientX-panStart.x) + Math.abs(e.clientY-panStart.y) > 3){ moved = true; }
+    state.tx = panStart.tx + dx;
+    state.ty = panStart.ty + dy;
+    applyTransform();
+  });
+
+  function endPan(e){
+    if(!panning) return;
+    panning = false;
+    svg.classList.remove('grabbing');
+    svg.classList.add('grab');
+    try { svg.releasePointerCapture(e.pointerId); } catch(_){}
+  }
+  svg.addEventListener('pointerup', endPan);
+  svg.addEventListener('pointercancel', endPan);
+  svg.addEventListener('pointerleave', function(e){ if(panning) endPan(e); });
+
+  // ---- keyboard: zoom controls reachable; arrow-pan when SVG focused ----
+  svg.setAttribute('tabindex','0');
+  svg.addEventListener('keydown', function(e){
+    var pan = 40;
+    if(e.key === '+' || e.key === '='){ zoomBy(STEP); e.preventDefault(); }
+    else if(e.key === '-' || e.key === '_'){ zoomBy(1/STEP); e.preventDefault(); }
+    else if(e.key === '0'){ resetView(); e.preventDefault(); }
+    else if(e.key === 'ArrowLeft'){ state.tx += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowRight'){ state.tx -= pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowUp'){ state.ty += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowDown'){ state.ty -= pan; applyTransform(); e.preventDefault(); }
+  });
+
+  applyTransform();
+
+})();
+</script>
+</body>
+</html>
