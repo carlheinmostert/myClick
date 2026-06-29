@@ -46,6 +46,11 @@ struct ViewTimeBlockShare: Equatable {
     let members: [BlobID]
     /// Fraction of the SCREEN's area this BLOCK's visible portion covers right now (0...1).
     let share: Double
+    /// The block's FULL rendered height in points (must-fix 3) — the spine weights each mark by this so its
+    /// height is a 1:1 vertical map of the wrapped feed, not a raw-photo-count weighting that drifts on a
+    /// `LazyVGrid`. Defaulted so existing call sites (and the accrual maths, which never read it) compile
+    /// unchanged.
+    var height: CGFloat = 0
 }
 
 /// The pure area-weighting math (Slice B), factored out of the timer so it is unit-testable with no clock,
@@ -248,6 +253,13 @@ final class ViewTimeSampler {
                 if remaining > 0.0000001 { accumulator[id] = remaining } else { accumulator[id] = nil }
             }
             ticksSinceFlush = 0
+            // LIVE REPAINT after the drain (Item 1 double-count fix): the `flush` sink only persists to disk —
+            // it must NOT republish the heatmap, because at that instant the disk already holds `pending` AND
+            // the accumulator still holds `pending` (the subtraction above runs AFTER `flush` returns), so a
+            // mid-flush republish would read disk+accumulator = baseline + 2×pending for ~1 s until the next
+            // accruing tick corrected it. Republishing HERE — after the accumulator is drained — publishes the
+            // true disk+accumulator total once, with no transient double-count. In-memory only; no disk write.
+            onTick?()
         } catch {
             Self.log.error("ViewTime flush failed (retried next flush): \(String(describing: error), privacy: .public)")
         }

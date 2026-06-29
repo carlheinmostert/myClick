@@ -78,24 +78,30 @@ enum TimelineSpineGeometry {
         let height: CGFloat
     }
 
-    /// Lay out the spine marks so each mark's HEIGHT is proportional to how many photos its block covers
-    /// (Item 8). The marks share the scrollable track (`trackHeight - 2*topInset`) split by `memberCounts`:
-    /// a bucket of 14 photos gets ~14× the height of a single-photo block, so a taller wrapped block on screen
-    /// gets a taller spine mark and the heatmap lines up vertically with what's rendered. At the Feed level
-    /// every count is 1 ⇒ equal segments (the prior behaviour exactly). Returns one `MarkRect` per input, in
-    /// order, each offset by `topInset`. An empty input yields an empty array; a zero/negative track yields
-    /// zero-height marks at the inset.
-    static func markLayout(memberCounts: [Int], trackHeight: CGFloat, topInset: CGFloat) -> [MarkRect] {
-        guard !memberCounts.isEmpty else { return [] }
+    /// Lay out the spine marks so each mark's HEIGHT is proportional to its block's RENDERED on-screen height
+    /// (Item 8, must-fix: a true 1:1 vertical map of the wrapped feed). The marks share the scrollable track
+    /// (`trackHeight - 2*topInset`) split by `weights` — each weight is the block's rendered (or estimated)
+    /// height in points. A wrapped bucket's mark therefore spans the same fraction of the spine the block
+    /// spans of the feed, so marks and blocks stay vertically aligned even when zoomed out.
+    ///
+    /// IMPORTANT (must-fix 3): the weight is NOT the raw photo count. A `LazyVGrid` wraps ~N columns per row,
+    /// so a 14-photo block is ~ceil(14/cols) rows + a header tall, NOT 14× a 1-photo block. Weighting by photo
+    /// count made a tall bucket's mark several times too tall vs its block; weighting by rendered height fixes
+    /// the drift. At the Feed level every block is one photo of equal height ⇒ equal segments (unchanged).
+    /// Returns one `MarkRect` per input, in order, each offset by `topInset`. An empty input yields an empty
+    /// array; a zero/negative track yields zero-height marks at the inset. A non-positive weight is floored to
+    /// a tiny positive so a block never zero-collapses out of existence.
+    static func markLayout(weights: [CGFloat], trackHeight: CGFloat, topInset: CGFloat) -> [MarkRect] {
+        guard !weights.isEmpty else { return [] }
         let usable = max(0, trackHeight - 2 * topInset)
-        let weights = memberCounts.map { CGFloat(max(1, $0)) }
-        let totalWeight = weights.reduce(0, +)
+        let safe = weights.map { max(0.0001, $0) }
+        let totalWeight = safe.reduce(0, +)
         guard totalWeight > 0, usable > 0 else {
-            return memberCounts.map { _ in MarkRect(y: topInset, height: 0) }
+            return weights.map { _ in MarkRect(y: topInset, height: 0) }
         }
         var out: [MarkRect] = []
         var cursor = topInset
-        for w in weights {
+        for w in safe {
             let h = usable * (w / totalWeight)
             out.append(MarkRect(y: cursor, height: h))
             cursor += h
@@ -123,6 +129,11 @@ struct TimelineSpine: View {
     /// the double-tap then does nothing at all (defence in depth alongside the `#if DEBUG` call site).
     var onSecretReset: (() -> Void)? = nil
 
+    /// The FEED's width in points (must-fix 3) — used only to ESTIMATE a wrapped bucket's column count (and so
+    /// its rendered height) for the first frame BEFORE a block has measured. Once `blockHeights` is populated
+    /// the measured heights win and this is unused. The Stream view passes the feed column's width.
+    var feedWidth: CGFloat = 0
+
     var body: some View {
         GeometryReader { geo in
             let H = geo.size.height
@@ -135,12 +146,14 @@ struct TimelineSpine: View {
                     .overlay(Rectangle().fill(StreamingTheme.Palette.hairline2).frame(width: 1), alignment: .trailing)
 
                 if !marks.isEmpty {
-                    // ITEM 8 — each mark's HEIGHT is proportional to how many photos its block covers, so a
-                    // taller wrapped bucket block gets a taller spine mark and the heatmap lines up vertically
-                    // with what's on screen. At the Feed level every block is one photo, so all marks are equal
-                    // height (the prior behaviour exactly). `layout` is the pure, unit-tested geometry helper.
+                    // ITEM 8 / must-fix 3 — each mark's HEIGHT is proportional to its block's RENDERED height, so
+                    // a taller wrapped bucket block gets a proportionally taller spine mark and the heatmap lines
+                    // up vertically with what's on screen. The weights are MEASURED block heights (with a
+                    // first-frame estimate fallback), NOT raw photo counts — a 14-photo bucket on a 4-column grid
+                    // is ~4 rows tall (≈3.5×), not 14×, so counting photos drifted the marks badly out of
+                    // alignment. At the Feed level every block is one uniform row ⇒ equal weights ⇒ equal marks.
                     let layout = TimelineSpineGeometry.markLayout(
-                        memberCounts: marks.map { $0.memberCount }, trackHeight: H, topInset: 8)
+                        weights: model.spineMarkWeights(feedWidth: feedWidth), trackHeight: H, topInset: 8)
                     ForEach(Array(marks.enumerated()), id: \.element.id) { (i, m) in
                         RoundedRectangle(cornerRadius: 2)
                             .fill(markColor(for: m, peak: peak))

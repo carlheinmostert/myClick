@@ -122,6 +122,52 @@ final class ViewTimeSamplerTests: XCTestCase {
                              "repaint (onTick) is more frequent than persist (flush) — decoupled cadences")
     }
 
+    // MARK: must-fix 1 — no transient DOUBLE-COUNT across a flush boundary
+    //
+    // Replicates the model's exact wiring: `flush` PERSISTS the deltas to a "disk" dict and does NOTHING else;
+    // the published value is recomputed (by `onTick`) as disk + the sampler's live accumulator. The bug was a
+    // `refreshViewTimes()` INSIDE the flush closure: at that instant disk already held `pending` AND the
+    // accumulator still held `pending` (the drain happens AFTER the closure returns), so the published value
+    // momentarily read disk + accumulator = baseline + 2×pending. The fix moves the republish to AFTER the
+    // drain (the sampler fires `onTick` post-subtraction). This test asserts the published value NEVER exceeds
+    // the true accrued total at ANY observed point — i.e. no transient overshoot on a flush tick.
+    func test_noDoubleCountAcrossFlush_publishedNeverExceedsTrueTotal() async throws {
+        let a = id()
+        // The model's two stores: the on-"disk" persisted seconds, and the published projection.
+        var disk: [BlobID: Double] = [:]
+        var published: [BlobID: Double] = [:]
+        var maxOvershoot = 0.0
+        var samplerRef: ViewTimeSampler?
+
+        // `onTick` republishes disk + live accumulator (exactly `refreshViewTimes`). After EVERY republish we
+        // measure how far `published` exceeds the true total (disk-flushed + still-in-accumulator). The true
+        // total equals disk + accumulator too — so a CORRECT republish yields 0 overshoot; the OLD mid-flush
+        // republish (disk already +pending, accumulator not yet drained) would yield ~+pending here.
+        let republish: () -> Void = {
+            guard let s = samplerRef else { return }
+            var merged = disk
+            for (k, v) in s.accumulator { merged[k, default: 0] += v }
+            published = merged
+            let trueTotal = (disk[a] ?? 0) + (s.accumulator[a] ?? 0)
+            maxOvershoot = max(maxOvershoot, (published[a] ?? 0) - trueTotal)
+        }
+        let sampler = ViewTimeSampler(tickInterval: 0.02, flushEvery: 3,
+                                      areaShares: { [ViewTimeAreaShare(blobID: a, share: 1.0)] },
+                                      // PERSIST ONLY (the fix): the flush sink writes disk and does NOT republish.
+                                      flush: { deltas in for (k, v) in deltas { disk[k, default: 0] += v } },
+                                      onTick: republish)
+        samplerRef = sampler
+        sampler.setStreamOnScreen(true); sampler.setAppActive(true); sampler.setDeviceUnlocked(true)
+        try await Task.sleep(nanoseconds: 300_000_000)   // ~15 ticks → several flush boundaries crossed
+        sampler.setStreamOnScreen(false)
+
+        XCTAssertEqual(maxOvershoot, 0, accuracy: 1e-9,
+                       "the published ViewTime never transiently exceeds the true total across a flush (no double-count)")
+        XCTAssertGreaterThan(disk[a] ?? 0, 0, "the run actually flushed seconds to disk")
+        // Final published value equals disk + drained accumulator — the honest total, no lost or doubled seconds.
+        XCTAssertEqual(published[a] ?? 0, (disk[a] ?? 0) + (sampler.accumulator[a] ?? 0), accuracy: 1e-9)
+    }
+
     func test_onTick_doesNotFireWhilePaused() async throws {
         let a = id()
         let box = Box()

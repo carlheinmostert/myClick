@@ -359,15 +359,49 @@ final class StreamViewModel: ObservableObject {
     /// always the most-attended bucket, never washed out by one heavily-viewed photo). `0` ⇒ all black.
     var spinePeak: Double { spineMarks.map { $0.viewTime }.max() ?? 0 }
 
+    /// The MEASURED rendered height (points) of each on-screen block, keyed by the block's HEAD photo id (the
+    /// id `spineMarks` emits for that block). The Spine weights each mark by this so a mark's height is a true
+    /// 1:1 map of the wrapped block on screen — NOT a raw-photo-count weighting, which drifts badly on a
+    /// `LazyVGrid` where a 14-photo bucket is ~ceil(14/cols) rows tall, not 14× a single row (must-fix 3).
+    /// `@Published` so the Spine re-lays-out as blocks measure / change. ON-DEVICE layout state only.
+    @Published private(set) var blockHeights: [BlobID: CGFloat] = [:]
+
     /// Set the on-screen BLOCKS' visible-area shares for THIS tick window (Item 7b — split accrual). Each
     /// block is a feed row (Feed level, one member) or a wrapped bucket block (zoomed out, N members). The
     /// model SPLITS each block's on-screen area share evenly across its member photos via
     /// `ViewTimeAccrual.perPhotoShares`, so a bucket's dwell divides across the photos in it and the sampler
     /// accrues per-photo exactly as at the Feed level (where N == 1 ⇒ full credit, byte-identical to before).
-    /// This is what makes the heatmap glow when zoomed out. A no-op when the sampler is absent (mock path).
+    /// This is what makes the heatmap glow when zoomed out. ALSO records each block's MEASURED rendered height
+    /// keyed by its head id for the Spine's 1:1 mark layout (must-fix 3). A no-op for accrual when the sampler
+    /// is absent (mock path), but the heights are still captured so the Spine lays out correctly everywhere.
     func setVisibleBlocks(_ blocks: [ViewTimeBlockShare]) {
         currentAreaShares = ViewTimeAccrual.perPhotoShares(
             fromBlocks: blocks.map { ($0.share, $0.members) })
+        var heights: [BlobID: CGFloat] = [:]
+        for b in blocks {
+            guard let head = b.members.first, b.height > 0 else { continue }
+            // A block's head id is its FIRST member at both levels: a feed row's single id, or the bucket's
+            // earliest entry (the same head `spineMarks` keys its mark on). Keep the tallest report for a head
+            // (a block re-measures as it scrolls; the full height is the stable maximum).
+            heights[head] = max(heights[head] ?? 0, b.height)
+        }
+        // Only republish when the set actually changed — avoids a layout→publish→layout feedback loop.
+        if heights != blockHeights { blockHeights = heights }
+    }
+
+    /// The per-mark WEIGHTS the Spine feeds `markLayout` (must-fix 3): each spine mark's block height in
+    /// points. Prefers the MEASURED height (`blockHeights[mark.id]`); before a block has been measured (the
+    /// first frame, or a bucket just scrolled into existence) it falls back to an ESTIMATE from the member
+    /// count and the feed width, so the spine is never wildly wrong even pre-measurement. At the Feed level a
+    /// measured row height (or the uniform estimate) applies equally to every one-photo mark ⇒ equal weights,
+    /// preserving the prior equal-segment behaviour.
+    func spineMarkWeights(feedWidth: CGFloat) -> [CGFloat] {
+        spineMarks.map { mark in
+            if let h = blockHeights[mark.id], h > 0 { return h }
+            return StreamLayoutEstimate.blockHeight(memberCount: mark.memberCount,
+                                                    feedWidth: feedWidth,
+                                                    isFeedLevel: isFeedLevel)
+        }
     }
 
     /// Drive the ViewTime sampler's "Stream on-screen" gate (Slice B). The Stream view sets `true` on appear
@@ -419,11 +453,15 @@ final class StreamViewModel: ObservableObject {
         if let displayCache {
             self.viewTimeSampler = ViewTimeSampler(
                 areaShares: { [weak self] in self?.currentAreaShares ?? [] },
-                flush: { [weak self] deltas in
+                flush: { deltas in
                     // The flush runs on the main actor (the sampler is `@MainActor`); `addViewTime` is too.
-                    guard let self else { return }
+                    // PERSIST ONLY — do NOT republish `viewTimes` here. At this point the disk already holds
+                    // `deltas` but the sampler's accumulator has NOT yet been drained (the subtraction happens
+                    // back in `flushNow` AFTER this closure returns), so a `refreshViewTimes()` here would read
+                    // disk + accumulator = baseline + 2×deltas — a ~1 s transient double-count on the heatmap
+                    // and the per-photo label (Item 1 must-fix). The sampler republishes via `onTick` AFTER it
+                    // drains, which folds the corrected disk + drained-accumulator total.
                     for (id, secs) in deltas { try displayCache.addViewTime(id, delta: secs) }
-                    self.refreshViewTimes()
                 },
                 // LIVE REPAINT (Item 1): every ~1 Hz accruing tick re-merges the in-memory accumulator into
                 // the published `viewTimes` so the Spine heatmap AND the per-photo ViewTime labels increment

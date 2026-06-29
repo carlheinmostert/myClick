@@ -104,11 +104,11 @@ final class TimelineSpineGeometryTests: XCTestCase {
         }
     }
 
-    // MARK: Item 8 — weighted mark layout (a mark's height ∝ its block's photo count)
+    // MARK: Item 8 / must-fix 3 — weighted mark layout (a mark's height ∝ its block's RENDERED height)
 
     func test_markLayout_feedLevel_allEqualHeight() {
-        // Feed level: every block is one photo (count 1) → equal segments filling the usable track.
-        let layout = TimelineSpineGeometry.markLayout(memberCounts: [1, 1, 1, 1], trackHeight: 408, topInset: 8)
+        // Feed level: every block is one uniform-height row → equal weights → equal segments filling the track.
+        let layout = TimelineSpineGeometry.markLayout(weights: [320, 320, 320, 320], trackHeight: 408, topInset: 8)
         XCTAssertEqual(layout.count, 4)
         let usable = 408.0 - 16.0   // 392, split four ways = 98 each
         for r in layout { XCTAssertEqual(r.height, usable / 4, accuracy: 1e-6) }
@@ -117,13 +117,14 @@ final class TimelineSpineGeometryTests: XCTestCase {
         XCTAssertEqual(layout[1].y, 8 + usable / 4, accuracy: 1e-6)
     }
 
-    func test_markLayout_zoomedOut_tallerBlockGetsTallerMark() {
-        // A 14-photo bucket next to a 1-photo bucket: the big bucket's mark is 14× the small one's height, so
-        // the spine lines up with the taller wrapped block on screen (Item 8).
-        let layout = TimelineSpineGeometry.markLayout(memberCounts: [14, 1], trackHeight: 308, topInset: 8)
+    func test_markLayout_zoomedOut_proportionalToRenderedHeight() {
+        // must-fix 3: marks are weighted by RENDERED block height, NOT raw photo count. A tall wrapped bucket
+        // (e.g. measured 341pt) next to a 1-photo block (measured 98pt) gets a 341/98 ≈ 3.48× mark — matching
+        // the on-screen ratio — NOT the 14× a photo-count weighting produced.
+        let layout = TimelineSpineGeometry.markLayout(weights: [341, 98], trackHeight: 308, topInset: 8)
         XCTAssertEqual(layout.count, 2)
-        XCTAssertEqual(layout[0].height / layout[1].height, 14, accuracy: 1e-6,
-                       "the 14-photo block's mark is 14× the single-photo block's mark")
+        XCTAssertEqual(layout[0].height / layout[1].height, 341.0 / 98.0, accuracy: 1e-6,
+                       "the mark ratio equals the RENDERED block-height ratio, not the photo-count ratio")
         // The two marks exactly fill the usable track and are contiguous.
         let usable = 308.0 - 16.0
         XCTAssertEqual(layout[0].height + layout[1].height, usable, accuracy: 1e-6)
@@ -131,20 +132,50 @@ final class TimelineSpineGeometryTests: XCTestCase {
     }
 
     func test_markLayout_empty_isEmpty() {
-        XCTAssertTrue(TimelineSpineGeometry.markLayout(memberCounts: [], trackHeight: 400, topInset: 8).isEmpty)
+        XCTAssertTrue(TimelineSpineGeometry.markLayout(weights: [], trackHeight: 400, topInset: 8).isEmpty)
     }
 
     func test_markLayout_zeroTrack_zeroHeightMarksAtInset() {
-        let layout = TimelineSpineGeometry.markLayout(memberCounts: [3, 2], trackHeight: 10, topInset: 8)
+        let layout = TimelineSpineGeometry.markLayout(weights: [300, 200], trackHeight: 10, topInset: 8)
         // usable == max(0, 10 - 16) == 0 → zero-height marks pinned at the inset (no crash, no negatives).
         for r in layout { XCTAssertEqual(r.height, 0, accuracy: 1e-9); XCTAssertEqual(r.y, 8, accuracy: 1e-9) }
     }
 
-    func test_markLayout_treatsNonPositiveCountAsOne() {
-        // Defensive: a 0/negative member count is weighted as 1 (never zero-weights a block out of existence).
-        let layout = TimelineSpineGeometry.markLayout(memberCounts: [0, 2], trackHeight: 316, topInset: 8)
-        let usable = 316.0 - 16.0   // 300; weights 1 + 2 = 3
-        XCTAssertEqual(layout[0].height, usable * (1.0 / 3.0), accuracy: 1e-6)
-        XCTAssertEqual(layout[1].height, usable * (2.0 / 3.0), accuracy: 1e-6)
+    func test_markLayout_treatsNonPositiveWeightAsTiny() {
+        // Defensive: a 0/negative weight is floored to a tiny positive (never zero-weights a block out of
+        // existence) — its mark is a sliver, the other takes essentially the whole track.
+        let layout = TimelineSpineGeometry.markLayout(weights: [0, 200], trackHeight: 316, topInset: 8)
+        let usable = 316.0 - 16.0   // 300
+        XCTAssertGreaterThan(layout[0].height, 0, "a non-positive weight still renders a (tiny) mark")
+        XCTAssertEqual(layout[0].height + layout[1].height, usable, accuracy: 1e-6, "marks fill the usable track")
+        XCTAssertGreaterThan(layout[1].height, layout[0].height * 100, "the real-height block dominates")
+    }
+
+    // MARK: must-fix 3 — the rendered-block-height ESTIMATE (first-frame fallback before measurement)
+
+    func test_blockHeightEstimate_feedLevelIsUniform() {
+        // A Feed-level block is one big photo row — a fixed estimate regardless of member count, so all Feed
+        // marks weigh equally (preserving the prior equal-segment behaviour before measurement lands).
+        let a = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: 327, isFeedLevel: true)
+        let b = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: 327, isFeedLevel: true)
+        XCTAssertEqual(a, b, accuracy: 1e-9)
+        XCTAssertEqual(a, StreamLayoutEstimate.feedRowHeight, accuracy: 1e-9)
+    }
+
+    func test_blockHeightEstimate_zoomedOutWrapsByRowsNotCount() {
+        // ~327pt wide, 76pt cells, 5pt spacing → 4 columns. A 14-photo bucket is ceil(14/4)=4 rows, a 1-photo
+        // bucket is 1 row. The 14-photo estimate must be ~3-4× the 1-photo estimate — NOT 14× (the bug).
+        let cols = StreamLayoutEstimate.columns(feedWidth: 327)
+        XCTAssertEqual(cols, 4, "327pt fits 4 × 76pt cells with 5pt spacing")
+        let one = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: 327, isFeedLevel: false)
+        let fourteen = StreamLayoutEstimate.blockHeight(memberCount: 14, feedWidth: 327, isFeedLevel: false)
+        let ratio = fourteen / one
+        XCTAssertLessThan(ratio, 5, "a 4-row block is well under 5× a 1-row block — never the 14× photo-count bug")
+        XCTAssertGreaterThan(ratio, 3, "four rows IS a few times taller than one row")
+    }
+
+    func test_blockHeightEstimate_columnsFloorAtOne() {
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: 0), 1, "a degenerate width never yields 0 columns")
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: 40), 1, "below one cell still fits one column")
     }
 }

@@ -53,7 +53,11 @@ struct StreamView: View {
     }
 
     var body: some View {
-        GeometryReader { _ in
+        GeometryReader { root in
+            // The feed column's width = the surface width minus the fixed spine column (must-fix 3). The spine
+            // uses it only to ESTIMATE a wrapped bucket's columns (and so its height) for the first frame before
+            // a block has measured; the measured heights win thereafter.
+            let feedColumnWidth = max(0, root.size.width - StreamingTheme.Metrics.spineWidth)
             ZStack(alignment: .top) {
                 StreamingTheme.Palette.bg.ignoresSafeArea()
 
@@ -69,7 +73,8 @@ struct StreamView: View {
                                   // ViewTime so the heatmap can be re-tested from black. `#if DEBUG` so the
                                   // closure is nil on the production (Release / App Store / TestFlight) build —
                                   // the gesture is then never even attached (see SecretResetGesture).
-                                  onSecretReset: secretViewTimeReset)
+                                  onSecretReset: secretViewTimeReset,
+                                  feedWidth: feedColumnWidth)
                         .frame(width: StreamingTheme.Metrics.spineWidth)
                     feed
                 }
@@ -214,15 +219,17 @@ struct StreamView: View {
     // container so the content's offset reader reports a value that actually moves as you hand-scroll).
 
     private var feed: some View {
-        // ITEM 5 — the auto-track (feed → thumb) DEAD-WIRE FIX. The named coordinate space must enclose BOTH
-        // the moving scroll content AND a FIXED reference, so a reader inside the content reports a value that
-        // actually MOVES as you scroll. The old code put `.coordinateSpace(name:)` ON the ScrollView, then
-        // read the content's `minY` against it — which on device did not track a hand-scroll (the space's
-        // origin and the offset reader were effectively co-moving / not propagating). The proven pattern (the
-        // Light Table's teleport space) names the space on an ENCLOSING container. So we wrap the whole feed in
-        // a `GeometryReader` whose space (`streamFeed`) encloses a fixed top-anchored probe AND the scrolling
-        // content; the probe inside the LazyVStack now reports a reliably-moving `minY`, and the viewport
-        // height is the enclosing reader's own height (no separate viewport preference race).
+        // ITEM 5 / must-fix 4 — the auto-track (feed → thumb) DEAD-WIRE FIX, now ACTUALLY relocated. The named
+        // coordinate space must enclose BOTH the moving scroll content AND a FIXED reference, so a reader inside
+        // the content reports a value that MOVES as you scroll. The earlier attempt left `.coordinateSpace(name:)`
+        // ON the ScrollView (byte-identical to staging) — there the space's origin and the in-content offset
+        // reader effectively co-moved, so on device the probe's minY did NOT track a hand-scroll and the wire
+        // stayed dead. The proven pattern (the Light Table's teleport space) names the space on an ENCLOSING,
+        // NON-SCROLLING container. So the named space now sits on the `ScrollViewReader` (the fixed child of the
+        // enclosing `GeometryReader`), which encloses the scrolling ScrollView and the in-content probe. The
+        // probe's `minY` in `streamFeed` is therefore measured against a fixed origin: 0 at rest, going NEGATIVE
+        // as the content scrolls up — a reliably-moving true scroll offset. The viewport height is the enclosing
+        // reader's own height (no separate viewport preference race).
         GeometryReader { outer in
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: false) {
@@ -248,7 +255,6 @@ struct StreamView: View {
                         Color.clear.preference(key: FeedContentHeightKey.self, value: g.size.height)
                     })
                 }
-                .coordinateSpace(name: "streamFeed")
                 // PULL-TO-REFRESH (Item 3) — unchanged. Composes with the feed scroll, the pinch, and the
                 // Spine thumb drag (a sibling view). Fail-loud lives in `model.refresh()`.
                 .refreshable { await model.refresh() }
@@ -269,7 +275,9 @@ struct StreamView: View {
                 // or a wrapped bucket) reports its visible-area share; the model splits each block's share
                 // across its member photos so a bucket's dwell divides across the photos in it.
                 .onPreferenceChange(BlockAreaShareKey.self) { blocks in
-                    model.setVisibleBlocks(blocks.map { ViewTimeBlockShare(members: $0.members, share: $0.share) })
+                    model.setVisibleBlocks(blocks.map {
+                        ViewTimeBlockShare(members: $0.members, share: $0.share, height: $0.height)
+                    })
                 }
                 // DRAG → FEED (the dead-wire fix). A `scrollFraction` change DURING a thumb drag scrolls the
                 // feed to the matching anchor. Guarded by `isDraggingThumb` so the programmatic scroll's own
@@ -283,6 +291,11 @@ struct StreamView: View {
                 .onAppear { feedViewportHeight = outer.size.height; recomputeThumbHeight() }
                 .onChange(of: outer.size.height) { _, h in feedViewportHeight = h; recomputeThumbHeight() }
             }
+            // must-fix 4 — the named space sits on the ENCLOSING, NON-SCROLLING `ScrollViewReader` (the fixed
+            // child of `outer`), NOT on the ScrollView. So the in-content `ScrollOffsetReader` and the per-block
+            // `blockAreaReporter` measure their `minY` against a fixed origin that the scroll content moves
+            // relative to — a reliably-moving offset that drives the FEED → THUMB auto-track on device.
+            .coordinateSpace(name: "streamFeed")
         }
     }
 
@@ -314,14 +327,36 @@ struct StreamView: View {
             viewport: feedViewportHeight, content: feedContentHeight)
     }
 
-    /// Scroll the feed to the anchor matching `frac` (0 = newest/top, 1 = oldest/bottom). Maps the fraction
-    /// onto the visible feed's index and `scrollTo`s that row's id at the top. Newest-first ordering means
-    /// `frac == 0` is the first row (Now) and `frac == 1` is the last (oldest), matching the Spine's
-    /// top=Now orientation (§2.1).
+    /// Scroll the feed to the anchor matching `frac` (0 = newest/top, 1 = oldest/bottom). `frac == 0` is the
+    /// top (Now) and `frac == 1` the bottom (oldest), matching the Spine's top=Now orientation (§2.1).
+    ///
+    /// ZOOM-AWARE (must-fix: the spine drag was dead when zoomed out). The anchor set differs by level:
+    ///   - FEED level: the flat `visible` photo rows each carry `.id(p.id)`, so map the fraction onto a photo
+    ///     index and `scrollTo` that row.
+    ///   - ZOOMED OUT: the rendered hierarchy is wrapped bucket BLOCKS, each carrying `.id(headID)` — NOT the
+    ///     flat photo ids. Mapping onto a `visible[idx].id` then hands `scrollTo` an id with no matching `.id()`
+    ///     in the view tree (a documented no-op), so the drag did nothing once you pinched out. Map onto
+    ///     `clusters()` (the SAME newest-first bucket order the spine marks use) and `scrollTo` the bucket HEAD
+    ///     id — the id the block anchors on and `spineMarks` emits — so the thumb drag scrolls the bucket grid.
+    /// The non-optional HEAD `BlobID` a wrapped bucket block anchors on for `scrollTo` (must-fix: scrub-to-
+    /// scroll when zoomed out). `clusters()` never yields an empty bucket, so the head is always present; the
+    /// all-zero UUID is a never-an-anchor-target fallback solely to keep the type non-optional (matching the
+    /// `BlobID` `proxy.scrollTo` receives) and stable across renders (no identity churn).
+    private func clusterHeadID(_ cluster: (key: Int, entries: [StreamEntry])) -> BlobID {
+        cluster.entries.first?.id ?? BlobID(uuid: (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0))
+    }
+
     private func scrollFeed(to frac: CGFloat, proxy: ScrollViewProxy) {
-        let items = model.visible
-        guard let idx = TimelineSpineGeometry.index(forFraction: frac, count: items.count) else { return }
-        proxy.scrollTo(items[idx].id, anchor: .top)
+        if model.isFeedLevel {
+            let items = model.visible
+            guard let idx = TimelineSpineGeometry.index(forFraction: frac, count: items.count) else { return }
+            proxy.scrollTo(items[idx].id, anchor: .top)
+        } else {
+            let buckets = model.clusters()
+            guard let idx = TimelineSpineGeometry.index(forFraction: frac, count: buckets.count),
+                  let headID = buckets[idx].entries.first?.id else { return }
+            proxy.scrollTo(headID, anchor: .top)
+        }
     }
 
     private var entitlementGate: some View {
@@ -358,12 +393,14 @@ struct StreamView: View {
     }
 
     /// A zero-cost geometry probe behind a BLOCK (a feed row or a wrapped bucket) that reports the block's
-    /// VISIBLE-area share of the feed viewport (Slice B / Item 7b). It emits one `BlockAreaShare` carrying the
-    /// block's member photo ids; the model splits the share evenly across the members so a bucket's dwell
-    /// divides across the photos in it. The share is the fraction of the FEED VIEWPORT's area the block's
-    /// on-screen portion covers — a full-bleed photo is ~1.0, a half-scrolled one is by its visible height, an
-    /// off-screen one is 0 (and so emits nothing). At the Feed level `members == [one id]` ⇒ the single photo
-    /// gets full credit, byte-identical to the old per-row path.
+    /// VISIBLE-area share of the feed viewport (Slice B / Item 7b) AND its full rendered height (must-fix 3).
+    /// It emits one `BlockAreaShare` carrying the block's member photo ids; the model splits the share evenly
+    /// across the members so a bucket's dwell divides across the photos in it. The share is the fraction of the
+    /// FEED VIEWPORT's area the block's on-screen portion covers — a full-bleed photo is ~1.0, a half-scrolled
+    /// one is by its visible height, an off-screen one is 0 (so it earns no ViewTime). It is emitted for EVERY
+    /// block (even an off-screen one) so the spine can weight its mark by the block's full height regardless of
+    /// scroll position. At the Feed level `members == [one id]` ⇒ the single photo gets full credit, identical
+    /// accrual to the old per-row path (a 0-share block accrues nothing).
     private func blockAreaReporter(members: [BlobID]) -> some View {
         GeometryReader { g in
             let frame = g.frame(in: .named("streamFeed"))
@@ -372,8 +409,13 @@ struct StreamView: View {
             let bottom = min(feedViewportHeight, frame.maxY)
             let visibleH = max(0, bottom - top)
             let share = feedViewportHeight > 0 ? Double(visibleH / feedViewportHeight) : 0
+            // The block's FULL rendered height (not the clipped-visible height) — the spine weights each mark
+            // by this so its height is a true 1:1 map of the wrapped block on screen (must-fix 3). Reported for
+            // every block, even one scrolled off-screen (share 0), so the spine can size marks for the whole
+            // feed, not just the on-screen portion.
             Color.clear.preference(key: BlockAreaShareKey.self,
-                                   value: share > 0.001 ? [BlockAreaShare(members: members, share: share)] : [])
+                                   value: [BlockAreaShare(members: members, share: max(0, share),
+                                                          height: g.size.height)])
         }
     }
 
@@ -388,6 +430,9 @@ struct StreamView: View {
     }
 
     @ViewBuilder private var clusteredLevels: some View {
+        // `clusters()` never yields an empty bucket (the grouping only emits keys that have entries), so each
+        // cluster has a head; the `scrollTo` anchor below uses that head's non-optional id (it MUST match the
+        // `BlobID` type `proxy.scrollTo` is handed in `scrollFeed`, not an `Optional<BlobID>`).
         ForEach(model.clusters(), id: \.key) { cluster in
             // ITEM 8 — each bucket renders as a WRAPPED block (a downward-growing grid), so a 14-photo bucket
             // never overflows the right edge. The block reports its TOTAL on-screen area share for the ViewTime
@@ -395,6 +440,15 @@ struct StreamView: View {
             // auto-track (Item 5) stay correct. The spine mark for this bucket spans the block's full vertical
             // extent (Item 8) — driven by `memberCount` in `spineMarks`.
             ClusterBlock(entries: cluster.entries, bucketLabel: model.bucketLabel(cluster.entries), model: model)
+                // SCRUB-TO-SCROLL ANCHOR (must-fix: dead spine drag when zoomed out). The wrapped bucket block
+                // carries a `scrollTo` anchor keyed to its HEAD entry id — the SAME id `spineMarks` emits for
+                // this bucket — so the Spine thumb drag can `proxy.scrollTo(headID)` it. Without this the
+                // zoomed-out hierarchy had NO matching `.id()`, so `scrollTo` was a documented no-op and the
+                // headline scrub-to-scroll affordance was dead at every bucket level. The id MUST be the
+                // non-optional `BlobID` (not `Optional<BlobID>`) so it matches the value `scrollFeed` hands
+                // `proxy.scrollTo`; `clusterHeadID` resolves the head (with a never-an-anchor-target all-zero
+                // UUID fallback only for the empty case the grouping never produces).
+                .id(clusterHeadID(cluster))
                 .background(blockAreaReporter(members: cluster.entries.map { $0.id }))
         }
     }
@@ -454,6 +508,11 @@ private struct FeedContentHeightKey: PreferenceKey {
 struct BlockAreaShare: Equatable {
     let members: [BlobID]
     let share: Double
+    /// The block's FULL rendered height in points (must-fix 3) — the spine weights each mark by this so a
+    /// wrapped bucket's mark spans the same fraction of the spine that the block spans of the feed. Defaulted
+    /// for the Feed-row call sites that pre-date the height plumbing (a feed row's exact height is uniform, so
+    /// equal weights remain equal at the Feed level regardless).
+    var height: CGFloat = 0
 }
 
 /// Collects every visible block's `BlockAreaShare` into one array the feed hands to the ViewTime sampler.
