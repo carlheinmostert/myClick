@@ -38,9 +38,10 @@ struct MyClickApp: App {
     @StateObject private var accountSwitcher = DevAccountSwitcher()
     #endif
 
-    /// A pending Click-invite token captured from a `myclick://join?code=…` deep-link (Plan 3).
-    /// Setting it presents the join sheet over whatever's on screen; cleared when the sheet
-    /// dismisses. Identifiable so it drives `.sheet(item:)`.
+    /// A pending Click-invite token captured from a Click-invite link (Plan 3) — either the
+    /// `https://myclick.camera/join?code=…` universal link (via `onContinueUserActivity`) or the legacy
+    /// `myclick://join?code=…` scheme (via `onOpenURL`). Setting it presents the join sheet over
+    /// whatever's on screen; cleared when the sheet dismisses. Identifiable so it drives `.sheet(item:)`.
     @State private var pendingJoin: JoinToken?
 
     #if DEBUG
