@@ -41,6 +41,29 @@ struct SettingsView: View {
     /// failure reason. No silent fallback; the dev always sees what happened.
     @State private var importResult: String?
 
+    /// Whether the developer section's tools are revealed. Default false: only the "Build" row shows.
+    /// A triple-tap on the Build row flips this true, exposing the rest. Reset to false on the
+    /// Section's `onAppear` so the section re-collapses every time Settings is reopened — the tools
+    /// don't loiter on screen for an end user who happens to be on an internal build.
+    @State private var devToolsRevealed = false
+
+    /// The current LIVE-PREVIEW orientation probe label (item 5 harness) — "off (device orientation)" or the
+    /// pinned candidate enum name. Shown next to the "Cycle preview orientation" button so the dev can read
+    /// which candidate is live without checking the log. Transient (not persisted): the probe always starts off.
+    @State private var orientationProbeLabel = "off (device orientation)"
+
+    #if DEBUG
+    /// Presents the three-surface RING navigation prototype (Stream — Camera — Light Table) as a full-screen
+    /// cover, so it is reachable on-device without relaunching with `-RingNav`. DEBUG-only (RingNavShell is
+    /// `#if DEBUG`). See `RingNavShell.swift`.
+    @State private var showRingNav = false
+    /// The TRUE GLASS WIDTH for the in-app Ring-nav cover, measured at the cover's ROOT (a fullScreenCover
+    /// presents at the window level, so this reader, with `.ignoresSafeArea()` applied before the read, captures
+    /// the device-true glass) and injected into `RingNavShell` so its panels + offset full-bleed the camera.
+    /// Re-measured on interface-size change (rotation) — correct in both orientations. See RingNavShell.glassWidth.
+    @State private var ringNavGlassWidth: CGFloat = 0
+    #endif
+
     #if DEBUG
     /// The session peak-memory readout (wave-suspend-detect — the measurement instrument). Bumped on the
     /// Reset tap so the `Peak memory` row re-reads the watchdog; the watchdog is the source of truth, this
@@ -88,6 +111,7 @@ struct SettingsView: View {
                 Text("Sign in with an email magic link to connect this device to your account. The camera and your local people work without signing in. Your name is end-to-end encrypted — we store it sealed, and only you and the people in your Clicks can read it.")
             }
             .task { await session.refresh() }
+            .cardSurface()
 
             // Enrolment (ships in every build — a real end-user setting, not dev tooling).
             Section {
@@ -102,6 +126,28 @@ struct SettingsView: View {
             } footer: {
                 Text("During guided enrolment, a voice reads each instruction aloud — \u{201C}turn your head to the left\u{201D}, \u{201C}find them again\u{201D}, the get-ready count — so you can follow it without watching the screen. Handy when you're enrolling yourself on the front camera. It's on-device, nothing is recorded, and it stays quiet while VoiceOver is running.")
             }
+            .cardSurface()
+
+            // Appearance (ships in every build — a real end-user setting). The dark-glass cards across the
+            // app float over the frosted camera; this lets the user choose how see-through they are.
+            Section {
+                // Card transparency. The slider reads as TRANSPARENCY (0% = the solid shipped look, 100%
+                // = fully see-through), while the stored value is the card's OPACITY — so the binding maps
+                // between the two: transparency = 1 - opacity. The slider's range is the full inverse of
+                // the opacity range, so at 100% the glass plate is gone and only the content floats over
+                // the backdrop.
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Card transparency: \(Int((cardTransparency * 100).rounded()))%")
+                    Slider(value: cardTransparencyBinding,
+                           in: cardTransparencySliderRange)
+                        .accessibilityLabel("Card transparency")
+                }
+            } header: {
+                Text("Appearance")
+            } footer: {
+                Text("The cards across the app are frosted glass floating over the camera. Slide right to make them more see-through, left for a more solid look. At 100% the glass disappears entirely and only the text floats over the camera.")
+            }
+            .cardSurface()
 
             // Developer tooling. The whole section is compiled out of the public App Store build via the
             // MYCLICK_DEVELOPER flag, so end users never see capture internals (ADR-0004).
@@ -118,6 +164,13 @@ struct SettingsView: View {
                     Text("\(BuildInfo.number) · \(SupabaseConfig.environmentName)")
                         .foregroundStyle(.secondary)
                 }
+                // Triple-tap the Build row to reveal the rest of the developer tools. They stay
+                // hidden by default (and re-hide on every reopen via the Section's onAppear), so the
+                // section reads as just a build stamp until you deliberately open it.
+                .contentShape(Rectangle())
+                .onTapGesture(count: 3) { devToolsRevealed = true }
+
+                if devToolsRevealed {
 
                 // Multi-account switcher (dev only). Lets this one phone hold several signed-in
                 // accounts and switch the live one, so the two-user Clicks flow (admit / opt-in /
@@ -126,8 +179,49 @@ struct SettingsView: View {
                 NavigationLink("Accounts (dev)") {
                     DevAccountSwitcherView(viewfinder: viewfinder)
                 }
+                devCaption("Hold several signed-in accounts on this one phone and switch the live one, so the two-user Clicks flow (admit / opt-in / approve) can be tested on a single device. Each account keeps its own Secure-Enclave identity key.")
 
                 #if DEBUG
+                // myClick Streaming (live) — the in-app entry into the PRODUCTION Streaming surfaces
+                // (Publish / Stream), reachable on a DEVICE build with no launch args. It mounts the SAME
+                // live composition the `-StreamingLive -StreamingLiveRealPocket` rig builds (the real
+                // Supabase relay + real encrypted-pocket byte path), targeting the Debug backend (staging,
+                // see SupabaseConfig), so the streaming surfaces can be reached over USB / TestFlight where
+                // launch arguments can't be passed. DEBUG-only (StreamingUIRig is `#if DEBUG`), so it never
+                // ships in an App Store / Release build.
+                NavigationLink("myClick Streaming (live)") {
+                    StreamingUIRig.liveEntry()
+                }
+                devCaption("Opens the production myClick Streaming Publish / Stream surfaces against the live staging relay, on-device, with no launch args. Streaming is post-v1.0 and gated; publishing real bytes still needs an account that's a can_capture member of a streaming-enabled Click with a provisioned group key.")
+
+                // Ring nav (prototype) — the three-surface RING navigation (Stream — Camera — Light Table) with
+                // the new PeanutHandle edge handles, presented full-screen so the nav + handles can be FELT on
+                // device without relaunching with `-RingNav`. Throwaway prototype; the default camera path is
+                // untouched. DEBUG-only (RingNavShell is `#if DEBUG`).
+                Button("Ring nav (prototype)") { showRingNav = true }
+                    .fullScreenCover(isPresented: $showRingNav) {
+                        RingNavShell(model: viewfinder,
+                                     queue: viewfinder.reviewQueue,
+                                     settings: settings,
+                                     onClose: { showRingNav = false },
+                                     // The TRUE-glass width measured at the cover root below, so the camera
+                                     // full-bleeds and the neighbour panels stay off-screen.
+                                     glassWidth: ringNavGlassWidth)
+                            // Measure the true glass at the cover ROOT (window-level), `.ignoresSafeArea()` before
+                            // the read — same pattern as ViewfinderView's deviceScreenSize. Re-measures on rotation.
+                            .background(
+                                GeometryReader { proxy in
+                                    Color.clear
+                                        .onAppear { ringNavGlassWidth = proxy.size.width }
+                                        .onChange(of: proxy.size) { _, new in ringNavGlassWidth = new.width }
+                                }
+                                .ignoresSafeArea()
+                            )
+                            .environmentObject(session)
+                            .liveFrameStore(viewfinder.liveFrameStore)
+                    }
+                devCaption("Mounts the three-surface RING navigation prototype: Stream — Camera — Light Table arranged as a wrapping ring, with the new peanut edge handles (destination icon + notification count). The camera is the real viewfinder; the Light Table is a seeded sample session. The real drag feel and the camera orientation are device-only — the sim can't prove them. Same gate as `-RingNav` at launch.")
+
                 // Session peak memory (wave-suspend-detect — the measurement instrument). The highest
                 // process `phys_footprint` seen this session, the metric Jetsam scores. The watchdog
                 // persists it so a value SURVIVES a Jetsam kill — after a crash the row shows the last-
@@ -144,6 +238,7 @@ struct SettingsView: View {
                     peakMemoryRefresh &+= 1
                 }
                 .font(.footnote)
+                devCaption("Peak memory is the highest process footprint seen this session — the metric the system uses to decide a memory kill — and it survives a kill, so the value is still there after a crash. Reset clears it to the current footprint.")
 
                 // VM-category breakdown (wave-membreakdown — the leak-locator). Splits the resident footprint
                 // by the kernel's VM user-tag (the same breakdown Instruments' VM Tracker shows) so the leak's
@@ -189,16 +284,46 @@ struct SettingsView: View {
                 .onAppear {
                     if breakdownLines.isEmpty { showPeakBreakdown() }
                 }
+                devCaption("Memory breakdown splits the footprint by category (IOSurface, malloc heap, CoreImage, CGImage, and so on) the same way Instruments' VM Tracker does, so you can see WHICH kind of memory is stuck after a burst without a profiler. At peak explains the peak number above; Current (live) walks the present moment. The breakdown is also written to files in the app's Documents so it can be pulled off the device.")
 
                 // Live peak-memory HUD on the viewfinder (wave-lazy-render). When ON, a small "peak NNN MB"
                 // readout rides the bottom-LEFT of the viewfinder and updates ~twice a second, so a rapid-fire
                 // burst's footprint can be watched live on device. DEBUG-only (the watchdog is). Default OFF.
                 Toggle("Peak memory HUD", isOn: $settings.showPeakMemory)
+                devCaption("Rides a small \u{201C}peak NNN MB\u{201D} readout on the bottom-left of the viewfinder, updating ~twice a second, so a rapid-fire burst's footprint can be watched live on device.")
                 #endif
 
                 Toggle("Capture quality readout", isOn: $settings.showCaptureDebug)
+                devCaption("Shows the per-capture quality breakdown and set summary during enrolment.")
                 Toggle("Camera diagnostic", isOn: $settings.showCameraDiagnostic)
+                devCaption("Shows the viewfinder cam line: the cached vs actual camera position, the applied orientation, and the last camera-switch result.")
+
+                // Camera orientation diagnosis (item 5 — instrument, not blind-fix). The live-preview landscape
+                // mapping is unverifiable in the simulator (no camera), so this harness collects the evidence on
+                // device: ON logs the live RotationCoordinator preview angle alongside the orientation actually
+                // applied (os_log, subsystem "camera.myclick", category "session"), continuously as the phone
+                // rotates; the Cycle button below pins the preview to each of the four candidate orientations in
+                // turn so the correct landscape value can be read off in ONE build. The toggle drives the camera
+                // diagnostics directly; nothing about the default preview changes until the probe is used.
+                Toggle("Camera orientation diagnosis", isOn: $settings.showOrientationDiagnostics)
+                    .onChange(of: settings.showOrientationDiagnostics) { _, on in
+                        viewfinder.camera.setOrientationDiagnosticsEnabled(on)
+                        if !on { orientationProbeLabel = viewfinder.camera.setPreviewOrientationOverride(candidateIndex: nil) }
+                    }
+                devCaption("Logs the live camera rotation angle and the preview orientation actually applied, as the phone rotates, so the landscape mapping can be fixed from device evidence. Device-only (the simulator has no camera).")
+                if settings.showOrientationDiagnostics {
+                    Button("Cycle preview orientation") {
+                        orientationProbeLabel = viewfinder.camera.cyclePreviewOrientationOverride()
+                    }
+                    .font(.footnote)
+                    LabeledContent("Preview pinned to") {
+                        Text(orientationProbeLabel).foregroundStyle(.secondary)
+                    }
+                    devCaption("Pins the LIVE preview to one of the four candidate orientations and cycles through them (off -> right -> up -> down -> left -> off). Whichever reads upright in landscape is the correct mapping for orientation(for:position:).")
+                }
+
                 Toggle("Shutter latency", isOn: $settings.showShutterLatency)
+                devCaption("Appends the capture time to the build readout.")
 
                 // Pause live detection during a burst (wave-suspend-detect — the rapid-fire MEMORY lever).
                 // ON (the default) skips the LIVE PREVIEW overlay detection while a capture burst is being
@@ -207,6 +332,7 @@ struct SettingsView: View {
                 // obscuring is untouched (every captured photo is still fully obscured). OFF restores the
                 // old every-burst-runs-detection behaviour — the A/B baseline. Applies live.
                 Toggle("Pause detection during burst", isOn: $settings.pauseDetectionDuringBurst)
+                devCaption("Skips the live preview face overlay while a capture burst is being obscured, freeing memory for the obscure pass (captured photos are still fully obscured). Turn it off to A/B against the old behaviour.")
 
                 // Match threshold override (dev-only). Live value label + slider over the calibrated
                 // working band, plus a one-tap reset to the 0.40 default. Re-sourced by the camera on its
@@ -219,6 +345,7 @@ struct SettingsView: View {
                     }
                     .font(.footnote)
                 }
+                devCaption("The recognition match cutoff. Lower = recognises more (and risks strangers); higher = stricter. Applies on next camera open.")
 
                 // Min face-in-tile floor (dev-only, issue #130 / closing #51). The smallest a detected
                 // face may be relative to its tile before the still path's tiled detector rejects it.
@@ -232,6 +359,7 @@ struct SettingsView: View {
                     }
                     .font(.footnote)
                 }
+                devCaption("The smallest a detected face may be relative to its tile before the still path's tiled detector rejects it. Lower = recovers smaller frontal faces (and risks edge-crop false positives). Applies on next camera open.")
 
                 // Capture threshold (dev-only). The composite quality bar the enrolment harvest loop uses
                 // to decide whether a frame fills a slot. Unlike the match threshold, this is read LIVE on
@@ -244,12 +372,14 @@ struct SettingsView: View {
                     }
                     .font(.footnote)
                 }
+                devCaption("The quality bar a frame must clear to fill an enrolment slot. Lower = fills faster (and accepts softer shots); higher = stricter. Applies live while enrolling.")
 
                 // Export the current decrypted roster as plaintext `[EnrolledPerson]` JSON so it can be
                 // dropped into the test bench at `ios/testbench/fixtures/roster.json`. The file is written
                 // to the temporary directory ONLY (never the persistent app container) — no plaintext
                 // biometric lands in durable storage. Two-step: build the file, then share it.
                 Button("Export roster (JSON)") { exportRoster() }
+                devCaption("Writes the current decrypted roster as plaintext [EnrolledPerson] JSON to a temporary file you can AirDrop to the Mac and drop into the test bench's fixtures/roster.json.")
 
                 if let exportURL {
                     ShareLink(item: exportURL) {
@@ -267,6 +397,7 @@ struct SettingsView: View {
                 // Export writes) is decoded and each person is added via RosterStore.add, so they are
                 // encrypted at rest. Generic importer only — no roster/biometric data is bundled or committed.
                 Button("Import roster (JSON)") { showImporter = true }
+                devCaption("Decodes a plaintext [EnrolledPerson] JSON file (the exact shape Export writes) and adds each person via the encrypting RosterStore.add, so they land encrypted at rest. Duplicates are merged by id.")
 
                 if let importResult {
                     Text(importResult)
@@ -284,6 +415,7 @@ struct SettingsView: View {
                             ?? String(id.uuidString.prefix(8))
                     })
                 }
+                devCaption("Reads the in-file provenance stamp back from developed photos and folds a batch aggregate. Click ids resolve to names locally — the file stamp stays name-free.")
 
                 // Encrypted face-crop sidecar readout (ADR-0007). Sidecars are default-on with NO user
                 // toggle (Carl's call: the gallery IS the transparency story), so the only surface here
@@ -291,13 +423,24 @@ struct SettingsView: View {
                 Text(sidecarReadout)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
+                devCaption("A passive count/size line for the encrypted face-crop sidecars (ADR-0007). Reads the journal, decrypts nothing.")
+
+                }   // end if devToolsRevealed
             } header: {
                 Text("Developer")
             } footer: {
-                Text("Capture quality readout shows the per-capture quality breakdown and set summary during enrolment. Camera diagnostic shows the viewfinder cam line: the cached vs actual camera position, the applied orientation, and the last camera-switch result. Shutter latency appends the capture time to the build readout. Pause detection during burst skips the live preview face overlay while a capture burst is being obscured, freeing memory for the obscure pass (captured photos are still fully obscured); turn it off to A/B against the old behaviour. Peak memory is the highest process footprint seen this session — the metric the system uses to decide a memory kill — and it survives a kill so the value is still there after a crash; Reset clears it to the current footprint. Memory breakdown splits the current footprint by category (IOSurface, malloc heap, CoreImage, CGImage, and so on) the same way Instruments' VM Tracker does, so you can see WHICH kind of memory is stuck after a burst without a profiler; Refresh re-walks it. The breakdown is also written to files in the app's Documents (at the peak and periodically) so it can be pulled off the device. Match threshold is the recognition match cutoff. Lower = recognises more (and risks strangers); higher = stricter. Applies on next camera open. Capture threshold is the quality bar a frame must clear to fill an enrolment slot. Lower = fills faster (and accepts softer shots); higher = stricter. Applies live while enrolling. Export roster writes the current decrypted roster as plaintext [EnrolledPerson] JSON to a temporary file you can AirDrop to the Mac and drop into the test bench's fixtures/roster.json. Internal builds only.")
+                // The per-control explanations now live as inline captions under each control
+                // (above), so this section has no monolithic footer. "Internal builds only" is the
+                // one section-level note worth keeping.
+                Text("Internal builds only. Triple-tap the Build row to reveal the tools.")
             }
+            // Re-collapse the tools every time Settings is reopened: the section reads as just a
+            // build stamp until a deliberate triple-tap reveals the rest again.
+            .onAppear { devToolsRevealed = false }
+            .cardSurface()
             #endif
         }
+        .translucentCardList()
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         #if MYCLICK_DEVELOPER
@@ -312,7 +455,45 @@ struct SettingsView: View {
         #endif
     }
 
+    // MARK: - Card transparency (Appearance section) — transparency UI over an opacity setting
+
+    /// The current card TRANSPARENCY (0...1) the slider shows, derived from the stored OPACITY
+    /// (`transparency = 1 - opacity`). 0 = the solid shipped look; higher = more see-through.
+    private var cardTransparency: Double { 1 - settings.cardOpacity }
+
+    /// The slider's range, expressed as TRANSPARENCY — the inverse of the full opacity range, so the
+    /// slider spans the whole range. (opacity 0.0...1.0 -> transparency 0...1.0; at 100% the glass plate
+    /// is fully transparent.)
+    private var cardTransparencySliderRange: ClosedRange<Double> {
+        (1 - AppSettings.cardOpacityRange.upperBound)...(1 - AppSettings.cardOpacityRange.lowerBound)
+    }
+
+    /// A `Binding` that lets the slider work in TRANSPARENCY while persisting the underlying OPACITY:
+    /// reading maps opacity -> transparency, writing maps transparency -> opacity (and clamps to the
+    /// full 0.0...1.0 opacity range, so a stray value can never escape valid opacity). Writing the
+    /// `@Published` `cardOpacity` fires its `didSet` writer and re-pushes the `cardSurfaceOpacity`
+    /// environment value, so every card surface updates live.
+    private var cardTransparencyBinding: Binding<Double> {
+        Binding(
+            get: { 1 - settings.cardOpacity },
+            set: { newTransparency in
+                let opacity = 1 - newTransparency
+                settings.cardOpacity = min(max(opacity, AppSettings.cardOpacityRange.lowerBound),
+                                           AppSettings.cardOpacityRange.upperBound)
+            }
+        )
+    }
+
     #if MYCLICK_DEVELOPER
+    /// A small, secondary inline caption rendered directly under a developer control — the
+    /// per-control replacement for the old monolithic section footer. One sentence each, so the
+    /// explanation sits beside the thing it explains rather than in a wall of text at the bottom.
+    @ViewBuilder private func devCaption(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
     /// The face-crop sidecar count/size line, e.g. "Face-crop sidecars: 20 crops, 96 KB on disk
     /// (encrypted)". Counts journal records and ciphertext bytes only — nothing is decrypted to render
     /// this. "none wired" appears only if a store was constructed without the sidecar integration.
@@ -405,6 +586,12 @@ private struct YourNameRow: View {
     @StateObject private var model: ProfileNameModel
     @FocusState private var focused: Bool
 
+    /// The rendered width of the name text, so the dash HUGS the name instead of spanning the whole
+    /// value column and overshooting far to the LEFT of a short, trailing-aligned name. Seeded ~80 so
+    /// the dash shows from first paint; floored at 24 below so it never vanishes for a tiny name. Same
+    /// measure-and-hug the Click / Roster / Premises inline-rename fields use.
+    @State private var underlineWidth: CGFloat = 80
+
     init(accountID: UUID) {
         _model = StateObject(wrappedValue: ProfileNameModel(accountID: accountID))
     }
@@ -412,16 +599,26 @@ private struct YourNameRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             LabeledContent("Your name") {
-                TextField("Your name", text: $model.name)
-                    .multilineTextAlignment(.trailing)
-                    .focused($focused)
-                    .submitLabel(.done)
-                    .onSubmit { Task { await model.commit() } }
-                    .foregroundStyle(.secondary)
+                // The dashed-underline affordance is scoped to the VALUE column only (not the whole
+                // row under the "Your name" label) — it signals "tap to edit" on the editable value,
+                // which is the field, nowhere else. Field + underline stacked, trailing-aligned.
+                VStack(alignment: .trailing, spacing: 2) {
+                    // `.fixedSize()` renders the field at its intrinsic text width (staying trailing-
+                    // aligned in the trailing VStack), and `.measuresInlineNameWidth()` publishes that
+                    // width so the dash below hugs the name rather than overshooting to its left.
+                    TextField("Your name", text: $model.name)
+                        .multilineTextAlignment(.trailing)
+                        .fixedSize()
+                        .focused($focused)
+                        .submitLabel(.done)
+                        .onSubmit { Task { await model.commit() } }
+                        .foregroundStyle(.secondary)
+                        .measuresInlineNameWidth()
+                    // Dashed-underline affordance (the house inline-editable signal), sized to hug the
+                    // name text. Subtle — it signals "tap to edit" without colour.
+                    DashedUnderline().frame(width: underlineWidth)
+                }
             }
-            // Dashed-underline affordance (the house inline-editable signal), trailing-aligned to sit
-            // under the field. Subtle — it signals "tap to edit" without colour.
-            DashedUnderline().frame(height: 1)
             if let saveFailure = model.saveFailure {
                 Text(saveFailure)
                     .font(.caption)
@@ -429,6 +626,8 @@ private struct YourNameRow: View {
             }
         }
         .contentShape(Rectangle())
+        // Track the rendered name width so the dash hugs it; floor it so the dash never vanishes.
+        .onPreferenceChange(InlineNameWidthKey.self) { underlineWidth = max($0, 24) }
         // Auto-persist on focus-out (no Save button — the house rule).
         .onChange(of: focused) { _, isFocused in
             if !isFocused { Task { await model.commit() } }

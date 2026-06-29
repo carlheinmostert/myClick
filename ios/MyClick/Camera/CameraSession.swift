@@ -234,6 +234,52 @@ final class CameraSession: NSObject {
     private let orientationLock = NSLock()
     private var cachedInterfaceOrientation: UIInterfaceOrientation = .portrait
 
+    // MARK: - Orientation diagnosis harness (DEV-GATED, item 5 — instrument, do not blind-fix)
+    //
+    // The LIVE PREVIEW orientation regressed once before (the RotationCoordinator rework rotated portrait
+    // 90deg CCW), so the landscape mapping is being fixed FROM EVIDENCE, not guessed. This harness is the
+    // evidence collector. It is OPT-IN and changes NOTHING about the default preview path: with diagnostics
+    // off and no override set, `uprightOrientation()` returns exactly the proven device-orientation value.
+    //
+    // (a) READOUT: while `orientationDiagnosticsEnabled` is true a SEPARATE `RotationCoordinator` is stood up
+    //     PURELY to read `videoRotationAngleForHorizonLevelPreview` — it does NOT drive the preview. The frame
+    //     path logs the live angle alongside the `CGImagePropertyOrientation` it actually applied, continuously
+    //     as the phone rotates, via `os_log`. So we can SEE, on device, which angle pairs with which orientation.
+    // (b) PROBE: `previewOrientationOverride` lets a dev pin the live preview to one of the 4 candidate
+    //     orientations and CYCLE through them, so the correct landscape mapping can be read off in ONE build.
+    //
+    // All three are guarded by `orientationLock` (written on main from the dev controls / KVO, read on the camera
+    // queue in `uprightOrientation`). RUNTIME state, never a `#if` — the device build is byte-identical and just
+    // never enters the harness unless a dev turns it on.
+    private var orientationDiagnosticsEnabled = false
+    /// When non-nil, the LIVE PREVIEW is forced to this orientation instead of the resolved device value — the
+    /// dev probe that cycles the 4 candidates. nil (default) = no override, proven path stands.
+    private var previewOrientationOverride: CGImagePropertyOrientation?
+    /// A DIAGNOSTIC-ONLY `RotationCoordinator`, stood up only while diagnostics are on, to READ the preview
+    /// angle for the log. It never feeds the preview orientation (that is the device-orientation path). Bound to
+    /// the attached `AVCaptureDevice`, so it is rebuilt on a flip; torn down with `diagPreviewAngleObservation`.
+    private var diagRotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    private var diagPreviewAngleObservation: NSKeyValueObservation?
+    /// The latest angle the diagnostic coordinator reported (degrees clockwise), for the frame-path log line.
+    /// Written on the KVO callback (main), read on the camera queue — both under `orientationLock`.
+    private var diagCoordinatorPreviewAngle: CGFloat?
+    /// Throttle for the per-frame orientation log so it doesn't flood the device console at ~18fps. Logs at most
+    /// ~4x/sec and only when the (angle, applied-orientation) pair changes. Confined to the camera queue.
+    private var lastDiagLogTime: CFTimeInterval = 0
+    private var lastDiagLoggedOrientation: CGImagePropertyOrientation?
+    private var lastDiagLoggedAngle: CGFloat?
+    /// Notified (on the MAIN thread) with a short human-readable readout of the live orientation diagnosis —
+    /// the coordinator preview angle, the device orientation, the `CGImagePropertyOrientation` actually applied,
+    /// and the probe override — so the owning `ObservableObject` can mirror it into a `@Published` for the
+    /// VIEWFINDER overlay (item 5). Fed from the same throttled change path that writes the `os_log` line, so it
+    /// updates ~4x/sec at most and only when the pairing changes. Set by the owner; nil unless diagnostics are on.
+    var onOrientationDiagnostic: ((String) -> Void)?
+    /// The four candidate LIVE-PREVIEW orientations the probe cycles through, in a fixed order so the dev can
+    /// step deterministically: the proven portrait value first, then the two landscapes, then upside-down. The
+    /// front camera's mirror is applied on top in `uprightOrientation()`, so these are the REAR (un-mirrored)
+    /// candidates — cycling them on the front camera maps through the same mirror the proven table uses.
+    static let previewOrientationCandidates: [CGImagePropertyOrientation] = [.right, .up, .down, .left]
+
     // Throttle detection to ~18fps regardless of camera frame rate.
     private var lastFrameTime: CFTimeInterval = 0
     private let minFrameInterval: CFTimeInterval = 1.0 / 18.0
@@ -459,6 +505,31 @@ final class CameraSession: NSObject {
         }
     }
 
+    /// Resolve the interface orientation to drive a frame's upright transform RIGHT NOW, sourced from the
+    /// PHYSICAL device orientation (issue #167, live-preview arm). Reads `UIDevice.current.orientation`
+    /// directly — the same source `refreshInterfaceOrientation()` uses for the cache — and maps it through
+    /// `interfaceOrientation(forDevice:)`. When the device is flat/unknown/upside-down (no meaningful
+    /// upright) it returns the last-good `cachedInterfaceOrientation` instead of an undefined turn.
+    ///
+    /// WHY READ DEVICE-LIVE HERE, NOT JUST THE CACHE: the cache is only refreshed when
+    /// `UIDevice.orientationDidChangeNotification` fires (and that handler hops to main). #167 fixed the
+    /// SAVED still by sourcing the cache from the device, but the LIVE viewfinder renders a frame on the
+    /// camera `queue` every ~18fps and could read the cache before the notification had settled — so a
+    /// frame shown in physical landscape was still rotated by the frozen-portrait value while the saved
+    /// output (computed later) came out correct. Resolving the live device orientation per frame here
+    /// feeds the preview the SAME device-orientation correction the save path uses, so the viewfinder
+    /// matches what gets saved. `UIDevice.current.orientation` is a cheap cached property (safe off-main).
+    /// PORTRAIT IS UNCHANGED: a portrait device maps to `.portrait`, the proven value.
+    private func liveInterfaceOrientation() -> UIInterfaceOrientation {
+        if let mapped = Self.interfaceOrientation(forDevice: UIDevice.current.orientation) {
+            return mapped
+        }
+        orientationLock.lock()
+        let cached = cachedInterfaceOrientation
+        orientationLock.unlock()
+        return cached
+    }
+
     /// Map the PHYSICAL device orientation to the `UIInterfaceOrientation` that makes a capture upright
     /// (issue #167). Pure (no device state) so it is unit-testable alongside the orientation table.
     ///
@@ -596,6 +667,9 @@ final class CameraSession: NSObject {
 
             self.pinConnectionMirroringOff()
             self.session.commitConfiguration()
+            // ORIENTATION DIAGNOSIS HARNESS (item 5): the diagnostic coordinator is bound to one device, so a
+            // flip needs a fresh one — but only while diagnostics are on (a no-op otherwise).
+            self.rebuildDiagnosticCoordinatorIfEnabled()
 
             // GUARANTEE: if we ended up without an input, schedule the self-heal so the session
             // re-acquires a camera within a fraction of a second — the flip can never stay stuck.
@@ -630,6 +704,9 @@ final class CameraSession: NSObject {
             }
             self.pinConnectionMirroringOff()
             self.session.commitConfiguration()
+            // ORIENTATION DIAGNOSIS HARNESS (item 5): re-bind the diagnostic coordinator to whatever input the
+            // self-heal just attached, but only while diagnostics are on (a no-op otherwise).
+            self.rebuildDiagnosticCoordinatorIfEnabled()
             // Keep trying up to the cap (or reset/return now that an input is attached).
             self.recoverInputIfNeeded()
         }
@@ -745,6 +822,9 @@ final class CameraSession: NSObject {
         // caller is never left hung. By the time `deinit` runs these closures cannot be retaining `self`
         // strongly (else we wouldn't reach `deinit`), so draining them is safe.
         flushPendingCaptures()
+        // ORIENTATION DIAGNOSIS HARNESS (item 5): drop the diagnostic coordinator's KVO observation so it never
+        // outlives the session. Safe with nothing installed.
+        teardownDiagnosticRotationCoordinator()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -816,15 +896,15 @@ final class CameraSession: NSObject {
         }
     }
 
-    /// Orientation that makes the captured frame upright for the CURRENT interface orientation.
+    /// Orientation that makes the LIVE PREVIEW frame upright for the CURRENT device orientation.
     /// Setting rotation on the connection proved unreliable for the video-data output, so we rotate
     /// the IMAGE deterministically via `.oriented(...)` and only let the CHOSEN orientation depend on
-    /// the cached window-scene interface orientation. Reads the cache under the lock so it is safe to
-    /// call on the camera `queue` (the sample-buffer delegate / photo callback both run there).
+    /// the physical device orientation, resolved fresh per frame via `liveInterfaceOrientation()` so the
+    /// viewfinder tracks the device the same way the saved still does (issue #167, live-preview arm).
+    /// Safe to call on the camera `queue` (the sample-buffer delegate / photo callback both run there):
+    /// the device read is a cheap cached property and the cache fallback is taken under the lock.
     private func uprightOrientation() -> CGImagePropertyOrientation {
-        orientationLock.lock()
-        let io = cachedInterfaceOrientation
-        orientationLock.unlock()
+        let io = liveInterfaceOrientation()
         // Derive the front/back determination from the ACTUAL attached input device, not the cached
         // `self.position`. `videoInput?.device.position` is the camera actually producing the pixels, so
         // the mirror can never disagree with the live image even if the cached `self.position` drifts out
@@ -832,7 +912,32 @@ final class CameraSession: NSObject {
         // sync this is identical behaviour — no regression risk. Fall back to the cached position only if
         // no input is attached. Record the value actually applied for the diagnostic readout.
         let actualPosition = videoInput?.device.position ?? position
+        // ORIENTATION DIAGNOSIS HARNESS (item 5, DEV-GATED). Read the probe override + diagnostics flag under the
+        // lock. When an override is pinned, the PROBE candidate (a rear, un-mirrored value) wins — mirrored on top
+        // for the front camera so the cycled preview still reads like a selfie. Off the probe (override nil) this
+        // is the proven device-orientation path, byte-for-byte. Logging is fired from `cgImage(from:)` where the
+        // chosen value + live angle are both in hand; this method only resolves the value.
+        orientationLock.lock()
+        let override = previewOrientationOverride
+        orientationLock.unlock()
+        if let override {
+            return (actualPosition == .front) ? Self.mirrored(override) : override
+        }
         return Self.orientation(for: io, position: actualPosition)
+    }
+
+    /// The horizontal-mirror counterpart of an un-mirrored `CGImagePropertyOrientation` — the inverse of
+    /// `unmirrored(_:)`, used by the dev orientation probe to mirror a rear candidate for the front-camera
+    /// preview. The mirror pairs follow the same 90deg-rotation-sense rule as `unmirrored`: `.right` mirrors to
+    /// `.leftMirrored` (NOT `.rightMirrored`). Pure helper; already-mirrored inputs are returned unchanged.
+    static func mirrored(_ o: CGImagePropertyOrientation) -> CGImagePropertyOrientation {
+        switch o {
+        case .up:    return .upMirrored
+        case .down:  return .downMirrored
+        case .left:  return .rightMirrored
+        case .right: return .leftMirrored
+        default:     return o   // already mirrored
+        }
     }
 
     /// Maps the window-scene interface orientation + camera position to the
@@ -852,15 +957,17 @@ final class CameraSession: NSObject {
         // PORTRAIT — PROVEN, correct-by-construction (the original hard-coded values). Do not change.
         case .portrait:
             return front ? .leftMirrored : .right
-        // LANDSCAPE — DEVICE-TUNABLE (unverifiable in the simulator; Carl confirms on device and
-        // flips a single row if a landscape comes out rotated).
-        // Corrected in build 51: build 50's values were the right 180deg-apart pair but assigned
-        // to the wrong landscapes (both came out upside-down on device). Back camera is
-        // evidence-based; front follows by mirror symmetry (still to confirm on device).
+        // LANDSCAPE — PORTRAIT-LOCKED PREVIEW (device-confirmed). The app's UI is locked to portrait,
+        // and device testing proved the live preview is upright in BOTH physical landscapes when the
+        // orientation is the SAME portrait value (`.right` back / `.leftMirrored` front), NOT a pair of
+        // 180deg-apart landscape values (a build with the two landscapes 180deg apart had exactly one
+        // upright and one upside-down). So both landscape rows resolve to the portrait value here, and
+        // the capture lane is DECOUPLED (`captureOrientation` no longer derives from this) so the SAVED
+        // still can still use landscape-preserving values.
         case .landscapeLeft:
-            return front ? .upMirrored : .up
+            return front ? .leftMirrored : .right
         case .landscapeRight:
-            return front ? .downMirrored : .down
+            return front ? .leftMirrored : .right
         // Upside-down is not an allowed UI orientation; unknown -> safe portrait fallback.
         case .portraitUpsideDown:
             return front ? .rightMirrored : .left
@@ -869,19 +976,53 @@ final class CameraSession: NSObject {
         }
     }
 
-    /// The TRUE (un-mirrored) orientation for what we CAPTURE/STORE/EMBED/SAVE (issue #287). Identical to
-    /// `orientation(for:position:)` for the REAR camera (the rear preview and rear capture are already the
-    /// same, un-mirrored); for the FRONT camera it strips the mirror so the stored frame matches reality.
-    /// Front and rear thus resolve to the SAME upright value (`.right` portrait, `.up`/`.down` landscape,
-    /// `.left` upside-down) — exactly the values the rear camera uses today. Pure, so it is unit-testable
-    /// next to the preview contract. Connection mirroring is pinned off, so stripping the mirror here yields
-    /// a genuinely un-mirrored stored image, never a double-flip.
+    /// The TRUE (un-mirrored) orientation for what we CAPTURE/STORE/EMBED/SAVE (issue #287). For the FRONT
+    /// camera it strips the mirror so the stored frame matches reality; front and rear thus resolve to the
+    /// SAME upright value. Pure, so it is unit-testable next to the preview contract. Connection mirroring is
+    /// pinned off, so stripping the mirror here yields a genuinely un-mirrored stored image, never a double-flip.
+    ///
+    /// CAPTURE vs PREVIEW — DECOUPLED (portrait-locked orientation fix). The capture lane no longer DERIVES
+    /// from the preview value. It used to (`rotated180(unmirrored(orientation(for:)))` for landscape), but the
+    /// preview now resolves both landscapes to the PORTRAIT value (`.right`, device-confirmed upright), so
+    /// deriving capture from it would 90deg-rotate the saved landscape photo into a portrait-shaped frame.
+    /// Capture is therefore specified with EXPLICIT landscape-PRESERVING values so a landscape photo saves WIDE
+    /// and upright. Capture is NEVER mirrored (a mirrored crop trains the matcher on a flipped face, #287), so
+    /// the front/rear distinction collapses — `front == rear` for every capture orientation.
+    ///
+    /// PORTRAIT is unchanged (`.right`) — verified correct on device (#287), DO NOT CHANGE. The two landscapes
+    /// are landscape-preserving and 180deg apart (`landscapeLeft -> .down`, `landscapeRight -> .up`); their
+    /// upright-vs-flipped sense is the one remaining binary Carl confirms on device.
     static func captureOrientation(for interfaceOrientation: UIInterfaceOrientation,
                                    position: AVCaptureDevice.Position) -> CGImagePropertyOrientation {
-        // The rear value is the canonical un-mirrored orientation for this interface orientation; the front
-        // preview value is that same orientation plus a mirror. So the true capture orientation is just the
-        // un-mirrored preview value, which equals the rear value for both cameras.
-        unmirrored(orientation(for: interfaceOrientation, position: position))
+        // Portrait keeps the proven, un-mirrored value (`.right`). Landscape is decoupled from the now-`.right`
+        // preview and assigned landscape-preserving values directly. Capture is never mirrored, so `unmirrored`
+        // here only normalises the portrait/upside-down fallback (front and rear already collapse to the same
+        // upright once the selfie mirror is gone).
+        let base = unmirrored(orientation(for: interfaceOrientation, position: position))  // portrait -> .right
+        switch interfaceOrientation {
+        case .landscapeLeft:  return .down
+        case .landscapeRight: return .up
+        default:              return base
+        }
+    }
+
+    /// The `CGImagePropertyOrientation` that is a 180deg (half-turn) rotation of `o`. Pure helper for the
+    /// capture lane's landscape correction (saved-still flip fix). A half-turn maps each un-mirrored value to
+    /// its opposite (`.up`<->`.down`, `.left`<->`.right`) and likewise for the mirrored set; the operation is
+    /// its own inverse. Defined for completeness across all eight EXIF orientations even though the capture
+    /// lane only ever feeds it the four un-mirrored values.
+    static func rotated180(_ o: CGImagePropertyOrientation) -> CGImagePropertyOrientation {
+        switch o {
+        case .up:            return .down
+        case .down:          return .up
+        case .left:          return .right
+        case .right:         return .left
+        case .upMirrored:    return .downMirrored
+        case .downMirrored:  return .upMirrored
+        case .leftMirrored:  return .rightMirrored
+        case .rightMirrored: return .leftMirrored
+        @unknown default:    return o
+        }
     }
 
     /// Return the un-mirrored `CGImagePropertyOrientation` that displays the SAME scene without the horizontal
@@ -902,13 +1043,14 @@ final class CameraSession: NSObject {
         }
     }
 
-    /// The TRUE (un-mirrored) upright orientation for the CURRENT interface orientation + attached camera —
-    /// the capture-lane sibling of `uprightOrientation()` (issue #287). Same race-free read of the cached
-    /// interface orientation + the actual attached input device; only the front-camera mirror differs.
+    /// The TRUE (un-mirrored) upright orientation for the CURRENT device orientation + attached camera —
+    /// the capture-lane sibling of `uprightOrientation()` (issue #287). Resolves the SAME live device
+    /// orientation the preview uses (`liveInterfaceOrientation()`), so the saved still and the viewfinder
+    /// can never disagree on which way is up; only the front-camera mirror differs (stripped here, kept in
+    /// the preview). Sourcing both lanes from one resolver is the whole point of the live-preview fix
+    /// (issue #167) — the preview is fed the same device-orientation correction the save path uses.
     private func captureUprightOrientation() -> CGImagePropertyOrientation {
-        orientationLock.lock()
-        let io = cachedInterfaceOrientation
-        orientationLock.unlock()
+        let io = liveInterfaceOrientation()
         let actualPosition = videoInput?.device.position ?? position
         return Self.captureOrientation(for: io, position: actualPosition)
     }
@@ -919,8 +1061,136 @@ final class CameraSession: NSObject {
         // DIAGNOSTIC: record the orientation actually applied (observability only — same value still
         // passed straight to `.oriented(...)`; nothing about the computation or application changes).
         lastOrientation = orientation
+        // ORIENTATION DIAGNOSIS HARNESS (item 5, DEV-GATED): log the live coordinator angle alongside the
+        // orientation we just chose, so the correct landscape mapping can be read from device evidence. Cheap
+        // and throttled; a complete no-op when diagnostics are off.
+        logOrientationDiagnostic(applied: orientation)
         let ci = CIImage(cvPixelBuffer: pb).oriented(orientation)
         return ciContext.createCGImage(ci, from: ci.extent)
+    }
+
+    /// ORIENTATION DIAGNOSIS HARNESS (item 5, DEV-GATED). Emit one throttled `os_log` line per change pairing the
+    /// live `RotationCoordinator` preview angle with the `CGImagePropertyOrientation` the preview actually applied
+    /// — the evidence needed to fix the landscape mapping in one build. No-op unless `orientationDiagnosticsEnabled`.
+    /// Runs on the camera queue (called from `cgImage(from:)`); the angle + throttle state are read under the lock.
+    private func logOrientationDiagnostic(applied: CGImagePropertyOrientation) {
+        orientationLock.lock()
+        let enabled = orientationDiagnosticsEnabled
+        let angle = diagCoordinatorPreviewAngle
+        orientationLock.unlock()
+        guard enabled else { return }
+        let now = CACurrentMediaTime()
+        // Log when the pairing changed, or at most ~4x/sec to confirm it is still streaming — never per-frame.
+        let pairingChanged = (applied != lastDiagLoggedOrientation) || (angle != lastDiagLoggedAngle)
+        guard pairingChanged || (now - lastDiagLogTime) >= 0.25 else { return }
+        lastDiagLogTime = now
+        lastDiagLoggedOrientation = applied
+        lastDiagLoggedAngle = angle
+        let device = String(describing: UIDevice.current.orientation)
+        let pos = (videoInput?.device.position == .front) ? "front" : "back"
+        let angleStr = angle.map { String(format: "%.0f", Double($0)) } ?? "nil"
+        let overrideStr = previewOrientationOverrideDescription()
+        log.info("orient-diag: angle=\(angleStr, privacy: .public)deg device=\(device, privacy: .public) pos=\(pos, privacy: .public) applied=\(String(describing: applied), privacy: .public) override=\(overrideStr, privacy: .public)")
+        // VIEWFINDER READOUT (item 5): same throttled pairing, surfaced on-screen. The owner mirrors this into a
+        // `@Published` the dev overlay renders, so the evidence is visible without a tethered console. Main thread.
+        let readout = "angle \(angleStr)deg · \(device) · \(pos) · applied \(String(describing: applied)) · override \(overrideStr)"
+        DispatchQueue.main.async { [weak self] in self?.onOrientationDiagnostic?(readout) }
+    }
+
+    /// A short description of the current probe override for the diagnostic log line ("none" or the enum name).
+    private func previewOrientationOverrideDescription() -> String {
+        orientationLock.lock(); let o = previewOrientationOverride; orientationLock.unlock()
+        return o.map { String(describing: $0) } ?? "none"
+    }
+
+    // MARK: - Orientation diagnosis harness — dev controls (item 5)
+
+    /// Turn the orientation READOUT on/off (the dev "Camera orientation diagnosis" toggle). When ON, a
+    /// diagnostic-only `RotationCoordinator` is stood up to read the live preview angle, and the frame path logs
+    /// the (angle, applied-orientation) pair via `os_log`. When OFF, the coordinator is torn down and the log
+    /// goes quiet. Drives NOTHING about the preview orientation — the override (below) is the only thing that does.
+    /// Call on the main thread (from the dev toggle).
+    func setOrientationDiagnosticsEnabled(_ enabled: Bool) {
+        orientationLock.lock(); orientationDiagnosticsEnabled = enabled; orientationLock.unlock()
+        // Clear the viewfinder readout the moment diagnostics are switched OFF so the overlay never lingers on a
+        // stale line (item 5). When switched ON it stays empty until the first frame logs a pairing.
+        if !enabled { DispatchQueue.main.async { [weak self] in self?.onOrientationDiagnostic?("") } }
+        // Build/tear the diagnostic coordinator on the camera queue, where `videoInput` mutates, so the device
+        // read is race-free with a concurrent flip.
+        queue.async { [weak self] in
+            guard let self else { return }
+            if enabled { self.installDiagnosticRotationCoordinator() } else { self.teardownDiagnosticRotationCoordinator() }
+        }
+    }
+
+    /// Pin the LIVE PREVIEW to a specific candidate orientation (the dev probe). `index` selects from
+    /// `previewOrientationCandidates` (rear, un-mirrored; the front mirror is applied in `uprightOrientation`);
+    /// passing `nil` clears the override and restores the proven device-orientation path. Returns a short label
+    /// of what is now pinned, so the dev control can show it. Call on the main thread.
+    @discardableResult
+    func setPreviewOrientationOverride(candidateIndex index: Int?) -> String {
+        let candidate: CGImagePropertyOrientation?
+        if let index, Self.previewOrientationCandidates.indices.contains(index) {
+            candidate = Self.previewOrientationCandidates[index]
+        } else {
+            candidate = nil
+        }
+        orientationLock.lock(); previewOrientationOverride = candidate; orientationLock.unlock()
+        return candidate.map { String(describing: $0) } ?? "off (device orientation)"
+    }
+
+    /// Advance the probe override to the NEXT candidate, wrapping around, so a single dev control can cycle the
+    /// preview through all four orientations and the correct landscape mapping can be read off in one build. The
+    /// cycle order is: off -> candidate 0 -> 1 -> 2 -> 3 -> off. Returns the new probe label. Main thread.
+    @discardableResult
+    func cyclePreviewOrientationOverride() -> String {
+        orientationLock.lock()
+        let current = previewOrientationOverride
+        orientationLock.unlock()
+        let candidates = Self.previewOrientationCandidates
+        let nextIndex: Int?
+        if let current, let i = candidates.firstIndex(of: current) {
+            nextIndex = (i + 1 < candidates.count) ? i + 1 : nil   // last candidate -> back to off
+        } else {
+            nextIndex = 0   // off -> first candidate
+        }
+        return setPreviewOrientationOverride(candidateIndex: nextIndex)
+    }
+
+    /// Stand up the diagnostic-only `RotationCoordinator` for the attached device and observe its preview angle
+    /// (item 5 readout). Bound to one `AVCaptureDevice`, so it is rebuilt on a flip while diagnostics are on.
+    /// `previewLayer: nil` — there is no preview layer in this app, and the horizon-level angle is layer-free.
+    /// Runs on the camera `queue`. This coordinator FEEDS THE LOG ONLY; it never drives the preview orientation.
+    private func installDiagnosticRotationCoordinator() {
+        teardownDiagnosticRotationCoordinator()
+        guard let device = videoInput?.device else { return }
+        let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: nil)
+        diagRotationCoordinator = coordinator
+        let seed = coordinator.videoRotationAngleForHorizonLevelPreview
+        orientationLock.lock(); diagCoordinatorPreviewAngle = seed; orientationLock.unlock()
+        diagPreviewAngleObservation = coordinator.observe(
+            \.videoRotationAngleForHorizonLevelPreview, options: [.new]
+        ) { [weak self] _, change in
+            guard let self, let angle = change.newValue else { return }
+            self.orientationLock.lock(); self.diagCoordinatorPreviewAngle = angle; self.orientationLock.unlock()
+        }
+    }
+
+    /// Tear down the diagnostic coordinator + its KVO observation and clear the cached angle. Safe to call with
+    /// nothing installed. Runs on the camera `queue` (or `deinit`).
+    private func teardownDiagnosticRotationCoordinator() {
+        diagPreviewAngleObservation?.invalidate()
+        diagPreviewAngleObservation = nil
+        diagRotationCoordinator = nil
+        orientationLock.lock(); diagCoordinatorPreviewAngle = nil; orientationLock.unlock()
+    }
+
+    /// Rebuild the diagnostic coordinator for the now-attached device, but ONLY while diagnostics are on (a flip
+    /// rebinds the device the coordinator is bound to). A no-op when diagnostics are off. Runs on the camera `queue`.
+    private func rebuildDiagnosticCoordinatorIfEnabled() {
+        orientationLock.lock(); let enabled = orientationDiagnosticsEnabled; orientationLock.unlock()
+        guard enabled else { return }
+        installDiagnosticRotationCoordinator()
     }
 }
 

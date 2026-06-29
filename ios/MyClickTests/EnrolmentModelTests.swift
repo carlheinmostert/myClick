@@ -466,8 +466,9 @@ final class EnrolmentModelTests: XCTestCase {
         arm(model)
         // Walk every directed pose UP TO (but not including) the final `.downLeft`, so `.downLeft` is the
         // active target and `.left` is already filled — proving the combined frame banks as the diagonal.
+        // Re-centre between each pose so the next one is armed (the new per-pose cadence).
         for pose in EnrolmentModel.directedOrder.dropLast() {
-            captureSlot(model, clock, pipeline, pose: pose)
+            captureSlotThenRecentre(model, clock, pipeline, pose: pose)
         }
         XCTAssertEqual(model.activeTargetPose, .downLeft, "the sweep's last active target is downLeft")
         // face(for: .downLeft) is yaw -0.5 / pitch 0.4 — past BOTH the diagonal gates AND the cardinal LEFT
@@ -483,9 +484,10 @@ final class EnrolmentModelTests: XCTestCase {
         let pipeline = ScriptedPipeline(nextFace: nil)
         let (model, clock) = makeModel(pipeline: pipeline)
         arm(model)
-        // `.left` is the 9th directed pose; walk up to it so it is the active target.
+        // `.left` is the 9th directed pose; walk up to it so it is the active target. Re-centre between each
+        // pose so the next one is armed (the new per-pose cadence).
         let upToLeft = Array(EnrolmentModel.directedOrder.prefix { $0 != .left })
-        for pose in upToLeft { captureSlot(model, clock, pipeline, pose: pose) }
+        for pose in upToLeft { captureSlotThenRecentre(model, clock, pipeline, pose: pose) }
         XCTAssertEqual(model.activeTargetPose, .left, "the active target is now the cardinal left")
         captureSlot(model, clock, pipeline, pose: .left)   // a level left profile (no nod)
         XCTAssertNotNil(model.thumbnails[.left], "a level left profile fills the active cardinal LEFT cell")
@@ -1963,9 +1965,14 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertEqual(model.activeTargetPose, .straight, "the sweep opens on the first directed pose")
         captureSlot(model, clock, pipeline, pose: .straight)
         XCTAssertNotNil(model.thumbnails[.straight], "the active target fills")
-        // The cursor advances to the next directed pose (straight -> smile per directedOrder), and the
-        // published active target + nudge follow.
-        XCTAssertEqual(model.activeTargetPose, .smile, "the cursor advances to the next directed pose")
+        // The re-centre beat now holds: the next pose is WITHHELD until the subject looks straight again.
+        XCTAssertTrue(model.isAwaitingRecentre, "after a pose banks the model waits for re-centre")
+        XCTAssertNil(model.activeTargetPose, "no next target is announced during the re-centre beat")
+        XCTAssertEqual(model.nudge, EnrolmentModel.recentrePrompt, "the beat asks the subject to look straight")
+        // Once re-centred, the cursor advances to the next directed pose (straight -> smile per directedOrder),
+        // and the published active target + nudge follow.
+        recentre(model, clock, pipeline)
+        XCTAssertEqual(model.activeTargetPose, .smile, "after re-centre the cursor advances to the next directed pose")
         XCTAssertEqual(model.nudge, EnrolmentPose.smile.nudge, "the nudge updates to the new target's text")
     }
 
@@ -1976,6 +1983,9 @@ final class EnrolmentModelTests: XCTestCase {
         arm(model)
         var observed: [EnrolmentPose] = []
         for _ in 0..<EnrolmentModel.directedOrder.count {
+            // Between poses the re-centre beat withholds the next target; drive it so the next active target
+            // is published before we read it.
+            if model.isAwaitingRecentre { recentre(model, clock, pipeline) }
             drainMain()
             guard let target = model.activeTargetPose else { break }
             observed.append(target)
@@ -2013,6 +2023,8 @@ final class EnrolmentModelTests: XCTestCase {
         var guardCount = 0
         while model.phase == .harvesting, guardCount < 40 {
             guardCount += 1
+            // The re-centre beat withholds the next target between poses; drive it first so a target is published.
+            if model.isAwaitingRecentre { recentre(model, clock, pipeline) }
             drainMain()
             guard let target = model.activeTargetPose else {
                 // No active target but still harvesting: one more frame trips the terminal review rule.
@@ -2071,6 +2083,9 @@ final class EnrolmentModelTests: XCTestCase {
         var guardCount = 0
         while model.phase == .harvesting, guardCount < 20 {
             guardCount += 1
+            // Between poses the re-centre beat withholds the next target AND suspends the skip-timeout; drive
+            // it first so a real target is armed and the off-angle hold below can skip it.
+            if model.isAwaitingRecentre { recentre(model, clock, pipeline) }
             drainMain()
             guard model.activeTargetPose != nil else {
                 // No active target but still harvesting: one frame trips the terminal review rule.
@@ -2150,12 +2165,19 @@ final class EnrolmentModelTests: XCTestCase {
         XCTAssertEqual(model.windowingPose, .straight, "the window pose matches the active target — seamless pulse")
         XCTAssertEqual(model.activeTargetPose, .straight)
 
-        // On commit the window clears and the active target advances — the NEXT cell pulses.
+        // On commit the window clears and the model enters the RE-CENTRE beat: the active-target pulse is
+        // dropped (no next cell pulses yet) and the "look straight" prompt is published. The NEXT pose is NOT
+        // announced until the subject re-centres.
         clock.advance(by: EnrolmentModel.captureWindow + 0.01)
         pushFrame(model, pipeline, face: face(for: .straight))
         drainMain()
         XCTAssertNil(model.windowingPose, "the locking-in cue clears on commit")
-        XCTAssertEqual(model.activeTargetPose, .smile, "the next directed cell becomes the active (pulsing) one")
+        XCTAssertNil(model.activeTargetPose, "no next cell pulses during the re-centre beat")
+        XCTAssertEqual(model.nudge, EnrolmentModel.recentrePrompt, "the re-centre beat asks the subject to look straight")
+
+        // Drive the re-centre beat: a held-frontal face arms the next directed target — only NOW does .smile pulse.
+        recentre(model, clock, pipeline)
+        XCTAssertEqual(model.activeTargetPose, .smile, "after re-centre the next directed cell becomes the active (pulsing) one")
     }
 
     /// Canonical save order is unchanged by the directed presentation order: filling all slots via the
@@ -2366,8 +2388,14 @@ final class EnrolmentModelTests: XCTestCase {
     /// stability streak and open the window, then advance the clock past `captureWindow` and push one more
     /// frame so the elapsed-window check at the top of `offer` commits the winner. Mirrors how a real
     /// device fills a slot, but deterministically via the injected clock.
+    ///
+    /// RE-CENTRE awareness ("snap -> confirm -> re-centre -> next"): if the model is currently waiting for the
+    /// subject to look straight again after a previous pose, this first drives that re-centre beat (so the
+    /// requested pose becomes the armed target) before capturing — faithful to the real flow, where the
+    /// subject must pass back through frontal between looks. Most call sites therefore need no extra step.
     private func captureSlot(_ model: EnrolmentModel, _ clock: TestClock,
                              _ pipeline: ScriptedPipeline, pose: EnrolmentPose) {
+        if model.isAwaitingRecentre { recentre(model, clock, pipeline) }
         // Open the window (the >=2 stability streak), all at the same instant so they share one window.
         for _ in 0..<3 { pushFrame(model, pipeline, face: face(for: pose)) }
         // Close it: jump past the window duration, then push any frame to trip the elapsed check + commit.
@@ -2412,10 +2440,35 @@ final class EnrolmentModelTests: XCTestCase {
         FaceBox(rect: CGRect(x: 10, y: 10, width: side, height: side), yaw: 0, pitch: 0, roll: 0)
     }
 
-    /// Fill all ten slots via best-of-window. DIRECTED (item C): the sweep walks `directedOrder` — at each
-    /// step exactly the active target accepts — so we fill IN that order, pushing `face(for: activeTarget)`
-    /// each time. (Pushing a non-active pose would be rejected under direction.) This both fills the grid and
-    /// exercises the directed advance.
+    /// Drive the RE-CENTRE beat to completion ("snap -> confirm -> re-centre -> next"): after a pose banks,
+    /// the model waits for a HELD-FRONTAL face before announcing the next pose. Push a frontal (straight)
+    /// face, advance the injected clock past `recentreHoldSeconds`, and push one more frontal frame so the
+    /// held-frontal gate satisfies and the next directed target is armed. Mirrors a subject returning their
+    /// head to centre between looks. A no-op in practice if the model isn't awaiting re-centre (the frontal
+    /// frames simply don't match the next turned pose, so nothing banks).
+    private func recentre(_ model: EnrolmentModel, _ clock: TestClock, _ pipeline: ScriptedPipeline) {
+        // A first frontal frame starts the hold...
+        pushFrame(model, pipeline, face: face(for: .straight))
+        // ...advance past the hold duration...
+        clock.advance(by: EnrolmentModel.recentreHoldSeconds + 0.01)
+        // ...and a frontal frame after the hold satisfies the gate and arms the next pose.
+        pushFrame(model, pipeline, face: face(for: .straight))
+        drainMain()
+    }
+
+    /// Capture `pose`, then drive the re-centre beat so the NEXT pose is armed — the per-pose unit of the new
+    /// cadence. Use when chaining captures so each subsequent pose becomes the active target.
+    private func captureSlotThenRecentre(_ model: EnrolmentModel, _ clock: TestClock,
+                                         _ pipeline: ScriptedPipeline, pose: EnrolmentPose) {
+        captureSlot(model, clock, pipeline, pose: pose)
+        recentre(model, clock, pipeline)
+    }
+
+    /// Fill all ten slots via best-of-window. DIRECTED (item C) + the re-centre beat: the sweep walks
+    /// `directedOrder` — at each step exactly the active target accepts — so we fill IN that order.
+    /// `captureSlot` is itself re-centre-aware (it drives the re-centre beat first when the model is awaiting
+    /// it), so a plain loop both fills the grid and exercises the directed advance and the per-pose re-centre
+    /// cadence. (Pushing a non-active pose would be rejected under direction.)
     private func fillAllSlots(_ model: EnrolmentModel, _ clock: TestClock, _ pipeline: ScriptedPipeline) {
         arm(model)
         for pose in EnrolmentModel.directedOrder {

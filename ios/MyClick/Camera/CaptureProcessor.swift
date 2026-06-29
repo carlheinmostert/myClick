@@ -141,7 +141,12 @@ struct CaptureProcessor {
         // Map each recognised/stranger face to a ReviewFace. A stranger (no match) starts hidden;
         // a recognised face starts shown and carries the matched person's name for the review caption.
         var reviewFaces: [ReviewFace] = recognized.map {
-            ReviewFace(rect: $0.rect, isMatch: $0.isMatch, isHidden: !$0.isMatch, name: $0.personName ?? "")
+            // Thread the REAL server person id through: it's the key the publish/distribute path resolves each
+            // recognised child's per-Click sharing consent under. nil for a stranger (no match) → the shared-copy
+            // masker leaves that face obscured, fail-closed. The per-face review UUID (`ReviewFace.id`) stays a
+            // separate identity used for review-UX selection only.
+            ReviewFace(rect: $0.rect, isMatch: $0.isMatch, isHidden: !$0.isMatch, name: $0.personName ?? "",
+                       personID: $0.personID)
         }
 
         // Person-segmentation head fallback (step D), app-only. One extra full-frame Vision human-body

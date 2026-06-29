@@ -98,6 +98,45 @@ final class JoinViewModelTests: XCTestCase {
         guard case .joined(let name) = m.state else { return XCTFail("expected joined") }
         XCTAssertEqual(name, "Click 0001")
     }
+
+    // MARK: - ITEM 1 — stash the link-carried Click name for the pending row
+
+    /// On a successful join via a NAMED link, the link-carried Click name is stashed locally, keyed by the
+    /// JOINED Click id (`api.join`'s return), so the "Awaiting approval" row in the Clicks list can show
+    /// the real name. Server-blind — the name came from the link, never the server.
+    func test_join_stashesLinkClickName_keyedByJoinedClickID() async {
+        let api = FakeInvitesApi(); api.peek = .success(preview())
+        let joinedID = UUID()
+        api.join = .success(joinedID)
+        var stashed: [(name: String, clickID: UUID)] = []
+        let m = JoinViewModel(token: "t", clickName: "Greenfield 3B", api: api, isSignedIn: { true },
+                              stashPendingClickName: { name, clickID in stashed.append((name, clickID)) })
+        await m.load(); await m.join()
+        XCTAssertEqual(stashed.count, 1, "the link name is stashed once on a successful join")
+        XCTAssertEqual(stashed.first?.name, "Greenfield 3B")
+        XCTAssertEqual(stashed.first?.clickID, joinedID, "stashed under the joined Click id, not the token")
+    }
+
+    /// An old token-only link (no link Click name) stashes NOTHING — the pending row keeps the id-stub.
+    func test_join_withoutLinkName_stashesNothing() async {
+        let api = FakeInvitesApi(); api.peek = .success(preview())
+        var stashed: [(name: String, clickID: UUID)] = []
+        let m = JoinViewModel(token: "t", api: api, isSignedIn: { true },
+                              stashPendingClickName: { name, clickID in stashed.append((name, clickID)) })
+        await m.load(); await m.join()
+        XCTAssertTrue(stashed.isEmpty, "no link name → nothing stashed (the row falls back to the id-stub)")
+    }
+
+    /// A FAILED join stashes nothing (there is no pending membership to name).
+    func test_join_failure_stashesNothing() async {
+        let api = FakeInvitesApi(); api.peek = .success(preview())
+        api.join = .failure(URLError(.notConnectedToInternet))
+        var stashed: [(name: String, clickID: UUID)] = []
+        let m = JoinViewModel(token: "t", clickName: "Greenfield 3B", api: api, isSignedIn: { true },
+                              stashPendingClickName: { name, clickID in stashed.append((name, clickID)) })
+        await m.load(); await m.join()
+        XCTAssertTrue(stashed.isEmpty, "a failed join leaves no membership to name")
+    }
 }
 
 @MainActor
@@ -117,7 +156,7 @@ final class JoinViewPreviewTitleTests: XCTestCase {
     /// No link name -> falls back to the honest, name-free, kind-framed copy.
     func test_previewTitle_noName_fallsBackToKind() {
         let t = JoinView.previewTitle(clickName: nil, inviterName: nil, category: .peer)
-        XCTAssertEqual(t, "You've been invited to a peer cohort. You'll see its name once you're in.")
+        XCTAssertEqual(t, "You've been invited to a peer Click. You'll see its name once you're in.")
     }
 
     /// A blank/whitespace link value fails closed to the name-free form — never "join ." or "by .".

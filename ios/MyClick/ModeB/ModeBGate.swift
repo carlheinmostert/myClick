@@ -27,6 +27,8 @@ enum ModeBGate {
             return .proceed(roster: [], banner: "Recognition data couldn't be loaded — everyone will be obscured. Try again when you're back online and on the premises.", clickIDs: [])
         case .outOfPremises:
             return .blocked(reason: "You can process these photos on the premises of the Click they belong to.")
+        case .preciseLocationOff:
+            return .blocked(reason: "Precise Location is off, so myClick can't tell which of your places you're on. Turn it on in Settings to process these photos here.")
         case .noCaptureClick:
             return .blocked(reason: "You don't have a Click you can capture under, so there's nothing to recognise against.")
         case .signedOut:

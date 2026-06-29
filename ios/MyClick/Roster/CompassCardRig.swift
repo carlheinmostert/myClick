@@ -35,6 +35,11 @@ struct CompassCardRig: View {
     /// must do the SAME, or the first real-tap push into a recapture / add-a-look surface fatal-errors with
     /// "No ObservableObject of type AppSettings found." This is a rig parity fix, not a product change.
     @StateObject private var settings = AppSettings()
+    /// `PersonDetailView` reads `@EnvironmentObject AuthSessionModel` (biometric re-sync) and, since the
+    /// "delete must purge the server" fix, `@EnvironmentObject RosterAuthority` (its "Remove from roster"
+    /// now routes through the authority). The rig injects both so the card mounts; it never signs in or
+    /// deletes, so both stay inert.
+    @StateObject private var session = AuthSessionModel()
 
     /// Whether the rig is requested (read at the app root so the production scene is otherwise untouched).
     static var isActive: Bool {
@@ -61,6 +66,9 @@ struct CompassCardRig: View {
                 // EnrolmentView (which reads @EnvironmentObject AppSettings) resolves it — mirroring production
                 // (`MyClickApp.mainScene`). Without it the first such push fatal-errors on the camera-less sim.
                 .environmentObject(settings)
+                .environmentObject(session)
+                // The authority `PersonDetailView` reads for its (rig-inert) "Remove from roster" route.
+                .environmentObject(model.authority(over: store))
             } else {
                 Color(.systemBackground).ignoresSafeArea()
                     .overlay(Text("seeding…").foregroundStyle(.secondary))
@@ -77,6 +85,20 @@ private final class CompassCardRigModel: ObservableObject {
     @Published var store: RosterStore?
     @Published var personX: EnrolledPerson?
     @Published var personY: EnrolledPerson?
+
+    /// A `RosterAuthority` over the rig's throwaway store, cached so the same instance feeds the
+    /// environment on every body re-eval. No-op server seams (the rig never signs in or deletes).
+    private var cachedAuthority: RosterAuthority?
+    func authority(over store: RosterStore) -> RosterAuthority {
+        if let cachedAuthority { return cachedAuthority }
+        let authority = RosterAuthority(
+            store: store,
+            tombstone: DeletionTombstone(fileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("compass-card-rig-tombstone-\(UUID().uuidString).json")),
+            deleteApi: CompassRigNoopDeletionApi())
+        cachedAuthority = authority
+        return authority
+    }
 
     /// The poses Person X has on file — a deliberately PARTIAL bare set so the compass shows both captured
     /// and greyed slots: the cardinals, one diagonal, AND the frontal smile are filled; the other three
@@ -163,5 +185,10 @@ private final class CompassCardRigModel: ObservableObject {
         let side = min(w, h) * 0.4
         return CGRect(x: (w - side) / 2, y: (h - side) / 2, width: side, height: side)
     }
+}
+
+/// A no-op server purge for the rig (the rig never deletes; this just keeps it off `Backend.api`).
+private final class CompassRigNoopDeletionApi: PersonDeletionApi, @unchecked Sendable {
+    func deletePerson(personID: UUID) async throws {}
 }
 #endif

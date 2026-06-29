@@ -1,0 +1,582 @@
+import SwiftUI
+import Combine
+import ImageIO
+import UniformTypeIdentifiers
+import os
+
+// MARK: - StreamViewModel — all receive-side Stream logic (no business logic in the view)
+//
+// Owns: the merged inbound/outbound feed, the per-Click display filter pills, the pinch zoom-out
+// ladder (feed → 5-min → 30-min → day), per-photo seen-state (via the local-only `ReadStateStore`),
+// the coverage-heatmap projection, anchor-preserving new arrivals, and Download / Retract through the
+// relay seam. Talks to the relay ONLY through `StreamRelayApiClient`; reads/writes seen+downloaded
+// ONLY through `ReadStateStoring` (never the relay — that would be a read-receipt).
+
+enum StreamZoom: Int, CaseIterable, Sendable {
+    case feed = 0, fiveMin = 1, thirtyMin = 2, day = 3
+    var label: String {
+        switch self {
+        case .feed: return "Feed"
+        case .fiveMin: return "5-min"
+        case .thirtyMin: return "30-min"
+        case .day: return "Day"
+        }
+    }
+    /// Seconds per time bucket (0 = the feed level, no bucketing).
+    var bucketSeconds: TimeInterval {
+        switch self {
+        case .feed: return 0
+        case .fiveMin: return 5 * 60
+        case .thirtyMin: return 30 * 60
+        case .day: return 24 * 3600
+        }
+    }
+}
+
+@MainActor
+final class StreamViewModel: ObservableObject {
+
+    private let api: StreamRelayApiClient
+    let readState: ReadStateStore
+    /// Writes a developed copy to Apple Photos on Download (the receive-side verb). Injectable for tests;
+    /// the real path goes through `PHPhotoLibrary` add-only authorization + `performChanges`.
+    private let photoSaver: PhotoSaving
+
+    /// The encrypted on-disk DISPLAY cache (Part a) — persists downsampled display copies across cold
+    /// relaunch so a cache hit needs NO network and NO group-key recovery (PROTOCOL.md §8.x). `nil` on the
+    /// mock path (the mock has no real bytes to cache) — the cache is meaningful only on the live encrypted
+    /// path. See `StreamDisplayCacheStore`.
+    private let displayCache: StreamDisplayCacheStore?
+
+    /// The bounded display-decrypt gate (Part b). Every display decrypt routes through this so a fast scroll
+    /// or a prefetch window fans out at most `DecryptLimiter.maxConcurrent` concurrent decrypts. The existing
+    /// `displayDecrypting` set stays the per-blob de-dupe; this caps the TOTAL in flight.
+    private let decryptLimiter = DecryptLimiter()
+
+    /// True when the bound client supports the dev-only synthetic-arrival affordance (the Mock). The
+    /// live `SupabaseStreamRelayApiClient` does not conform, so the `+` "new arrival" button is hidden
+    /// against the live relay — arrivals there come from real publishes by other members.
+    var supportsArrivalSimulation: Bool { api is StreamArrivalSimulating }
+
+    /// True when the photo BYTES are encrypted-and-undecryptable on this path — i.e. the live relay,
+    /// whose control plane is wired but whose device-side decrypt (the crypto pipeline) is NOT built.
+    /// The feed then renders the honest "Encrypted — decryption pending" placeholder instead of a scene.
+    /// A client may also opt in via `StreamBytesEncrypting` (the test fake does this so the cache/decrypt
+    /// path is exercisable without the concrete `SupabaseStreamRelayApiClient`).
+    var bytesEncrypted: Bool { api is SupabaseStreamRelayApiClient || api is StreamBytesEncrypting }
+
+    @Published private(set) var clicks: [StreamClick] = []
+    /// The raw entries for the current side, newest-first (the relay's delivered set).
+    @Published private(set) var entries: [StreamEntry] = []
+
+    @Published var side: StreamSide = .inbound {
+        didSet {
+            guard oldValue != side else { return }
+            AppSettings.storeStreamSide(side)   // Task C — persist the direction across full relaunch
+            Task { await reload() }
+        }
+    }
+    @Published var zoom: StreamZoom = .feed
+    /// Clicks whose pills are OFF (a pure display filter — never changes what is received).
+    @Published var hiddenClicks: Set<ClickID> = []
+    @Published var selectedID: BlobID?
+    @Published var status: String?
+
+    /// In-memory cache of DECRYPTED photos (PROTOCOL.md §11.3): blob id → the opened UIImage, populated when
+    /// the real client downloads + decrypts a blob's ciphertext on Download. The view renders `Image(uiImage:)`
+    /// for any blob present here instead of the "Encrypted" placeholder. Memory-only DISPLAY cache; the
+    /// Download act ALSO develops the copy to Apple Photos (the gated leak-boundary write — see `download`).
+    /// Cleared with the view model.
+    @Published private(set) var decryptedImages: [BlobID: UIImage] = [:]
+
+    func decryptedImage(_ id: BlobID) -> UIImage? { decryptedImages[id] }
+
+    /// Blobs whose DISPLAY-decrypt is in flight. `@Published` so a row can show a spinner while it fetches +
+    /// unlocks (the feed reads `displayDecrypting.contains(id)`); also guards against a re-appearing row kicking
+    /// a duplicate fetch.
+    @Published private(set) var displayDecrypting: Set<BlobID> = []
+
+    /// Decrypt a blob's bytes FOR DISPLAY ONLY — cache the UIImage so the feed renders the real photo instead
+    /// of the "Encrypted" placeholder. NO save to Apple Photos and NO downloaded mark (that is the gated
+    /// leak-boundary `download(_:)` act). Lazy: the view calls this as a row appears (and `prefetchAround`
+    /// for the look-ahead), so only near-screen blobs are fetched. Fail-soft: on any error the encrypted
+    /// placeholder simply stays (a tap-Download still surfaces the loud error). Only meaningful on the live
+    /// encrypted path; a no-op for the mock.
+    ///
+    /// CACHE-FIRST (Part a): if the on-disk display cache holds this blob (and it is not expired /
+    /// version-stale vs the freshly-listed live version), decode the cached ~1024px JPEG and render it — NO
+    /// network, NO group-key recovery. On a miss, the existing fetch+decrypt runs, then the downsampled JPEG
+    /// is cached (soft — display is non-load-bearing, must-fix 2) keyed with the relay's per-blob version
+    /// (must-fix 4).
+    ///
+    /// BOUNDED (Part b): the whole fetch/decrypt routes through `decryptLimiter` so at most
+    /// `DecryptLimiter.maxConcurrent` run at once; `displayDecrypting` stays the per-blob de-dupe. `priority`
+    /// is `.userInitiated` for a visible row and `.utility` for a prefetched look-ahead.
+    func ensureDecryptedForDisplay(_ id: BlobID, priority: TaskPriority = .userInitiated) {
+        guard bytesEncrypted, decryptedImages[id] == nil, !displayDecrypting.contains(id) else { return }
+        displayDecrypting.insert(id)
+        let cache = displayCache
+        let liveVersion = entries.first(where: { $0.id == id })?.version
+        Task(priority: priority) { @MainActor in
+            defer { displayDecrypting.remove(id) }
+            // (1) CACHE-FIRST: a hit short-circuits the relay + crypto entirely.
+            if let cache, let jpeg = try? cache.read(id, now: Date(), liveVersion: liveVersion) {
+                if let img = await Self.downsampledImage(jpeg: jpeg, maxPixel: Self.displayMaxPixel) {
+                    decryptedImages[id] = img
+                    return
+                }
+            }
+            // (2) MISS: fetch + decrypt, bounded by the limiter. Acquisition is cancellable (a row scrolled
+            // away mid-wait throws and frees the gate); the body is the existing fetch + display downsample.
+            let result: (display: UIImage, jpeg: Data, expiresAt: Date?, version: Int)?
+            do {
+                result = try await decryptLimiter.withPermit { [weak self] () -> (UIImage, Data, Date?, Int)? in
+                    guard let self else { return nil }
+                    guard let ref = try? await self.api.fetchStreamBlobCiphertext(blobID: id),
+                          let plaintext = ref.decryptedJPEG else { return nil }
+                    // Task B — DISPLAY downsample: cap the cached + shown image at a sensible on-screen size.
+                    // The feed's big rows are ~full-width and the cluster thumbs are 34-104pt, so a
+                    // longest-side ~1024px cap is ample yet far cheaper to decode + hold than a multi-MB
+                    // full-res frame. SHOULD-FIX: cache the downsampled JPEG BYTES (JPEG-to-JPEG once), not a
+                    // re-encode of the UIImage — one plaintext lifetime, and a byte-identical cache round-trip.
+                    guard let img = await Self.downsampledImage(jpeg: plaintext, maxPixel: Self.displayMaxPixel)
+                    else { return nil }
+                    let downJPEG = await Self.downsampledJPEG(jpeg: plaintext, maxPixel: Self.displayMaxPixel)
+                        ?? plaintext
+                    let entry = await self.entries.first(where: { $0.id == id })
+                    return (img, downJPEG, entry?.expiresAt, entry?.version ?? 0)
+                }
+            } catch {
+                return   // cancelled while waiting for a permit, or a permit-bounded failure — fail-soft.
+            }
+            guard let result else { return }
+            decryptedImages[id] = result.display
+            // (3) POPULATE the on-disk cache (SOFT — must-fix 2: display is non-load-bearing). Keyed with
+            // the relay's per-blob version (must-fix 4) so a later re-blur supersede's version bump
+            // invalidates this copy.
+            try? cache?.store(blobID: id, displayJPEG: result.jpeg,
+                              expiresAt: result.expiresAt, version: result.version)
+        }
+    }
+
+    /// Decrypt ahead of the scroll (Part b — prefetch). Snapshots `visible` ONCE (it is a computed
+    /// re-filter/re-sort — taking it once avoids index drift), bounds-checks, and for the look-ahead slice
+    /// `i+1 ... i+window` calls `ensureDecryptedForDisplay` at `.utility` priority (cache-fronted, de-duped,
+    /// limiter-bounded). A window of 6 keeps the next page or so warm without over-fetching.
+    func prefetchAround(index: Int, window: Int = 6) {
+        let snap = visible
+        guard index >= 0, !snap.isEmpty else { return }
+        let lower = index + 1
+        guard lower < snap.count else { return }
+        let upper = min(index + window, snap.count - 1)
+        guard lower <= upper else { return }
+        for j in lower...upper {
+            ensureDecryptedForDisplay(snap[j].id, priority: .utility)
+        }
+    }
+
+    /// The longest-side pixel cap for the DISPLAY decrypt cache (Task B). The feed never shows more than a
+    /// full-width row, so this is generous; it keeps decode time + memory down vs the full-res original,
+    /// which only the gated `download(_:)` path needs.
+    private static let displayMaxPixel: CGFloat = 1024
+
+    /// Decode-time downsample (Task B): build a thumbnail UIImage from JPEG bytes capped at `maxPixel` on its
+    /// longest side, using ImageIO's `createThumbnailFromImageAlways` so the full-res image is never fully
+    /// decoded into memory. Runs in a detached task off the main actor (decode is the CPU cost). Returns the
+    /// original-data decode as a fallback if thumbnailing fails (never a blank when bytes are valid).
+    nonisolated private static func downsampledImage(jpeg: Data, maxPixel: CGFloat) async -> UIImage? {
+        await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+            guard let src = CGImageSourceCreateWithData(jpeg as CFData, srcOpts as CFDictionary) else {
+                return UIImage(data: jpeg)
+            }
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: Int(maxPixel)
+            ]
+            guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) else {
+                return UIImage(data: jpeg)
+            }
+            return UIImage(cgImage: cg)
+        }.value
+    }
+
+    /// Decode-time downsample to JPEG BYTES (should-fix): produce a downsampled JPEG capped at `maxPixel`
+    /// directly from the source JPEG bytes — JPEG-to-JPEG once via ImageIO, NOT a re-encode of an already-
+    /// decoded `UIImage`. This is what the on-disk display cache stores, so the cache round-trip is the same
+    /// bytes the feed shows (the byte-identical-round-trip test is meaningful). Off the main actor. Returns
+    /// nil if thumbnailing fails (the caller then caches the full plaintext as a fallback). NOTE the cache is
+    /// keyed by content, so a tiny test image already under the cap round-trips to the same pixels.
+    nonisolated static func downsampledJPEG(jpeg: Data, maxPixel: CGFloat) async -> Data? {
+        await Task.detached(priority: .utility) { () -> Data? in
+            let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+            guard let src = CGImageSourceCreateWithData(jpeg as CFData, srcOpts as CFDictionary) else {
+                return nil
+            }
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: Int(maxPixel)
+            ]
+            guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) else {
+                return nil
+            }
+            return try? ImageCodec.encodeJPEG(cg, quality: 0.9)
+        }.value
+    }
+    /// `true` when the inbound side is entitlement-gated (a lapsed member) — show a count-only state.
+    @Published private(set) var entitlementGated: Bool = false
+    @Published private(set) var waitingCount: Int = 0
+
+    private var flashTask: Task<Void, Never>?
+    private var cancellables: Set<AnyCancellable> = []
+
+    /// True once `load()` has completed at least once. A re-mount of the (hoisted) view then refreshes the
+    /// list in place via `loadIfNeeded()` WITHOUT clearing the decrypt cache or re-listing from scratch —
+    /// the persistence half of Task A's "leaving + returning reuses the same model".
+    private var loadedOnce = false
+
+    init(api: StreamRelayApiClient, readState: ReadStateStore,
+         photoSaver: PhotoSaving = PhotoLibrarySaver(),
+         displayCache: StreamDisplayCacheStore? = nil) {
+        self.api = api
+        self.readState = readState
+        self.photoSaver = photoSaver
+        self.displayCache = displayCache
+        // Task C — seed the persisted filters BEFORE the publishers below could fire, so the first render
+        // already shows the user's last direction / zoom / hidden-Click selection. Set the backing stored
+        // properties directly (the `side` didSet would otherwise re-write the same value it just read).
+        self.side = AppSettings.storedStreamSide()
+        self.zoom = AppSettings.storedStreamZoom()
+        self.hiddenClicks = AppSettings.storedStreamHiddenClicks()
+        // Re-derive the heatmap whenever a read flag flips.
+        readState.objectWillChangePublisher
+            .sink { [weak self] in self?.objectWillChange.send() }
+            .store(in: &cancellables)
+    }
+
+    func load() async {
+        clicks = (try? await api.subscribedClicks()) ?? []
+        await reload()
+        loadedOnce = true
+    }
+
+    /// IDEMPOTENT entry for the view's `.task` (Task A). The FIRST mount runs the full `load()` (list +
+    /// resolve Clicks). A LATER mount (returning to the Stream after leaving — the hoisted model is still
+    /// alive) only `reload()`s the entry list, which NEVER touches `decryptedImages` / `displayDecrypting`,
+    /// so the already-decrypted feed shows instantly with no re-fetch. Clicks are re-resolved too cheaply
+    /// only if they're empty (a prior failure), never re-clearing a populated set.
+    func loadIfNeeded() async {
+        guard loadedOnce else { await load(); return }
+        if clicks.isEmpty { clicks = (try? await api.subscribedClicks()) ?? [] }
+        await reload()
+    }
+
+    func reload() async {
+        let raw = (try? await api.listAllStreams(side: side)) ?? []
+        entries = raw
+        if side == .inbound {
+            // Surface the entitlement-gated count-only state when every Click came back gated.
+            let pages = await gatedProbe()
+            entitlementGated = pages.gated
+            waitingCount = pages.count
+        } else {
+            entitlementGated = false
+            waitingCount = entries.count
+        }
+        // Reconcile local seen flags onto the in-memory entries (so the spine reads them).
+        for i in entries.indices {
+            entries[i].seen = readState.isSeen(entries[i].id)
+            entries[i].downloaded = readState.isDownloaded(entries[i].id)
+        }
+        // RECEIVER-SIDE INVALIDATION (must-fix 1) — the PRIMARY retract/expiry path for a receiver. The
+        // owner's `retract` is OUTBOUND-only; a receiver only learns of a retract / expiry / re-blur by a
+        // blob vanishing from (or changing version in) the freshly-listed live set. So crypto-shred every
+        // cached BlobID NOT in the just-listed live set, OR past its expiry, OR version-stale (must-fix 4).
+        // Enumerate the CACHE vs the live set (NOT the wholesale-replaced in-memory `entries`, which would
+        // miss a blob never listed this session). A failed shred is logged loudly (must-fix 2) and retried
+        // on the next reload — never reported as a successful drop.
+        if let displayCache {
+            // The cache holds display copies from BOTH directions (your own OUTBOUND publishes AND the
+            // INBOUND receive feed). The absent-shred (must-fix 1) treats anything NOT in the live set as
+            // retracted, so it MUST reconcile against the COMPLETE live set across BOTH sides. Reconciling
+            // against only the currently-shown `side` (`raw`) wrongly shreds every cached blob from the
+            // OTHER side — e.g. while the feed sits on the empty inbound side, every cached outbound photo
+            // looks "absent" and the whole cache is wiped on Stream-open (the cold-relaunch re-download bug).
+            // listStream returns the whole live window per side (no paging, nextCursor==nil), so two listings
+            // are the complete set. CRUCIALLY: only absent-shred against a TRUSTWORTHY live set — BOTH listings
+            // succeeded AND the combined set is NON-EMPTY. An empty (or nil) set is an INCOMPLETE/not-yet-loaded
+            // view, so pass `nil` (launch-style: TTL/version/orphan sweeps only, NO absent-shred).
+            let inbound = try? await api.listAllStreams(side: .inbound)
+            let outbound = try? await api.listAllStreams(side: .outbound)
+            do {
+                let allLive = (inbound ?? []) + (outbound ?? [])
+                if inbound != nil, outbound != nil, !allLive.isEmpty {
+                    try displayCache.reconcile(
+                        liveBlobIDs: Set(allLive.map { $0.id }),
+                        now: Date(),
+                        liveVersions: Dictionary(allLive.map { ($0.id, $0.version) }, uniquingKeysWith: { a, _ in a }))
+                } else {
+                    // INCOMPLETE / UNTRUSTED view — do NOT absent-shred; only sweep TTL/version/orphan. Covers
+                    // BOTH (a) a FAILED (nil) listing AND (b) a SUCCESSFUL-BUT-EMPTY listing. At a cold relaunch
+                    // the per-Click listing returns [] for a beat (before subscribed Clicks + group keys
+                    // resolve); treating that empty set as "everything was retracted" crypto-shredded the whole
+                    // freshly-warmed cache, then the real (non-empty) listing arrived too late — the cold-
+                    // relaunch re-download bug (confirmed on-device: reconcile liveCount=0 → absent=N, then a
+                    // second reconcile liveCount=224 once resolved). A genuinely-empty feed is harmless to
+                    // defer: its cache entries TTL-expire, and any later non-empty listing absent-shreds it.
+                    try displayCache.reconcile(liveBlobIDs: nil, now: Date())
+                }
+            } catch {
+                Self.cacheLog.error("display-cache reconcile shred incomplete (retried next reload): \(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+
+    /// FULL-FEED WARMING (Stream-speed): decrypt + cache EVERY listed entry (bounded by the limiter, at
+    /// `.utility` priority) so the WHOLE feed — not just the rows scrolled past — lands on disk, and the next
+    /// cold relaunch renders entirely from cache with no network. Cache-first + de-duped, so an
+    /// already-cached entry is cheap (a read, no fetch); the first open warms everything, later opens hit.
+    /// Called by the view AFTER the feed is shown (NOT from `reload`, so the visible rows render first at
+    /// `.userInitiated` and the per-scroll prefetch window stays observable). Server-side thumbnails (part c)
+    /// are the scalable replacement for very large feeds; this warms the full current side for now.
+    ///
+    /// INCREMENTAL (ADR-0021 Slice 1 — smart pocket persistence): with the cache now keeping photos for their
+    /// full relay life, a re-open only warms the NEW delta. Skip any entry the on-disk cache already holds at
+    /// a MATCHING version via the cheap `has(_:version:)` probe (no shred, no recency mutation) — so warming
+    /// the whole feed every open doesn't re-decrypt photos already on disk. A version-changed entry (a re-blur
+    /// supersede) is NOT skipped: its stored version no longer matches, so it re-warms. Bounded / `.utility` /
+    /// de-duped exactly as before (`ensureDecryptedForDisplay` keeps the per-blob de-dupe).
+    func warmEntireFeed() {
+        for e in entries {
+            if let displayCache, displayCache.has(e.id, version: e.version) { continue }
+            ensureDecryptedForDisplay(e.id, priority: .utility)
+        }
+        // TAIL trim (ADR-0021 Slice 1): a cold start over-cap trims before warming continues. LOUD on a failed
+        // shred (must-fix 2) — match the reconcile log pattern; never `try?`-swallowed silently.
+        if let displayCache {
+            do { try displayCache.enforceSizeCap() }
+            catch { Self.cacheLog.error("warmEntireFeed: display-cache size-cap shred incomplete (retried next pass): \(String(describing: error), privacy: .public)") }
+        }
+    }
+
+    /// Logger for the display-cache fail-loud paths (must-fix 2 — a swallowed shred must still be VISIBLE).
+    private static let cacheLog = Logger(subsystem: "camera.myclick", category: "stream-display-cache")
+
+    private func gatedProbe() async -> (gated: Bool, count: Int) {
+        var anyEntries = false
+        var count = 0
+        for c in clicks {
+            if let page = try? await api.listStream(clickID: c.id, side: .inbound, cursor: nil) {
+                if !page.entries.isEmpty { anyEntries = true }
+                if page.entitlementGated { count += page.waitingCount }
+            }
+        }
+        return (!anyEntries && count > 0, count)
+    }
+
+    // MARK: Display-filtered visible set (the pills + the active side)
+
+    var visible: [StreamEntry] {
+        entries
+            .filter { !hiddenClicks.contains($0.clickID) }
+            .sorted { $0.uploadedAt > $1.uploadedAt }
+    }
+
+    var unseenVisibleCount: Int { visible.filter { !readState.isSeen($0.id) }.count }
+
+    /// "All caught up here — N more under hidden Clicks" honesty (data-model §9.2 / streaming §15.3).
+    var hiddenUnseenCount: Int {
+        entries.filter { hiddenClicks.contains($0.clickID) && !readState.isSeen($0.id) }.count
+    }
+
+    // MARK: Filters / selection / seen
+
+    func toggleHidden(_ click: ClickID) {
+        if hiddenClicks.contains(click) { hiddenClicks.remove(click) } else { hiddenClicks.insert(click) }
+        AppSettings.storeStreamHiddenClicks(hiddenClicks)   // Task C — persist the display filter
+    }
+
+    func isHidden(_ click: ClickID) -> Bool { hiddenClicks.contains(click) }
+
+    func select(_ id: BlobID) {
+        selectedID = id
+        markSeen(id)
+        Haptics.tap()
+    }
+
+    /// Mark a photo seen — the dwell rule (≥50% in viewport for ~400ms) or an open. Idempotent, local.
+    func markSeen(_ id: BlobID) {
+        readState.markSeen(id)
+        if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].seen = true }
+    }
+
+    func selectedEntry() -> StreamEntry? { entries.first { $0.id == selectedID } }
+
+    /// Resolve a Click's display name from the locally-held roster (same as `PublishViewModel.name`),
+    /// not from the relay — the relay never sees a name (it is group-key-sealed roster state).
+    func clickName(_ id: ClickID) -> String { clicks.first { $0.id == id }?.name ?? "Click" }
+
+    // MARK: Zoom ladder
+
+    func stepZoom(inward: Bool) {
+        let next = zoom.rawValue + (inward ? -1 : 1)
+        guard let z = StreamZoom(rawValue: max(0, min(3, next))), z != zoom else { return }
+        withAnimation(.easeInOut(duration: 0.22)) { zoom = z }
+        AppSettings.storeStreamZoom(z)   // Task C — persist the zoom level
+        flash(z == .feed ? "Feed — the actual photos" : "Zoomed out · grouped by \(z.label)")
+        Haptics.tap()
+    }
+
+    func setZoom(_ z: StreamZoom) {
+        guard z != zoom else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { zoom = z }
+        AppSettings.storeStreamZoom(z)   // Task C — persist the zoom level
+    }
+
+    /// The clustered groups for a zoomed-out level: bucket key → entries (earliest-left within a bucket).
+    func clusters() -> [(key: Int, entries: [StreamEntry])] {
+        let secs = zoom.bucketSeconds
+        guard secs > 0 else { return [] }
+        let grouped = Dictionary(grouping: visible) { Int($0.uploadedAt.timeIntervalSince1970 / secs) }
+        return grouped.keys.sorted(by: >).map { k in
+            (k, (grouped[k] ?? []).sorted { $0.uploadedAt < $1.uploadedAt })
+        }
+    }
+
+    // MARK: Actions (Download / Retract) through the relay seam
+
+    func download(_ id: BlobID) {
+        Task {
+            do {
+                let ref = try await api.fetchStreamBlobCiphertext(blobID: id)
+                // REAL decrypt (PROTOCOL.md §11.3): the client unsealed the ciphertext on-device → plaintext
+                // JPEG. Cache the UIImage so the feed renders the real photo, then DEVELOP it to Apple Photos.
+                guard let jpeg = ref.decryptedJPEG, let img = UIImage(data: jpeg), let cg = img.cgImage else {
+                    // No plaintext returned: the Mock path, or the live byte plane had no object to sign.
+                    // Nothing to SAVE — never claim a Photos write, and do NOT mark downloaded (no copy persisted).
+                    flash(bytesEncrypted
+                          ? "Fetched encrypted bytes — no plaintext returned (stub / missing object)"
+                          : "Fetched — no image to save")
+                    Haptics.cutTear()
+                    return
+                }
+                decryptedImages[id] = img
+                // DOWNLOAD is the receive-side verb (data-model §4.4): write the developed shared copy to
+                // Apple Photos. This is the gated leak-boundary act — the FloatingToolPill's Stream card two-tap arm-confirms
+                // it before we get here. The copy carries the ADR-0014 provenance stamp recomputed for THIS
+                // recipient: the single target Click this copy was published to, develop time = now. (kept =
+                // the entry's clear-face count; a precise obscured split from the face-region sidecar is a
+                // documented follow-up — the stamp is a marker, never court-proof, and degrades gracefully.)
+                let entry = entries.first(where: { $0.id == id })
+                let stamp = ProvenanceStamp(
+                    mode: .capture,
+                    clickIDs: entry.map { [$0.clickID] } ?? [],
+                    kept: entry?.faceCount ?? 0,
+                    obscured: 0,
+                    timestamp: Date(),
+                    appVersion: Self.developAppVersion)
+                try await photoSaver.save(cg, stamp: stamp)
+                readState.markDownloaded(id)
+                if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].downloaded = true }
+                flash("Saved to your Photos")
+                Haptics.keepLanded()
+            } catch StreamRelayError.noEntitlement {
+                flash("Subscribe to download — you can only see a waiting count")
+                Haptics.cutTear()
+            } catch {
+                // Fail-CLOSED + LOUD: an undecryptable blob OR a Photos-write failure — explicit, never a
+                // silent or LYING "saved". Not marked downloaded (no copy persisted).
+                flash("Download failed — \(describeDownloadError(error))")
+                Haptics.cutTear()
+            }
+        }
+    }
+
+    /// The provenance `appVersion` string for a developed copy — the SAME format the capture/import develop
+    /// path stamps (`EncryptedPocketStore`): the build number + environment.
+    private static var developAppVersion: String { "\(BuildInfo.number) · \(SupabaseConfig.environmentName)" }
+
+    private func describeDownloadError(_ error: Error) -> String {
+        switch error {
+        case StreamRelayError.notLive: return "this photo is no longer on the relay"
+        case StreamRelayError.cannotDecrypt: return "couldn't decrypt this photo — wrong or missing key"
+        case StreamRelayError.malformedResponse: return "the relay sent an unexpected response"
+        case StreamRelayError.notAMember: return "not a member of this Click"
+        default: return "try again"
+        }
+    }
+
+    func retract(_ id: BlobID) {
+        guard let entry = entries.first(where: { $0.id == id }), entry.side == .outbound else {
+            flash("Retract is outbound-only")
+            return
+        }
+        Task {
+            do {
+                try await api.retractStreamBlob(blobID: id, expectedVersion: entry.version)
+                entries.removeAll { $0.id == id }
+                if selectedID == id { selectedID = nil }
+                readState.purgeSeen(id)
+                decryptedImages.removeValue(forKey: id)
+                // Crypto-shred the on-disk cache copy of a retracted blob — LOUD, never `try?` (must-fix 2:
+                // every shred path fails loud). A failed shred surfaces in the dev log and is retried by the
+                // next reconcile (it is still in the cache, no longer in the live set, so the receiver-side
+                // sweep catches it). The owner's own copy is gone from the cache the moment the retract lands.
+                do { try displayCache?.shred(id) }
+                catch { Self.cacheLog.error("retract: display-cache shred incomplete for \(id, privacy: .public): \(String(describing: error), privacy: .public)") }
+                flash("Retracted your \(clickName(entry.clickID)) photo")
+                Haptics.tap()
+            } catch StreamRelayError.versionConflict {
+                await reload()
+                flash("That photo changed — re-checked, try again")
+                Haptics.cutTear()
+            } catch {
+                flash("Retract failed")
+                Haptics.cutTear()
+            }
+        }
+    }
+
+    // MARK: New arrival (anchor-preserving — the view keeps its scroll position)
+
+    func injectArrival() {
+        // Dev-only: a synthetic arrival, available solely when the bound client is the Mock.
+        guard let sim = api as? StreamArrivalSimulating else { return }
+        let entry = sim.injectArrival()
+        Task {
+            await reload()
+            side = .inbound
+            flash("New \(clickName(entry.clickID)) photo — top of the feed, unseen")
+        }
+    }
+
+    func flash(_ text: String) {
+        status = text
+        flashTask?.cancel()
+        flashTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            await MainActor.run { self?.status = nil }
+        }
+    }
+
+    // MARK: Formatting
+
+    static func fmt(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "h:mma"
+        f.amSymbol = "am"; f.pmSymbol = "pm"
+        return f.string(from: d).lowercased()
+    }
+
+    static func dayLabel(_ d: Date, now: Date = Date()) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(d) { return "Today" }
+        if cal.isDateInYesterday(d) { return "Yesterday" }
+        let f = DateFormatter(); f.dateFormat = "EEE d MMM"
+        return f.string(from: d)
+    }
+}

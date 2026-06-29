@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import RecognitionKit
+import os
 
 /// The crypto seam the cross-Click opt-in depends on — the three `CryptoCore` operations a guardian
 /// performs to bring an already-enrolled child into a DIFFERENT Click (PROTOCOL.md §6.3). Named as a
@@ -26,21 +27,29 @@ protocol CrossClickOptInCrypto {
     func wrapRecoveredContentKey(
         personID: UUID, contentKey: SymmetricKey, intoGroupKeyVersion groupKeyVersion: GroupKeyVersionRef
     ) async throws
+
+    /// EAGER HEAL (issue #496/#507, condition C4): re-wrap the child's content key across EVERY Click they
+    /// are opted into — the vault wrap AND each Click's CURRENT group-key version — in ONE atomic call. Run
+    /// right after a cross-Click opt-in so any peer / school wrap previously stranded on an old content key
+    /// is corrected within seconds, not on the owner's next cold launch. All-or-nothing: fails loud if any
+    /// enumerated Click cannot be re-wrapped (a subset re-wrap IS the #496 defect).
+    func reWrapContentKeyAcrossAllClicks(personID: UUID, homeClick homeClickID: UUID) async throws
 }
 
 extension CryptoCore: CrossClickOptInCrypto {}
 
-/// The guardian-side opt-in surface the cross-Click opt-in depends on — EXACTLY the guardian half of
-/// the two-sided grant (`opt_in_person`), and DELIBERATELY NOT `approve_optin`. Splitting the guardian
-/// half onto its own seam makes the "guardian never auto-approves" guarantee STRUCTURAL: the model
-/// literally cannot call approve, because approve is not on the surface it holds. A separate admin
-/// (the approvals queue on `ClickDetailView`) approves later. `ApiClient` already implements
-/// `optInPerson`, so the conformance adds nothing.
+/// The guardian-side opt-in surface the cross-Click opt-in depends on — EXACTLY the guardian half
+/// (`opt_in_person`), and DELIBERATELY NOT `approve_optin`. Under the immediate-opt-in consent model
+/// (migration 0053 / ADR-0018) a guardian opting their OWN child in is authoritative — `opt_in_person`
+/// now mints state='approved' directly, so there is no admin pre-approval step and `approve_optin` is
+/// vestigial. Keeping approve OFF this seam preserves the structural guarantee that the model can never
+/// touch another roster's curation: the admin's only lever is REMOVAL (`admin_remove_person`), not
+/// gatekeeping. `ApiClient` already implements `optInPerson`, so the conformance adds nothing.
 protocol GuardianOptInApi: Sendable {
-    /// Mint a PENDING opt-in for `personID` in `clickID` (guardian-gated). Returns the opt-in id. The
-    /// roster stays gated on the APPROVED opt-in, so the pending child is invisible to recognition
-    /// until a Click admin approves — which is correct for a cross-Click opt-in (the guardian is not
-    /// the target Click's admin).
+    /// Opt `personID` into `clickID` (guardian-gated). Returns the opt-in id. IMMEDIATE: the opt-in lands
+    /// APPROVED (migration 0053), so the child is recognised the moment the orchestration's writes land —
+    /// no pending state, no admin approval. Raises if an admin previously REMOVED the child (state
+    /// 'rejected'): the admin's removal stands until an admin re-admits (the model surfaces this fail-loud).
     @discardableResult
     func optInPerson(clickID: UUID, personID: UUID, consentRef: String?) async throws -> UUID
 }
@@ -83,8 +92,10 @@ extension DuplicateChildDetector: DuplicateChildChecking {}
 
 /// The model behind `OptInChildView`: a guardian brings ONE of their already-enrolled children into a
 /// Click they are an active member of — the cross-Click opt-in (PROTOCOL.md §6.3, corrected by
-/// ADR-0011). It is the privacy core of "sharing a child into a Click": after this lands (and a Click
-/// admin approves), the child's face becomes recognisable to every member of that Click.
+/// ADR-0011). It is the privacy core of "sharing a child into a Click": after this lands, the child's
+/// face becomes recognisable to every member of that Click. Under the immediate-opt-in consent model
+/// (migration 0053 / ADR-0018) the opt-in is APPROVED on landing — there is NO admin pre-approval; the
+/// guardian's opt-in IS the consent, and an admin curates afterwards by REMOVAL.
 ///
 /// ## The orchestration (fail-loud at every step, in order)
 ///
@@ -95,18 +106,18 @@ extension DuplicateChildDetector: DuplicateChildChecking {}
 ///   b. **recover the child's content key** from the family (source) Click's roster group-wrap — the
 ///      SAME content key, never re-minted ("one embedding, many locks").
 ///   c. **wrap** the recovered content key under the TARGET Click's group-key version (the `.group`
-///      content-key wrap, §6.3) — so a member of the target Click can decrypt the child ONCE the
-///      opt-in is approved. Written BEFORE the opt-in (see below).
-///   d. **opt_in_person(target, child)** — mint a PENDING opt-in (the guardian half).
-///   e. **NO approve.** The guardian is not the target Click's admin; a different admin approves via
-///      the approvals queue. The roster is gated on the APPROVED opt-in, so the pending + wrapped
-///      child is invisible to recognition until then (correct — no recognition before human approval).
+///      content-key wrap, §6.3) — so a member of the target Click can decrypt the child. Written
+///      BEFORE the opt-in (see below).
+///   d. **opt_in_person(target, child)** — opt the child in; the row lands APPROVED immediately
+///      (migration 0053), so the child is recognised at once (no pending, no admin approval step).
+///   e. **NO approve call.** `approve_optin` is vestigial under immediate opt-in. The admin's lever is
+///      `admin_remove_person` (removal), never approval — kept off this seam by construction.
 ///
-/// The wrap (c) is written BEFORE the opt-in (d) so that no approvable opt-in can ever exist without
-/// its decryptable group wrap already in place — a CLIENT-SIDE invariant, rather than one we rely on
-/// the server's `fetch_roster_ciphertext` inner-join to enforce after the fact. Both writes are
-/// idempotent (the wrap upserts on (person, group-key version); `opt_in_person` upserts the pending
-/// row), so the reorder is safe to retry.
+/// The wrap (c) is written BEFORE the opt-in (d) so that no opt-in can ever exist without its
+/// decryptable group wrap already in place — a CLIENT-SIDE invariant, rather than one we rely on the
+/// server's `fetch_roster_ciphertext` inner-join to enforce after the fact. Both writes are idempotent
+/// (the wrap upserts on (person, group-key version); `opt_in_person` upserts the row), so the reorder is
+/// safe to retry.
 ///
 /// Any recovered key material is dropped after use (CryptoKit zeroes `SymmetricKey` on deallocation;
 /// the orchestration holds it only across steps c–d and lets it go in a `defer`).
@@ -115,6 +126,12 @@ extension DuplicateChildDetector: DuplicateChildChecking {}
 /// recover → opt-in → wrap (NO approve) order is unit-tested with fakes.
 @MainActor
 final class OptInChildModel: ObservableObject {
+    /// Privacy-safe logger for the best-effort eager content-key heal (#496/#507) — records that a heal
+    /// failed after a landed opt-in (person id + error description only, never key/name bytes), so a missed
+    /// convergence pass leaves a trace rather than vanishing. Follows the `Logger(subsystem:category:)`
+    /// convention used across the app.
+    static let log = Logger(subsystem: "camera.myclick", category: "OptInChildModel")
+
     /// The guardian's enrolled children — the pick list (from the local roster). A child with no name
     /// is shown by their short id (no blank rows), but every roster person carries a name.
     @Published private(set) var children: [EnrolledPerson]
@@ -125,8 +142,9 @@ final class OptInChildModel: ObservableObject {
     @Published var failure: String?
     /// True while the opt-in round-trip is in flight (drives the spinner + disables Accept).
     @Published private(set) var isWorking = false
-    /// True once the opt-in landed — the view shows the honest "waiting for an admin to approve"
-    /// confirmation (the child is NOT yet recognised; approval is a separate human step).
+    /// True once the opt-in landed — the child is recognised in the target Click immediately (migration
+    /// 0053: the opt-in is APPROVED on landing, no separate approval step). The view shows the honest
+    /// "they're recognised now" confirmation.
     @Published private(set) var didOptIn = false
 
     /// A likely-duplicate match found in THIS Click's roster (#339): the same face is already enrolled
@@ -156,6 +174,10 @@ final class OptInChildModel: ObservableObject {
     /// Accept skips the duplicate check and proceeds with the normal opt-in (the guardian has asserted
     /// it is a genuinely different child).
     private var duplicateOverridden = false
+    /// ITEM 3: the consent marker carried into `optInPerson` (`p_consent_ref`), captured from the first
+    /// `optInSelectedChild(consentRef:)` call and preserved across a duplicate-override re-entry so the
+    /// eventual write still records it. Reset on a new selection. `nil` for the legacy modal path.
+    private var lastConsentRef: String?
 
     /// - Parameters:
     ///   - targetClickID/Name: the Click the child is brought into.
@@ -204,6 +226,7 @@ final class OptInChildModel: ObservableObject {
         duplicateMatch = nil
         duplicateOverridden = false
         didRequestCoGuardian = false
+        lastConsentRef = nil
     }
 
     /// Run the cross-Click opt-in for the selected child. Before opting in, run the CLICK-SCOPED
@@ -212,13 +235,22 @@ final class OptInChildModel: ObservableObject {
     /// joins as a co-guardian (`requestCoGuardian`) or asserts it's a different child (`proceedAsDifferentChild`),
     /// which re-enters here with the override set.
     ///
-    /// Fail-loud at every step; nothing partial is left that recognises the child before an admin
-    /// approves. Idempotent enough to retry: a repeated `opt_in_person` returns the existing pending
-    /// opt-in, and the `.group` wrap upserts in place.
-    func optInSelectedChild() async {
+    /// Fail-loud at every step; nothing partial is left that recognises the child until both the group
+    /// wrap and the opt-in have landed. Idempotent enough to retry: a repeated `opt_in_person` returns the
+    /// existing opt-in, and the `.group` wrap upserts in place.
+    ///
+    /// ITEM 3: `consentRef` stamps the on-device consent marker the opt-in carries (`opt_in_person`'s
+    /// `p_consent_ref`) so the guardian's act of consent is recorded with the opt-in. The modal sheet
+    /// passed `nil` (its consent was the timed read-back gate); the new INLINE gated-consent toggle passes
+    /// a real marker when the guardian flips after checking the four statements. Defaults to `nil` so every
+    /// existing caller is unchanged.
+    func optInSelectedChild(consentRef: String? = nil) async {
         guard !isWorking, let child = selectedChild else { return }
         isWorking = true
         defer { isWorking = false }
+        // Carry the consent marker through any re-entry from the duplicate-override path so the eventual
+        // write still stamps it.
+        lastConsentRef = consentRef ?? lastConsentRef
 
         // #339: Click-scoped duplicate detection FIRST (unless the guardian already overrode it for this
         // selection by choosing "Different child"). A match surfaces the nudge and stops here — no opt-in
@@ -262,21 +294,39 @@ final class OptInChildModel: ObservableObject {
             }
 
             // c. Add the `.group` wrap of the SAME content key under the TARGET Click's group key (§6.3),
-            //    so a member of the target Click decrypts the child ONCE the opt-in is approved. Written
-            //    BEFORE the opt-in so no approvable opt-in can exist without its decryptable group wrap —
-            //    a CLIENT-SIDE invariant, not one we lean on the server's roster inner-join to enforce.
-            //    Both writes are idempotent, so the order is safe to retry: the wrap upserts on
-            //    (person, group-key version), and opt_in_person upserts the pending row.
+            //    so a member of the target Click decrypts the child. Written BEFORE the opt-in so no opt-in
+            //    can exist without its decryptable group wrap — a CLIENT-SIDE invariant, not one we lean on
+            //    the server's roster inner-join to enforce. Both writes are idempotent, so the order is
+            //    safe to retry: the wrap upserts on (person, group-key version), and opt_in_person upserts
+            //    the row.
             try await crypto.wrapRecoveredContentKey(
                 personID: child.id, contentKey: contentKey, intoGroupKeyVersion: targetVersion)
 
-            // d. Mint the PENDING opt-in (guardian half). NO approve — a different admin approves later.
-            try await optInApi.optInPerson(clickID: targetClickID, personID: child.id, consentRef: nil)
+            // d. Opt the child in. Under migration 0053 this lands APPROVED immediately — no admin pre-
+            //    approval. NO approve call (vestigial); the admin's lever is removal, not gatekeeping.
+            //    ITEM 3: stamp the on-device consent marker (nil for the legacy modal path).
+            try await optInApi.optInPerson(clickID: targetClickID, personID: child.id, consentRef: lastConsentRef)
 
-            // e. Done — but NOT recognised yet. The roster is gated on the APPROVED opt-in; until a Click
-            //    admin approves, the pending + wrapped child is invisible to recognition (correct).
+            // e. Done — and recognised NOW. The opt-in is approved on landing, so the wrapped child is in
+            //    the Click's recognition roster immediately. Mark success BEFORE the eager heal: the opt-in
+            //    has genuinely landed, so a heal hiccup must NOT misreport it as a failed opt-in.
             didOptIn = true
             Haptics.keepLanded()
+
+            // d′. EAGER HEAL (#496/#507, C4), BEST-EFFORT: re-wrap the child's content key across every Click
+            //    they are now opted into — vault + each Click's current group version — so any peer / school
+            //    wrap stranded by an earlier re-mint is corrected NOW, not on the owner's next cold launch.
+            //    The opt-in already landed (the target wrap was written in step c), so this is a CONVERGENCE
+            //    pass, not part of the opt-in's success contract: a transport hiccup here must not flip the
+            //    landed opt-in to a "Nothing changed" failure (the review caught that lie). Caught + logged;
+            //    the next provisioning reconcile / re-import retries it. Clicks the owner is off are skipped
+            //    inside the re-wrap (forward-only limit), so they never surface here either.
+            do {
+                try await crypto.reWrapContentKeyAcrossAllClicks(personID: child.id, homeClick: sourceClickID)
+            } catch {
+                OptInChildModel.log.error(
+                    "cross-Click opt-in landed for person \(child.id, privacy: .public) but the eager content-key heal failed (will retry on next reconcile): \(error.localizedDescription, privacy: .private)")
+            }
         } catch is NotInTargetClickError {
             failure = "You're not in this Click yet — ask the admin to let you in first."
         } catch {

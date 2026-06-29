@@ -7,8 +7,10 @@ private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     var members: Result<[ClickMemberRow], Error> = .success([])
     var setAdminResult: Result<Void, Error> = .success(())
     var removeResult: Result<Void, Error> = .success(())
+    var setScopeResult: Result<Void, Error> = .success(())
     private(set) var setAdminCalls: [(accountID: UUID, isAdmin: Bool)] = []
     private(set) var removed: [UUID] = []
+    private(set) var setScopeCalls: [ReceiveScope] = []
     /// Monotonic op log so a test can assert the flip → rotate ORDERING across the two seams.
     private(set) var ops: [String] = []
 
@@ -18,6 +20,9 @@ private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     }
     func removeMember(clickID: UUID, accountID: UUID) async throws {
         ops.append("remove"); removed.append(accountID); try removeResult.get()
+    }
+    func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws {
+        setScopeCalls.append(scope); try setScopeResult.get()
     }
     /// Called by the rotator fake so the flip → rotate ordering lands in one shared, ordered log.
     func opsAppendRotate() { ops.append("rotate") }

@@ -7,9 +7,11 @@ import XCTest
 private final class FakeMembershipAdminApi: MembershipAdminApi, @unchecked Sendable {
     var pending: Result<[PendingMemberRow], Error> = .success([])
     var admit: Result<Void, Error> = .success(())
+    var remove: Result<Void, Error> = .success(())
     /// Shared call log (appended to by both fakes) — the ordering oracle.
     let calls: CallLog
     private(set) var admittedAccounts: [UUID] = []
+    private(set) var removedAccounts: [UUID] = []
 
     init(calls: CallLog) { self.calls = calls }
 
@@ -18,6 +20,10 @@ private final class FakeMembershipAdminApi: MembershipAdminApi, @unchecked Senda
         calls.append(.admit(accountID))
         admittedAccounts.append(accountID)
         try admit.get()
+    }
+    func removeMember(clickID: UUID, accountID: UUID) async throws {
+        removedAccounts.append(accountID)
+        try remove.get()
     }
 }
 

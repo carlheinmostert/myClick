@@ -1,14 +1,34 @@
 import SwiftUI
 import RecognitionKit
+import UserNotifications
 
 @main
 struct MyClickApp: App {
-    @StateObject private var viewfinder = ViewfinderModel()
+    /// The single owner of the device's local roster (Phase 1 of the central RosterAuthority). Constructed
+    /// ONCE at the app root and injected over the whole nav stack as `.environmentObject(roster)`. Its
+    /// owned `RosterStore` is handed to `ViewfinderModel` (below), so recognition reads the IDENTICAL store
+    /// object — recognition stays byte-identical; the authority just adds a publisher + the #473 server
+    /// rehydrate on top.
+    @StateObject private var roster: RosterAuthority
+    @StateObject private var viewfinder: ViewfinderModel
     @StateObject private var settings = AppSettings()
+    /// App lifecycle, watched so the app-icon badge is set when myClick goes to the BACKGROUND and refreshed
+    /// when it comes back (#362a). The badge is the one cue a backgrounded app can still show; here it is a
+    /// purely LOCAL set — no push, no server (push is v2). The viewfinder watches scenePhase separately for
+    /// its own roster refresh; this is an independent observation on the App scene.
+    @Environment(\.scenePhase) private var scenePhase
+    /// The app-level mirror of the server-blind owed-approval counts, used ONLY to compute the app-icon
+    /// badge total on background (#362a). It is loaded just before each badge write so the number is current.
+    /// The viewfinder holds its OWN `ActionableCountsModel` for the in-app My Clicks badges; this separate
+    /// instance keeps the background-badge path self-contained at the App scene and never reaches into the
+    /// view's copy. Social-only here; the Light Table count is read live from `viewfinder.onTableCount`.
+    @StateObject private var badgeCounts = ActionableCountsModel()
     // The view-facing mirror of the auth session. Injected into the nav stack so the
     // Settings -> Account view binds to it, and poked by `onOpenURL` (below) after the
     // magic-link callback so that view flips to signed-in once the round-trip lands.
-    @StateObject private var session = AuthSessionModel()
+    // Constructed in `init()` so its sign-in roster-rehydrate seam can bind to the shared
+    // `RosterAuthority` (Phase 1 #473 heal).
+    @StateObject private var session: AuthSessionModel
 
     #if MYCLICK_DEVELOPER
     // DEBUG / internal-build multi-account switcher: holds N signed-in accounts on one phone so the
@@ -18,10 +38,21 @@ struct MyClickApp: App {
     @StateObject private var accountSwitcher = DevAccountSwitcher()
     #endif
 
-    /// A pending Click-invite token captured from a `myclick://join?code=…` deep-link (Plan 3).
-    /// Setting it presents the join sheet over whatever's on screen; cleared when the sheet
-    /// dismisses. Identifiable so it drives `.sheet(item:)`.
+    /// A pending Click-invite token captured from a Click-invite link (Plan 3) — either the
+    /// `https://myclick.camera/join?code=…` universal link (via `onContinueUserActivity`) or the legacy
+    /// `myclick://join?code=…` scheme (via `onOpenURL`). Setting it presents the join sheet over
+    /// whatever's on screen; cleared when the sheet dismisses. Identifiable so it drives `.sheet(item:)`.
     @State private var pendingJoin: JoinToken?
+
+    #if DEBUG
+    /// The TRUE GLASS WIDTH for the `-RingNav` prototype mount, measured at the app ROOT (above the
+    /// NavigationStack, with `.ignoresSafeArea()` applied BEFORE the read) and injected into `RingNavShell`.
+    /// The shell uses it for ONE thing — parking the Stream / Light Table overlays one screen off each edge.
+    /// The camera is the untouched full-screen root and does not depend on it. Measured the SAME way
+    /// ViewfinderView captures `deviceScreenSize`. Re-measured on interface-size change (rotation), so it is
+    /// correct in BOTH orientations; NOT a one-shot `UIScreen.main.bounds`. 0 until the first root layout.
+    @State private var ringNavGlassWidth: CGFloat = 0
+    #endif
 
     /// A one-shot wrapper so a fresh token (even the same value twice) re-presents the sheet. Carries
     /// the LINK-borne Click name + inviter name (server-blind — the inviter chose to tell the invitee
@@ -32,6 +63,21 @@ struct MyClickApp: App {
         let value: String
         let clickName: String?
         let inviterName: String?
+    }
+
+    /// Construct the authority FIRST, then build the viewfinder over its owned store, so recognition and
+    /// the roster publisher share ONE `RosterStore` object (recognition stays byte-identical). The two are
+    /// `@StateObject`s, so each is wrapped exactly once here — SwiftUI then owns their lifecycle as usual.
+    init() {
+        let authority = RosterAuthority.production()
+        _roster = StateObject(wrappedValue: authority)
+        _viewfinder = StateObject(wrappedValue: ViewfinderModel(store: authority.store))
+        // Wire the auth session's sign-in roster-rehydrate seam to the shared authority, so a sign-in heals
+        // the local roster from the server (#473) on the SAME object the rest of the app reads.
+        _session = StateObject(wrappedValue: AuthSessionModel(
+            rehydrateRoster: { [authority] accountID in
+                await authority.rehydrateFromServerIfNeeded(accountID: accountID)
+            }))
     }
 
     var body: some Scene {
@@ -96,6 +142,24 @@ struct MyClickApp: App {
                         }
                     }
                 }
+                // Click-invite UNIVERSAL link. A `https://myclick.camera/join?code=…` link opened from
+                // Safari is delivered here (as an `NSUserActivity`), NOT to `.onOpenURL` — that path only
+                // sees custom schemes. Route it to the SAME join sheet the `myclick://join` branch above
+                // uses: parse the link's Click + inviter names (the `&c=` / `&i=` params, server-blind)
+                // and set `pendingJoin`, so the "Waiting to join" pending row shows the real Click name
+                // rather than the id-stub — exactly as the native deep-link does. Fail-soft: a non-join
+                // or malformed web URL parses to nil and is ignored (never crashes, never shows garbage).
+                //
+                // NOTE: end-to-end delivery still requires the `applinks:myclick.camera` associated-
+                // domains entitlement + the hosted apple-app-site-association — those live with the web
+                // infra on the one-link-invite branch. Until they land, iOS opens the link in Safari and
+                // this handler never fires; once they do, this is the app-side seam that names the Click.
+                .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                    guard let url = activity.webpageURL, let ctx = InviteLinks.context(from: url) else { return }
+                    pendingJoin = JoinToken(value: ctx.token,
+                                            clickName: ctx.clickName,
+                                            inviterName: ctx.inviterName)
+                }
                 // Restore the persisted auth session AND bootstrap the crypto (identity + vault
                 // keys) on COLD LAUNCH, so the signed-in account is fully live app-wide before the
                 // user does anything — not only after they open Settings/Sign-in. Without this:
@@ -155,6 +219,22 @@ struct MyClickApp: App {
                     }
                     catch {
                         AuthDiagnostics.log.error("launch provisioning failed: \(error.localizedDescription, privacy: .private)")
+                    }
+                }
+                // App-icon badge (#362a) — set on BACKGROUND, refreshed on FOREGROUND. The badge total is the
+                // actionable count the user owes: social (admits + approvals across admin Clicks) PLUS the
+                // Light Table's unresolved-capture count. Local only — no push (push is v2); we just write the
+                // app's own icon badge. On entering the background we load the latest social counts then set the
+                // badge; on returning to active we re-fetch and refresh it (so it tracks anything that changed).
+                .onChange(of: scenePhase) { _, phase in
+                    switch phase {
+                    case .background:
+                        Task { await refreshAppIconBadge() }
+                    case .active:
+                        // Coming back: recompute so the badge reflects what the user has since resolved.
+                        Task { await refreshAppIconBadge() }
+                    default:
+                        break
                     }
                 }
                 // Plan 3 — present the Click-invite join sheet when a `myclick://join?code=…` link
@@ -234,6 +314,12 @@ struct MyClickApp: App {
                 // deterministic teach collaborator, so the camera-less sim can real-tap the dialog, the un-blur,
                 // and "Show anyway". Gated by `-WhoIsThisRig`.
                 WhoIsThisRig()
+            } else if TeleportSimRig.isActive {
+                // The publish TELEPORT rig (build 901): mounts the REAL PublishBandRack + root TeleportRootOverlay
+                // over a seeded strip-photo rect and auto-fires flickPublish, so the time-based teleport (drain,
+                // channel, bottom-up reconstitution, one-glyph-per-lane handoff) can be screenshotted on the
+                // camera-less sim. Gated by `-TeleportSimDemo`.
+                TeleportSimRig()
             } else if CompassCardRig.isActive {
                 // The compass pose-grid person-card rig (items 53/54): seeds a partial-pose person + a
                 // two-look person through the real stores and lands on the first person's card, so the
@@ -294,6 +380,12 @@ struct MyClickApp: App {
                 // people" (opted-in persons) lists render camera-less (migrations 0027/0028 live on the
                 // Supabase staging branch). Gated by `-WhoIsInRig`.
                 WhoIsInRig()
+            } else if DependentsListRig.isActive {
+                // The restructured Recognised-people DEPENDENTS-LIST rig: mounts the REAL
+                // ClickRecognisedPeopleSubscreen for an admin viewer with a mix of own + others' dependents,
+                // so the compact one-list (yours marker + state pills) and the per-dependent sub-page render
+                // camera-less. Gated by `-DependentsListRig`.
+                DependentsListRig()
             } else if ProcessInfo.processInfo.arguments.contains("-ShutterFeedbackRig") {
                 // The synchronous-shutter-feedback rig (item 55): the real viewfinder + shutter button over a
                 // camera-less SimRig backend, with the event log on, so a rig can real-tap and assert timing.
@@ -305,13 +397,45 @@ struct MyClickApp: App {
                 ClicksPillRig()
             } else if PremisesRig.isActive {
                 // The PREMISES "Places" rig (premises management UI, Slice 5): mounts the REAL
-                // PremisesPlacesSection (+ the map editor it opens) for an admin school Click, seeded by
-                // a mutable fake PremisesApi + a fixed location, so the places list, mint-with-default →
-                // editor, address search, tap-to-add, and the unrestricted-scope delete confirmation
+                // PlacesSubpageView (+ the map editor it opens) for an admin school Click, seeded by
+                // a mutable fake PremisesApi + a fixed location, so the places subpage, mint-with-default →
+                // editor, address search, the permanent/time-limited badge, and the unrestricted-scope delete
                 // render camera-less (migration 0021's premises RPCs live on the Supabase staging branch;
                 // production lacks them, and the sim has no GPS). Pair with `-PremisesRigEmpty` for the
                 // "recognises everywhere" banner. Gated by `-PremisesRig`.
                 PremisesRig()
+            } else if StreamingUIRig.isActive {
+                // The PRODUCTION myClick Streaming surfaces (post-v1.0, gated): the Publish (Light
+                // Table) + Stream (receive) UI built against the swappable `StreamRelayApiClient` seam,
+                // driven by an in-memory `MockStreamRelayApiClient` (no relay, no crypto, no Supabase).
+                // Additive + isolated — it changes nothing about the real Light Table / camera / capture
+                // pipeline. Gated by `-StreamingUI` (chooser), `-StreamingUIPublish`, `-StreamingUIStream`
+                // (deep-launch for screenshots), `-StreamingUILapsed` (the count-only entitlement gate).
+                StreamingUIRig()
+            } else if ProcessInfo.processInfo.arguments.contains("-RingNav") {
+                // The THREE-surface RING navigation prototype (dev-gated): Stream — Camera — Light Table arranged
+                // as a wrapping ring, extending the proven CameraStreamShell peer pattern, with the new PeanutHandle
+                // edge handles. Mounts the REAL ViewfinderView (camera), the REAL live Stream composition, and a
+                // seeded REAL Light Table session. Additive + isolated — the default camera path (mainScene below)
+                // is byte-unchanged. Gated by `-RingNav`; also reachable in-app via Settings > Developer > "Ring nav
+                // (prototype)". See RingNavShell.swift.
+                // STRUCTURALLY IDENTICAL to `mainScene` — just `RingNavShell` instead of `ViewfinderView`, with NO
+                // extra wrapping reader. RingNavShell makes the camera (ViewfinderView) its OUTERMOST view, so the
+                // camera sizes itself and full-bleeds exactly like the direct mount; the overlays measure their own
+                // width for the off-screen offset, so no injected glass width is needed.
+                NavigationStack {
+                    RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
+                        .toolbar(.hidden, for: .navigationBar)
+                }
+                .environmentObject(settings)
+                .environmentObject(session)
+                // Phase 1: the single roster publisher, injected so the Clicks opt-in picker (and any
+                // surface that wants the live, reinstall-healed list) reads it. Recognition is unaffected —
+                // it reads `authority.store` directly via the viewfinder.
+                .environmentObject(roster)
+                .liveFrameStore(viewfinder.liveFrameStore)
+                .cardSurfaceOpacity(settings.cardOpacity)
+                .injectDevAccountSwitcher(devAccountSwitcher)
             } else {
                 mainScene
             }
@@ -323,12 +447,25 @@ struct MyClickApp: App {
     @ViewBuilder
     private var mainScene: some View {
             NavigationStack {
-                ViewfinderView(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
+                // THE THREE-SURFACE RING IS NOW THE DEFAULT (Carl, build 951+). RingNavShell makes the camera
+                // (ViewfinderView) its OUTERMOST view and rides the Stream / Light Table as plain `.overlay`
+                // surfaces that slide over it — so the camera still sizes itself and full-bleeds exactly like the
+                // direct mount (the hard-won build-946 recipe; see RingNavShell.swift), and landscape adaptation is
+                // preserved because the viewfinder's own geometry is never constrained. This replaces the bare
+                // `ViewfinderView` mount that the peer-nav revert had restored; the ring graduated from the
+                // `-RingNav` dev gate to the default once it was proven on glass. docs/myclick-streaming.md §15.
+                RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
                     // No coral anywhere (issue #135). The viewfinder's People / Clicks / Settings glyphs are
-                    // tinted plain white to match the rest of the viewfinder chrome (flip button, shutter
-                    // stroke, build readout). White, not a new accent — the signature colour is still pending
-                    // the brand sprint and must never be coral.
-                    .tint(.white)
+                    // tinted plain white to match the rest of the viewfinder chrome — but that tint is scoped
+                    // INSIDE ViewfinderView (on the floating nav-chip cluster, see `navChips`), NOT applied here
+                    // on the NavigationStack root. A root `.tint(.white)` leaked down the environment into every
+                    // pushed / sheet-presented card screen (My Family, Settings, Clicks, premises), where a plain
+                    // List `Button`'s label is drawn in the tint colour — white-on-white, so the affordances
+                    // rendered as EMPTY white cards (the "Enroll a Person" label was invisible). The chrome still
+                    // reads white because each glyph sets its own colour AND `navChips` re-applies `.tint(.white)`
+                    // locally; nothing now poisons the destinations. White, not a new accent — the signature
+                    // colour is still pending the brand sprint and must never be coral.
+                    //
                     // Layer 1 (floating tool pill): the People / Clicks / Settings chrome no longer lives on a
                     // system nav bar. That full-width bar sat above the draggable FloatingToolPill and ATE the
                     // pill's touches when the pill was dragged into the top band — trapping it there across
@@ -344,6 +481,19 @@ struct MyClickApp: App {
             // Inject the auth session so Settings -> Account (SignInView) binds to the same model the
             // onOpenURL magic-link handler refreshes — the view flips signed-in after the callback.
             .environmentObject(session)
+            // Phase 1: inject the single roster publisher over the whole nav stack so the Clicks browse +
+            // detail screens read the live, reinstall-healed list (the bug fix: the opt-in picker no longer
+            // shows an empty roster right after a reinstall). Recognition still reads `authority.store`
+            // directly through the viewfinder, so it stays byte-identical.
+            .environmentObject(roster)
+            // Inject the shared live-frame store so every card screen's `translucentCardList()` frosts the
+            // REAL camera feed (the same `FrostedViewfinderBackdrop` the Light Table uses). It mirrors the
+            // viewfinder's obscured display frame; screens that hold the model can still pass it explicitly.
+            .liveFrameStore(viewfinder.liveFrameStore)
+            // Drive the dark-glass card opacity from the user's "Card transparency" setting. Because this
+            // root observes `settings` (@StateObject), dragging the slider re-pushes the value and every
+            // `translucentCardList()` below re-renders live.
+            .cardSurfaceOpacity(settings.cardOpacity)
             // DEBUG only: inject the multi-account switcher so Settings -> Developer -> Accounts (dev)
             // binds to the same store the onOpenURL add-account branch drives. Compiled out of the
             // public build along with the rest of the switcher, so the App Store binary is unaffected.
@@ -358,5 +508,33 @@ struct MyClickApp: App {
         #else
         nil
         #endif
+    }
+
+    /// Recompute and write the app-icon badge (#362a). The total is the social owed count (admits +
+    /// approvals across admin Clicks, from a fresh `badgeCounts.load()`) PLUS the Light Table's unresolved-
+    /// capture count read live from the viewfinder. Local only — NO push (push is v2); this just sets the
+    /// app's own icon badge so a backgrounded app still surfaces what the user owes.
+    ///
+    /// We request LOCAL badge authorization (badge only — no alert, no sound) before the first write; if the
+    /// user declines, `setBadgeCount` simply has no visible effect, so this stays fail-soft (no crash, no
+    /// fallback). A thrown error from the badge set is logged and swallowed — the badge is a convenience cue,
+    /// never load-bearing.
+    @MainActor
+    private func refreshAppIconBadge() async {
+        // Refresh the social counts first so the badge reflects the latest owed total (fail-soft: a failed
+        // load keeps last-known, per the model's §9 contract).
+        await badgeCounts.load()
+        let total = badgeCounts.totalActionable(lightTableCount: viewfinder.onTableCount)
+
+        let center = UNUserNotificationCenter.current()
+        // Badge-only authorization. Requested every time is fine — once granted the OS returns immediately
+        // without re-prompting; if the user declined, the set below is a silent no-op.
+        _ = try? await center.requestAuthorization(options: [.badge])
+        do {
+            try await center.setBadgeCount(total)
+        } catch {
+            // The badge is a convenience cue, not load-bearing — log and carry on, never crash.
+            AuthDiagnostics.log.error("app-icon badge set failed: \(error.localizedDescription, privacy: .public)")
+        }
     }
 }

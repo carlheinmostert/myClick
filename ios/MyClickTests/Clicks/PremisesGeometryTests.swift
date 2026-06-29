@@ -68,4 +68,69 @@ final class PremisesGeometryTests: XCTestCase {
         XCTAssertFalse(PremisesEvaluator.isInside(coordinate: GeoCoordinate(longitude: 0.01, latitude: 0.01),
                                                   polygon: polygon))
     }
+
+    // MARK: - Handle anchors (item 16) — the pure geometry the screen-projected handles ride on
+    //
+    // The on-device fix for item 16 re-projects each handle's COORDINATE to a screen point against the
+    // live map camera on every pan/zoom (MapKit; device-only). The coordinates those handles are anchored
+    // TO are pure geometry derived from the live vertices — centroid (centre move-handle), edge midpoints
+    // (the "+" handles), insertion (birthing a corner), and a whole-boundary translate (centre drag).
+    // These tests pin that the anchors stay correctly derived as the polygon changes, so the screen
+    // re-projection always has the right coordinate to convert.
+
+    func test_centroid_isTheVertexAverage() {
+        let verts = [at(0, 0), at(4, 0), at(4, 4), at(0, 4)]
+        let c = PremisesGeometry.centroid(of: verts)
+        XCTAssertEqual(c, at(2, 2), "the centre handle sits at the vertex average")
+    }
+
+    func test_edgeMidpoints_oneePerEdge_atTheMidpoint() {
+        let verts = [at(0, 0), at(4, 0), at(4, 4), at(0, 4)]
+        let mids = PremisesGeometry.edgeMidpoints(of: verts)
+        XCTAssertEqual(mids.count, 4, "one + handle per edge, wrapping the last edge to the first vertex")
+        // Edge 0 (v0 -> v1) midpoint is (2, 0); the wrapping edge 3 (v3 -> v0) midpoint is (0, 2).
+        XCTAssertEqual(mids[0].point, at(2, 0))
+        XCTAssertEqual(mids[3].point, at(0, 2))
+    }
+
+    func test_inserting_birthsACornerAfterTheEdgeStart() {
+        let verts = [at(0, 0), at(4, 0), at(4, 4), at(0, 4)]
+        // Dragging the + on edge 0 births a corner at that midpoint, AFTER vertex 0.
+        let out = PremisesGeometry.inserting(at(2, 0), after: 0, into: verts)
+        XCTAssertEqual(out.count, 5)
+        XCTAssertEqual(out[1], at(2, 0), "the new corner lands immediately after the edge's first vertex")
+    }
+
+    func test_translating_movesEveryVertexByTheSameDelta_centroidFollows() {
+        let verts = [at(0, 0), at(4, 0), at(4, 4), at(0, 4)]
+        let moved = PremisesGeometry.translating(verts, byLongitude: 1.0, byLatitude: -2.0)
+        // The whole boundary slides by the drag delta — so every handle anchor (and the centroid) tracks.
+        XCTAssertEqual(moved, [at(1, -2), at(5, -2), at(5, 2), at(1, 2)])
+        XCTAssertEqual(PremisesGeometry.centroid(of: moved), at(3, 0),
+                       "the centre move-handle anchor follows the translated boundary")
+    }
+
+    // MARK: - Bounding box (reset-zoom — frame the polygon)
+
+    func test_boundingBox_centresOnTheBox_andPadsTheSpan() {
+        let verts = [at(0, 0), at(4, 0), at(4, 2), at(0, 2)]
+        let box = PremisesGeometry.boundingBox(of: verts)!
+        // The centre is the box centre; the span is the extent padded by 60% so the shape doesn't touch
+        // the map edges (the reset-zoom framing).
+        XCTAssertEqual(box.centre, at(2, 1))
+        XCTAssertEqual(box.spanLongitude, 4 * 1.6, accuracy: 1e-9)
+        XCTAssertEqual(box.spanLatitude, 2 * 1.6, accuracy: 1e-9)
+    }
+
+    func test_boundingBox_degenerateBox_getsAFloorSpan_notZero() {
+        // A single repeated point has zero extent — the reset-zoom must not zoom to an infinite point.
+        let box = PremisesGeometry.boundingBox(of: [at(5, 5), at(5, 5)])!
+        XCTAssertEqual(box.centre, at(5, 5))
+        XCTAssertGreaterThan(box.spanLongitude, 0)
+        XCTAssertGreaterThan(box.spanLatitude, 0)
+    }
+
+    func test_boundingBox_emptyVertices_isNil() {
+        XCTAssertNil(PremisesGeometry.boundingBox(of: []))
+    }
 }

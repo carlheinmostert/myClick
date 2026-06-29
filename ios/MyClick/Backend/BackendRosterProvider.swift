@@ -19,6 +19,47 @@ struct AuthServiceAccountIDProvider: AccountIDProviding {
     func currentAccountID() async -> UUID? { await auth.currentAccountID() }
 }
 
+/// The decrypted roster of ONE Click PLUS the fail-loud signal (#457). `roster` is the same
+/// `personID -> plaintext template blobs` map recognition has always consumed; behaviour there is
+/// UNCHANGED. `undecryptablePersonIDs` is the ADDITIVE part: persons for whom this device HELD the
+/// group-key version (so it SHOULD have been able to decrypt) yet every one of their slots failed
+/// to open — an orphaned/corrupt enrolment that previously VANISHED silently (a `try?` + `continue`
+/// per row) and was treated as a stranger. Surfacing it lets the camera say so out loud instead of
+/// quietly dropping the face.
+///
+/// CRITICAL DISTINCTION — this set is NOT "everyone I couldn't decrypt." A person whose row version
+/// this device does NOT hold (a removed member, or a roster simply not distributed to me) is the
+/// legitimate fail-closed case and is NEVER in this set. Only persons we held the key for but whose
+/// content-key/embedding still would not open are flagged. A person with SOME slots decrypted (and
+/// thus present in `roster` with a non-empty array) is NOT undecryptable — partial success is fine.
+struct DecryptedRoster: Equatable {
+    /// `personID -> plaintext 2048-byte template blobs` (in slot order). The recognition roster,
+    /// unchanged: empty arrays are pruned exactly as before, so a person who decrypted to nothing
+    /// is absent here.
+    let roster: [UUID: [Data]]
+    /// Persons this device HELD the group-key version for, but whose content-key unwrap / embedding
+    /// open failed for EVERY slot — orphaned/corrupt enrolment, NOT "not distributed to me." Empty
+    /// in the clean case. UUIDs only ever leave this set as ids + counts (never key/template bytes).
+    let undecryptablePersonIDs: Set<UUID>
+    /// FAIL-LOUD (ADR-0019 Option D, #495): TRUE when this Click HAS opted-in roster rows but this
+    /// device holds NO group-key version for it at all — the orphan signature of a lost device
+    /// identity key (every wrap fails to unwrap, so `held` is empty even though rows exist). This is a
+    /// DIFFERENT, WHOLE-CLICK case from `undecryptablePersonIDs` (#457, the per-person "held the key
+    /// but the template wouldn't open"): here the device holds NO key, so the Click vanishes entirely
+    /// and is otherwise indistinguishable from "nobody opted in." Set ONLY for `held.isEmpty &&
+    /// !rows.isEmpty`; the legitimate empty-roster case (no rows) and the "I hold an older version but
+    /// not the row's version" per-row miss are NOT flagged here. UUIDs/counts only ever leave the
+    /// crypto boundary (never key/template bytes).
+    let groupKeyUnavailable: Bool
+
+    init(roster: [UUID: [Data]], undecryptablePersonIDs: Set<UUID> = [],
+         groupKeyUnavailable: Bool = false) {
+        self.roster = roster
+        self.undecryptablePersonIDs = undecryptablePersonIDs
+        self.groupKeyUnavailable = groupKeyUnavailable
+    }
+}
+
 /// The crypto seam the roster provider depends on — decrypt ONE Click's opted-in roster into
 /// `personID -> plaintext template blobs` (PROTOCOL.md §7.3). Named as a one-method protocol so
 /// the provider can be unit-tested with a double instead of a live `CryptoCore` + Secure Enclave.
@@ -27,16 +68,18 @@ struct AuthServiceAccountIDProvider: AccountIDProviding {
 /// results — the crypto is already per-Click and pure, so the union is "decrypt each, merge,"
 /// not new cryptography (recognition-union spec §4.1).
 protocol RosterDecrypting {
-    /// `personID -> plaintext 2048-byte template blobs` (in slot order). Throws when the core
-    /// is not bootstrapped, or propagates any Storage-Port error — every throw is treated as
-    /// fail-closed PER CLICK by the provider (that one Click contributes nothing; the union of
-    /// the survivors is still correct and safe).
+    /// The decrypted roster of one Click — `personID -> plaintext 2048-byte template blobs` (in
+    /// slot order) PLUS the fail-loud `undecryptablePersonIDs` (#457). Throws when the core is not
+    /// bootstrapped, or propagates any Storage-Port error — every throw is treated as fail-closed
+    /// PER CLICK by the provider (that one Click contributes nothing; the union of the survivors is
+    /// still correct and safe). The fail-loud signal rides INSIDE the returned value, so it is
+    /// purely additive: callers that only read `.roster` see the unchanged recognition behaviour.
     ///
     /// Not declared `Sendable`: `CryptoCore` (the production conformer) is a reference type
     /// holding mutable key handles and is intentionally not `Sendable`; it is used here exactly
     /// as `EnrolmentBackendWriter` uses it (held as the app-wide `Backend.crypto` and called
     /// across `await`), which the project's Swift 5 concurrency mode allows.
-    func decryptRoster(clickID: UUID) async throws -> [UUID: [Data]]
+    func decryptRoster(clickID: UUID) async throws -> DecryptedRoster
 }
 
 extension CryptoCore: RosterDecrypting {}
@@ -78,23 +121,193 @@ extension ApiClient: PremisesListing {}
 
 /// The id -> display-name source the roster provider bridges in. The decrypted roster ciphertext
 /// carries the biometric templates but NOT the names (names are app-domain metadata, never sealed
-/// into the recognition ciphertext), so the name is looked up by person id from the LOCAL roster —
-/// which Slice 2's dual-write keeps populated and which is keyed by the SAME id end to end (the
-/// phone owns the person id, migration 0013, so local id == server id). This is a NAME bridge only:
-/// the local roster is read for the display string, NEVER for the recognition templates (those come
-/// exclusively from the decrypted backend roster — the fail-closed contract).
+/// into the recognition ciphertext), so the name is looked up by person id end to end (the phone
+/// owns the person id, migration 0013, so local id == server id). This is a NAME bridge only: the
+/// name string is NEVER read for the recognition templates (those come exclusively from the
+/// decrypted backend roster — the fail-closed contract).
+///
+/// ## #473 — names are SERVER-sourced so they survive a reinstall
+///
+/// The owner's enrolment names are E2EE at rest on the server (`fetch_my_persons`, migration 0020):
+/// each row carries the display name as ciphertext the owner decrypts on-device with the person's
+/// content key (recovered VAULT-FIRST, so it survives a stale/duplicate home Click). The production
+/// source (`ServerBackedNameSource`) holds an in-memory cache rebuilt from that server read via
+/// `refresh()`, and `nameByID()` returns the cached snapshot synchronously. The previous local-only
+/// source (`RosterStoreNameSource`) is wiped on uninstall, so the viewfinder label + the "your
+/// people" list lost their names on reinstall; the server source rebuilds them.
 protocol RosterNameSource {
     /// A snapshot map of person id -> display name. Absent ids fall back to a neutral placeholder.
+    /// Synchronous: the roster reconstruction reads it inline, so a server-backed source returns its
+    /// CACHE here and refreshes that cache out of band via `refresh()`.
     func nameByID() -> [UUID: String]
+
+    /// Rebuild the name cache from its durable source (the server, for `ServerBackedNameSource`).
+    /// Called by the provider BEFORE it reads `nameByID()`, so each roster fetch (cold start, app
+    /// foreground, a teach refresh) re-sources names that a reinstall would otherwise have lost. A
+    /// purely local source (the test/offline `RosterStoreNameSource`) has nothing to rebuild and gets
+    /// the default no-op, so existing wiring keeps compiling and behaving exactly as before.
+    func refresh() async
 }
 
-/// The production `RosterNameSource`: the local `RosterStore`, read for names only. `RosterStore`
+extension RosterNameSource {
+    /// Default no-op: a local-only source has no durable backing store to rebuild from.
+    func refresh() async {}
+}
+
+/// A LOCAL-only `RosterNameSource`: the on-device `RosterStore`, read for names only. `RosterStore`
 /// is thread-safe (its `all()` serialises through an internal queue), so this is safe to call from
-/// the provider's async context.
+/// the provider's async context. Used by unit tests (a deterministic, network-free name bridge) and
+/// as the OFFLINE seed the server source falls back to for a just-enrolled person not yet refreshed
+/// from the server. It is NO LONGER the production name source — see `ServerBackedNameSource` (#473).
 struct RosterStoreNameSource: RosterNameSource {
     let store: RosterStore
     func nameByID() -> [UUID: String] {
         Dictionary(store.all().map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+    }
+}
+
+/// The PRODUCTION `RosterNameSource` (#473): owner enrolment names sourced from the SERVER so they
+/// survive uninstall + reinstall. The local `RosterStore` is wiped on uninstall; recognition and the
+/// cross-Click "recognised-people" list already rebuild from the server, but the viewfinder LABEL and
+/// the "your people" list still read names from the local roster — this closes that gap.
+///
+/// ## How a name resolves (mirrors `PeopleExposureModel`'s decrypt-on-read path)
+///
+/// `refresh()` lists the owner's persons (`fetch_my_persons`, guardianship-gated, migration 0020) and
+/// resolves each one's name on-device, in priority order:
+///   * ciphertext present + decryptable → the SERVER name (the durable, reinstall-surviving source),
+///     decrypted with the person's content key recovered VAULT-FIRST under the owner's home Click;
+///   * legacy/backfill row (`nameNeedsBackfill`, nil ciphertext) → the LOCAL roster name (no server
+///     plaintext is ever returned — server-blindness — so the device is the source of truth here);
+///   * ciphertext present but UNDECRYPTABLE → FAIL-CLOSED on the server name, then fall back to the
+///     LOCAL roster name (the device enrolled this person, so its local name is correct), exactly as
+///     the recognised-people list does — never silently blanks a name it could fall back to.
+/// The resolved map replaces the cache; `nameByID()` returns it synchronously.
+///
+/// ## Cache + offline seed
+///
+/// The cache is an in-memory (session) map, seeded from the local roster at construction so a
+/// just-enrolled person — and the offline case (no network / not signed in) — still shows a name
+/// before the first successful `refresh()`. A failed refresh (transport error, not signed in, no home
+/// Click) keeps the last-good cache and is logged loudly; it never blanks names. After a reinstall the
+/// local seed is empty, the first `refresh()` rebuilds the cache from the server, and nothing
+/// user-visible is permanently lost.
+///
+/// This source NEVER reads the local roster for recognition templates — only for names, and only as
+/// the seed/legacy/fail-closed fallback. The recognition templates come exclusively from the decrypted
+/// backend roster (the fail-closed contract is untouched).
+final class ServerBackedNameSource: RosterNameSource, @unchecked Sendable {
+    /// The owner's people read (`fetch_my_persons`). `ApiClient` already conforms via `MyPersonsReadApi`.
+    private let api: MyPersonsReadApi
+    /// The signed-in account (the home Click the content key is recovered under is keyed by it).
+    private let accountIDs: AccountIDProviding
+    /// The owner's home (family) Click — passed as the `inClick` to `openOwnedDisplayName`, whose
+    /// recovery is vault-FIRST and therefore home-Click-INDEPENDENT in the normal case (the home Click
+    /// is only the group-key fallback). Mirrors `backfillLegacyPersonNames`.
+    private let homeClick: HomeClickStore
+    /// Decrypt one server row's name ciphertext on-device, or `nil` (fail-closed) when it can't be
+    /// opened. Default wires `CryptoCore.openOwnedDisplayName` against the shared backend crypto.
+    private let decryptName: (MyPersonRow, UUID) async -> String?
+    /// The device's LOCAL roster name for a person id — the offline/seed source, the legacy-row
+    /// fallback, and the fail-closed-decrypt fallback. Default reads the shared `RosterStore`.
+    private let localName: (UUID) -> String?
+    /// A snapshot of ALL local roster names — the construction-time cache seed (so a name shows before
+    /// the first refresh, including a just-enrolled person and the offline case).
+    private let localNamesSnapshot: () -> [UUID: String]
+
+    /// Serialises the cache. `nameByID()` is called synchronously from the provider's async body and
+    /// `refresh()` writes from an async context, so a lock keeps the snapshot consistent without making
+    /// the read `async` (the protocol is synchronous on purpose — see `RosterNameSource`).
+    private let lock = NSLock()
+    private var cache: [UUID: String]
+    /// The owner's person rows from the last successful `refresh()` (lock-guarded). Exposed so the
+    /// "My Family" list can rebuild its ROW set from the server too — not just names — so a person
+    /// whose LOCAL roster row was wiped by a reinstall still REAPPEARS (the row-survival half of
+    /// #473). Empty until the first successful refresh; never blanks once seeded.
+    private var rows: [MyPersonRow] = []
+
+    private static let log = Logger(subsystem: "camera.myclick", category: "ServerBackedNames")
+
+    init(api: MyPersonsReadApi = Backend.api,
+         accountIDs: AccountIDProviding = AuthServiceAccountIDProvider(),
+         homeClick: HomeClickStore = AppSettingsHomeClickStore(),
+         decryptName: ((MyPersonRow, UUID) async -> String?)? = nil,
+         localName: ((UUID) -> String?)? = nil,
+         localNamesSnapshot: (() -> [UUID: String])? = nil) {
+        self.api = api
+        self.accountIDs = accountIDs
+        self.homeClick = homeClick
+        self.decryptName = decryptName ?? { row, clickID in
+            // Decrypt the server name ciphertext with the person's content key, recovered VAULT-FIRST
+            // under the home Click. Fail-closed: any problem (not entitled, tampered ciphertext, crypto
+            // not bootstrapped, no recoverable key) yields nil and the caller falls back to the local name.
+            let bytes = row.displayNameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
+            return try? await Backend.crypto.openOwnedDisplayName(bytes, forOwnedPerson: row.personID, inClick: clickID)
+        }
+        let resolveLocal = localName ?? { id in
+            RosterStore.production().all().first(where: { $0.id == id })?.name
+        }
+        self.localName = resolveLocal
+        self.localNamesSnapshot = localNamesSnapshot ?? {
+            Dictionary(RosterStore.production().all().map { ($0.id, $0.name) },
+                       uniquingKeysWith: { first, _ in first })
+        }
+        // Seed the cache from the local roster so a name shows before the first successful refresh.
+        self.cache = self.localNamesSnapshot()
+    }
+
+    /// The cached snapshot — synchronous, read inline by the roster reconstruction.
+    func nameByID() -> [UUID: String] {
+        lock.lock(); defer { lock.unlock() }
+        return cache
+    }
+
+    /// The owner's persons from the last successful `refresh()` — the reinstall-surviving ROW source
+    /// for the "My Family" list (the row-survival half of #473). Synchronous snapshot, lock-guarded;
+    /// pair it with `nameByID()` (both are populated by the same `refresh()`, one server round-trip).
+    func ownedPersons() -> [MyPersonRow] {
+        lock.lock(); defer { lock.unlock() }
+        return rows
+    }
+
+    /// Rebuild the cache from the server (the durable, reinstall-surviving source). Fail-soft: a
+    /// transport error / not-signed-in / no-home-Click keeps the last-good cache and is logged loudly,
+    /// never blanks names. A per-row decrypt miss falls back to the local roster name (the device
+    /// enrolled the person, so its local name is correct), exactly as the recognised-people list does.
+    func refresh() async {
+        guard let accountID = await accountIDs.currentAccountID() else {
+            // Not signed in → nothing on the server to source. Keep the local-seeded cache as-is.
+            return
+        }
+        let clickID = homeClick.homeClickID(forAccount: accountID)
+        let persons: [MyPersonRow]
+        do {
+            persons = try await api.fetchMyPersons()
+        } catch {
+            // Fail-soft: the durable names already showed from the last-good cache; a blip never blanks
+            // them. Logged loudly (privacy-safe — no name bytes) so a persistent failure is visible.
+            Self.log.error(
+                "fetch_my_persons failed for name refresh (keeping last-good cache): \(String(describing: error), privacy: .public)")
+            return
+        }
+
+        var resolved: [UUID: String] = [:]
+        for person in persons {
+            if person.nameNeedsBackfill {
+                // Legacy row: the server has no ciphertext yet — the device's local name is the truth.
+                if let local = localName(person.personID) { resolved[person.personID] = local }
+            } else if let clickID, let name = await decryptName(person, clickID) {
+                // The durable server name (reinstall-surviving), decrypted on-device.
+                resolved[person.personID] = name
+            } else if let local = localName(person.personID) {
+                // Fail-closed on the server decrypt (or no home Click to recover under), but the device
+                // enrolled this person → its local name is correct. Mirrors the recognised-people list.
+                resolved[person.personID] = local
+            }
+            // else: no resolvable name → absent; the caller uses its neutral placeholder (no leak).
+        }
+
+        lock.lock(); cache = resolved; rows = persons; lock.unlock()
     }
 }
 
@@ -174,7 +387,10 @@ struct BackendRosterProvider {
             memberships: Backend.api,
             premises: Backend.api,
             location: location,
-            names: RosterStoreNameSource(store: store))
+            // #473: names are SERVER-sourced (and reinstall-surviving), not read from the wiped-on-
+            // uninstall local roster. The server source seeds its cache from `store` (so a just-enrolled
+            // or offline person still shows) and rebuilds it from `fetch_my_persons` on every refresh.
+            names: ServerBackedNameSource())
     }
 
     /// A Click contributing (or eligible to contribute) to recognition — id + display name, the
@@ -204,6 +420,12 @@ struct BackendRosterProvider {
         /// premises-gated and the device is outside all their polygons, or location is unavailable.
         /// An honest, distinct state: the place, not a failure. (New.)
         case outOfPremises
+        /// I have premises-gated Clicks AND iOS "Precise Location" is OFF for the app
+        /// (`reducedAccuracy`), so the ~km coarse fix can NEVER land inside a house-sized geofence —
+        /// premises can't be matched at ALL, regardless of where the device actually is. Distinct
+        /// from `.outOfPremises` ("you're at the wrong place") so the banner can tell the user the
+        /// real cause and the fix (turn Precise Location on). (Issue #455.)
+        case preciseLocationOff
         /// The premises read FAILED, so we cannot prove where any entitled Click applies. We CANNOT
         /// distinguish "this Click genuinely has no premises (unrestricted)" from "this Click's
         /// premises failed to load" — so the only safe rule is to treat NONE as applicable (decrypt
@@ -228,16 +450,69 @@ struct BackendRosterProvider {
         /// location updates ONLY when this is `true`. A user whose entitled Clicks are all unrestricted
         /// (`false`) is NEVER prompted for location. Defaults to `false` (the zero-permission default).
         let locationNeeded: Bool
+        /// FAIL-LOUD (#457): persons who decrypted NOWHERE despite this device holding the group key for
+        /// them in some applicable Click — an orphaned/corrupt enrolment that would otherwise vanish
+        /// silently and be obscured like a stranger. INDEPENDENT of `outcome`: recognition can be fully
+        /// `.ready` AND still carry an undecryptable person (one bad enrolment among many good ones). It
+        /// is the union ACROSS Clicks MINUS anyone present in the merged recognition roster — a person
+        /// undecryptable in Click A but decryptable in Click B IS being recognised, so is not flagged.
+        /// Drives a separate, non-blocking informational banner; never changes the recognition roster.
+        /// Empty in the clean case and on every fail-closed path. UUIDs only (no key/template bytes).
+        let undecryptablePersonIDs: Set<UUID>
 
-        init(roster: [EnrolledPerson], outcome: RosterOutcome, locationNeeded: Bool = false) {
+        /// FAIL-LOUD (ADR-0019 Option D, #495): the applicable Click ids whose roster decrypt reported
+        /// `groupKeyUnavailable` — they HAVE opted-in rows but this device holds NO group-key version
+        /// for them (the lost-device-identity-key orphan), so their people vanish from recognition and
+        /// are otherwise indistinguishable from "nobody opted in." INDEPENDENT of `outcome`: recognition
+        /// can be fully `.ready` from OTHER Clicks while one Click is orphaned. A DIFFERENT case from
+        /// `undecryptablePersonIDs` (#457, per-person "held the key but a template wouldn't open"); this
+        /// is the WHOLE-CLICK "no key at all." Drives a separate, non-blocking informational banner;
+        /// never changes the recognition roster, `outcome`, or `anyDecryptSucceeded`. Empty in the clean
+        /// case. UUIDs only (no key/template bytes).
+        let orphanedClickIDs: Set<UUID>
+
+        /// #480 (corrected, build 892): the entitled Clicks that are the FAMILY Click (`category ==
+        /// .family`). The Publish bands hide ONLY the family Click — the SAME signal the Clicks list uses to
+        /// hide My Family. A peer/school Click ALWAYS shows, even single-member (the earlier member_count<=1
+        /// rule wrongly hid a solo tester's every Click). Carried here so the on-device Publish band rack can
+        /// filter without a second round-trip. Empty on every fail-closed path. UUIDs only.
+        let familyClickIDs: Set<UUID>
+
+        /// COLD-START SELF-HEAL signal: TRUE when at least one APPLICABLE Click failed its roster decrypt
+        /// THIS pass — the symptom of a peer Click whose per-Click group key hasn't finished downloading /
+        /// unwrapping yet on a cold app start, so its decrypt threw and that Click silently dropped out of the
+        /// premises-scoped union. It is set ONLY for a genuine decrypt-boundary shortfall (the all-applicable-
+        /// failed early return, where `anyDecryptFailed` is true, and the `.ready` path where SOME Clicks
+        /// decrypted but at least one failed). Every NON-decrypt outcome (`.signedOut`/`.noCaptureClick`/
+        /// `.outOfPremises`/`.preciseLocationOff`/`.premisesUnavailable`/`.emptyRoster`, and the malformed-
+        /// blobs `.decryptFailed` where the decrypt itself SUCCEEDED) is `false` — those are not transient key-
+        /// race shortfalls and must NOT drive a retry (no retry-spam on a place/sign-in state). The viewfinder
+        /// reads this to schedule a BOUNDED auto-retry of `refreshRoster()` so the dropped peer Click self-heals
+        /// within a few seconds, instead of staying dark until the user reopens the camera. Defaults `false`.
+        let hadDecryptShortfall: Bool
+
+        init(roster: [EnrolledPerson], outcome: RosterOutcome, locationNeeded: Bool = false,
+             undecryptablePersonIDs: Set<UUID> = [], orphanedClickIDs: Set<UUID> = [],
+             familyClickIDs: Set<UUID> = [], hadDecryptShortfall: Bool = false) {
             self.roster = roster
             self.outcome = outcome
             self.locationNeeded = locationNeeded
+            self.undecryptablePersonIDs = undecryptablePersonIDs
+            self.orphanedClickIDs = orphanedClickIDs
+            self.familyClickIDs = familyClickIDs
+            self.hadDecryptShortfall = hadDecryptShortfall
         }
 
-        /// The canonical fail-closed snapshot: an empty roster (everyone obscured) with a reason.
-        static func empty(_ outcome: RosterOutcome, locationNeeded: Bool = false) -> RosterSnapshot {
-            RosterSnapshot(roster: [], outcome: outcome, locationNeeded: locationNeeded)
+        /// The canonical fail-closed snapshot: an empty roster (everyone obscured) with a reason. No
+        /// undecryptable signal is carried on the fail-closed paths — there is no roster to compare it
+        /// against and the loud `outcome` banner already covers the degraded state. `hadDecryptShortfall`
+        /// is `false` by default and set TRUE only by the all-applicable-failed early return (the one
+        /// fail-closed path that IS a decrypt-boundary shortfall) — every other `.empty(...)` outcome is a
+        /// place/sign-in/empty state, never a key-race shortfall.
+        static func empty(_ outcome: RosterOutcome, locationNeeded: Bool = false,
+                          hadDecryptShortfall: Bool = false) -> RosterSnapshot {
+            RosterSnapshot(roster: [], outcome: outcome, locationNeeded: locationNeeded,
+                           hadDecryptShortfall: hadDecryptShortfall)
         }
     }
 
@@ -246,7 +521,15 @@ struct BackendRosterProvider {
     /// per-Click decrypt error, drops only that Click), because the only safe handling of a
     /// recognition error is "obscure everyone." The local plaintext roster is NEVER read for
     /// templates on any path.
-    func currentRoster() async -> RosterSnapshot {
+    ///
+    /// `mutedClickIDs` is the SESSION-ONLY mute set the My Clicks hub's eye-off toggle drives: an
+    /// applicable Click whose id is in this set is dropped from the decrypt loop BEFORE the union, so
+    /// ITS people are genuinely not recognised this session (they fall to obscured, like any
+    /// non-recognised face) and it never appears in `.ready(contributing:)`. Non-destructive: the set
+    /// lives only in memory on the model and resets on relaunch; nothing here persists it. Muting every
+    /// applicable Click collapses to the honest `.outOfPremises`/empty-roster shape (no applicable Click
+    /// left to recognise), exactly as if none applied — never a crash, never a fallback to plaintext.
+    func currentRoster(mutedClickIDs: Set<UUID> = []) async -> RosterSnapshot {
         // (1) Signed in? No session -> nothing to decrypt -> obscure everyone.
         guard let accountID = await accountIDs.currentAccountID() else {
             return .empty(.signedOut)
@@ -272,6 +555,15 @@ struct BackendRosterProvider {
         guard !entitled.isEmpty else {
             return .empty(.noCaptureClick)
         }
+
+        // #480 (corrected, build 892): hide ONLY the FAMILY Click from the Publish bands — NOT every
+        // single-member Click. Carl's real ask was "don't show My Family"; the earlier member_count<=1 rule
+        // was too broad (a solo tester's peer/school Clicks all have 1 member and were wrongly hidden too).
+        // Use the SAME family signal the Clicks list uses to hide My Family (`category == .family`); a peer
+        // or school Click ALWAYS shows, even single-member. Archived Clicks are already excluded by the
+        // `state == .active` entitlement filter above. Carried on the snapshot so the rack filters with no
+        // second round-trip.
+        let familyClickIDs = Set(entitled.filter { $0.category == .family }.map(\.clickID))
 
         // (3) Resolve premises per Click and partition into APPLICABLE vs out-of-scope. A premises read
         //     FAILURE is load-bearing for safety: we then CANNOT tell "this Click genuinely has no
@@ -302,20 +594,40 @@ struct BackendRosterProvider {
         let locationNeeded = premisesReadFailed
             || entitled.contains { !(premisesByClick[$0.clickID] ?? []).isEmpty }
 
-        let scope = Self.resolveScope(
+        let resolved = Self.resolveScope(
             entitled: entitled,
             premisesByClick: premisesByClick,
             premisesReadFailed: premisesReadFailed,
             coordinate: location.currentCoordinate(),
             now: now())
 
+        // SESSION-ONLY MUTE (My Clicks hub eye-off): drop every muted Click from the applicable set
+        // BEFORE the decrypt/union, so a muted Click contributes no people to the recognition roster —
+        // its people fall to obscured for the session, exactly as a non-applicable Click would. This is
+        // not a crypto change (the decrypt boundary is untouched); it is the same applicable-filter the
+        // premises gate uses, with one more predicate. Muting all applicable Clicks empties the set and
+        // reads as `.outOfPremises` below — the honest "nobody is recognised here right now" state.
+        let scope = mutedClickIDs.isEmpty
+            ? resolved
+            : ScopeResolution(applicable: resolved.applicable.filter { !mutedClickIDs.contains($0.clickID) })
+
         guard !scope.applicable.isEmpty else {
-            // I have entitled Clicks, but none apply here. Two honest, distinct states:
+            // I have entitled Clicks, but none apply here. Three honest, distinct states:
             //   * the premises read FAILED ⇒ we can't check the places ⇒ `.premisesUnavailable`;
-            //   * the read succeeded but the place is wrong (all premises-gated + outside, or location
-            //     off) ⇒ `.outOfPremises`.
-            return .empty(premisesReadFailed ? .premisesUnavailable : .outOfPremises,
-                          locationNeeded: locationNeeded)
+            //   * the read succeeded, location IS needed, but iOS "Precise Location" is OFF ⇒ the
+            //     coarse (~km) fix can never match a house-sized geofence regardless of where we
+            //     actually are ⇒ `.preciseLocationOff` (tell the user the real cause + the fix);
+            //   * otherwise the read succeeded but the place is wrong (all premises-gated + outside,
+            //     or no fix yet) ⇒ `.outOfPremises`.
+            let outcome: RosterOutcome
+            if premisesReadFailed {
+                outcome = .premisesUnavailable
+            } else if locationNeeded && location.hasReducedAccuracy {
+                outcome = .preciseLocationOff
+            } else {
+                outcome = .outOfPremises
+            }
+            return .empty(outcome, locationNeeded: locationNeeded)
         }
 
         // (4) Decrypt + union the applicable Clicks. Each decrypt is fail-closed PER CLICK; the
@@ -328,6 +640,14 @@ struct BackendRosterProvider {
         var clickNameByID: [UUID: String] = [:]
         var anyDecryptFailed = false
         var anyDecryptSucceeded = false
+        // FAIL-LOUD (#457): the running union of every Click's undecryptable persons. Reconciled against
+        // the merged recognition roster below — a person undecryptable in one Click but decryptable in
+        // another is being recognised, so is subtracted out before the snapshot carries it.
+        var undecryptableUnion: Set<UUID> = []
+        // FAIL-LOUD (ADR-0019 Option D, #495): the applicable Click ids whose decrypt reported NO held
+        // group-key version despite having opted-in rows — the lost-device-identity-key orphan. Carried
+        // independently of `outcome`; one orphaned Click never blocks recognition from the survivors.
+        var orphanedClickIDs: Set<UUID> = []
         let rowByClick = Dictionary(entitled.map { ($0.clickID, $0) },
                                     uniquingKeysWith: { first, _ in first })
         for click in scope.applicable {
@@ -339,10 +659,16 @@ struct BackendRosterProvider {
             do {
                 let decrypted = try await crypto.decryptRoster(clickID: click.clickID)
                 anyDecryptSucceeded = true
+                undecryptableUnion.formUnion(decrypted.undecryptablePersonIDs)
+                // ADR-0019 Option D (#495): a Click with opted-in rows we hold NO group key for is
+                // orphaned this device — flag it for the loud banner. INDEPENDENT of recognition: the
+                // decrypt itself "succeeded" (it threw nothing; it simply found no held version), so the
+                // survivors' union is untouched and `outcome` can still be `.ready`.
+                if decrypted.groupKeyUnavailable { orphanedClickIDs.insert(click.clickID) }
                 perClick.append(RosterUnion.ClickContribution(
                     clickID: click.clickID,
                     name: resolvedName,
-                    roster: decrypted))
+                    roster: decrypted.roster))
             } catch {
                 anyDecryptFailed = true
                 // Per-Click fail-closed: log loudly (privacy-safe — no key/plaintext bytes), drop
@@ -353,22 +679,46 @@ struct BackendRosterProvider {
         }
 
         // EVERY applicable Click failed to decrypt -> genuine fault (or the simulator's software-key
-        // unwrap failure) -> fail-closed `.decryptFailed`.
+        // unwrap failure) -> fail-closed `.decryptFailed`. This IS a decrypt-boundary shortfall when at least
+        // one applicable Click actually threw (the cold-start key race: the group key hadn't arrived yet), so
+        // the snapshot carries `hadDecryptShortfall` and the viewfinder schedules a bounded auto-retry. The
+        // `!anyDecryptFailed` branch is `.emptyRoster` (no Click threw — every applicable one was muted/empty),
+        // which is NOT a shortfall and must not retry.
         if !anyDecryptSucceeded {
-            return .empty(anyDecryptFailed ? .decryptFailed : .emptyRoster, locationNeeded: locationNeeded)
+            return .empty(anyDecryptFailed ? .decryptFailed : .emptyRoster, locationNeeded: locationNeeded,
+                          hadDecryptShortfall: anyDecryptFailed)
         }
 
         // (5) Merge + reconstruct. The merge yields one [personID: [Data]] de-duped by person, plus
         //     the set of Clicks that actually contributed at least one person (the chip).
         let merged = RosterUnion.merge(perClick)
+
+        // FAIL-LOUD (#457): the FINAL undecryptable set = the cross-Click union MINUS anyone present in
+        // the merged recognition roster. Rationale: a person undecryptable in Click A but decryptable in
+        // Click B IS being recognised here, so flagging them would be a false alarm. Only persons who
+        // decrypted NOWHERE survive — they will be obscured like a stranger, and that is exactly what the
+        // banner needs to say out loud. Computed independently of `outcome`, so a `.ready` snapshot can
+        // still carry it.
+        let undecryptableFinal = undecryptableUnion.subtracting(merged.roster.keys)
+
         guard !merged.roster.isEmpty else {
-            // Applicable Clicks decrypted but nobody is opted in to any of them.
-            return .empty(.emptyRoster, locationNeeded: locationNeeded)
+            // Applicable Clicks decrypted but nobody is opted in to any of them. ADR-0019 Option D
+            // (#495): if the ONLY applicable Click(s) are orphaned (rows on the wire but no held key),
+            // the roster is empty for the SAME reason "nobody opted in" produces an empty roster — so
+            // we still carry `orphanedClickIDs` here, INDEPENDENT of the `.emptyRoster` outcome, so the
+            // loud D banner fires instead of the silent "no one's in your Clicks yet" being the only
+            // signal. Built directly (the `.empty(...)` factory carries no orphan set).
+            return RosterSnapshot(roster: [], outcome: .emptyRoster, locationNeeded: locationNeeded,
+                                  orphanedClickIDs: orphanedClickIDs)
         }
 
+        // #473: re-source names from the durable server store BEFORE reading the cache, so a reinstall
+        // (which wipes the local roster) still labels the viewfinder + people list. Fail-soft inside
+        // `refresh()` — a transport blip keeps the last-good cache, never blanks names.
+        await names.refresh()
         let nameByID = names.nameByID()
         let roster: [EnrolledPerson] = merged.roster.compactMap { personID, blobs -> EnrolledPerson? in
-            let person = reconstruct(personID: personID, name: nameByID[personID], blobs: blobs)
+            let person = Self.reconstruct(personID: personID, name: nameByID[personID], blobs: blobs)
             return person.captures.isEmpty ? nil : person
         }
         // A non-empty merge could still reconstruct to zero usable people if EVERY person's blobs
@@ -378,8 +728,18 @@ struct BackendRosterProvider {
         let contributing = merged.contributingClickIDs.map { clickID in
             ClickRef(clickID: clickID, name: clickNameByID[clickID] ?? Self.neutralChipName)
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        // COLD-START SELF-HEAL: recognition is live (`.ready`), but if SOME applicable Click still failed to
+        // decrypt this pass (`anyDecryptFailed`), a peer Click dropped out of the union — almost always its
+        // group key hadn't finished downloading/unwrapping yet on a cold start. Carry the shortfall so the
+        // viewfinder schedules a bounded auto-retry: a later pass, once the key has landed, decrypts it cleanly
+        // and folds it back in. The recognition roster here is correct and safe in the meantime (the dropped
+        // Click's people are simply obscured until a retry succeeds) — this only flags that a retry is worth it.
         return RosterSnapshot(roster: roster, outcome: .ready(contributing: contributing),
-                              locationNeeded: locationNeeded)
+                              locationNeeded: locationNeeded,
+                              undecryptablePersonIDs: undecryptableFinal,
+                              orphanedClickIDs: orphanedClickIDs,
+                              familyClickIDs: familyClickIDs,
+                              hadDecryptShortfall: anyDecryptFailed)
     }
 
     /// The neutral chip label for a Click whose name could not be decrypted (fail-closed on the name,
@@ -458,7 +818,12 @@ struct BackendRosterProvider {
     /// unlabelled-template migration uses, so the `Matcher` scores them on the base bar unchanged. A
     /// blob that is not exactly 2048 bytes is skipped (defensive — `Embedding(blob:)` throws on a
     /// wrong length; on a privacy path we drop the bad slot rather than crash).
-    private func reconstruct(personID: UUID, name: String?, blobs: [Data]) -> EnrolledPerson {
+    ///
+    /// `static` (was an instance method) so the "My Family" reinstall path — `OwnerFamilyRoster`
+    /// below — reuses the EXACT blob→`QualityCapture` reconstruction the recognition union uses,
+    /// with NO duplication of the per-slot decode. It reads only static collaborators (`Self.log`,
+    /// `Embedding`, the sentinels, the placeholder), so it needs no instance state.
+    static func reconstruct(personID: UUID, name: String?, blobs: [Data]) -> EnrolledPerson {
         let captures: [QualityCapture] = blobs.compactMap { blob in
             guard let embedding = try? Embedding(blob: blob) else {
                 Self.log.error(
@@ -474,5 +839,91 @@ struct BackendRosterProvider {
             $0.isEmpty ? nil : $0
         } ?? Self.unknownNamePlaceholder
         return EnrolledPerson(id: personID, name: resolvedName, captures: captures)
+    }
+}
+
+/// #473 (captures half) — rebuild the OWNER's family persons WITH their captures from the SERVER, so a
+/// reinstall (which wipes the local roster) brings back the full "My Family" detail — name AND capture
+/// count — with NO re-enrol. This is the capture-level companion to `ServerBackedNameSource` (which
+/// rebuilds only NAMES): the owner holds their own family Click's group key, so the per-person embedding
+/// blobs decrypt locally and `BackendRosterProvider.reconstruct` turns each blob into a legacy-pose
+/// `QualityCapture` (score "--" after a reinstall — honest, the local quality detail is genuinely gone).
+///
+/// ## Display-only — recognition is untouched
+///
+/// The map this returns feeds the "My Family" LIST DISPLAY only (`RosterListView`). The camera's
+/// recognition roster comes EXCLUSIVELY from `BackendRosterProvider.currentRoster` (the premises-scoped
+/// union); nothing here changes what the camera recognises. It reuses the SAME decrypt seam
+/// (`RosterDecrypting.decryptRoster`) and the SAME `reconstruct` reconstruction, so there is no second,
+/// divergent code path for the blobs.
+///
+/// ## Fail-soft (the load-bearing contract here)
+///
+/// Every failure — not signed in, no family Click, the membership read throwing, the roster decrypt
+/// throwing — returns an EMPTY map. The caller then keeps its current cloud-only "synced · recognised
+/// here" state for those persons (the row-survival half of #473): never a blank list, never a crash. The
+/// decrypt itself is fail-CLOSED per the `RosterDecrypting` contract — a person whose roster won't open
+/// is simply absent from `.roster`, so they fall back to the synced/empty treatment, never a wrong
+/// identity. The owner normally holds the family group key, so in the common case the decrypt succeeds.
+enum OwnerFamilyRoster {
+    private static let log = Logger(subsystem: "camera.myclick", category: "OwnerFamilyRoster")
+
+    /// The owner's family persons reconstructed WITH captures from the server, keyed by person id.
+    /// Resolves the family Click (the entitled Click whose `category == .family`) from `listMyClicks()`,
+    /// decrypts its roster with the held group key, and reconstructs each person's embedding blobs into an
+    /// `EnrolledPerson` carrying real `QualityCapture`s (count correct; score "--" post-reinstall). The
+    /// `name` is the reconstruction placeholder — the caller overlays the durable `ServerBackedNameSource`
+    /// name on top — so this method is purely about the CAPTURES surviving. Returns `[:]` on ANY failure
+    /// (fail-soft); a person absent from the decrypted roster (fail-closed) is simply not in the map.
+    ///
+    /// Seams default to the shared backend (`Backend.api` for the membership list, `Backend.crypto` for
+    /// the per-Click decrypt) and are injectable for tests/rigs.
+    static func reconstructedFamilyPersons(
+        memberships: MembershipListing = Backend.api,
+        crypto: RosterDecrypting = Backend.crypto
+    ) async -> [UUID: EnrolledPerson] {
+        // Resolve the family Click id — the entitled Click whose category is `.family`. The id is
+        // location-independent (no premises gate here: this is the My Family LIST, not the camera's
+        // premises-scoped recognition union), so we keep ANY active membership, not just `can_capture`.
+        let myClicks: [MyClickRow]
+        do {
+            myClicks = try await memberships.listMyClicks()
+        } catch {
+            // Fail-soft: keep the caller's current cloud-only state. Privacy-safe log (no name/key bytes).
+            log.error(
+                "listMyClicks failed for My Family capture rebuild (keeping cloud-only state): \(String(describing: error), privacy: .public)")
+            return [:]
+        }
+        guard let familyClickID = myClicks.first(where: {
+            $0.category == .family && $0.state == .active
+        })?.clickID else {
+            // No active family Click to source from — nothing to rebuild (e.g. a school-only account).
+            return [:]
+        }
+
+        // Decrypt the family roster with the held group key. The owner holds their own family Click's
+        // key, so this normally succeeds; a throw is fail-soft (empty map), a per-person decrypt miss is
+        // fail-closed (that person is absent from `.roster`, so absent from the map → caller keeps them
+        // in the synced/empty state, never a wrong identity).
+        let decrypted: DecryptedRoster
+        do {
+            decrypted = try await crypto.decryptRoster(clickID: familyClickID)
+        } catch {
+            log.error(
+                "decryptRoster failed for My Family capture rebuild (keeping cloud-only state): \(String(describing: error), privacy: .public)")
+            return [:]
+        }
+
+        // Reconstruct each person's blobs into an `EnrolledPerson` with real captures — the SAME
+        // `reconstruct` the recognition union uses (no duplicated blob→QualityCapture decode). The name is
+        // left to the reconstruction placeholder; the caller overlays the durable server name. A person
+        // whose every blob is malformed reconstructs to zero captures and is dropped, so the map only ever
+        // carries persons with at least one real capture (the caller's "real count vs synced" pivot).
+        var result: [UUID: EnrolledPerson] = [:]
+        for (personID, blobs) in decrypted.roster {
+            let person = BackendRosterProvider.reconstruct(personID: personID, name: nil, blobs: blobs)
+            if !person.captures.isEmpty { result[personID] = person }
+        }
+        return result
     }
 }

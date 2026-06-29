@@ -215,6 +215,17 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
         clickNameCiphertext[clickID] = ciphertextBase64
     }
 
+    /// Test mutator (#457): seed a CORRUPT group content-key wrap for `(personID, versionID)` — opaque
+    /// bytes that are NOT a valid wrap of the person's content key under the version's group key. This is
+    /// the on-server shape of an orphaned / corrupt enrolment: the row's version IS one the member holds
+    /// (so the roster fetch returns the row), but `BlobCrypto.unwrap` of this garbage throws. It must also
+    /// have an embedding slot to be returned by `fetchRosterCiphertext`; the caller seeds that with
+    /// `storeEmbedding` + `optins`. The fail-loud detection must put this person in
+    /// `undecryptablePersonIDs` (held the version, content key won't open), NOT silently drop them.
+    func seedCorruptGroupContentWrap(personID: UUID, versionID: UUID, garbageBase64: String) {
+        groupContentWraps[PersonVersion(personID: personID, versionID: versionID)] = garbageBase64
+    }
+
     // MARK: - Member fetch path (gated by currentAccountID)
 
     func fetchMyGroupKeyWraps(clickID: UUID) async throws -> [GroupKeyWrapRow] {
@@ -231,7 +242,15 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
             }
     }
 
+    /// When set, EVERY `fetchRosterCiphertext` throws this BEFORE returning — to exercise the witness-read
+    /// failure path (issue #496/#507, F1): a transient roster-read outage must NOT relax the C5 validation.
+    /// Default `nil` leaves the happy path untouched. Set per test.
+    var fetchRosterError: Error?
+    /// When set, `listMyPeopleClickExposure` throws this — to exercise the exposure-enumeration failure path.
+    var listExposureError: Error?
+
     func fetchRosterCiphertext(clickID: UUID) async throws -> [RosterCiphertextRow] {
+        if let fetchRosterError { throw fetchRosterError }
         // migration 0009: is_member-gated. A removed member is rejected (§8.3.1 / §9.1).
         guard isMember(currentAccountID, of: clickID) else { return [] }
         let clickVersionIDs = Set(versions.filter { $0.clickID == clickID }.map(\.id))
@@ -255,8 +274,79 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
         return rows
     }
 
+    // MARK: - Group-key vault escrow (migration 0054, ADR-0019 Option B)
+
+    /// (versionID, accountID) -> the group key wrapped under THAT account's vault key (base64). The
+    /// escrow store, keyed exactly like `group_key_wrap` but written under the vault key, not the
+    /// identity key — so it survives an identity-key swap. `put` writes for `currentAccountID`
+    /// (the real RPC writes for `auth.uid()`).
+    private var groupKeyVaultWraps: [VersionAccount: String] = [:]
+
+    /// Model `put_group_key_vault_wrap` (0054): escrow the CURRENT account's group-key vault wrap for
+    /// one version. The real RPC is admin-gated on the resolved Click AND writes only for `auth.uid()`;
+    /// this double resolves the Click via the version row and applies the same is-current-member gate
+    /// the rest of this double uses for the admin/member predicates (faithful to the contract that
+    /// matters to the crypto: only a member of the version's Click escrows, keyed to that account).
+    func putGroupKeyVaultWrap(groupKeyVersionID: UUID, wrappedGroupKey: String) async throws {
+        guard let row = versionRow(groupKeyVersionID) else {
+            throw RpcError.invalid("put_group_key_vault_wrap: unknown group_key_version_id")
+        }
+        guard isMember(currentAccountID, of: row.clickID) else {
+            throw RpcError.invalid("put_group_key_vault_wrap: caller is not a member/admin of the click")
+        }
+        groupKeyVaultWraps[VersionAccount(versionID: groupKeyVersionID, accountID: currentAccountID)] = wrappedGroupKey
+    }
+
+    /// Model `fetch_my_group_key_vault_wraps` (0054): the CURRENT account's escrowed vault wraps for a
+    /// Click, all versions, ordered by version. Member-gated, like `fetch_my_group_key_wraps`. Crucially
+    /// this read does NOT depend on the identity key at all — it is what lets recovery work AFTER an
+    /// identity-key swap, when `fetchMyGroupKeyWraps` (identity-keyed) returns nothing openable.
+    func fetchMyGroupKeyVaultWraps(clickID: UUID) async throws -> [GroupKeyVaultWrapRow] {
+        guard isMember(currentAccountID, of: clickID) else { return [] }
+        return versions
+            .filter { $0.clickID == clickID }
+            .sorted { $0.version < $1.version }
+            .compactMap { vr -> GroupKeyVaultWrapRow? in
+                guard let wrapped = groupKeyVaultWraps[VersionAccount(versionID: vr.id, accountID: currentAccountID)]
+                else { return nil }
+                return GroupKeyVaultWrapRow(groupKeyVersionID: vr.id, version: vr.version, wrappedGroupKeyBase64: wrapped)
+            }
+    }
+
+    /// Test accessor: the escrowed group-key vault wrap stored for (account, version), base64 — so a
+    /// test can assert backup wrote it (and under which version), independent of the recovery read.
+    func groupKeyVaultWrapBase64(versionID: UUID, accountID: UUID) -> String? {
+        groupKeyVaultWraps[VersionAccount(versionID: versionID, accountID: accountID)]
+    }
+
     func fetchAccountPubkey(accountID: UUID) async throws -> String? { pubkeys[accountID] }
     var pubkeys: [UUID: String] = [:]
+
+    /// Model `list_my_people_click_exposure` (migration 0019): one (person, Click) row per approved opt-in,
+    /// derived from the same `optins` state the roster read uses — so a person opted into several Clicks
+    /// enumerates all of them. The content-key re-wrap keeps ONLY the ids, and adds the home Click itself,
+    /// so whether this includes the family Click is immaterial to the wrap set (the real RPC excludes it).
+    /// Only opaque ids + inert fields are returned; the re-wrap never reads the name/category/state here.
+    func listMyPeopleClickExposure() async throws -> [PersonClickExposureRow] {
+        if let listExposureError { throw listExposureError }
+        var rows: [PersonClickExposureRow] = []
+        for (clickID, persons) in optins {
+            for personID in persons {
+                rows.append(PersonClickExposureRow(
+                    personID: personID,
+                    personNameCiphertextBase64: nil,
+                    nameNeedsBackfill: false,
+                    clickID: clickID,
+                    clickNamePlaceholder: "Click",
+                    clickNameCiphertextBase64: nil,
+                    clickNameNeedsBackfill: false,
+                    clickCategory: .peer,
+                    optinState: .approved,
+                    iAdmin: false))
+            }
+        }
+        return rows
+    }
 
     /// Model `fetch_my_person_vault_wrap` (0029): the owner-private vault wrap recorded at
     /// `putContentKeyWraps`, returned as base64 (or nil when none). The real RPC is is_guardian-gated;
@@ -267,6 +357,11 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
     /// Test mutator: drop a person's vault wrap, to simulate the "vault wrap somehow absent" fallback
     /// branch (the recovery must then fall back to the home-Click group-key path).
     func clearVaultWrap(personID: UUID) { vaultWraps[personID] = nil }
+
+    /// Test mutator (#496/#507): overwrite a person's vault wrap with arbitrary base64 — e.g. a DIVERGENT
+    /// wrap (a fresh content key wrapped under the vault key) so the vault-first recovery yields a key that
+    /// does NOT open the person's embeddings, exercising the write-time validation guard.
+    func seedVaultWrap(personID: UUID, wrapBase64: String) { vaultWraps[personID] = wrapBase64 }
 
     /// Test accessor: the owner-private vault wrap stored for a person (base64). The owner
     /// can fetch their own person's vault wrap back; family-6 has no group-less roster fetch,

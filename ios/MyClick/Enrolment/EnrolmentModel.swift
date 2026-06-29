@@ -203,6 +203,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// camera queue only; its cached feathered mask is built once in init.
     private let subjectBlur = SubjectBlurCompositor()
     private let haptic = UINotificationFeedbackGenerator()
+    /// The ALWAYS-AUDIBLE shutter click fired on each banked pose (alongside the haptic), so the operator
+    /// gets an unmistakable "that one's in" confirmation by ear even with the phone on silent. Built lazily on
+    /// FIRST use from the main queue (the commit's main hop), and only ever touched there. See
+    /// `EnrolmentShutter` for why it ignores the ringer switch.
+    private var shutter: EnrolmentShutter?
 
     /// Always-on logger for enrolment engine failures (detect / embed). Errors from Vision / CoreML are
     /// engine-state errors (request failed, model unavailable) and carry no pixel or face-vector content, so
@@ -377,6 +382,36 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// single calm nudge toward the next empty slot. Keeps the live screen quiet most of the time.
     private let nudgeAfterFrames = 12
 
+    // MARK: - Re-centre beat between poses ("snap -> confirm -> re-centre -> next")
+
+    /// The per-axis frontal tolerance (in `matches()`'s transformed yaw/pitch space) for the re-centre beat:
+    /// after a pose banks, the subject is asked to "Look straight at the camera", and a face inside this
+    /// tolerance on BOTH axes reads as re-centred. A touch wider than the `.straight` capture gate's 0.12
+    /// because re-centring is a transient settle, not a precise capture pose. Tuned on device.
+    // TODO(tune-on-device): re-centre frontal tolerance — too tight and a relaxed return won't pass; too
+    // loose and the next pose is announced while the head is still half-turned. Tune with Carl on device.
+    static let recentreTolerance: Double = 0.16
+
+    /// How long a continuous frontal hold must last (seconds) during the re-centre beat before the NEXT pose
+    /// is announced. A short, calm beat: long enough that a frame passing through frontal mid-turn never
+    /// advances the sweep, short enough that a settled subject is not kept waiting. Tuned on device.
+    // TODO(tune-on-device): re-centre hold duration — the core "feel" dial for the new cadence; Carl will
+    // fine-tune on device (too long feels sluggish, too short fires on a fly-through frame).
+    static let recentreHoldSeconds: Double = 0.35
+
+    /// If the subject has NOT re-centred within this long after a pose banked, GENTLY re-prompt the
+    /// "Look straight at the camera" line (the voice's speak-once gate suppresses repeats, so a re-prompt
+    /// only re-speaks after this beat). A nudge, never a skip — the beat waits indefinitely for frontal; this
+    /// just re-asks if the subject drifted off without returning. Tuned on device.
+    // TODO(tune-on-device): re-centre re-prompt interval — how long before we re-ask for a straight look.
+    static let recentreRepromptSeconds: Double = 3.0
+
+    /// The exact on-screen + spoken prompt for the re-centre beat. Written into `nudge` while
+    /// `awaitingRecentre`, so the existing `.onChange(of: nudge)` -> `SpeechGate` seam speaks it once (and the
+    /// phrasing map in `EnrolmentSpeech` softens it for the ear). Distinct from `EnrolmentPose.straight.nudge`
+    /// ("Look straight at me") so the beat reads clearly as "re-centre" rather than "capture a straight look".
+    static let recentrePrompt = "Look straight at the camera"
+
     // MARK: - Canonical state (guarded by `lock`)
 
     private let lock = NSLock()
@@ -450,6 +485,24 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// The last active-target pose pushed to main, so the per-frame directed maintenance only hops to main
     /// (publishing `activeTargetPose` + the announce nudge) on a real change. Guarded by `lock`.
     private var lastPublishedActiveTarget: EnrolmentPose?
+
+    // MARK: Re-centre beat state (guarded by `lock`)
+
+    /// While set, the sweep is in the RE-CENTRE beat: a pose just banked and we are asking the subject to
+    /// "Look straight at the camera" before announcing the NEXT pose. nil at all other times. The harvest
+    /// loop, while this holds, does NOT arm/pulse/announce the next directed target — it instead prompts for
+    /// frontal and watches `recentreGate` until the subject has held centre, then clears this and arms the
+    /// real next target. The FIRST pose of a sweep is never gated (no re-centre before the very first look).
+    private var awaitingRecentre = false
+    /// The held-frontal decision for the re-centre beat. Reset when the beat begins and ends. Only meaningful
+    /// while `awaitingRecentre` is true.
+    private var recentreGate = RecentreGate(holdSeconds: EnrolmentModel.recentreHoldSeconds)
+    /// When the current re-centre beat began (injected `now`), for the gentle re-prompt timeout — if the
+    /// subject hasn't re-centred within `recentreRepromptSeconds`, the "look straight" line is re-asked.
+    private var recentreEnteredAt: Double = 0
+    /// Whether the "look straight" re-prompt has already been re-issued this beat, so it re-asks at most once
+    /// per beat rather than every frame past the timeout.
+    private var recentreReprompted = false
     /// The live composite capture threshold the harvest loop reads each frame. Lock-guarded because it is
     /// written from the UI (the Settings slider, mirrored via `setCaptureThreshold`) and read on the camera
     /// background queue. Seeds to the 0.5 default; the enrolment view pushes the persisted AppSettings value
@@ -1361,6 +1414,10 @@ final class EnrolmentModel: NSObject, ObservableObject {
         // its pulse must come from `activeRecaptureSlot`, never a doubled `activeTargetPose`. Clear the
         // directed publish memory so no stale active-target pulse lingers under the recapture pulse.
         lastPublishedActiveTarget = nil
+        // A redo is its own one-target flow — never gated behind a re-centre. Drop any in-progress beat.
+        awaitingRecentre = false
+        recentreGate.reset()
+        recentreReprompted = false
         lock.unlock()
         DispatchQueue.main.async {
             self.thumbnails[pose] = nil
@@ -1589,7 +1646,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
         // clock. The next frame announces + pulses the new target (or routes to review if the sweep is now
         // exhausted). Never skip mid-window: an open window means the subject is on-angle and committing.
         lock.lock()
-        if workingPhase == .harvesting, captureWindow == nil, lockHoldsAtCommit,
+        if workingPhase == .harvesting, !awaitingRecentre, captureWindow == nil, lockHoldsAtCommit,
            let stuck = activeTargetLocked(filled: Set(captures.keys)),
            nowTime - activeTargetEnteredAt >= Self.directedSkipSeconds {
             skippedThisSweep.insert(stuck)
@@ -1608,10 +1665,18 @@ final class EnrolmentModel: NSObject, ObservableObject {
         let filled = Set(captures.keys)
         let threshold = liveCaptureThreshold
         let activeWindow = captureWindow
+        // RE-CENTRE beat: while we are waiting for the subject to look straight again (after a pose banked),
+        // the beat OWNS the prompt + the active-target pulse — do NOT compute/announce the next directed
+        // target here, and do NOT open any window. The maintenance below (run after the face is tracked)
+        // watches for a held-frontal face and, only then, clears the beat and arms the real next target.
+        let inRecentre = (phaseNow == .harvesting) && awaitingRecentre
         // DIRECTED (item C): the single active target for this frame (nil when the sweep is exhausted). The
         // reconcile hops to main to publish the pulse + announce the target by voice ONLY on a real change.
-        let directedTarget = (phaseNow == .harvesting) ? activeTargetLocked(filled: filled) : nil
-        if phaseNow == .harvesting { reconcileActiveTargetLocked(directedTarget) }
+        // Suppressed during the re-centre beat (the next pose is not announced until the subject re-centres).
+        if phaseNow == .harvesting && !inRecentre {
+            let directedTarget = activeTargetLocked(filled: filled)
+            reconcileActiveTargetLocked(directedTarget)
+        }
         lock.unlock()
         guard let targets = neededTargets(for: phaseNow, filled: filled), !targets.isEmpty else {
             publishLiveScore(nil)   // review (or nothing needed): the loop does no capturing
@@ -1641,6 +1706,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
             // window cancels (fail-closed) and the grace clock governs the track, exactly like a dropout.
             _ = trackSubject(nil, at: nowTime)
             publishLiveScore(nil)
+            // During the re-centre beat, a no-face frame breaks the frontal hold (no usable face = not
+            // frontal) but keeps the beat alive — it must not advance the sweep or route to review.
+            if inRecentre {
+                lock.lock()
+                maintainRecentreLocked(frontalThisFrame: nil, filled: filled, at: nowTime)
+                lock.unlock()
+            }
             resetStreak()
             return
         }
@@ -1658,7 +1730,26 @@ final class EnrolmentModel: NSObject, ObservableObject {
         guard let face = trackSubject(candidate, at: nowTime),
               let yaw = face.yaw, let pitch = face.pitch else {
             publishLiveScore(nil)
+            // During the re-centre beat, an absent/unreadable face this frame breaks the frontal hold but
+            // keeps the beat alive (we keep waiting for a clear straight look).
+            if inRecentre {
+                lock.lock()
+                maintainRecentreLocked(frontalThisFrame: nil, filled: filled, at: nowTime)
+                lock.unlock()
+            }
             resetStreak()
+            return
+        }
+
+        // RE-CENTRE beat, with a readable pose this frame: feed the held-frontal gate. While the beat holds,
+        // the loop does NO capturing — only the maintenance runs, and once frontal is held it clears the beat
+        // and arms the next pose. Either way, return before any window logic so nothing banks during the beat.
+        if inRecentre {
+            let frontal = Self.isFrontal(yaw: yaw, pitch: pitch, cameraIsFront: cameraIsFront)
+            lock.lock()
+            maintainRecentreLocked(frontalThisFrame: frontal, filled: filled, at: nowTime)
+            lock.unlock()
+            publishLiveScore(nil)
             return
         }
 
@@ -1910,32 +2001,43 @@ final class EnrolmentModel: NSObject, ObservableObject {
         let filledNow = Set(captures.keys)
         let wasRecapturing: Bool = { if case .recapturing = workingPhase { return true } else { return false } }()
         let returnToReview = recaptureCameFromReview
-        // DIRECTED advance-on-capture (item C): a harvesting commit fills the active target, so move the
-        // cursor past the just-filled pose to the next still-empty, not-skipped pose, then ANNOUNCE the new
-        // target THE INSTANT it commits (no extra dwell — the risks-section cadence fix): `reconcileActive…`
-        // dispatches the new `activeTargetPose` (pulse) + writes `nudge = newTarget.nudge` (the voice). A
-        // `.recapturing` redo does NOT touch the directed cursor — single-slot redo is its own one-target flow
-        // governed by the `.recapturing` branch. `newDirectedTarget` is nil for a recapture commit or when the
-        // sweep just exhausted (the phase transition below routes those).
+        // DIRECTED advance-on-capture (item C) + the RE-CENTRE beat ("snap -> confirm -> re-centre -> next"):
+        // a harvesting commit fills the active target, so move the cursor past the just-filled pose to the
+        // next still-empty, not-skipped pose. But unlike before, we do NOT announce that next pose
+        // immediately. Instead we enter the RE-CENTRE beat: ask the subject to "Look straight at the camera"
+        // and WAIT (gated on a held-frontal face in the harvest loop) before the next pose is announced. The
+        // active-target pulse is cleared for the beat (no next-pose target pulses while we wait for centre).
+        //
+        // Two exceptions skip the beat: a `.recapturing` redo (its own one-target flow, governed by the
+        // `.recapturing` branch — never touches the directed cursor), and a sweep that just EXHAUSTED
+        // (`newDirectedTarget == nil` — every pose now filled/skipped), which routes straight to review below.
         var newDirectedTarget: EnrolmentPose?
+        var enteringRecentre = false
         if !wasRecapturing {
             if let idx = directedSequence.firstIndex(of: slot) {
                 activeTargetIndex = max(activeTargetIndex, idx + 1)
             }
             newDirectedTarget = activeTargetLocked(filled: filledNow)
-            // Announce/pulse the new target immediately (dispatched BEFORE the thumbnail block below, so the
-            // FIFO main-queue ordering lands `nudge = newTarget.nudge` last — not cleared to nil).
-            reconcileActiveTargetLocked(newDirectedTarget)
+            if newDirectedTarget != nil {
+                // A next pose remains: begin the re-centre beat rather than announcing it now. Clear the
+                // active-target pulse (we are not pointing at the next pose yet), arm the re-centre gate, and
+                // publish the "look straight" prompt. The harvest loop's re-centre maintenance takes it from
+                // here and arms the real next target once frontal is held.
+                enteringRecentre = true
+                beginRecentreLocked()
+            }
+            // If newDirectedTarget == nil the sweep is exhausted; the phase transition below routes to review.
         }
         lock.unlock()
 
         DispatchQueue.main.async {
             self.thumbnails[slot] = snapshot?.image
-            // Clear the just-filled look's nudge ONLY when there is no fresh directed target to announce — a
-            // harvesting advance has already published the new target's nudge above (clearing here would race
-            // it to nil), while a recapture / terminal commit wants the line quiet.
-            if newDirectedTarget == nil { self.nudge = nil }
+            // The re-centre beat publishes its OWN prompt (`beginRecentreLocked` -> the "look straight" line),
+            // so we only clear the line here when NOT entering the beat (a recapture / terminal commit wants
+            // the line quiet; clearing it under the beat would race the prompt to nil).
+            if !enteringRecentre { self.nudge = nil }
             self.haptic.notificationOccurred(.success)   // light buzz: this slot was captured
+            self.playShutter()                           // always-audible click, even on silent
         }
         // Where a commit goes next (review finding 10): all cells filled -> review, always. A finished redo
         // returns to WHERE IT CAME FROM — review when it was started there, otherwise back to open
@@ -1988,6 +2090,14 @@ final class EnrolmentModel: NSObject, ObservableObject {
         return activeTargetLocked(filled: filled)
     }
 
+    /// Whether the sweep is currently in the RE-CENTRE beat (a pose just banked; we are waiting for the
+    /// subject to look straight again before announcing the next pose). Read-only; used by the UI/tests to
+    /// know the next pose is being withheld behind the re-centre. Lock-guarded.
+    var isAwaitingRecentre: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return awaitingRecentre
+    }
+
     /// The active-target scan, with `lock` ALREADY held (the cursor-advance and skip paths call this inside
     /// their critical section). Scans `directedSequence` forward from the cursor for the first still-empty,
     /// not-skipped-this-sweep pose.
@@ -2012,6 +2122,11 @@ final class EnrolmentModel: NSObject, ObservableObject {
         skippedThisSweep.removeAll()
         activeTargetEnteredAt = now()
         lastPublishedActiveTarget = nil
+        // A fresh sweep is never mid-re-centre: clear any in-progress beat so the new sweep's first pose is
+        // announced normally (the first pose of a sweep is never gated behind a re-centre).
+        awaitingRecentre = false
+        recentreGate.reset()
+        recentreReprompted = false
     }
 
     /// Reconcile the directed active target after the harvest computed this frame's still-needed targets
@@ -2030,6 +2145,74 @@ final class EnrolmentModel: NSObject, ObservableObject {
             self.activeTargetPose = target
             if let target { self.nudge = target.nudge }
         }
+    }
+
+    // MARK: - Re-centre beat ("snap -> confirm -> re-centre -> next")
+
+    /// Begin the re-centre beat after a pose banks. MUST be called with `lock` held (the commit path calls it
+    /// inside its critical section). Arms the held-frontal gate, stamps the beat clock, drops the active-target
+    /// pulse (we are not pointing at the next pose yet), and publishes the "Look straight at the camera"
+    /// prompt — the existing `.onChange(of: nudge)` -> `SpeechGate` seam then voices it ONCE. The harvest
+    /// loop's `maintainRecentreLocked` watches each frame and arms the real next target once frontal is held.
+    private func beginRecentreLocked() {
+        awaitingRecentre = true
+        recentreGate.reset()
+        recentreEnteredAt = now()
+        recentreReprompted = false
+        // Drop the active-target pulse for the beat: no next-pose cell pulses while we wait for centre. Use
+        // the reconcile so `lastPublishedActiveTarget` stays in sync (a later arm re-publishes the real next).
+        reconcileActiveTargetLocked(nil)
+        DispatchQueue.main.async { self.nudge = Self.recentrePrompt }
+    }
+
+    /// End the re-centre beat WITHOUT holding the lock-side prompt: clear the flag and the gate. The caller
+    /// arms the next target (which republishes its pulse + nudge) immediately after. MUST be called with
+    /// `lock` held.
+    private func clearRecentreLocked() {
+        awaitingRecentre = false
+        recentreGate.reset()
+        recentreReprompted = false
+    }
+
+    /// Per-frame re-centre maintenance, run by the harvest loop while `awaitingRecentre` (item: the cadence
+    /// fix). Reads this frame's frontal decision, advances the held-frontal gate, and:
+    ///   - `.satisfied` -> clear the beat and ARM the real next directed target (its pulse + nudge land via
+    ///     `reconcileActiveTargetLocked`), so the NEXT pose is announced only now;
+    ///   - not yet -> keep waiting; past `recentreRepromptSeconds`, re-ask the "look straight" line ONCE.
+    ///
+    /// `frontalThisFrame` is nil when there is no usable, readable face this frame (no face, multiple, no
+    /// pose) — which simply doesn't count as frontal (the hold breaks), so an empty room never advances the
+    /// beat. MUST be called with `lock` held; hops to main only on a real prompt/target change.
+    private func maintainRecentreLocked(frontalThisFrame: Bool?, filled: Set<EnrolmentPose>, at nowTime: Double) {
+        let isFrontal = frontalThisFrame ?? false
+        let state = recentreGate.update(isFrontal: isFrontal, at: nowTime)
+        switch state {
+        case .satisfied:
+            clearRecentreLocked()
+            // Arm the real next target now that the subject is re-centred: its pulse + nudge are published.
+            let next = activeTargetLocked(filled: filled)
+            reconcileActiveTargetLocked(next)
+        case .holding, .waiting:
+            // Still waiting for a settled frontal hold. After the re-prompt timeout, re-ask once.
+            if !recentreReprompted, nowTime - recentreEnteredAt >= Self.recentreRepromptSeconds {
+                recentreReprompted = true
+                DispatchQueue.main.async {
+                    // Re-publish the same prompt; the SpeechGate re-speaks because the screen went quiet only
+                    // if it did — here the prompt is unchanged, so we briefly clear then re-set to force a
+                    // re-speak via the nudge onChange (a distinct nil->prompt transition).
+                    if self.nudge == Self.recentrePrompt { self.nudge = nil }
+                    self.nudge = Self.recentrePrompt
+                }
+            }
+        }
+    }
+
+    /// Play the always-audible shutter click on the main queue (built lazily on first use). Called from the
+    /// commit's main hop next to the success haptic. A no-op-safe wrapper: if the player never built, the
+    /// shutter's own `play()` is a quiet no-op and the haptic still marks the snap.
+    private func playShutter() {
+        if shutter == nil { shutter = EnrolmentShutter() }
+        shutter?.play()
     }
 
     /// A usable face that matched no needed slot: count it and, past the threshold, surface a single calm

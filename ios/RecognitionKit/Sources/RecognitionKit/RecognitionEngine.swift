@@ -16,6 +16,13 @@ public struct RecognizedFace: Sendable {
     public let isMatch: Bool
     /// nil for a stranger; the matched person's name for a recognised face.
     public let personName: String?
+    /// nil for a stranger; the matched roster person's STABLE server id (`EnrolledPerson.id` ==
+    /// `person_id`) for a recognised face. This is the REAL person identity — distinct from the per-face
+    /// review UUID the app mints downstream — and it is what the publish/distribute path keys on to resolve
+    /// each recognised child's per-Click sharing consent (a nil id is a stranger/unidentified face that the
+    /// shared-copy masker leaves obscured, fail-closed). Defaulted nil in the init so existing construction
+    /// sites and the bench are unchanged.
+    public let personID: UUID?
     public let similarity: Double
     /// True when this face was hidden because the crop/embed step could NOT run (no aligned crop, or
     /// `pipeline.embed` threw) — i.e. the embedder never produced a vector to match against, as opposed
@@ -48,10 +55,11 @@ public struct RecognizedFace: Sendable {
 
     public init(rect: CGRect, isMatch: Bool, personName: String?, similarity: Double,
                 embedFailed: Bool = false, bestPersonName: String? = nil, bestScore: Double = -1,
-                eyesAligned: Bool? = nil) {
+                eyesAligned: Bool? = nil, personID: UUID? = nil) {
         self.rect = rect
         self.isMatch = isMatch
         self.personName = personName
+        self.personID = personID
         self.similarity = similarity
         self.embedFailed = embedFailed
         self.bestPersonName = bestPersonName
@@ -335,7 +343,12 @@ public struct RecognitionEngine {
                               similarity: result.similarity,
                               bestPersonName: result.bestPerson?.name,
                               bestScore: result.bestScore,
-                              eyesAligned: aligned.eyesAligned)
+                              eyesAligned: aligned.eyesAligned,
+                              // The matched person's REAL server id, ONLY when this is a threshold-gated match
+                              // (mirrors `personName`): a stranger carries nil so the publish/distribute path
+                              // treats it as unidentified → fail-closed obscured. `result.person` is the same
+                              // `EnrolledPerson` whose `.id` is the server `person_id`.
+                              personID: result.isMatch ? result.person?.id : nil)
     }
 
     // MARK: - Orientation

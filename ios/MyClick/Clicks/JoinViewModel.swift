@@ -64,6 +64,13 @@ final class JoinViewModel: ObservableObject {
     /// The joiner's own display name to seal as the pending name, resolved lazily (so the model
     /// doesn't read settings at init). Defaults to the account's stored "Your name" (or "You").
     private let displayName: () -> String
+    /// ITEM 1: stash the link-carried Click name locally (server-blind, on-device) keyed by the joined
+    /// Click id, so the "Awaiting approval" row in the Clicks list can show the real name instead of the
+    /// opaque id-stub (`Click 6E6A`). A pending Click holds no group key, so its name ciphertext can't
+    /// decrypt — this local stash is the only path to the name before admission, and it never touched our
+    /// server (the link's `&c=` stays on-device). Injectable so a test can assert the stash without
+    /// `UserDefaults`. Defaults to `AppSettings.storePendingClickName`.
+    private let stashPendingClickName: (_ name: String, _ clickID: UUID) -> Void
 
     /// The Click name carried IN THE LINK (server-blind — never from the server, which only knows the
     /// id-stub placeholder). `nil` for an old token-only link; the preview then falls back to its
@@ -80,7 +87,10 @@ final class JoinViewModel: ObservableObject {
          api: InvitesApi = Backend.api,
          isSignedIn: @escaping () -> Bool,
          nameSealer: PendingNameSealing = Backend.crypto,
-         displayName: @escaping () -> String = JoinViewModel.storedDisplayName) {
+         displayName: @escaping () -> String = JoinViewModel.storedDisplayName,
+         stashPendingClickName: @escaping (_ name: String, _ clickID: UUID) -> Void = { name, clickID in
+             AppSettings.storePendingClickName(name, forClick: clickID)
+         }) {
         self.token = token
         self.linkClickName = clickName
         self.linkInviterName = inviterName
@@ -88,6 +98,7 @@ final class JoinViewModel: ObservableObject {
         self.isSignedIn = isSignedIn
         self.nameSealer = nameSealer
         self.displayName = displayName
+        self.stashPendingClickName = stashPendingClickName
     }
 
     /// The default display-name resolver used when no caller supplies one — the project's "never a
@@ -117,7 +128,15 @@ final class JoinViewModel: ObservableObject {
         guard case .preview(let row) = state else { return }
         state = .joining
         do {
-            _ = try await api.joinClick(inviteToken: token)
+            let joinedClickID = try await api.joinClick(inviteToken: token)
+            // ITEM 1: stash the link-carried Click name locally, keyed by the joined Click id, so the
+            // "Awaiting approval" row in the Clicks list shows the real name (not the opaque id-stub).
+            // Server-blind — the name came from the invite link's `&c=`, never from our server, and a
+            // pending Click holds no group key to decrypt the canonical name. Only stash when the link
+            // actually carried a name (an old token-only link leaves it nil → the row keeps the stub).
+            if let linkClickName, !linkClickName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                stashPendingClickName(linkClickName, joinedClickID)
+            }
             // Server-blind pending name (§3.3): seal own name under the inviter's identity pubkey and
             // store it, so the admin sees who's waiting. BEST-EFFORT — the join already succeeded, so
             // a failure here must not fail the join (it just leaves the pending name unset).

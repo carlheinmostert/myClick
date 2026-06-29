@@ -15,6 +15,10 @@ protocol ClickMembersApi: Sendable {
     func listClickMembers(clickID: UUID) async throws -> [ClickMemberRow]
     func setAdmin(clickID: UUID, accountID: UUID, isAdmin: Bool) async throws
     func removeMember(clickID: UUID, accountID: UUID) async throws
+    /// Set the CALLER's OWN per-Click receive scope (`set_receive_scope`, migration 0052). Caller-scoped
+    /// and member-gated server-side; the RPC rejects `all` for an ordinary member of a school Click. The
+    /// member-list surface uses it to change the viewer's own receive preference inline.
+    func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws
 }
 
 extension ApiClient: ClickMembersApi {}
@@ -72,6 +76,11 @@ final class ClickMembersModel: ObservableObject {
         /// True for the viewer's OWN row — the UI labels it "(you)" and never offers the viewer a
         /// control to revoke their own admin (avoids locking yourself out of a Click you administer).
         let isSelf: Bool
+        /// This member's durable per-Click receive scope (`membership.receive_scope`, migration 0052):
+        /// off / mine / all. On the viewer's OWN row it's editable (a segmented picker bound to
+        /// `setReceiveScope`); on another member's row an admin viewer sees it read-only. Mutable so the
+        /// optimistic local update flips it before the write confirms.
+        var receiveScope: ReceiveScope
 
         var id: UUID { accountID }
 
@@ -96,6 +105,12 @@ final class ClickMembersModel: ObservableObject {
     @Published private(set) var changing: UUID?
     /// A failed admin change fails loud here — surfaced as an alert by the view, cleared on dismiss.
     @Published var changeFailure: String?
+    /// True while the viewer's OWN receive-scope write is in flight (the picker disables to avoid a race).
+    /// One at a time, mirroring `changing` for the admin toggle.
+    @Published private(set) var changingScope: Bool = false
+    /// A failed receive-scope change fails loud here — surfaced as an alert by the view, cleared on
+    /// dismiss. The optimistic local flip is reverted before this is set.
+    @Published var scopeFailure: String?
     /// The account currently being removed (its row shows a spinner + disables its control), or `nil`
     /// when no removal is in flight. One at a time keeps the flip → rotate ordering simple.
     @Published private(set) var removing: UUID?
@@ -149,7 +164,8 @@ final class ClickMembersModel: ObservableObject {
                                       isAdmin: row.isAdmin,
                                       canCapture: row.canCapture,
                                       name: name,
-                                      isSelf: row.accountID == selfAccountID))
+                                      isSelf: row.accountID == selfAccountID,
+                                      receiveScope: row.receiveScope))
             }
             state = .loaded(Self.sorted(members))
         } catch {
@@ -173,7 +189,7 @@ final class ClickMembersModel: ObservableObject {
                let idx = members.firstIndex(where: { $0.accountID == accountID }) {
                 let m = members[idx]
                 members[idx] = Member(accountID: m.accountID, isAdmin: newValue, canCapture: m.canCapture,
-                                      name: m.name, isSelf: m.isSelf)
+                                      name: m.name, isSelf: m.isSelf, receiveScope: m.receiveScope)
                 state = .loaded(Self.sorted(members))
             }
             Haptics.tap()
@@ -181,6 +197,38 @@ final class ClickMembersModel: ObservableObject {
             changeFailure = newValue
                 ? "Couldn't make them an admin right now. Try again in a moment."
                 : "Couldn't remove their admin rights right now. Try again in a moment."
+        }
+    }
+
+    /// Set the VIEWER's OWN receive scope (`set_receive_scope`, caller-scoped, migration 0052). Optimistic
+    /// local flip + fail-loud revert, mirroring `setAdmin`'s one-at-a-time pattern: we flip the viewer's
+    /// own `Member.receiveScope` immediately so the picker responds, then write; on failure we revert to
+    /// the prior value and surface a message (never a silent fallback). Only the viewer's own row carries
+    /// an editable picker, so this targets `selfAccountID`.
+    func setReceiveScope(_ newScope: ReceiveScope) async {
+        guard let selfAccountID else { return }            // no self row → nothing to set
+        guard changingScope == false else { return }       // one scope change at a time
+        guard case .loaded(var members) = state,
+              let idx = members.firstIndex(where: { $0.accountID == selfAccountID }) else { return }
+        let prior = members[idx].receiveScope
+        guard newScope != prior else { return }            // no-op
+        changingScope = true
+        defer { changingScope = false }
+        // Optimistic local flip so the segmented picker moves at once.
+        members[idx].receiveScope = newScope
+        state = .loaded(members)
+        do {
+            try await api.setReceiveScope(clickID: clickID, scope: newScope)
+            Haptics.tap()
+        } catch {
+            // Revert the optimistic flip to the prior value and say so (the server rejected it — e.g.
+            // `all` for an ordinary member of a school Click, or a transient failure).
+            if case .loaded(var reverted) = state,
+               let ridx = reverted.firstIndex(where: { $0.accountID == selfAccountID }) {
+                reverted[ridx].receiveScope = prior
+                state = .loaded(reverted)
+            }
+            scopeFailure = "Couldn't change what you receive here right now. Try again in a moment."
         }
     }
 

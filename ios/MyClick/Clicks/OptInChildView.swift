@@ -3,15 +3,16 @@ import RecognitionKit
 
 /// THE CROSS-CLICK OPT-IN SHEET — a guardian brings one of their already-enrolled children into a
 /// Click they're a member of (PROTOCOL.md §6.3). This is the privacy core of "sharing a child into a
-/// Click": after this lands AND a Click admin approves, the child's face becomes recognisable to every
-/// member of that Click. The copy is HONEST about exactly that, and about the forward-only limit of
-/// opting back out.
+/// Click": after this lands, the child's face becomes recognisable to every member of that Click —
+/// IMMEDIATELY (migration 0053 / ADR-0018: the guardian's opt-in is authoritative, no admin pre-
+/// approval). The copy is HONEST about exactly that, and about the forward-only limit of opting back out.
 ///
 /// The flow: pick a child (defaults to the first — no blank selection to fill in), read the consent
 /// copy while a ~5s read-back gate fills, then Accept (enabled only once the gate completes). Changing
 /// the selected child RESETS the gate (you're consenting to a different child now). Accept runs the
-/// orchestration in `OptInChildModel`: recover the child's content key, opt them in (PENDING), wrap it
-/// under the target Click's key — and DELIBERATELY does NOT approve (a different admin approves later).
+/// orchestration in `OptInChildModel`: recover the child's content key, wrap it under the target Click's
+/// key, opt them in (which lands APPROVED immediately). An admin curates afterwards by REMOVAL, never by
+/// approval.
 ///
 /// Monochrome throughout (state via words/weight, never colour); works in both orientations (a plain
 /// scrolling form + a horizontal read-back bar, nothing edge-anchored to re-resolve). Fail-loud — a
@@ -22,8 +23,15 @@ struct OptInChildView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(model: OptInChildModel) {
+    /// Fired ONCE the moment the opt-in lands (`model.didOptIn` flips true) — NOT on cancel, and NOT for
+    /// the co-guardian request (a different queue). The host (the two-toggle Recognised-people screen)
+    /// uses it to reload the roster immediately, so the now-recognised child shows with switch 1 ON without
+    /// leaving and re-entering the Click detail screen. Defaults to a no-op.
+    private let onOptedIn: () -> Void
+
+    init(model: OptInChildModel, onOptedIn: @escaping () -> Void = {}) {
         _model = StateObject(wrappedValue: model)
+        self.onOptedIn = onOptedIn
         // The gate reads the live `accessibilityReduceMotion` on each `start(reduceMotion:)` below
         // (the environment isn't available here in `init`), so the initial value is irrelevant.
         _gate = StateObject(wrappedValue: ConsentReadBackGate())
@@ -54,6 +62,13 @@ struct OptInChildView: View {
         }
         // Start the read-back when the sheet appears (for the default selection).
         .task { gate.start(reduceMotion: reduceMotion) }
+        // SUCCESS SIGNAL: the moment the opt-in lands (and the child is recognised immediately), tell the
+        // host so it can reload its roster right away — the now-recognised child then reads switch-1 ON
+        // without leaving and re-entering the Click. Fires on success only — a cancel never sets
+        // `didOptIn`, so it never triggers a needless reload. `didOptIn` only ever goes false→true here.
+        .onChange(of: model.didOptIn) { _, didOptIn in
+            if didOptIn { onOptedIn() }
+        }
         // Changing the selected child RESETS the gate — the read-back they were partway through was
         // for the OLD child; they must read THIS one before Accept unlocks again (the house rule).
         // It also clears any duplicate nudge / override: those were for the OLD child (#339).
@@ -92,6 +107,7 @@ struct OptInChildView: View {
                 Text("One of your people you've enrolled. You stay their steward — this doesn't hand them over.")
                     .font(.caption)
             }
+            .cardSurface()
 
             // WHAT THIS MEANS — the honest consent copy. This is the load-bearing truth-telling.
             Section {
@@ -104,16 +120,19 @@ struct OptInChildView: View {
             } header: {
                 Text("What this means")
             }
+            .cardSurface()
 
             // THE READ-BACK GATE — Accept unlocks only once this fills.
             Section {
                 ConsentReadBackBar(gate: gate)
                 acceptButton
             } footer: {
-                Text("An admin of \(model.targetClickName) approves before \(selectedName) is recognised — bringing them in asks; it doesn't switch recognition on by itself.")
+                Text("\(selectedName) is recognised in \(model.targetClickName) straight away — there's no waiting on anyone. If you change your mind, you can switch it back off.")
                     .font(.caption)
             }
+            .cardSurface()
         }
+        .translucentCardList()
     }
 
     /// One honest consent line: a headline truth + a plain-English expansion. Monochrome — a small
@@ -127,7 +146,9 @@ struct OptInChildView: View {
     }
 
     /// Accept — DISABLED until the read-back gate completes, and while the opt-in is in flight. The one
-    /// prominent action; accent-independent (primary fill) so it reads in both schemes and under a rig.
+    /// prominent action; the app's BLUE action accent (house rule: blue = actions) so it reads as a solid
+    /// blue fill with a white label in both schemes — `.primary` would be a white-on-white invisible button
+    /// in dark mode.
     @ViewBuilder private var acceptButton: some View {
         Button {
             Task { await model.optInSelectedChild() }
@@ -139,9 +160,10 @@ struct OptInChildView: View {
             }
             .frame(maxWidth: .infinity)
         }
-        .buttonStyle(.borderedProminent)
-        .tint(.primary)
-        .controlSize(.large)
+        // Static accent fill (NOT `.borderedProminent`): the card screens repaint the live camera frame as
+        // their backdrop every frame, and the system prominent material re-animates its fill on each repaint
+        // = a blue FLICKER. A plain fill stays steady. See `StableProminentButtonStyle`.
+        .buttonStyle(StableProminentButtonStyle())
         .disabled(!gate.isAccepted || model.isWorking)
         .accessibilityIdentifier("optin.accept")
         .accessibilityHint(gate.isAccepted ? "" : "Available once the reading time finishes")
@@ -154,10 +176,10 @@ struct OptInChildView: View {
             Image(systemName: "checkmark.circle")
                 .font(.system(size: 44, weight: .regular))
                 .foregroundStyle(.primary)
-            Text("\(selectedName) is on their way into \(model.targetClickName).")
+            Text("\(selectedName) is recognised in \(model.targetClickName).")
                 .font(.title3.weight(.semibold))
                 .multilineTextAlignment(.center)
-            Text("An admin of \(model.targetClickName) needs to approve before \(selectedName) is recognised. Until then nothing's changed — they're not yet visible to anyone's camera.")
+            Text("Members' cameras will keep \(selectedName) clear from now on instead of blurring them. You can switch this back off any time — it's forward-only, so it won't reach photos already taken.")
                 .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -199,9 +221,8 @@ struct OptInChildView: View {
                     }
                     .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.primary)
-                .controlSize(.large)
+                // Static accent fill — see `StableProminentButtonStyle` (no live-backdrop flicker).
+                .buttonStyle(StableProminentButtonStyle())
                 .disabled(model.isWorking)
                 .accessibilityIdentifier("optin.coguardian.join")
 

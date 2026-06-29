@@ -18,9 +18,18 @@ struct GroupKeyVersionRef: Equatable {
 }
 
 /// The result of distributing or rotating: the new version row's id and its integer stamp.
+///
+/// `newGroupKey` carries the GroupKey material the operation established (create) or freshly minted
+/// (rotate), so a caller can escrow it under the account's vault key (ADR-0019 Option B) without the
+/// service having to load it again. It is OPTIONAL and defaults to `nil` purely for source
+/// compatibility — every existing caller that only reads `versionID`/`version` is unaffected, and a
+/// test double that fabricates a result need not supply a key. The two real producers
+/// (`createAndDistribute`, `rotate`) DO populate it.
 struct DistributedGroupKey: Equatable {
     let versionID: UUID
     let version: Int
+    /// The group-key material this operation established/minted, for vault escrow (ADR-0019 Option B).
+    var newGroupKey: GroupKey? = nil
 }
 
 /// The per-Click group-key ratchet — the composition root for the three roles (PROTOCOL.md
@@ -80,7 +89,7 @@ struct GroupKeyService {
         }
         let versionID = try await storagePort.distributeGroupKey(
             clickID: clickID, version: version, memberWraps: wraps)
-        return DistributedGroupKey(versionID: versionID, version: version)
+        return DistributedGroupKey(versionID: versionID, version: version, newGroupKey: groupKey)
     }
 
     // MARK: - Admin: admit a new member → distribute the CURRENT key (§6.2)
@@ -208,6 +217,14 @@ struct GroupKeyService {
             } catch {
                 Self.log.error(
                     "Group-key unwrap failed for version \(row.version, privacy: .public); skipping (fail-closed). wrapBytes=\(row.wrappedGroupKey.count, privacy: .public) error=\(String(describing: error), privacy: .public)")
+                #if DEBUG || MYCLICK_DEVELOPER
+                // Share-diag (#503): the identity unwrap of a group-key wrap failed — the device cannot
+                // recover this version at all (no held key to fingerprint, no witness here). Records the
+                // bare signature so a device read sees WHICH version the device could not unwrap.
+                ShareDiagnostic.record(
+                    clickID: clickID, reason: "fetchHeldGroupKeys.unwrapFailed",
+                    heldKey: nil, heldVersion: row.version, witnessContentWrap: nil)
+                #endif
                 continue
             }
             held[row.groupKeyVersionID] = GroupKeyVersionRef(
@@ -222,11 +239,27 @@ struct GroupKeyService {
     /// (§7.3). For each roster row, the held group key of the row's version unwraps the
     /// person's content key, which decrypts the embedding. Rows whose version this member
     /// does not hold are skipped — a removed member, holding only a dead version, decrypts
-    /// nothing (§9.1). Returns personID → its plaintext templates (in slot order).
+    /// nothing (§9.1). Returns `personID → its plaintext templates` (in slot order), plus the
+    /// fail-loud `undecryptablePersonIDs` set (#457).
+    ///
+    /// ## Fail-loud on a silently-undecryptable enrolment (#457)
+    ///
+    /// The recognition behaviour is UNCHANGED — good faces still decrypt, and a person whose
+    /// version this member does not hold still decrypts to nothing (the legitimate fail-closed
+    /// "not distributed to me"). What is ADDED is detection of the dangerous middle case: a person
+    /// for whom this device HELD the group-key version (so it SHOULD have been able to decrypt) yet
+    /// EVERY one of their slots failed the content-key unwrap or the embedding open — an orphaned or
+    /// corrupt enrolment. That person used to just vanish from the roster (a `try?` + `continue` per
+    /// row) and be treated as a stranger in the photographer's own photos, with no signal anywhere;
+    /// a real 2026-06-25 incident took a custom diagnostic to find. We now collect those person ids
+    /// and log loudly. The CRITICAL line is `attempted` vs the missing-version case: a row whose
+    /// version is NOT held is the legitimate case and never enters `attempted`, so it can never be
+    /// flagged. A person with SOME slots decrypted is a partial success — present in `roster`, never
+    /// undecryptable.
     ///
     /// > The caller owns the §7.3 zeroing of the returned plaintext at session end — this
     /// > service hands back the decrypted roster; it does not retain it.
-    func decryptRoster(clickID: UUID, identity: IdentityKey) async throws -> [UUID: [Data]] {
+    func decryptRoster(clickID: UUID, identity: IdentityKey) async throws -> DecryptedRoster {
         let held = try await fetchHeldGroupKeys(clickID: clickID, identity: identity)
         let rows = try await storagePort.fetchRosterCiphertext(clickID: clickID)
 
@@ -240,11 +273,19 @@ struct GroupKeyService {
         var contentKeyCache: [ContentKeyCacheKey: SymmetricKey] = [:]
         // (person, templateIndex) -> (versionUsed, plaintext) — keep the highest version seen.
         var bestSlot: [SlotKey: (version: Int, plaintext: Data)] = [:]
+        // FAIL-LOUD detection (#457): the persons for whom we held at least one row's version — so we
+        // SHOULD be able to decrypt them. The "not distributed to me" (version not held) case is
+        // deliberately NOT recorded here, so it can never be mistaken for an undecryptable enrolment.
+        var attempted: Set<UUID> = []
 
         for row in rows {
             guard let versionRef = held[row.groupKeyVersionID] else {
-                continue   // this member does not hold the row's version → cannot decrypt it
+                continue   // this member does not hold the row's version → cannot decrypt it (legit)
             }
+            // We hold this row's version, so this person is one we SHOULD be able to decrypt. Record
+            // the attempt BEFORE the unwrap/open: a person who ends up with no decrypted slot despite
+            // being attempted is the undecryptable (orphaned/corrupt) case (#457).
+            attempted.insert(row.personID)
             let slotKey = SlotKey(personID: row.personID, templateIndex: row.templateIndex)
             // Skip a row we already covered with a newer (or equal) version.
             if let existing = bestSlot[slotKey], existing.version >= versionRef.version { continue }
@@ -275,7 +316,54 @@ struct GroupKeyService {
         for (personID, slots) in rosterSlots {
             roster[personID] = slots.sorted { $0.index < $1.index }.map(\.plaintext)
         }
-        return roster
+
+        // FAIL-LOUD (#457): a person we ATTEMPTED (held the version for) but who ended with NO
+        // decrypted slot = held the group key yet the content-key/embedding would not open. Partial
+        // success (≥1 slot in `roster`) is NOT flagged. A version not held was never attempted.
+        let succeeded = Set(roster.keys)   // a key exists here only with ≥1 non-empty decrypted slot
+        let undecryptable = attempted.subtracting(succeeded)
+        if !undecryptable.isEmpty {
+            // Privacy: UUIDs + count only — never key, wrap, or template bytes. The ids let an
+            // on-device read pinpoint WHICH enrolments to re-enrol; the count drives the banner.
+            Self.log.error(
+                "Undecryptable enrolment(s) in Click \(clickID, privacy: .public): \(undecryptable.count, privacy: .public) person(s) \(undecryptable.map(\.uuidString).sorted().joined(separator: ","), privacy: .public) — held the group key but content-key/embedding would not open — orphaned/corrupt enrolment, fail-loud (#457)")
+            #if DEBUG || MYCLICK_DEVELOPER
+            // Share-diag (#503): we DO hold a version for these persons yet their content won't open.
+            // Record the held key for one affected person's version + that person's content wrap as the
+            // witness, so the device read shows whether the held-key fingerprint actually opens the content.
+            if let person = undecryptable.first,
+               let row = rows.first(where: { $0.personID == person && held[$0.groupKeyVersionID] != nil }),
+               let versionRef = held[row.groupKeyVersionID] {
+                ShareDiagnostic.record(
+                    clickID: clickID, reason: "decryptRoster.undecryptablePerson",
+                    heldKey: versionRef.key.symmetricKey, heldVersion: versionRef.version,
+                    witnessContentWrap: row.wrappedContentKey)
+            }
+            #endif
+        }
+
+        // FAIL-LOUD (ADR-0019 Option D, #495): the WHOLE-CLICK orphan signature — this Click HAS
+        // opted-in roster rows but this device holds NO group-key version for it (`held` is empty),
+        // so EVERY row fails the version lookup and the Click vanishes entirely, otherwise looking
+        // identical to "nobody opted in." This is the classic lost-device-identity-key symptom. It is
+        // DISTINCT from #457's per-person miss (where we DO hold the key but a template won't open).
+        // We do NOT flag the legitimate cases: an empty roster (no rows → nobody opted in), or "I hold
+        // an older version but not THIS row's version" (that is the per-row `held[...]` miss handled
+        // above and left as-is). Privacy-safe log: clickID + row count only — never key/template bytes.
+        let groupKeyUnavailable = held.isEmpty && !rows.isEmpty
+        if groupKeyUnavailable {
+            Self.log.error(
+                "Group key UNAVAILABLE for Click \(clickID, privacy: .public): \(rows.count, privacy: .public) opted-in row(s) on the wire but this device holds NO group-key version for it — its people won't be recognised here until it is re-keyed (re-join / admin re-admit). Fail-loud (ADR-0019 Option D, #495)")
+            #if DEBUG || MYCLICK_DEVELOPER
+            // Share-diag (#503): the device holds NO key for a Click that HAS roster rows — record the
+            // orphan signature (held key nil) plus a witness wrap so a device read can compare across phones.
+            ShareDiagnostic.record(
+                clickID: clickID, reason: "decryptRoster.groupKeyUnavailable",
+                heldKey: nil, heldVersion: nil, witnessContentWrap: rows.first?.wrappedContentKey)
+            #endif
+        }
+        return DecryptedRoster(roster: roster, undecryptablePersonIDs: undecryptable,
+                               groupKeyUnavailable: groupKeyUnavailable)
     }
 
     // MARK: - Guardian: recover an opted-in person's content key from a Click's roster (§6.3)
@@ -488,7 +576,10 @@ struct GroupKeyService {
             rewrappedContentKeys: rewrapped,
             nameReseals: GroupNameReSeals(clickNameCiphertext: reSealedClickName, members: reSealedMembers),
             removedAccountID: removedAccountID)
-        return DistributedGroupKey(versionID: versionID, version: newVersion)
+        // Thread the freshly-minted key out so the caller can escrow it under the vault key (ADR-0019
+        // Option B): without this, an escrow-on-rotation would back up a stale version and recovery
+        // would re-wrap the wrong (superseded) key.
+        return DistributedGroupKey(versionID: versionID, version: newVersion, newGroupKey: newKey)
     }
 
     private struct ContentKeyCacheKey: Hashable {

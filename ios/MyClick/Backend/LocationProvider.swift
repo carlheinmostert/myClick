@@ -27,6 +27,16 @@ protocol LocationResolving: Sendable {
     /// union uses this to tell "location is OFF" (an honest banner) apart from "on, but no fix yet."
     var isAuthorized: Bool { get }
 
+    /// Whether the user has switched iOS "Precise Location" OFF for this app
+    /// (`accuracyAuthorization == .reducedAccuracy`). A reduced fix is ~kilometre-scale and can
+    /// NEVER land inside a house-sized geofence, so a premises-gated Click would always fail-closed
+    /// out — but for a DIFFERENT reason than "you're physically elsewhere." The union reads this to
+    /// surface the honest "Precise Location is off — your places can't be matched" banner instead of
+    /// the generic out-of-premises copy. The conformer requests one-off full accuracy when it can
+    /// (`requestTemporaryFullAccuracyAuthorization`); this stays `true` only if the user declines that too.
+    /// Defaulted `false` for test doubles that don't model accuracy (they seed a coordinate directly).
+    var hasReducedAccuracy: Bool { get }
+
     /// Request *When In Use* authorization — but ONLY when a premises-gated Click exists. Pass
     /// `false` (no entitled Click has premises) and this is a NO-OP, so the all-unrestricted user is
     /// never prompted. Idempotent: a repeat call once decided is a no-op.
@@ -45,6 +55,22 @@ protocol LocationResolving: Sendable {
     /// coordinate never leaves the device. `nil` is fail-closed: premises-gated Clicks do not
     /// contribute without a proven fix.
     func currentCoordinate() -> GeoCoordinate?
+
+    /// The missing edge from the location feed back to the recognition union (#455): a hook the
+    /// camera sets so a fresh fix RE-COMPUTES the premises-scoped union. On a cold camera open the
+    /// union resolves while `currentCoordinate()` is still `nil` (fail-closed `.outOfPremises`); the
+    /// first fix lands ~1s later, and without this hook NOTHING re-scopes, so an inside-polygon Click
+    /// stays "outside the fence" forever. The conformer invokes this on the MAIN actor after storing a
+    /// new fix (coalesced — see `CoreLocationProvider`). It NEVER carries the coordinate value (the
+    /// value never leaves the device, spec §5.3): it is a bare "re-scope now" signal. Set when the
+    /// camera arms location, cleared (`nil`) when it stops.
+    var onCoordinateUpdate: (@Sendable () -> Void)? { get set }
+}
+
+extension LocationResolving {
+    /// Test doubles seed a coordinate directly and don't model iOS accuracy authorization, so the
+    /// reduced-accuracy signal defaults OFF. The production `CoreLocationProvider` overrides it.
+    var hasReducedAccuracy: Bool { false }
 }
 
 /// The production `LocationResolving`: a thin wrapper over `CLLocationManager`, foreground-only,
@@ -61,6 +87,21 @@ final class CoreLocationProvider: NSObject, LocationResolving, @unchecked Sendab
     private var lastCoordinate: GeoCoordinate?
     private var didRequestAuthorization = false
     private var isUpdating = false
+
+    /// The recompute-on-fix hook (#455). Lock-guarded like the held fix: the camera sets it from the
+    /// main actor, the delegate reads it on the location run loop. Never carries the coordinate value.
+    private var coordinateUpdateHook: (@Sendable () -> Void)?
+    /// Coalescing state for the recompute hook so a stream of coarse fixes does not spam `refreshRoster()`.
+    /// We fire on the FIRST fix after arming, then throttle: only when the coordinate has moved MATERIALLY
+    /// since the last notify, or at most once every `notifyThrottle` seconds. `nil` until the first fix.
+    private var lastNotifiedCoordinate: GeoCoordinate?
+    private var lastNotifiedAt: Date?
+    /// At most one recompute per this interval (coalesces a burst of fixes that haven't moved much).
+    private static let notifyThrottle: TimeInterval = 3
+    /// "Moved materially" bar, in degrees — ~hundreds of metres, matching the coarse `kCLLocationAccuracyHundredMeters`
+    /// fix. A jitter below this within the throttle window does not re-fire (a stationary photographer
+    /// re-scopes once, not on every coarse sample).
+    private static let materialMoveDegrees = 0.001
     /// Whether the recognition surface has ASKED to be updating (the camera is the active surface). Set
     /// by `startUpdating`, cleared by `stopUpdating`. Distinct from `isUpdating` (whether the manager is
     /// actually sampling) so that a `startUpdating` that arrived while authorization was still
@@ -76,9 +117,13 @@ final class CoreLocationProvider: NSObject, LocationResolving, @unchecked Sendab
         self.manager = CLLocationManager()
         super.init()
         manager.delegate = self
-        // Coarse is enough — we test polygon membership, not navigation. Lower accuracy is also
-        // lighter on battery and faster to a first fix.
-        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        // ~10m, NOT ~100m. We test membership of a HOUSE-sized polygon (the starter premises is
+        // 150m/side and admins shrink it tighter), so a ~100m fix routinely lands outside the fence
+        // even when the device is physically inside — the point-in-polygon test then fail-closes to
+        // out-of-premises and recognition never engages (issue #455). Ten-metre accuracy is the
+        // right granularity for geofences this size. Sampling is foreground- and camera-active-only,
+        // so the extra precision costs battery only while the camera is the active premises surface.
+        manager.desiredAccuracy = kCLLocationAccuracyNearestTenMeters
     }
 
     var isAuthorized: Bool {
@@ -86,6 +131,14 @@ final class CoreLocationProvider: NSObject, LocationResolving, @unchecked Sendab
         case .authorizedWhenInUse, .authorizedAlways: return true
         default: return false
         }
+    }
+
+    /// `true` when iOS "Precise Location" is OFF for this app (`reducedAccuracy`). A reduced fix is
+    /// ~kilometre-scale and can never match a house-sized geofence, so the union surfaces a distinct
+    /// honest banner rather than the generic out-of-premises copy. We try `requestTemporaryFullAccuracyAuthorization`
+    /// in `startUpdating`; this stays `true` only if that one-off grant is declined or still pending.
+    var hasReducedAccuracy: Bool {
+        manager.accuracyAuthorization == .reducedAccuracy
     }
 
     func requestAuthorizationIfNeeded(hasPremisesGatedClick: Bool) {
@@ -109,6 +162,33 @@ final class CoreLocationProvider: NSObject, LocationResolving, @unchecked Sendab
         isUpdating = true
         manager.startUpdatingLocation()
         Self.log.info("location updates started (foreground, camera-active)")
+        // Premises matching needs a fix tight enough for a house-sized geofence. If the user has
+        // Precise Location OFF (reducedAccuracy), a one-off full-accuracy grant is the only way the
+        // point-in-polygon test can ever succeed — request it now, scoped to the "PremisesRecognition"
+        // purpose string (Info.plist NSLocationTemporaryUsageDescriptionDictionary). iOS shows the
+        // prompt once; if the user declines, `hasReducedAccuracy` stays true and the union surfaces the
+        // honest "Precise Location is off" banner. No coordinate is involved in this request.
+        requestTemporaryFullAccuracyIfReduced()
+    }
+
+    /// Ask iOS for a one-off FULL-accuracy fix when the user has Precise Location off — the only path
+    /// by which premises matching can succeed in that case. A no-op when accuracy is already full. The
+    /// purpose key matches the Info.plist `NSLocationTemporaryUsageDescriptionDictionary` entry; iOS
+    /// presents the purpose string and remembers the decision. Lifecycle-only logging — no coordinate.
+    private func requestTemporaryFullAccuracyIfReduced() {
+        guard manager.accuracyAuthorization == .reducedAccuracy else { return }
+        Self.log.info("requesting temporary full accuracy for premises matching")
+        // Completion is lifecycle-only: it never carries a coordinate, just whether the one-off grant
+        // resolved. A granted full-accuracy authorization flips `accuracyAuthorization`, which fires
+        // `locationManagerDidChangeAuthorization` — already wired to (re)start sampling — so the next
+        // refresh re-scopes with a tight fix. A decline leaves `hasReducedAccuracy` true (honest banner).
+        manager.requestTemporaryFullAccuracyAuthorization(withPurposeKey: "PremisesRecognition") { error in
+            if let error {
+                Self.log.error("temporary full accuracy request failed: \(error.localizedDescription, privacy: .public)")
+            } else {
+                Self.log.info("temporary full accuracy request resolved")
+            }
+        }
     }
 
     func stopUpdating() {
@@ -118,14 +198,24 @@ final class CoreLocationProvider: NSObject, LocationResolving, @unchecked Sendab
         guard isUpdating else { return }
         isUpdating = false
         manager.stopUpdatingLocation()
-        // Drop the held fix the instant we stop — nothing lingers after the recognition session.
-        os_unfair_lock_lock(&lock); lastCoordinate = nil; os_unfair_lock_unlock(&lock)
+        // Drop the held fix the instant we stop — nothing lingers after the recognition session. Reset
+        // the coalescing state too, so re-arming fires the recompute hook on its FIRST fix again (#455).
+        os_unfair_lock_lock(&lock)
+        lastCoordinate = nil
+        lastNotifiedCoordinate = nil
+        lastNotifiedAt = nil
+        os_unfair_lock_unlock(&lock)
         Self.log.info("location updates stopped; held fix cleared")
     }
 
     func currentCoordinate() -> GeoCoordinate? {
         os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }
         return lastCoordinate
+    }
+
+    var onCoordinateUpdate: (@Sendable () -> Void)? {
+        get { os_unfair_lock_lock(&lock); defer { os_unfair_lock_unlock(&lock) }; return coordinateUpdateHook }
+        set { os_unfair_lock_lock(&lock); coordinateUpdateHook = newValue; os_unfair_lock_unlock(&lock) }
     }
 }
 
@@ -134,9 +224,37 @@ extension CoreLocationProvider: CLLocationManagerDelegate {
         guard let fix = locations.last else { return }
         let coordinate = GeoCoordinate(longitude: fix.coordinate.longitude,
                                        latitude: fix.coordinate.latitude)
-        os_unfair_lock_lock(&lock); lastCoordinate = coordinate; os_unfair_lock_unlock(&lock)
+        let now = Date()
+        // Store the new fix and decide — UNDER THE LOCK — whether this fix should re-scope the union
+        // (#455). Coalesce so a stream of coarse fixes can't spam `refreshRoster()`: fire on the FIRST
+        // fix after arming, then only when the coordinate has moved materially OR the throttle window
+        // has elapsed. The decision (a bare bool + the captured hook) is made here; the hook is invoked
+        // AFTER releasing the lock so we never call out under it.
+        os_unfair_lock_lock(&lock)
+        lastCoordinate = coordinate
+        let hook = coordinateUpdateHook
+        let firstFix = lastNotifiedCoordinate == nil
+        let movedMaterially: Bool = {
+            guard let last = lastNotifiedCoordinate else { return true }
+            return abs(coordinate.latitude - last.latitude) >= Self.materialMoveDegrees
+                || abs(coordinate.longitude - last.longitude) >= Self.materialMoveDegrees
+        }()
+        let throttleElapsed: Bool = {
+            guard let at = lastNotifiedAt else { return true }
+            return now.timeIntervalSince(at) >= Self.notifyThrottle
+        }()
+        let shouldNotify = hook != nil && (firstFix || movedMaterially || throttleElapsed)
+        if shouldNotify {
+            lastNotifiedCoordinate = coordinate
+            lastNotifiedAt = now
+        }
+        os_unfair_lock_unlock(&lock)
         // NEVER log the coordinate value (spec §5.3) — only that a fix arrived.
         Self.log.debug("coarse location fix updated")
+        // The recompute edge: a bare "re-scope now" signal on the main actor, no coordinate value carried.
+        if shouldNotify, let hook {
+            DispatchQueue.main.async { hook() }
+        }
     }
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
