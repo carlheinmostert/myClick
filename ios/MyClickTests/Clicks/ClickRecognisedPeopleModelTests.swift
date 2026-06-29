@@ -256,6 +256,46 @@ final class ClickRecognisedPeopleModelTests: XCTestCase {
                        "the admin's Others list is the roster minus the people they guard")
     }
 
+    /// ITEM 5 — the "Shared With You" composition the recognised-people screen now renders for EVERYONE
+    /// (not just admins). The view builds that section from `othersRecognisedHere` (the recognised people
+    /// the viewer does NOT guard) + `displayName` for each (decrypted on-device). This pins that the model
+    /// supplies exactly that set with resolvable names, and excludes the viewer's own guarded people (who
+    /// belong in "Your People"), so a 400-person school Click's external faces are all available to page.
+    func test_sharedWithYou_composition_externalRecognisedSetWithNames() async {
+        let api = FakeRecognisedPeopleApi()
+        let mine = row("Mila")          // the viewer guards this one → "Your People", NOT shared
+        let theo = row("Theo")          // someone else's child recognised here → "Shared With You"
+        let ada = row("Ada")            // another external child → "Shared With You"
+        api.people = .success([mine, theo, ada])
+        let m = model(api: api, guarded: [mine.personID])
+        await m.load()
+
+        // The external set excludes the guarded child and includes both others.
+        XCTAssertEqual(Set(m.othersRecognisedHere.map(\.personID)), [theo.personID, ada.personID],
+                       "Shared With You is the recognised roster minus the people the viewer guards")
+        XCTAssertFalse(m.othersRecognisedHere.contains { $0.personID == mine.personID },
+                       "the viewer's own guarded child is never in Shared With You")
+        // Each external person's name decrypts on-device (the view's view-only rows show these).
+        XCTAssertEqual(m.displayName(forPerson: theo.personID), "Theo")
+        XCTAssertEqual(m.displayName(forPerson: ada.personID), "Ada")
+        // The recognised/streamed state the view-only pills read is composed from the same loaded roster.
+        XCTAssertTrue(m.isRecognisedHere(theo.personID), "a Shared With You person reads recognised")
+    }
+
+    /// ITEM 5 — when the viewer guards EVERYONE recognised here, the "Shared With You" set is empty (so the
+    /// view hides that section), and the empty-state belongs only to "Your People".
+    func test_sharedWithYou_empty_whenViewerGuardsEveryone() async {
+        let api = FakeRecognisedPeopleApi()
+        let a = row("A")
+        let b = row("B")
+        api.people = .success([a, b])
+        let m = model(api: api, guarded: [a.personID, b.personID])
+        await m.load()
+
+        XCTAssertTrue(m.othersRecognisedHere.isEmpty,
+                      "no external faces when the viewer guards everyone recognised here")
+    }
+
     /// ADMIN REMOVE success: `admin_remove_person` runs for the right (click, person), the row drops from
     /// the list, and no failure surfaces.
     func test_adminRemove_success_dropsRowAndCallsRPC() async {

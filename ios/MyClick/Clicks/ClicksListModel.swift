@@ -46,6 +46,16 @@ final class ClicksListModel: ObservableObject {
     /// (not a member / tampered ciphertext / crypto not bootstrapped). Default wires
     /// `CryptoCore.openClickName` against the shared backend crypto.
     private let decryptName: (MyClickRow) async -> String?
+    /// ITEM 1: the locally-stashed, link-carried name for a PENDING Click (server-blind, on-device),
+    /// keyed by Click id — the name the invite link told the joiner before admission. Read by
+    /// `displayName(forClick:)` for a pending row so it shows the real name instead of the opaque
+    /// id-stub. Injectable so a test can drive it without `UserDefaults`. Defaults to
+    /// `AppSettings.storedPendingClickName`.
+    private let pendingClickName: (UUID) -> String?
+    /// ITEM 1: drop a stashed pending name once the Click resolves a REAL decrypted name (admitted; the
+    /// group key now serves the canonical name, so the stash is redundant). Injectable for tests.
+    /// Defaults to `AppSettings.clearPendingClickName`.
+    private let clearPendingClickName: (UUID) -> Void
     /// Backfill one legacy Click's name (migration 0024): seal the row's `namePlaintextForBackfill`
     /// under the held group key and write it via `update_click`, returning the sealed name on success or
     /// `nil` on any failure (not a member / no group key / transport — fail-SOFT, never throws). Default
@@ -54,8 +64,12 @@ final class ClicksListModel: ObservableObject {
 
     init(api: ClicksReadApi = Backend.api,
          decryptName: ((MyClickRow) async -> String?)? = nil,
-         backfillName: ((MyClickRow) async -> String?)? = nil) {
+         backfillName: ((MyClickRow) async -> String?)? = nil,
+         pendingClickName: ((UUID) -> String?)? = nil,
+         clearPendingClickName: ((UUID) -> Void)? = nil) {
         self.api = api
+        self.pendingClickName = pendingClickName ?? { AppSettings.storedPendingClickName(forClick: $0) }
+        self.clearPendingClickName = clearPendingClickName ?? { AppSettings.clearPendingClickName(forClick: $0) }
         self.decryptName = decryptName ?? { row in
             let bytes = row.nameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
             return try? await Backend.crypto.openClickName(bytes, forClick: row.clickID)
@@ -120,6 +134,9 @@ final class ClicksListModel: ObservableObject {
             }
             if let name = await decryptName(row) {
                 resolved[row.clickID] = name
+                // ITEM 1: a Click whose canonical name now decrypts (admitted, group key held) no longer
+                // needs its link-carried pending stash — drop it so it can't shadow a later rename.
+                clearPendingClickName(row.clickID)
                 continue
             }
             // A PENDING Click (the caller only asked to join — no admission, no group key) must never
@@ -146,15 +163,19 @@ final class ClicksListModel: ObservableObject {
     ///
     /// **Pending Clicks are the deliberate exception (Clicks UX item, "Awaiting approval").** A Click
     /// the caller has only ASKED to join (state `pending`) hasn't admitted them — they hold no group
-    /// key, so the name ciphertext can never decrypt. Rather than render a nameless row (or, worse,
-    /// nothing), a pending Click resolves to the neutral, non-PII id-stub `Click <first-4-of-id>` —
-    /// the same derived handle the server hands non-members elsewhere (migration 0024). This leaks
-    /// nothing (the id is already on the row) and never shows a real or another person's name.
+    /// key, so the name ciphertext can never decrypt. ITEM 1: when the user joined via a NAMED invite
+    /// link, the friendly name was stashed locally at join time (server-blind — the link's `&c=` never
+    /// touched our server), so a pending row shows the REAL name. Only when no link name was carried (an
+    /// old token-only link) does the row fall back to the neutral, non-PII id-stub `Click <first-4-of-id>`
+    /// — the same derived handle the server hands non-members elsewhere (migration 0024). Either way it
+    /// leaks nothing and never shows another person's name.
     func displayName(forClick clickID: UUID) -> String? {
         if let resolved = resolvedNames[clickID] { return resolved }
-        // A pending membership holds no group key — fall back to the neutral id-stub so the row reads
-        // as a real "you asked to join this" entry, not a blank.
+        // A pending membership holds no group key. Prefer the link-carried name stashed at join time
+        // (ITEM 1), else fall back to the neutral id-stub so the row still reads as a real "you asked to
+        // join this" entry, never a blank.
         if let row = clicks.first(where: { $0.clickID == clickID }), row.state == .pending {
+            if let stashed = pendingClickName(clickID) { return stashed }
             return Self.idStubPlaceholder(forClick: clickID)
         }
         return nil
