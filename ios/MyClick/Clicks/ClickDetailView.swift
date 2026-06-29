@@ -43,12 +43,27 @@ struct ClickDetailView: View {
     // created, or a pre-migration row) renders coherently. The section is shown only for a non-family
     // Click (a family never streams); the controls are edit-gated on `isAdmin`.
 
-    /// The guardian's enrolled children — the pick list for "Bring someone in". Defaults to the live
-    /// local roster; injectable so a rig / test can seed it. A non-family Click the member belongs to
-    /// is where this matters (their family Click already recognises their kids).
-    var enrolledChildren: () -> [EnrolledPerson] = { RosterStore.production().all() }
+    /// An EXPLICIT enrolled-children override threaded from `ClicksListView` (which resolves it to the
+    /// injected `RosterAuthority.people`, the live reinstall-HEALED list — the bug fix), or `nil` to read
+    /// the injected authority directly. A DEBUG rig / test passes a seeded closure. The pick list for
+    /// "Bring someone in"; a non-family Click the member belongs to is where this matters.
+    private let enrolledChildrenOverride: (() -> [EnrolledPerson])?
 
     @EnvironmentObject private var session: AuthSessionModel
+    /// The injected single roster publisher (Phase 1 RosterAuthority) — the SOURCE the opt-in picker reads
+    /// when no explicit override was threaded. `roster.people` is the live, reinstall-healed list (#473), so
+    /// the picker no longer shows an EMPTY roster right after a reinstall. This replaces the old
+    /// `RosterStore.production().all()` default (a fresh, NOT reinstall-healed store — the bug).
+    @EnvironmentObject private var roster: RosterAuthority
+
+    /// The resolved pick list for "Bring someone in": the explicit override when one was threaded (the
+    /// `ClicksListView` path passes `RosterAuthority.people`; a rig passes a seeded closure), else the
+    /// injected authority's published people. An instance member, not a parameter default — which is exactly
+    /// why the old `RosterStore.production().all()` default (evaluated with no reinstall heal) was the bug.
+    private var enrolledChildren: () -> [EnrolledPerson] {
+        if let enrolledChildrenOverride { return enrolledChildrenOverride }
+        return { roster.people }
+    }
 
     /// Convenience init from a browse-list row. `enrolledChildren` is threaded so the opt-in picker
     /// reads the ACTIVE account's roster (the viewfinder hands in the shared `RosterStore`); it
@@ -59,7 +74,7 @@ struct ClickDetailView: View {
     /// rename field shows this real name, never a placeholder. `nil` (a name that failed to decrypt)
     /// falls back to an empty field rather than a leaked stub.
     init(click: MyClickRow, decryptedName: String?, onChange: @escaping () -> Void = {},
-         enrolledChildren: @escaping () -> [EnrolledPerson] = { RosterStore.production().all() }) {
+         enrolledChildren: (() -> [EnrolledPerson])? = nil) {
         self.clickID = click.clickID
         self.category = click.category
         self.isAdmin = click.isAdmin
@@ -67,7 +82,7 @@ struct ClickDetailView: View {
         self.isFamily = click.category == .family
         self.isActiveMember = click.state == .active
         self.onChange = onChange
-        self.enrolledChildren = enrolledChildren
+        self.enrolledChildrenOverride = enrolledChildren
         let name = decryptedName ?? ""
         _editedName = State(initialValue: name)
         _committedName = State(initialValue: name)
@@ -88,6 +103,10 @@ struct ClickDetailView: View {
         self.isFamily = category == .family
         self.isActiveMember = true   // the creator is an active member by construction
         self.onChange = onChange
+        // No explicit override → the opt-in picker reads the injected RosterAuthority's live, reinstall-
+        // healed people (the bug fix). A just-created Click is reached via the create flow, inside the same
+        // nav stack the authority is injected over.
+        self.enrolledChildrenOverride = nil
         _editedName = State(initialValue: name)
         _committedName = State(initialValue: name)
         // A freshly-created Click streams off by default; retention seeds to the 30-day base.
@@ -110,7 +129,7 @@ struct ClickDetailView: View {
         self.memberCount = memberCount
         self.isFamily = category == .family
         self.isActiveMember = isActiveMember
-        self.enrolledChildren = enrolledChildren
+        self.enrolledChildrenOverride = enrolledChildren
         self.onChange = onChange
         _editedName = State(initialValue: name)
         _committedName = State(initialValue: name)

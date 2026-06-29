@@ -4,7 +4,13 @@ import UserNotifications
 
 @main
 struct MyClickApp: App {
-    @StateObject private var viewfinder = ViewfinderModel()
+    /// The single owner of the device's local roster (Phase 1 of the central RosterAuthority). Constructed
+    /// ONCE at the app root and injected over the whole nav stack as `.environmentObject(roster)`. Its
+    /// owned `RosterStore` is handed to `ViewfinderModel` (below), so recognition reads the IDENTICAL store
+    /// object — recognition stays byte-identical; the authority just adds a publisher + the #473 server
+    /// rehydrate on top.
+    @StateObject private var roster: RosterAuthority
+    @StateObject private var viewfinder: ViewfinderModel
     @StateObject private var settings = AppSettings()
     /// App lifecycle, watched so the app-icon badge is set when myClick goes to the BACKGROUND and refreshed
     /// when it comes back (#362a). The badge is the one cue a backgrounded app can still show; here it is a
@@ -20,7 +26,9 @@ struct MyClickApp: App {
     // The view-facing mirror of the auth session. Injected into the nav stack so the
     // Settings -> Account view binds to it, and poked by `onOpenURL` (below) after the
     // magic-link callback so that view flips to signed-in once the round-trip lands.
-    @StateObject private var session = AuthSessionModel()
+    // Constructed in `init()` so its sign-in roster-rehydrate seam can bind to the shared
+    // `RosterAuthority` (Phase 1 #473 heal).
+    @StateObject private var session: AuthSessionModel
 
     #if MYCLICK_DEVELOPER
     // DEBUG / internal-build multi-account switcher: holds N signed-in accounts on one phone so the
@@ -54,6 +62,21 @@ struct MyClickApp: App {
         let value: String
         let clickName: String?
         let inviterName: String?
+    }
+
+    /// Construct the authority FIRST, then build the viewfinder over its owned store, so recognition and
+    /// the roster publisher share ONE `RosterStore` object (recognition stays byte-identical). The two are
+    /// `@StateObject`s, so each is wrapped exactly once here — SwiftUI then owns their lifecycle as usual.
+    init() {
+        let authority = RosterAuthority.production()
+        _roster = StateObject(wrappedValue: authority)
+        _viewfinder = StateObject(wrappedValue: ViewfinderModel(store: authority.store))
+        // Wire the auth session's sign-in roster-rehydrate seam to the shared authority, so a sign-in heals
+        // the local roster from the server (#473) on the SAME object the rest of the app reads.
+        _session = StateObject(wrappedValue: AuthSessionModel(
+            rehydrateRoster: { [authority] accountID in
+                await authority.rehydrateFromServerIfNeeded(accountID: accountID)
+            }))
     }
 
     var body: some Scene {
@@ -387,6 +410,10 @@ struct MyClickApp: App {
                 }
                 .environmentObject(settings)
                 .environmentObject(session)
+                // Phase 1: the single roster publisher, injected so the Clicks opt-in picker (and any
+                // surface that wants the live, reinstall-healed list) reads it. Recognition is unaffected —
+                // it reads `authority.store` directly via the viewfinder.
+                .environmentObject(roster)
                 .liveFrameStore(viewfinder.liveFrameStore)
                 .cardSurfaceOpacity(settings.cardOpacity)
                 .injectDevAccountSwitcher(devAccountSwitcher)
@@ -435,6 +462,11 @@ struct MyClickApp: App {
             // Inject the auth session so Settings -> Account (SignInView) binds to the same model the
             // onOpenURL magic-link handler refreshes — the view flips signed-in after the callback.
             .environmentObject(session)
+            // Phase 1: inject the single roster publisher over the whole nav stack so the Clicks browse +
+            // detail screens read the live, reinstall-healed list (the bug fix: the opt-in picker no longer
+            // shows an empty roster right after a reinstall). Recognition still reads `authority.store`
+            // directly through the viewfinder, so it stays byte-identical.
+            .environmentObject(roster)
             // Inject the shared live-frame store so every card screen's `translucentCardList()` frosts the
             // REAL camera feed (the same `FrostedViewfinderBackdrop` the Light Table uses). It mirrors the
             // viewfinder's obscured display frame; screens that hold the model can still pass it explicitly.

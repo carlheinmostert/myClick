@@ -51,6 +51,14 @@ struct ViewfinderView: View {
     /// re-runs `refreshAndProvision()` through it; reading it here also lets the People-route push the
     /// roster screen wired exactly like the People chip.
     @EnvironmentObject private var session: AuthSessionModel
+    /// The single roster publisher (Phase 1 RosterAuthority), injected at the app root over the whole nav
+    /// stack (the same instance `MyClickApp` constructs). Read here ONLY so the My Clicks hub `.sheet`
+    /// below can re-inject it on its content: a SwiftUI sheet drops the presenter's environment objects on
+    /// some iOS minors (the reason session/settings/liveFrameStore are re-injected there too), and the hub's
+    /// pushed `ClickDetailView` binds `@EnvironmentObject RosterAuthority` — so without this re-injection the
+    /// detail screen would crash ("No ObservableObject of type RosterAuthority found"). The viewfinder itself
+    /// reads recognition from `model.store`, not this — so the camera path is unaffected.
+    @EnvironmentObject private var roster: RosterAuthority
     /// App lifecycle, watched so the recognition roster re-decrypts on FOREGROUND (Slice 3 refresh
     /// trigger): a backgrounded app may have signed in, switched Click, or had its session refreshed
     /// elsewhere, so coming back to the foreground re-fetches the backend roster fail-closed.
@@ -949,6 +957,13 @@ struct ViewfinderView: View {
                 // even if the sheet doesn't inherit the presenter's environment on every iOS minor.
                 .environmentObject(session)
                 .environmentObject(settings)
+                // The sheet drops the root's RosterAuthority on those same iOS minors, so re-inject it too —
+                // the hub's pushed ClickDetailView binds `@EnvironmentObject RosterAuthority` for the opt-in
+                // picker's reinstall-healed people (Phase 1). Without this, opening My Clicks -> a Click would
+                // crash ("No ObservableObject of type RosterAuthority found"). Re-injecting also lets the hub
+                // hand ClickDetailView the AUTHORITY's observed `people` (no explicit closure) instead of a
+                // raw store snapshot, so the picker shows the healed list straight after a reinstall.
+                .environmentObject(roster)
                 // The sheet doesn't inherit the root's live-frame store on every iOS minor, so re-inject it
                 // here too — the hub and everything pushed from it (Clicks list/detail, roster, premises,
                 // create-Click) then frost the REAL camera feed like the rest of the card screens.

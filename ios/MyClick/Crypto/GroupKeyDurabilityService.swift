@@ -76,11 +76,25 @@ struct GroupKeyDurabilityService {
     /// identity key (ADR-0019 Option B). Run on sign-in for a Click the device holds NO current group
     /// key for (`heldGroupKeyVersion == nil`) but has a vault wrap — the identity-key-loss signature.
     ///
-    /// For each escrowed version: unseal the group key with the recovered vault key, re-wrap it under
-    /// the fresh identity public key, and `distribute_group_key` it to SELF (one member wrap, at the
-    /// version's own number — `distribute_group_key` upserts per (version, account), so this leaves
-    /// every other member untouched). ALL versions are iterated (rotation history), so after a rotation
-    /// the LATEST version — the one the roster is sealed under — is recovered too.
+    /// For each escrowed version: unseal the group key with the recovered vault key, VALIDATE it opens
+    /// the Click's content (issue #502 — see below), re-wrap it under the fresh identity public key, and
+    /// `distribute_group_key` it to SELF (one member wrap, at the version's own number —
+    /// `distribute_group_key` upserts per (version, account), so this leaves every other member
+    /// untouched). ALL versions are iterated (rotation history), so after a rotation the LATEST version
+    /// — the one the roster is sealed under — is recovered too.
+    ///
+    /// **Validate-before-overwrite (issue #502).** `distribute_group_key` upserts the self-wrap, so a
+    /// recovery pass that re-wrapped a DIVERGENT escrowed key (bytes that unseal cleanly under the vault
+    /// key but are NOT the key the Click's content was sealed under) would REPLACE a working self-wrap
+    /// with one the device "holds" yet which decrypts NOTHING — silently dropping the Click's people from
+    /// recognition (field-proven: peer Click held v1, 10 rows on the wire, 0 decrypted). So before the
+    /// upsert, the unsealed key is checked against a roster content wrap for that version (`validate`):
+    /// AES-GCM is authenticated, so a wrong key throws. A version that does NOT validate is logged loud
+    /// and SKIPPED — never overwritten. A best-effort durability pass must never replace a self-wrap with
+    /// an unverified one. The happy path is unaffected: a correct escrow validates and recovers; only a
+    /// divergent one is blocked (a version with no opted-in content to witness is treated as validated,
+    /// so the genuine wipe-recovery case — held key lost, correct escrow, roster not yet synced — still
+    /// recovers).
     ///
     /// Idempotent: re-running just re-writes the same self-wrap (an upsert). `distribute_group_key` is
     /// admin-gated server-side, so this only SUCCEEDS for Clicks the account administers — the Option B
@@ -90,8 +104,9 @@ struct GroupKeyDurabilityService {
     ///   - clickID: the Click to recover.
     ///   - accountID: the account re-wrapping for itself (the sole member wrap target).
     ///   - identityPublicKey: the FRESH identity public key the group key is re-wrapped under.
-    /// - Returns: the number of versions successfully recovered + re-wrapped (0 when there is nothing
-    ///   escrowed, or every re-wrap was rejected — e.g. a non-admin Click).
+    /// - Returns: the number of versions successfully validated, recovered + re-wrapped (0 when there is
+    ///   nothing escrowed, every re-wrap was rejected — e.g. a non-admin Click — or every escrow was
+    ///   divergent and skipped by the issue-#502 validation).
     @discardableResult
     func recoverAndReWrap(
         clickID: UUID, accountID: UUID, identityPublicKey: P256.KeyAgreement.PublicKey
@@ -111,15 +126,46 @@ struct GroupKeyDurabilityService {
             return 0
         }
 
+        // VALIDATE-BEFORE-OVERWRITE (issue #502). Read the Click's roster ciphertext ONCE so each
+        // escrowed version can be checked against the content it claims to open. A divergent escrow —
+        // bytes that unseal to a group key that is NOT the one the content was sealed under — would
+        // otherwise be re-wrapped under the fresh identity and INSTALLED as a wrap the device "holds"
+        // (`heldGroupKeyVersion != nil`) yet which decrypts NOTHING, silently dropping the Click's
+        // people from recognition. The roster's per-version `wrappedContentKey` is the proof: AES-GCM
+        // is authenticated, so unwrapping it with the recovered key THROWS when the key is wrong. A
+        // version with no roster content wrap to test against (an empty / not-yet-opted-in Click) is
+        // recovered as before — there is nothing it could be silently breaking, and a best-effort
+        // durability pass must not refuse the genuine wipe-recovery case for lack of a witness.
+        let rosterRows: [RosterCiphertextEntry]
+        do {
+            rosterRows = try await storagePort.fetchRosterCiphertext(clickID: clickID)
+        } catch {
+            // The witness read failed — we cannot prove the escrow is safe to install, so the
+            // conservative choice for a best-effort pass is to SKIP the whole Click this sign-in
+            // rather than risk overwriting a working wrap with an unvalidated one. It heals next pass.
+            Self.log.error(
+                "Group-key vault recovery: roster read (the validate-before-overwrite witness) FAILED for Click \(clickID, privacy: .public); skipping recovery this pass to avoid installing an unvalidated key. error=\(String(describing: error), privacy: .public)")
+            return 0
+        }
+
         var recovered = 0
         for wrap in wraps {
             do {
                 // 1. Unseal the group key with the iCloud-recovered vault key (AES-256-GCM).
                 let groupKey = try vaultCrypto.unwrapContentKeyFromVault(wrap.wrappedGroupKey)
-                // 2. Re-wrap it under the FRESH identity public key (ECIES over P-256 — only this
+                // 2. VALIDATE the unsealed key against the Click's content BEFORE overwriting anything
+                //    (issue #502). If this version has a roster content wrap, the recovered key MUST
+                //    open it (authenticated AES-GCM throws on a wrong key); a divergent escrow is
+                //    detected here and the overwrite is SKIPPED — never replace a self-wrap with one we
+                //    cannot prove decrypts the content. A version with no content wrap to witness is
+                //    treated as validated (nothing to break — the genuine wipe-recovery case).
+                guard validate(recoveredKey: groupKey, forVersionID: wrap.groupKeyVersionID, against: rosterRows, clickID: clickID) else {
+                    continue
+                }
+                // 3. Re-wrap it under the FRESH identity public key (ECIES over P-256 — only this
                 //    device's new Secure Enclave key can unwrap it henceforth).
                 let reWrapped = try KeyWrap.wrap(groupKey, under: identityPublicKey)
-                // 3. Distribute the re-wrap to SELF at the version's own number. `distribute_group_key`
+                // 4. Distribute the re-wrap to SELF at the version's own number. `distribute_group_key`
                 //    upserts per (version, account), so this replaces only this account's wrap for the
                 //    version and leaves every other member untouched. Admin-gated server-side.
                 try await storagePort.distributeGroupKey(
@@ -141,5 +187,40 @@ struct GroupKeyDurabilityService {
                 "Group-key vault recovery: re-wrapped \(recovered, privacy: .public) version(s) for Click \(clickID, privacy: .public) under the fresh identity key — its people are recognisable here again (ADR-0019 Option B).")
         }
         return recovered
+    }
+
+    /// Prove a recovered (escrow-unsealed) group key actually OPENS the Click's content before it is
+    /// installed (issue #502). The roster carries, per opted-in person, that person's content key
+    /// wrapped under the group-key version (`RosterCiphertextEntry.wrappedContentKey`). For the version
+    /// being recovered, attempt to unwrap one such content wrap with the recovered key: AES-256-GCM is
+    /// authenticated, so a key whose BYTES diverge from the one the content was sealed under makes
+    /// `BlobCrypto.unwrap` THROW. That throw is exactly the field-proven failure — an escrow that
+    /// unseals to a key the device "holds" yet which decrypts nothing.
+    ///
+    /// Returns:
+    ///   * `true`  — at least one content wrap for this version opened cleanly (the key is correct), OR
+    ///               there is NO content wrap for this version to test against (an empty / not-yet-
+    ///               opted-in Click). The no-witness case is treated as validated deliberately: there is
+    ///               nothing the install could silently break, and refusing the genuine wipe-recovery
+    ///               case (held key lost, correct escrow, roster yet to sync) would defeat Option B.
+    ///   * `false` — this version HAS content wraps but NONE opened with the recovered key (a divergent
+    ///               escrow). Logged loud; the caller must SKIP the overwrite, leaving the existing
+    ///               (working, if any) self-wrap in place.
+    private func validate(
+        recoveredKey: SymmetricKey, forVersionID versionID: UUID,
+        against rosterRows: [RosterCiphertextEntry], clickID: UUID
+    ) -> Bool {
+        // The witness logic is shared with the admit + escrow-write sites (issue #503) via
+        // `GroupKeyContentValidator`: AES-GCM is authenticated, so a divergent key fails to open any of
+        // this version's roster content wraps; a version with no wrap to witness is treated as validated
+        // (the genuine wipe-recovery case). The validator logs the divergence loud; on a `false` the
+        // caller SKIPS the overwrite, leaving the existing (working, if any) self-wrap in place.
+        let opens = GroupKeyContentValidator.keyOpensContent(
+            recoveredKey, forVersionID: versionID, against: rosterRows, clickID: clickID)
+        if !opens {
+            Self.log.error(
+                "Group-key vault recovery: the escrowed key for Click \(clickID, privacy: .public) version-id \(versionID, privacy: .public) does NOT decrypt this version's content — a DIVERGENT escrow (issue #502). Refusing to overwrite the existing wrap with an unvalidated key; skipping this version. The Click keeps whatever working wrap it already has.")
+        }
+        return opens
     }
 }

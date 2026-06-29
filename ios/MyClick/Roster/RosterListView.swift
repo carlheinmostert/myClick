@@ -64,6 +64,13 @@ struct RosterListView: View {
     // account id the Slice-2 dual-write opts the enrolled person in under (the family-Click admin).
     @EnvironmentObject private var session: AuthSessionModel
 
+    // The single roster publisher (Phase 1 RosterAuthority), injected at the app root over the whole nav
+    // stack. A swipe-delete now routes through THIS (not `store.delete` directly) so the delete (1) purges
+    // the SERVER too (migration 0056) — without it the #473 heal resurrected the person on next launch —
+    // and (2) refreshes the published `people` immediately (#504). The `store` handed in is the authority's
+    // OWN store, so the local removal is byte-identical; the authority just adds the server purge + tombstone.
+    @EnvironmentObject private var roster: RosterAuthority
+
     // The Slice-2 backend dual-write: when a person is enrolled, ALSO write their embeddings to the
     // backend as E2EE ciphertext and opt them into the active Click. Additive to the local-roster
     // write below (the camera keeps reading the local roster this slice). Defaults to the shared
@@ -171,26 +178,34 @@ struct RosterListView: View {
                     }
                 }
                 .onDelete { offsets in
-                    // Fail loud, never `try?`: a swiped delete that can't be persisted (a disk-write
-                    // or sidecar-shred error in the store) must NOT be swallowed — that would diverge
-                    // the in-memory and on-disk roster (the row looks gone but the person is still
-                    // saved). Delete each selected person; on the first failure stop, surface the
-                    // existing alert affordance, and `reload()` so the list re-reads the store's truth
-                    // (the row is restored if the person wasn't actually persisted as deleted). The
-                    // happy path is unchanged — every delete persists, then one `reload()`.
-                    do {
-                        // A SERVER-SOURCED row (#473) has no LOCAL record to remove — skip it (there is no
-                        // server-delete path; removing a synced/rebuilt person is a re-enrol/manage action,
-                        // not a swipe-delete of a device row that isn't there). This now covers BOTH the
-                        // synced/empty rows AND the rows whose captures were rebuilt from the server (which
-                        // render as normal rows but still have nothing local to delete).
-                        for i in offsets where !serverSourcedIDs.contains(people[i].id) {
-                            try store.delete(people[i].id)
+                    // Fail loud, never `try?`: a swiped delete that can't be persisted (a disk-write or
+                    // sidecar-shred error in the store, OR a failed server purge) must NOT be swallowed —
+                    // surfacing the alert + a `reload()` (which re-reads the store's truth) keeps the list
+                    // honest. The IDs are snapshotted from `offsets` against the CURRENT `people` BEFORE the
+                    // async Task, so the later array mutation can never invalidate an index. On the first
+                    // failure the loop stops, the alert shows, and `reload()` restores any not-yet-deleted row.
+                    // A SERVER-SOURCED row (#473) has no LOCAL record to swipe-delete — skip it (removing a
+                    // synced/rebuilt person is a re-enrol/manage action, not a swipe of a device row that
+                    // isn't there). This covers BOTH the synced/empty rows AND the rows whose captures were
+                    // rebuilt from the server (rendered as normal rows but still nothing local to delete).
+                    let idsToDelete = offsets
+                        .map { people[$0].id }
+                        .filter { !serverSourcedIDs.contains($0) }
+                    // Route through the authority so each delete ALSO purges the server (migration 0056) and
+                    // refreshes the published people — not just the local store. Async, so it runs in a Task;
+                    // a failure (local shred OR server purge) surfaces the existing alert and re-reads truth.
+                    // The tombstone is recorded inside `delete` BEFORE the server call, so a purge failure
+                    // still keeps the person out of the #473 heal (no resurrection on relaunch).
+                    Task {
+                        do {
+                            for id in idsToDelete {
+                                try await roster.delete(id)
+                            }
+                        } catch {
+                            deleteFailure = "We couldn't remove them. Please try again."
                         }
-                    } catch {
-                        deleteFailure = "We couldn't remove them from this device. Please try again."
+                        reload()
                     }
-                    reload()
                 }
             }
             .cardSurface()
@@ -389,7 +404,11 @@ struct RosterListView: View {
         var cloud: [EnrolledPerson] = []
         var synced: Set<UUID> = []
         var serverSourced: Set<UUID> = []
-        for row in rows where !localIDs.contains(row.personID) {
+        // SKIP tombstoned ids (the resurrection guard): this LEGACY heal must respect the same durable
+        // deletion tombstone the authority's rehydrate does — otherwise a person whose server purge failed
+        // (e.g. offline) would visually reappear in My Family on the next reload. `!roster.isTombstoned`
+        // is the only change to this merge; a non-tombstoned reinstall-gap person reappears exactly as before.
+        for row in rows where !localIDs.contains(row.personID) && !roster.isTombstoned(row.personID) {
             let name = names[row.personID] ?? Self.cloudPersonNamePlaceholder
             serverSourced.insert(row.personID)   // no local record → swipe-delete skips it (rebuilt or not)
             if let rebuilt = reconstructed[row.personID], !rebuilt.captures.isEmpty {
@@ -541,6 +560,12 @@ struct PersonDetailView: View {
     // re-captured / removed in this screen — so the changed set reaches the server, not just the
     // local roster.
     @EnvironmentObject private var session: AuthSessionModel
+
+    // The single roster publisher (Phase 1 RosterAuthority), injected at the app root over the whole nav
+    // stack (same source as RosterListView). "Remove from roster" routes through THIS so it purges the
+    // SERVER too (migration 0056) — without the server purge the #473 reinstall-heal resurrected the
+    // person on next launch — and refreshes the published people. The `store` is the authority's own store.
+    @EnvironmentObject private var roster: RosterAuthority
     @State private var editedName: String
     @FocusState private var nameFocused: Bool
     /// Measured rendered width of the person-name text, so its dashed underline HUGS the name (item 3)
@@ -779,9 +804,17 @@ struct PersonDetailView: View {
 
             Section {
                 Button(role: .destructive) {
-                    try? store.delete(person.id)
-                    onChange()
-                    dismiss()
+                    // Route through the authority so the removal ALSO purges the server (migration 0056) and
+                    // refreshes the published people — not just the local store. The tombstone is recorded
+                    // inside `delete` before the server call, so a purge failure still keeps the person out
+                    // of the #473 heal. Fail-soft on the UI: dismiss regardless (the person IS gone locally
+                    // + tombstoned); the loud server-error log + tombstone-backed retry cover a purge blip.
+                    let personID = person.id
+                    Task {
+                        try? await roster.delete(personID)
+                        onChange()
+                        dismiss()
+                    }
                 } label: {
                     Label("Remove from roster", systemImage: "trash")
                 }

@@ -73,6 +73,12 @@ final class AuthSessionModel: ObservableObject {
     private let localRoster: @Sendable () -> [EnrolledPerson]
     /// The embedder model version stamped on a back-filled person's templates (matches the live writer).
     private let modelVersion: String
+    /// Heal the LOCAL roster from the server on sign-in (Phase 1 RosterAuthority, #473) — the seam the app
+    /// root wires to `RosterAuthority.rehydrateFromServerIfNeeded(accountID:)`. Fired ONCE on sign-in,
+    /// account-scoped, right next to `backfillLocalRosterIntoFamilyClick` (after `.clickReady`). Defaults to
+    /// a no-op so a test / preview without an authority is unaffected, and so this stays additive: it never
+    /// throws into the provisioning flow and never blocks sign-in.
+    private let rehydrateRoster: @MainActor (UUID) async -> Void
 
     /// Build the model over the app's shared `AuthService` + `AccountProvisioner` (+ the back-fill
     /// collaborators, item 7). Defaults to the `Backend` singletons so call sites stay terse; explicit
@@ -81,12 +87,14 @@ final class AuthSessionModel: ObservableObject {
          provisioner: AccountProvisioner = Backend.provisioner,
          enrolmentWriter: EnrolmentWriting = Backend.enrolmentWriter,
          localRoster: @escaping @Sendable () -> [EnrolledPerson] = { RosterStore.production().all() },
-         modelVersion: String = Backend.embedderModelVersion) {
+         modelVersion: String = Backend.embedderModelVersion,
+         rehydrateRoster: @escaping @MainActor (UUID) async -> Void = { _ in }) {
         self.auth = auth
         self.provisioner = provisioner
         self.enrolmentWriter = enrolmentWriter
         self.localRoster = localRoster
         self.modelVersion = modelVersion
+        self.rehydrateRoster = rehydrateRoster
     }
 
     /// Opt every locally-enrolled person not yet on the family Click into it (item 7) — the idempotent
@@ -167,6 +175,14 @@ final class AuthSessionModel: ObservableObject {
             // sign-in; the idempotent writer makes a retry cheap on the next sign-in. The local roster is
             // NOT retired — it stays the source the camera-side recognition reads names from.
             await backfillLocalRosterIntoFamilyClick(accountID: accountID)
+
+            // Phase 1 RosterAuthority (#473): heal the LOCAL roster FROM the server on sign-in and persist
+            // what we could genuinely rebuild — so a reinstall (or a first sign-in on a new device) no
+            // longer leaves the Clicks opt-in picker empty. Fired ONCE here, account-scoped, right beside
+            // the back-fill above (the back-fill pushes local → server; this pulls server → local). The
+            // authority's method is idempotent + fail-soft (a blip keeps the current list, logs loudly,
+            // never blanks or crashes) and the default seam is a no-op, so this is purely additive.
+            await rehydrateRoster(accountID)
         } catch {
             // Fail loud, but show a curated message — never the raw error, which can name RPCs,
             // internal field names, or SQL. `AuthDiagnostics` logs the full technical error
