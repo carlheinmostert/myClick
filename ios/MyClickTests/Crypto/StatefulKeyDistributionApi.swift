@@ -242,7 +242,15 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
             }
     }
 
+    /// When set, EVERY `fetchRosterCiphertext` throws this BEFORE returning — to exercise the witness-read
+    /// failure path (issue #496/#507, F1): a transient roster-read outage must NOT relax the C5 validation.
+    /// Default `nil` leaves the happy path untouched. Set per test.
+    var fetchRosterError: Error?
+    /// When set, `listMyPeopleClickExposure` throws this — to exercise the exposure-enumeration failure path.
+    var listExposureError: Error?
+
     func fetchRosterCiphertext(clickID: UUID) async throws -> [RosterCiphertextRow] {
+        if let fetchRosterError { throw fetchRosterError }
         // migration 0009: is_member-gated. A removed member is rejected (§8.3.1 / §9.1).
         guard isMember(currentAccountID, of: clickID) else { return [] }
         let clickVersionIDs = Set(versions.filter { $0.clickID == clickID }.map(\.id))
@@ -320,6 +328,7 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
     /// so whether this includes the family Click is immaterial to the wrap set (the real RPC excludes it).
     /// Only opaque ids + inert fields are returned; the re-wrap never reads the name/category/state here.
     func listMyPeopleClickExposure() async throws -> [PersonClickExposureRow] {
+        if let listExposureError { throw listExposureError }
         var rows: [PersonClickExposureRow] = []
         for (clickID, persons) in optins {
             for personID in persons {

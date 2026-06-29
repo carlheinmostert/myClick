@@ -861,14 +861,36 @@ final class CryptoCore {
     /// writer keeps is empty after a relaunch, so it cannot answer this — only the server can, which is why a
     /// re-import after relaunch must consult THIS, not the in-process set (the #496/#507 root cause).
     ///
+    /// **Broadened existence, never a false "new" (F3, #496/#507).** A person with embeddings + a group wrap
+    /// but NO vault wrap (an unenforced-invariant edge: a legacy/partial row) would, on a vault-wrap-only
+    /// check, read as "new" → MINT → re-strand peer wraps. So existence is "vault wrap present OR the person
+    /// has any readable embedding (an embedding row implies a group content-key wrap — the roster join needs
+    /// both)". Either signal routes to the REUSE path, whose recovery already falls back vault-first → group.
+    ///
     /// **Fail loud, never a false "new".** Throws `notBootstrapped` if the vault key isn't established (a
     /// missed bootstrap must never read as "new person → mint a fresh content key", which is exactly the
-    /// divergence we are eliminating). A transport error from the read PROPAGATES — the caller must treat an
-    /// un-answerable existence check as a hard failure and NOT proceed to mint, rather than risk re-minting
-    /// over an existing content key.
-    func personHasServerRecord(personID: UUID) async throws -> Bool {
+    /// divergence we are eliminating). The vault-wrap read PROPAGATES its transport error — an un-answerable
+    /// existence check is a hard failure, NOT a silent mint over an existing content key. The embedding-witness
+    /// fallback only ever turns a "no vault wrap" into a MORE-likely "exists" (it can add a true, never flip a
+    /// false), so its own best-effort reads cannot manufacture a false "new".
+    func personHasServerRecord(personID: UUID, homeClick homeClickID: UUID? = nil) async throws -> Bool {
         _ = try vaultCrypto()   // bootstrap gate (fail loud, never a fresh key) — the read itself is opaque
-        return try await storagePort.fetchMyPersonVaultWrap(personID: personID) != nil
+        if try await storagePort.fetchMyPersonVaultWrap(personID: personID) != nil {
+            return true
+        }
+        // No vault wrap — broaden (F3): a readable embedding anywhere the owner holds the key means the person
+        // already exists (with a group wrap), so REUSE, never mint. Enumerate the person's Clicks from the
+        // server (the exposure read EXCLUDES the family Click, so add the supplied home Click explicitly) and
+        // check each readable roster for an embedding row of theirs. Best-effort: a read failure here can only
+        // FAIL to find an existing embedding (leaving the vault-wrap=nil "no" standing); it can never
+        // manufacture a false "new", and a genuinely-new person (no vault wrap, no embedding) is "no".
+        var clickIDs = Set((try? await storagePort.listMyPeopleClickExposure(personID: personID))?.map(\.clickID) ?? [])
+        if let homeClickID { clickIDs.insert(homeClickID) }
+        for clickID in clickIDs {
+            guard let rows = try? await storagePort.fetchRosterCiphertext(clickID: clickID) else { continue }
+            if rows.contains(where: { $0.personID == personID }) { return true }
+        }
+        return false
     }
 
     /// Re-import / re-enrol an ALREADY-enrolled owned person, REUSING their existing content key — the
@@ -920,6 +942,15 @@ final class CryptoCore {
         guard let identityKey else { throw CryptoCoreError.notBootstrapped }
         _ = identityKey   // bootstrap gate; recovery + the group path use the held key
 
+        // 0. EMPTY-TEMPLATE GUARD (F2, #496/#507): `clearStaleSlots` (reenroll_person) UNCONDITIONALLY
+        //    DELETEs every server embedding before the re-store. An empty supplied set would delete the
+        //    biometric and restore nothing — an irreversible wipe. Refuse it loudly BEFORE touching the
+        //    server. (A SHORTER-than-server-side set is also a shrink we don't want silently, but the
+        //    server slot count isn't read on this path today — see EmptyTemplateSetError's TODO.)
+        guard !templates.isEmpty else {
+            throw EmptyTemplateSetError(personID: personID)
+        }
+
         // 1. Recover the EXISTING content key — vault-first, home-Click-independent. Never re-minted.
         let contentKey = try await recoverOwnedContentKeyVaultFirst(personID: personID, homeClick: clickID)
 
@@ -927,22 +958,30 @@ final class CryptoCore {
         //    re-sealing anything under it. A divergent key would persist wraps that open nothing — the
         //    defect. The witness must be ROBUST: recovery is vault-based (home-Click-independent), so the
         //    home Click's roster can legitimately be EMPTY for this person (the #337/#472 stale/duplicate-
-        //    home-Click reinstall case) while the person's embeddings live under a DIFFERENT Click. Reading
-        //    the witness from the home Click alone would then hit the no-witness carve-out and let a
-        //    divergent key through — the exact gap the review caught. So gather the person's embedding
-        //    ciphertexts across EVERY Click the owner holds a key for; only a genuinely server-empty person
-        //    (no embedding anywhere) trips the carve-out. Fail loud on a real divergence.
-        let myEmbeddingCiphertexts = try await personEmbeddingWitnesses(personID: personID, homeClick: clickID)
+        //    home-Click reinstall case) while the person's embeddings live under a DIFFERENT Click. So gather
+        //    the person's embedding ciphertexts across EVERY Click the owner holds a key for.
+        let witnesses = await personEmbeddingWitnesses(personID: personID, homeClick: clickID)
+
+        // 2a. WITNESS-READ-FAILURE HARD ABORT (F1, #496/#507): an EMPTY witness set is the validator's
+        //     no-witness carve-out — but ONLY a GENUINELY server-empty person (all reads succeeded, found
+        //     nothing) may relax validation. If a witness read FAILED transiently, an empty set is untrusted:
+        //     relaxing here would let a DIVERGENT recovered key (a wrong-but-openable vault wrap, or the
+        //     group-fallback path) pass, and the irreversible clear+re-key would proceed — strictly worse than
+        //     the bug. So when there is no witness AND a read failed, ABORT before any clear; never relax on a
+        //     read failure. (Once at least one witness was read, the validator itself decides — and a real
+        //     divergence below fails loud regardless.)
+        if witnesses.ciphertexts.isEmpty && !witnesses.allReadsSucceeded {
+            throw WitnessReadFailedError(personID: personID, clickID: clickID)
+        }
         guard ContentKeyEmbeddingValidator.keyOpensEmbedding(
-            contentKey, against: myEmbeddingCiphertexts, personID: personID) else {
+            contentKey, against: witnesses.ciphertexts, personID: personID) else {
             throw DivergentContentKeyError(personID: personID, clickID: clickID)
         }
 
-        // 3. Re-seal templates + name + age band under the SAME content key. The vault + every group wrap
-        //    are untouched and still open these ciphertexts ("one embedding, many locks").
+        // 3. Re-seal templates + name under the SAME content key. The vault + every group wrap are untouched
+        //    and still open these ciphertexts ("one embedding, many locks").
         let ciphertexts = try vaultCrypto().resealTemplateSet(templates, under: contentKey)
         let nameCiphertext = try vaultCrypto().sealField(Data(displayName.utf8), with: contentKey)
-        let ageBandCiphertext = try vaultCrypto().sealField(Data(ageBand.rawValue.utf8), with: contentKey)
 
         // 4. Clear the stale embedding slots (after recovery + validation, before the re-store) so a
         //    now-shorter set drops orphaned higher-index rows.
@@ -953,42 +992,86 @@ final class CryptoCore {
         try await storagePort.restoreOwnedTemplateCiphertexts(
             personID: personID, templateCiphertexts: ciphertexts, modelVersion: modelVersion)
 
-        // 6. EAGER HEAL (C4): re-wrap the (unchanged) content key across every Click the owner can key, so
-        //    any peer/school wrap stranded by a PRIOR re-mint (before this fix shipped) is corrected now.
-        //    Pass the already-recovered key so the heal does not re-fetch + re-unwrap it (and so it is
-        //    provably the SAME validated key). Best-effort across Clicks: a Click the owner is off is skipped.
-        try await reWrapContentKeyAcrossAllClicks(
-            personID: personID, homeClick: clickID, contentKey: contentKey)
-
-        return ReusedEnrolment(displayNameCiphertext: nameCiphertext, ageBandCiphertext: ageBandCiphertext)
-    }
-
-    /// Gather a person's embedding ciphertexts across EVERY Click the owner currently holds a group key for —
-    /// the ROBUST witness set for the C5 content-key validation (#496/#507). Recovery is vault-based and so
-    /// home-Click-independent; the witness must be too, or a stale/empty home Click would trip the validator's
-    /// no-witness carve-out and let a divergent key through. Reads the home Click's roster plus each Click the
-    /// person is opted into (server-enumerated) that the owner holds the key for, de-dup is the validator's
-    /// job. A genuinely server-empty person (no embedding anywhere) yields `[]` — the legitimate no-witness
-    /// case. A per-Click roster read failure is tolerated (best-effort witness gathering): the remaining
-    /// Clicks still witness, and a truly empty result only RELAXES validation, never tightens it falsely.
-    private func personEmbeddingWitnesses(personID: UUID, homeClick homeClickID: UUID) async throws -> [Data] {
-        var clickIDs = Set((try? await storagePort.listMyPeopleClickExposure(personID: personID))?.map(\.clickID) ?? [])
-        clickIDs.insert(homeClickID)
-        var witnesses: [Data] = []
-        for clickID in clickIDs {
-            guard let rows = try? await storagePort.fetchRosterCiphertext(clickID: clickID) else { continue }
-            witnesses.append(contentsOf: rows.filter { $0.personID == personID }.map(\.embeddingCiphertext))
+        // 6. EAGER HEAL (C4), BEST-EFFORT (F4): re-wrap the (unchanged) content key across every Click the
+        //    owner can key, so any peer/school wrap stranded by a PRIOR re-mint (before this fix shipped) is
+        //    corrected now. The embeddings are ALREADY re-stored under the unchanged key by step 5, so the
+        //    person recognises regardless — this heal is pure CONVERGENCE, not part of the re-import's success
+        //    contract. A transport hiccup here must not fail an otherwise-complete re-import (matching the
+        //    opt-in posture). Caught + logged (privacy-safe); the next reconcile / re-import retries it. Pass
+        //    the already-recovered+validated key so the heal re-wraps provably the SAME key.
+        do {
+            try await reWrapContentKeyAcrossAllClicks(
+                personID: personID, homeClick: clickID, contentKey: contentKey)
+        } catch {
+            CryptoCoreLog.durability.error(
+                "Re-import re-stored person \(personID, privacy: .public) under the reused content key, but the eager all-Click heal failed (will retry on next reconcile): \(String(describing: error), privacy: .public)")
         }
-        return witnesses
+
+        return ReusedEnrolment(displayNameCiphertext: nameCiphertext)
     }
 
-    /// The re-sealed PII a `reuseExistingEnrolment` produces — name + age band under the person's EXISTING
+    /// The robust witness set for the C5 content-key validation (#496/#507): a person's embedding ciphertexts
+    /// gathered across EVERY Click the owner currently holds a group key for, PLUS whether every witness read
+    /// actually SUCCEEDED. The success flag is load-bearing (the F1 data-loss fix): an EMPTY witness set means
+    /// two structurally different things —
+    ///   * **genuinely server-empty** (every read SUCCEEDED, found no embedding anywhere) → the legitimate
+    ///     no-witness case the validator's carve-out is for; or
+    ///   * **could-not-read** (a read FAILED transiently) → the validation must NOT be relaxed, because a
+    ///     divergent recovered key would then pass and the irreversible clear+re-key would proceed.
+    /// The caller distinguishes them via `allReadsSucceeded` and HARD-ABORTS before any clear when a read
+    /// failed and no witness was obtained. (Recovery is vault-based and home-Click-independent, so the witness
+    /// must be too — a stale/empty home Click alone is not "server-empty".)
+    struct PersonEmbeddingWitnesses {
+        /// The embedding ciphertexts read (across all readable Clicks); de-dup is the validator's job.
+        var ciphertexts: [Data]
+        /// `false` if the exposure enumeration OR any per-Click roster read failed — so an empty `ciphertexts`
+        /// cannot be trusted as "server-empty". `true` only when every attempted read completed.
+        var allReadsSucceeded: Bool
+    }
+
+    private func personEmbeddingWitnesses(personID: UUID, homeClick homeClickID: UUID) async -> PersonEmbeddingWitnesses {
+        var allReadsSucceeded = true
+        var clickIDs = Set<UUID>()
+        do {
+            clickIDs = Set(try await storagePort.listMyPeopleClickExposure(personID: personID).map(\.clickID))
+        } catch {
+            allReadsSucceeded = false   // could not enumerate the person's Clicks → an empty witness is untrusted
+        }
+        clickIDs.insert(homeClickID)
+        var ciphertexts: [Data] = []
+        for clickID in clickIDs {
+            do {
+                let rows = try await storagePort.fetchRosterCiphertext(clickID: clickID)
+                ciphertexts.append(contentsOf: rows.filter { $0.personID == personID }.map(\.embeddingCiphertext))
+            } catch {
+                allReadsSucceeded = false   // a roster read failed → an empty witness is untrusted
+            }
+        }
+        return PersonEmbeddingWitnesses(ciphertexts: ciphertexts, allReadsSucceeded: allReadsSucceeded)
+    }
+
+    /// The re-sealed PII a `reuseExistingEnrolment` produces — the display NAME under the person's EXISTING
     /// content key, base64-ready for `update_person`. The embeddings are written by `reuseExistingEnrolment`
-    /// itself; only the field ciphertexts are returned for the caller to sync.
+    /// itself; only the name ciphertext is returned for the caller to sync. (The age band is NOT re-sealed on
+    /// the re-import path: the writer hardcodes the default age band and only syncs the name, so re-sealing an
+    /// age-band ciphertext nobody pushes was dead code with a latent clobber risk — F5.)
     struct ReusedEnrolment: Equatable {
         var displayNameCiphertext: Data
-        var ageBandCiphertext: Data
     }
+
+    /// Raised when a re-import / re-enrol is handed an EMPTY template set (issue #496/#507, F2). Surfaced
+    /// loudly so the re-import ABORTS before `reenroll_person` (which unconditionally DELETEs every server
+    /// embedding) can wipe the biometric and restore nothing. The person keeps their existing biometric.
+    /// TODO(#496): also refuse a set SHORTER than the server's current slot count once that count is read on
+    /// this path — a re-import must never silently shrink a biometric, only the empty case is guarded today.
+    struct EmptyTemplateSetError: Error, Equatable { let personID: UUID }
+
+    /// Raised when the C5 content-key validation could obtain NO witness embedding AND a witness read FAILED
+    /// transiently (issue #496/#507, F1). An empty witness set must relax validation ONLY for a genuinely
+    /// server-empty person (all reads succeeded); on a read failure it is untrusted, so a divergent recovered
+    /// key could otherwise pass and the irreversible clear+re-key would proceed. Surfaced loudly so the
+    /// re-import ABORTS before any clear; the existing wraps stand and the next attempt retries.
+    struct WitnessReadFailedError: Error, Equatable { let personID: UUID; let clickID: UUID }
 
     /// Raised when a re-import / re-enrol recovers a content key that FAILS to open the person's existing
     /// server embeddings — the bytes DIVERGE from the one the embeddings were sealed under (issue #496/#507).

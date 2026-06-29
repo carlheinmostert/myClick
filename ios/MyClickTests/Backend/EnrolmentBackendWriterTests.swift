@@ -1167,6 +1167,133 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         for i in templates.indices { templates[i].resetBytes(in: 0..<templates[i].count) }
     }
 
+    /// (F1 — irreversible data-loss guard) A divergent recovered key must NOT slip through the C5 validation
+    ///     just because the witness reads FAILED transiently. With a wrong-but-openable vault wrap (divergent
+    ///     key) AND the roster read throwing, the witness set is empty BUT untrusted — the path must HARD-ABORT
+    ///     with `WitnessReadFailedError` BEFORE any clear, never relaxing validation. Asserts no clear/restore
+    ///     happened (reenroll_person + store_embedding NOT called), so the biometric is intact.
+    func test_reuseExistingEnrolment_witnessReadFailure_hardAborts_noClearNoRestore() async throws {
+        let familyClickID = UUID()
+        let ctx = try await makeClickContext(clickID: familyClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = ResyncPersonApi(api: ctx.api)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(familyClickID, forAccount: ctx.accountID)
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
+
+        // Enrol a person normally (vault wrap + embeddings on the server).
+        let p = person(name: "Wren", embeddingCount: 3)
+        _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[familyClickID, default: []].insert(p.id)
+        let slotsBefore = ctx.api.embeddingSlotCount(personID: p.id)
+        XCTAssertEqual(slotsBefore, 3, "the person has 3 server embeddings before the failed re-import")
+
+        // Seed a DIVERGENT-but-openable vault wrap (a fresh key) so recovery returns a wrong key, AND make
+        // EVERY roster read throw so the witness set is empty-but-UNTRUSTED. If F1 were absent, the empty
+        // witness would hit the no-witness carve-out, the divergent key would PASS, and the clear+re-key
+        // would proceed — wiping/re-keying the biometric irreversibly. F1 must hard-abort instead.
+        let wrongKey = SymmetricKey(size: .bits256)
+        let wrongVaultWrap = try ctx.core.vaultCrypto().wrapContentKeyUnderVault(wrongKey)
+        ctx.api.seedVaultWrap(personID: p.id, wrapBase64: wrongVaultWrap.base64EncodedString())
+        ctx.api.fetchRosterError = OptInFailed()       // every roster read throws (transient outage)
+        ctx.api.listExposureError = OptInFailed()       // and the exposure enumeration throws too
+
+        var templates: [Data] = p.embeddings.map(\.blob)
+        do {
+            _ = try await ctx.core.reuseExistingEnrolment(
+                personID: p.id, homeClick: familyClickID, templates: templates,
+                displayName: "Wren", ageBand: .unknown, modelVersion: "mfn-v2",
+                clearStaleSlots: { try await personApi.reenroll(personID: p.id) })
+            XCTFail("expected WitnessReadFailedError — an empty witness on a READ FAILURE must not relax validation")
+        } catch let error as CryptoCore.WitnessReadFailedError {
+            XCTAssertEqual(error.personID, p.id)
+        }
+        for i in templates.indices { templates[i].resetBytes(in: 0..<templates[i].count) }
+
+        // The biometric is INTACT: no clear, no restore — the abort happened before either.
+        XCTAssertTrue(personApi.reenrollCalls.isEmpty, "no reenroll_person clear when the witness read failed (no wipe)")
+        ctx.api.fetchRosterError = nil
+        XCTAssertEqual(ctx.api.embeddingSlotCount(personID: p.id), slotsBefore,
+                       "the server embeddings are untouched — the irreversible clear+re-key never ran")
+    }
+
+    /// (F2 — biometric-wipe guard) An EMPTY supplied template set must be REFUSED with `EmptyTemplateSetError`
+    ///     BEFORE any clear, because `reenroll_person` would DELETE every server embedding and the empty set
+    ///     would restore nothing — an irreversible wipe. Asserts no clear happened and the biometric is intact.
+    func test_reuseExistingEnrolment_emptyTemplateSet_failsLoud_noClear() async throws {
+        let familyClickID = UUID()
+        let ctx = try await makeClickContext(clickID: familyClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = ResyncPersonApi(api: ctx.api)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(familyClickID, forAccount: ctx.accountID)
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
+
+        let p = person(name: "Yas", embeddingCount: 4)
+        _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[familyClickID, default: []].insert(p.id)
+        XCTAssertEqual(ctx.api.embeddingSlotCount(personID: p.id), 4)
+
+        do {
+            _ = try await ctx.core.reuseExistingEnrolment(
+                personID: p.id, homeClick: familyClickID, templates: [],   // EMPTY — the wipe trigger
+                displayName: "Yas", ageBand: .unknown, modelVersion: "mfn-v2",
+                clearStaleSlots: { try await personApi.reenroll(personID: p.id) })
+            XCTFail("expected EmptyTemplateSetError — an empty set must never reach reenroll_person")
+        } catch let error as CryptoCore.EmptyTemplateSetError {
+            XCTAssertEqual(error.personID, p.id)
+        }
+        XCTAssertTrue(personApi.reenrollCalls.isEmpty, "no clear on an empty set (the guard runs before the clear)")
+        XCTAssertEqual(ctx.api.embeddingSlotCount(personID: p.id), 4, "the biometric is intact — never wiped")
+    }
+
+    /// (F3 — existence gate) A person with embeddings + a group wrap but NO vault wrap must still be detected
+    ///     as EXISTING (route to REUSE), not re-minted. Clearing the vault wrap, a re-import via the writer
+    ///     must NOT call enrol_person again (no re-mint that would re-strand peer wraps).
+    func test_reimport_personWithEmbeddingsButNoVaultWrap_reuses_doesNotMint() async throws {
+        let familyClickID = UUID()
+        let ctx = try await makeClickContext(clickID: familyClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = ResyncPersonApi(api: ctx.api)
+        let enrolApi = StatefulEnrolApi(api: ctx.api)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(familyClickID, forAccount: ctx.accountID)
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(), enrolApi: enrolApi, homeClick: stamp)
+
+        let p = person(name: "Zed", embeddingCount: 3)
+        _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[familyClickID, default: []].insert(p.id)
+        XCTAssertEqual(enrolApi.calls.count, 1, "the first enrolment mints once")
+
+        // Drop the vault wrap — the person now has embeddings + a group wrap but NO vault wrap (the edge the
+        // vault-wrap-only existence check would misread as "new").
+        ctx.api.clearVaultWrap(personID: p.id)
+        XCTAssertNil(ctx.api.vaultWrapBase64(personID: p.id), "vault wrap is gone")
+
+        // Re-import (fresh writer = empty in-process guard). Existence must still be detected via the embedding
+        // witness, so the REUSE path runs and enrol_person is NEVER called again (no re-mint).
+        let writer2 = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(), enrolApi: enrolApi, homeClick: stamp)
+        let reimported = EnrolledPerson(
+            id: p.id, name: "Zed",
+            captures: (0..<2).map { slot in
+                let values = (0..<Embedding.dimension).map { Float(($0 + slot) % 4) + 31 }
+                return QualityCapture(pose: "straight", embedding: try! Embedding(values: values), score: 0.9, yaw: 0, pitch: 0)
+            })
+        _ = try await writer2.write(person: reimported, accountID: ctx.accountID, modelVersion: "mfn-v2")
+
+        XCTAssertEqual(enrolApi.calls.count, 1,
+                       "a person with embeddings but no vault wrap is detected as EXISTING (reuse), NEVER re-minted")
+    }
+
     // MARK: - Atomic all-Click re-wrap (#496/#507, C2/C3)
 
     /// (b) A simulated genuine content-key change re-wraps ALL the person's Clicks ATOMICALLY (all-or-nothing).

@@ -254,10 +254,11 @@ actor EnrolmentBackendWriter {
         // The load-bearing fix: a re-import / re-enrol / reinstall of an ALREADY-enrolled person must REUSE
         // their existing content key, never re-mint it (ADR-0020). The in-process `writtenPersonIDs` guard
         // above is empty after a relaunch, so it cannot answer "does this person already exist?" — only the
-        // SERVER can. If the person already has a server record (a vault content-key wrap), route through the
-        // CK-REUSE path; otherwise mint exactly once for a genuinely-new person. A transport error from the
-        // existence check PROPAGATES (fail loud) — we never mint over an existing content key on a failed read.
-        if try await crypto.personHasServerRecord(personID: personID) {
+        // SERVER can. If the person already has a server record (a vault wrap OR any readable embedding +
+        // group wrap — F3), route through the CK-REUSE path; otherwise mint exactly once for a genuinely-new
+        // person. A transport error from the existence check PROPAGATES (fail loud) — we never mint over an
+        // existing content key on a failed read.
+        if try await crypto.personHasServerRecord(personID: personID, homeClick: clickID) {
             try await reuseExistingPerson(person: person, accountID: accountID, clickID: clickID, modelVersion: modelVersion)
             writtenPersonIDs.insert(personID)
             return Result(serverPersonID: personID, newlyWritten: true)
@@ -355,16 +356,19 @@ actor EnrolmentBackendWriter {
     ///
     /// Reached only from `write` when `crypto.personHasServerRecord` says the person already exists
     /// server-side. The whole point: never re-mint the content key (that would strand peer/school Click
-    /// wraps on the old key — the bug). The crypto core recovers the EXISTING content key vault-first,
-    /// VALIDATES it opens an existing server embedding (C5 — fail loud on divergence, nothing written),
-    /// re-seals the supplied templates + name under that SAME key, replacing the server embeddings in place
-    /// via `reenroll_person` (clear) + `store_embedding` (re-store), AND eagerly re-wraps the content key
-    /// across every Click the owner can key (C4) so any previously-stranded peer wrap is corrected within
-    /// seconds. The re-sealed name is then synced via `update_person`.
+    /// wraps on the old key — the bug). The crypto core refuses an empty template set (F2), recovers the
+    /// EXISTING content key vault-first, VALIDATES it opens an existing server embedding (C5 — fail loud on
+    /// divergence or on a witness-read failure, nothing written), re-seals the supplied templates + name under
+    /// that SAME key, replaces the server embeddings in place via `reenroll_person` (clear) + `store_embedding`
+    /// (re-store), and then BEST-EFFORT re-wraps the content key across every Click the owner can key (C4).
+    /// The re-sealed name is then synced via `update_person`.
     ///
-    /// FAIL LOUD: any error from the crypto recover/validate/re-store/re-wrap or the name sync propagates
-    /// (the actor's contract leaves no local write on a throw). A `DivergentContentKeyError` means the
-    /// recovered key did not open the person's embeddings — the re-import aborts rather than re-keying.
+    /// FAIL LOUD up to and including the re-store: any error from the empty-set guard, the recover/validate,
+    /// the clear, or the re-store propagates (the actor's contract leaves no local write on a throw). The
+    /// eager heal (step 6) is the ONLY best-effort step — the embeddings are already re-stored under the
+    /// unchanged key, so a heal hiccup is pure convergence and is caught + logged inside the core, never a
+    /// re-import failure. A `DivergentContentKeyError` means the recovered key did not open the person's
+    /// embeddings — the re-import aborts rather than re-keying.
     private func reuseExistingPerson(
         person: EnrolledPerson, accountID: UUID, clickID: UUID, modelVersion: String
     ) async throws {
