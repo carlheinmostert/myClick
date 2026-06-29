@@ -189,6 +189,14 @@ struct TimelineSpine: View {
 
                 // The draggable scrubber = the current viewport, as a TRUE scrollbar thumb (§2.5). Its height
                 // is viewport-proportional; dragging it scrolls the feed.
+                //
+                // COARSE-RUNG OVERFLOW GUARD: when all photos collapse into ONE small bucket (1-week / 1-day)
+                // the feed content can be SHORTER than the viewport (the device repro: content=198, view=866).
+                // `thumbHeightFraction` then arrives ALREADY clamped to 1.0 by
+                // `TimelineSpineGeometry.thumbHeightFraction` (`min(1, viewport/content)`), so the handle is at
+                // most a FULL track — never taller. The `min(track, …)` here is a second, independent clamp so a
+                // stale or unclamped fraction can still never size the handle past the track, and the ZStack is
+                // `.clipped()` below so the handle physically cannot paint outside the spine onto the photos.
                 let track = max(1, H - 16)
                 let handleH = max(28, min(track, thumbHeightFraction * track))
                 let travel = max(0, track - handleH)
@@ -219,6 +227,10 @@ struct TimelineSpine: View {
                     .modifier(SecretResetGesture(onSecretReset: onSecretReset))
                     .accessibilityIdentifier("stream-spine-scrubber")
             }
+            // OVERFLOW GUARD (coarse-rung fix): clip the spine to its own bounds so the thumb / marks can never
+            // paint outside the spine onto the full-width photos, even in a degenerate geometry. The handle is
+            // already height-clamped to the track above; this is the physical backstop.
+            .clipped()
         }
     }
 

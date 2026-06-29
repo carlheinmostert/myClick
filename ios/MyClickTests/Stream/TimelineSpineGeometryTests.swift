@@ -234,4 +234,52 @@ final class TimelineSpineGeometryTests: XCTestCase {
         XCTAssertTrue(TimelineSpineGeometry.revealOnSignal(),
                       "any user signal reveals the spine and restarts the idle countdown")
     }
+
+    // MARK: Coarse-rung degenerate case — content <= viewport (1-week / 1-day collapse-to-one-bucket fix)
+
+    func test_thumbFraction_contentSmallerThanViewport_clampsToOne() {
+        // At a coarse rung where all photos collapse into ONE small bucket, the feed CONTENT can be SHORTER than
+        // the viewport (the device repro: content=198, view=866). viewport/content then exceeds 1; the thumb
+        // height fraction MUST clamp to 1.0 (a full, non-overflowing thumb), never a value > 1 that would size
+        // the handle taller than the track / off the screen.
+        let f = TimelineSpineGeometry.thumbHeightFraction(viewport: 866, content: 198)
+        XCTAssertEqual(f, 1.0, accuracy: 1e-9, "content < viewport => the thumb is full (clamped to 1), never > 1")
+        XCTAssertLessThanOrEqual(f, 1.0, "the thumb fraction is never greater than a full track")
+    }
+
+    func test_autoTrack_contentSmallerThanViewport_noOpAtZero() {
+        // With content < viewport the scrollable span (content - viewport) is NEGATIVE: the guard must pin the
+        // auto-track fraction to 0 (top) with no divide-by-zero / negative / NaN, regardless of the reported
+        // offset. The feed cannot scroll, so the thumb stays at the top.
+        let f = TimelineSpineGeometry.autoTrackFraction(offsetMinY: -50, viewport: 866, content: 198)
+        XCTAssertEqual(f, 0, accuracy: 1e-9, "a non-positive (content - viewport) span pins the thumb to 0, no-op")
+        XCTAssertFalse(f.isNaN, "no NaN from a non-positive denominator")
+        // And the exact-equality edge (content == viewport) also pins to 0.
+        XCTAssertEqual(TimelineSpineGeometry.autoTrackFraction(offsetMinY: -50, viewport: 800, content: 800),
+                       0, accuracy: 1e-9, "content == viewport is also a no-op at the top")
+    }
+
+    // MARK: Coarse-rung clip fix — a large single bucket reserves MANY rows, not one (1-week ~40-photo bucket)
+
+    func test_blockHeight_largeSingleBucket_reservesManyRows() {
+        // At 1-week all ~40 photos collapse into ONE bucket. Its estimated block height must be a TALL wrapped
+        // grid (~ceil(40/cols) rows), well above a single-row block — never clipped to ~one photo. With the
+        // feed now FULL-WIDTH (~393pt) cols is ~4, so 40 photos is ceil(40/4)=10 rows.
+        let fullWidth: CGFloat = 393 - 2 * 10   // full iPhone 17 Pro width minus the feed's 10pt h-padding
+        let cols = StreamLayoutEstimate.columns(feedWidth: fullWidth)
+        let oneRow = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: fullWidth, isFeedLevel: false)
+        let big = StreamLayoutEstimate.blockHeight(memberCount: 40, feedWidth: fullWidth, isFeedLevel: false)
+
+        let expectedRows = Int((40.0 / Double(cols)).rounded(.up))
+        XCTAssertGreaterThanOrEqual(expectedRows, 8, "40 photos at ~4 columns is ~10 rows, not one")
+        // Many rows, not ~one. The big block's GRID portion (excluding the single shared header) must be several
+        // times a one-row block's grid portion — proving it reserves the full wrapped height, not a one-row clip.
+        // (Compared on grid height so the shared one-line header isn't double-counted per row.)
+        let bigGrid = big - StreamLayoutEstimate.headerHeight - StreamLayoutEstimate.headerToGridSpacing
+        let oneGrid = oneRow - StreamLayoutEstimate.headerHeight - StreamLayoutEstimate.headerToGridSpacing
+        XCTAssertGreaterThan(bigGrid, oneGrid * 6,
+                             "a 40-photo bucket's grid is many rows tall (>6x a one-row block), never ~one row (the clip bug)")
+        // Concretely well above the viewport in the repro (~866pt) so the feed genuinely scrolls past one screen.
+        XCTAssertGreaterThan(big, 800, "the big bucket block is a tall, scrollable grid (~10 rows)")
+    }
 }

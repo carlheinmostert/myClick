@@ -120,62 +120,12 @@ struct StreamView: View {
             // subtraction is the single feed-width source update the full-width feed needs — keep the two reads
             // identical or the marks mis-size / the zoomed clip fix breaks.)
             let gridContentWidth = max(0, root.size.width - Self.contentHPadding * 2)
-            ZStack(alignment: .top) {
-                StreamingTheme.Palette.bg.ignoresSafeArea()
-
-                // The Stream surface is now just THREE things (§15.2 / #494): the vertical photo FEED (full
-                // width), the auto-hiding LEFT-EDGE timeline spine (a transient overlay on the feed's leading
-                // edge), and the ONE floating pill (the overlay further below). No top app bar, no bottom action
-                // bar — all chrome moved into the pill.
-                feed
-                    .padding(.top, 8)
-                    // THE AUTO-HIDING SPINE OVERLAY — pinned to the feed's LEADING edge, ON TOP of the leftmost
-                    // ~spineWidth points of the full-width photos. A frosted (`.ultraThinMaterial`) backdrop lets
-                    // the photo show through under it. It fades + slides in from the left when revealed and out
-                    // after `idleHideDelay` idle. The photos never change width — this is purely a transient
-                    // layer.
-                    .overlay(alignment: .leading) { spineOverlay(gridContentWidth: gridContentWidth) }
-                    // THE LEFT-EDGE REVEAL AFFORDANCE — a thin (`edgeRevealWidth`) transparent strip on the very
-                    // leading edge that reveals the spine on a tap or a swipe-right. Only present while the spine
-                    // is HIDDEN (so once it is up, the spine's own thumb/marks own the gestures). A horizontal-
-                    // only drag + a tap so a vertical scroll passes straight through to the feed (the SwiftUI
-                    // gesture-starvation class — device-verified).
-                    .overlay(alignment: .leading) { edgeRevealAffordance }
-
-                if let status = model.status {
-                    StatusBanner(text: status, bottomInset: 72, accessibilityID: "stream-status")
-                        .transition(.opacity)
-                }
-
-                #if DEBUG
-                // DELIVERABLE 1 — the auto-track diagnostic HUD. Top-left, monospaced, semi-transparent. Reads
-                // the live wire so a STILL thumb is diagnosable on device: which value is frozen tells us where
-                // the wire is broken (offset / fraction / binding). `#if DEBUG` — never in production.
-                autoTrackHUD
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .allowsHitTesting(false)
-                #endif
-            }
-            // THE ONE FLOATING PILL — the Stream's consolidated chrome (Inbound|Outbound direction, the per-Click
-            // display filters, the Feed/5-min/30-min/Day zoom, and the selected-photo Download / Retract), all on
-            // the SAME FloatingToolPill the camera and Light Table use (§15.2 / #494). Mounted in its own
-            // full-screen reader (`.ignoresSafeArea`) so it free-floats + drags edge to edge, exactly like the
-            // camera pill. Its rest position persists per-orientation under the `.stream` surface key.
-            .overlay {
-                GeometryReader { proxy in
-                    FloatingToolPill(
-                        surface: .stream,
-                        tools: [],
-                        safeFrame: streamPillSafeFrame(proxy: proxy),
-                        coordinateSpaceName: Self.streamPillSpace,
-                        restFor: { AppSettings.storedPillRest(for: $0, orientation: $1) },
-                        onRestChanged: { AppSettings.storedSetPillRest($2, for: $0, orientation: $1) },
-                        streamChrome: streamChrome
-                    )
-                    .coordinateSpace(name: Self.streamPillSpace)
-                }
-                .ignoresSafeArea()
-            }
+            // The Stream content ZStack and the floating-pill overlay are factored into sub-views so this `body`
+            // stays a SHORT modifier chain — the prior single mega-expression here tripped SourceKit's "unable
+            // to type-check this expression in reasonable time" (the Item-4 overlays + onAppear growth pushed it
+            // over). Smaller, separately-typed sub-views keep the build fast and robust.
+            streamContent(gridContentWidth: gridContentWidth)
+            .overlay { pillOverlay }
             .animation(.easeInOut(duration: 0.2), value: model.status)
             // CONTINUOUS ZOOM (Item 6) — the pinch drives the continuous scale the WHOLE gesture, not just at
             // discrete >1.25/<0.8 thresholds. `MagnificationGesture.value` is cumulative from the gesture's
@@ -232,6 +182,72 @@ struct StreamView: View {
                 model.setDeviceUnlocked(true)
             }
         }
+    }
+
+    // MARK: Body sub-views (kept separate so `body` type-checks fast — issue #3)
+
+    /// The Stream content ZStack: the full-width FEED with the auto-hiding spine + edge-reveal overlays, the
+    /// status banner, and the DEBUG auto-track HUD. Factored out of `body` so each is its own (smaller) typed
+    /// expression — the combined mega-chain tripped SourceKit's type-check timeout once the Item-4 overlays
+    /// landed.
+    private func streamContent(gridContentWidth: CGFloat) -> some View {
+        ZStack(alignment: .top) {
+            StreamingTheme.Palette.bg.ignoresSafeArea()
+
+            // The Stream surface is now just THREE things (§15.2 / #494): the vertical photo FEED (full width),
+            // the auto-hiding LEFT-EDGE timeline spine (a transient overlay on the feed's leading edge), and the
+            // ONE floating pill (the overlay further below). No top app bar, no bottom action bar — all chrome
+            // moved into the pill.
+            feed
+                .padding(.top, 8)
+                // THE AUTO-HIDING SPINE OVERLAY — pinned to the feed's LEADING edge, ON TOP of the leftmost
+                // ~spineWidth points of the full-width photos. A frosted (`.ultraThinMaterial`) backdrop lets the
+                // photo show through under it. It fades + slides in from the left when revealed and out after
+                // `idleHideDelay` idle. The photos never change width — this is purely a transient layer.
+                .overlay(alignment: .leading) { spineOverlay(gridContentWidth: gridContentWidth) }
+                // THE LEFT-EDGE REVEAL AFFORDANCE — a thin (`edgeRevealWidth`) transparent strip on the very
+                // leading edge that reveals the spine on a tap or a swipe-right. Only present while the spine is
+                // HIDDEN (so once it is up, the spine's own thumb/marks own the gestures). A horizontal-only drag
+                // + a tap so a vertical scroll passes straight through to the feed (the SwiftUI
+                // gesture-starvation class — device-verified).
+                .overlay(alignment: .leading) { edgeRevealAffordance }
+
+            if let status = model.status {
+                StatusBanner(text: status, bottomInset: 72, accessibilityID: "stream-status")
+                    .transition(.opacity)
+            }
+
+            #if DEBUG
+            // DELIVERABLE 1 — the auto-track diagnostic HUD. Top-left, monospaced, semi-transparent. Reads the
+            // live wire so a STILL thumb is diagnosable on device: which value is frozen tells us where the wire
+            // is broken (offset / fraction / binding). `#if DEBUG` — never in production.
+            autoTrackHUD
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .allowsHitTesting(false)
+            #endif
+        }
+    }
+
+    /// THE ONE FLOATING PILL — the Stream's consolidated chrome (Inbound|Outbound direction, the per-Click
+    /// display filters, the Feed/5-min/30-min/Day zoom, and the selected-photo Download / Retract), all on the
+    /// SAME FloatingToolPill the camera and Light Table use (§15.2 / #494). Mounted in its own full-screen
+    /// reader (`.ignoresSafeArea`) so it free-floats + drags edge to edge, exactly like the camera pill. Its
+    /// rest position persists per-orientation under the `.stream` surface key. Factored out of `body` so the
+    /// big initializer is its own typed expression (issue #3).
+    private var pillOverlay: some View {
+        GeometryReader { proxy in
+            FloatingToolPill(
+                surface: .stream,
+                tools: [],
+                safeFrame: streamPillSafeFrame(proxy: proxy),
+                coordinateSpaceName: Self.streamPillSpace,
+                restFor: { AppSettings.storedPillRest(for: $0, orientation: $1) },
+                onRestChanged: { AppSettings.storedSetPillRest($2, for: $0, orientation: $1) },
+                streamChrome: streamChrome
+            )
+            .coordinateSpace(name: Self.streamPillSpace)
+        }
+        .ignoresSafeArea()
     }
 
     // MARK: The one floating pill — chrome consolidation (§15.2 / #494)
@@ -739,18 +755,25 @@ struct StreamView: View {
             // auto-track (Item 5) stay correct. The spine mark for this bucket spans the block's full vertical
             // extent (Item 8) — driven by `memberCount` in `spineMarks`.
             ClusterBlock(entries: cluster.entries, bucketLabel: model.bucketLabel(cluster.entries), model: model)
-                // ITEM 2 (clip fix) — give the block a DETERMINISTIC height so the enclosing LazyVStack reserves
-                // the correct space for OFF-SCREEN blocks. Without this, the lazy parent under-estimates the
-                // height of un-rendered bucket blocks (it can't measure a nested LazyVGrid it hasn't built), so
-                // the ScrollView's scrollable content was too short and the OLDEST buckets at the bottom were
-                // clipped/unreachable when zoomed above Feed. `StreamLayoutEstimate.blockHeight` is the SAME
-                // estimator the spine marks use (header + ceil(count/cols) rows of 76pt cells, 5pt spacing) and
-                // it mirrors `ClusterBlock`'s grid exactly, so the frame matches the rendered block with no gap
-                // or inner clip. `width` is the grid content width (feed column minus this content's padding) —
-                // identical to the spine's column estimate, so spine marks and blocks stay 1:1.
-                .frame(height: StreamLayoutEstimate.blockHeight(memberCount: cluster.entries.count,
-                                                                feedWidth: gridContentWidth,
-                                                                isFeedLevel: false),
+                // ITEM 2 (clip fix) — RESERVE a DETERMINISTIC MINIMUM height so the enclosing LazyVStack reserves
+                // sane space for OFF-SCREEN blocks (the lazy parent can't measure a nested LazyVGrid it hasn't
+                // built, so without this the scrollable content was too short and the OLDEST buckets at the
+                // bottom were clipped/unreachable when zoomed above Feed). `StreamLayoutEstimate.blockHeight` is
+                // the SAME estimator the spine marks use (header + ceil(count/cols) rows of 76pt cells, 5pt
+                // spacing), mirroring `ClusterBlock`'s grid.
+                //
+                // FOLLOW-UP FIX (coarse-rung clip): this is now a `minHeight`, NOT a fixed `height`. A fixed
+                // height CLIPPED a large single bucket — at 1-week/1-day all photos collapse into ONE bucket of
+                // ~40 photos; if the estimate came out short (or the grid laid out more rows than estimated) the
+                // fixed frame chopped the LazyVGrid to the rows that fit, so only ~one row rendered and the feed
+                // content measured smaller than the viewport. A MINIMUM lets the block grow to its TRUE laid-out
+                // height (every photo renders, no inner clip) while STILL reserving at least the estimate for
+                // off-screen blocks — strictly better than the fixed height on both counts. `width` is the grid
+                // content width (the full feed width minus this content's padding) — identical to the spine's
+                // column estimate, so spine marks and blocks stay 1:1.
+                .frame(minHeight: StreamLayoutEstimate.blockHeight(memberCount: cluster.entries.count,
+                                                                   feedWidth: gridContentWidth,
+                                                                   isFeedLevel: false),
                        alignment: .top)
                 // SCRUB-TO-SCROLL ANCHOR (must-fix: dead spine drag when zoomed out). The wrapped bucket block
                 // carries a `scrollTo` anchor keyed to its HEAD entry id — the SAME id `spineMarks` emits for
