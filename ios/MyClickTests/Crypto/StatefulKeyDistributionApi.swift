@@ -314,6 +314,31 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
     func fetchAccountPubkey(accountID: UUID) async throws -> String? { pubkeys[accountID] }
     var pubkeys: [UUID: String] = [:]
 
+    /// Model `list_my_people_click_exposure` (migration 0019): one (person, Click) row per approved opt-in,
+    /// derived from the same `optins` state the roster read uses — so a person opted into several Clicks
+    /// enumerates all of them. The content-key re-wrap keeps ONLY the ids, and adds the home Click itself,
+    /// so whether this includes the family Click is immaterial to the wrap set (the real RPC excludes it).
+    /// Only opaque ids + inert fields are returned; the re-wrap never reads the name/category/state here.
+    func listMyPeopleClickExposure() async throws -> [PersonClickExposureRow] {
+        var rows: [PersonClickExposureRow] = []
+        for (clickID, persons) in optins {
+            for personID in persons {
+                rows.append(PersonClickExposureRow(
+                    personID: personID,
+                    personNameCiphertextBase64: nil,
+                    nameNeedsBackfill: false,
+                    clickID: clickID,
+                    clickNamePlaceholder: "Click",
+                    clickNameCiphertextBase64: nil,
+                    clickNameNeedsBackfill: false,
+                    clickCategory: .peer,
+                    optinState: .approved,
+                    iAdmin: false))
+            }
+        }
+        return rows
+    }
+
     /// Model `fetch_my_person_vault_wrap` (0029): the owner-private vault wrap recorded at
     /// `putContentKeyWraps`, returned as base64 (or nil when none). The real RPC is is_guardian-gated;
     /// this double trusts the caller is the owner (the same simplification the other fetches make for
@@ -323,6 +348,11 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
     /// Test mutator: drop a person's vault wrap, to simulate the "vault wrap somehow absent" fallback
     /// branch (the recovery must then fall back to the home-Click group-key path).
     func clearVaultWrap(personID: UUID) { vaultWraps[personID] = nil }
+
+    /// Test mutator (#496/#507): overwrite a person's vault wrap with arbitrary base64 — e.g. a DIVERGENT
+    /// wrap (a fresh content key wrapped under the vault key) so the vault-first recovery yields a key that
+    /// does NOT open the person's embeddings, exercising the write-time validation guard.
+    func seedVaultWrap(personID: UUID, wrapBase64: String) { vaultWraps[personID] = wrapBase64 }
 
     /// Test accessor: the owner-private vault wrap stored for a person (base64). The owner
     /// can fetch their own person's vault wrap back; family-6 has no group-less roster fetch,

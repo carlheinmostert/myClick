@@ -20,6 +20,17 @@ struct GroupRewrappedContentKey: Equatable {
     let wrappedContentKey: Data
 }
 
+/// One element of an atomic `storeContentKeyWraps` call — a single content-key wrap, either the owner's
+/// VAULT wrap (no version) or a Click GROUP wrap (under a named group-key version). Opaque bytes; the port
+/// translates each to the RPC's `wraps[]` element (PROTOCOL.md §6.3; migration 0009). The whole array lands
+/// in one transaction, which is what makes the all-Click content-key heal all-or-nothing (issue #496/#507).
+enum ContentKeyWrapEntry: Equatable {
+    /// The content key wrapped under the owner's vault key (owner-private access, no group-key version).
+    case vault(wrappedContentKey: Data)
+    /// The content key wrapped under a specific Click group-key version.
+    case group(groupKeyVersionID: UUID, wrappedContentKey: Data)
+}
+
 /// One row of a member's group-key wraps for a Click (PROTOCOL.md §7.3 roster decrypt). A
 /// member may hold several versions; `version` tells which roster wraps this key opens.
 /// Opaque bytes — the Secure Enclave unwraps `wrappedGroupKey`.
@@ -154,6 +165,16 @@ protocol StoragePort {
         wrappedContentKey: Data
     ) async throws
 
+    /// Store a SET of a person's content-key wraps — the vault wrap AND/OR several Click group wraps — in
+    /// ONE atomic `put_content_key_wraps` call (PROTOCOL.md §6.3; migration 0009 applies the whole `wraps[]`
+    /// array in a single transaction). This is the all-or-nothing multi-wrap the content-key heal needs
+    /// (issue #496/#507): a subset re-wrap IS the defect, so every wrap must land together or none. Opaque
+    /// bytes; `storeGroupContentKeyWrap` above remains the single-wrap opt-in convenience.
+    func storeContentKeyWraps(
+        personID: UUID,
+        wraps: [ContentKeyWrapEntry]
+    ) async throws
+
     /// Distribute a Click group-key version on admit (PROTOCOL.md §6.2). The admin's device
     /// has wrapped the group key under each current member's identity public key; this hands
     /// the per-member wraps to the server to deliver. Maps to `distribute_group_key`
@@ -225,6 +246,22 @@ protocol StoragePort {
     /// `fetch_my_person_vault_wrap` (is_guardian-gated). Opaque bytes; `nil` when the person has no
     /// vault wrap (an unconverted/foreign row) → the caller falls back to the group-key path.
     func fetchMyPersonVaultWrap(personID: UUID) async throws -> Data?
+
+    /// The opaque Click IDs an OWNED person is opted into, EXCLUDING the home (family) Click — the
+    /// server-sourced enumeration the all-Click content-key re-wrap uses (issue #496/#507). Maps to
+    /// `list_my_people_click_exposure` (migration 0019, is_guardian-gated), filtered to `personID`. Only
+    /// opaque ids cross the port — no names, no plaintext — so this stays within the port's "ciphertext +
+    /// ids only" contract. The home Click is excluded server-side; the re-wrap caller adds it explicitly.
+    func listMyPeopleClickExposure(personID: UUID) async throws -> [PersonClickExposureID]
+}
+
+/// One opaque (person, Click) exposure id pair — the only fields the content-key re-wrap needs from
+/// `list_my_people_click_exposure` (everything else the RPC returns is app-domain PII the Storage Port
+/// must not traffic in). `clickID` is the Click the person is opted into; the re-wrap recovers each
+/// Click's CURRENT held group-key version itself (the exposure read carries no key material).
+struct PersonClickExposureID: Equatable {
+    let personID: UUID
+    let clickID: UUID
 }
 
 /// The concrete Storage Port: implements the abstract port by calling the family-6 RPCs
@@ -341,6 +378,24 @@ struct ApiClientStoragePort: StoragePort {
                 wrappedContentKeyBase64: wrappedContentKey.base64EncodedString())])
     }
 
+    func storeContentKeyWraps(
+        personID: UUID,
+        wraps: [ContentKeyWrapEntry]
+    ) async throws {
+        // Pure translation: each port-level entry → the RPC's `ContentKeyWrap` element. The whole array
+        // is applied in ONE transaction server-side (migration 0009), so the multi-wrap heal is atomic.
+        let rpcWraps: [ContentKeyWrap] = wraps.map { entry in
+            switch entry {
+            case .vault(let wrappedContentKey):
+                return .vault(wrappedContentKeyBase64: wrappedContentKey.base64EncodedString())
+            case .group(let groupKeyVersionID, let wrappedContentKey):
+                return .group(versionID: groupKeyVersionID,
+                              wrappedContentKeyBase64: wrappedContentKey.base64EncodedString())
+            }
+        }
+        try await api.putContentKeyWraps(personID: personID, wraps: rpcWraps)
+    }
+
     @discardableResult
     func distributeGroupKey(
         clickID: UUID,
@@ -447,5 +502,13 @@ struct ApiClientStoragePort: StoragePort {
         // as every other server-base64 read (Postgres `encode(bytea,'base64')` inserts newlines).
         guard let base64 = try await api.fetchMyPersonVaultWrap(personID: personID) else { return nil }
         return Self.decodeServerBase64(base64)
+    }
+
+    func listMyPeopleClickExposure(personID: UUID) async throws -> [PersonClickExposureID] {
+        // The RPC returns ALL the caller's people's exposures; filter to this person and keep ONLY the
+        // opaque ids — the port never carries the names / categories / opt-in state the row also holds.
+        try await api.listMyPeopleClickExposure()
+            .filter { $0.personID == personID }
+            .map { PersonClickExposureID(personID: $0.personID, clickID: $0.clickID) }
     }
 }

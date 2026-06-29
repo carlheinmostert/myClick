@@ -848,6 +848,237 @@ final class CryptoCore {
             personID: personID, templateCiphertexts: ciphertexts, modelVersion: modelVersion)
     }
 
+    // MARK: - Re-import / re-enrol of an ALREADY-enrolled person — REUSE the content key (#496/#507, ADR-0020)
+
+    /// Whether `personID` already has a server record this account OWNS — the SERVER-TRUTH existence check
+    /// the enrolment / import write site uses to decide MINT-vs-REUSE (issue #496/#507, ADR-0020).
+    ///
+    /// The signal is the owner's `vault_key` content-key wrap (`fetch_my_person_vault_wrap`, migration 0029):
+    /// it is written at the FIRST enrolment, is is_guardian-gated (so it only ever returns the caller's own
+    /// person), and is home-Click-INDEPENDENT — always available to the owner regardless of which Click the
+    /// person is opted into. A non-`nil` wrap is the durable, cross-launch, cross-reinstall proof that this
+    /// person was already enrolled and ALREADY HAS A CONTENT KEY. The in-process `writtenPersonIDs` guard the
+    /// writer keeps is empty after a relaunch, so it cannot answer this — only the server can, which is why a
+    /// re-import after relaunch must consult THIS, not the in-process set (the #496/#507 root cause).
+    ///
+    /// **Fail loud, never a false "new".** Throws `notBootstrapped` if the vault key isn't established (a
+    /// missed bootstrap must never read as "new person → mint a fresh content key", which is exactly the
+    /// divergence we are eliminating). A transport error from the read PROPAGATES — the caller must treat an
+    /// un-answerable existence check as a hard failure and NOT proceed to mint, rather than risk re-minting
+    /// over an existing content key.
+    func personHasServerRecord(personID: UUID) async throws -> Bool {
+        _ = try vaultCrypto()   // bootstrap gate (fail loud, never a fresh key) — the read itself is opaque
+        return try await storagePort.fetchMyPersonVaultWrap(personID: personID) != nil
+    }
+
+    /// Re-import / re-enrol an ALREADY-enrolled owned person, REUSING their existing content key — the
+    /// load-bearing fix for the cross-account recognition failure (issue #496/#507, honouring ADR-0020:
+    /// "re-enrolment reuses the content key, never re-mints").
+    ///
+    /// ## Why this exists
+    ///
+    /// The first-enrolment path (`sealEnrolment`) mints a FRESH content key. If a re-import / re-enrol /
+    /// reinstall ran that path again for a person who already has a server record, it would mint CK', re-write
+    /// only the vault + family-Click wraps under CK', and STRAND every peer / school Click's wrap on the OLD
+    /// content key — so a peer who unwraps the old CK can no longer open the now-re-keyed face and silently
+    /// stops recognising the child (the "only the peer fails" signature). The content key seals only STATIC
+    /// enrolment data (embedding + name + age band); it must be minted ONCE and reused forever.
+    ///
+    /// ## What it does
+    ///
+    /// 1. Recovers the person's EXISTING content key VAULT-FIRST (the owner-private wrap, home-Click-
+    ///    independent — the same robust recovery `sealDisplayName` / `resyncOwnedPerson` use). Never re-minted.
+    /// 2. **VALIDATES** (issue #496/#507, condition C5) that the recovered content key actually OPENS one of
+    ///    the person's EXISTING server embeddings before re-sealing anything under it — a divergent key would
+    ///    write wraps that open nothing, which IS the defect. A divergence FAILS LOUD with
+    ///    `DivergentContentKeyError`; nothing is written. (The no-witness carve-out validates trivially.)
+    /// 3. Re-seals the supplied templates + name + age band under that SAME content key and replaces the
+    ///    server embeddings in place (`clearStaleSlots` → `store_embedding`), exactly as `resyncOwnedPerson`
+    ///    does — the existing vault + EVERY Click group wrap keep opening the new ciphertexts unchanged.
+    ///    Name/age are re-sealed too so a re-import refreshes them under the canonical key without re-minting.
+    ///
+    /// Ordering mirrors `resyncOwnedPerson`: the content-key recovery + validation read the CURRENT embedding
+    /// rows, so they run BEFORE `clearStaleSlots`; the caller supplies the clear so it runs in the correct
+    /// window (after recovery, before the re-store). Returns the re-sealed name + age ciphertext so the caller
+    /// can push them via `update_person` (the embeddings are written here).
+    ///
+    /// **Fail loud, never silently key-less.** Throws `notBootstrapped` (never a fresh key),
+    /// `GroupKeyService.RecoveryError.contentKeyNotRecovered` when the existing content key cannot be recovered
+    /// at all, and `DivergentContentKeyError` when the recovered key fails the embedding-witness validation —
+    /// so a re-import that cannot prove key continuity ABORTS rather than re-keying the person and stranding
+    /// peer wraps. The caller owns the §4.6 zeroing of the plaintext templates.
+    @discardableResult
+    func reuseExistingEnrolment(
+        personID: UUID,
+        homeClick clickID: UUID,
+        templates: [Data],
+        displayName: String,
+        ageBand: AgeBand,
+        modelVersion: String,
+        clearStaleSlots: () async throws -> Void
+    ) async throws -> ReusedEnrolment {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        _ = identityKey   // bootstrap gate; recovery + the group path use the held key
+
+        // 1. Recover the EXISTING content key — vault-first, home-Click-independent. Never re-minted.
+        let contentKey = try await recoverOwnedContentKeyVaultFirst(personID: personID, homeClick: clickID)
+
+        // 2. VALIDATE (C5, #496/#507): prove the recovered key opens an existing server embedding BEFORE
+        //    re-sealing anything under it. A divergent key would persist wraps that open nothing — the
+        //    defect. The witness must be ROBUST: recovery is vault-based (home-Click-independent), so the
+        //    home Click's roster can legitimately be EMPTY for this person (the #337/#472 stale/duplicate-
+        //    home-Click reinstall case) while the person's embeddings live under a DIFFERENT Click. Reading
+        //    the witness from the home Click alone would then hit the no-witness carve-out and let a
+        //    divergent key through — the exact gap the review caught. So gather the person's embedding
+        //    ciphertexts across EVERY Click the owner holds a key for; only a genuinely server-empty person
+        //    (no embedding anywhere) trips the carve-out. Fail loud on a real divergence.
+        let myEmbeddingCiphertexts = try await personEmbeddingWitnesses(personID: personID, homeClick: clickID)
+        guard ContentKeyEmbeddingValidator.keyOpensEmbedding(
+            contentKey, against: myEmbeddingCiphertexts, personID: personID) else {
+            throw DivergentContentKeyError(personID: personID, clickID: clickID)
+        }
+
+        // 3. Re-seal templates + name + age band under the SAME content key. The vault + every group wrap
+        //    are untouched and still open these ciphertexts ("one embedding, many locks").
+        let ciphertexts = try vaultCrypto().resealTemplateSet(templates, under: contentKey)
+        let nameCiphertext = try vaultCrypto().sealField(Data(displayName.utf8), with: contentKey)
+        let ageBandCiphertext = try vaultCrypto().sealField(Data(ageBand.rawValue.utf8), with: contentKey)
+
+        // 4. Clear the stale embedding slots (after recovery + validation, before the re-store) so a
+        //    now-shorter set drops orphaned higher-index rows.
+        try await clearStaleSlots()
+
+        // 5. Write the fresh ciphertexts into the clean slots (store_embedding only — no wrap re-write,
+        //    the content key is unchanged).
+        try await storagePort.restoreOwnedTemplateCiphertexts(
+            personID: personID, templateCiphertexts: ciphertexts, modelVersion: modelVersion)
+
+        // 6. EAGER HEAL (C4): re-wrap the (unchanged) content key across every Click the owner can key, so
+        //    any peer/school wrap stranded by a PRIOR re-mint (before this fix shipped) is corrected now.
+        //    Pass the already-recovered key so the heal does not re-fetch + re-unwrap it (and so it is
+        //    provably the SAME validated key). Best-effort across Clicks: a Click the owner is off is skipped.
+        try await reWrapContentKeyAcrossAllClicks(
+            personID: personID, homeClick: clickID, contentKey: contentKey)
+
+        return ReusedEnrolment(displayNameCiphertext: nameCiphertext, ageBandCiphertext: ageBandCiphertext)
+    }
+
+    /// Gather a person's embedding ciphertexts across EVERY Click the owner currently holds a group key for —
+    /// the ROBUST witness set for the C5 content-key validation (#496/#507). Recovery is vault-based and so
+    /// home-Click-independent; the witness must be too, or a stale/empty home Click would trip the validator's
+    /// no-witness carve-out and let a divergent key through. Reads the home Click's roster plus each Click the
+    /// person is opted into (server-enumerated) that the owner holds the key for, de-dup is the validator's
+    /// job. A genuinely server-empty person (no embedding anywhere) yields `[]` — the legitimate no-witness
+    /// case. A per-Click roster read failure is tolerated (best-effort witness gathering): the remaining
+    /// Clicks still witness, and a truly empty result only RELAXES validation, never tightens it falsely.
+    private func personEmbeddingWitnesses(personID: UUID, homeClick homeClickID: UUID) async throws -> [Data] {
+        var clickIDs = Set((try? await storagePort.listMyPeopleClickExposure(personID: personID))?.map(\.clickID) ?? [])
+        clickIDs.insert(homeClickID)
+        var witnesses: [Data] = []
+        for clickID in clickIDs {
+            guard let rows = try? await storagePort.fetchRosterCiphertext(clickID: clickID) else { continue }
+            witnesses.append(contentsOf: rows.filter { $0.personID == personID }.map(\.embeddingCiphertext))
+        }
+        return witnesses
+    }
+
+    /// The re-sealed PII a `reuseExistingEnrolment` produces — name + age band under the person's EXISTING
+    /// content key, base64-ready for `update_person`. The embeddings are written by `reuseExistingEnrolment`
+    /// itself; only the field ciphertexts are returned for the caller to sync.
+    struct ReusedEnrolment: Equatable {
+        var displayNameCiphertext: Data
+        var ageBandCiphertext: Data
+    }
+
+    /// Raised when a re-import / re-enrol recovers a content key that FAILS to open the person's existing
+    /// server embeddings — the bytes DIVERGE from the one the embeddings were sealed under (issue #496/#507).
+    /// Surfaced loudly so the re-import ABORTS before re-sealing or storing any wrap of a divergent key (which
+    /// would strand peer Click wraps); the person keeps their working content key, and the write is retried.
+    struct DivergentContentKeyError: Error, Equatable { let personID: UUID; let clickID: UUID }
+
+    // MARK: - Re-wrap an owned person's content key across ALL their Clicks — atomically (#496/#507, C2/C3/C4)
+
+    /// Re-wrap an owned person's content key under EVERY Click they are opted into — the VAULT wrap AND each
+    /// Click's CURRENT group-key version — in ONE atomic `put_content_key_wraps` call (issue #496/#507,
+    /// conditions C2/C3/C4). This is the safety hatch + eager heal: if a content key ever genuinely had to
+    /// change (it must not — `reuseExistingEnrolment` prevents that), a SUBSET re-wrap is the #496 defect by
+    /// definition, so every wrap is rebuilt together or none is. Run eagerly after a cross-Click opt-in so a
+    /// stranded peer wrap is corrected within seconds, not on the owner's next cold launch.
+    ///
+    /// ## Server-sourced Click enumeration (C2/C3)
+    ///
+    /// The person's Clicks are enumerated from the SERVER via `list_my_people_click_exposure` (migration 0019)
+    /// — never possibly-stale client state. That read is guardianship-gated and returns every NON-family Click
+    /// the caller's person is opted into, regardless of whether the caller ADMINS it — so this covers a
+    /// non-admin guardian's child in a school / peer Click, the exact harmed party the old admin-only heal
+    /// structurally missed (C3). The HOME (family) Click is added explicitly (the exposure read excludes it) so
+    /// the family wrap is rebuilt alongside the peer wraps. The vault wrap is always rebuilt.
+    ///
+    /// ## Atomic across the Clicks the owner can key; skip (don't poison) the ones it can't (C2 / C6)
+    ///
+    /// For each Click the wrap is computable only if the account HOLDS the current group-key version. The
+    /// enumeration is OPT-IN-scoped, not membership-scoped, so it can list a Click the owner is correctly OFF
+    /// (removed + rotated) — for which the child is rightly no longer recognised (a forward-only-revocation
+    /// limit, C6). Such a Click is SKIPPED and logged (privacy-safe), NOT treated as a failure: the owner
+    /// cannot mint a wrap under a key it doesn't hold, and refusing to heal the Clicks it CAN key just because
+    /// of one it can't would be self-poisoning (the #507 brittleness the review caught). What stays
+    /// ALL-OR-NOTHING is the set the owner CAN key: the vault wrap + every held-key Click are written in ONE
+    /// atomic `put_content_key_wraps` transaction, so a subset re-wrap AMONG WRITABLE Clicks (the #496 defect)
+    /// can never happen. The skipped Clicks' stale wraps simply stand; the existing fail-loud
+    /// `undecryptablePersonIDs` signal (C6) surfaces any residual masked corruption on the read side.
+    ///
+    /// **Fail loud only where it matters.** Throws `notBootstrapped` (never a fresh key) and
+    /// `GroupKeyService.RecoveryError.contentKeyNotRecovered` if the content key can't be recovered at all
+    /// (nothing to heal with). A Click with no held key is logged + skipped, never a throw — so the heal of a
+    /// landed opt-in / re-import is never blocked by a Click the owner is legitimately off.
+    ///
+    /// This is the `CrossClickOptInCrypto` protocol entry point — it recovers the content key vault-first.
+    /// The re-import path, which has ALREADY recovered + validated the key, calls
+    /// `reWrapContentKeyAcrossAllClicks(personID:homeClick:contentKey:)` to avoid a second vault fetch.
+    func reWrapContentKeyAcrossAllClicks(personID: UUID, homeClick homeClickID: UUID) async throws {
+        let contentKey = try await recoverOwnedContentKeyVaultFirst(personID: personID, homeClick: homeClickID)
+        try await reWrapContentKeyAcrossAllClicks(personID: personID, homeClick: homeClickID, contentKey: contentKey)
+    }
+
+    /// The re-wrap with the content key ALREADY in hand — the re-import path passes the key it recovered +
+    /// validated, avoiding a second vault fetch + Enclave unwrap and guaranteeing the heal re-wraps the SAME
+    /// key it validated. Same skip-don't-poison semantics as the protocol entry point above.
+    func reWrapContentKeyAcrossAllClicks(
+        personID: UUID, homeClick homeClickID: UUID, contentKey: SymmetricKey
+    ) async throws {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        _ = identityKey
+
+        // 1. Enumerate the person's Clicks from the SERVER (guardianship-gated; excludes family). The home
+        //    Click is added explicitly so the family wrap is rebuilt in the same atomic call.
+        let exposure = try await storagePort.listMyPeopleClickExposure(personID: personID)
+        var clickIDs = Set(exposure.map(\.clickID))
+        clickIDs.insert(homeClickID)
+
+        // 2. Build the wraps[] array: the vault wrap + one group wrap per Click the owner HOLDS the key for.
+        //    Build all wraps BEFORE any write (so a transport error part-way writes nothing). A Click with no
+        //    held key is skipped + logged (the owner is off that roster — an acceptable forward-only limit),
+        //    never aborting the heal of the Clicks it can key.
+        var wraps: [ContentKeyWrapEntry] = [
+            .vault(wrappedContentKey: try vaultCrypto().wrapContentKeyUnderVault(contentKey))
+        ]
+        for clickID in clickIDs.sorted(by: { $0.uuidString < $1.uuidString }) {
+            guard let version = try await heldGroupKeyVersion(forClick: clickID) else {
+                // The owner holds no key for this Click — it is correctly off that roster (forward-only
+                // revocation). Skip it; do NOT poison the heal of the writable Clicks. Privacy-safe log.
+                CryptoCoreLog.durability.error(
+                    "Content-key re-wrap SKIPPED Click \(clickID, privacy: .public) for person \(personID, privacy: .public): the account holds no group key for it (off that roster, forward-only limit). The other Clicks are still re-wrapped atomically.")
+                continue
+            }
+            let groupWrap = try BlobCrypto.wrap(contentKey, under: version.key.symmetricKey)
+            wraps.append(.group(groupKeyVersionID: version.versionID, wrappedContentKey: groupWrap))
+        }
+
+        // 3. ONE atomic put_content_key_wraps call — the vault wrap + every held-key Click, in a single
+        //    transaction (no subset among the writable Clicks).
+        try await storagePort.storeContentKeyWraps(personID: personID, wraps: wraps)
+    }
+
     // MARK: - Guardian: recover an owned child's content key from a source Click (§6.3)
 
     /// Recover an owned child's CONTENT KEY by decrypting the source Click's group-wrap for that

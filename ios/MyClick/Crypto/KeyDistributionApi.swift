@@ -57,6 +57,12 @@ protocol KeyDistributionApi {
     /// (migration 0029). The home-Click-independent recovery seam: the vault key always opens this
     /// wrap, so a stale/duplicate home Click can't block a name/age-band re-seal. Guardian-gated.
     func fetchMyPersonVaultWrap(personID: UUID) async throws -> String?
+
+    /// List the (person, Click) exposure rows for the caller's OWN people (`list_my_people_click_exposure`,
+    /// migration 0019, is_guardian-gated; excludes family Clicks). The Storage Port keeps only the opaque
+    /// ids for the content-key re-wrap (issue #496/#507); the rest of each row is app-domain PII the port
+    /// never traffics in. Adding it to family-6 lets the port enumerate a person's Clicks server-side.
+    func listMyPeopleClickExposure() async throws -> [PersonClickExposureRow]
 }
 
 /// `ApiClient` already implements every one of these — this just names the conformance so

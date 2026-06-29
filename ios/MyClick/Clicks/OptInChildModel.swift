@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import RecognitionKit
+import os
 
 /// The crypto seam the cross-Click opt-in depends on — the three `CryptoCore` operations a guardian
 /// performs to bring an already-enrolled child into a DIFFERENT Click (PROTOCOL.md §6.3). Named as a
@@ -26,6 +27,13 @@ protocol CrossClickOptInCrypto {
     func wrapRecoveredContentKey(
         personID: UUID, contentKey: SymmetricKey, intoGroupKeyVersion groupKeyVersion: GroupKeyVersionRef
     ) async throws
+
+    /// EAGER HEAL (issue #496/#507, condition C4): re-wrap the child's content key across EVERY Click they
+    /// are opted into — the vault wrap AND each Click's CURRENT group-key version — in ONE atomic call. Run
+    /// right after a cross-Click opt-in so any peer / school wrap previously stranded on an old content key
+    /// is corrected within seconds, not on the owner's next cold launch. All-or-nothing: fails loud if any
+    /// enumerated Click cannot be re-wrapped (a subset re-wrap IS the #496 defect).
+    func reWrapContentKeyAcrossAllClicks(personID: UUID, homeClick homeClickID: UUID) async throws
 }
 
 extension CryptoCore: CrossClickOptInCrypto {}
@@ -118,6 +126,12 @@ extension DuplicateChildDetector: DuplicateChildChecking {}
 /// recover → opt-in → wrap (NO approve) order is unit-tested with fakes.
 @MainActor
 final class OptInChildModel: ObservableObject {
+    /// Privacy-safe logger for the best-effort eager content-key heal (#496/#507) — records that a heal
+    /// failed after a landed opt-in (person id + error description only, never key/name bytes), so a missed
+    /// convergence pass leaves a trace rather than vanishing. Follows the `Logger(subsystem:category:)`
+    /// convention used across the app.
+    static let log = Logger(subsystem: "camera.myclick", category: "OptInChildModel")
+
     /// The guardian's enrolled children — the pick list (from the local roster). A child with no name
     /// is shown by their short id (no blank rows), but every roster person carries a name.
     @Published private(set) var children: [EnrolledPerson]
@@ -279,9 +293,25 @@ final class OptInChildModel: ObservableObject {
             try await optInApi.optInPerson(clickID: targetClickID, personID: child.id, consentRef: nil)
 
             // e. Done — and recognised NOW. The opt-in is approved on landing, so the wrapped child is in
-            //    the Click's recognition roster immediately.
+            //    the Click's recognition roster immediately. Mark success BEFORE the eager heal: the opt-in
+            //    has genuinely landed, so a heal hiccup must NOT misreport it as a failed opt-in.
             didOptIn = true
             Haptics.keepLanded()
+
+            // d′. EAGER HEAL (#496/#507, C4), BEST-EFFORT: re-wrap the child's content key across every Click
+            //    they are now opted into — vault + each Click's current group version — so any peer / school
+            //    wrap stranded by an earlier re-mint is corrected NOW, not on the owner's next cold launch.
+            //    The opt-in already landed (the target wrap was written in step c), so this is a CONVERGENCE
+            //    pass, not part of the opt-in's success contract: a transport hiccup here must not flip the
+            //    landed opt-in to a "Nothing changed" failure (the review caught that lie). Caught + logged;
+            //    the next provisioning reconcile / re-import retries it. Clicks the owner is off are skipped
+            //    inside the re-wrap (forward-only limit), so they never surface here either.
+            do {
+                try await crypto.reWrapContentKeyAcrossAllClicks(personID: child.id, homeClick: sourceClickID)
+            } catch {
+                OptInChildModel.log.error(
+                    "cross-Click opt-in landed for person \(child.id, privacy: .public) but the eager content-key heal failed (will retry on next reconcile): \(error.localizedDescription, privacy: .private)")
+            }
         } catch is NotInTargetClickError {
             failure = "You're not in this Click yet — ask the admin to let you in first."
         } catch {
