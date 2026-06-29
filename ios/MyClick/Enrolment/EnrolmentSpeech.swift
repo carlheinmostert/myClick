@@ -122,6 +122,10 @@ enum EnrolmentPrompt: Equatable {
         "Turn left and tip your chin down": "Turn to the left and tip your chin down.",
         "Turn right and tip your chin down":"Turn to the right and tip your chin down.",
         "Look straight and smile":          "Look straight at me, and smile.",
+        // The re-centre beat between poses (snap -> confirm -> re-centre -> next): asked after a pose banks,
+        // until the subject is frontal again. Keyed on `EnrolmentModel.recentrePrompt` so the model can write
+        // that exact string into `nudge` and this map softens it for the ear.
+        "Look straight at the camera":      "Look straight at the camera.",
     ]
 }
 

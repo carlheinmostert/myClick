@@ -66,6 +66,25 @@ extension EnrolmentModel {
         }
     }
 
+    // MARK: - Re-centre gate (the per-pose "snap -> confirm -> re-centre -> next" cadence)
+
+    /// Whether the live head pose reads as FRONTAL — looking straight at the camera — for the re-centre beat
+    /// between directed poses. After a pose banks, the subject is asked to "Look straight at the camera"; this
+    /// is the pure decision for whether they have. It uses the SAME transformed-space sign conventions as
+    /// `matches()` (front-camera yaw negated, pitch negated), and a SINGLE symmetric tolerance on both axes —
+    /// the re-centre target is always dead-centre (yaw 0, pitch 0), so there is no per-pose target here.
+    ///
+    /// The tolerance (`tolerance`, default `recentreTolerance`) is deliberately a touch wider than the
+    /// `.straight` capture gate's `center` (0.12): re-centring is a transient "pass through frontal" beat, not
+    /// a capture, so it should accept a relaxed return to centre without demanding the subject hold a precise
+    /// straight pose. Tuned on device.
+    static func isFrontal(yaw: Double, pitch: Double, cameraIsFront: Bool,
+                          tolerance: Double = recentreTolerance) -> Bool {
+        let y = cameraIsFront ? yaw : -yaw
+        let p = -pitch
+        return abs(y) < tolerance && abs(p) < tolerance
+    }
+
     /// Whether a detected face carries a verified smile strong enough for the `.smile` slot. The mouth-derived
     /// `FaceBox.smile` signal (corner-lift / mouth-aspect from the `outerLips` landmarks, computed in
     /// `FaceDetector`) must clear `smileThreshold`. Returns `false` when `smile` is nil — i.e. the landmarks

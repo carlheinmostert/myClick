@@ -93,6 +93,31 @@ final class RosterAuthorityTests: XCTestCase {
         XCTAssertTrue(store.all().isEmpty)
     }
 
+    /// ITEM 2 — the "add" twin of the #504 delete-refresh test. Enrolment persists a person via
+    /// `RosterAuthority.upsert` (the enrolment site now routes through the shared authority instead of
+    /// `store.upsert` directly), so the just-enrolled person must appear in the published `people` AT ONCE
+    /// — which is exactly what the Clicks opt-in picker binds. Before the fix, enrolment wrote to the store
+    /// directly and the publisher never re-fired, so the picker stayed stale until a restart re-seeded it.
+    @MainActor
+    func test_enrol_viaUpsert_immediatelyRepublishesPeople() throws {
+        let store = tempStore()
+        let authority = RosterAuthority(store: store, tombstone: tombstone(), deleteApi: SpyDeletionApi())
+        XCTAssertTrue(authority.people.isEmpty, "precondition: no one enrolled yet")
+
+        // Enrol a brand-new person the way the enrolment site now does (through the shared authority).
+        let mila = person("Mila")
+        try authority.upsert(mila)
+
+        XCTAssertEqual(authority.people.map(\.name), ["Mila"],
+                       "the just-enrolled person appears in the published people at once (the picker source)")
+        XCTAssertEqual(store.all().map(\.id), [mila.id], "and it was forwarded to the one writer")
+
+        // A second enrol (e.g. enrolment's idempotent auto-save under one id) keeps a single, refreshed row.
+        try authority.upsert(EnrolledPerson(id: mila.id, name: "Mila R", captures: mila.captures))
+        XCTAssertEqual(authority.people.map(\.name), ["Mila R"], "a re-enrol under one id re-publishes in place")
+        XCTAssertEqual(authority.people.count, 1, "no duplicate row from the idempotent re-save")
+    }
+
     // MARK: - #473 rehydrate: persists rebuilt-capture people, NOT cloud-only rows
 
     @MainActor
@@ -233,6 +258,26 @@ final class RosterAuthorityTests: XCTestCase {
 
         try await authority.delete(ada.id)
         XCTAssertEqual(authority.people.map(\.name), ["Bob"], "the deleted person disappears from the live list at once")
+    }
+
+    /// FIX 1 — an inline RENAME must immediately refresh the published `people` (the twin of the #504
+    /// delete fix). The person-detail edit historically called `store.rename` directly, which persisted
+    /// the new name but never re-published `RosterAuthority.people`, so the Clicks opt-in picker / the
+    /// live recognised list kept the OLD name until a restart re-seeded the publisher from disk. Routing
+    /// through `authority.rename` re-reads the store and re-publishes at once.
+    @MainActor
+    func test_rename_refreshesPublishedPeople() throws {
+        let store = tempStore()
+        let ada = person("Ada")
+        try store.add(ada)
+        let authority = RosterAuthority(store: store, tombstone: tombstone(), deleteApi: SpyDeletionApi())
+        XCTAssertEqual(authority.people.map(\.name), ["Ada"])
+
+        try authority.rename(ada.id, to: "Annie")
+        XCTAssertEqual(authority.people.first?.name, "Annie",
+                       "the renamed person shows the new name in the live list at once (the picker source)")
+        XCTAssertEqual(authority.people.first?.id, ada.id, "same row, renamed in place — no duplicate")
+        XCTAssertEqual(store.all().first?.name, "Annie", "and the rename was forwarded to the one writer")
     }
 
     /// A transport failure on the server purge must NOT lose the tombstone (the tombstone is what prevents
