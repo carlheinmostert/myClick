@@ -24,6 +24,13 @@ enum InviteLinks {
     static let clickNameParam = "c"
     static let inviterNameParam = "i"
 
+    /// The universal-link host + path. The OS routes `https://myclick.camera/join?code=…` to the app
+    /// (when installed, via an `applinks:myclick.camera` associated-domains entitlement + the hosted
+    /// apple-app-site-association) and otherwise to the website. The query layout is identical to the
+    /// custom-scheme link, so `context(from:)` parses both with one code path.
+    static let webHost = "myclick.camera"
+    static let webJoinPath = "/join"
+
     /// What a parsed invite URL yields: always a token, and — when the link was built by a current
     /// app — the Click name and the inviter's display name the previewer can show *before* joining.
     /// Both names are optional so an old (token-only) link still produces a usable context.
@@ -55,6 +62,30 @@ enum InviteLinks {
         return c.url!
     }
 
+    /// The UNIVERSAL join link an invitee taps — mirrors `joinURL` but as an https link the OS can route
+    /// to the app when installed (via the `applinks:myclick.camera` entitlement) and to the website
+    /// otherwise. The query layout (`code`, `c`, `i`) is byte-identical to the custom-scheme builder, so
+    /// `context(from:)` round-trips both.
+    ///
+    /// `https://myclick.camera/join?code=<token>` always; plus `&c=<clickName>` / `&i=<inviterName>`
+    /// (base64url-encoded UTF-8, exactly as the scheme builder) when the inviter names the Click and
+    /// themselves. Passing `nil` for a name omits its param.
+    static func webJoinURL(token: String, clickName: String? = nil, inviterName: String? = nil) -> URL {
+        var c = URLComponents()
+        c.scheme = "https"
+        c.host = webHost
+        c.path = webJoinPath
+        var items = [URLQueryItem(name: "code", value: token)]
+        if let clickName, let enc = base64urlEncode(clickName) {
+            items.append(URLQueryItem(name: clickNameParam, value: enc))
+        }
+        if let inviterName, let enc = base64urlEncode(inviterName) {
+            items.append(URLQueryItem(name: inviterNameParam, value: enc))
+        }
+        c.queryItems = items
+        return c.url!
+    }
+
     /// Extract just the invite token from an incoming URL, or nil if it isn't a join link.
     /// Kept for the call sites that only need the token (the app's `onOpenURL` routing guard).
     static func token(from url: URL) -> String? {
@@ -62,11 +93,16 @@ enum InviteLinks {
     }
 
     /// Parse a join link into its token + (optional) link-carried Click name and inviter name.
-    /// Returns nil if the URL isn't a `myclick://join?code=…` link at all. A malformed or absent
-    /// name param decodes to `nil` (fail-soft — never throws, never surfaces a half-decoded string):
-    /// the preview then falls back to its name-free copy rather than showing garbage.
+    /// Accepts BOTH the custom scheme (`myclick://join?code=…`) and the https universal link
+    /// (`https://myclick.camera/join?code=…`) — the query parsing is identical for both, so a link
+    /// opened from Safari as a universal link names the Click on the pending row exactly as the native
+    /// deep-link does. Returns nil if the URL is neither. A malformed or absent name param decodes to
+    /// `nil` (fail-soft — never throws, never surfaces a half-decoded string): the preview then falls
+    /// back to its name-free copy rather than showing garbage.
     static func context(from url: URL) -> Context? {
-        guard url.scheme == "myclick", url.host == "join",
+        let isScheme = url.scheme == "myclick" && url.host == "join"
+        let isWeb = url.scheme == "https" && url.host == webHost && url.path == webJoinPath
+        guard isScheme || isWeb,
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
               let token = items.first(where: { $0.name == "code" })?.value, !token.isEmpty
         else { return nil }
@@ -75,18 +111,20 @@ enum InviteLinks {
         return Context(token: token, clickName: clickName, inviterName: inviterName)
     }
 
-    /// The message the admin shares — both links + plain context. Founder voice.
+    /// The message the admin shares — a single universal link + plain context. Founder voice.
     ///
-    /// The app-link carries the Click name and (when known) the inviter's display name, so the
-    /// invitee's preview can name both before they join (server-blind — see the type doc). Supplying
-    /// `inviterName: nil` simply omits the inviter from the link; the Click name is always carried.
+    /// The shared link is the UNIVERSAL link (`https://myclick.camera/join?…`): the OS opens it in the
+    /// app when installed (via the `applinks:myclick.camera` entitlement) and on the website otherwise,
+    /// so one link covers both "have the app" and "need to install" — no second install line to confuse.
+    /// It carries the Click name and (when known) the inviter's display name, so the invitee's preview
+    /// can name both before they join (server-blind — see the type doc). Supplying `inviterName: nil`
+    /// simply omits the inviter from the link; the Click name is always carried.
     static func shareMessage(token: String, clickName: String, inviterName: String? = nil) -> String {
-        let join = joinURL(token: token, clickName: clickName, inviterName: inviterName)
+        let join = webJoinURL(token: token, clickName: clickName, inviterName: inviterName)
         return """
         You're invited to join \(clickName) on myClick.
 
-        Don't have the app yet? Install it: \(installURL.absoluteString)
-        Already have it? Open this to join: \(join.absoluteString)
+        Open this to join: \(join.absoluteString)
         """
     }
 

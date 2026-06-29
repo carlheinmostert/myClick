@@ -16,12 +16,15 @@ final class InviteLinksTests: XCTestCase {
         XCTAssertNil(InviteLinks.token(from: URL(string: "myclick://join")!)) // no code
     }
 
-    func test_shareMessage_containsBothLinks() {
+    /// FIX 3 — the shared message now carries a single UNIVERSAL link (the OS routes it to the app when
+    /// installed, to the website otherwise), not the custom-scheme link. The Click name is in the copy
+    /// and embedded in the link; the link is an `https://myclick.camera/join` URL.
+    func test_shareMessage_carriesTheUniversalLink() {
         let token = "22222222-2222-2222-2222-222222222222"
         let msg = InviteLinks.shareMessage(token: token, clickName: "Greenfield 3B")
         XCTAssertTrue(msg.contains("Greenfield 3B"))
-        XCTAssertTrue(msg.contains("myclick://join?code=\(token)"))
-        XCTAssertTrue(msg.contains(InviteLinks.installURL.absoluteString))
+        XCTAssertTrue(msg.contains("https://myclick.camera/join?code=\(token)"))
+        XCTAssertFalse(msg.contains("myclick://"), "the shared link is the universal link, not the custom scheme")
     }
 
     // MARK: - Link-carried names (server-blind preview)
@@ -82,17 +85,64 @@ final class InviteLinksTests: XCTestCase {
         XCTAssertNil(InviteLinks.context(from: URL(string: "myclick://join")!))
     }
 
-    /// The shared message embeds the Click name + inviter name in the link, and the link parses back
-    /// to both — the full inviter-side build path the share sheet uses.
+    /// The shared message embeds the Click name + inviter name in the UNIVERSAL link, and the link
+    /// parses back to both — the full inviter-side build path the share sheet uses (FIX 3).
     func test_shareMessage_linkCarriesBothNames() {
         let token = "33333333-3333-3333-3333-333333333333"
         let msg = InviteLinks.shareMessage(token: token, clickName: "Greenfield 3B", inviterName: "Cat")
-        // Pull the join URL back out of the message and re-parse it.
-        let joinURL = InviteLinks.joinURL(token: token, clickName: "Greenfield 3B", inviterName: "Cat")
-        XCTAssertTrue(msg.contains(joinURL.absoluteString))
-        let ctx = InviteLinks.context(from: joinURL)
+        // Pull the universal join URL back out of the message and re-parse it.
+        let webURL = InviteLinks.webJoinURL(token: token, clickName: "Greenfield 3B", inviterName: "Cat")
+        XCTAssertTrue(msg.contains(webURL.absoluteString))
+        let ctx = InviteLinks.context(from: webURL)
         XCTAssertEqual(ctx?.clickName, "Greenfield 3B")
         XCTAssertEqual(ctx?.inviterName, "Cat")
+    }
+
+    // MARK: - FIX 3 — universal-link (https) parse + generate
+
+    /// THE FIX 3 SEAM. A universal link opened from Safari (`https://myclick.camera/join?…`) parses to
+    /// the SAME context as the native deep-link — token + the link-carried Click + inviter names — so the
+    /// `.onContinueUserActivity` handler can populate `JoinViewModel.linkClickName` and stash it for the
+    /// pending "Waiting to join" row. Before the fix, `context(from:)` rejected the https scheme, so the
+    /// universal-link path carried no name and the row fell back to the id-stub.
+    func test_context_acceptsUniversalLink_andCarriesNames() {
+        let url = InviteLinks.webJoinURL(token: "tok", clickName: "Greenfield 3B", inviterName: "Cat")
+        XCTAssertEqual(url.scheme, "https")
+        XCTAssertEqual(url.host, "myclick.camera")
+        XCTAssertEqual(url.path, "/join")
+        let ctx = InviteLinks.context(from: url)
+        XCTAssertEqual(ctx?.token, "tok")
+        XCTAssertEqual(ctx?.clickName, "Greenfield 3B", "the universal-link path names the Click, exactly as the native path")
+        XCTAssertEqual(ctx?.inviterName, "Cat")
+    }
+
+    /// The universal-link parse is byte-identical to the scheme parse — a hand-built https link (the shape
+    /// the web `/join` page hands the app) round-trips the token + base64url name params the same way.
+    func test_context_universalLink_handBuilt_parses() {
+        let enc = InviteLinks.base64urlEncode("Saturday football")!
+        let url = URL(string: "https://myclick.camera/join?code=abc&c=\(enc)")!
+        let ctx = InviteLinks.context(from: url)
+        XCTAssertEqual(ctx?.token, "abc")
+        XCTAssertEqual(ctx?.clickName, "Saturday football")
+        XCTAssertNil(ctx?.inviterName)
+    }
+
+    /// The universal-link generator does not leak cleartext names into the visible URL (same base64url
+    /// guarantee as the scheme builder).
+    func test_webJoinURL_doesNotLeakCleartextNames() {
+        let url = InviteLinks.webJoinURL(token: "t", clickName: "Zoë 中文", inviterName: "Müller")
+        XCTAssertFalse(url.absoluteString.contains("Zoë"))
+        XCTAssertFalse(url.absoluteString.contains("中文"))
+        XCTAssertFalse(url.absoluteString.contains("Müller"))
+        let ctx = InviteLinks.context(from: url)
+        XCTAssertEqual(ctx?.clickName, "Zoë 中文")
+        XCTAssertEqual(ctx?.inviterName, "Müller")
+    }
+
+    /// A wrong https host/path is NOT a join link (fail-closed — only `myclick.camera/join` is ours).
+    func test_context_rejectsWrongHttpsHostOrPath() {
+        XCTAssertNil(InviteLinks.context(from: URL(string: "https://evil.example.com/join?code=abc")!))
+        XCTAssertNil(InviteLinks.context(from: URL(string: "https://myclick.camera/elsewhere?code=abc")!))
     }
 
     // MARK: - base64url primitive

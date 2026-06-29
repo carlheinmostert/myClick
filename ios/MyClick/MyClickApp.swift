@@ -141,6 +141,24 @@ struct MyClickApp: App {
                         }
                     }
                 }
+                // Click-invite UNIVERSAL link. A `https://myclick.camera/join?code=…` link opened from
+                // Safari is delivered here (as an `NSUserActivity`), NOT to `.onOpenURL` — that path only
+                // sees custom schemes. Route it to the SAME join sheet the `myclick://join` branch above
+                // uses: parse the link's Click + inviter names (the `&c=` / `&i=` params, server-blind)
+                // and set `pendingJoin`, so the "Waiting to join" pending row shows the real Click name
+                // rather than the id-stub — exactly as the native deep-link does. Fail-soft: a non-join
+                // or malformed web URL parses to nil and is ignored (never crashes, never shows garbage).
+                //
+                // NOTE: end-to-end delivery still requires the `applinks:myclick.camera` associated-
+                // domains entitlement + the hosted apple-app-site-association — those live with the web
+                // infra on the one-link-invite branch. Until they land, iOS opens the link in Safari and
+                // this handler never fires; once they do, this is the app-side seam that names the Click.
+                .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
+                    guard let url = activity.webpageURL, let ctx = InviteLinks.context(from: url) else { return }
+                    pendingJoin = JoinToken(value: ctx.token,
+                                            clickName: ctx.clickName,
+                                            inviterName: ctx.inviterName)
+                }
                 // Restore the persisted auth session AND bootstrap the crypto (identity + vault
                 // keys) on COLD LAUNCH, so the signed-in account is fully live app-wide before the
                 // user does anything — not only after they open Settings/Sign-in. Without this:
