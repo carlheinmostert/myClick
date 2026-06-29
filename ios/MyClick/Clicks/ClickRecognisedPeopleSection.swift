@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 import RecognitionKit
 
 /// **Recognised people** — the dependents screen for a NON-FAMILY Click (peer / school).
@@ -844,6 +845,11 @@ struct ClickDependentDetailView: View {
                             .font(.caption)
                             .foregroundStyle(.primary)
                             .multilineTextAlignment(.leading)
+                            // WRAP the consent statement to as many lines as it needs — the guardian must be
+                            // able to read what they're agreeing to. `lineLimit(nil)` + `fixedSize(vertical)`
+                            // lets the row grow to fit instead of truncating with an ellipsis.
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .contentShape(Rectangle())
@@ -918,22 +924,23 @@ final class InlineOptInController: ObservableObject {
     /// The wrapped opt-in model, or `nil` when there's nothing to opt in. Private — the view reads only
     /// the derived flags below.
     private let model: OptInChildModel?
-    private var forwarder: Task<Void, Never>?
+    private var cancellable: AnyCancellable?
 
     init(model: OptInChildModel?) {
         self.model = model
         // Forward the wrapped model's change notifications so SwiftUI re-renders the detail view when the
         // opt-in's working / failure / duplicate / didOptIn state changes. A `nil` model never changes.
+        //
+        // SYNCHRONOUS forward via Combine `.sink` — NOT an `AsyncPublisher` (`.objectWillChange.values`)
+        // bridge. `optInSelectedChild` mutates several `@Published`s in a synchronous burst (`isWorking =
+        // true` → `didOptIn` → `isWorking = false` in the `defer`), firing `objectWillChange` faster than a
+        // one-value `.values` async buffer can drain — which `assertionFailure`s on overflow (a confirmed
+        // device crash, EXC_BREAKPOINT). `.sink` forwards each send synchronously with no buffer, so a burst
+        // is fine. The `AnyCancellable` is retained for the controller's lifetime.
         if let model {
-            forwarder = Task { [weak self] in
-                for await _ in model.objectWillChange.values {
-                    self?.objectWillChange.send()
-                }
-            }
+            cancellable = model.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }
         }
     }
-
-    deinit { forwarder?.cancel() }
 
     /// True when there is a real opt-in engine (own dependent + account) — gates whether the inline consent
     /// + flip are live at all.
