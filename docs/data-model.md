@@ -522,6 +522,18 @@ The "seen-map" is **not a record in its own right**: it is a **projection** of t
 
 It is **on-device only**, in the same privacy class as `displayOrder` above: local review-UX state that is **never sent to the server** and is **never a read-receipt** to the photographer or anyone else. The flag is the recipient's private projection of their own attention; "X viewed your photo" is forbidden by design — it is the surveillance dark pattern myClick defines itself against. Like `displayOrder`, it is documented here and **not** in PROTOCOL.md, because it is neither a cryptographic construct nor a server-visible data flow. (The complementary guardrail — gamify closure, never engagement; no streaks, no daily nudges — is a product rule recorded in the streaming doc and ADR-0016, not a storage concern.)
 
+> **Post-ADR-0022:** the binary `seen` flag still exists and still drives the "all caught up" closure state, but the Inbound Spine's *brightness ramp* is no longer the binary not-yet-seen quantity described above — it now projects the richer `viewTime` field documented in [section 9.3](#93-viewtime-the-spines-richer-heatmap-quantity-adr-0022).
+
+### 9.3 `viewTime`: the Spine's richer heatmap quantity (ADR-0022, issue #508)
+
+The Inbound Spine's heatmap is, post-[ADR-0022](adr/0022-timeline-spine-viewtime-heatmap.md), driven not by the binary `seen`/unseen flag of [section 9.2](#92-the-seen-map-a-projection-of-per-photo-read-state-post-v10-streaming) but by **`viewTime`: a `Double` of accumulated viewing seconds per photo**. Where `seen` answered "have I looked at this at all?", `viewTime` answers "where did my attention actually go?" — and the Spine renders it as a black-to-blue glow (black = never looked at, brighter blue = more dwell), **relatively scaled** to the viewer's own most-viewed photo so the ramp is meaningful regardless of absolute magnitudes. At zoomed-out cluster levels a bucket averages the `viewTime` of the photos it covers.
+
+`viewTime` rides on the on-device display-cache record (`DisplayCacheRecord` in `StreamDisplayCacheStore.swift`) — the **persistent local replica** of received Stream photos established by [ADR-0021](adr/0021-smart-pocket-persistent-local-replica.md)'s smart pocket — alongside the same photo's `seen`/`downloaded` state. It is purged with its record on crypto-shred / TTL expiry, exactly like `seen`.
+
+**Accrual is gated, on-device, and split by visibility.** `viewTime` accrues for a photo only while the Stream is on-screen **and** the app is active **and** the device is unlocked; the elapsed time of each sample is divided across the photos currently on screen by their **screen-area share**, so a photo filling the viewport accrues faster than one half-scrolled off the edge (ADR-0022 §2.6).
+
+It is in the **identical privacy class** as `seen` and `displayOrder` above: behavioural data that is **on-device only, server-invisible by construction**. It never syncs, it is **never written into a developed photo's EXIF/XMP**, and it is neither a read-receipt nor any signal back to the photographer. Like the others it is documented here and **not** in PROTOCOL.md, because it is neither a cryptographic construct nor a server-visible data flow — the build accordingly touched no migration and no protocol text.
+
 ## 10. Open and parked decisions
 
 These are the edges of what is designed, recorded so an auditor sees them.
