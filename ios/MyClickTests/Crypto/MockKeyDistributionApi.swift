@@ -108,4 +108,9 @@ final class MockKeyDistributionApi: KeyDistributionApi {
             .last(where: { $0.wrappedUnder == .vaultKey })?
             .wrappedContentKeyBase64
     }
+
+    /// Canned exposure rows for `list_my_people_click_exposure` (migration 0019). Default empty so the
+    /// suites that never exercise the content-key re-wrap are unaffected; a re-wrap test seeds the rows.
+    var peopleClickExposureRows: [PersonClickExposureRow] = []
+    func listMyPeopleClickExposure() async throws -> [PersonClickExposureRow] { peopleClickExposureRows }
 }

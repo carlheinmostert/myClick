@@ -250,6 +250,20 @@ actor EnrolmentBackendWriter {
             throw NoHomeClickError(accountID: accountID)
         }
 
+        // ============================ MINT-vs-REUSE on SERVER TRUTH (#496/#507, C1) ============================
+        // The load-bearing fix: a re-import / re-enrol / reinstall of an ALREADY-enrolled person must REUSE
+        // their existing content key, never re-mint it (ADR-0020). The in-process `writtenPersonIDs` guard
+        // above is empty after a relaunch, so it cannot answer "does this person already exist?" — only the
+        // SERVER can. If the person already has a server record (a vault wrap OR any readable embedding +
+        // group wrap — F3), route through the CK-REUSE path; otherwise mint exactly once for a genuinely-new
+        // person. A transport error from the existence check PROPAGATES (fail loud) — we never mint over an
+        // existing content key on a failed read.
+        if try await crypto.personHasServerRecord(personID: personID, homeClick: clickID) {
+            try await reuseExistingPerson(person: person, accountID: accountID, clickID: clickID, modelVersion: modelVersion)
+            writtenPersonIDs.insert(personID)
+            return Result(serverPersonID: personID, newlyWritten: true)
+        }
+
         // ============================ COMPUTE ALL CRYPTO IN MEMORY ============================
         // The whole point of atomic enrolment: nothing is sent to the backend until EVERY piece the
         // single `enrol_person` RPC needs has been computed locally. A failure in any of these steps
@@ -336,6 +350,57 @@ actor EnrolmentBackendWriter {
         // the whole write committed atomically or not at all).
         writtenPersonIDs.insert(personID)
         return Result(serverPersonID: serverID, newlyWritten: true)
+    }
+
+    /// Re-import / re-enrol an ALREADY-enrolled person, REUSING their existing content key (#496/#507, C1).
+    ///
+    /// Reached only from `write` when `crypto.personHasServerRecord` says the person already exists
+    /// server-side. The whole point: never re-mint the content key (that would strand peer/school Click
+    /// wraps on the old key — the bug). The crypto core refuses an empty template set (F2), recovers the
+    /// EXISTING content key vault-first, VALIDATES it opens an existing server embedding (C5 — fail loud on
+    /// divergence or on a witness-read failure, nothing written), re-seals the supplied templates + name under
+    /// that SAME key, replaces the server embeddings in place via `reenroll_person` (clear) + `store_embedding`
+    /// (re-store), and then BEST-EFFORT re-wraps the content key across every Click the owner can key (C4).
+    /// The re-sealed name is then synced via `update_person`.
+    ///
+    /// FAIL LOUD up to and including the re-store: any error from the empty-set guard, the recover/validate,
+    /// the clear, or the re-store propagates (the actor's contract leaves no local write on a throw). The
+    /// eager heal (step 6) is the ONLY best-effort step — the embeddings are already re-stored under the
+    /// unchanged key, so a heal hiccup is pure convergence and is caught + logged inside the core, never a
+    /// re-import failure. A `DivergentContentKeyError` means the recovered key did not open the person's
+    /// embeddings — the re-import aborts rather than re-keying.
+    private func reuseExistingPerson(
+        person: EnrolledPerson, accountID: UUID, clickID: UUID, modelVersion: String
+    ) async throws {
+        let personID = person.id
+        let displayName = person.name.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Convert embeddings to the crypto core's [Data] form, zeroed in place after re-sealing (§4.6).
+        var templates: [Data] = person.embeddings.map(\.blob)
+        defer {
+            for i in templates.indices { templates[i].resetBytes(in: 0..<templates[i].count) }
+            onTemplatesZeroed?(templates)
+            templates.removeAll(keepingCapacity: false)
+        }
+
+        // Recover the EXISTING content key, validate it opens an existing embedding (C5), re-seal +
+        // re-store under it (never re-minted), and eagerly re-wrap it across the owner's Clicks (C4 — the
+        // heal lives inside `reuseExistingEnrolment`, which already holds the validated key). The clear runs
+        // in the correct window (after recovery, before the re-store) via the closure, as `resyncBiometrics`.
+        let reused = try await crypto.reuseExistingEnrolment(
+            personID: personID,
+            homeClick: clickID,
+            templates: templates,
+            displayName: displayName.isEmpty ? person.name : displayName,
+            ageBand: .unknown,
+            modelVersion: modelVersion,
+            clearStaleSlots: { try await self.personApi.reenroll(personID: personID) })
+
+        // Sync the re-sealed display name (under the SAME content key) so the refreshed name reaches the
+        // server and every other account. The age band is sealed under the same key inside the core; the
+        // name is the field a re-import refreshes, mirroring the rename seam (update_person, ciphertext).
+        try await personApi.updateDisplayName(
+            personID: personID, displayNameCiphertextBase64: reused.displayNameCiphertext.base64EncodedString())
     }
 
     /// Sync a person's display name to the backend via `update_person`, so the chosen name reaches

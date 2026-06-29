@@ -527,6 +527,7 @@ private final class ThrowingPutVaultWrapPort: StoragePort {
     func restoreOwnedTemplateCiphertexts(personID: UUID, templateCiphertexts: [Data], modelVersion: String) async throws {}
     func fetchAccountPublicKey(accountID: UUID) async throws -> Data? { nil }
     func storeGroupContentKeyWrap(personID: UUID, groupKeyVersionID: UUID, wrappedContentKey: Data) async throws {}
+    func storeContentKeyWraps(personID: UUID, wraps: [ContentKeyWrapEntry]) async throws {}
     @discardableResult
     func distributeGroupKey(clickID: UUID, version: Int, memberWraps: [GroupKeyMemberWrap]) async throws -> UUID { UUID() }
     @discardableResult
@@ -536,4 +537,5 @@ private final class ThrowingPutVaultWrapPort: StoragePort {
     func fetchRosterCiphertext(clickID: UUID) async throws -> [RosterCiphertextEntry] { [] }
     func fetchMyGroupKeyVaultWraps(clickID: UUID) async throws -> [GroupKeyVaultWrapEntry] { [] }
     func fetchMyPersonVaultWrap(personID: UUID) async throws -> Data? { nil }
+    func listMyPeopleClickExposure(personID: UUID) async throws -> [PersonClickExposureID] { [] }
 }

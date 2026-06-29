@@ -642,6 +642,9 @@ private final class CountingStoragePort: StoragePort, @unchecked Sendable {
     func storeGroupContentKeyWrap(personID: UUID, groupKeyVersionID: UUID, wrappedContentKey: Data) async throws {
         try await inner.storeGroupContentKeyWrap(personID: personID, groupKeyVersionID: groupKeyVersionID, wrappedContentKey: wrappedContentKey)
     }
+    func storeContentKeyWraps(personID: UUID, wraps: [ContentKeyWrapEntry]) async throws {
+        try await inner.storeContentKeyWraps(personID: personID, wraps: wraps)
+    }
     @discardableResult
     func rotateGroupKey(clickID: UUID, expectedVersion: Int, newVersion: Int, memberWraps: [GroupKeyMemberWrap], rewrappedContentKeys: [GroupRewrappedContentKey], nameReseals: GroupNameReSeals, removedAccountID: UUID?) async throws -> UUID {
         try await inner.rotateGroupKey(clickID: clickID, expectedVersion: expectedVersion, newVersion: newVersion, memberWraps: memberWraps, rewrappedContentKeys: rewrappedContentKeys, nameReseals: nameReseals, removedAccountID: removedAccountID)
@@ -660,5 +663,8 @@ private final class CountingStoragePort: StoragePort, @unchecked Sendable {
     }
     func fetchMyPersonVaultWrap(personID: UUID) async throws -> Data? {
         try await inner.fetchMyPersonVaultWrap(personID: personID)
+    }
+    func listMyPeopleClickExposure(personID: UUID) async throws -> [PersonClickExposureID] {
+        try await inner.listMyPeopleClickExposure(personID: personID)
     }
 }

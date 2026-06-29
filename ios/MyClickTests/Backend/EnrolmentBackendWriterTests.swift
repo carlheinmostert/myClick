@@ -1029,6 +1029,358 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         }
     }
 
+    // MARK: - Re-import REUSES the content key, never re-mints (#496/#507, C1/C5)
+
+    /// Distribute a SECOND (peer/school) Click's group-key v1 to SELF + the member on `ctx`, so the test can
+    /// opt a person into a non-family Click and later prove that Click's wrap survives a re-import. Returns
+    /// the peer Click id. Mirrors `makeClickContext`'s distribution but reuses the SAME core + member.
+    private func distributePeerClick(_ ctx: ClickContext) async throws -> UUID {
+        let peerClickID = UUID()
+        let selfIdentityPub = try ctx.core.ownIdentityPublicKey()
+        let savedReader = ctx.api.currentAccountID
+        _ = try await ctx.core.groupKeyService().createAndDistribute(
+            clickID: peerClickID, groupKey: GroupKey.generate(),
+            members: [(ctx.accountID, selfIdentityPub), (ctx.memberID, ctx.memberIdentity.publicKey)])
+        ctx.api.currentAccountID = savedReader   // restore the held-key read scope
+        return peerClickID
+    }
+
+    /// (a) A RE-IMPORT of an already-enrolled person REUSES their content key — the load-bearing fix.
+    ///     After the person is enrolled into the family Click AND opted into a PEER Click, a re-import with
+    ///     a NEW template set must NOT mint a new content key: the peer Click's existing group wrap must
+    ///     STILL recover the SAME content key, and `enrol_person` (the mint path) must NEVER be called the
+    ///     second time. This is the structural proof the #496/#507 stranding is gone.
+    func test_reimport_ofExistingPerson_reusesContentKey_peerWrapStaysValid() async throws {
+        let familyClickID = UUID()
+        let ctx = try await makeClickContext(clickID: familyClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = ResyncPersonApi(api: ctx.api)   // reenroll clears the stateful embeddings
+        let enrolApi = StatefulEnrolApi(api: ctx.api)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(familyClickID, forAccount: ctx.accountID)
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(), enrolApi: enrolApi, homeClick: stamp)
+
+        // First enrolment: mints the content key + family wrap (one enrol_person call).
+        let original = person(name: "Robin", embeddingCount: 4)
+        _ = try await writer.write(person: original, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[familyClickID, default: []].insert(original.id)
+        XCTAssertEqual(enrolApi.calls.count, 1, "the first enrolment mints via enrol_person")
+
+        // Opt the SAME person into a PEER Click — adds a `.group` wrap of the SAME content key under the
+        // peer key (the cross-account share). Recover the content key from the family roster and wrap it.
+        let peerClickID = try await distributePeerClick(ctx)
+        let peerVersion = try await XCTUnwrapAsync(ctx.core.heldGroupKeyVersion(forClick: peerClickID))
+        let familyContentKey = try await ctx.core.recoverOwnedContentKey(
+            personID: original.id, fromFamilyClick: familyClickID)
+        try await ctx.core.wrapRecoveredContentKey(
+            personID: original.id, contentKey: familyContentKey, intoGroupKeyVersion: peerVersion)
+        ctx.api.optins[peerClickID, default: []].insert(original.id)
+
+        // The PEER MEMBER can recognise the child now — capture the content key the peer recovers BEFORE
+        // the re-import, to compare after.
+        ctx.api.currentAccountID = ctx.memberID
+        let peerKeyBefore = try await ctx.core.groupKeyService().recoverContentKey(
+            personID: original.id, fromClick: peerClickID, identity: ctx.memberIdentity)
+        ctx.api.currentAccountID = ctx.accountID
+
+        // Simulate a RELAUNCH: a fresh writer with an EMPTY in-process fire-once set, re-importing the SAME
+        // person id with DIFFERENT (new) embeddings — exactly the #496/#507 trigger.
+        let writer2 = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(), enrolApi: enrolApi, homeClick: stamp)
+        let reimported = EnrolledPerson(
+            id: original.id, name: "Robin",
+            captures: (0..<3).map { slot in
+                let values = (0..<Embedding.dimension).map { Float(($0 + slot) % 5) + 21 }
+                return QualityCapture(pose: "straight", embedding: try! Embedding(values: values), score: 0.9, yaw: 0, pitch: 0)
+            })
+        let result = try await writer2.write(person: reimported, accountID: ctx.accountID, modelVersion: "mfn-v2")
+        XCTAssertEqual(result.serverPersonID, original.id)
+
+        // The mint path was NOT re-run: enrol_person stays at ONE call across both writes (the re-import
+        // routed through the CK-REUSE path, never re-minting).
+        XCTAssertEqual(enrolApi.calls.count, 1, "a re-import of an existing person NEVER calls enrol_person again — no re-mint")
+
+        // The PEER Click's group wrap STILL recovers the SAME content key after the re-import — the wrap was
+        // never stranded on an old key (the bug would have changed it). Byte-equal content key, before vs after.
+        ctx.api.currentAccountID = ctx.memberID
+        let peerKeyAfter = try await ctx.core.groupKeyService().recoverContentKey(
+            personID: original.id, fromClick: peerClickID, identity: ctx.memberIdentity)
+        XCTAssertEqual(peerKeyBefore.rawBytes, peerKeyAfter.rawBytes,
+                       "the peer Click's wrap still opens the SAME content key after re-import — never re-keyed")
+
+        // And the peer MEMBER decrypts the NEW templates under that same content key (the re-import refreshed
+        // the embeddings in place, under the reused key — recognition sees the new looks).
+        let roster = try await ctx.core.groupKeyService().decryptRoster(
+            clickID: peerClickID, identity: ctx.memberIdentity).roster
+        let newBlobs = reimported.embeddings.map(\.blob)
+        XCTAssertEqual(roster[original.id]?.sorted(by: { $0.lexicographicallyPrecedes($1) }),
+                       newBlobs.sorted(by: { $0.lexicographicallyPrecedes($1) }),
+                       "the peer decrypts the NEW look set under the reused content key")
+    }
+
+    /// (d) The write-time validator REJECTS a divergent content key. If the recovered content key does NOT
+    ///     open the person's existing server embeddings (the #496/#507 divergence shape), the re-import path
+    ///     FAILS LOUD with `DivergentContentKeyError` and writes nothing — never persisting a wrap of a key
+    ///     that opens nothing. Driven directly against `CryptoCore.reuseExistingEnrolment` so the guard is
+    ///     proven in isolation (the writer reaches it only on the existing-person branch).
+    func test_reuseExistingEnrolment_rejectsDivergentContentKey_failsLoud() async throws {
+        let familyClickID = UUID()
+        let ctx = try await makeClickContext(clickID: familyClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = ResyncPersonApi(api: ctx.api)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(familyClickID, forAccount: ctx.accountID)
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
+
+        // Enrol a person normally, so they have a vault wrap (the existence signal) + embeddings.
+        let p = person(name: "Sam", embeddingCount: 3)
+        _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[familyClickID, default: []].insert(p.id)
+
+        // CORRUPT the vault wrap so the vault-first recovery yields a WRONG content key (a divergent key
+        // that opens nothing). The fallback group recovery still yields the RIGHT key, so to force the
+        // divergence we corrupt BOTH the vault wrap AND drop the family opt-in (no group fallback). With no
+        // recoverable key the path throws contentKeyNotRecovered; with a recoverable-but-WRONG key it throws
+        // DivergentContentKeyError. Here we seed a wrong-but-openable vault wrap: wrap a FRESH content key
+        // under the vault key, so recovery succeeds with a key that does NOT match the embeddings.
+        let wrongContentKey = SymmetricKey(size: .bits256)
+        let wrongVaultWrap = try ctx.core.vaultCrypto().wrapContentKeyUnderVault(wrongContentKey)
+        ctx.api.seedVaultWrap(personID: p.id, wrapBase64: wrongVaultWrap.base64EncodedString())
+
+        var templates: [Data] = p.embeddings.map(\.blob)
+        do {
+            _ = try await ctx.core.reuseExistingEnrolment(
+                personID: p.id, homeClick: familyClickID, templates: templates,
+                displayName: "Sam", ageBand: .unknown, modelVersion: "mfn-v2",
+                clearStaleSlots: { try await personApi.reenroll(personID: p.id) })
+            XCTFail("expected DivergentContentKeyError (the recovered key opens no embedding)")
+        } catch let error as CryptoCore.DivergentContentKeyError {
+            XCTAssertEqual(error.personID, p.id)
+        }
+        // No stale clear happened (the validation threw BEFORE the clear) — nothing was destroyed.
+        XCTAssertTrue(personApi.reenrollCalls.isEmpty, "a divergent key aborts BEFORE clearing the embeddings — nothing written")
+        for i in templates.indices { templates[i].resetBytes(in: 0..<templates[i].count) }
+    }
+
+    /// (F1 — irreversible data-loss guard) A divergent recovered key must NOT slip through the C5 validation
+    ///     just because the witness reads FAILED transiently. With a wrong-but-openable vault wrap (divergent
+    ///     key) AND the roster read throwing, the witness set is empty BUT untrusted — the path must HARD-ABORT
+    ///     with `WitnessReadFailedError` BEFORE any clear, never relaxing validation. Asserts no clear/restore
+    ///     happened (reenroll_person + store_embedding NOT called), so the biometric is intact.
+    func test_reuseExistingEnrolment_witnessReadFailure_hardAborts_noClearNoRestore() async throws {
+        let familyClickID = UUID()
+        let ctx = try await makeClickContext(clickID: familyClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = ResyncPersonApi(api: ctx.api)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(familyClickID, forAccount: ctx.accountID)
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
+
+        // Enrol a person normally (vault wrap + embeddings on the server).
+        let p = person(name: "Wren", embeddingCount: 3)
+        _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[familyClickID, default: []].insert(p.id)
+        let slotsBefore = ctx.api.embeddingSlotCount(personID: p.id)
+        XCTAssertEqual(slotsBefore, 3, "the person has 3 server embeddings before the failed re-import")
+
+        // Seed a DIVERGENT-but-openable vault wrap (a fresh key) so recovery returns a wrong key, AND make
+        // EVERY roster read throw so the witness set is empty-but-UNTRUSTED. If F1 were absent, the empty
+        // witness would hit the no-witness carve-out, the divergent key would PASS, and the clear+re-key
+        // would proceed — wiping/re-keying the biometric irreversibly. F1 must hard-abort instead.
+        let wrongKey = SymmetricKey(size: .bits256)
+        let wrongVaultWrap = try ctx.core.vaultCrypto().wrapContentKeyUnderVault(wrongKey)
+        ctx.api.seedVaultWrap(personID: p.id, wrapBase64: wrongVaultWrap.base64EncodedString())
+        ctx.api.fetchRosterError = OptInFailed()       // every roster read throws (transient outage)
+        ctx.api.listExposureError = OptInFailed()       // and the exposure enumeration throws too
+
+        var templates: [Data] = p.embeddings.map(\.blob)
+        do {
+            _ = try await ctx.core.reuseExistingEnrolment(
+                personID: p.id, homeClick: familyClickID, templates: templates,
+                displayName: "Wren", ageBand: .unknown, modelVersion: "mfn-v2",
+                clearStaleSlots: { try await personApi.reenroll(personID: p.id) })
+            XCTFail("expected WitnessReadFailedError — an empty witness on a READ FAILURE must not relax validation")
+        } catch let error as CryptoCore.WitnessReadFailedError {
+            XCTAssertEqual(error.personID, p.id)
+        }
+        for i in templates.indices { templates[i].resetBytes(in: 0..<templates[i].count) }
+
+        // The biometric is INTACT: no clear, no restore — the abort happened before either.
+        XCTAssertTrue(personApi.reenrollCalls.isEmpty, "no reenroll_person clear when the witness read failed (no wipe)")
+        ctx.api.fetchRosterError = nil
+        XCTAssertEqual(ctx.api.embeddingSlotCount(personID: p.id), slotsBefore,
+                       "the server embeddings are untouched — the irreversible clear+re-key never ran")
+    }
+
+    /// (F2 — biometric-wipe guard) An EMPTY supplied template set must be REFUSED with `EmptyTemplateSetError`
+    ///     BEFORE any clear, because `reenroll_person` would DELETE every server embedding and the empty set
+    ///     would restore nothing — an irreversible wipe. Asserts no clear happened and the biometric is intact.
+    func test_reuseExistingEnrolment_emptyTemplateSet_failsLoud_noClear() async throws {
+        let familyClickID = UUID()
+        let ctx = try await makeClickContext(clickID: familyClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = ResyncPersonApi(api: ctx.api)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(familyClickID, forAccount: ctx.accountID)
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
+
+        let p = person(name: "Yas", embeddingCount: 4)
+        _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[familyClickID, default: []].insert(p.id)
+        XCTAssertEqual(ctx.api.embeddingSlotCount(personID: p.id), 4)
+
+        do {
+            _ = try await ctx.core.reuseExistingEnrolment(
+                personID: p.id, homeClick: familyClickID, templates: [],   // EMPTY — the wipe trigger
+                displayName: "Yas", ageBand: .unknown, modelVersion: "mfn-v2",
+                clearStaleSlots: { try await personApi.reenroll(personID: p.id) })
+            XCTFail("expected EmptyTemplateSetError — an empty set must never reach reenroll_person")
+        } catch let error as CryptoCore.EmptyTemplateSetError {
+            XCTAssertEqual(error.personID, p.id)
+        }
+        XCTAssertTrue(personApi.reenrollCalls.isEmpty, "no clear on an empty set (the guard runs before the clear)")
+        XCTAssertEqual(ctx.api.embeddingSlotCount(personID: p.id), 4, "the biometric is intact — never wiped")
+    }
+
+    /// (F3 — existence gate) A person with embeddings + a group wrap but NO vault wrap must still be detected
+    ///     as EXISTING (route to REUSE), not re-minted. Clearing the vault wrap, a re-import via the writer
+    ///     must NOT call enrol_person again (no re-mint that would re-strand peer wraps).
+    func test_reimport_personWithEmbeddingsButNoVaultWrap_reuses_doesNotMint() async throws {
+        let familyClickID = UUID()
+        let ctx = try await makeClickContext(clickID: familyClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = ResyncPersonApi(api: ctx.api)
+        let enrolApi = StatefulEnrolApi(api: ctx.api)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(familyClickID, forAccount: ctx.accountID)
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(), enrolApi: enrolApi, homeClick: stamp)
+
+        let p = person(name: "Zed", embeddingCount: 3)
+        _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[familyClickID, default: []].insert(p.id)
+        XCTAssertEqual(enrolApi.calls.count, 1, "the first enrolment mints once")
+
+        // Drop the vault wrap — the person now has embeddings + a group wrap but NO vault wrap (the edge the
+        // vault-wrap-only existence check would misread as "new").
+        ctx.api.clearVaultWrap(personID: p.id)
+        XCTAssertNil(ctx.api.vaultWrapBase64(personID: p.id), "vault wrap is gone")
+
+        // Re-import (fresh writer = empty in-process guard). Existence must still be detected via the embedding
+        // witness, so the REUSE path runs and enrol_person is NEVER called again (no re-mint).
+        let writer2 = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(), enrolApi: enrolApi, homeClick: stamp)
+        let reimported = EnrolledPerson(
+            id: p.id, name: "Zed",
+            captures: (0..<2).map { slot in
+                let values = (0..<Embedding.dimension).map { Float(($0 + slot) % 4) + 31 }
+                return QualityCapture(pose: "straight", embedding: try! Embedding(values: values), score: 0.9, yaw: 0, pitch: 0)
+            })
+        _ = try await writer2.write(person: reimported, accountID: ctx.accountID, modelVersion: "mfn-v2")
+
+        XCTAssertEqual(enrolApi.calls.count, 1,
+                       "a person with embeddings but no vault wrap is detected as EXISTING (reuse), NEVER re-minted")
+    }
+
+    // MARK: - Atomic all-Click re-wrap (#496/#507, C2/C3)
+
+    /// (b) A simulated genuine content-key change re-wraps ALL the person's Clicks ATOMICALLY (all-or-nothing).
+    ///     `reWrapContentKeyAcrossAllClicks` enumerates the person's Clicks from the SERVER and rebuilds the
+    ///     vault + EVERY Click's group wrap in ONE call. (c) That enumeration covers a NON-ADMIN member+guardian
+    ///     Click (the harmed party the old admin-only heal missed) — proven by re-wrapping a peer Click the
+    ///     account is a member+guardian of but does NOT admin. After the re-wrap, the peer member still opens
+    ///     the content key.
+    func test_reWrapAllClicks_rebuildsEveryClick_includingNonAdminPeerClick() async throws {
+        let familyClickID = UUID()
+        let ctx = try await makeClickContext(clickID: familyClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = ResyncPersonApi(api: ctx.api)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(familyClickID, forAccount: ctx.accountID)
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
+
+        // Enrol + opt into the family Click and a NON-ADMIN peer Click (the account is a member+guardian).
+        let p = person(name: "Toni", embeddingCount: 3)
+        _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[familyClickID, default: []].insert(p.id)
+        let peerClickID = try await distributePeerClick(ctx)
+        let peerVersion = try await XCTUnwrapAsync(ctx.core.heldGroupKeyVersion(forClick: peerClickID))
+        let contentKey = try await ctx.core.recoverOwnedContentKey(personID: p.id, fromFamilyClick: familyClickID)
+        try await ctx.core.wrapRecoveredContentKey(personID: p.id, contentKey: contentKey, intoGroupKeyVersion: peerVersion)
+        ctx.api.optins[peerClickID, default: []].insert(p.id)
+
+        // The eager all-Click re-wrap (the heal) — enumerates family + peer from the exposure read, rebuilds
+        // vault + both group wraps in one atomic call. Succeeds because the account holds both group keys.
+        try await ctx.core.reWrapContentKeyAcrossAllClicks(personID: p.id, homeClick: familyClickID)
+
+        // The NON-ADMIN peer member STILL opens the content key after the heal (the heal reached a Click the
+        // account does not admin — the C3 widening). Byte-equal to the canonical content key.
+        ctx.api.currentAccountID = ctx.memberID
+        let peerKey = try await ctx.core.groupKeyService().recoverContentKey(
+            personID: p.id, fromClick: peerClickID, identity: ctx.memberIdentity)
+        XCTAssertEqual(peerKey.rawBytes, contentKey.rawBytes,
+                       "the heal re-wrapped the non-admin peer Click too — its member opens the canonical content key")
+    }
+
+    /// (b, skip-don't-poison) A Click the account holds NO group key for (the owner is off that roster — a
+    ///     forward-only-revocation limit, C6) is SKIPPED, NOT a hard failure: the heal must still re-wrap the
+    ///     Clicks it CAN key. Refusing the whole heal because of one un-keyable Click would self-poison every
+    ///     re-import/opt-in for that person (the brittleness the review caught). The held-key Clicks are still
+    ///     re-wrapped atomically; the unkeyed Click's stale wrap simply stands.
+    func test_reWrapAllClicks_skipsUnkeyedClick_butStillReWrapsTheHeldOnes() async throws {
+        let familyClickID = UUID()
+        let ctx = try await makeClickContext(clickID: familyClickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = ResyncPersonApi(api: ctx.api)
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(familyClickID, forAccount: ctx.accountID)
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
+
+        let p = person(name: "Uma", embeddingCount: 2)
+        _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[familyClickID, default: []].insert(p.id)
+        let contentKey = try await ctx.core.recoverOwnedContentKey(personID: p.id, fromFamilyClick: familyClickID)
+
+        // Put the person in the exposure read for a Click the account holds NO group key for (never distributed).
+        let unkeyedClickID = UUID()
+        ctx.api.optins[unkeyedClickID, default: []].insert(p.id)
+
+        // The heal SUCCEEDS — it skips the unkeyed Click and re-wraps the family Click (which the owner keys).
+        try await ctx.core.reWrapContentKeyAcrossAllClicks(personID: p.id, homeClick: familyClickID)
+
+        // The family Click's wrap still opens the canonical content key (re-wrapped); the unkeyed Click was
+        // simply skipped (no wrap could be computed for it).
+        ctx.api.currentAccountID = ctx.memberID
+        let familyKey = try await ctx.core.groupKeyService().recoverContentKey(
+            personID: p.id, fromClick: familyClickID, identity: ctx.memberIdentity)
+        XCTAssertEqual(familyKey.rawBytes, contentKey.rawBytes,
+                       "the held-key (family) Click is re-wrapped even though another enumerated Click was unkeyable")
+    }
+
+    /// A small async XCTUnwrap helper (XCTUnwrap is not async; the held-key reads are).
+    private func XCTUnwrapAsync<T>(_ value: T?, _ message: String = "unexpected nil", file: StaticString = #filePath, line: UInt = #line) throws -> T {
+        guard let value else { XCTFail(message, file: file, line: line); throw NSError(domain: "nil", code: 0) }
+        return value
+    }
+
     /// An isolated on-disk `RosterStore` (unique file + crypto key) so the dual-write test never
     /// touches the real roster or another test's.
     private func makeIsolatedRosterStore() -> RosterStore {

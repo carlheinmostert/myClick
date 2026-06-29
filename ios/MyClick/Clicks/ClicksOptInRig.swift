@@ -42,6 +42,7 @@ private final class RigCrossClickCrypto: CrossClickOptInCrypto, @unchecked Senda
         SymmetricKey(size: .bits256)
     }
     func wrapRecoveredContentKey(personID: UUID, contentKey: SymmetricKey, intoGroupKeyVersion groupKeyVersion: GroupKeyVersionRef) async throws {}
+    func reWrapContentKeyAcrossAllClicks(personID: UUID, homeClick homeClickID: UUID) async throws {}
 }
 
 private final class RigGuardianOptInApi: GuardianOptInApi, @unchecked Sendable {
