@@ -299,6 +299,12 @@ final class OptInChildModel: ObservableObject {
             Haptics.keepLanded()
         } catch is NotInTargetClickError {
             failure = "You're not in this Click yet — ask the admin to let you in first."
+        } catch is CryptoCore.DivergentContentKeyError {
+            // The recovered content key did NOT open this person's own face (issue #507) — a divergent key
+            // from a stale/duplicate source or a key reset. We REFUSE to write a wrap that opens no face
+            // (which would silently fail for everyone else in the Click). Nothing was written. The owner-side
+            // heal corrects this on the next launch; if it persists the person needs a quick re-enrolment.
+            failure = "Couldn't bring \(selectedChild?.name ?? "them") into \(targetClickName) — their face key needs a quick repair first. Reopen the app and try again; if it sticks, re-enrol them."
         } catch {
             // Any other failure (recovery, opt-in RPC, the wrap) fails loud. Nothing recognises the
             // child: the roster is gated on the approved opt-in, which never happened.

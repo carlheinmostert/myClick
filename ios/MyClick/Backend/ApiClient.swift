@@ -924,6 +924,19 @@ protocol ClicksReadApi: Sendable {
 
 extension ApiClient: ClicksReadApi {}
 
+// MARK: - OwnedPersonsReadApi seam (issue #507 — owner-side content-key-wrap heal)
+
+/// The narrow read surface the owner-side #507 heal depends on — exactly the one guardian-scoped
+/// read (`fetch_my_persons`, migration 0020) that returns the caller's OWN people — so the heal can
+/// scope its re-wrap to the only people it CAN heal (those whose vault wrap this account holds),
+/// unit-testable with a fake instead of a live `SupabaseClient` (mirrors `ClicksReadApi`). `ApiClient`
+/// already implements `fetchMyPersons`, so the conformance adds nothing to its behaviour.
+protocol OwnedPersonsReadApi: Sendable {
+    func fetchMyPersons() async throws -> [MyPersonRow]
+}
+
+extension ApiClient: OwnedPersonsReadApi {}
+
 // MARK: - ActionableCountsApi seam (drill-down notifications design §5.2)
 
 /// The narrow read surface the My Clicks hub depends on for the owed-approval badges — exactly the one

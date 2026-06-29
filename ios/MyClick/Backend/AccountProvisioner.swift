@@ -118,6 +118,13 @@ actor AccountProvisioner {
     /// creates regardless of any stale stamp, so a stale stamp can never block a genuinely-missing Click.
     private let clicksRead: ClicksReadApi?
 
+    /// The owner's own-people read, for the #507 owner-side content-key-wrap heal. Optional + nil-default
+    /// for the same reason `clicksRead` is: a test double that only exercises the stamp/provision paths
+    /// passes `nil` (the heal is then simply skipped); production passes `ApiClient`. When present, the
+    /// launch reconcile uses it to scope the heal to the account's OWN people — the only ones whose vault
+    /// wrap this account holds, hence the only ones it can re-wrap to a known-good key.
+    private let personsRead: OwnedPersonsReadApi?
+
     /// Base backoff between server-read retries (issue #396), doubled each attempt. Defaults to the
     /// production constant; tests inject `0` so the read-failure paths exercise the retry loop without
     /// the real ~0.9s of sleeping. Production never passes this — it stays at the real value.
@@ -164,12 +171,14 @@ actor AccountProvisioner {
          clickApi: ClickProvisioningApi,
          homeClick: HomeClickStore = AppSettingsHomeClickStore(),
          clicksRead: ClicksReadApi? = nil,
+         personsRead: OwnedPersonsReadApi? = nil,
          serverReadRetryBaseDelayNanos: UInt64 = AccountProvisioner.serverReadRetryBaseDelayNanos) {
         self.crypto = crypto
         self.api = api
         self.clickApi = clickApi
         self.homeClick = homeClick
         self.clicksRead = clicksRead
+        self.personsRead = personsRead
         self.serverReadRetryBaseDelayNanos = serverReadRetryBaseDelayNanos
     }
 
@@ -290,6 +299,37 @@ actor AccountProvisioner {
             // Recover + re-wrap every escrowed version (the service fetches the vault wraps; an empty
             // escrow is a no-op, so a non-admin / non-owned Click costs only the one fetch).
             await crypto.recoverGroupKeysFromVault(forClick: click.clickID, accountID: accountID)
+        }
+
+        // OWNER-SIDE #507 HEAL: re-wrap any divergent content-key wraps for the account's OWN people.
+        // Distinct from the ADR-0019 recovery above (which heals the GROUP-key wrap after identity-key
+        // loss): this heals the CONTENT-key wrap one layer deeper — a pre-fix cross-Click opt-in could
+        // have persisted a wrap whose content key opens under the group key yet does NOT open the
+        // person's embedding, so a peer silently fails to recognise the face (#507). ONLY the owner holds
+        // the canonical content key (vault wrap), so only the owner can correct it. Runs on every
+        // sign-in, idempotent + fail-soft (never blocks sign-in).
+        await healDivergentContentKeyWraps(myClicks: myClicks)
+    }
+
+    /// OWNER-SIDE #507 HEAL — re-wrap divergent content-key wraps for the account's own people in every
+    /// Click it administers (the only Clicks whose roster/keys it can write). Best-effort + idempotent:
+    /// a Click with no divergent wrap is a cheap no-op; a re-run heals nothing further once corrected.
+    /// Never throws — a heal failure must never block sign-in (it retries next reconcile).
+    private func healDivergentContentKeyWraps(myClicks: [MyClickRow]) async {
+        guard let personsRead else { return }   // no owned-people read wired (a test double) → skip the heal
+        let myPersonIDs: Set<UUID>
+        do {
+            myPersonIDs = Set(try await personsRead.fetchMyPersons().map(\.personID))
+        } catch {
+            Self.log.error(
+                "Issue #507 heal: fetch_my_persons failed; skipping the content-key-wrap heal this sign-in: \(String(describing: error), privacy: .public)")
+            return
+        }
+        if myPersonIDs.isEmpty { return }   // no owned people → nothing to heal
+        // Only Clicks the account administers — the heal writes content-key wraps + needs the held group
+        // key, both of which only make sense for a Click the account is an active admin member of.
+        for click in myClicks where click.state == .active && click.isAdmin {
+            await crypto.healOwnedPersonContentKeyWraps(forClick: click.clickID, ownedPersonIDs: myPersonIDs)
         }
     }
 

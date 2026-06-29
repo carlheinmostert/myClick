@@ -39,7 +39,7 @@ enum Backend {
     /// its first family Click with group-key v1 held by self. Both steps are idempotent and
     /// fail-loud; the home (family) Click id is persisted via `AppSettings` (the v1 idempotency
     /// bridge + the self-enrolment target — NOT the camera's recognition context).
-    static let provisioner = AccountProvisioner(crypto: crypto, api: api, clickApi: api, clicksRead: api)
+    static let provisioner = AccountProvisioner(crypto: crypto, api: api, clickApi: api, clicksRead: api, personsRead: api)
 
     /// Writes a freshly-enrolled person to the backend as E2EE ciphertext and opts them into the
     /// account's home (family) Click — the ATOMIC enrolment write (migration 0036). Computes all

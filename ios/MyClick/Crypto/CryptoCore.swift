@@ -740,6 +740,130 @@ final class CryptoCore {
             clickID: clickID, accountID: accountID, identityPublicKey: identityKey.publicKey)
     }
 
+    // MARK: - Owner: heal divergent content-key wraps (issue #507)
+
+    /// OWNER-SIDE HEAL for the #507 dud-wrap class: re-wrap any of this account's OWN people's group
+    /// content-key wraps whose content key does NOT open the person's embedding (PROTOCOL.md §6.3).
+    ///
+    /// ## What it repairs
+    ///
+    /// A pre-fix cross-Click opt-in could persist a group content-key wrap of a DIVERGENT content key
+    /// (the #472/#337 / dev-rig-reset class): the wrap opens under the group key on a peer's read, but
+    /// the content key it yields does NOT open the embedding, so the person silently lands in
+    /// `undecryptablePersonIDs` on every other member's device (`decryptRoster.undecryptablePerson`).
+    /// ONLY the OWNER (A) holds the correct content key — in their VAULT wrap, the canonical owner-private
+    /// store. So only A can heal it: recover the vault-canonical content key, prove it opens the embedding,
+    /// then RE-WRAP it correctly under each Click group-key version the divergent wrap was written under.
+    /// Once A runs this, B can read the previously-broken face — no re-enrolment needed (§6.3 "one
+    /// embedding, many locks": the embedding and the canonical content key are unchanged; only the bad
+    /// outer wrap is corrected).
+    ///
+    /// ## Scope + cost
+    ///
+    /// Runs over the people the OWNER administers in `clickID` (the owner's own roster) — those are the
+    /// only ones whose vault wrap this account holds, so the only ones it CAN heal. For each such person it
+    /// reads the canonical content key from the vault wrap, validates it against the embedding (a person
+    /// whose vault key ALSO fails the embedding is a genuine re-enrolment case, NOT a re-wrap case — it is
+    /// logged and skipped, never re-wrapped to a still-wrong key), then re-wraps only the versions whose
+    /// EXISTING wrap is divergent. A wrap that already opens the embedding is left untouched (idempotent —
+    /// re-running heals nothing further). `storeGroupContentKeyWrap` upserts on (person, version).
+    ///
+    /// **Best-effort, idempotent, never throws.** This runs inside the launch/sign-in roster reconcile
+    /// (`AccountProvisioner.recoverDurableGroupKeys`) and must never block sign-in. Any read/crypto failure
+    /// is logged + skipped; the next reconcile retries. Returns the count of (person, version) wraps
+    /// re-written (0 when nothing was divergent — the happy path).
+    ///
+    /// - Parameters:
+    ///   - clickID: the Click whose roster to heal (typically one the account administers).
+    ///   - ownedPersonIDs: the people this account OWNS (holds the vault wrap for) — the heal candidates.
+    /// - Returns: the number of divergent (person, version) wraps re-written under the canonical key.
+    @discardableResult
+    func healOwnedPersonContentKeyWraps(forClick clickID: UUID, ownedPersonIDs: Set<UUID>) async -> Int {
+        guard let identityKey, let vault = try? vaultCrypto() else {
+            CryptoCoreLog.durability.error(
+                "Content-key wrap heal skipped for Click \(clickID, privacy: .public): identity/vault key not bootstrapped (issue #507).")
+            return 0
+        }
+        if ownedPersonIDs.isEmpty { return 0 }
+
+        // Read the Click roster ONCE — it carries each opted-in person's embedding ciphertext + their
+        // group content-key wraps per version (the witnesses), and the held group keys per version are
+        // what we re-wrap under.
+        let rows: [RosterCiphertextEntry]
+        let held: [UUID: GroupKeyVersionRef]
+        do {
+            rows = try await storagePort.fetchRosterCiphertext(clickID: clickID)
+            held = try await groupKeyService().fetchHeldGroupKeys(clickID: clickID, identity: identityKey)
+        } catch {
+            CryptoCoreLog.durability.error(
+                "Content-key wrap heal: roster/held-key read FAILED for Click \(clickID, privacy: .public); skipping this reconcile (heals next pass). error=\(String(describing: error), privacy: .public) (issue #507)")
+            return 0
+        }
+        if rows.isEmpty || held.isEmpty { return 0 }
+
+        var rewritten = 0
+        for personID in ownedPersonIDs {
+            let personRows = rows.filter { $0.personID == personID }
+            if personRows.isEmpty { continue }   // not in this Click's roster → nothing to heal here
+
+            // 1. Recover this person's CANONICAL content key from the vault wrap (owner-private, never
+            //    re-minted). No vault wrap (an edge/unconverted row) → cannot establish the canonical key,
+            //    so we cannot safely re-wrap; skip (the heal only corrects to a KNOWN-good key).
+            guard let vaultWrap = try? await storagePort.fetchMyPersonVaultWrap(personID: personID),
+                  let canonical = try? vault.unwrapContentKeyFromVault(vaultWrap) else {
+                continue
+            }
+            // 2. The canonical key MUST open the embedding. If even the vault key fails the embedding, the
+            //    embedding itself is orphaned/corrupt (a re-enrolment case, #457) — re-wrapping would just
+            //    persist a still-wrong key. Skip + log, never heal to a wrong key.
+            guard ContentKeyEmbeddingValidator.keyOpensEmbedding(
+                canonical, forPerson: personID, against: personRows, clickID: clickID) else {
+                CryptoCoreLog.durability.error(
+                    "Content-key wrap heal: the VAULT-canonical content key for person \(personID, privacy: .public) in Click \(clickID, privacy: .public) does NOT open the embedding — this is a re-enrolment case (#457), not a re-wrap case. Skipping (issue #507).")
+                continue
+            }
+
+            // 3. For each group-key version this person has a wrap under (and we hold the key for), test the
+            //    EXISTING wrap's content key against the embedding. Divergent → re-wrap the canonical key.
+            var versionsSeen = Set<UUID>()
+            for row in personRows {
+                guard versionsSeen.insert(row.groupKeyVersionID).inserted else { continue }  // one check per version
+                guard let versionRef = held[row.groupKeyVersionID] else { continue }          // don't hold this version's key → can't re-wrap it
+
+                // Does the CURRENTLY-PERSISTED wrap open the embedding? Unwrap the content key under the
+                // held group key, then test it against the embedding.
+                let existingOpens: Bool
+                if let existingCK = try? BlobCrypto.unwrap(row.wrappedContentKey, under: versionRef.key.symmetricKey) {
+                    existingOpens = ContentKeyEmbeddingValidator.keyOpensEmbedding(
+                        existingCK, forPerson: personID, against: personRows, clickID: clickID)
+                } else {
+                    existingOpens = false   // the group key won't even unwrap the content key → definitely needs re-wrap
+                }
+                if existingOpens { continue }   // this version's wrap is already good — idempotent, leave it
+
+                // DIVERGENT WRAP — re-wrap the canonical content key under THIS version's group key.
+                do {
+                    let corrected = try BlobCrypto.wrap(canonical, under: versionRef.key.symmetricKey)
+                    try await storagePort.storeGroupContentKeyWrap(
+                        personID: personID,
+                        groupKeyVersionID: row.groupKeyVersionID,
+                        wrappedContentKey: corrected)
+                    rewritten += 1
+                    CryptoCoreLog.durability.error(
+                        "Content-key wrap heal: RE-WRAPPED a divergent wrap for person \(personID, privacy: .public) version \(versionRef.version, privacy: .public) in Click \(clickID, privacy: .public) under the vault-canonical content key — the previously-broken face is now readable for every member (issue #507).")
+                } catch {
+                    CryptoCoreLog.durability.error(
+                        "Content-key wrap heal: re-wrap WRITE failed for person \(personID, privacy: .public) version \(versionRef.version, privacy: .public) in Click \(clickID, privacy: .public); skipping (heals next pass). error=\(String(describing: error), privacy: .public) (issue #507)")
+                }
+            }
+        }
+        if rewritten > 0 {
+            CryptoCoreLog.durability.info(
+                "Content-key wrap heal: re-wrote \(rewritten, privacy: .public) divergent wrap(s) for Click \(clickID, privacy: .public) under the vault-canonical content key (issue #507).")
+        }
+        return rewritten
+    }
+
     // MARK: - Guardian: opt an owned person into a Click (§6.3)
 
     /// Compute the `.group` content-key wrap BYTES of an owned person's content key, under a Click
@@ -879,7 +1003,38 @@ final class CryptoCore {
         // wrong key under the target Click and the opted person's NAME could not be opened there (#472).
         // Recovering vault-first wraps the SAME canonical content key the name was sealed under; it falls
         // back to the source-Click group recovery, so it is strictly more robust than before.
-        try await recoverOwnedContentKeyVaultFirst(personID: personID, homeClick: familyClickID)
+        let contentKey = try await recoverOwnedContentKeyVaultFirst(personID: personID, homeClick: familyClickID)
+
+        // VALIDATE CONTENT-KEY → EMBEDDING BEFORE HANDING IT TO THE OPT-IN WRAP-WRITE (issue #507).
+        //
+        // The vault-first recovery returns a content key the VAULT WRAP (or the source-Click group wrap)
+        // is sealed under — recovered via authenticated AES-GCM, so it is the TRUE key for whichever wrap
+        // opened. But the bug class #472/#337 (and dev-rig A/B key resets) is exactly when that wrap has
+        // DIVERGED from the EMBEDDING: the vault wrap holds key K1 while the person's face was sealed under
+        // K2. The previous code never checked this, so the opt-in persisted a wrap of K1 under the target
+        // Click; on a peer member's read the group key OPENS the wrap (`contentProbe=open`) and yields K1,
+        // yet `BlobCrypto.open(embedding, K1)` THROWS, so the person silently lands in
+        // `undecryptablePersonIDs` and recognition breaks for that face on every other member's device.
+        // `GroupKeyContentValidator` cannot catch this — the wrap trivially opens under the group key; the
+        // unchecked relationship is content-key → embedding.
+        //
+        // So before returning the key, prove it opens the person's EMBEDDING. The source (home) Click roster
+        // carries the embedding ciphertext (the person already lives there). A DIVERGENT key ABORTS the
+        // cross-Click opt-in loud (`DivergentContentKeyError`) — nothing is wrapped, nothing is persisted —
+        // rather than silently writing a dud wrap. The owner-side heal re-wraps any wrap already persisted.
+        // The no-witness carve-out (no embedding to test against) validates trivially, mirroring #503.
+        //
+        // A roster-read FAILURE here does NOT block the opt-in (best-effort pre-filter): the read is only an
+        // opportunistic witness, and the owner-side heal still catches/repairs a dud wrap. A read error must
+        // never turn a transient network blip into a refused opt-in.
+        if let sourceRoster = try? await storagePort.fetchRosterCiphertext(clickID: familyClickID),
+           !ContentKeyEmbeddingValidator.keyOpensEmbedding(
+               contentKey, forPerson: personID, against: sourceRoster, clickID: familyClickID) {
+            CryptoCoreLog.durability.error(
+                "Cross-Click opt-in ABORTED for person \(personID, privacy: .public) (source Click \(familyClickID, privacy: .public)): the recovered content key does NOT open this person's embedding — a DIVERGENT content key (issue #507). Refusing to wrap a key that opens no face; the owner-side heal will re-wrap from the vault-canonical key.")
+            throw DivergentContentKeyError(personID: personID, clickID: familyClickID)
+        }
+        return contentKey
     }
 
     /// Add the `.group` wrap of an already-recovered content key under a TARGET Click's group-key
@@ -1056,6 +1211,15 @@ final class CryptoCore {
     /// the admit orchestration ABORTS before wrapping for the new member, before escrowing, and before
     /// flipping the membership active. The Click must be re-keyed (re-admit) to heal.
     struct DivergentGroupKeyError: Error, Equatable { let clickID: UUID; let version: Int }
+
+    /// Raised when a recovered CONTENT KEY is proven NOT to open the owned person's EMBEDDING (issue #507 —
+    /// the content-key/embedding divergence, one layer below `DivergentGroupKeyError`). The cross-Click
+    /// opt-in is the carrier: wrapping a divergent content key under the target Click's group key persists a
+    /// "dud" wrap that opens on a peer's read yet decrypts no face, so the person silently lands in
+    /// `undecryptablePersonIDs` on every other member's device. Surfaced loudly so the opt-in ABORTS before
+    /// the wrap is written — never a silent dud-wrap (CLAUDE.md "no silent fallbacks"). The owner-side heal
+    /// (`healOwnedPersonContentKeyWraps`) re-wraps any already-persisted dud wrap from the vault-canonical key.
+    struct DivergentContentKeyError: Error, Equatable { let personID: UUID; let clickID: UUID }
 
     enum CryptoCoreError: Error, Equatable {
         case notBootstrapped

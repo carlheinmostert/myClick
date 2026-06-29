@@ -324,6 +324,19 @@ final class StatefulKeyDistributionApi: KeyDistributionApi {
     /// branch (the recovery must then fall back to the home-Click group-key path).
     func clearVaultWrap(personID: UUID) { vaultWraps[personID] = nil }
 
+    /// Test mutator: OVERWRITE a person's vault wrap with an arbitrary (base64) ciphertext — to model the
+    /// #507 divergence, where the vault wrap holds a DIFFERENT content key than the one the embedding was
+    /// sealed under (a stale/duplicate source Click, or a dev-rig A/B reset, left a mismatched vault wrap).
+    /// The wrap still UNWRAPS cleanly under the vault key (it is a real wrap of SOME content key), but that
+    /// content key does not open the embedding.
+    func seedVaultWrap(personID: UUID, base64: String) { vaultWraps[personID] = base64 }
+
+    /// Test accessor: a person's CURRENT group content-key wrap (base64) for a version — to assert the
+    /// owner-side #507 heal actually re-wrote the divergent wrap.
+    func groupContentWrapBase64(personID: UUID, versionID: UUID) -> String? {
+        groupContentWraps[PersonVersion(personID: personID, versionID: versionID)]
+    }
+
     /// Test accessor: the owner-private vault wrap stored for a person (base64). The owner
     /// can fetch their own person's vault wrap back; family-6 has no group-less roster fetch,
     /// so the test reads it through the recorded state.
