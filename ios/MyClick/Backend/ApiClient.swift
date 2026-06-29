@@ -394,6 +394,16 @@ final class ApiClient {
         )
     }
 
+    /// PURGE a person server-side: their content-key wraps, embeddings, opt-ins, event exclusions,
+    /// pending guardian proposals + requests, guardianships, and finally the person row — in FK-safe
+    /// order, all-or-nothing (migration 0056). Guardian-gated server-side (only a guardian of the person
+    /// may purge them; a non-guardian fails loud) and idempotent (an already-gone person is a no-op). This
+    /// is the SERVER half of "delete must purge the server": deleting a person on-device left these rows
+    /// behind, which let the #473 reinstall-heal resurrect the person. A `void` RPC.
+    func deletePerson(personID: UUID) async throws {
+        try await callVoid("delete_person", params: DeletePersonParams(personID: personID))
+    }
+
     // MARK: - Family 2 remainder: Click-scoped co-guardianship requests (#339, backend PR #391)
 
     /// Ask to co-guardian an EXISTING child record (the second-guardian path for the duplicate-child

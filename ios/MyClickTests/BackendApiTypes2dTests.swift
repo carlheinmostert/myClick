@@ -77,6 +77,14 @@ final class BackendApiTypes2dTests: XCTestCase {
         XCTAssertEqual(obj["p_person_id"] as? String, person.uuidString)
     }
 
+    func test_deletePersonParams_mapsKey() throws {
+        // A CodingKeys typo here would silently break the server purge (delete_person, migration 0056),
+        // re-opening the "delete must purge the server" bug, so pin the wire key exactly.
+        let person = UUID()
+        let obj = try jsonObject(DeletePersonParams(personID: person))
+        XCTAssertEqual(obj["p_person_id"] as? String, person.uuidString)
+    }
+
     func test_handoverPersonParams_mapsKeys() throws {
         let person = UUID(), newAcct = UUID()
         let obj = try jsonObject(HandoverPersonParams(personID: person, newAccountID: newAcct))

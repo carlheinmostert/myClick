@@ -910,6 +910,17 @@ struct AcceptGuardianParams: Encodable, Sendable {
     }
 }
 
+struct DeletePersonParams: Encodable, Sendable {
+    /// The person to PURGE server-side (their crypto rows, opt-ins, guardianships, and the person row).
+    /// Guardian-gated + idempotent server-side (migration 0056) — a non-guardian fails loud, an already-
+    /// gone person succeeds as a no-op.
+    var personID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case personID = "p_person_id"
+    }
+}
+
 struct RevokeGuardianProposalParams: Encodable, Sendable {
     var personID: UUID
     /// The proposed co-guardian whose pending proposal is being withdrawn.

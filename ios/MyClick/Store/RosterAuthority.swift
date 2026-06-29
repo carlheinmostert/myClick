@@ -71,6 +71,20 @@ final class RosterAuthority: ObservableObject {
     /// decrypt round-trip is a deterministic seam.
     private let reconstructFamilyPersons: () async -> [UUID: EnrolledPerson]
 
+    /// The durable record of deliberately-deleted person ids — the half of the "delete must purge the
+    /// server" fix that tells a DELIBERATE delete apart from a REINSTALL gap. A `delete` records the id
+    /// here; `rehydrateFromServerIfNeeded` SKIPS any tombstoned id (so a heal before the server purge
+    /// confirms can never resurrect a deliberately-deleted person), and prunes the entry once the server
+    /// no longer returns it. Persisted (survives launches); injectable for tests.
+    private let tombstone: DeletionTombstone
+
+    /// The SERVER purge seam: `delete_person` (migration 0056) removes the person's crypto rows, opt-ins,
+    /// guardianships, and the person row. Defaults to the shared `Backend.api`; injectable for tests as a
+    /// spy. Called fail-soft inside `delete` — a transport failure rethrows so the caller can retry, but
+    /// the tombstone + local removal have already landed (the tombstone is what blocks resurrection until a
+    /// later purge succeeds).
+    private let deleteApi: PersonDeletionApi
+
     /// The account id of the LAST rehydrate, so a repeat call for the same account can short-circuit the
     /// already-done work. Cleared when the account changes. Lets the sign-in fire be safely idempotent.
     private var lastRehydratedAccountID: UUID?
@@ -89,10 +103,14 @@ final class RosterAuthority: ObservableObject {
          serverNames: @escaping () -> ServerNameSourcing = { ServerBackedNameSource() },
          reconstructFamilyPersons: @escaping () async -> [UUID: EnrolledPerson] = {
              await OwnerFamilyRoster.reconstructedFamilyPersons()
-         }) {
+         },
+         tombstone: DeletionTombstone = DeletionTombstone(),
+         deleteApi: PersonDeletionApi = Backend.api) {
         self.rosterStore = store
         self.serverNames = serverNames
         self.reconstructFamilyPersons = reconstructFamilyPersons
+        self.tombstone = tombstone
+        self.deleteApi = deleteApi
         // Seed synchronously so the first render already shows the warm on-disk roster.
         self.people = store.all()
     }
@@ -103,10 +121,13 @@ final class RosterAuthority: ObservableObject {
     /// the seams positional-friendly for tests.
     static func testing(store: RosterStore,
                         serverNames: @escaping () -> ServerNameSourcing = { ServerBackedNameSource() },
-                        reconstructFamilyPersons: @escaping () async -> [UUID: EnrolledPerson] = { [:] })
+                        reconstructFamilyPersons: @escaping () async -> [UUID: EnrolledPerson] = { [:] },
+                        tombstone: DeletionTombstone = DeletionTombstone(),
+                        deleteApi: PersonDeletionApi = Backend.api)
         -> RosterAuthority {
         RosterAuthority(store: store, serverNames: serverNames,
-                        reconstructFamilyPersons: reconstructFamilyPersons)
+                        reconstructFamilyPersons: reconstructFamilyPersons,
+                        tombstone: tombstone, deleteApi: deleteApi)
     }
     #endif
 
@@ -128,6 +149,12 @@ final class RosterAuthority: ObservableObject {
         Dictionary(rosterStore.all().map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
     }
 
+    /// True when this person id was deliberately deleted and its server purge has not yet confirmed — a
+    /// server-sourced heal (this authority's own rehydrate, OR the legacy `RosterListView.mergeServerPeople`)
+    /// must SKIP it, or a deleted person whose purge failed (e.g. offline) would visually reappear. Exposes
+    /// the durable tombstone read so any heal path can stay resurrection-correct.
+    func isTombstoned(_ id: UUID) -> Bool { tombstone.contains(id) }
+
     /// Re-read the owned store and re-publish `people`. The single republish primitive; every mutator
     /// calls it after forwarding, and a consumer can call it after an out-of-band store change.
     func reloadFromStore() {
@@ -146,9 +173,37 @@ final class RosterAuthority: ObservableObject {
         reloadFromStore()
     }
 
-    func delete(_ id: UUID) throws {
+    /// The SINGLE delete path (every call site routes here): purge the person LOCALLY and on the SERVER,
+    /// guarded by a durable tombstone so a heal can never resurrect them.
+    ///
+    /// Order is deliberate and is the whole fix:
+    ///   1. RECORD the id in the persisted tombstone FIRST. This is what blocks `rehydrateFromServerIfNeeded`
+    ///      from re-adding the person if the server purge fails or a relaunch races it. It must land before
+    ///      anything that can throw, so a deliberate delete is never silently undone.
+    ///   2. Remove the person from the LOCAL roster + re-publish (`store.delete` shreds their sidecars; the
+    ///      published `people` refresh is the #504 fix — the live list updates at once).
+    ///   3. Call the SERVER purge RPC (`delete_person`, migration 0056). Fail-soft on transport: a failure
+    ///      RETHROWS so the caller can surface a retry, but the tombstone + local removal have already
+    ///      landed — the person stays gone locally and the tombstone keeps them out of the heal until a
+    ///      later purge succeeds. The tombstone entry is pruned by the next heal once the server confirms
+    ///      the person is gone.
+    ///
+    /// `throws` from step 2 (a local disk / sidecar-shred error) also surfaces loudly — but the tombstone
+    /// is already recorded, so even that path cannot leave a delete that the heal would resurrect.
+    func delete(_ id: UUID) async throws {
+        // 1. Durable tombstone FIRST — the resurrection guard, recorded before anything that can throw.
+        tombstone.record(id)
+        // 2. Local removal + re-publish (the #504 live-list refresh).
         try rosterStore.delete(id)
         reloadFromStore()
+        // 3. Server purge (fail-soft: rethrow for retry, but the tombstone already protects against the heal).
+        do {
+            try await deleteApi.deletePerson(personID: id)
+        } catch {
+            Self.log.error(
+                "server purge failed for a deleted person (tombstoned + removed locally; will retry; heal stays blocked): \(String(describing: error), privacy: .public)")
+            throw error
+        }
     }
 
     func rename(_ id: UUID, to name: String) throws {
@@ -247,12 +302,23 @@ final class RosterAuthority: ObservableObject {
         let reconstructed = await reconstructFamilyPersons()
         let local = rosterStore.all()
         let localIDs = Set(local.map(\.id))
+        // TOMBSTONE PRUNE (the "delete must purge the server" fix, confirmation half): any id we
+        // deliberately deleted that the server NO LONGER returns has had its purge confirmed — drop its
+        // tombstone so it doesn't linger forever. The set of ids the server still owns is exactly `rows`.
+        let serverIDs = Set(rows.map(\.personID))
+        for tombstoned in tombstone.all() where !serverIDs.contains(tombstoned) {
+            tombstone.remove(tombstoned)
+        }
         var cloud: [EnrolledPerson] = []
         var synced: Set<UUID> = []
         var serverSourced: Set<UUID> = []
         // The rebuilt-capture people to PERSIST (the new step). A cloud-only row never lands here.
         var toPersist: [EnrolledPerson] = []
-        for row in rows where !localIDs.contains(row.personID) {
+        // SKIP tombstoned ids (the resurrection guard): a person the owner deliberately deleted whose
+        // server purge has not yet confirmed is still on the server but must be neither published nor
+        // persisted — otherwise the heal resurrects them. `!tombstone.contains` is the only line that
+        // changes the #473 merge; a non-tombstoned reinstall-gap person heals exactly as before.
+        for row in rows where !localIDs.contains(row.personID) && !tombstone.contains(row.personID) {
             let name = names[row.personID] ?? Self.cloudPersonNamePlaceholder
             serverSourced.insert(row.personID)   // no local record → swipe-delete skips it (rebuilt or not)
             if let rebuilt = reconstructed[row.personID], !rebuilt.captures.isEmpty {
@@ -314,3 +380,15 @@ protocol ServerNameSourcing {
 }
 
 extension ServerBackedNameSource: ServerNameSourcing {}
+
+/// The narrow SERVER purge seam `RosterAuthority.delete` depends on: one RPC that removes a person and all
+/// their server rows (`delete_person`, migration 0056). Named as a protocol so the delete is unit-testable
+/// with a spy (no live server / crypto / auth); `ApiClient` already implements `deletePerson`, so the
+/// conformance adds nothing.
+protocol PersonDeletionApi: Sendable {
+    /// Purge the person server-side (guardian-gated + idempotent server-side). Throws on transport failure
+    /// so the caller can retry; the tombstone keeps the heal blocked until a retry succeeds.
+    func deletePerson(personID: UUID) async throws
+}
+
+extension ApiClient: PersonDeletionApi {}
