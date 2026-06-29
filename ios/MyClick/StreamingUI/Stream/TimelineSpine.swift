@@ -71,6 +71,37 @@ enum TimelineSpineGeometry {
         guard span > 0 else { return 0 }
         return max(0, min(1, -offsetMinY / span))
     }
+
+    /// One mark's vertical placement on the spine (Item 8): its top `y` and its `height`.
+    struct MarkRect: Equatable {
+        let y: CGFloat
+        let height: CGFloat
+    }
+
+    /// Lay out the spine marks so each mark's HEIGHT is proportional to how many photos its block covers
+    /// (Item 8). The marks share the scrollable track (`trackHeight - 2*topInset`) split by `memberCounts`:
+    /// a bucket of 14 photos gets ~14× the height of a single-photo block, so a taller wrapped block on screen
+    /// gets a taller spine mark and the heatmap lines up vertically with what's rendered. At the Feed level
+    /// every count is 1 ⇒ equal segments (the prior behaviour exactly). Returns one `MarkRect` per input, in
+    /// order, each offset by `topInset`. An empty input yields an empty array; a zero/negative track yields
+    /// zero-height marks at the inset.
+    static func markLayout(memberCounts: [Int], trackHeight: CGFloat, topInset: CGFloat) -> [MarkRect] {
+        guard !memberCounts.isEmpty else { return [] }
+        let usable = max(0, trackHeight - 2 * topInset)
+        let weights = memberCounts.map { CGFloat(max(1, $0)) }
+        let totalWeight = weights.reduce(0, +)
+        guard totalWeight > 0, usable > 0 else {
+            return memberCounts.map { _ in MarkRect(y: topInset, height: 0) }
+        }
+        var out: [MarkRect] = []
+        var cursor = topInset
+        for w in weights {
+            let h = usable * (w / totalWeight)
+            out.append(MarkRect(y: cursor, height: h))
+            cursor += h
+        }
+        return out
+    }
 }
 
 struct TimelineSpine: View {
@@ -104,16 +135,21 @@ struct TimelineSpine: View {
                     .overlay(Rectangle().fill(StreamingTheme.Palette.hairline2).frame(width: 1), alignment: .trailing)
 
                 if !marks.isEmpty {
-                    let segH = max(3, (H - 16) / CGFloat(marks.count))
+                    // ITEM 8 — each mark's HEIGHT is proportional to how many photos its block covers, so a
+                    // taller wrapped bucket block gets a taller spine mark and the heatmap lines up vertically
+                    // with what's on screen. At the Feed level every block is one photo, so all marks are equal
+                    // height (the prior behaviour exactly). `layout` is the pure, unit-tested geometry helper.
+                    let layout = TimelineSpineGeometry.markLayout(
+                        memberCounts: marks.map { $0.memberCount }, trackHeight: H, topInset: 8)
                     ForEach(Array(marks.enumerated()), id: \.element.id) { (i, m) in
                         RoundedRectangle(cornerRadius: 2)
                             .fill(markColor(for: m, peak: peak))
-                            .frame(width: 8, height: segH - 1)
+                            .frame(width: 8, height: max(2, layout[i].height - 1))
                             .shadow(color: glow(for: m, peak: peak), radius: 4)
-                            .offset(x: 0, y: 8 + CGFloat(i) * segH)
+                            .offset(x: 0, y: layout[i].y)
                             .frame(maxWidth: .infinity)
                     }
-                    dayTicks(items: marks.map { $0.entry }, H: H)
+                    dayTicks(marks: marks, layout: layout)
                 }
 
                 // The draggable scrubber = the current viewport, as a TRUE scrollbar thumb (§2.5). Its height
@@ -184,15 +220,20 @@ struct TimelineSpine: View {
         return Color.white.opacity(alpha)
     }
 
-    @ViewBuilder private func dayTicks(items: [StreamEntry], H: CGFloat) -> some View {
-        let segH = max(3, (H - 16) / CGFloat(items.count))
-        let firstOfDay = firstIndexPerDay(items)
+    /// Day ticks aligned to the (Item-8) weighted mark layout — each tick sits at the TOP of the first mark of
+    /// a new day, using the same `MarkRect.y` the marks use, so the ticks track the variable mark heights when
+    /// zoomed out (a tall bucket no longer pushes the tick off-position).
+    @ViewBuilder private func dayTicks(marks: [StreamViewModel.SpineMark],
+                                       layout: [TimelineSpineGeometry.MarkRect]) -> some View {
+        let firstOfDay = firstIndexPerDay(marks.map { $0.entry })
         ForEach(Array(firstOfDay), id: \.self) { i in
-            Text(StreamViewModel.dayLabel(items[i].uploadedAt) == "Today" ? "T" : "·")
-                .font(.system(size: 8.5, weight: .bold))
-                .foregroundStyle(StreamingTheme.Palette.ink)
-                .shadow(color: .black, radius: 3)
-                .offset(x: 16, y: 8 + CGFloat(i) * segH - 4)
+            if i < layout.count {
+                Text(StreamViewModel.dayLabel(marks[i].entry.uploadedAt) == "Today" ? "T" : "·")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(StreamingTheme.Palette.ink)
+                    .shadow(color: .black, radius: 3)
+                    .offset(x: 16, y: layout[i].y - 4)
+            }
         }
     }
 

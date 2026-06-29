@@ -103,4 +103,48 @@ final class TimelineSpineGeometryTests: XCTestCase {
                               "auto-track and drag-scroll never run at the same time")
         }
     }
+
+    // MARK: Item 8 — weighted mark layout (a mark's height ∝ its block's photo count)
+
+    func test_markLayout_feedLevel_allEqualHeight() {
+        // Feed level: every block is one photo (count 1) → equal segments filling the usable track.
+        let layout = TimelineSpineGeometry.markLayout(memberCounts: [1, 1, 1, 1], trackHeight: 408, topInset: 8)
+        XCTAssertEqual(layout.count, 4)
+        let usable = 408.0 - 16.0   // 392, split four ways = 98 each
+        for r in layout { XCTAssertEqual(r.height, usable / 4, accuracy: 1e-6) }
+        // Contiguous + inset: first starts at the inset, each follows the previous.
+        XCTAssertEqual(layout[0].y, 8, accuracy: 1e-6)
+        XCTAssertEqual(layout[1].y, 8 + usable / 4, accuracy: 1e-6)
+    }
+
+    func test_markLayout_zoomedOut_tallerBlockGetsTallerMark() {
+        // A 14-photo bucket next to a 1-photo bucket: the big bucket's mark is 14× the small one's height, so
+        // the spine lines up with the taller wrapped block on screen (Item 8).
+        let layout = TimelineSpineGeometry.markLayout(memberCounts: [14, 1], trackHeight: 308, topInset: 8)
+        XCTAssertEqual(layout.count, 2)
+        XCTAssertEqual(layout[0].height / layout[1].height, 14, accuracy: 1e-6,
+                       "the 14-photo block's mark is 14× the single-photo block's mark")
+        // The two marks exactly fill the usable track and are contiguous.
+        let usable = 308.0 - 16.0
+        XCTAssertEqual(layout[0].height + layout[1].height, usable, accuracy: 1e-6)
+        XCTAssertEqual(layout[1].y, layout[0].y + layout[0].height, accuracy: 1e-6)
+    }
+
+    func test_markLayout_empty_isEmpty() {
+        XCTAssertTrue(TimelineSpineGeometry.markLayout(memberCounts: [], trackHeight: 400, topInset: 8).isEmpty)
+    }
+
+    func test_markLayout_zeroTrack_zeroHeightMarksAtInset() {
+        let layout = TimelineSpineGeometry.markLayout(memberCounts: [3, 2], trackHeight: 10, topInset: 8)
+        // usable == max(0, 10 - 16) == 0 → zero-height marks pinned at the inset (no crash, no negatives).
+        for r in layout { XCTAssertEqual(r.height, 0, accuracy: 1e-9); XCTAssertEqual(r.y, 8, accuracy: 1e-9) }
+    }
+
+    func test_markLayout_treatsNonPositiveCountAsOne() {
+        // Defensive: a 0/negative member count is weighted as 1 (never zero-weights a block out of existence).
+        let layout = TimelineSpineGeometry.markLayout(memberCounts: [0, 2], trackHeight: 316, topInset: 8)
+        let usable = 316.0 - 16.0   // 300; weights 1 + 2 = 3
+        XCTAssertEqual(layout[0].height, usable * (1.0 / 3.0), accuracy: 1e-6)
+        XCTAssertEqual(layout[1].height, usable * (2.0 / 3.0), accuracy: 1e-6)
+    }
 }

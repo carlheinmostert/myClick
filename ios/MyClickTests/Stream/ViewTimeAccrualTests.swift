@@ -91,4 +91,51 @@ final class ViewTimeAccrualTests: XCTestCase {
     func test_gates_allDown_notEligible() {
         XCTAssertFalse(ViewTimeGates(streamOnScreen: false, appActive: false, deviceUnlocked: false).eligible)
     }
+
+    // MARK: Item 7b — split a zoomed-out bucket's dwell across its member photos (blockShare / N)
+
+    func test_splitBlockShare_dividesEvenlyAcrossMembers() {
+        // A bucket BLOCK covering 4 photos with a 0.8 on-screen area share: each photo earns 0.8/4 = 0.2.
+        let ids = (0..<4).map { _ in id() }
+        let out = ViewTimeAccrual.splitBlockShare(blockShare: 0.8, members: ids)
+        XCTAssertEqual(out.count, 4)
+        for s in out { XCTAssertEqual(s.share, 0.2, accuracy: 1e-9, "blockShare/N == 0.8/4 == 0.2") }
+        // The block's whole share is conserved across its members.
+        XCTAssertEqual(out.reduce(0) { $0 + $1.share }, 0.8, accuracy: 1e-9)
+    }
+
+    func test_splitBlockShare_singleMember_getsFullCredit_feedLevelParity() {
+        // At the Feed level a block is ONE photo (N == 1) — it must get the FULL block share, byte-identical
+        // to the old per-row path (so feed-level accrual is unchanged).
+        let a = id()
+        let out = ViewTimeAccrual.splitBlockShare(blockShare: 0.95, members: [a])
+        XCTAssertEqual(out.count, 1)
+        XCTAssertEqual(out.first?.blobID, a)
+        XCTAssertEqual(out.first?.share ?? 0, 0.95, accuracy: 1e-9, "N==1 ⇒ full credit (Feed parity)")
+    }
+
+    func test_splitBlockShare_emptyOrNonPositive_yieldsNothing() {
+        XCTAssertTrue(ViewTimeAccrual.splitBlockShare(blockShare: 0.5, members: []).isEmpty)
+        XCTAssertTrue(ViewTimeAccrual.splitBlockShare(blockShare: 0, members: [id()]).isEmpty)
+        XCTAssertTrue(ViewTimeAccrual.splitBlockShare(blockShare: -0.3, members: [id()]).isEmpty)
+    }
+
+    func test_perPhotoShares_fromBlocks_flattensAndAccrues() {
+        // Two on-screen blocks: a feed-style 1-member block (0.5) and a 5-photo bucket block (0.5). The
+        // single photo earns 0.5; each of the 5 bucket photos earns 0.1. Feed through the accrual maths to
+        // confirm the per-photo seconds match — this is what makes the heatmap glow when zoomed out.
+        let solo = id()
+        let bucket = (0..<5).map { _ in id() }
+        let shares = ViewTimeAccrual.perPhotoShares(fromBlocks: [
+            (share: 0.5, members: [solo]),
+            (share: 0.5, members: bucket)
+        ])
+        let secs = ViewTimeAccrual.perPhotoSeconds(elapsed: 1.0, shares: shares)
+        XCTAssertEqual(secs[solo] ?? 0, 0.5, accuracy: 1e-9, "the lone photo earns its whole block share")
+        for b in bucket {
+            XCTAssertEqual(secs[b] ?? 0, 0.1, accuracy: 1e-9, "each of 5 bucket photos earns 0.5/5 == 0.1")
+        }
+        // The whole on-screen second is conserved across everything visible.
+        XCTAssertEqual(secs.values.reduce(0, +), 1.0, accuracy: 1e-9)
+    }
 }

@@ -42,6 +42,11 @@ struct StreamView: View {
     @State private var feedViewportHeight: CGFloat = 0
     @State private var feedContentHeight: CGFloat = 0
 
+    /// The previous `MagnificationGesture` cumulative value (Item 6). The gesture reports a value cumulative
+    /// from its start (1.0 at touch-down); we derive the incremental pinch factor as `value / lastMagnification`
+    /// and feed THAT to the model so the continuous scale tracks the finger. Reset to 1 on gesture end.
+    @State private var lastMagnification: CGFloat = 1
+
     init(model: StreamViewModel, onBack: @escaping () -> Void) {
         self.model = model
         self.onBack = onBack
@@ -96,11 +101,22 @@ struct StreamView: View {
                 .ignoresSafeArea()
             }
             .animation(.easeInOut(duration: 0.2), value: model.status)
+            // CONTINUOUS ZOOM (Item 6) — the pinch drives the continuous scale the WHOLE gesture, not just at
+            // discrete >1.25/<0.8 thresholds. `MagnificationGesture.value` is cumulative from the gesture's
+            // start (1.0 at touch-down), so we feed the model the INCREMENTAL factor since the last update
+            // (`value / lastMagnification`); the model maps it onto the scale and auto-selects the ladder rung.
+            // On lift-off the scale settles onto the nearest friendly rung (a gentle animated snap) so the feed
+            // never rests between two units. Smooth, not jumpy.
             .gesture(
                 MagnificationGesture()
-                    .onEnded { value in
-                        if value > 1.25 { model.stepZoom(inward: true) }
-                        else if value < 0.8 { model.stepZoom(inward: false) }
+                    .onChanged { value in
+                        let factor = lastMagnification > 0 ? value / lastMagnification : 1
+                        lastMagnification = value
+                        model.applyPinch(factor: factor)
+                    }
+                    .onEnded { _ in
+                        lastMagnification = 1
+                        model.settleZoomToNearestRung()
                     }
             )
             // IDEMPOTENT (Task A): the hoisted model survives surface switches, so a re-mount of this view
@@ -171,9 +187,12 @@ struct StreamView: View {
                     withAnimation { model.toggleHidden(c.id) }
                 }
             },
-            zoomLabels: StreamZoom.allCases.map { $0.label },
-            zoomIndex: model.zoom.rawValue,
-            setZoom: { idx in if let z = StreamZoom(rawValue: idx) { model.setZoom(z) } },
+            // CONTINUOUS LADDER (Item 6) — the pill's zoom control is a granularity readout + jump onto the
+            // friendly-unit ladder rungs ("Feed", "1m", … "1wk"). Tapping a segment snaps the continuous scale
+            // onto that rung; the active index is the current visible rung (which the pinch drives live).
+            zoomLabels: (0..<BucketLadder.count).map { BucketLadder.label(forRung: $0) },
+            zoomIndex: model.visibleRung,
+            setZoom: { rung in model.setRung(rung) },
             selectedLabel: sel.map { "\(model.clickName($0.clickID)) · \(StreamViewModel.fmt($0.uploadedAt))" },
             canDownload: sel != nil,
             canRetract: sel?.side == .outbound,
@@ -184,75 +203,85 @@ struct StreamView: View {
 
     // MARK: The feed
     //
-    // SLICE A (ADR-0022 §2.5) — the dead-wire scroll fix. The feed is wrapped in a `ScrollViewReader` so the
-    // Spine thumb's drag can `scrollTo` a feed anchor. Two guarded directions keep the drag and the
-    // auto-track from fighting (the `isDraggingThumb` guard):
+    // SLICE A (ADR-0022 §2.5) + ITEM 5 — the dead-wire scroll fix, now BIDIRECTIONAL. The feed is wrapped in a
+    // `ScrollViewReader` so the Spine thumb's drag can `scrollTo` a feed anchor. Two guarded directions keep
+    // the drag and the auto-track from fighting (the `isDraggingThumb` guard):
     //   - DRAG → FEED: `.onChange(of: scrollFraction)` fires `scrollTo` ONLY while the thumb is being dragged.
     //   - FEED → THUMB: the scroll-offset reader writes `scrollFraction` ONLY while NOT dragging.
-    // The viewport-proportional thumb height (`viewport / content`) is computed from the measured content +
-    // viewport heights the reader reports.
+    // The viewport-proportional thumb height (`viewport / content`) uses the enclosing reader's height as the
+    // viewport and the measured content-height preference as the content (Item 5: the FEED → THUMB half was
+    // dead on device because the named coordinate space sat on the ScrollView; it now wraps an enclosing
+    // container so the content's offset reader reports a value that actually moves as you hand-scroll).
 
     private var feed: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: false) {
-                ScrollOffsetReader()
-                    .frame(height: 0)
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    if model.entitlementGated {
-                        entitlementGate
-                    } else {
-                        switch model.zoom {
-                        case .feed: feedLevel
-                        default: clusteredLevels
+        // ITEM 5 — the auto-track (feed → thumb) DEAD-WIRE FIX. The named coordinate space must enclose BOTH
+        // the moving scroll content AND a FIXED reference, so a reader inside the content reports a value that
+        // actually MOVES as you scroll. The old code put `.coordinateSpace(name:)` ON the ScrollView, then
+        // read the content's `minY` against it — which on device did not track a hand-scroll (the space's
+        // origin and the offset reader were effectively co-moving / not propagating). The proven pattern (the
+        // Light Table's teleport space) names the space on an ENCLOSING container. So we wrap the whole feed in
+        // a `GeometryReader` whose space (`streamFeed`) encloses a fixed top-anchored probe AND the scrolling
+        // content; the probe inside the LazyVStack now reports a reliably-moving `minY`, and the viewport
+        // height is the enclosing reader's own height (no separate viewport preference race).
+        GeometryReader { outer in
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: false) {
+                    // A fixed-size offset probe at the TOP of the scroll content. Its minY in `streamFeed` is 0
+                    // at rest and goes NEGATIVE as the content scrolls up — the true scroll offset.
+                    ScrollOffsetReader()
+                        .frame(height: 0)
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if model.entitlementGated {
+                            entitlementGate
+                        } else if model.isFeedLevel {
+                            feedLevel
+                        } else {
+                            clusteredLevels
                         }
+                        Color.clear.frame(height: 80)   // room for the floating bar
                     }
-                    Color.clear.frame(height: 80)   // room for the floating bar
+                    .padding(.horizontal, 10).padding(.top, 10)
+                    // Measure the CONTENT height (for the viewport-proportional thumb + the auto-track span).
+                    // Item 8: this now reflects the WRAPPED bucket heights (the grid grows downward), so the
+                    // thumb-proportional height and the auto-track fraction stay correct when zoomed out.
+                    .background(GeometryReader { g in
+                        Color.clear.preference(key: FeedContentHeightKey.self, value: g.size.height)
+                    })
                 }
-                .padding(.horizontal, 10).padding(.top, 10)
-                // Measure the CONTENT height (for the viewport-proportional thumb).
-                .background(GeometryReader { g in
-                    Color.clear.preference(key: FeedContentHeightKey.self, value: g.size.height)
-                })
-            }
-            .coordinateSpace(name: "streamFeed")
-            // PULL-TO-REFRESH (Item 3) — drag the feed down past the top to re-pull the Stream (the same pull
-            // as a reload). `.refreshable` is the native ScrollView top-overscroll gesture: it composes with
-            // the feed's own vertical scroll + the pinch zoom and with the Spine thumb's DragGesture (which
-            // lives on a SIBLING view, not this ScrollView), so none starves another. Fail-loud lives in
-            // `model.refresh()` (a status flash on error — no silent swallow).
-            .refreshable { await model.refresh() }
-            // Measure the VIEWPORT height (for the viewport-proportional thumb).
-            .background(GeometryReader { g in
-                Color.clear.preference(key: FeedViewportHeightKey.self, value: g.size.height)
-            })
-            .onPreferenceChange(ScrollOffsetKey.self) { off in
-                // FEED → THUMB (auto-track) — suppressed while the user is dragging the thumb (the drag owns
-                // `scrollFraction`). The guard + the fraction mapping are the pure, unit-tested helpers.
-                guard TimelineSpineGeometry.autoTrackAllowed(isDragging: isDraggingThumb) else { return }
-                let f = TimelineSpineGeometry.autoTrackFraction(
-                    offsetMinY: off, viewport: feedViewportHeight, content: feedContentHeight)
-                if abs(f - scrollFraction) > 0.002 { scrollFraction = f }
-            }
-            .onPreferenceChange(FeedContentHeightKey.self) { h in
-                feedContentHeight = h
-                recomputeThumbHeight()
-            }
-            .onPreferenceChange(FeedViewportHeightKey.self) { h in
-                feedViewportHeight = h
-                recomputeThumbHeight()
-            }
-            // ROW AREA SHARES → the ViewTime sampler (Slice B). Aggregate the per-row visible-area shares the
-            // reporters emit and hand them to the model each layout/scroll. The sampler reads this snapshot
-            // each tick to split the eligible second across the on-screen photos by area.
-            .onPreferenceChange(RowAreaShareKey.self) { shares in
-                model.setAreaShares(shares.map { ViewTimeAreaShare(blobID: $0.blobID, share: $0.share) })
-            }
-            // DRAG → FEED (the dead-wire fix). A `scrollFraction` change DURING a thumb drag scrolls the feed
-            // to the matching anchor. Guarded by `isDraggingThumb` so the programmatic scroll's own offset
-            // change (which the reader would otherwise echo back) cannot re-enter and fight the drag.
-            .onChange(of: scrollFraction) { _, frac in
-                guard TimelineSpineGeometry.dragScrollAllowed(isDragging: isDraggingThumb) else { return }
-                scrollFeed(to: frac, proxy: proxy)
+                .coordinateSpace(name: "streamFeed")
+                // PULL-TO-REFRESH (Item 3) — unchanged. Composes with the feed scroll, the pinch, and the
+                // Spine thumb drag (a sibling view). Fail-loud lives in `model.refresh()`.
+                .refreshable { await model.refresh() }
+                .onPreferenceChange(ScrollOffsetKey.self) { off in
+                    // FEED → THUMB (auto-track, Item 5) — suppressed while dragging the thumb (the drag owns
+                    // `scrollFraction`). The viewport is the enclosing reader's height (always measured), and
+                    // the content height comes from the content preference. The pure mapping is unit-tested.
+                    guard TimelineSpineGeometry.autoTrackAllowed(isDragging: isDraggingThumb) else { return }
+                    let f = TimelineSpineGeometry.autoTrackFraction(
+                        offsetMinY: off, viewport: outer.size.height, content: feedContentHeight)
+                    if abs(f - scrollFraction) > 0.002 { scrollFraction = f }
+                }
+                .onPreferenceChange(FeedContentHeightKey.self) { h in
+                    feedContentHeight = h
+                    recomputeThumbHeight()
+                }
+                // BLOCK AREA SHARES → the ViewTime sampler (Slice B / Item 7b). Each visible block (a feed row
+                // or a wrapped bucket) reports its visible-area share; the model splits each block's share
+                // across its member photos so a bucket's dwell divides across the photos in it.
+                .onPreferenceChange(BlockAreaShareKey.self) { blocks in
+                    model.setVisibleBlocks(blocks.map { ViewTimeBlockShare(members: $0.members, share: $0.share) })
+                }
+                // DRAG → FEED (the dead-wire fix). A `scrollFraction` change DURING a thumb drag scrolls the
+                // feed to the matching anchor. Guarded by `isDraggingThumb` so the programmatic scroll's own
+                // offset echo cannot re-enter and fight the drag.
+                .onChange(of: scrollFraction) { _, frac in
+                    guard TimelineSpineGeometry.dragScrollAllowed(isDragging: isDraggingThumb) else { return }
+                    scrollFeed(to: frac, proxy: proxy)
+                }
+                // The enclosing reader IS the viewport; keep the @State in lockstep so the thumb height (which
+                // reads `feedViewportHeight`) stays correct across rotation / pill layout changes.
+                .onAppear { feedViewportHeight = outer.size.height; recomputeThumbHeight() }
+                .onChange(of: outer.size.height) { _, h in feedViewportHeight = h; recomputeThumbHeight() }
             }
         }
     }
@@ -320,28 +349,31 @@ struct StreamView: View {
             }
             // Plumb the per-row index so the row can drive `prefetchAround` on appear (Part b — prefetch).
             // `.id(p.id)` makes the row a `scrollTo` anchor for the Spine thumb drag (Slice A). A
-            // geometry overlay reports its visible-area share for the ViewTime sampler (Slice B).
+            // geometry overlay reports its visible-area share for the ViewTime sampler (Slice B / Item 7b — a
+            // Feed row is a one-member block).
             BigPhotoRow(entry: p, index: i, model: model)
                 .id(p.id)
-                .background(rowAreaReporter(for: p.id))
+                .background(blockAreaReporter(members: [p.id]))
         }
     }
 
-    /// A zero-cost geometry probe behind a feed row that reports the row's VISIBLE-area share of the feed
-    /// viewport (Slice B — ViewTime area weighting). It emits one `RowAreaShare` keyed by blob id; the feed
-    /// aggregates them and hands the lot to the sampler each layout/scroll. The share is the fraction of the
-    /// FEED VIEWPORT's area the row's on-screen portion covers — a full-bleed photo filling the viewport is
-    /// ~1.0, a half-scrolled one is by its visible height, an off-screen one is 0 (and so emits nothing).
-    private func rowAreaReporter(for id: BlobID) -> some View {
+    /// A zero-cost geometry probe behind a BLOCK (a feed row or a wrapped bucket) that reports the block's
+    /// VISIBLE-area share of the feed viewport (Slice B / Item 7b). It emits one `BlockAreaShare` carrying the
+    /// block's member photo ids; the model splits the share evenly across the members so a bucket's dwell
+    /// divides across the photos in it. The share is the fraction of the FEED VIEWPORT's area the block's
+    /// on-screen portion covers — a full-bleed photo is ~1.0, a half-scrolled one is by its visible height, an
+    /// off-screen one is 0 (and so emits nothing). At the Feed level `members == [one id]` ⇒ the single photo
+    /// gets full credit, byte-identical to the old per-row path.
+    private func blockAreaReporter(members: [BlobID]) -> some View {
         GeometryReader { g in
-            let rowFrame = g.frame(in: .named("streamFeed"))
+            let frame = g.frame(in: .named("streamFeed"))
             // The feed viewport in the same space is roughly (0 ..< viewportHeight) on y; intersect.
-            let top = max(0, rowFrame.minY)
-            let bottom = min(feedViewportHeight, rowFrame.maxY)
+            let top = max(0, frame.minY)
+            let bottom = min(feedViewportHeight, frame.maxY)
             let visibleH = max(0, bottom - top)
             let share = feedViewportHeight > 0 ? Double(visibleH / feedViewportHeight) : 0
-            Color.clear.preference(key: RowAreaShareKey.self,
-                                   value: share > 0.001 ? [RowAreaShare(blobID: id, share: share)] : [])
+            Color.clear.preference(key: BlockAreaShareKey.self,
+                                   value: share > 0.001 ? [BlockAreaShare(members: members, share: share)] : [])
         }
     }
 
@@ -357,9 +389,13 @@ struct StreamView: View {
 
     @ViewBuilder private var clusteredLevels: some View {
         ForEach(model.clusters(), id: \.key) { cluster in
-            ClusterRow(entries: cluster.entries, zoom: model.zoom, model: model) {
-                model.stepZoom(inward: true)
-            }
+            // ITEM 8 — each bucket renders as a WRAPPED block (a downward-growing grid), so a 14-photo bucket
+            // never overflows the right edge. The block reports its TOTAL on-screen area share for the ViewTime
+            // split (Item 7b), and its measured height feeds the content-height preference so the thumb +
+            // auto-track (Item 5) stay correct. The spine mark for this bucket spans the block's full vertical
+            // extent (Item 8) — driven by `memberCount` in `spineMarks`.
+            ClusterBlock(entries: cluster.entries, bucketLabel: model.bucketLabel(cluster.entries), model: model)
+                .background(blockAreaReporter(members: cluster.entries.map { $0.id }))
         }
     }
 }
@@ -400,31 +436,30 @@ private struct ScrollOffsetReader: View {
 
 // MARK: - Slice A — viewport-proportional thumb plumbing (content + viewport heights)
 
-/// The feed's CONTENT height (the LazyVStack's measured height). With the viewport height it gives the
-/// viewport-proportional thumb (`viewport / content`) and the true scrollable span for auto-track.
+/// The feed's CONTENT height (the LazyVStack's measured height, INCLUDING the wrapped bucket blocks — Item 8).
+/// With the viewport height it gives the viewport-proportional thumb (`viewport / content`) and the true
+/// scrollable span for the auto-track (Item 5). The VIEWPORT height is now the enclosing `GeometryReader`'s
+/// own height (read directly), so no separate viewport preference key is needed.
 private struct FeedContentHeightKey: PreferenceKey {
     static var defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
-/// The feed's VIEWPORT height (the visible ScrollView height).
-private struct FeedViewportHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
+// MARK: - Slice B / Item 7b — per-BLOCK visible-area share plumbing (ViewTime area weighting + split accrual)
 
-// MARK: - Slice B — per-row visible-area share plumbing (ViewTime area weighting)
-
-/// One feed row's visible-area share of the feed viewport, emitted by the row's geometry reporter.
-struct RowAreaShare: Equatable {
-    let blobID: BlobID
+/// One on-screen BLOCK's visible-area share of the feed viewport, emitted by the block's geometry reporter. A
+/// block is a single big-photo feed row (Feed level, one member) OR a wrapped zoomed-out bucket (Item 8, every
+/// photo in the bucket). The model splits the block's share evenly across its members (Item 7b) so a bucket's
+/// dwell divides across the photos in it — which is what makes the heatmap glow when zoomed out.
+struct BlockAreaShare: Equatable {
+    let members: [BlobID]
     let share: Double
 }
 
-/// Collects every visible feed row's `RowAreaShare` into one array the feed hands to the ViewTime sampler.
-private struct RowAreaShareKey: PreferenceKey {
-    static var defaultValue: [RowAreaShare] = []
-    static func reduce(value: inout [RowAreaShare], nextValue: () -> [RowAreaShare]) {
+/// Collects every visible block's `BlockAreaShare` into one array the feed hands to the ViewTime sampler.
+private struct BlockAreaShareKey: PreferenceKey {
+    static var defaultValue: [BlockAreaShare] = []
+    static func reduce(value: inout [BlockAreaShare], nextValue: () -> [BlockAreaShare]) {
         value.append(contentsOf: nextValue())
     }
 }
@@ -517,42 +552,46 @@ private struct BigPhotoRow: View {
     }
 }
 
-// MARK: - A zoomed-out cluster row
-
-private struct ClusterRow: View {
+// MARK: - A zoomed-out bucket as a WRAPPED grid block (Item 8)
+//
+// Each time-bucket renders as a header + a downward-growing adaptive grid of thumbnails, so EVERY photo in
+// the bucket stays on screen — a 14-photo bucket wraps into multiple rows instead of overflowing the right
+// edge (the screenshot-confirmed bug). The grid is a `LazyVGrid` with an ADAPTIVE column so the cell count
+// per row follows the available width; the block's measured height (taller bucket → taller block) feeds the
+// content-height preference (thumb + auto-track) and the spine mark (which spans the block's vertical extent
+// via `memberCount`).
+private struct ClusterBlock: View {
     let entries: [StreamEntry]
-    let zoom: StreamZoom
+    let bucketLabel: String
     @ObservedObject var model: StreamViewModel
-    let onOverflow: () -> Void
 
-    private var cap: Int { zoom == .fiveMin ? 5 : zoom == .thirtyMin ? 6 : 8 }
-    private var thumb: CGFloat { zoom == .fiveMin ? 104 : zoom == .thirtyMin ? 58 : 34 }
+    /// The adaptive grid cell size (Item 8 tunable). A `GridItem(.adaptive(minimum:))` sizes the columns so
+    /// cells are at least this wide; SwiftUI fits as many per row as the width allows and WRAPS the rest
+    /// downward. ~76pt gives ~4 across a phone column and reads as a contact sheet.
+    private let cell: CGFloat = 76
+    private let cellSpacing: CGFloat = 5
+
+    private var columns: [GridItem] {
+        [GridItem(.adaptive(minimum: cell, maximum: cell), spacing: cellSpacing, alignment: .topLeading)]
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(label).font(.system(size: 10.5, weight: .semibold)).foregroundStyle(StreamingTheme.Palette.inkDim)
+                Text(bucketLabel).font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(StreamingTheme.Palette.inkDim)
                 Spacer()
                 Text("\(entries.count) photo\(entries.count == 1 ? "" : "s")")
                     .font(.system(size: 10.5)).foregroundStyle(StreamingTheme.Palette.inkFaint)
             }
             .padding(.horizontal, 2)
-            HStack(spacing: 5) {
-                ForEach(entries.prefix(cap)) { p in clusterThumb(p) }
-                if entries.count > cap {
-                    Button(action: onOverflow) {
-                        Text("+\(entries.count - cap)")
-                            .font(.system(size: 12)).foregroundStyle(StreamingTheme.Palette.inkDim)
-                            .frame(width: thumb, height: thumb)
-                            .background(RoundedRectangle(cornerRadius: 11)
-                                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                                .foregroundStyle(StreamingTheme.Palette.hairline))
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer(minLength: 0)
+            // WRAP DOWNWARD: every photo is laid out; the grid flows into as many rows as needed. No
+            // horizontal overflow, nothing runs off the right edge (Item 8).
+            LazyVGrid(columns: columns, alignment: .leading, spacing: cellSpacing) {
+                ForEach(entries) { p in clusterThumb(p) }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func clusterThumb(_ p: StreamEntry) -> some View {
@@ -567,9 +606,9 @@ private struct ClusterRow: View {
                 }
             }
                 .onAppear { model.ensureDecryptedForDisplay(p.id) }
-                .frame(width: thumb, height: thumb)
-                .clipShape(RoundedRectangle(cornerRadius: zoom == .day ? 7 : 11, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: zoom == .day ? 7 : 11, style: .continuous)
+                .frame(width: cell, height: cell)
+                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .strokeBorder(p.id == model.selectedID ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2,
                                   lineWidth: p.id == model.selectedID ? 2 : 1))
             if !model.readState.isSeen(p.id) && model.side == .inbound {
@@ -579,12 +618,5 @@ private struct ClusterRow: View {
         }
         .contentShape(Rectangle())
         .onTapGesture { model.select(p.id) }
-    }
-
-    private var label: String {
-        if zoom == .day { return StreamViewModel.dayLabel(entries.first?.uploadedAt ?? Date()) }
-        guard let first = entries.first, let last = entries.last else { return "" }
-        if entries.count > 1 { return "\(StreamViewModel.fmt(first.uploadedAt))–\(StreamViewModel.fmt(last.uploadedAt))" }
-        return StreamViewModel.fmt(first.uploadedAt)
     }
 }

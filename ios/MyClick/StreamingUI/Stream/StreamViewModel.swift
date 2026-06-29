@@ -12,6 +12,11 @@ import os
 // relay seam. Talks to the relay ONLY through `StreamRelayApiClient`; reads/writes seen+downloaded
 // ONLY through `ReadStateStoring` (never the relay — that would be a read-receipt).
 
+/// LEGACY discrete zoom levels (pre-Item-6). The Stream zoom is now a CONTINUOUS scale snapped onto the
+/// `BucketLadder` (see `StreamZoomLadder.swift`); this enum survives ONLY as the persisted-default bridge —
+/// `AppSettings` stores/reads a coarse level so a relaunch resumes near the saved granularity, and the
+/// `bucketSeconds` here map a legacy level onto the nearest continuous rung. New rendering reads the model's
+/// `bucketSeconds` (continuous), never this enum's four cases.
 enum StreamZoom: Int, CaseIterable, Sendable {
     case feed = 0, fiveMin = 1, thirtyMin = 2, day = 3
     var label: String {
@@ -30,6 +35,25 @@ enum StreamZoom: Int, CaseIterable, Sendable {
         case .thirtyMin: return 30 * 60
         case .day: return 24 * 3600
         }
+    }
+
+    /// The continuous-ladder RUNG nearest this legacy level — the bridge that seeds the continuous scale from
+    /// the persisted coarse default and back. Feed→rung 0; 5-min→the 5m rung; 30-min→the 30m rung; Day→the 1d
+    /// rung. Resolved against `BucketLadder.rungs` so editing the ladder keeps the bridge correct.
+    var ladderRung: Int {
+        let target = bucketSeconds
+        guard target > 0 else { return 0 }
+        // Nearest rung by absolute span difference.
+        return BucketLadder.rungs.enumerated().min(by: {
+            abs($0.element - target) < abs($1.element - target)
+        })?.offset ?? 0
+    }
+
+    /// The legacy level whose `ladderRung` is nearest a continuous rung — the inverse bridge for persistence.
+    static func nearestLevel(forRung rung: Int) -> StreamZoom {
+        let secs = BucketLadder.seconds(forRung: rung)
+        guard secs > 0 else { return .feed }
+        return allCases.min(by: { abs($0.bucketSeconds - secs) < abs($1.bucketSeconds - secs) }) ?? .feed
     }
 }
 
@@ -76,7 +100,11 @@ final class StreamViewModel: ObservableObject {
             Task { await reload() }
         }
     }
-    @Published var zoom: StreamZoom = .feed
+    /// The CONTINUOUS zoom scale (Item 6) — the pinch-driven magnitude, `1.0` = the Feed floor, growing as you
+    /// zoom OUT. The visible bucket granularity is auto-selected from it via `BucketLadder`. The discrete
+    /// `StreamZoom` enum is gone from rendering; everything reads `bucketSeconds` / `visibleRung` off THIS.
+    /// Seeded from the persisted coarse default on init (so a relaunch resumes near the saved granularity).
+    @Published private(set) var zoomScale: CGFloat = StreamZoomScale.minScale
     /// Clicks whose pills are OFF (a pure display filter — never changes what is received).
     @Published var hiddenClicks: Set<ClickID> = []
     @Published var selectedID: BlobID?
@@ -300,6 +328,10 @@ final class StreamViewModel: ObservableObject {
         let id: BlobID
         let entry: StreamEntry
         let viewTime: Double
+        /// How many photos this mark covers (Item 8) — 1 at the Feed level, the bucket size when zoomed out.
+        /// The spine sizes each mark proportionally to this so a taller wrapped block gets a taller mark and
+        /// the heatmap lines up vertically with what's on screen.
+        let memberCount: Int
     }
 
     /// The marks the Timeline Spine projects (ADR-0022 §2.4). At the feed level, one mark per visible photo
@@ -307,15 +339,17 @@ final class StreamViewModel: ObservableObject {
     /// ViewTime of the photos in that bucket (averaging keeps the relative scale honest as you zoom). Newest
     /// first (top of the Spine = Now, §2.1).
     var spineMarks: [SpineMark] {
-        if zoom == .feed {
-            return visible.map { SpineMark(id: $0.id, entry: $0, viewTime: viewTimes[$0.id] ?? 0) }
+        if isFeedLevel {
+            return visible.map { SpineMark(id: $0.id, entry: $0, viewTime: viewTimes[$0.id] ?? 0,
+                                           memberCount: 1) }
         }
         // Zoomed out: one mark per bucket = the first (earliest) entry of that bucket, coloured by the
-        // bucket's AVERAGE ViewTime. `clusters()` is already newest-bucket-first.
+        // bucket's AVERAGE ViewTime. `clusters()` is already newest-bucket-first. `memberCount` carries the
+        // bucket size so the spine can size each mark to its wrapped block's vertical extent (Item 8).
         return clusters().compactMap { cluster in
             guard let head = cluster.entries.first else { return nil }
             let avg = ViewTimeHeatmap.bucketAverage(cluster.entries.map { viewTimes[$0.id] ?? 0 })
-            return SpineMark(id: head.id, entry: head, viewTime: avg)
+            return SpineMark(id: head.id, entry: head, viewTime: avg, memberCount: cluster.entries.count)
         }
     }
 
@@ -325,11 +359,15 @@ final class StreamViewModel: ObservableObject {
     /// always the most-attended bucket, never washed out by one heavily-viewed photo). `0` ⇒ all black.
     var spinePeak: Double { spineMarks.map { $0.viewTime }.max() ?? 0 }
 
-    /// Set the on-screen photos' visible-area shares for THIS tick window (Slice B). The Stream view calls
-    /// this whenever the visible window changes (scroll / zoom / layout). A no-op when the sampler is absent
-    /// (mock path).
-    func setAreaShares(_ shares: [ViewTimeAreaShare]) {
-        currentAreaShares = shares
+    /// Set the on-screen BLOCKS' visible-area shares for THIS tick window (Item 7b — split accrual). Each
+    /// block is a feed row (Feed level, one member) or a wrapped bucket block (zoomed out, N members). The
+    /// model SPLITS each block's on-screen area share evenly across its member photos via
+    /// `ViewTimeAccrual.perPhotoShares`, so a bucket's dwell divides across the photos in it and the sampler
+    /// accrues per-photo exactly as at the Feed level (where N == 1 ⇒ full credit, byte-identical to before).
+    /// This is what makes the heatmap glow when zoomed out. A no-op when the sampler is absent (mock path).
+    func setVisibleBlocks(_ blocks: [ViewTimeBlockShare]) {
+        currentAreaShares = ViewTimeAccrual.perPhotoShares(
+            fromBlocks: blocks.map { ($0.share, $0.members) })
     }
 
     /// Drive the ViewTime sampler's "Stream on-screen" gate (Slice B). The Stream view sets `true` on appear
@@ -366,7 +404,9 @@ final class StreamViewModel: ObservableObject {
         // already shows the user's last direction / zoom / hidden-Click selection. Set the backing stored
         // properties directly (the `side` didSet would otherwise re-write the same value it just read).
         self.side = AppSettings.storedStreamSide()
-        self.zoom = AppSettings.storedStreamZoom()
+        // Item 6: seed the CONTINUOUS scale from the persisted coarse level via the ladder bridge, so a
+        // relaunch resumes near the saved granularity without persisting a raw float.
+        self.zoomScale = StreamZoomScale.scale(forRung: AppSettings.storedStreamZoom().ladderRung)
         self.hiddenClicks = AppSettings.storedStreamHiddenClicks()
         // Re-derive the heatmap whenever a read flag flips.
         readState.objectWillChangePublisher
@@ -581,31 +621,97 @@ final class StreamViewModel: ObservableObject {
     /// not from the relay — the relay never sees a name (it is group-key-sealed roster state).
     func clickName(_ id: ClickID) -> String { clicks.first { $0.id == id }?.name ?? "Click" }
 
-    // MARK: Zoom ladder
+    // MARK: Zoom — the CONTINUOUS scale + the friendly-unit ladder (Item 6)
 
+    /// The visible ladder RUNG for the current continuous scale (0 = Feed). Drives the rendered granularity,
+    /// the spine, and the area split. The scale stays continuous; THIS is the snapped rung the feed shows.
+    var visibleRung: Int { StreamZoomScale.visibleRung(forScale: zoomScale) }
+
+    /// Seconds per visible time bucket (0 = the Feed/per-photo level). Read off the continuous scale via the
+    /// ladder — the single rendering-time granularity. Replaces the old `zoom.bucketSeconds`.
+    var bucketSeconds: TimeInterval { BucketLadder.seconds(forRung: visibleRung) }
+
+    /// True when the visible granularity is the Feed floor (per-photo) — the view renders the big-photo feed
+    /// rather than wrapped bucket blocks. Replaces the old `zoom == .feed` checks.
+    var isFeedLevel: Bool { visibleRung == 0 }
+
+    /// The friendly unit label for the current granularity ("Feed", "5m", "1h", …) — the pill readout + the
+    /// per-bucket header unit (Item 6).
+    var zoomLabel: String { BucketLadder.label(forRung: visibleRung) }
+
+    /// LIVE pinch (Item 6) — apply a `MagnificationGesture` factor continuously to the scale. The granularity
+    /// auto-follows via `visibleRung`. No animation here: the scale tracks the finger; the feed/spine recompute
+    /// reactively. A light DETENT haptic fires each time the snapped rung crosses (a picker-like feel) — but NO
+    /// status flash mid-gesture (that would be jumpy UI on a fast pinch); the label + persistence land on
+    /// `settleZoomToNearestRung` at lift-off. Returns nothing — `@Published zoomScale` drives the views.
+    func applyPinch(factor: CGFloat) {
+        let before = visibleRung
+        zoomScale = StreamZoomScale.applyPinch(base: zoomScale, factor: factor)
+        if visibleRung != before { Haptics.tap() }   // a detent click at each rung crossing
+    }
+
+    /// Settle the scale onto the NEAREST rung when a pinch ends (Item 6) — a gentle animated snap so the feed
+    /// rests exactly on a friendly unit, never between two — and persist the nearest coarse level + flash the
+    /// resting granularity (once, at lift-off, not mid-gesture). Always persists/flashes even if the scale was
+    /// already exactly on a rung (so a pinch that lands cleanly still records + announces where it rested).
+    func settleZoomToNearestRung() {
+        let rung = visibleRung
+        let target = StreamZoomScale.scale(forRung: rung)
+        if abs(target - zoomScale) > 0.0001 {
+            withAnimation(.easeInOut(duration: 0.18)) { zoomScale = target }
+        }
+        AppSettings.storeStreamZoom(StreamZoom.nearestLevel(forRung: rung))   // Task C — persist the granularity
+        flash(rung == 0 ? "Feed — the actual photos" : "Grouped by \(BucketLadder.label(forRung: rung))")
+    }
+
+    /// Step one rung along the ladder (the pill's +/- and the cluster overflow tap). Inward = finer (toward
+    /// Feed); outward = coarser. Snaps the continuous scale exactly onto the neighbouring rung.
     func stepZoom(inward: Bool) {
-        let next = zoom.rawValue + (inward ? -1 : 1)
-        guard let z = StreamZoom(rawValue: max(0, min(3, next))), z != zoom else { return }
-        withAnimation(.easeInOut(duration: 0.22)) { zoom = z }
-        AppSettings.storeStreamZoom(z)   // Task C — persist the zoom level
-        flash(z == .feed ? "Feed — the actual photos" : "Zoomed out · grouped by \(z.label)")
+        let next = max(0, min(BucketLadder.count - 1, visibleRung + (inward ? -1 : 1)))
+        guard next != visibleRung else { return }
+        setRung(next)
+        flash(next == 0 ? "Feed — the actual photos" : "Grouped by \(BucketLadder.label(forRung: next))")
         Haptics.tap()
     }
 
-    func setZoom(_ z: StreamZoom) {
-        guard z != zoom else { return }
-        withAnimation(.easeInOut(duration: 0.2)) { zoom = z }
-        AppSettings.storeStreamZoom(z)   // Task C — persist the zoom level
+    /// LEGACY bridge (pre-Item-6): jump to a coarse `StreamZoom` level by snapping the continuous scale onto
+    /// that level's nearest ladder rung. Kept so older call sites + tests that speak in `.feed`/`.day` still
+    /// work against the continuous model; new code uses `setRung` / the pinch.
+    func setZoom(_ level: StreamZoom) {
+        setRung(level.ladderRung)
     }
 
-    /// The clustered groups for a zoomed-out level: bucket key → entries (earliest-left within a bucket).
+    /// Jump the continuous scale exactly onto a ladder RUNG (the pill segment tap + step). Animated snap;
+    /// persists the nearest coarse level.
+    func setRung(_ rung: Int) {
+        let clamped = max(0, min(BucketLadder.count - 1, rung))
+        let target = StreamZoomScale.scale(forRung: clamped)
+        guard abs(target - zoomScale) > 0.0001 else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { zoomScale = target }
+        AppSettings.storeStreamZoom(StreamZoom.nearestLevel(forRung: clamped))
+    }
+
+    /// The clustered groups for the CURRENT continuous granularity: bucket key → entries (earliest-left within
+    /// a bucket). Empty at the Feed floor. Newest bucket first (the spine + feed are top=Now). Reads
+    /// `bucketSeconds` off the continuous scale, so the buckets re-grain live as you pinch (Item 6/7a).
     func clusters() -> [(key: Int, entries: [StreamEntry])] {
-        let secs = zoom.bucketSeconds
+        let secs = bucketSeconds
         guard secs > 0 else { return [] }
         let grouped = Dictionary(grouping: visible) { Int($0.uploadedAt.timeIntervalSince1970 / secs) }
         return grouped.keys.sorted(by: >).map { k in
             (k, (grouped[k] ?? []).sorted { $0.uploadedAt < $1.uploadedAt })
         }
+    }
+
+    /// The friendly-unit header label for a bucket (Item 6) — the time RANGE the bucket covers at the current
+    /// granularity, e.g. "9:05am–9:10am" or "Mon 3 Jun". A single-photo bucket shows just its time.
+    func bucketLabel(_ entries: [StreamEntry]) -> String {
+        guard let first = entries.first else { return "" }
+        let secs = bucketSeconds
+        if secs >= 86400 { return Self.dayLabel(first.uploadedAt) }
+        guard let last = entries.last else { return Self.fmt(first.uploadedAt) }
+        if entries.count > 1 { return "\(Self.fmt(first.uploadedAt))–\(Self.fmt(last.uploadedAt))" }
+        return Self.fmt(first.uploadedAt)
     }
 
     // MARK: Actions (Download / Retract) through the relay seam

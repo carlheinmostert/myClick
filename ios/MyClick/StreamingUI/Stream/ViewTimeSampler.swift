@@ -37,6 +37,17 @@ struct ViewTimeAreaShare: Equatable {
     let share: Double
 }
 
+/// One on-screen BLOCK's visible-area share for a single tick (Item 7b — split accrual). A block is either a
+/// single feed photo (Feed level, `members == [one id]`) or a WRAPPED zoomed-out bucket (`members ==` every
+/// photo in the bucket). `share` is the fraction of the SCREEN area the block's visible portion covers; the
+/// model splits it evenly across `members` so a bucket's dwell divides across the photos in it.
+struct ViewTimeBlockShare: Equatable {
+    /// Every photo the block covers (1 at the Feed level; the bucket size when zoomed out).
+    let members: [BlobID]
+    /// Fraction of the SCREEN's area this BLOCK's visible portion covers right now (0...1).
+    let share: Double
+}
+
 /// The pure area-weighting math (Slice B), factored out of the timer so it is unit-testable with no clock,
 /// no SwiftUI, and no store. Given the eligible elapsed seconds for a tick and the on-screen photos' area
 /// shares, it returns the per-photo seconds to accrue this tick.
@@ -55,6 +66,34 @@ enum ViewTimeAccrual {
             if secs > 0 { out[s.blobID, default: 0] += secs }
         }
         return out
+    }
+
+    /// SPLIT a single BLOCK's area share across its member photos (Item 7b — founder decision: a zoomed-out
+    /// bucket's dwell divides EVENLY across the photos in it). Given a block covering `members` photos with a
+    /// total on-screen `blockShare`, each member gets `blockShare / N`. At the Feed level a block is one photo
+    /// (N == 1), so the single photo gets the full block share — byte-identical to the old per-photo path.
+    /// Returns the per-photo `ViewTimeAreaShare`s the sampler then accrues exactly as before; an empty block
+    /// or a non-positive share yields nothing.
+    static func splitBlockShare(blockShare: Double, members: [BlobID]) -> [ViewTimeAreaShare] {
+        guard blockShare > 0, !members.isEmpty else { return [] }
+        let per = blockShare / Double(members.count)
+        guard per > 0 else { return [] }
+        return members.map { ViewTimeAreaShare(blobID: $0, share: per) }
+    }
+
+    /// Flatten an array of on-screen BLOCKS (each = a block area share + its member photos) into the per-photo
+    /// `ViewTimeAreaShare`s the sampler accrues (Item 7b). Each block splits evenly across its members; a
+    /// photo appearing in two blocks (it cannot, blocks partition the feed) would sum. This is what the model
+    /// hands the sampler each layout so the SAME accrual maths drives both Feed and zoomed-out levels — and it
+    /// closes the old "no glow when zoomed out" gap.
+    static func perPhotoShares(fromBlocks blocks: [(share: Double, members: [BlobID])]) -> [ViewTimeAreaShare] {
+        var byID: [BlobID: Double] = [:]
+        for block in blocks {
+            for s in splitBlockShare(blockShare: block.share, members: block.members) {
+                byID[s.blobID, default: 0] += s.share
+            }
+        }
+        return byID.map { ViewTimeAreaShare(blobID: $0.key, share: $0.value) }
     }
 }
 
