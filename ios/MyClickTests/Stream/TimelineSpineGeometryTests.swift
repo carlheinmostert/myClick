@@ -212,4 +212,26 @@ final class TimelineSpineGeometryTests: XCTestCase {
         // to reach the oldest bucket rather than collapsing to one screen.
         XCTAssertGreaterThan(total, perBlock.max() ?? 0, "the zoomed feed spans well past one block (reaches the bottom)")
     }
+
+    // MARK: Item 4 — the auto-hide reveal/hide decision (overlay spine visibility state machine)
+
+    func test_idleHideTimer_armsWhenNotDraggingThumb() {
+        // A scroll tick / open pulse / edge tap with no thumb drag in progress: the idle countdown is allowed
+        // to (re)arm, so the spine fades out ~idleHideDelay after the user stops.
+        XCTAssertTrue(TimelineSpineGeometry.idleHideTimerShouldArm(isDraggingThumb: false),
+                      "with no thumb drag, the idle-hide countdown arms")
+    }
+
+    func test_idleHideTimer_doesNotArmWhileDraggingThumb() {
+        // While the finger is down on the scrubber thumb the spine must stay pinned visible — the idle timer
+        // must NOT arm, or the spine could time out from under an active scrub.
+        XCTAssertFalse(TimelineSpineGeometry.idleHideTimerShouldArm(isDraggingThumb: true),
+                       "while dragging the thumb, the idle-hide countdown stays disarmed (spine stays visible)")
+    }
+
+    func test_revealOnSignal_alwaysReveals() {
+        // Every reveal signal (scroll, edge tap/swipe, open pulse) both shows the spine and re-arms the timer.
+        XCTAssertTrue(TimelineSpineGeometry.revealOnSignal(),
+                      "any user signal reveals the spine and restarts the idle countdown")
+    }
 }

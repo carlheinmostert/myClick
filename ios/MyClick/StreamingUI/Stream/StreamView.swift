@@ -47,6 +47,33 @@ struct StreamView: View {
     /// and feed THAT to the model so the continuous scale tracks the finger. Reset to 1 on gesture end.
     @State private var lastMagnification: CGFloat = 1
 
+    // MARK: - Auto-hiding spine overlay (Item 4)
+    //
+    // The spine is no longer a fixed HStack column — the feed is FULL-WIDTH and the spine renders as a
+    // translucent frosted OVERLAY pinned to the feed's leading edge, appearing only on demand and auto-hiding
+    // after a short idle. This keeps the photos at full width (the spine is a transient layer ON TOP of the
+    // leftmost ~spineWidth points) while keeping the scrub-to-scroll, the feed→thumb auto-track, the heatmap,
+    // and the dev double-tap reset all reachable when it is up.
+
+    /// Whether the spine overlay is currently shown. Default HIDDEN — the feature is discoverable via a brief
+    /// open pulse, then revealed on scroll or a left-edge touch and hidden again after `idleHideDelay` idle.
+    @State private var spineVisible = false
+
+    /// The current idle-hide work item. Cancelled + replaced on every reveal signal so the countdown restarts;
+    /// cancelled outright (not replaced) while the thumb is being dragged so the spine never times out from
+    /// under an active scrub.
+    @State private var hideWorkItem: DispatchWorkItem?
+
+    /// Seconds of idle (no scroll, no spine interaction) after which the spine auto-hides.
+    private static let idleHideDelay: TimeInterval = 1.5
+    /// The width of the thin, always-present leading-edge affordance that reveals the spine on a tap or a
+    /// swipe-right. Deliberately narrow so it never blocks the photos' normal vertical scroll or taps when the
+    /// spine is hidden.
+    private static let edgeRevealWidth: CGFloat = 18
+    /// How long the spine stays up after the Stream first opens (the discoverability pulse) before it
+    /// auto-hides.
+    private static let showOnOpenDuration: TimeInterval = 1.5
+
     // MARK: - DEBUG diagnostics (DELIVERABLE 1) — the on-screen auto-track HUD
     //
     // The feed → thumb wire has died on device TWICE before despite passing unit tests (a device-only failure
@@ -82,34 +109,38 @@ struct StreamView: View {
 
     var body: some View {
         GeometryReader { root in
-            // The feed column's width = the surface width minus the fixed spine column (must-fix 3). The GRID
-            // content width is that minus the feed's own horizontal padding — the TRUE width the `ClusterBlock`
-            // grid wraps inside. Both the spine's pre-measure column estimate AND the deterministic per-block
-            // height (Item 2 clip fix) use the SAME grid content width, so the spine marks and the blocks they
-            // map to always agree on column count → row count → height.
-            let feedColumnWidth = max(0, root.size.width - StreamingTheme.Metrics.spineWidth)
-            let gridContentWidth = max(0, feedColumnWidth - Self.contentHPadding * 2)
+            // FULL-WIDTH FEED (Item 4) — the spine is no longer a fixed HStack column that steals width; the
+            // feed now uses the WHOLE surface width and the spine renders as a transient frosted overlay on top
+            // of its leading edge. So the GRID content width is the full surface width minus the feed's own
+            // horizontal padding — the TRUE width the `ClusterBlock` grid wraps inside. The spine's pre-measure
+            // column estimate (`spineMarkWeights(feedWidth:)`) reads this SAME full content width as the
+            // deterministic per-block height (Item 2 clip fix) does inside `scrollBody` (where `outer.size.width`
+            // is now the full width), so the spine marks and the blocks they map to still agree 1:1 on column
+            // count → row count → height. (Before the overlay change this subtracted `spineWidth`; dropping that
+            // subtraction is the single feed-width source update the full-width feed needs — keep the two reads
+            // identical or the marks mis-size / the zoomed clip fix breaks.)
+            let gridContentWidth = max(0, root.size.width - Self.contentHPadding * 2)
             ZStack(alignment: .top) {
                 StreamingTheme.Palette.bg.ignoresSafeArea()
 
-                // The Stream surface is now just THREE things (§15.2 / #494): the LEFT-EDGE timeline spine, the
-                // vertical photo FEED, and the ONE floating pill (the overlay below). No top app bar, no bottom
-                // action bar — all chrome moved into the pill.
-                HStack(spacing: 0) {
-                    TimelineSpine(model: model,
-                                  scrollFraction: $scrollFraction,
-                                  thumbHeightFraction: $thumbHeightFraction,
-                                  isDragging: $isDraggingThumb,
-                                  // DEV-ONLY (Item 4): a secret double-tap on the scrubber thumb zeroes ALL
-                                  // ViewTime so the heatmap can be re-tested from black. `#if DEBUG` so the
-                                  // closure is nil on the production (Release / App Store / TestFlight) build —
-                                  // the gesture is then never even attached (see SecretResetGesture).
-                                  onSecretReset: secretViewTimeReset,
-                                  feedWidth: gridContentWidth)
-                        .frame(width: StreamingTheme.Metrics.spineWidth)
-                    feed
-                }
-                .padding(.top, 8)
+                // The Stream surface is now just THREE things (§15.2 / #494): the vertical photo FEED (full
+                // width), the auto-hiding LEFT-EDGE timeline spine (a transient overlay on the feed's leading
+                // edge), and the ONE floating pill (the overlay further below). No top app bar, no bottom action
+                // bar — all chrome moved into the pill.
+                feed
+                    .padding(.top, 8)
+                    // THE AUTO-HIDING SPINE OVERLAY — pinned to the feed's LEADING edge, ON TOP of the leftmost
+                    // ~spineWidth points of the full-width photos. A frosted (`.ultraThinMaterial`) backdrop lets
+                    // the photo show through under it. It fades + slides in from the left when revealed and out
+                    // after `idleHideDelay` idle. The photos never change width — this is purely a transient
+                    // layer.
+                    .overlay(alignment: .leading) { spineOverlay(gridContentWidth: gridContentWidth) }
+                    // THE LEFT-EDGE REVEAL AFFORDANCE — a thin (`edgeRevealWidth`) transparent strip on the very
+                    // leading edge that reveals the spine on a tap or a swipe-right. Only present while the spine
+                    // is HIDDEN (so once it is up, the spine's own thumb/marks own the gestures). A horizontal-
+                    // only drag + a tap so a vertical scroll passes straight through to the feed (the SwiftUI
+                    // gesture-starvation class — device-verified).
+                    .overlay(alignment: .leading) { edgeRevealAffordance }
 
                 if let status = model.status {
                     StatusBanner(text: status, bottomInset: 72, accessibilityID: "stream-status")
@@ -180,8 +211,15 @@ struct StreamView: View {
                 model.setStreamOnScreen(true)
                 model.setAppActive(scenePhase == .active)
                 model.setDeviceUnlocked(UIApplication.shared.isProtectedDataAvailable)
+                // DISCOVERABILITY (Item 4): pulse the spine open on Stream open, then auto-hide, so a first-time
+                // user sees it exists. ViewTime accrual is driven by the gates above + the feed's block reporters
+                // — wholly independent of whether the spine is shown — so this pulse never touches accrual.
+                showSpineOnOpen()
             }
-            .onDisappear { model.setStreamOnScreen(false) }
+            .onDisappear {
+                model.setStreamOnScreen(false)
+                cancelHideTimer()   // no orphaned timer firing into a torn-down view
+            }
             .onChange(of: scenePhase) { _, phase in model.setAppActive(phase == .active) }
             // Device LOCK / UNLOCK — protected data becomes unavailable on lock, available on unlock. These
             // fire even while the Stream stays mounted (a lock while looking), so accrual pauses on lock.
@@ -244,6 +282,111 @@ struct StreamView: View {
             onDownload: { if let s = sel { model.download(s.id) } },
             onRetract: { if let s = sel { model.retract(s.id) } }
         )
+    }
+
+    // MARK: The auto-hiding spine overlay (Item 4)
+
+    /// The spine as a transient frosted overlay pinned to the feed's leading edge. Shown only while
+    /// `spineVisible`; otherwise it is fully removed from layout (so it never intercepts a touch over the
+    /// photos when hidden). The frosted (`.ultraThinMaterial`) backdrop lets the full-width photo show through
+    /// under it. The pop is a fade + a small slide-in from the left. The model's `spineMarks` /
+    /// `spineMarkWeights(feedWidth:)` read the SAME full grid content width the feed blocks use, so the marks
+    /// stay 1:1 with the blocks even though the feed is now full-width.
+    @ViewBuilder
+    private func spineOverlay(gridContentWidth: CGFloat) -> some View {
+        if spineVisible {
+            TimelineSpine(model: model,
+                          scrollFraction: $scrollFraction,
+                          thumbHeightFraction: $thumbHeightFraction,
+                          isDragging: $isDraggingThumb,
+                          // DEV-ONLY (Item 4): a secret double-tap on the scrubber thumb zeroes ALL ViewTime so
+                          // the heatmap can be re-tested from black. `#if DEBUG` so the closure is nil on the
+                          // production build — the gesture is then never even attached (see SecretResetGesture).
+                          onSecretReset: secretViewTimeReset,
+                          feedWidth: gridContentWidth)
+                // The transient frosted layer: a translucent material backdrop so the photo shows through under
+                // the spine, with the spine's marks + thumb drawn on top of it. Pinned to the leading ~spineWidth
+                // points of the full-width feed.
+                .background(.ultraThinMaterial)
+                .frame(width: StreamingTheme.Metrics.spineWidth)
+                .padding(.top, 8)
+                // Any interaction with the spine itself (a scrub, the dev double-tap) re-reveals + re-arms the
+                // idle countdown — but NOT while the thumb is mid-drag (that pins it open until release).
+                .onChange(of: isDraggingThumb) { _, dragging in
+                    if dragging { cancelHideTimer() } else { revealSpine() }
+                }
+                // Fade + a small slide-in from the left.
+                .transition(.move(edge: .leading).combined(with: .opacity))
+                .accessibilityIdentifier("stream-spine-overlay")
+        }
+    }
+
+    /// The thin, always-present leading-edge affordance that reveals the spine — present ONLY while the spine is
+    /// hidden (once it is up the spine's own thumb/marks own the edge). A tap reveals; a swipe-RIGHT reveals. A
+    /// `minimumDistance` horizontal drag + a tap so a vertical scroll passes straight through to the feed (the
+    /// SwiftUI gesture-starvation class — this strip must never starve the feed's vertical scroll or taps).
+    @ViewBuilder
+    private var edgeRevealAffordance: some View {
+        if !spineVisible {
+            Color.clear
+                .frame(width: Self.edgeRevealWidth)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .accessibilityIdentifier("stream-spine-edge-reveal")
+                .accessibilityLabel("Show timeline")
+                .onTapGesture { revealSpine() }
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 12)
+                        .onEnded { v in
+                            // Reveal ONLY on a rightward, predominantly-horizontal swipe; a vertical drag is left
+                            // to the feed's scroll (we don't consume it).
+                            if v.translation.width > 12 && abs(v.translation.width) > abs(v.translation.height) {
+                                revealSpine()
+                            }
+                        }
+                )
+        }
+    }
+
+    /// Reveal the spine (animated) and (re)arm the idle-hide countdown. The single entry point for every reveal
+    /// signal — a scroll tick, the open pulse, the edge tap/swipe, or a spine interaction — so the reveal policy
+    /// lives in one place (the pure decision is `TimelineSpineGeometry.revealOnSignal()`).
+    private func revealSpine() {
+        guard TimelineSpineGeometry.revealOnSignal() else { return }
+        if !spineVisible {
+            withAnimation(.easeOut(duration: 0.22)) { spineVisible = true }
+        }
+        scheduleHide(after: Self.idleHideDelay)
+    }
+
+    /// The discoverability pulse: show the spine briefly on Stream open, then auto-hide, so a first-time user
+    /// sees it exists.
+    private func showSpineOnOpen() {
+        withAnimation(.easeOut(duration: 0.22)) { spineVisible = true }
+        scheduleHide(after: Self.showOnOpenDuration)
+    }
+
+    /// (Re)arm the idle-hide countdown: cancel any pending hide and schedule a fresh one `delay` seconds out.
+    /// Suppressed while the thumb is being dragged — the pure guard `idleHideTimerShouldArm(isDraggingThumb:)`
+    /// keeps the spine pinned open until the user releases + goes idle (the timer re-arms on the drag-end
+    /// `revealSpine`). The hide itself is an animated fade-out.
+    private func scheduleHide(after delay: TimeInterval) {
+        cancelHideTimer()
+        guard TimelineSpineGeometry.idleHideTimerShouldArm(isDraggingThumb: isDraggingThumb) else { return }
+        let work = DispatchWorkItem {
+            // Never hide mid-scrub — a drag that began after the timer armed re-checks here.
+            guard !isDraggingThumb else { return }
+            withAnimation(.easeIn(duration: 0.25)) { spineVisible = false }
+        }
+        hideWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// Cancel any pending idle-hide (without scheduling a new one). Used when a drag starts so the spine stays
+    /// pinned open for the whole scrub.
+    private func cancelHideTimer() {
+        hideWorkItem?.cancel()
+        hideWorkItem = nil
     }
 
     // MARK: The feed
@@ -405,9 +548,23 @@ struct StreamView: View {
         dbgComputedFraction = f
         dbgTickCount &+= 1
         #endif
+        // AUTO-HIDE REVEAL (Item 4) — the user is scrolling, so show the spine and (re)arm the idle countdown.
+        // This is the EXISTING per-scroll signal the brief points at (`onScrollGeometryChange` / the fallback
+        // preference), so the spine reveals on every real scroll. We reveal only when the offset genuinely moved
+        // (past the auto-track deadband) so a layout-only settle pass doesn't fight the open pulse. A thumb drag
+        // keeps it visible via the overlay's own `isDraggingThumb` onChange, so we don't double-reveal here.
+        if abs(offsetMinY - lastRevealOffset) > 0.5 {
+            lastRevealOffset = offsetMinY
+            if !isDraggingThumb { revealSpine() }
+        }
         guard TimelineSpineGeometry.autoTrackAllowed(isDragging: isDraggingThumb) else { return }
         if abs(f - scrollFraction) > 0.002 { scrollFraction = f }
     }
+
+    /// The last scroll offset that triggered a spine reveal — so a layout-only re-measure (which can re-fire the
+    /// scroll callback with an UNCHANGED offset) does not spuriously reveal the spine. Seeded to a value the
+    /// first real offset (near 0) always differs from, so the first genuine scroll still reveals.
+    @State private var lastRevealOffset: CGFloat = .greatestFiniteMagnitude
 
     #if DEBUG
     /// DELIVERABLE 1 — the on-screen auto-track HUD. Shows, updating LIVE as Carl scrolls the feed:
@@ -432,6 +589,9 @@ struct StreamView: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 6).padding(.vertical, 4)
         .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.55)))
+        // The feed is now full-width and the spine is a transient overlay over the leftmost ~spineWidth points
+        // (Item 4). Keep the HUD inset past that band so it stays readable WHEN the spine is up — it would
+        // otherwise sit under the frosted overlay during the open pulse / a scroll reveal.
         .padding(.leading, StreamingTheme.Metrics.spineWidth + 6)
         .padding(.top, 10)
         .accessibilityIdentifier("stream-autotrack-hud")

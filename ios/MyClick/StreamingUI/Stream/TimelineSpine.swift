@@ -108,6 +108,28 @@ enum TimelineSpineGeometry {
         }
         return out
     }
+
+    // MARK: - Auto-hide reveal/hide decision (Item 4 — the temporary left-edge overlay spine)
+    //
+    // The spine is now a TRANSIENT frosted overlay pinned to the leading edge of the FULL-WIDTH feed, not a
+    // fixed HStack column. It SHOWS on scroll, on a left-edge touch, and briefly on Stream open; it HIDES after
+    // a short idle. The visibility timing itself is UI (a SwiftUI timer + animation, device-verified), but the
+    // single boolean DECISION — "should the idle timer be (re)armed, or should we stay pinned visible?" — is a
+    // pure function factored out here so it is unit-testable with no view and no clock.
+
+    /// The reasons the spine's idle-hide timer must NOT run (the spine stays pinned visible). A drag of the
+    /// scrubber thumb is the canonical one: while the finger is down on the thumb the spine must never time
+    /// itself out from under the user. Extend this set (not the call sites) if future interactions must also
+    /// pin the spine open.
+    static func idleHideTimerShouldArm(isDraggingThumb: Bool) -> Bool {
+        !isDraggingThumb
+    }
+
+    /// Whether a fresh user signal (a scroll tick, a left-edge tap/swipe, or the open pulse) should REVEAL the
+    /// spine and (re)start the idle countdown. Always true today — every such signal both shows the spine and
+    /// re-arms the timer — but expressed as a named predicate so the reveal policy lives in one tested place
+    /// rather than scattered across the gesture/scroll closures.
+    static func revealOnSignal() -> Bool { true }
 }
 
 struct TimelineSpine: View {
