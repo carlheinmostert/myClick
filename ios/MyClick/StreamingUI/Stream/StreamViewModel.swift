@@ -231,6 +231,95 @@ final class StreamViewModel: ObservableObject {
     @Published private(set) var entitlementGated: Bool = false
     @Published private(set) var waitingCount: Int = 0
 
+    // MARK: ViewTime (ADR-0022 — on-device-only attention heatmap source)
+
+    /// The per-photo ViewTime (seconds) the Timeline Spine projects as the black-to-blue attention heatmap.
+    /// Read from the on-device display-cache sidecars (`StreamDisplayCacheStore.viewTimes`) plus the live,
+    /// not-yet-flushed in-memory accumulator, so the strip lights up the moment you start looking — before
+    /// the periodic flush lands. ON-DEVICE ONLY: it never leaves the device, never syncs, never enters a
+    /// developed photo's EXIF/XMP (ADR-0022 §3). `@Published` so the Spine re-derives when it refreshes.
+    @Published private(set) var viewTimes: [BlobID: Double] = [:]
+
+    /// The ViewTime engine (Slice B) — a gated, ~1 Hz, area-weighted sampler. Built lazily on the live
+    /// encrypted path (where the display cache exists to flush into); `nil` on the mock path. The Stream view
+    /// drives its three gates (on-screen / active / unlocked) and feeds it the on-screen photos' area shares.
+    private var viewTimeSampler: ViewTimeSampler?
+
+    /// The on-screen photos' visible-area shares for the CURRENT layout (set by the Stream view on scroll /
+    /// layout). The sampler reads this each tick to split the eligible second by area. Plain stored state
+    /// (not `@Published` — only the sampler reads it, every tick).
+    private var currentAreaShares: [ViewTimeAreaShare] = []
+
+    /// Refresh `viewTimes` from the on-disk sidecars merged with the live in-memory accumulator. Called on
+    /// reload and after a flush so the heatmap reflects both persisted and freshly-accrued attention.
+    func refreshViewTimes() {
+        guard let displayCache else { return }
+        var merged = displayCache.viewTimes()
+        if let pending = viewTimeSampler?.accumulator {
+            for (id, secs) in pending { merged[id, default: 0] += secs }
+        }
+        viewTimes = merged
+    }
+
+    /// The stream's PEAK ViewTime — the single most-viewed photo's seconds (ADR-0022 §2.3 relative scale).
+    /// The heatmap maps this to full blue and scales every other photo against it. `0` when nothing has been
+    /// viewed yet (the whole strip is then black, which is correct).
+    var viewTimePeak: Double { viewTimes.values.max() ?? 0 }
+
+    /// One mark on the Timeline Spine: an entry (or the FIRST entry of a zoomed-out bucket) plus the ViewTime
+    /// the heatmap should render for it. At the feed level that ViewTime is the photo's own; at a zoomed-out
+    /// level it is the AVERAGE ViewTime of the photos the row covers (ADR-0022 §2.4 — averaged, not summed).
+    struct SpineMark: Identifiable {
+        let id: BlobID
+        let entry: StreamEntry
+        let viewTime: Double
+    }
+
+    /// The marks the Timeline Spine projects (ADR-0022 §2.4). At the feed level, one mark per visible photo
+    /// carrying its own ViewTime. At a zoomed-out level, one mark per time-bucket carrying the AVERAGE
+    /// ViewTime of the photos in that bucket (averaging keeps the relative scale honest as you zoom). Newest
+    /// first (top of the Spine = Now, §2.1).
+    var spineMarks: [SpineMark] {
+        if zoom == .feed {
+            return visible.map { SpineMark(id: $0.id, entry: $0, viewTime: viewTimes[$0.id] ?? 0) }
+        }
+        // Zoomed out: one mark per bucket = the first (earliest) entry of that bucket, coloured by the
+        // bucket's AVERAGE ViewTime. `clusters()` is already newest-bucket-first.
+        return clusters().compactMap { cluster in
+            guard let head = cluster.entries.first else { return nil }
+            let avg = ViewTimeHeatmap.bucketAverage(cluster.entries.map { viewTimes[$0.id] ?? 0 })
+            return SpineMark(id: head.id, entry: head, viewTime: avg)
+        }
+    }
+
+    /// The peak ViewTime ACROSS THE CURRENT SPINE MARKS (ADR-0022 §2.3, zoom-aware). At the feed level this
+    /// equals `viewTimePeak`; at a zoomed-out level the marks are bucket AVERAGES, so the peak is the highest
+    /// bucket average — keeping the relative scale honest within the current zoom (the brightest row is
+    /// always the most-attended bucket, never washed out by one heavily-viewed photo). `0` ⇒ all black.
+    var spinePeak: Double { spineMarks.map { $0.viewTime }.max() ?? 0 }
+
+    /// Set the on-screen photos' visible-area shares for THIS tick window (Slice B). The Stream view calls
+    /// this whenever the visible window changes (scroll / zoom / layout). A no-op when the sampler is absent
+    /// (mock path).
+    func setAreaShares(_ shares: [ViewTimeAreaShare]) {
+        currentAreaShares = shares
+    }
+
+    /// Drive the ViewTime sampler's "Stream on-screen" gate (Slice B). The Stream view sets `true` on appear
+    /// and `false` on disappear; the sampler pauses instantly when it drops. A no-op on the mock path.
+    func setStreamOnScreen(_ on: Bool) {
+        if !on { currentAreaShares = [] }   // off-screen earns nothing
+        viewTimeSampler?.setStreamOnScreen(on)
+    }
+
+    /// Drive the ViewTime sampler's "app active" gate (Slice B) — `scenePhase == .active`. A no-op on mock.
+    func setAppActive(_ active: Bool) { viewTimeSampler?.setAppActive(active) }
+
+    /// Drive the ViewTime sampler's "device unlocked" gate (Slice B) — protected-data availability. A no-op
+    /// on the mock path. The view seeds it from `UIApplication.isProtectedDataAvailable` and updates it on
+    /// the protected-data-will-become-unavailable / did-become-available notifications.
+    func setDeviceUnlocked(_ unlocked: Bool) { viewTimeSampler?.setDeviceUnlocked(unlocked) }
+
     private var flashTask: Task<Void, Never>?
     private var cancellables: Set<AnyCancellable> = []
 
@@ -256,6 +345,20 @@ final class StreamViewModel: ObservableObject {
         readState.objectWillChangePublisher
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        // Build the ViewTime sampler (Slice B) only where there's a display cache to flush into (the live
+        // encrypted path). The flush ADDS the accumulated per-photo seconds to the on-disk sidecars; after a
+        // flush we re-read so the heatmap reflects the just-persisted attention. ON-DEVICE ONLY — the flush
+        // target is the encrypted sidecar, never a server seam.
+        if let displayCache {
+            self.viewTimeSampler = ViewTimeSampler(
+                areaShares: { [weak self] in self?.currentAreaShares ?? [] },
+                flush: { [weak self] deltas in
+                    // The flush runs on the main actor (the sampler is `@MainActor`); `addViewTime` is too.
+                    guard let self else { return }
+                    for (id, secs) in deltas { try displayCache.addViewTime(id, delta: secs) }
+                    self.refreshViewTimes()
+                })
+        }
     }
 
     func load() async {
@@ -334,6 +437,10 @@ final class StreamViewModel: ObservableObject {
                 Self.cacheLog.error("display-cache reconcile shred incomplete (retried next reload): \(String(describing: error), privacy: .public)")
             }
         }
+        // Refresh the on-device ViewTime heatmap source after the cache settled (ADR-0022 Slice B/D). Reads
+        // the persisted per-photo seconds (plus any live, not-yet-flushed accumulator) so the Spine's
+        // black-to-blue attention map reflects the latest attention. ON-DEVICE ONLY.
+        refreshViewTimes()
     }
 
     /// FULL-FEED WARMING (Stream-speed): decrypt + cache EVERY listed entry (bounded by the limiter, at
@@ -528,6 +635,9 @@ final class StreamViewModel: ObservableObject {
                 // sweep catches it). The owner's own copy is gone from the cache the moment the retract lands.
                 do { try displayCache?.shred(id) }
                 catch { Self.cacheLog.error("retract: display-cache shred incomplete for \(id, privacy: .public): \(String(describing: error), privacy: .public)") }
+                // ViewTime is crypto-shredded WITH the sidecar (ADR-0022 §4) — drop the in-memory projection
+                // so the Spine stops glowing for a photo that no longer exists on device.
+                viewTimes.removeValue(forKey: id)
                 flash("Retracted your \(clickName(entry.clickID)) photo")
                 Haptics.tap()
             } catch StreamRelayError.versionConflict {

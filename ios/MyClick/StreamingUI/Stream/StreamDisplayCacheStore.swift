@@ -142,6 +142,39 @@ final class StreamDisplayCacheStore {
         return record.version == version
     }
 
+    // MARK: ViewTime (ADR-0022 — on-device-only attention duration)
+
+    /// Read the persisted per-photo ViewTime (seconds) for `blobID`, or `0` on a miss / absent field. NEVER
+    /// shreds and NEVER mutates recency — a pure metadata read the heatmap projects. ON-DEVICE ONLY: it only
+    /// decodes the already-encrypted sidecar; nothing crosses a server boundary.
+    func viewTime(_ blobID: BlobID) -> Double {
+        (try? journal.loadOne(blobID))?.viewTime ?? 0
+    }
+
+    /// Every cached entry's `(blobID, viewTime)` — the heatmap's source of truth, projected onto the feed by
+    /// the Spine. Entries the cache does not hold are simply absent (the Spine treats an absent photo as
+    /// never-viewed / black). ON-DEVICE ONLY.
+    func viewTimes() -> [BlobID: Double] {
+        var out: [BlobID: Double] = [:]
+        for record in (try? loadRecords()) ?? [] { out[record.blobID] = record.viewTime }
+        return out
+    }
+
+    /// ADD `delta` seconds of ViewTime onto `blobID`'s persisted total — the periodic flush from the
+    /// in-memory ViewTime accumulator (ADR-0022 §2.6). Idempotent-by-accumulation: each flush ADDS the
+    /// seconds accrued since the last flush, never overwrites. A `delta <= 0` is a no-op. A blob with no
+    /// cached sidecar yet (display not warmed) is SKIPPED — ViewTime rides the display-cache record's
+    /// lifecycle, so there is nothing to attach it to until the photo is cached; the accrual for an
+    /// uncached photo is simply dropped (it would have no record to be crypto-shredded with). Does NOT
+    /// touch `lastReadAt` (ViewTime is not a display read) and does NOT alter expiry/version. ON-DEVICE
+    /// ONLY: it re-seals the SAME sidecar in place; no server write, ever.
+    func addViewTime(_ blobID: BlobID, delta: Double) throws {
+        guard delta > 0 else { return }
+        guard var record = try journal.loadOne(blobID) else { return }
+        record.viewTime += delta
+        try journal.upsert(record)
+    }
+
     // MARK: Write
 
     /// Cache a downsampled display JPEG for `blobID`. Blob FIRST, sidecar LAST (the sidecar is the commit
@@ -357,6 +390,14 @@ struct DisplayCacheRecord: Codable, Equatable {
     /// version FINGERPRINT. A re-blur supersede keeps the BlobID but the listing's version differs, so a
     /// mismatch on read/reconcile invalidates the cached copy.
     var version: Int
+    /// ViewTime (ADR-0022 / data-model.md on-device-store section) — the per-photo ATTENTION duration in
+    /// SECONDS this viewer has spent looking at this photo, accrued by the area-weighted ViewTime sampler.
+    /// ON-DEVICE ONLY: it rides INSIDE the already-encrypted sidecar, is server-invisible BY CONSTRUCTION,
+    /// is NEVER synced (no RPC, no upload, no aggregate) and is NEVER written into a developed photo's
+    /// EXIF/XMP (the provenance stamp stays identity-free AND ViewTime-free). It shares this record's
+    /// lifecycle and is crypto-shredded WITH the record on retract / expiry / eviction (deleting the
+    /// sidecar drops it). Default 0 so an older sidecar written before this field decodes as never-viewed.
+    var viewTime: Double = 0
 }
 
 // MARK: - DisplayCacheJournal — one sealed sidecar per cached entry (modelled on PocketJournal / ADR-0008)
