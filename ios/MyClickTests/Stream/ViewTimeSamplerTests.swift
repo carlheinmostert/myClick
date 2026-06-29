@@ -1,0 +1,107 @@
+import XCTest
+@testable import MyClick
+
+/// Slice B — the `ViewTimeSampler` lifecycle: it accrues only while all three gates hold, pauses instantly
+/// when any drops, splits each tick across on-screen photos by area, and flushes the in-memory accumulator
+/// PERIODICALLY (not every tick). Uses a fast tick interval so the test runs quickly; the math is the same.
+///
+/// A tiny box accumulates everything the flush sink ever drained, so a test can read the TOTAL accrued
+/// ViewTime (live accumulator + already-flushed) regardless of how many periodic flushes happened.
+@MainActor
+final class ViewTimeSamplerTests: XCTestCase {
+
+    private func id() -> BlobID { UUID() }
+
+    /// Build a sampler with a fast tick and a flush sink that records both the flush COUNT and the running
+    /// flushed TOTAL per blob.
+    private func makeSampler(tick: TimeInterval = 0.02, flushEvery: Int = 3,
+                             shares: @escaping () -> [ViewTimeAreaShare]) -> (ViewTimeSampler, Box) {
+        let box = Box()
+        let sampler = ViewTimeSampler(tickInterval: tick, flushEvery: flushEvery, areaShares: shares,
+                                      flush: { deltas in
+            box.flushCount += 1
+            for (k, v) in deltas { box.flushed[k, default: 0] += v }
+        })
+        return (sampler, box)
+    }
+
+    /// The TOTAL accrued ViewTime for a blob = the live (not-yet-flushed) accumulator + everything flushed.
+    private func total(_ id: BlobID, _ sampler: ViewTimeSampler, _ box: Box) -> Double {
+        (sampler.accumulator[id] ?? 0) + (box.flushed[id] ?? 0)
+    }
+
+    func test_accruesOnlyWhenAllGatesHold() async throws {
+        let a = id()
+        let (sampler, box) = makeSampler(shares: { [ViewTimeAreaShare(blobID: a, share: 1.0)] })
+        // Only two gates up — must NOT accrue.
+        sampler.setStreamOnScreen(true)
+        sampler.setAppActive(true)
+        try await Task.sleep(nanoseconds: 80_000_000)   // ~4 ticks of dead time
+        XCTAssertEqual(total(a, sampler, box), 0, "no accrual while a gate is down")
+
+        // Third gate up — now it accrues.
+        sampler.setDeviceUnlocked(true)
+        try await Task.sleep(nanoseconds: 120_000_000)  // ~6 ticks eligible
+        sampler.setStreamOnScreen(false)                // pause + flush
+        XCTAssertGreaterThan(total(a, sampler, box), 0, "accrued ViewTime once all three gates held")
+    }
+
+    func test_pausesInstantlyWhenAGateDrops() async throws {
+        let a = id()
+        let (sampler, box) = makeSampler(flushEvery: 1000, shares: { [ViewTimeAreaShare(blobID: a, share: 1.0)] })
+        sampler.setStreamOnScreen(true); sampler.setAppActive(true); sampler.setDeviceUnlocked(true)
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertGreaterThan(total(a, sampler, box), 0)
+        // Lock the device — accrual must stop (the stop flushes the pending accumulator).
+        sampler.setDeviceUnlocked(false)
+        let atPause = total(a, sampler, box)
+        try await Task.sleep(nanoseconds: 140_000_000)  // dead time while locked
+        XCTAssertEqual(total(a, sampler, box), atPause, accuracy: 1e-9,
+                       "no further accrual after a gate dropped")
+    }
+
+    func test_areaWeightingAcrossOnScreenPhotos() async throws {
+        let big = id(), small = id()
+        let (sampler, box) = makeSampler(flushEvery: 1000, shares: {
+            [ViewTimeAreaShare(blobID: big, share: 0.75), ViewTimeAreaShare(blobID: small, share: 0.25)]
+        })
+        sampler.setStreamOnScreen(true); sampler.setAppActive(true); sampler.setDeviceUnlocked(true)
+        try await Task.sleep(nanoseconds: 220_000_000)
+        sampler.setStreamOnScreen(false)
+        let bigT = total(big, sampler, box), smallT = total(small, sampler, box)
+        XCTAssertGreaterThan(bigT, 0)
+        XCTAssertGreaterThan(smallT, 0)
+        // The 0.75-share photo earns ~3x the 0.25-share photo over the same window.
+        XCTAssertEqual(bigT / smallT, 3.0, accuracy: 0.4, "area weighting splits the second ~3:1")
+    }
+
+    func test_flushesPeriodicallyNotEveryTick() async throws {
+        let a = id()
+        let (sampler, box) = makeSampler(tick: 0.02, flushEvery: 3,
+                                         shares: { [ViewTimeAreaShare(blobID: a, share: 1.0)] })
+        sampler.setStreamOnScreen(true); sampler.setAppActive(true); sampler.setDeviceUnlocked(true)
+        // Run for ~12 ticks. With flushEvery==3 that is far fewer flushes than ticks (periodic, not per-tick).
+        try await Task.sleep(nanoseconds: 260_000_000)
+        let midFlushes = box.flushCount
+        sampler.setStreamOnScreen(false)   // a final pause-flush
+        XCTAssertGreaterThan(midFlushes, 0, "it flushed at least once during the run")
+        XCTAssertLessThan(midFlushes, 12, "it did NOT flush on every tick (periodic)")
+    }
+
+    func test_pauseFlushesPendingAccumulator() async throws {
+        let a = id()
+        let (sampler, box) = makeSampler(flushEvery: 10_000,   // never auto-flush — only a pause flushes
+                                         shares: { [ViewTimeAreaShare(blobID: a, share: 1.0)] })
+        sampler.setStreamOnScreen(true); sampler.setAppActive(true); sampler.setDeviceUnlocked(true)
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(box.flushCount, 0, "no periodic flush yet (flushEvery very high)")
+        sampler.setAppActive(false)   // background => pause => flush pending
+        XCTAssertGreaterThan(box.flushed[a] ?? 0, 0, "the pause flushed the pending accumulator")
+    }
+
+    /// A reference box the flush closure writes into (the sampler is @MainActor so this is single-threaded).
+    @MainActor private final class Box {
+        var flushCount = 0
+        var flushed: [BlobID: Double] = [:]
+    }
+}

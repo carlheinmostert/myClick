@@ -1,0 +1,153 @@
+import XCTest
+import CryptoKit
+@testable import MyClick
+
+/// Slice C — the `viewTime: Double` per-photo field on `DisplayCacheRecord` (ADR-0022 §4). Verifies it
+/// persists, accumulates, is read back, rides INSIDE the encrypted sidecar (on-device only), and is
+/// crypto-shredded WITH the record. Mirrors `StreamDisplayCacheStoreTests`' setup.
+@MainActor
+final class DisplayCacheViewTimeTests: XCTestCase {
+    private var dir: URL!
+    private let key = InMemoryStoreKeyProvider()
+
+    override func setUpWithError() throws {
+        dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("displaycache-vt-\(UUID().uuidString)")
+    }
+    override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
+
+    private func makeStore() throws -> StreamDisplayCacheStore {
+        try StreamDisplayCacheStore(directory: dir, keyProvider: key)
+    }
+    private func bytes(_ seed: UInt8, _ count: Int = 64) -> Data { Data(repeating: seed, count: count) }
+    private func metaURL(_ id: BlobID) -> URL { dir.appendingPathComponent("\(id).meta.enc") }
+    private func displayURL(_ id: BlobID) -> URL { dir.appendingPathComponent("\(id).display.enc") }
+
+    // MARK: default + persistence
+
+    func test_freshlyCachedRecord_hasZeroViewTime() throws {
+        let store = try makeStore()
+        let id = UUID()
+        try store.store(blobID: id, displayJPEG: bytes(0x01), expiresAt: nil, version: 0)
+        XCTAssertEqual(store.viewTime(id), 0, "a newly cached photo starts at 0 ViewTime")
+    }
+
+    func test_addViewTime_accumulates() throws {
+        let store = try makeStore()
+        let id = UUID()
+        try store.store(blobID: id, displayJPEG: bytes(0x02), expiresAt: nil, version: 0)
+        try store.addViewTime(id, delta: 1.5)
+        XCTAssertEqual(store.viewTime(id), 1.5, accuracy: 1e-9)
+        // Accumulates (each flush ADDS), never overwrites.
+        try store.addViewTime(id, delta: 2.25)
+        XCTAssertEqual(store.viewTime(id), 3.75, accuracy: 1e-9, "ViewTime accumulates across flushes")
+    }
+
+    func test_addViewTime_nonPositiveIsNoOp() throws {
+        let store = try makeStore()
+        let id = UUID()
+        try store.store(blobID: id, displayJPEG: bytes(0x03), expiresAt: nil, version: 0)
+        try store.addViewTime(id, delta: 0)
+        try store.addViewTime(id, delta: -5)
+        XCTAssertEqual(store.viewTime(id), 0, "a non-positive delta accrues nothing")
+    }
+
+    func test_addViewTime_uncachedPhotoIsSkipped() throws {
+        let store = try makeStore()
+        // No sidecar for this id — ViewTime has nothing to attach to and is simply dropped (no throw).
+        XCTAssertNoThrow(try store.addViewTime(UUID(), delta: 3))
+    }
+
+    func test_viewTimes_returnsAllCachedEntries() throws {
+        let store = try makeStore()
+        let a = UUID(), b = UUID(), c = UUID()
+        try store.store(blobID: a, displayJPEG: bytes(0x0A), expiresAt: nil, version: 0)
+        try store.store(blobID: b, displayJPEG: bytes(0x0B), expiresAt: nil, version: 0)
+        try store.store(blobID: c, displayJPEG: bytes(0x0C), expiresAt: nil, version: 0)
+        try store.addViewTime(a, delta: 4)
+        try store.addViewTime(b, delta: 1)
+        let all = store.viewTimes()
+        XCTAssertEqual(all[a], 4)
+        XCTAssertEqual(all[b], 1)
+        XCTAssertEqual(all[c], 0, "an unviewed cached photo is present at 0")
+    }
+
+    // MARK: ViewTime survives a fresh store over the same dir (durable on disk)
+
+    func test_viewTime_survivesAcrossStoreInstances() throws {
+        let id = UUID()
+        do {
+            let store = try makeStore()
+            try store.store(blobID: id, displayJPEG: bytes(0x04), expiresAt: nil, version: 0)
+            try store.addViewTime(id, delta: 7.5)
+        }
+        // A new store over the same directory + key reads the persisted ViewTime back.
+        let reopened = try makeStore()
+        XCTAssertEqual(reopened.viewTime(id), 7.5, accuracy: 1e-9, "ViewTime is durable on disk")
+    }
+
+    // MARK: ViewTime does NOT disturb the display read recency / version
+
+    func test_addViewTime_doesNotChangeDisplayBytesOrVersion() throws {
+        let store = try makeStore()
+        let id = UUID()
+        let payload = bytes(0x55, 128)
+        try store.store(blobID: id, displayJPEG: payload, expiresAt: nil, version: 9)
+        try store.addViewTime(id, delta: 3)
+        // The display bytes still read byte-identical, and the version fingerprint is intact.
+        XCTAssertEqual(try store.read(id), payload)
+        XCTAssertTrue(store.has(id, version: 9), "ViewTime accrual leaves the version fingerprint intact")
+    }
+
+    // MARK: crypto-shred drops ViewTime with the record (ADR-0022 §4)
+
+    func test_shred_dropsViewTimeWithTheRecord() throws {
+        let store = try makeStore()
+        let id = UUID()
+        try store.store(blobID: id, displayJPEG: bytes(0x06), expiresAt: nil, version: 0)
+        try store.addViewTime(id, delta: 12)
+        XCTAssertEqual(store.viewTime(id), 12)
+        try store.shred(id)
+        // The sidecar carrying ViewTime is gone — the field is crypto-shredded with the record.
+        XCTAssertFalse(FileManager.default.fileExists(atPath: metaURL(id).path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: displayURL(id).path))
+        XCTAssertEqual(store.viewTime(id), 0, "a shredded photo reads back as never-viewed")
+        XCTAssertNil(store.viewTimes()[id], "the shredded photo is absent from the ViewTime map")
+    }
+
+    func test_reconcileExpiry_dropsViewTime() throws {
+        let store = try makeStore()
+        let id = UUID()
+        let past = Date().addingTimeInterval(-60)
+        try store.store(blobID: id, displayJPEG: bytes(0x07), expiresAt: past, version: 0)
+        try store.addViewTime(id, delta: 5)
+        // A reconcile at now sweeps the expired entry (and its ViewTime) via the crypto-shred path.
+        try store.reconcile(liveBlobIDs: [], now: Date())
+        XCTAssertEqual(store.viewTime(id), 0, "an expired entry's ViewTime is shredded with it")
+    }
+
+    // MARK: backward-compat — a sidecar written WITHOUT the field decodes as 0
+
+    func test_oldSidecarWithoutViewTime_decodesAsZero() throws {
+        // Hand-seal a DisplayCacheRecord-shaped JSON that OMITS `viewTime` (an older app version's sidecar)
+        // and confirm the decoder defaults it to 0 rather than failing.
+        let id = UUID()
+        let storeKey = try key.storeKey()
+        let legacy: [String: Any] = [
+            "blobID": id.uuidString,
+            "wrappedContentKey": Data([0x00]).base64EncodedString(),
+            "displayBlob": "\(id).display.enc",
+            "cachedAt": 0,
+            "expiresAt": Date().addingTimeInterval(3600).timeIntervalSinceReferenceDate,
+            "lastReadAt": 0,
+            "version": 3
+            // NOTE: no "viewTime" key.
+        ]
+        let plaintext = try JSONSerialization.data(withJSONObject: legacy)
+        let sealed = try BlobCrypto.seal(plaintext, with: storeKey)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try sealed.write(to: metaURL(id))
+        let store = try makeStore()
+        XCTAssertEqual(store.viewTime(id), 0, "a sidecar predating the viewTime field decodes as 0")
+    }
+}

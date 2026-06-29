@@ -1,79 +1,172 @@
 import SwiftUI
 
-// MARK: - TimelineSpine — the left-edge coverage heatmap + draggable scrubber
+// MARK: - TimelineSpine — the left-edge ViewTime attention heatmap + a true scrollbar thumb (ADR-0022)
 //
-// A projection of per-photo read-state onto a vertical time axis (newest top). On the INBOUND side
-// brightness = unseen-ness (bright = not yet seen, cools as photos dwell); on the OUTBOUND side it is
-// redefined as time-to-expiry (bright = soonest to its relay TTL). It is a pure projection of the
-// view-model's `visible` set + the local read flags — never a positional region fill — so when the feed
-// reorders each photo's brightness travels with it (data-model §9.2).
+// A projection of per-photo state onto a vertical time axis (newest TOP, oldest bottom — time runs downward,
+// §2.1). It is two things at once (ADR-0022):
 //
-// A draggable scrubber handle reflects the viewport and lets the user jump across hours/days.
+//   1. A ViewTime ATTENTION heatmap (§2.2–§2.4). The strip is NO LONGER a binary seen/unseen flag. A single
+//      hue (blue) carries it: a never-viewed photo is BLACK; the more you have viewed a photo, the brighter
+//      BLUE it glows. The scale is RELATIVE to the user's own stream (§2.3) — the most-viewed photo maps to
+//      full blue, everything scaled against it (no absolute constant). Zoomed-out rows that cover several
+//      photos project ONE mark = the AVERAGE ViewTime of those photos (§2.4 — averaged, not summed, so the
+//      relative scale stays honest). On the OUTBOUND side, where the question is time-to-expiry not
+//      attention, the strip keeps its monochrome soonest-to-expire brightness (ViewTime is a receive-side
+//      attention signal). It is a pure projection of the view-model's `visible` set + the on-device-only
+//      `viewTimes` — never a positional region fill — so when the feed reorders each photo's mark travels
+//      with it (data-model §9.2).
+//
+//   2. A TRUE scrollbar thumb (§2.5). Its height is VIEWPORT-PROPORTIONAL (`visible window / total span` at
+//      the current zoom — short zoomed in, tall zoomed out, like a native scrollbar), supplied by the view
+//      as `thumbHeightFraction`. Dragging it SCROLLS the feed (the dead-wire fix): the drag writes
+//      `scrollFraction`, which the view's `ScrollViewReader` now reads to `scrollTo`. A drag-vs-auto-track
+//      guard (`isDragging`) stops the feed-driven thumb update and the drag handler from fighting each other.
+//
+// PRIVACY (ADR-0022 §3): `viewTimes` is on-device-only attention data the view-model reads from the encrypted
+// display-cache sidecars. The Spine only RENDERS it; nothing here touches a server seam or a developed photo.
+
+// MARK: - TimelineSpineGeometry — the pure scrollbar-thumb math (ADR-0022 §2.5, Slice A)
+//
+// Factored out of the SwiftUI views so the viewport-proportional thumb height and the fraction↔index mapping
+// are unit-testable with no view, no clock, and no store.
+enum TimelineSpineGeometry {
+
+    /// The minimum on-screen thumb fraction — a deeply-zoomed-in feed still leaves a grabbable thumb.
+    static let minThumbFraction: CGFloat = 0.06
+
+    /// The viewport-proportional thumb height as a fraction of the track (§2.5): `viewport / content`,
+    /// clamped to `[minThumbFraction, 1]`. 1.0 when everything fits (content <= viewport — a full,
+    /// non-scrolling thumb); smaller as the feed grows past the viewport. A non-positive content height
+    /// (not measured yet) yields 1.0 (a full thumb until the first layout).
+    static func thumbHeightFraction(viewport: CGFloat, content: CGFloat) -> CGFloat {
+        guard content > 0 else { return 1 }
+        return max(minThumbFraction, min(1, viewport / content))
+    }
+
+    /// Map a scroll fraction (0 = newest/top, 1 = oldest/bottom) onto an index in a `count`-length feed
+    /// (§2.1 / §2.5). Clamped to `0 ..< count`. An empty feed returns nil.
+    static func index(forFraction frac: CGFloat, count: Int) -> Int? {
+        guard count > 0 else { return nil }
+        let clamped = max(0, min(1, frac))
+        let idx = Int((CGFloat(count - 1) * clamped).rounded())
+        return max(0, min(count - 1, idx))
+    }
+
+    /// The DRAG-VS-AUTO-TRACK guard (§2.5). The feed-driven thumb update (FEED → THUMB) is allowed ONLY when
+    /// the user is NOT dragging the thumb — while a drag is active the drag owns `scrollFraction` and the
+    /// auto-track must stand down so the two do not fight. (The mirror — DRAG → FEED is allowed only WHILE
+    /// dragging — is the boolean's complement, asserted in the same test.)
+    static func autoTrackAllowed(isDragging: Bool) -> Bool { !isDragging }
+
+    /// The mirror half of the guard (§2.5): the drag's programmatic `scrollTo` (DRAG → FEED) is allowed only
+    /// WHILE the thumb is being dragged, so a feed-driven offset echo cannot re-trigger it.
+    static func dragScrollAllowed(isDragging: Bool) -> Bool { isDragging }
+
+    /// The auto-track fraction from the feed's scroll offset (§2.5). `offsetMinY` is the feed content's minY
+    /// in the feed coordinate space (0 at the top, negative as it scrolls down). Maps onto a 0...1 fraction
+    /// over the true scrollable span (`content - viewport`), so the thumb tracks the real position. A
+    /// non-positive span (everything fits) pins to 0 (top).
+    static func autoTrackFraction(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat) -> CGFloat {
+        let span = content - viewport
+        guard span > 0 else { return 0 }
+        return max(0, min(1, -offsetMinY / span))
+    }
+}
 
 struct TimelineSpine: View {
     @ObservedObject var model: StreamViewModel
     @Binding var scrollFraction: CGFloat
-    @State private var dragging = false
+    /// The viewport-proportional thumb height as a fraction of the spine's scrollable track (§2.5): `visible
+    /// window / total span` at the current zoom. The view computes it from the feed's content vs viewport
+    /// height; the Spine clamps it to a sane on-screen range. 1.0 ⇒ everything fits (a full, non-scrolling
+    /// thumb); a small value ⇒ deeply zoomed in.
+    @Binding var thumbHeightFraction: CGFloat
+    /// The drag-vs-auto-track guard (§2.5). Bound so the view can suppress its feed-driven `scrollFraction`
+    /// write while the thumb is being dragged (and the Spine ignores no auto-track of its own — it only
+    /// SETS this true on drag, false on end). True only while the finger is down on the thumb.
+    @Binding var isDragging: Bool
 
     var body: some View {
         GeometryReader { geo in
             let H = geo.size.height
-            let items = model.visible
+            // The marks the Spine projects (§2.4): per-photo at the feed level, one-per-bucket (AVERAGE
+            // ViewTime) when zoomed out. `spinePeak` is the relative-scale peak across exactly these marks.
+            let marks = model.spineMarks
+            let peak = model.spinePeak
             ZStack(alignment: .top) {
                 StreamingTheme.Palette.panel.opacity(0.4)
                     .overlay(Rectangle().fill(StreamingTheme.Palette.hairline2).frame(width: 1), alignment: .trailing)
 
-                if !items.isEmpty {
-                    let segH = max(3, (H - 16) / CGFloat(items.count))
-                    ForEach(Array(items.enumerated()), id: \.element.id) { (i, p) in
+                if !marks.isEmpty {
+                    let segH = max(3, (H - 16) / CGFloat(marks.count))
+                    ForEach(Array(marks.enumerated()), id: \.element.id) { (i, m) in
                         RoundedRectangle(cornerRadius: 2)
-                            .fill(brightness(for: p, items: items))
+                            .fill(markColor(for: m, peak: peak))
                             .frame(width: 8, height: segH - 1)
-                            .shadow(color: isHot(p) ? .white.opacity(0.5) : .clear, radius: 4)
+                            .shadow(color: glow(for: m, peak: peak), radius: 4)
                             .offset(x: 0, y: 8 + CGFloat(i) * segH)
                             .frame(maxWidth: .infinity)
                     }
-                    dayTicks(items: items, H: H)
+                    dayTicks(items: marks.map { $0.entry }, H: H)
                 }
 
-                // The draggable scrubber = current viewport.
-                let handleH: CGFloat = 38
+                // The draggable scrubber = the current viewport, as a TRUE scrollbar thumb (§2.5). Its height
+                // is viewport-proportional; dragging it scrolls the feed.
+                let track = max(1, H - 16)
+                let handleH = max(28, min(track, thumbHeightFraction * track))
+                let travel = max(0, track - handleH)
                 RoundedRectangle(cornerRadius: 7)
-                    .fill(Color.white.opacity(dragging ? 0.18 : 0.10))
+                    .fill(Color.white.opacity(isDragging ? 0.18 : 0.10))
                     .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(StreamingTheme.Palette.lit, lineWidth: 1))
                     .overlay(DragGrip(horizontal: true, width: 12))
                     .frame(width: 42, height: handleH)
                     .shadow(color: .white.opacity(0.12), radius: 8)
-                    .offset(y: 8 + scrollFraction * (H - 16 - handleH))
+                    .offset(y: 8 + scrollFraction * travel)
                     .gesture(
                         DragGesture()
                             .onChanged { v in
-                                dragging = true
+                                isDragging = true
+                                // Map the finger's y (within the track) to a 0...1 fraction, centring the
+                                // thumb under the finger.
                                 let y = v.location.y - 8 - handleH / 2
-                                scrollFraction = max(0, min(1, y / (H - 16 - handleH)))
+                                scrollFraction = travel > 0 ? max(0, min(1, y / travel)) : 0
                             }
-                            .onEnded { _ in dragging = false }
+                            .onEnded { _ in isDragging = false }
                     )
                     .accessibilityIdentifier("stream-spine-scrubber")
             }
         }
     }
 
-    private func isHot(_ p: StreamEntry) -> Bool {
-        model.side == .inbound ? !model.readState.isSeen(p.id) : false
+    // MARK: Heatmap marks (§2.2–§2.4 on inbound; soonest-to-expire on outbound)
+
+    /// The fill for one Spine mark. INBOUND: the ViewTime black-to-blue ramp, relative to `peak` (the current
+    /// marks' peak — feed photo or bucket average, §2.2–§2.4). OUTBOUND: the monochrome soonest-to-expire
+    /// brightness (ViewTime is a receive-side attention signal; the outbound strip answers "what expires
+    /// next").
+    private func markColor(for m: StreamViewModel.SpineMark, peak: Double) -> Color {
+        if model.side == .inbound {
+            return ViewTimeHeatmap.color(value: m.viewTime, peak: peak)
+        }
+        return outboundBrightness(for: m.entry)
     }
 
-    /// Inbound: bright = unseen. Outbound: bright = soonest to expire.
-    private func brightness(for p: StreamEntry, items: [StreamEntry]) -> Color {
-        if model.side == .inbound {
-            return model.readState.isSeen(p.id) ? Color.white.opacity(0.15) : Color.white.opacity(0.95)
-        }
-        // Outbound: map remaining-life into brightness (soonest-to-expire = brightest).
+    /// A blue glow under a strongly-viewed inbound mark so attention reads above the dark UI; none on a
+    /// never-viewed (black) mark or on the outbound side.
+    private func glow(for m: StreamViewModel.SpineMark, peak: Double) -> Color {
+        guard model.side == .inbound else { return .clear }
+        let i = ViewTimeHeatmap.intensity(value: m.viewTime, peak: peak)
+        guard i > 0.4 else { return .clear }
+        return Color(red: 0.2, green: 0.5, blue: 1.0).opacity(i * 0.6)
+    }
+
+    /// Outbound: map remaining-life into brightness (soonest-to-expire = brightest) — unchanged monochrome.
+    private func outboundBrightness(for p: StreamEntry) -> Color {
         let now = Date()
+        let items = model.visible
         let remaining = max(0, p.expiresAt.timeIntervalSince(now))
         let maxRemaining = items.map { max(0, $0.expiresAt.timeIntervalSince(now)) }.max() ?? 1
         let frac = maxRemaining > 0 ? remaining / maxRemaining : 0
-        // Closer to expiry (small frac) → brighter.
         let alpha = 0.18 + (1 - frac) * 0.72
         return Color.white.opacity(alpha)
     }
