@@ -17,6 +17,7 @@
 5. [Implementation mapping (reuse vs new)](#5-implementation-mapping-reuse-vs-new)
 6. [Consequences](#6-consequences)
 7. [Open / deferred](#7-open--deferred)
+   - [Implemented (build 1017)](#implemented-build-1017)
 8. [References](#8-references)
 
 ## 1. Context
@@ -118,10 +119,22 @@ The data-model doc's on-device-store section should note the new `viewTime` fiel
 
 ## 7. Open / deferred
 
-These are implementation-time tunables, to be settled when the work is built:
+These were the implementation-time tunables left to settle when the work was built. They are now settled — see [Implemented (build 1017)](#implemented-build-1017) below.
 
 - **Sampler cadence** (default ~1 Hz) and the **in-memory-to-disk flush cadence**.
 - **Visual treatment** of the rectangle / thumb, and the **colour-ramp gamma** for the black-to-blue scale — to be tuned on-device, where the dark UI and the real photo set decide what reads well.
+
+### Implemented (build 1017)
+
+Slices A–D plus a follow-up live-refresh wave (branch `feat/stream-viewtime-live-and-refresh`) shipped. The concrete settled facts, all touching only `ios/MyClick/StreamingUI/Stream` + tests (no migration, RPC, edge function, or PROTOCOL change). Cross-references [data-model.md §9.3](../data-model.md#93-viewtime-the-spines-richer-heatmap-quantity-adr-0022).
+
+- **Repaint cadence (live).** The heatmap and the new per-photo label repaint **live, every ~1 s** — `ViewTimeSampler.defaultTickInterval = 1.0s`, with `onTick -> refreshViewTimes` on every accruing tick, in-memory only. This settles the earlier ~10s-lag question in favour of live repaint. Disk persistence stays **decoupled at ~10 s** (`defaultFlushEvery = 10` ticks). The two cadences are deliberately separate — 1 Hz for feel, ~10 s for battery — and a post-flush `onTick` avoids a transient double-count.
+- **Per-photo live ViewTime label (production).** A production feature in **all builds**: every feed photo shows its accumulated ViewTime beside the source-Click label, formatted `String(format: "%.1fs", …)` (e.g. "12.4s"), monospaced digits. It reads persisted seconds plus the live accumulator — the same number the Spine uses.
+- **Continuous zoom ladder.** The old four fixed steps are replaced by a **continuous pinch scale that snaps to a friendly-unit ladder**: `BucketLadder.rungs` = Feed (per-photo), 1m, 2m, 5m, 10m, 15m, 30m, 1h, 2h, 6h, 12h, 1d, 1wk — 13 rungs, seconds `[0, 60, 120, 300, 600, 900, 1800, 3600, 7200, 21600, 43200, 86400, 604800]`. The continuous scale runs `minScale 1.0` (Feed) to `maxScale 4096` (2^12 — roughly one doubling per rung).
+- **ViewTime ↔ zoom coherence.** The heatmap re-buckets and re-normalises live as you pinch (`spineMarks` / `spinePeak` / `bucketAverage` read the continuous granularity). A zoomed-out bucket's dwell **splits evenly across its member photos** — each gets `blockShare / N` — and at Feed level (N = 1) a single photo keeps full per-photo credit. This also closed the old "no glow when zoomed out" gap.
+- **Wrapped bucket grid.** A zoomed-out time-bucket flows its photos into a downward adaptive grid (`LazyVGrid`, ~76pt cells) so none run off-screen. The bucket's spine mark height is proportional to the **rendered block height** — a 14-photo / 4-row bucket reads ~3.5x a 1-photo mark, *not* 14x — so marks stay aligned with their blocks.
+- **Heatmap colour (the §7 tunable, settled on-device).** Gamma **0.7**; black-to-blue stops `r = 0.05*shaped`, `g = 0.35*shaped`, `b = 0.30 + 0.70*shaped` (intensity 0 = pure black; intensity 1 = luminous blue). The glow shadow appears only above 0.4 of peak. Inbound-only — the outbound strip keeps its monochrome soonest-to-expire treatment.
+- **Dev-only reset.** A double-tap on the spine thumb zeroes all ViewTime (memory + disk). It is compiled in under `#if DEBUG` only, so it is absent from production / TestFlight builds.
 
 ## 8. References
 
