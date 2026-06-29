@@ -42,6 +42,11 @@ struct ClicksBrowseRig: View {
     /// opt-in sheet's account id, so the rig provides one (its account id stays nil — the rig only
     /// screenshots the browse + detail chrome, not the live opt-in).
     @StateObject private var session = AuthSessionModel()
+    /// `ClicksListView` now reads `@EnvironmentObject RosterAuthority` (Phase 1) for the opt-in picker's
+    /// people, so the rig provides one over an empty in-memory store (no server seam fired — the rig only
+    /// screenshots the browse + detail chrome, not the live opt-in picker).
+    @StateObject private var roster = RosterAuthority(store: RosterStore(fileURL:
+        FileManager.default.temporaryDirectory.appendingPathComponent("clicks-browse-rig-roster.json")))
 
     var body: some View {
         NavigationStack {
@@ -49,6 +54,7 @@ struct ClicksBrowseRig: View {
                 .tint(.white)
         }
         .environmentObject(session)
+        .environmentObject(roster)
     }
 }
 

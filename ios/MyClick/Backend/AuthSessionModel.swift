@@ -1,5 +1,6 @@
 import Foundation
 import Supabase
+import RecognitionKit
 
 /// The view-facing mirror of the auth session — a small `@MainActor` observable the
 /// sign-in UI binds to, and the one thing the app's `onOpenURL` magic-link handler
@@ -24,6 +25,11 @@ final class AuthSessionModel: ObservableObject {
     /// The signed-in account's UUID (the JWT `sub` / `auth.uid()`), or `nil` when
     /// signed out. The single piece of session state the UI binds to.
     @Published private(set) var accountID: UUID?
+
+    /// The signed-in account's email address (the GoTrue identity), or `nil` when signed out
+    /// or when the session carries no email. The account screen shows this as the human-readable
+    /// identity instead of the raw account UUID. Kept in step with `accountID` by `refresh()`.
+    @Published private(set) var email: String?
 
     /// The on-screen provisioning state for the signed-in account (Slice 0). Drives the
     /// "Account provisioned · identity key published" line in the signed-in section so the
@@ -57,14 +63,56 @@ final class AuthSessionModel: ObservableObject {
 
     private let auth: AuthService
     private let provisioner: AccountProvisioner
+    /// The idempotent enrolment writer the sign-in back-fill (item 7) reuses to opt locally-enrolled
+    /// people into the family Click — the SAME writer the per-person enrolment dual-write uses, so the
+    /// back-fill rides the proven write path rather than a parallel one. Already-present people return
+    /// `newlyWritten == false` (a no-op), so the back-fill is safe to run on every sign-in.
+    private let enrolmentWriter: EnrolmentWriting
+    /// Reads the device's locally-enrolled people — the back-fill SOURCE. Returns `[]` when there are
+    /// none (nothing to back-fill). Injectable so a test passes a deterministic roster.
+    private let localRoster: @Sendable () -> [EnrolledPerson]
+    /// The embedder model version stamped on a back-filled person's templates (matches the live writer).
+    private let modelVersion: String
+    /// Heal the LOCAL roster from the server on sign-in (Phase 1 RosterAuthority, #473) — the seam the app
+    /// root wires to `RosterAuthority.rehydrateFromServerIfNeeded(accountID:)`. Fired ONCE on sign-in,
+    /// account-scoped, right next to `backfillLocalRosterIntoFamilyClick` (after `.clickReady`). Defaults to
+    /// a no-op so a test / preview without an authority is unaffected, and so this stays additive: it never
+    /// throws into the provisioning flow and never blocks sign-in.
+    private let rehydrateRoster: @MainActor (UUID) async -> Void
 
-    /// Build the model over the app's shared `AuthService` + `AccountProvisioner`. Defaults
-    /// to the `Backend` singletons so call sites stay terse; explicit collaborators are
-    /// injectable for tests.
+    /// Build the model over the app's shared `AuthService` + `AccountProvisioner` (+ the back-fill
+    /// collaborators, item 7). Defaults to the `Backend` singletons so call sites stay terse; explicit
+    /// collaborators are injectable for tests.
     init(auth: AuthService = Backend.auth,
-         provisioner: AccountProvisioner = Backend.provisioner) {
+         provisioner: AccountProvisioner = Backend.provisioner,
+         enrolmentWriter: EnrolmentWriting = Backend.enrolmentWriter,
+         localRoster: @escaping @Sendable () -> [EnrolledPerson] = { RosterStore.production().all() },
+         modelVersion: String = Backend.embedderModelVersion,
+         rehydrateRoster: @escaping @MainActor (UUID) async -> Void = { _ in }) {
         self.auth = auth
         self.provisioner = provisioner
+        self.enrolmentWriter = enrolmentWriter
+        self.localRoster = localRoster
+        self.modelVersion = modelVersion
+        self.rehydrateRoster = rehydrateRoster
+    }
+
+    /// Opt every locally-enrolled person not yet on the family Click into it (item 7) — the idempotent
+    /// back-fill that replaces the old manual one-time import. Reuses the same `LocalRosterImporter` the
+    /// removed button used (the writer is idempotent on `person.id`, so already-present people are no-ops),
+    /// but runs it AUTOMATICALLY on sign-in once the home Click is ensured. FAIL-SOFT by construction: the
+    /// importer never throws (it aggregates per-person failures into a summary), and nothing here surfaces
+    /// or stamps anything — a failed person simply retries on the next sign-in. A no-op when the local
+    /// roster is empty.
+    private func backfillLocalRosterIntoFamilyClick(accountID: UUID) async {
+        let people = localRoster()
+        guard !people.isEmpty else { return }
+        let importer = LocalRosterImporter(
+            writer: enrolmentWriter,
+            // Curated public-facing reason (never the raw error) — only used inside the aggregated summary,
+            // which we don't surface here; the full technical error is logged privately by AuthDiagnostics.
+            reason: { AuthDiagnostics.userFacingMessage(for: $0, context: .provisioning) })
+        _ = await importer.run(people: people, accountID: accountID, modelVersion: modelVersion)
     }
 
     /// Re-read the current session from `AuthService` and publish it. Idempotent and
@@ -75,6 +123,7 @@ final class AuthSessionModel: ObservableObject {
     /// account's success/failure line can't linger.
     func refresh() async {
         accountID = await auth.currentAccountID()
+        email = await auth.currentSession()?.user.email
         if accountID == nil { provisioning = .idle }
     }
 
@@ -116,6 +165,24 @@ final class AuthSessionModel: ObservableObject {
             // the stamp against the source of truth instead of trusting it blind.
             _ = try await provisioner.ensureFirstClick(accountID: accountID)
             provisioning = .clickReady
+
+            // Item 7: idempotent local-roster back-fill. Enrolment already auto-opts each person into the
+            // family Click as it is enrolled, so the only gap is people enrolled while SIGNED OUT (no
+            // account to opt under at the time). Now that the home (family) Click is ensured, opt any
+            // locally-enrolled person not yet on the family Click into it — replacing the old manual
+            // one-time "Add to my Click" import button. FAIL-SOFT: this runs AFTER the terminal
+            // `.clickReady` and never throws into the provisioning flow, so a back-fill blip can't block
+            // sign-in; the idempotent writer makes a retry cheap on the next sign-in. The local roster is
+            // NOT retired — it stays the source the camera-side recognition reads names from.
+            await backfillLocalRosterIntoFamilyClick(accountID: accountID)
+
+            // Phase 1 RosterAuthority (#473): heal the LOCAL roster FROM the server on sign-in and persist
+            // what we could genuinely rebuild — so a reinstall (or a first sign-in on a new device) no
+            // longer leaves the Clicks opt-in picker empty. Fired ONCE here, account-scoped, right beside
+            // the back-fill above (the back-fill pushes local → server; this pulls server → local). The
+            // authority's method is idempotent + fail-soft (a blip keeps the current list, logs loudly,
+            // never blanks or crashes) and the default seam is a no-op, so this is purely additive.
+            await rehydrateRoster(accountID)
         } catch {
             // Fail loud, but show a curated message — never the raw error, which can name RPCs,
             // internal field names, or SQL. `AuthDiagnostics` logs the full technical error

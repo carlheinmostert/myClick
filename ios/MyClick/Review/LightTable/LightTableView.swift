@@ -49,6 +49,12 @@ struct LightTableView: View {
     @ObservedObject var session: LightTableSession
     let liveFrame: CGImage?                 // ViewfinderModel.displayImage, for the frosted backdrop
     let saver: PhotoSaving
+    /// The §13 Publish context: the streaming relay seam + the on-device Click-name resolver + the
+    /// first-publish blast-radius counts. Optional + defaulted nil so existing call sites (the repro harness,
+    /// tests, previews) compile unchanged — when nil the band rack runs against the in-memory mock relay so it
+    /// still renders structurally; the live host (`ViewfinderView`) passes the real relay so a flick publishes
+    /// for real. The My Photos band routes through the table's existing leak-boundary save regardless.
+    var publishContext: PublishContext? = nil
     /// THE DEVICE-TRUE SAFE-AREA INSETS, captured by the host (`ViewfinderView`) at the viewfinder ROOT where they
     /// are still real (issue #153 items 12 + 14). The table is presented as a safe-area-respecting `.overlay`, so
     /// this view's OWN body GeometryReader reports `safeAreaInsets == .zero` ON DEVICE (the parent already consumed
@@ -120,6 +126,25 @@ struct LightTableView: View {
 
     /// The frame currently open in the full-screen inspect overlay; nil at rest (on the table).
     @State private var inspecting: LightTableFrame?
+    /// Build 901/902/908: frames flicked-to-publish, awaiting the delivery outcome. Build 908 SYNTHESIS: the
+    /// frame STAYS in `negativeFrames` for the whole drain (the slot is held + the cover-flow stays centred — no
+    /// removal-at-flick), the drain dissolves IN PLACE at the held cell's LIVE rect, and the strip heals only at
+    /// drain-end — via the PROVEN `disablesAnimations` swap (`healStripAfterDrain`), the centering-safe delta from
+    /// build 906's bare drain-end removal. The delivery outcome still gates the IRREVERSIBLE shred: success →
+    /// `confirmShred`; failure → `cancelShred` (the frame returns). HARD INVARIANT: the shred waits for confirmed
+    /// delivery to ALL armed destinations.
+    @State private var consumingFrameIDs: Set<UUID> = []
+    /// Build 908: consuming frames whose DRAIN has finished (the strip has healed for them via the proven swap).
+    /// A delivery outcome landing AFTER the drain applies immediately; one landing DURING the drain waits (stashed
+    /// in `pendingPublishOutcome`) until drain-end — so the held slot is never disturbed mid-drain by a fast
+    /// upload, and the heal is always the drain-end proven swap.
+    @State private var drainedFrameIDs: Set<UUID> = []
+    /// Build 908: a delivery outcome (success/failure) that resolved while the frame was STILL draining. Applied
+    /// by `healStripAfterDrain` at drain-end so the heal/shred/restore order is deterministic.
+    @State private var pendingPublishOutcome: [UUID: Bool] = [:]
+    /// Build 902: the latest captured strip-photo rect (in `teleportSpace`), snapshotted onto a teleport at
+    /// flick so the drain survives the immediate removal of the frame. Updated by the geometry preference.
+    @State private var lastStripPhotoRect: CGRect?
     /// AH16 — the manual mask to select when the loupe opens, so the loupe shows it with its dashed outline +
     /// handles. AH34b made strip placement STAY ON THE STRIP (no auto-open-the-loupe), so this is now always nil
     /// in practice — but the plumbing to `LightTableInspectEditor.initialSelection` is kept so a future caller can
@@ -168,6 +193,14 @@ struct LightTableView: View {
     /// drains (it is progress, not decoration), so it is driven by an EXPLICIT `withAnimation`, which RM honours,
     /// rather than a `.animation` modifier (which RM would strip). 0 at rest — no disc, no ring.
     @State private var undoRingTrim: CGFloat = 0
+
+    /// THE §13 PUBLISH MODEL HOLDER. The publish band rack's model (`LightTablePublishModel`) owns per-photo
+    /// band arming, coverage pre-arm, the flick-publish dispatch, and the flowing-river glyphs. It is built
+    /// LAZILY on first appear from `publishContext` (or the in-memory mock when no context is wired), because
+    /// `LightTableView` uses the synthesized memberwise initializer (no explicit `init` to seed a `@StateObject`
+    /// from `publishContext`). The holder is the stable `@StateObject`; `configureIfNeeded()` populates its
+    /// `model` once. nil `model` before configuration (the rack simply renders empty until `onAppear` runs).
+    @StateObject private var publishHost = PublishModelHolder()
 
     private enum DragAxis { case none, horizontal, vertical }
 
@@ -412,6 +445,11 @@ struct LightTableView: View {
     /// indicator + the peg headroom). Matches the line's own bottom padding + thumb half-height so the overlay
     /// launches from where the pegged print actually hangs. Tunable on device.
     private let takeBackLineInset: CGFloat = 66
+    /// INV-6: how far the whole film strip (and, with it, the shred-laser curtain) is lifted up from its
+    /// safe-area-balanced centre, to clear room at the bottom for the streams dock. The strip and the laser
+    /// curtain share this lift (both derive from the same centred frame), so the cut geometry stays
+    /// self-consistent. First-pass — Carl tunes it on device.
+    private static let stripLiftForStreams: CGFloat = 70
     /// The overlay's starting scale — the print is a small pegged thumbnail on the line, growing to a full plate
     /// (1.0) as it rises into the gap. ~0.2 reads as the line thumb's footprint against the plate. Tunable.
     private let takeBackStartScale: CGFloat = 0.2
@@ -540,6 +578,10 @@ struct LightTableView: View {
     /// The named coordinate space the floating tool pill measures its own rect + drag-start against (the table's
     /// outer surface, above both the strip and the loupe).
     static let tablePillSpace = "tablePillSpace"
+    /// Build 899: the ROOT coordinate space the teleport overlay draws in — so the DRAIN can sit exactly over
+    /// the REAL strip negative (captured at its on-screen rect) and the CHANNEL can pour from the strip's
+    /// actual bottom edge down to the lane middles (also captured here). One space spanning strip + lanes.
+    static let teleportSpace = "teleportSpace"
     /// The undo disc's trailing + top padding — MIRRORS the power switch's `.padding(.leading, 18)` / `.top, 6` so
     /// the two discs sit at symmetric insets in their corners (the switch reads `18`/`6` in the top-leading inset).
     private let undoDiscTrailingInset: CGFloat = 18
@@ -822,7 +864,11 @@ struct LightTableView: View {
             // than the bottom), so the film roll is balanced on the actual glass. Shared by the strip, the
             // hint, AND the laser curtain so they all sit in the SAME centred local frame the cut geometry
             // (`beamYLocal`) is computed in.
-            let centreOffset = (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2
+            // INV-6: LIFT the whole strip up by `stripLiftForStreams` so the shred lasers ride higher (the
+            // beam y is derived from this same frame) AND the bottom clears for the streams dock. Because the
+            // strip and the laser curtain share this offset, they move up together — the cut geometry stays
+            // self-consistent.
+            let centreOffset = (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2 - Self.stripLiftForStreams
             ZStack {
                 FrostedViewfinderBackdrop(frame: liveFrame)
                     // Switch-on beat 1 / switch-off beat 3: the backlit glass ramps in first (the empty room
@@ -958,6 +1004,11 @@ struct LightTableView: View {
                 // top-level overlay applied AFTER the line (above it in z) and positioned ABOVE the line's lane.
                 if let message = session.lastError { errorBanner(message) }
 
+                // §13 — the Publish status / fail-loud caption ("Pick a stream to publish to", "Published → …",
+                // "Caught it — retracted from …"). Reuses the same frosted banner chrome as the session error so
+                // the table's notices read as one. Auto-clears (the model holds the timer).
+                if let publishStatus = publishHost.model?.status { errorBanner(publishStatus) }
+
                 if let frame = inspecting { inspectOverlay(frame, safeArea: effectiveSafeArea(geo.safeAreaInsets)) }
             }
             // The hard pin: exactly the screen, never wider (the fix for the off-screen left-anchored chrome).
@@ -1075,6 +1126,29 @@ struct LightTableView: View {
                 // is what keeps burst memory flat.)
                 session.setSurfaceActive(true)
                 playActivation()
+                // §13 Publish — build the band-rack model once (mock fallback when no host context), wire its
+                // My Photos band to the leak-boundary save, and pre-arm for the centred negative.
+                publishHost.configure(context: publishContext,
+                                      saveToMyPhotos: { [session, saver] id in
+                                          await session.saveToMyPhotos(id, using: saver)
+                                      },
+                                      // Build 901: a SUCCESSFULLY-published photo leaves the table (consumed);
+                                      // a failed publish restores it. The teleport visually drains the photo
+                                      // into the stream, and a sticky multi-arm flick is done in one go — so on
+                                      // delivery to ALL armed destinations we remove the frame via the same
+                                      // crypto-shred path develop uses (ADR-0008, crash-safe). On failure we
+                                      // un-hide the negative so the user can retry. HARD INVARIANT: removed
+                                      // ONLY after delivery to every armed destination (never gone + undelivered).
+                                      onPublishOutcome: { frameID, success in
+                                          consumePublishedFrame(frameID, success: success)
+                                      },
+                                      // Build 908: the in-place DRAIN finished — HEAL the strip now via the proven
+                                      // `disablesAnimations` swap (centering-safe). The slot was held + centred for
+                                      // the whole drain; this is the deferred, centering-safe removal.
+                                      onTeleportEnd: { frameID in
+                                          healStripAfterDrain(frameID)
+                                      })
+                publishHost.model?.setCurrentFrame(current)
                 #if DEBUG
                 // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Under `-LoupeDiagnostic`, auto-open the loupe
                 // on the FIRST real pocket frame so the diagnostic runs over Carl's real photo + real device
@@ -1090,6 +1164,33 @@ struct LightTableView: View {
                         }
                     }
                 }
+                // Build 907: the REAL-STRIP publish repro. Under `-LightTablePublishRepro` (or the stall variant
+                // `-LightTablePublishReproStall`), after the warm-up settles: navigate to a MIDDLE frame (so the
+                // heal runs with neighbours on BOTH sides — the exact case the device showed collapsing), arm the
+                // contributing Click + My Photos, then drive the REAL `publishCurrentFromStrip` (flick-time
+                // animation-free swap → drain over the frozen rect → cover-flow stays centred). This exercises the
+                // production strip layout the mock TeleportSimRig never touched; the stall variant additionally
+                // hangs the delivery outcome (the device's stalled-upload worst case).
+                let args = ProcessInfo.processInfo.arguments
+                if args.contains("-LightTablePublishRepro") || args.contains("-LightTablePublishReproStall") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                        let negs = session.negativeFrames
+                        guard negs.count >= 3, let model = publishHost.model else {
+                            print("[LightTablePublishRepro] skipped — need >=3 frames + a model")
+                            return
+                        }
+                        let mid = negs.count / 2
+                        session.currentIndex = mid
+                        guard let f = current else { return }
+                        model.setCurrentFrame(f)
+                        for cid in f.contributingClickIDs { model.toggleArm(cid, for: f) }
+                        model.toggleArm(model.myPhotosID, for: f)
+                        // Fire the REAL flick path one beat later, after arming + centring settle.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                            publishCurrentFromStrip()
+                        }
+                    }
+                }
                 #endif
             }
             // The table left the screen — deactivate the hydration window (wave-lazy-render) so closing the
@@ -1097,6 +1198,9 @@ struct LightTableView: View {
             // `onPowerOff`; this disappear hook is belt-and-braces for any other dismissal (e.g. the view being
             // torn down by the host) so a closed table never holds full renders.
             .onDisappear { session.setSurfaceActive(false) }
+            // §13 Publish — keep the band rack's armed photo synced to the centred negative as the user pages.
+            // Re-pre-arms from THIS photo's own coverage; the armed set is per-photo and never inherited.
+            .onChange(of: session.currentIndex) { _, _ in publishHost.model?.setCurrentFrame(current) }
             // Re-measure on a size change (rotation / split view) so the beam stays placed correctly.
             .onChange(of: geo.size) { _, size in
                 screenHeight = size.height
@@ -1130,29 +1234,50 @@ struct LightTableView: View {
             // the loupe is up (issue #153 loupe rebuild) — the washing line is table furniture, not part of
             // the inspect surface — so the frosted loupe stands alone over the whole screen.
             .overlay(alignment: .bottom) {
-                // Furniture (lane C): always mounted while the room is lit, NOT gated on prints existing — the
-                // empty line shows its dashed placeholder. Gated only on `inspecting == nil` (lane B): the loupe
-                // stands alone, so the whole line — placeholder included — is hidden behind it.
-                if inspecting == nil {
-                    DryingLine(frames: session.keptFrames,
-                               namespace: lineNS,
-                               reduceMotion: reduceMotion,
-                               // The prints pluck off the line on EITHER leave path: a dismiss (`switchingOff`,
-                               // the whole room powers down) OR an explicit Develop (`developing`, only the line
-                               // empties as the prints leave for Photos; the room stays lit). Both drive the same
-                               // staggered lift+fade.
-                               pluckingAway: switchingOff || developing,
-                               onTakeBack: takeBack,
-                               onTakeBackBegan: takeBackBegan,
-                               onTakeBackProgress: takeBackProgress,
-                               onTakeBackCancelled: takeBackCancelled)
-                        // Re-mint on an interruption (`resetInFlightGestures`) so a cancelled line drag can't
-                        // strand the line's private lift state lifted off the line. Stable per drag; only the
-                        // background / inspect-entry paths bump the tick.
-                        .id(gestureResetTick)
+                // §13 — the destination BAND RACK replaces the old keep/develop drying line. The bands run along
+                // the bottom, one per the centred photo's contributing Clicks + My Photos; tap to arm, flick the
+                // photo down to Publish. The old `DryingLine` is retired; its implementation file stays for
+                // reference until this lands.
+                //
+                // INV-5 (build 896 — the REAL fix). Streams live ONLY in the STRIP. Gated purely on
+                // `inspecting == nil`: opening the loupe (the double-tap) IS the level-1 zoom — the EDITING
+                // posture, not a publish surface — and the loupe NEVER shows a rack (its `bottomBandRack` is
+                // always EmptyView, just above). So the moment the loupe opens the strip rack unmounts (and
+                // with it every per-lane Matrix `Canvas`/`TimelineView` — no lingering animation/CPU), and on
+                // close it returns. Warmed in with the room (off `roomLit`) exactly as the line was. (The
+                // `loupeZoom <= 1` belt-and-suspenders gate from 895 is dropped — redundant now that the loupe
+                // carries no rack; `inspecting == nil` is the single clean condition.)
+                if inspecting == nil, let publishModel = publishHost.model {
+                    PublishBandRack(model: publishModel,
+                                    frame: current,
+                                    thumbnail: { session.thumbnail(of: $0) })
                         .opacity(roomLit ? 1 : 0)
-                        .padding(.bottom, 24)   // lift the pegged prints clear of the home indicator
+                        // INV-6: dock the streams HARD to the bottom of the screen (was a 24pt bottom inset).
+                        // The rack's own internal bottom padding keeps it clear of the home indicator.
+                        .accessibilityIdentifier("lt-publish-band-rack")
                 }
+            }
+            // BUILD 899 — the ROOT-level teleport overlay. The DRAIN now operates on the REAL strip photo (its
+            // captured on-screen rect, in `teleportSpace`) so the actual negative appears to dissolve out of
+            // the strip in place — no separate shrunken copy — and the CHANNEL pours from that photo's real
+            // bottom edge down to each captured lane middle, where the glyph reconstitutes bottom-up. Reads the
+            // strip rect + lane middles captured via `TeleportGeometryKey`. Active only while a teleport runs.
+            .overlayPreferenceValue(TeleportGeometryKey.self) { geometry in
+                if inspecting == nil, let publishModel = publishHost.model, let teleport = publishModel.teleport {
+                    TeleportRootOverlay(teleport: teleport,
+                                        geometry: geometry,
+                                        thumbnail: { session.thumbnail(of: $0) })
+                        .allowsHitTesting(false)
+                }
+            }
+            // Build 899: the ROOT teleport coordinate space — encloses the strip negative AND the lanes AND the
+            // teleport overlay above, so the captured strip-photo rect + lane middles + the overlay all share
+            // ONE basis (the screen). The reporters measure `.frame(in: .named(teleportSpace))` against this.
+            .coordinateSpace(name: Self.teleportSpace)
+            // Build 902: keep the latest captured strip-photo rect so a flick can FREEZE it onto the teleport
+            // (the frame is optimistically removed from the strip on flick, so the live rect vanishes at once).
+            .onPreferenceChange(TeleportGeometryKey.self) { geo in
+                if let r = geo.stripPhotoRect { lastStripPhotoRect = r }
             }
             // The old always-on status strip is GONE (item A): the mic / manual-obscure / face-markers
             // indicators now live on the merged toolbar (`FloatingToolPill`, the genuinely-outermost overlay
@@ -1303,8 +1428,37 @@ struct LightTableView: View {
         let isLineSource = (frame.id == lineFlightID)
         let lineID: LineMatchID = isLineSource ? .flight(frame.id) : .parked(frame.id)
 
+        // Build 899/908: hide the real strip negative's PHOTO while THIS frame is teleporting, so the overlay's
+        // in-place draining dissolve is the only visual in the slot. This gate is LOAD-BEARING (build 908): the
+        // flicked frame STAYS in `negativeFrames` for the whole drain (the slot is held + centred; it heals only
+        // at drain-end via the proven swap), so its real photo would otherwise sit intact in the cell UNDER the
+        // drain. Hiding it (opacity 0) makes the dissolve the single render at the live cell rect, and the photo
+        // reappears automatically if the publish FAILS (the teleport clears, this gate releases, and `cancelShred`
+        // brings the frame back). The CELL stays in the cover-flow layout — only its photo render is hidden — so
+        // the strip's centering is untouched through the drain.
+        let teleportingThisFrame = (publishHost.model?.teleport?.frameID == frame.id)
+
         plate(frame, at: index)
             .frame(width: plateSize.width, height: plateSize.height)
+            // Build 899: capture the CURRENT negative's PICTURE rect in `teleportSpace` so the teleport DRAIN
+            // sits exactly over the real photo (same size + position) and the channel pours from its real
+            // bottom edge. The reader is placed BEFORE the offset/scale transforms — it reports the resting
+            // layout frame, which IS the on-screen rect because the plate is at rest during a teleport (the
+            // flick released the drag and `springBackVertical` settled it). The picture area is the plate
+            // inset by the rebate (top/bottom) + gutter (left/right), matching where `plate` draws the photo.
+            .background {
+                if isCurrent {
+                    GeometryReader { g in
+                        let f = g.frame(in: .named(Self.teleportSpace))
+                        let picture = CGRect(x: f.minX + plateGutter, y: f.minY + plateRebate,
+                                             width: f.width - 2 * plateGutter, height: f.height - 2 * plateRebate)
+                        Color.clear.preference(key: TeleportGeometryKey.self,
+                                               value: TeleportGeometry(stripPhotoRect: picture))
+                    }
+                }
+            }
+            // Hide the real negative for the teleporting frame (the overlay's drain stands in for it).
+            .opacity(teleportingThisFrame ? 0 : 1)
             // The CUT is no longer a plate overlay (it inherited the plate's finger-follow `offset(y:)`, which
             // double-counted against the laser's geographic feed). It renders as a SIBLING `cutLayer` in the
             // body, positioned at the fixed beam in the strip frame and driven purely by the fed-through
@@ -1432,7 +1586,10 @@ struct LightTableView: View {
         VStack {
             Text(message)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(.white)
+                // Grey, not white: this text sits on a frosted `.ultraThinMaterial` capsule (a
+                // transparent surface that lets the scene through), and the app rule is grey-on-frosted /
+                // white-on-solid. `.secondary` is the established adaptive grey on the dark theme.
+                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 18).padding(.vertical, 12)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -1454,7 +1611,8 @@ struct LightTableView: View {
         VStack {
             Text(message)
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(.white)
+                // Grey, not white: frosted `.ultraThinMaterial` surface — grey-on-frosted / white-on-solid.
+                .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 18).padding(.vertical, 12)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
@@ -1473,7 +1631,8 @@ struct LightTableView: View {
     /// MODE B — the in-flight import affordance: a spinner + "Importing N of M…" while a batch is recognised +
     /// obscured off the main thread. Same frosted chrome as the import banner so the table's notices read as one
     /// surface, but with a `ProgressView` spinner and NO auto-clear (it clears when the import finishes). Drives
-    /// `importProgress` (nil at rest). Monochrome / single-accent — a white spinner + white label, no colour-coding.
+    /// `importProgress` (nil at rest). Monochrome / single-accent — a white spinner + grey (frosted-surface) label,
+    /// no colour-coding.
     private func importProgressView(done: Int, total: Int) -> some View {
         VStack {
             HStack(spacing: 10) {
@@ -1485,7 +1644,8 @@ struct LightTableView: View {
                 // "Importing 1 of N…" during a resolve that ends up blocked.
                 Text(done == 0 ? "Preparing…" : "Importing \(done) of \(total)…")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white)
+                    // Grey, not white: frosted `.ultraThinMaterial` surface — grey-on-frosted / white-on-solid.
+                    .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
             .padding(.horizontal, 18).padding(.vertical, 12)
@@ -1510,23 +1670,16 @@ struct LightTableView: View {
             // frame hydrates while on screen the plate swaps to the full render with no layout change.
             //
             // AH27 — the FACE MARKERS + identity-name CAPTIONS ride the strip thumbnail too, not just the loupe.
-            // The plate's photo is drawn `.scaledToFill()` (aspect-FILL, centre-cropped) inside this content area;
-            // `StripMarkerLayer` projects each face's image-pixel rect through that same fill into the picture
-            // space and draws a compact outline + the recognised person's name, so the strip shows who is who at a
-            // glance. Gated on `session.showMarkers` (the Face Markers toggle), exactly like the loupe's
-            // `markerLayer`; it is a pure SwiftUI overlay (never written into the saved photo). An overlay on the
-            // SAME view as the photo so it shares the picture-area geometry by construction.
-            Image(decorative: frame.displayRender, scale: 1, orientation: .up)
-                .resizable()
-                .scaledToFill()
-                .overlay {
-                    if session.showMarkers {
-                        StripMarkerLayer(faces: frame.faces,
-                                         imagePixelSize: CGSize(width: frame.displayRender.width,
-                                                                height: frame.displayRender.height))
-                            .allowsHitTesting(false)   // markers are purely visual on the strip
-                    }
-                }
+            // `StripPicture` draws the frame's display image inside this content area — fit-or-fill by aspect
+            // (item 9: portrait-ish FILLED/centre-cropped UNCHANGED; landscape FITTED/letterboxed so it cannot
+            // overflow into the neighbouring frame) and CLIPPED to the aperture — and rides the face-marker layer
+            // on the SAME aperture-sized container. `StripMarkerLayer` projects each face's image-pixel rect
+            // through the identical fit-or-fill into picture space and draws a compact outline + the recognised
+            // person's name. Gated on `session.showMarkers` (the Face Markers toggle), exactly like the loupe's
+            // `markerLayer`; purely visual (never written into the saved photo).
+            StripPicture(image: frame.displayRender,
+                         faces: frame.faces,
+                         showMarkers: session.showMarkers)
         }
         // While THIS frame is shredding, hide the WHOLE plate — the rebate bands, the perforations, AND the
         // photo — because the shred snapshot (`wholePlateRender`) tears the entire negative and its strips
@@ -1557,9 +1710,9 @@ struct LightTableView: View {
         // image is ALWAYS intact here (no shred opacity gate): the snapshot is the source the strips replace.
         let plateView = NegativeTrimFrame(frameNumber: positionTop(at: index),
                                           positionLabel: positionBottom(at: index)) {
-            Image(decorative: source, scale: 1, orientation: .up)
-                .resizable()
-                .scaledToFill()
+            // Same fit-or-fill + clip as the resting plate (item 9) so the torn snapshot is pixel-identical to
+            // what sat on the table — a landscape negative tears letterboxed, never spilling past the plate.
+            StripPicture(image: source)
         }
         .frame(width: plateSize.width, height: plateSize.height)
         let renderer = ImageRenderer(content: plateView)
@@ -1628,9 +1781,9 @@ struct LightTableView: View {
             let carryX = TakeBackCarry.overlayX(carryX: takeBackCarryX, pageStep: pageStep, maxStep: carryMaxStep)
             NegativeTrimFrame(frameNumber: positionTop(at: slot),
                               positionLabel: positionBottom(at: slot)) {
-                Image(decorative: render, scale: 1, orientation: .up)
-                    .resizable()
-                    .scaledToFill()
+                // Same fit-or-fill + clip as the resting plate (item 9) so the returning print is pixel-identical
+                // to the real plate revealed at the swap — a landscape print rises letterboxed, never overflowing.
+                StripPicture(image: render)
             }
             .frame(width: plateSize.width, height: plateSize.height)
             // Grow from the line thumb's footprint to a full plate as it rises.
@@ -1701,17 +1854,35 @@ struct LightTableView: View {
                                 // Item I — the loupe's vertical decision swipe at fit, routed to the SAME keep /
                                 // cut model the strip uses, then advancing the loupe (or closing when empty).
                                 onKeepCurrent: { keepCurrentFromLoupe() },
-                                onCutCurrent: { cutCurrentFromLoupe() })
+                                onCutCurrent: { cutCurrentFromLoupe() },
+                                // §13 / INV-5 (build 896 — the REAL fix). The loupe NEVER shows the streams
+                                // rack, at ANY zoom including fit. Carl's spec: opening the loupe (the
+                                // double-tap) IS the level-1 zoom, and zoom levels are the EDITING posture, not
+                                // a place you publish from — so the streams must hide the MOMENT the loupe
+                                // opens and stay hidden everywhere inside it. Streams live ONLY in the strip
+                                // (the `.overlay(alignment: .bottom)` mount, gated on `inspecting == nil`).
+                                // Returning EmptyView() unmounts nothing here (the loupe never mounted a rack
+                                // again); the strip rack's Matrix lanes are what unmount on entering the loupe.
+                                bottomBandRack: { AnyView(EmptyView()) })
     }
 
-    /// Item I — the loupe swipe-DOWN keep: stamp the current frame onto the drying line (no leak; develop is the
-    /// separate, gated Develop action) and advance. Closes the loupe when the strip empties. Reuses `session.keep`,
-    /// so the per-print take-back still works afterwards.
+    /// §13 — the loupe swipe-DOWN, at fit. Build 897 (Carl confirmed): the loupe is now a PURE EDIT surface —
+    /// it shows NO streams rack (896), so a down-swipe-to-publish would be a blind, invisible gesture. The
+    /// down-swipe NO LONGER PUBLISHES. Publishing is exclusively the STRIP's flick onto the visible rack.
+    ///
+    /// Minimal non-surprising behaviour for the now-publish-free down-swipe: KEEP-AND-ADVANCE to the next
+    /// photo. The inspect editor's decision machinery already cross-dissolves the current photo out to the
+    /// next; this just advances the model so the loupe lands on that next frame (matching the visual). At the
+    /// last frame there is no next, so the loupe closes back to the strip — mirroring how the up-swipe cut
+    /// closes when the strip empties. The up-swipe cut + pan/zoom/slide are unchanged.
     private func keepCurrentFromLoupe() {
-        guard let f = current else { return }
-        // No haptic here — the loupe's swipe already fired the "line-clip" cue as it crossed the threshold (AH10).
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { try? session.keep(f.id) }
-        if session.negativeFrames.isEmpty { closeInspect() }
+        let n = session.negativeFrames.count
+        let next = session.currentIndex + 1
+        if next < n {
+            session.currentIndex = next   // advance the loupe to the next photo (no publish)
+        } else {
+            closeInspect()                // last photo: nothing to advance to — return to the strip
+        }
     }
 
     /// Item I — the loupe swipe-UP cut: crypto-shred the current frame behind the SAME 4s undo window the strip's
@@ -1753,6 +1924,11 @@ struct LightTableView: View {
     private func closeInspect() {
         inspecting = nil
         loupeInitialSelection = nil   // AH16 — a later plain double-tap open carries no stale selection
+        // Reset the mirrored loupe zoom to fit on close, so the floating-tool-pill surface settles back to its
+        // resting (table) posture rather than holding a stale `.loupeZoomed` value (the loupe is unmounted now,
+        // so its `.onChange(of: zoom)` can no longer drive the mirror down). The strip rack no longer reads
+        // this (it gates purely on `inspecting == nil`), so this is now only the pill-surface reset.
+        loupeZoom = 1
     }
 
     /// AH34a — run the strip's "Who is this?" identify for the menu-selected face + member, then surface the SAME
@@ -2073,7 +2249,8 @@ struct LightTableView: View {
                          isEnabled: { true },
                          activate: { showingImportSource = true }),
             ]
-        case .viewfinder:
+        case .viewfinder, .stream:
+            // Neither is a Light Table surface — the Light Table never serves the camera or Stream pill.
             return []
         }
     }
@@ -2341,7 +2518,7 @@ struct LightTableView: View {
                     // before contact (or pulled back below the beam) springs back. KEEP (down) keeps its
                     // unchanged `commitTravel` threshold.
                     if dy < 0, feedFraction(dragY: dy) > 0 { completeHandTear() }
-                    else if dy > commitTravel { keepAndHang() }       // down past threshold → keep onto line
+                    else if dy > commitTravel { publishCurrentFromStrip() }  // down past threshold → PUBLISH (§13)
                     else { springBackVertical() }                    // short → spring the plate back to rest
                 case .none:
                     drag = .zero; dragAxis = .none
@@ -2521,6 +2698,119 @@ struct LightTableView: View {
     ///     far side is already at rest and never moves. The successor is a DIFFERENT identity at its own
     ///     computed x — it can inherit nothing from the dead negative (the whole point). The close IS the
     ///     heal finishing its travel.
+    /// §13 — the strip's downward-flick PUBLISH. Dispatches the centred photo to every armed band at once
+    /// (Click bands publish through the relay; the My Photos band routes through the leak-boundary save).
+    /// ARMED → the strip SLOT IS HELD OPEN and the teleport drain takes over the visual: the real plate is
+    /// hidden (opacity 0) and the overlay draws the draining CLONE in place at the same slot rect, dissolving
+    /// bottom-up over a transparent background. There is NO spring-back (an up-bounce against the downward drain
+    /// reads as two opposite motions on the one photo — the "clone" look — so the armed path clears the gesture
+    /// state instantly instead). A no-armed flick FAILS LOUD inside the model (it sets "Pick a stream to publish
+    /// to", fires one rejection haptic, and pulses the tied bands); ONLY THEN do we bounce the plate back up so
+    /// the spring-back reads as a rejection. The relay dispatch is fire-and-forget (instant landing).
+    ///
+    /// BUILD 907 — STRIP HEAL IS THE PROVEN ANIMATION-FREE SWAP, AT FLICK TIME. Build 906 held the flicked frame
+    /// IN `negativeFrames` (slot open) and removed it only at drain-end via a BARE `requestShred` outside any
+    /// transaction. On a REAL DEVICE that bare removal left `currentIndex` one slot off and stranded the clone.
+    ///
+    /// BUILD 908 — THE SYNTHESIS (in-place drain + heal-after, WITHOUT the collapse). Three proven halves:
+    ///   1. HOLD THE SLOT NATURALLY. We do NOT remove the frame at flick and keep NO held-slot state machine — the
+    ///      frame is simply STILL PRESENT in `negativeFrames`, so the cover-flow layout is unchanged and stays
+    ///      centred for the whole drain. (This is what avoids 906's collapse: no removal-at-flick, no bare reflow.)
+    ///   2. DRAIN IN PLACE AT THE LIVE RECT. We pass `photoRect: nil` so the drain reads the held cell's LIVE rect
+    ///      (`geometry.stripPhotoRect`, emitted every layout pass by the still-current frame) — the dissolve plays
+    ///      IN the slot where the photo sits, not over a frozen rect parked below. The cell's own photo is hidden
+    ///      (`teleportingThisFrame` opacity 0) so there's no double.
+    ///   3. HEAL ONLY AT DRAIN-END, VIA THE PROVEN SWAP. When the drain finishes the model fires `onTeleportEnd`
+    ///      → `healStripAfterDrain`, which removes the frame with the EXACT centering-safe mechanism `finishCut`
+    ///      uses (`requestShred` inside a `disablesAnimations` Transaction + zero `pageOffset`). The delta from
+    ///      906: 906 removed at drain-end via a BARE `requestShred` (collapsed the strip); 908 uses the proven swap.
+    /// The irreversible crypto-shred stays gated on the delivery outcome (`consumePublishedFrame`): success →
+    /// `confirmShred`; failure → `cancelShred` (the frame returns). A no-armed flick bounces back (rejection).
+    ///
+    /// DEVICE-ONLY-TRUTH: the flick threshold, the spring-back feel, and the fail-loud bounce are first-pass —
+    /// Carl tunes them on real glass. (The simulator cannot drive a real flick: a synthetic swipe emits no
+    /// intermediate moves, the documented SwiftUI-drag gotcha — so this gesture is verifiable on device only.)
+    private func publishCurrentFromStrip() {
+        guard let f = current, let model = publishHost.model else { springBackVertical(); return }
+        // INV-1: dispatch to the CURRENT sticky armed set; never re-derive arming at flick time (that bug
+        // wiped the manual arm). The centred frame is already tracked via paging (onAppear / currentIndex).
+        // ARMED (returns true) → the model starts the teleport (photoRect nil → the drain reads the LIVE cell rect
+        // so it dissolves IN PLACE) + the relay/seal Tasks. UNARMED (false) → fail-loud; the photo stays put.
+        let armed = model.flickPublish(f, photoRect: nil)
+        if armed {
+            consumingFrameIDs.insert(f.id)
+            // ARMED → HOLD THE SLOT. The frame stays in `negativeFrames` (cover-flow unchanged + centred); the
+            // drain dissolves in place at the held cell's live rect, the cell's photo hidden under it. NO removal
+            // here (that is `healStripAfterDrain` at drain-end, via the proven swap). NO spring-back: clear the
+            // gesture state instantly (no animation, no shred knit).
+            drag = .zero
+            dragAxis = .none
+            shred = nil
+            tearSnapshot = nil
+            tearHapticFired = false
+        } else {
+            // UNARMED → fail-loud already fired inside the model; bounce the plate back UP so the spring-back
+            // reads as a rejection ("drag down, springs up = nothing to publish to").
+            springBackVertical()
+        }
+    }
+
+    /// Build 908: the in-place DRAIN finished for a flicked frame (teleport p == 1). The slot was held + centred
+    /// for the whole drain; NOW we HEAL the strip — via the PROVEN `disablesAnimations` swap (the same one
+    /// `finishCut` uses: no reservoir fly-in, no stale-index jump), plus zero `pageOffset`. THIS is the centering-
+    /// safe delta from build 906's bare drain-end `requestShred`. If a delivery outcome already resolved (a fast
+    /// upload that beat the drain), apply it after the heal in the same step; otherwise `consumePublishedFrame`
+    /// will confirm/cancel when delivery lands. The original is NOT destroyed by the heal (just hidden from
+    /// `negativeFrames`) — the crypto-shred stays gated on confirmed delivery.
+    private func healStripAfterDrain(_ frameID: UUID) {
+        guard consumingFrameIDs.contains(frameID) else { return }
+        drainedFrameIDs.insert(frameID)
+        // THE PROVEN SWAP — geometry-neutral removal (centering-safe). The held frame leaves `negativeFrames`; the
+        // strip re-centres cleanly inside the disabled-animation transaction (no fly-in). `pageOffset` is zeroed
+        // defensively so no stranded horizontal translation can shift the reel off-centre.
+        var swap = Transaction()
+        swap.disablesAnimations = true
+        withTransaction(swap) {
+            pageOffset = 0
+            session.requestShred(frameID)   // leaves the strip NOW; original NOT yet shredded
+        }
+        // If delivery already resolved during the drain, apply the terminal action now (success → crypto-shred;
+        // failure → restore). Otherwise it lands via `consumePublishedFrame` once delivery confirms.
+        if let success = pendingPublishOutcome.removeValue(forKey: frameID) {
+            applyPublishOutcome(frameID, success: success)
+        }
+    }
+
+    /// Build 901/902/908: the per-frame publish OUTCOME landed (ALL armed destinations resolved). Build 908 ties
+    /// the terminal action to the DRAIN: if the drain has already finished (strip healed via the proven swap),
+    /// apply it now; if the drain is still running, STASH the outcome and let `healStripAfterDrain` apply it at
+    /// drain-end — so a fast upload can never disturb the held slot mid-drain. On SUCCESS the original is
+    /// CRYPTO-SHRED + the frame dropped permanently (`confirmShred`). On FAILURE the frame is RESTORED to the
+    /// strip (`cancelShred` — the original was never destroyed). HARD INVARIANT: the irreversible shred happens
+    /// ONLY after confirmed delivery to every armed destination.
+    private func consumePublishedFrame(_ frameID: UUID, success: Bool) {
+        guard consumingFrameIDs.contains(frameID) else { return }
+        if drainedFrameIDs.contains(frameID) {
+            applyPublishOutcome(frameID, success: success)   // drain already done → act now
+        } else {
+            pendingPublishOutcome[frameID] = success          // drain still running → apply at drain-end
+        }
+    }
+
+    /// Build 908: apply the terminal publish action once BOTH the drain finished (strip healed) and delivery
+    /// resolved. Success → crypto-shred the original + drop the frame permanently. Failure → bring the frame back
+    /// into the strip (the original was never destroyed). Clears all per-frame tracking.
+    private func applyPublishOutcome(_ frameID: UUID, success: Bool) {
+        consumingFrameIDs.remove(frameID)
+        drainedFrameIDs.remove(frameID)
+        pendingPublishOutcome.removeValue(forKey: frameID)
+        if success {
+            try? session.confirmShred(frameID)   // delivered → now safe to crypto-shred the original (ADR-0008)
+        } else {
+            session.cancelShred(frameID)          // failed → the photo RETURNS to the strip; original intact
+        }
+    }
+
     /// Reduce Motion is a quick cross-fade with no physics; either way the model move is identical.
     private func keepAndHang() {
         guard let f = current else { return }
@@ -2922,21 +3212,25 @@ struct LightTableView: View {
 
     private var emptyState: some View {
         VStack(spacing: 16) {
-            Image(systemName: "checkmark.seal.fill").font(.largeTitle).foregroundStyle(.white.opacity(0.8))
-            Text("Nothing left on the table").foregroundStyle(.white.opacity(0.8))
+            // Grey, not white: the empty state sits directly on the frosted viewfinder backdrop (a
+            // transparent surface, no solid panel) — grey-on-frosted / white-on-solid.
+            Image(systemName: "checkmark.seal.fill").font(.largeTitle).foregroundStyle(.secondary)
+            Text("Nothing left on the table").foregroundStyle(.secondary)
             // MODE B — the on-glass IMPORT CTA. An empty table is exactly when a school wants to pull in a batch
             // of externally-taken photos, so the import affordance lives right on the empty surface (the SAME
             // action the card's Import tool runs — both set `showingImportSource`). Monochrome / single-accent:
-            // a hollow white-stroked capsule with an SF Symbol + label, no colour-coding (the app-UI rule).
+            // a hollow grey-stroked capsule with an SF Symbol + label, no colour-coding (the app-UI rule).
             Button {
                 Haptics.tap()
                 showingImportSource = true
             } label: {
                 Label("Import photos", systemImage: "tray.and.arrow.down")
                     .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white)
+                    // Grey, not white: hollow capsule over the frosted backdrop — grey-on-frosted /
+                    // white-on-solid. Stroke toned to match so the affordance reads as one grey unit.
+                    .foregroundStyle(.secondary)
                     .padding(.horizontal, 18).padding(.vertical, 10)
-                    .overlay(Capsule().stroke(.white.opacity(0.9), lineWidth: 1.5))
+                    .overlay(Capsule().stroke(.secondary.opacity(0.9), lineWidth: 1.5))
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("lighttable.empty.import")
@@ -3013,11 +3307,11 @@ struct LightTableView: View {
 /// thumbnail so the strip shows the face outlines and who is who at a glance, including on the peeking
 /// neighbours. Mounted as an `.overlay` on the plate's photo `Image`, so its bounds ARE the picture area.
 ///
-/// THE PHOTO ON THE STRIP IS ASPECT-FILL, NOT FIT. The plate draws the image with `.scaledToFill()` (centre-
-/// cropped to the picture area), unlike the loupe's aspect-FIT. So the projection here is a fill: scale by the
-/// LARGER of the two axis ratios, then centre the over-scaled image and subtract the crop offset. A face rect
-/// that lands outside the cropped window is clipped by the plate (the overlay is clipped to the photo bounds),
-/// which is correct — that part of the photo isn't visible on the strip either.
+/// THE PHOTO ON THE STRIP IS FIT-OR-FILL BY ASPECT (wave-lighttable item 9). A portrait / near-square image is
+/// aspect-FILLED (centre-cropped to the picture area); a LANDSCAPE image is aspect-FITTED (letterboxed) so it
+/// stays inside its own cell instead of spilling into the neighbour. `StripFaceProjection.projectedRect` makes
+/// that SAME decision, so a marker always lands where the photo is actually drawn. A face rect that lands outside
+/// the visible window (cropped under fill) is clipped by the plate, which is correct — it isn't on the strip.
 ///
 /// Gated by the caller on `session.showMarkers`; purely visual (`.allowsHitTesting(false)` at the call site) and
 /// never written into the saved photo. The marker colour follows the obscured/kept STATE (white when obscured,
@@ -3031,9 +3325,9 @@ private struct StripMarkerLayer: View {
         GeometryReader { geo in
             let picture = geo.size
             ForEach(Array(faces.enumerated()), id: \.offset) { _, face in
-                let r = StripFaceProjection.fillRect(imageRect: face.rect,
-                                                     imageSize: imagePixelSize,
-                                                     picture: picture)
+                let r = StripFaceProjection.projectedRect(imageRect: face.rect,
+                                                          imageSize: imagePixelSize,
+                                                          picture: picture)
                 marker(for: face, at: r)
             }
         }
@@ -3074,13 +3368,98 @@ private struct StripMarkerLayer: View {
     }
 }
 
-/// Pure aspect-FILL projection of an image-pixel rect onto the strip plate's picture area (AH27). Factored out
-/// of the view so the fill math (scale by the larger axis ratio, then subtract the centre-crop offset) is one
-/// regression-checkable function shared by the strip marker layer. A degenerate image/picture size returns
-/// `.zero` (nothing to draw).
+/// The photo as it sits inside ONE strip plate's picture aperture (wave-lighttable item 9). It owns the
+/// fit-or-fill choice AND the CLIP that keeps the picture inside its own cell.
+///
+/// THE OVERFLOW BUG IT FIXES. The plate previously drew the bare image with `.scaledToFill()` and NO clip.
+/// `NegativeTrimFrame` insets the content to the aperture via padding, but `.scaledToFill()` over-scales to
+/// COVER that aperture and, with nothing clipping it, a LANDSCAPE (wide) image spilled horizontally past the
+/// plate and overlapped the neighbouring frame. `StripPicture` reads its own laid-out size (the aperture the
+/// padding hands it) via a `GeometryReader`, picks fill for portrait-ish content (UNCHANGED) or fit for
+/// landscape content (letterboxed with black top/bottom bands), and `.clipped()`s to the aperture so nothing
+/// ever crosses into the neighbour. The black letterbox bands come from the plate's own film black showing
+/// through — the picture simply doesn't paint there.
+///
+/// The marker overlay rides the SAME aperture-sized container, so `StripMarkerLayer`'s `geo.size` is the true
+/// picture aperture (not the over-scaled image extent) and `StripFaceProjection.projectedRect` — which makes the
+/// identical fit-or-fill decision — lands every marker exactly on the drawn photo.
+private struct StripPicture: View {
+    let image: CGImage
+    var faces: [FaceRecord] = []
+    var showMarkers: Bool = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let picture = geo.size
+            let imageSize = CGSize(width: image.width, height: image.height)
+            // ONE decision, shared with the marker projection: landscape (wider than the portrait-ish aperture)
+            // letterboxes via aspect-fit; everything else keeps the prior aspect-fill centre-crop.
+            let fit = StripFaceProjection.usesFit(imageSize: imageSize, picture: picture)
+            ZStack {
+                Group {
+                    if fit {
+                        Image(decorative: image, scale: 1, orientation: .up)
+                            .resizable()
+                            .scaledToFit()
+                    } else {
+                        Image(decorative: image, scale: 1, orientation: .up)
+                            .resizable()
+                            .scaledToFill()
+                    }
+                }
+                .frame(width: picture.width, height: picture.height)
+                .clipped()   // the picture never crosses its cell — the overflow/overlap fix (item 9)
+                if showMarkers {
+                    StripMarkerLayer(faces: faces, imagePixelSize: imageSize)
+                        .frame(width: picture.width, height: picture.height)
+                        .allowsHitTesting(false)   // markers are purely visual on the strip
+                }
+            }
+            .frame(width: picture.width, height: picture.height)
+        }
+    }
+}
+
+/// Projection of an image-pixel rect onto the strip plate's picture area (AH27). Factored out of the view so the
+/// math is one regression-checkable function shared by the strip marker layer, the strip-tap inverse, AND the
+/// plate image rendering (`StripPicture`). A degenerate image/picture size returns `.zero` (nothing to draw).
+///
+/// FIT-OR-FILL BY ASPECT (wave-lighttable item 9). The strip aperture is PORTRAIT-ish (the plate is taller than
+/// wide). A portrait or near-square image is aspect-FILLED (centre-cropped) exactly as before — unchanged. A
+/// LANDSCAPE image (wider, relative to the aperture) would, under aspect-fill, over-scale horizontally and spill
+/// past the plate into the neighbouring frame; instead it is aspect-FITTED (letterboxed with black top/bottom
+/// bands) so it is contained within its own cell. `usesFit` is the SINGLE source of that decision — the renderer
+/// and BOTH projection directions consult it, so markers and the strip-tap inverse always match what is drawn.
 enum StripFaceProjection {
-    static func fillRect(imageRect: CGRect, imageSize: CGSize, picture: CGSize) -> CGRect {
+    /// True when the image should be aspect-FITTED (letterboxed) rather than aspect-FILLED: when the image is
+    /// WIDER (more landscape) than the portrait-ish picture aperture, so a fill would overflow horizontally.
+    /// Portrait / near-square / taller-than-the-cell images return false (unchanged aspect-fill behaviour).
+    static func usesFit(imageSize: CGSize, picture: CGSize) -> Bool {
+        guard imageSize.width > 0, imageSize.height > 0, picture.width > 0, picture.height > 0 else { return false }
+        let imageAspect = imageSize.width / imageSize.height
+        let pictureAspect = picture.width / picture.height
+        return imageAspect > pictureAspect
+    }
+
+    /// Project an image-pixel rect into the strip plate's PICTURE space, honouring `usesFit`. For fill: scale by
+    /// the larger axis ratio, then subtract the centre-crop offset. For fit: scale by the SMALLER axis ratio, then
+    /// ADD the centre letterbox offset (the image is centred inside the larger aperture). Replaces the old
+    /// fill-only `fillRect`.
+    static func projectedRect(imageRect: CGRect, imageSize: CGSize, picture: CGSize) -> CGRect {
         guard imageSize.width > 0, imageSize.height > 0, picture.width > 0, picture.height > 0 else { return .zero }
+        if usesFit(imageSize: imageSize, picture: picture) {
+            // Aspect-FIT: the smaller ratio scales the image to be contained; the slack on the other axis is the
+            // centred letterbox. (`.scaledToFit()` centres the under-scaled image in its frame.)
+            let scale = min(picture.width / imageSize.width, picture.height / imageSize.height)
+            let scaledW = imageSize.width * scale
+            let scaledH = imageSize.height * scale
+            let padX = (picture.width - scaledW) / 2      // letterbox bars added each horizontal side
+            let padY = (picture.height - scaledH) / 2     // (for a landscape image in a portrait cell: top/bottom)
+            return CGRect(x: imageRect.minX * scale + padX,
+                          y: imageRect.minY * scale + padY,
+                          width: imageRect.width * scale,
+                          height: imageRect.height * scale)
+        }
         // Aspect-FILL: the larger ratio scales the image to cover the picture; the excess on the other axis is
         // cropped, centred. (`.scaledToFill()` centres the over-scaled image in its frame.)
         let scale = max(picture.width / imageSize.width, picture.height / imageSize.height)
@@ -3094,13 +3473,22 @@ enum StripFaceProjection {
                       height: imageRect.height * scale)
     }
 
-    /// The EXACT INVERSE of `fillRect`'s origin transform: un-project a point in the strip plate's PICTURE space
-    /// back to an image-pixel point (AH32 — a strip single-tap places the mask WHERE you tapped, not at the image
-    /// centre). The picture is aspect-FILL (centre-cropped), so a tap only ever lands inside the visible cropped
-    /// region; the result is clamped to the image bounds so a tap right on the picture edge maps to a valid pixel.
+    /// The EXACT INVERSE of `projectedRect`'s origin transform: un-project a point in the strip plate's PICTURE
+    /// space back to an image-pixel point (AH32 — a strip single-tap places the mask WHERE you tapped). Honours the
+    /// same `usesFit` decision so the inverse matches the forward projection exactly. The result is clamped to the
+    /// image bounds so a tap on the picture edge — or in a fit-mode letterbox band — maps to a valid pixel.
     /// A degenerate image/picture size returns `.zero`.
     static func imagePoint(fromPicturePoint p: CGPoint, imageSize: CGSize, picture: CGSize) -> CGPoint {
         guard imageSize.width > 0, imageSize.height > 0, picture.width > 0, picture.height > 0 else { return .zero }
+        if usesFit(imageSize: imageSize, picture: picture) {
+            let scale = min(picture.width / imageSize.width, picture.height / imageSize.height)
+            let padX = (picture.width - imageSize.width * scale) / 2
+            let padY = (picture.height - imageSize.height * scale) / 2
+            let x = (p.x - padX) / scale
+            let y = (p.y - padY) / scale
+            return CGPoint(x: min(max(x, 0), imageSize.width),
+                           y: min(max(y, 0), imageSize.height))
+        }
         let scale = max(picture.width / imageSize.width, picture.height / imageSize.height)
         let cropX = (imageSize.width * scale - picture.width) / 2
         let cropY = (imageSize.height * scale - picture.height) / 2
@@ -3108,5 +3496,157 @@ enum StripFaceProjection {
         let y = (p.y + cropY) / scale
         return CGPoint(x: min(max(x, 0), imageSize.width),
                        y: min(max(y, 0), imageSize.height))
+    }
+}
+
+// MARK: - Teleport geometry plumbing (build 899) — the REAL strip-photo rect + the lane middles
+//
+// The teleport DRAIN must sit exactly over the REAL centred strip negative (same size + position), and the
+// CHANNEL must pour from that photo's actual bottom edge down to each armed lane's middle. The strip photo and
+// the lanes live in different view subtrees, so we capture both into ONE root coordinate space
+// (`LightTableView.teleportSpace`) via this preference key and consume them in a single root-level overlay.
+
+/// The captured geometry the root teleport overlay needs, all in `teleportSpace`.
+struct TeleportGeometry: Equatable {
+    /// The centred strip negative's PICTURE rect (the photo area inside the rebate), at its on-screen position.
+    var stripPhotoRect: CGRect?
+    /// Each publish lane's MIDDLE point (where a glyph reconstitutes), keyed by band id.
+    var laneMiddles: [UUID: CGPoint] = [:]
+
+    static func == (l: TeleportGeometry, r: TeleportGeometry) -> Bool {
+        l.stripPhotoRect == r.stripPhotoRect && l.laneMiddles == r.laneMiddles
+    }
+}
+
+/// Reduce-merges the strip rect (last writer wins; only the current negative reports one) + the lane middles.
+struct TeleportGeometryKey: PreferenceKey {
+    static var defaultValue = TeleportGeometry()
+    static func reduce(value: inout TeleportGeometry, nextValue: () -> TeleportGeometry) {
+        let next = nextValue()
+        if let r = next.stripPhotoRect { value.stripPhotoRect = r }
+        value.laneMiddles.merge(next.laneMiddles) { _, new in new }
+    }
+}
+
+// MARK: - TeleportRootOverlay — the build-898/899 publish "teleporter", drawn at ROOT level
+//
+// One `p:0→1` (the model's `teleport.p`) drives BOTH fronts in LOCK STEP (conservation of matter):
+//   - DRAIN (GRAVITY-FED, build 909): the REAL strip photo (its captured on-screen rect, build 899) pours out
+//     its OWN BOTTOM under gravity — the BOTTOM edge stays FIXED at the slot bottom (the drain outlet) and the
+//     image slides DOWNWARD, clipped at that fixed line so its content vanishes as it passes below; the photo's
+//     TOP edge descends toward the fixed bottom, collapsing to nothing at the bottom edge, a bright scan line at
+//     the descending surface. The real strip negative is hidden for this frame, so the drain IS the photo
+//     pouring out in place (no separate copy).
+//   - CHANNEL: a vertical "gravitational" Matrix rain falls from the photo's FIXED bottom edge (the drain
+//     outlet) toward each target lane, FUNNELLING horizontally to that lane's MIDDLE as it descends. So it
+//     visibly pours out of the strip down into the lane.
+//   - RECONSTITUTE: the destination glyph reconstitutes BOTTOM-UP at each target lane's captured MIDDLE,
+//     revealed to fraction p in LOCK STEP with the drain, scan line + faint forming glyphs above.
+// Drawn full-screen in `LightTableView.teleportSpace`; a single TimelineView(.animation) Canvas, glyphs
+// pre-resolved per frame for 60fps. At p==1 the model flips the glyphs non-teleporting; they take over.
+struct TeleportRootOverlay: View {
+    let teleport: LightTableTeleport
+    let geometry: TeleportGeometry
+    let thumbnail: (UUID) -> CGImage?
+
+    // TUNABLE FEEL (Carl tunes on glass).
+    /// The reconstituting destination glyph size (matches the lane glyph, 28).
+    private static let glyph: CGFloat = 28
+    /// Channel rain density (vertical streams) + fall speed (pt/s) + horizontal funnel strength (0…1) + scan
+    /// brightness + cell pitch.
+    private static let rainStreams = 9
+    /// Base fall speed (pt/s). Build 903: ÷`publishSlowmo` for the temporary screenshot slow-mo (base 150).
+    private static let rainSpeed: Double = 150 / LightTablePublishModel.publishSlowmo
+    private static let funnelStrength: Double = 0.95
+    private static let scanBright: Double = 0.95
+    private static let cell: CGFloat = 13
+    private static let alphabet = Array("01ｱｲｳｴｵｶｷｸﾊﾋﾌ7F3A")
+
+    var body: some View {
+        let img = thumbnail(teleport.frameID)
+        // Build 908: the DRAIN reads the held cell's LIVE rect (`geometry.stripPhotoRect`, emitted every layout
+        // pass by the still-current frame) so the dissolve plays IN PLACE in the photo's strip slot — NOT over a
+        // frozen rect parked below (the "stranded copy below" bug). The flicked frame STAYS in `negativeFrames`
+        // for the whole drain (slot held, centred), so its live rect is always current. `frozenPhotoRect` is now
+        // only a fallback for a non-flick teleport entry that didn't pass a live cell. Lane middles come live.
+        let photo = teleport.frozenPhotoRect ?? geometry.stripPhotoRect
+        let targets: [CGPoint] = teleport.targetBandIDs.compactMap { geometry.laneMiddles[$0] }
+
+        TimelineView(.animation) { timeline in
+            Canvas { ctx, size in
+                guard let photo, !targets.isEmpty else { return }
+                // `timeline.date.timeIntervalSinceReferenceDate` IS CFAbsoluteTime — the same clock
+                // `teleport.startedAt` is stamped in, so this drives both `now` (the channel rain) and `p`.
+                let now = timeline.date.timeIntervalSinceReferenceDate
+                // Build 901: `p` is LIVE — off the TimelineView clock INSIDE the Canvas, so the DRAIN +
+                // RECONSTITUTE advance every frame (the sim proved the outer-scope captured `p` was FROZEN).
+                let p = min(max((now - teleport.startedAt) / teleport.duration, 0), 1)
+
+                // (1) DRAIN — GRAVITY-FED (build 909). The photo pours out its OWN BOTTOM under gravity: the
+                // BOTTOM edge stays FIXED at the slot's bottom (`photo.maxY`, the drain outlet) and the image
+                // slides DOWNWARD, its content vanishing as it passes below that fixed line — so the photo's TOP
+                // edge descends toward the fixed bottom and the image collapses to nothing at the bottom edge.
+                // (Inverse of the old bottom-up dissolve, which fixed the top + rose the front upward.) We clip to
+                // the FIXED `photo` rect and draw the image OFFSET DOWN by `p * height`: at p=0 the image fills the
+                // slot; as p→1 it has slid fully below `photo.maxY` and is gone. The drain front — where the
+                // Matrix-rain channel emanates — is the FIXED bottom edge `photo.maxY`.
+                let dropY = photo.height * CGFloat(p)                 // how far the image has slid down (out the bottom)
+                let drainFrontY = photo.maxY                          // the FIXED bottom drain outlet
+                if let img, p < 1 {
+                    ctx.drawLayer { layer in
+                        layer.clip(to: Path(photo))                   // fixed window: anything past the bottom is cut
+                        let slid = photo.offsetBy(dx: 0, dy: dropY)   // the image, translated DOWN under gravity
+                        layer.draw(Image(decorative: img, scale: 1, orientation: .up), in: slid)
+                    }
+                    // The bright scan line sits at the descending TOP edge of the still-visible image (the surface
+                    // dropping toward the fixed outlet), clamped to the slot so it never draws below the bottom.
+                    let surfaceY = min(photo.minY + dropY, photo.maxY)
+                    var scan = Path()
+                    scan.move(to: CGPoint(x: photo.minX, y: surfaceY))
+                    scan.addLine(to: CGPoint(x: photo.maxX, y: surfaceY))
+                    ctx.stroke(scan, with: .color(.white.opacity(Self.scanBright)), lineWidth: 1.5)
+                }
+
+                // Pre-resolve the channel glyphs ONCE per frame; per-cell brightness via ctx.opacity (60fps).
+                let resolved: [GraphicsContext.ResolvedText] = Self.alphabet.map {
+                    ctx.resolve(Text(String($0)).font(.system(size: 11, design: .monospaced)).foregroundColor(.white))
+                }
+
+                // (2) CHANNEL — from the photo's FIXED bottom edge (`drainFrontY == photo.maxY`, the gravity drain
+                //     outlet) down to each target lane middle, funnelling horizontally toward the lane as it falls.
+                for target in targets {
+                    let topY = drainFrontY
+                    let botY = target.y - Self.glyph / 2
+                    if botY > topY {
+                        let span = botY - topY
+                        for s in 0..<Self.rainStreams {
+                            // Streams start spread across the REAL photo width at the top and converge to the lane.
+                            let f = Self.rainStreams > 1 ? Double(s) / Double(Self.rainStreams - 1) : 0.5
+                            let startX = photo.minX + CGFloat(f) * photo.width
+                            let phase = Double(s) * 0.37
+                            let headFrac = ((now * Self.rainSpeed / Double(span)) + phase).truncatingRemainder(dividingBy: 1)
+                            for k in 0..<6 {
+                                let gf = headFrac - Double(k) * (Double(Self.cell) / Double(span))
+                                guard gf >= 0, gf <= 1 else { continue }
+                                let x = startX + (target.x - startX) * CGFloat(gf * Self.funnelStrength)
+                                let y = topY + CGFloat(gf) * span
+                                let alpha = max(0, (0.9 - Double(k) * 0.15)) * Double(0.4 + 0.6 * p)
+                                if alpha <= 0.02 { continue }
+                                let mut = Int(now * 7) + s * 13 + k * 5
+                                ctx.opacity = alpha
+                                ctx.draw(resolved[abs(mut) % resolved.count], at: CGPoint(x: x, y: y), anchor: .center)
+                            }
+                        }
+                        ctx.opacity = 1
+                    }
+                    // Build 902: the RECONSTITUTION is NO LONGER drawn here. The in-lane glyph (PublishBand's
+                    // `ReconstitutingGlyph`) is the SINGLE render of the destination glyph — it rebuilds
+                    // bottom-up at this exact lane center (where the channel above pours to), lock-synced off
+                    // the same teleport clock, in EVERY armed lane simultaneously. Removing the overlay copy
+                    // kills the second clone, the post-teleport pop-in, and the vertical-snap-on-handoff.
+                }
+            }
+        }
+        .ignoresSafeArea()
     }
 }

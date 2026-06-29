@@ -14,12 +14,25 @@ struct ClicksListView: View {
     /// alongside the Clicks; fail-soft (a blip leaves the pills absent, never blanks the list).
     @StateObject private var exposure: PeopleExposureModel
 
-    /// The guardian's enrolled children — forwarded to each `ClickDetailView` so its "Bring someone
-    /// in" opt-in picker reads the ACTIVE account's roster. The viewfinder hands in the SHARED
-    /// `RosterStore` (the one the DEBUG account switcher repoints), so an added account's picker shows
-    /// its own people, not the legacy account's. Defaults to the live local roster, which is what a
-    /// single-account production build resolves to anyway — the same `roster.json` the shared store reads.
-    private let enrolledChildren: () -> [EnrolledPerson]
+    /// The injected single roster publisher (Phase 1 RosterAuthority). The opt-in picker's source of
+    /// enrolled people: `roster.people` is the live, reinstall-HEALED list (#473 server-rehydrate), so the
+    /// "Bring someone in" picker no longer shows an EMPTY roster right after a reinstall — the bug fix.
+    /// Recognition is unaffected; this only feeds the picker.
+    @EnvironmentObject private var roster: RosterAuthority
+
+    /// An EXPLICIT enrolled-children override, or `nil` to read the injected `roster.people`. Production
+    /// passes `nil` (so the picker reads the live, reinstall-healed authority); a DEBUG rig / test passes a
+    /// seeded closure to render the picker camera-less without an authority in the environment.
+    private let enrolledChildrenOverride: (() -> [EnrolledPerson])?
+
+    /// The resolved source threaded down to each `ClickDetailView`: the explicit override when one was
+    /// passed, else the injected authority's published people (the bug fix). Read in `body` (an instance
+    /// member can't be a parameter default, which is exactly why the old `RosterStore.production().all()`
+    /// default — a fresh, NOT reinstall-healed store — was the bug).
+    private var enrolledChildren: () -> [EnrolledPerson] {
+        if let enrolledChildrenOverride { return enrolledChildrenOverride }
+        return { roster.people }
+    }
 
     /// A change-stamp from the owner (`ViewfinderModel.localRosterGeneration`) that bumps whenever the
     /// DEBUG multi-account switcher swaps the active account — the SAME signal `RosterListView` observes.
@@ -31,11 +44,11 @@ struct ClicksListView: View {
 
     @MainActor
     init(accountGeneration: Int = 0,
-         enrolledChildren: @escaping () -> [EnrolledPerson] = { RosterStore.production().all() }) {
+         enrolledChildren: (() -> [EnrolledPerson])? = nil) {
         _model = StateObject(wrappedValue: ClicksListModel())
         _exposure = StateObject(wrappedValue: PeopleExposureModel())
         self.accountGeneration = accountGeneration
-        self.enrolledChildren = enrolledChildren
+        self.enrolledChildrenOverride = enrolledChildren
     }
 
     #if DEBUG
@@ -47,11 +60,11 @@ struct ClicksListView: View {
     init(model: ClicksListModel,
          exposure: PeopleExposureModel? = nil,
          accountGeneration: Int = 0,
-         enrolledChildren: @escaping () -> [EnrolledPerson] = { RosterStore.production().all() }) {
+         enrolledChildren: (() -> [EnrolledPerson])? = nil) {
         _model = StateObject(wrappedValue: model)
         _exposure = StateObject(wrappedValue: exposure ?? PeopleExposureModel())
         self.accountGeneration = accountGeneration
-        self.enrolledChildren = enrolledChildren
+        self.enrolledChildrenOverride = enrolledChildren
     }
     #endif
 
@@ -85,6 +98,7 @@ struct ClicksListView: View {
                 .accessibilityIdentifier("new-click")
                 .accessibilityLabel("Add a Click")
             }
+            .cardSurface()
 
             Section {
                 if activeClicks.isEmpty && pendingClicks.isEmpty {
@@ -114,6 +128,7 @@ struct ClicksListView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            .cardSurface()
 
             // AWAITING APPROVAL — Clicks you asked to join but an admin hasn't let you in yet
             // (Carl's feedback #2). Its own section so the "Waiting" copy reads as a group, not a stray
@@ -131,8 +146,10 @@ struct ClicksListView: View {
                     Text("You've asked to join these. We'll open them once an admin lets you in.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                .cardSurface()
             }
         }
+        .translucentCardList()
         .navigationTitle("Clicks")
         .task { await reload() }
         .refreshable { await reload() }

@@ -187,6 +187,52 @@ final class ClicksListModelTests: XCTestCase {
         XCTAssertEqual(shown, String(expected), "the pending name is the derived id-stub, never a real name")
     }
 
+    /// ITEM 1 — a pending Click the user joined via a NAMED invite link shows the REAL (link-carried)
+    /// name, not the opaque id-stub. The link name was stashed locally at join time (server-blind); the
+    /// model prefers it for a pending row. The decrypt seam still fails (no group key) — the name comes
+    /// purely from the local stash.
+    func test_pendingClick_withStashedLinkName_showsRealName_notIdStub() async {
+        let api = FakeClicksApi()
+        let pending = pendingRow()
+        api.result = .success([pending])
+        // No group key → decrypt fails; the stash carries the link-carried friendly name.
+        let m = ClicksListModel(api: api, decryptName: { _ in nil },
+                                pendingClickName: { id in id == pending.clickID ? "Greenfield 3B" : nil })
+        await m.load()
+        XCTAssertEqual(m.displayName(forClick: pending.clickID), "Greenfield 3B",
+                       "a pending Click joined via a named link shows the real name, not the id-stub")
+    }
+
+    /// ITEM 1 — with NO stashed link name (an old token-only link), a pending Click still falls back to the
+    /// neutral id-stub, never a blank.
+    func test_pendingClick_noStashedLinkName_fallsBackToIdStub() async {
+        let api = FakeClicksApi()
+        let pending = pendingRow()
+        api.result = .success([pending])
+        let m = ClicksListModel(api: api, decryptName: { _ in nil }, pendingClickName: { _ in nil })
+        await m.load()
+        XCTAssertEqual(m.displayName(forClick: pending.clickID),
+                       ClicksListModel.idStubPlaceholder(forClick: pending.clickID),
+                       "no link name → the neutral id-stub fallback, never a blank")
+    }
+
+    /// ITEM 1 — once a Click's canonical name DECRYPTS (admitted, group key held), the model drops the
+    /// now-redundant link-name stash so a later rename can't be shadowed by the stale stash.
+    func test_resolvedName_clearsTheStashedPendingName() async {
+        let api = FakeClicksApi()
+        let admitted = row("Greenfield 3B")   // a decryptable, active row (admitted)
+        api.result = .success([admitted])
+        var cleared: [UUID] = []
+        let m = ClicksListModel(
+            api: api,
+            decryptName: { r in r.nameCiphertextBase64.flatMap { Data(base64Encoded: $0).flatMap { String(data: $0, encoding: .utf8) } } },
+            pendingClickName: { _ in "stale stash" },
+            clearPendingClickName: { cleared.append($0) })
+        await m.load()
+        XCTAssertEqual(resolvedNames(m), ["Greenfield 3B"], "the canonical decrypted name wins")
+        XCTAssertEqual(cleared, [admitted.clickID], "the redundant link-name stash is dropped once the real name resolves")
+    }
+
     /// The pending row is NON-OPENABLE by construction: the model classifies it as pending (never
     /// active), so the view renders it as a status row, not a `NavigationLink` into the detail. This
     /// asserts the structural guarantee the view relies on — a pending Click never appears in

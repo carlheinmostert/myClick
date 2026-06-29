@@ -42,27 +42,76 @@ struct FakePremises: PremisesListing {
 /// The geo half is sim-testable truth, and this is how a seeded position is injected.
 struct FakeLocation: LocationResolving {
     let coordinate: GeoCoordinate?
+    /// Model iOS "Precise Location" OFF (`reducedAccuracy`): the coarse fix can never match a
+    /// house-sized geofence, so the union surfaces `.preciseLocationOff`. Defaults OFF.
+    var reducedAccuracy: Bool = false
     var isAuthorized: Bool { coordinate != nil }
+    var hasReducedAccuracy: Bool { reducedAccuracy }
     func requestAuthorizationIfNeeded(hasPremisesGatedClick: Bool) {}
     func startUpdating() {}
     func stopUpdating() {}
     func currentCoordinate() -> GeoCoordinate? { coordinate }
+    // No-op recompute hook (#455): the static double never delivers a "second" fix, so it has nothing to
+    // fire. `MovingFakeLocation` below exercises the cold-open-then-fix sequence the edge exists for.
+    var onCoordinateUpdate: (@Sendable () -> Void)?
+}
+
+/// A `LocationResolving` double that models the COLD-OPEN-THEN-FIX sequence the recompute edge exists
+/// for (#455): `currentCoordinate()` returns `nil` on the FIRST read (no fix yet — the union fails
+/// closed `.outOfPremises`), then the seeded INSIDE coordinate on every read after. A class so the
+/// "have I been read once?" flag is reference-shared between the provider's two reads (the cold pass and
+/// the post-fix re-run); thread-safe via a lock since `LocationResolving` is `Sendable`.
+final class MovingFakeLocation: LocationResolving, @unchecked Sendable {
+    private let afterFix: GeoCoordinate
+    private var lock = NSLock()
+    private var reads = 0
+    private var hook: (@Sendable () -> Void)?
+    init(afterFix: GeoCoordinate) { self.afterFix = afterFix }
+    var isAuthorized: Bool { true }
+    func requestAuthorizationIfNeeded(hasPremisesGatedClick: Bool) {}
+    func startUpdating() {}
+    func stopUpdating() {}
+    func currentCoordinate() -> GeoCoordinate? {
+        lock.lock(); defer { lock.unlock() }
+        defer { reads += 1 }
+        return reads == 0 ? nil : afterFix   // first read: no fix; after the fix lands: inside the polygon
+    }
+    var onCoordinateUpdate: (@Sendable () -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return hook }
+        set { lock.lock(); hook = newValue; lock.unlock() }
+    }
 }
 
 /// A `RosterDecrypting` double keyed PER CLICK: each Click id maps to a primed roster or a thrown error
 /// (the fail-closed path — including the SIMULATOR's "software identity key can't unwrap a
 /// device-Enclave-wrapped group key"). Unlisted Click ids default to a thrown error (fail-closed).
+///
+/// The result is a `DecryptedRoster`, so a test can ALSO prime per-Click `undecryptablePersonIDs` to
+/// exercise the fail-loud aggregation + the subtract-merged-roster safety (#457). The convenience
+/// `Result<[UUID: [Data]], Error>` inits keep the legacy union/scope tests unchanged (no undecryptable).
 struct FakeDecrypt: RosterDecrypting {
     struct DecryptFailed: Error, Equatable {}
     /// Single-Click convenience: every Click decrypts to the same result (the legacy one-Click tests).
-    let uniform: Result<[UUID: [Data]], Error>?
+    let uniform: Result<DecryptedRoster, Error>?
     /// Per-Click results for the union tests.
-    let perClick: [UUID: Result<[UUID: [Data]], Error>]
+    let perClick: [UUID: Result<DecryptedRoster, Error>]
 
-    init(result: Result<[UUID: [Data]], Error>) { self.uniform = result; self.perClick = [:] }
-    init(perClick: [UUID: Result<[UUID: [Data]], Error>]) { self.uniform = nil; self.perClick = perClick }
+    init(result: Result<[UUID: [Data]], Error>) {
+        self.uniform = result.map { DecryptedRoster(roster: $0) }
+        self.perClick = [:]
+    }
+    init(perClick: [UUID: Result<[UUID: [Data]], Error>]) {
+        self.uniform = nil
+        self.perClick = perClick.mapValues { $0.map { DecryptedRoster(roster: $0) } }
+    }
+    /// Fail-loud init (#457): prime each Click with a full `DecryptedRoster` so a test can carry
+    /// `undecryptablePersonIDs` alongside the roster.
+    init(decrypted perClick: [UUID: Result<DecryptedRoster, Error>]) {
+        self.uniform = nil
+        self.perClick = perClick
+    }
 
-    func decryptRoster(clickID: UUID) async throws -> [UUID: [Data]] {
+    func decryptRoster(clickID: UUID) async throws -> DecryptedRoster {
         let r = uniform ?? perClick[clickID] ?? .failure(DecryptFailed())
         switch r { case .success(let roster): return roster; case .failure(let e): throw e }
     }
@@ -207,6 +256,62 @@ final class BackendRosterProviderTests: XCTestCase {
         XCTAssertEqual(result.person?.id, personA)
     }
 
+    // MARK: - (1b) OwnerFamilyRoster — reinstall capture rebuild (#473 captures half)
+    //
+    // The owner's "My Family" list rebuilds each family person's CAPTURES from the server after a
+    // reinstall, reusing the SAME decrypt seam + the SAME `reconstruct` the recognition union uses. These
+    // assert the family-Click resolution, the real-capture reconstruction, and the fail-soft contract.
+
+    /// A `.family` MyClickRow (the resolution target). `clickRow` hardcodes `.peer`, so this is its
+    /// family-category sibling — only the union-irrelevant `category` differs.
+    private func familyClickRow(_ id: UUID, state: MembershipState = .active) -> MyClickRow {
+        MyClickRow(clickID: id, nameCiphertextBase64: nil, nameNeedsBackfill: false, category: .family,
+                   canCapture: true, isAdmin: true, state: state, memberCount: 1)
+    }
+
+    func test_ownerFamilyRoster_rebuildsCapturesFromFamilyClick() async {
+        let family = UUID(), peer = UUID()
+        let personA = UUID(), personB = UUID()
+        let a0 = blob(seed: 1), a1 = blob(seed: 2), b0 = blob(seed: 3)
+        // Two entitled Clicks; only the FAMILY one is the source. The peer Click decrypts to a different
+        // person who must NOT appear — resolution must pick the family Click, not "any decryptable Click".
+        let result = await OwnerFamilyRoster.reconstructedFamilyPersons(
+            memberships: FakeMemberships([familyClickRow(family), clickRow(peer, name: "Peers")]),
+            crypto: FakeDecrypt(perClick: [
+                family: .success([personA: [a0, a1], personB: [b0]]),
+                peer: .success([UUID(): [blob(seed: 9)]]),
+            ]))
+        XCTAssertEqual(Set(result.keys), [personA, personB])
+        XCTAssertEqual(result[personA]?.captures.count, 2)   // real count rebuilt from the blobs
+        XCTAssertEqual(result[personB]?.captures.count, 1)
+    }
+
+    func test_ownerFamilyRoster_noFamilyClick_returnsEmpty() async {
+        // A school-/peer-only account has no `.family` Click → nothing to rebuild → empty (fail-soft).
+        let result = await OwnerFamilyRoster.reconstructedFamilyPersons(
+            memberships: FakeMemberships([clickRow(UUID(), name: "Peers")]),
+            crypto: FakeDecrypt(result: .success([UUID(): [blob(seed: 1)]])))
+        XCTAssertTrue(result.isEmpty)
+    }
+
+    func test_ownerFamilyRoster_decryptFails_returnsEmpty_failSoft() async {
+        // The family Click resolves but its roster won't decrypt → empty map (the caller keeps the
+        // cloud-only synced state for those persons; never a crash, never a wrong identity).
+        let family = UUID()
+        let result = await OwnerFamilyRoster.reconstructedFamilyPersons(
+            memberships: FakeMemberships([familyClickRow(family)]),
+            crypto: FakeDecrypt(perClick: [family: .failure(FakeDecrypt.DecryptFailed())]))
+        XCTAssertTrue(result.isEmpty)
+    }
+
+    func test_ownerFamilyRoster_membershipReadFails_returnsEmpty_failSoft() async {
+        // The membership read throws (transport fault) → empty map, fail-soft.
+        let result = await OwnerFamilyRoster.reconstructedFamilyPersons(
+            memberships: FakeMemberships(failure: FakeMemberships.ListFailed()),
+            crypto: FakeDecrypt(result: .success([:])))
+        XCTAssertTrue(result.isEmpty)
+    }
+
     // MARK: - (2) the union: N Clicks, de-dup, drop-failing, contributing set
 
     /// A person opted into TWO applicable Clicks appears ONCE in the union (de-dup by personID), and the
@@ -326,6 +431,150 @@ final class BackendRosterProviderTests: XCTestCase {
         XCTAssertEqual(snapshot.outcome, .decryptFailed)
     }
 
+    // MARK: - (2b) fail-loud: undecryptable enrolment surfaced on the snapshot (#457)
+
+    /// The snapshot CARRIES the cross-Click union of undecryptable persons, alongside a fully-`.ready`
+    /// recognition roster. One good person decrypts; one person held-but-undecryptable in the SAME Click
+    /// is flagged. Recognition is UNCHANGED — the good person is still recognised — and the bad one rides
+    /// in `undecryptablePersonIDs` so the camera can say so out loud instead of silently obscuring it.
+    func test_undecryptable_singleClick_readyRosterStillCarriesTheFlaggedPerson() async {
+        let click = UUID()
+        let good = UUID(), bad = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(decrypted: [
+                click: .success(DecryptedRoster(roster: [good: [blob(seed: 1)]],
+                                                undecryptablePersonIDs: [bad])),
+            ]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(click, name: "My family")]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [good: "Mila"]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+        // Recognition is UNCHANGED: the good person is recognised; the bad one is NOT in the roster.
+        guard case .ready = snapshot.outcome else { return XCTFail("expected .ready, got \(snapshot.outcome)") }
+        XCTAssertEqual(snapshot.roster.map(\.id), [good], "the good person is still recognised — additive only")
+        // FAIL-LOUD: the undecryptable person is surfaced on the snapshot.
+        XCTAssertEqual(snapshot.undecryptablePersonIDs, [bad],
+                       "a held-but-undecryptable enrolment is flagged, not silently dropped (#457)")
+    }
+
+    /// THE SUBTRACT-MERGED-ROSTER SAFETY (#457): a person undecryptable in Click A but DECRYPTABLE in
+    /// Click B is being recognised here, so must NOT be flagged. The provider subtracts everyone present
+    /// in the merged recognition roster from the cross-Click undecryptable union. Here `shared` is bad in
+    /// A, good in B (so recognised) and must drop out; `onlyBad` is undecryptable in A and decrypts
+    /// nowhere, so it stays flagged.
+    func test_undecryptable_decryptableInAnotherClick_isNotFlagged() async {
+        let clickA = UUID(), clickB = UUID()
+        let shared = UUID(), onlyBad = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(decrypted: [
+                // Click A: held both, but BOTH would not open here.
+                clickA: .success(DecryptedRoster(roster: [:],
+                                                 undecryptablePersonIDs: [shared, onlyBad])),
+                // Click B: `shared` decrypts cleanly (so she IS recognised); `onlyBad` is absent.
+                clickB: .success(DecryptedRoster(roster: [shared: [blob(seed: 1)]],
+                                                 undecryptablePersonIDs: [])),
+            ]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(clickA, name: "My family"),
+                                         clickRow(clickB, name: "Greenfield 3B")]),
+            premises: FakePremises([]),                       // both unrestricted ⇒ both applicable
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [shared: "Mila"]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+        guard case .ready = snapshot.outcome else { return XCTFail("expected .ready, got \(snapshot.outcome)") }
+        XCTAssertEqual(snapshot.roster.map(\.id), [shared], "the person decryptable in Click B is recognised")
+        // `shared` decrypts in B ⇒ subtracted out; only `onlyBad` (decrypts NOWHERE) is flagged.
+        XCTAssertEqual(snapshot.undecryptablePersonIDs, [onlyBad],
+                       "a person decryptable in ANOTHER Click is not flagged (false-alarm guard, #457)")
+    }
+
+    // MARK: - (2c) fail-loud: whole-Click orphan surfaced on the snapshot (ADR-0019 Option D, #495)
+
+    /// One orphaned Click (decrypt reports `groupKeyUnavailable`) ALONGSIDE one healthy Click. Recognition
+    /// stays `.ready` from the healthy Click, AND the snapshot carries the orphaned Click's id in
+    /// `orphanedClickIDs` so the camera can say so out loud. INDEPENDENT of `outcome` — D never blocks the
+    /// survivors. This is a DIFFERENT signal from #457's per-person `undecryptablePersonIDs`.
+    func test_orphanedClick_readyFromHealthyClick_stillCarriesTheOrphanedClick() async {
+        let healthy = UUID(), orphaned = UUID()
+        let person = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(decrypted: [
+                // The healthy Click decrypts a person normally.
+                healthy: .success(DecryptedRoster(roster: [person: [blob(seed: 1)]])),
+                // The orphaned Click: no people decrypted, no held key — D's signature.
+                orphaned: .success(DecryptedRoster(roster: [:], groupKeyUnavailable: true)),
+            ]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(healthy, name: "Greenfield 3B"),
+                                         clickRow(orphaned, name: "Lost Click")]),
+            premises: FakePremises([]),                       // both unrestricted ⇒ both applicable
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [person: "Mila"]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+        // Recognition is live from the healthy Click — D never blocks survivors.
+        guard case .ready = snapshot.outcome else { return XCTFail("expected .ready, got \(snapshot.outcome)") }
+        XCTAssertEqual(snapshot.roster.map(\.id), [person], "the healthy Click's person is still recognised")
+        // FAIL-LOUD: the orphaned Click is surfaced, independent of outcome.
+        XCTAssertEqual(snapshot.orphanedClickIDs, [orphaned],
+                       "a Click with rows but no held key is flagged orphaned, not silently dropped (ADR-0019 D, #495)")
+    }
+
+    /// A healthy-ONLY roster (no Click orphaned) carries an EMPTY `orphanedClickIDs`.
+    func test_orphanedClick_healthyOnly_isEmpty() async {
+        let click = UUID(), person = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(decrypted: [
+                click: .success(DecryptedRoster(roster: [person: [blob(seed: 1)]])),
+            ]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(click, name: "Greenfield 3B")]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [person: "Mila"]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+        guard case .ready = snapshot.outcome else { return XCTFail("expected .ready, got \(snapshot.outcome)") }
+        XCTAssertTrue(snapshot.orphanedClickIDs.isEmpty, "no orphaned Click ⇒ empty set (ADR-0019 D)")
+    }
+
+    /// An EMPTY-roster Click (decrypt succeeds, no people, NOT orphaned: `groupKeyUnavailable == false`)
+    /// is NOT flagged — it is the legitimate "nobody opted in" case. The outcome is `.emptyRoster` and
+    /// `orphanedClickIDs` stays empty.
+    func test_orphanedClick_emptyRosterClick_isNotFlagged() async {
+        let click = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(decrypted: [
+                click: .success(DecryptedRoster(roster: [:])),   // succeeds, empty, NOT orphaned
+            ]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(click, name: "Greenfield 3B")]),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [:]),
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+        guard case .emptyRoster = snapshot.outcome else {
+            return XCTFail("expected .emptyRoster, got \(snapshot.outcome)")
+        }
+        XCTAssertTrue(snapshot.orphanedClickIDs.isEmpty,
+                      "nobody opted in (empty rows) is the legitimate case, never flagged orphaned (ADR-0019 D)")
+    }
+
     /// CAPTURE ELIGIBILITY BY ACL (migration 0026 / ADR-0012): a `.peer` Click with `canCapture: true`
     /// and `state: .active` is capture-ELIGIBLE by its symmetric ACL — decoupled from the deferred
     /// billing licence — so it CONTRIBUTES to the recognition union. This locks in the fix for the
@@ -400,6 +649,68 @@ final class BackendRosterProviderTests: XCTestCase {
         XCTAssertEqual(snapshot.roster, [])
         XCTAssertEqual(snapshot.outcome, .outOfPremises)
         XCTAssertTrue(snapshot.locationNeeded, "a premises-gated Click means location is needed")
+    }
+
+    /// iOS "Precise Location" OFF (`reducedAccuracy`) with a premises-gated Click ⇒ the coarse (~km) fix
+    /// can NEVER match a house-sized geofence, so nothing applies — but for a different reason than being
+    /// at the wrong place. The union must surface the DISTINCT `.preciseLocationOff` (issue #455), so the
+    /// banner can name the real cause + the fix (turn Precise Location on) rather than the generic
+    /// out-of-premises copy. No fix is available while reduced (a reduced fix would still miss the fence).
+    func test_scope_preciseLocationOff_premisesGated_preciseLocationOffOutcome() async {
+        let gated = UUID(), person = UUID()
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(perClick: [gated: .success([person: [blob(seed: 1)]])]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(gated, name: "School")]),
+            premises: FakePremises([permanentPremises(gated)]),
+            location: FakeLocation(coordinate: nil, reducedAccuracy: true), // Precise Location OFF, no usable fix
+            names: FakeNames(map: [person: "Sam"]),
+            now: { self.fixedNow })
+        let snapshot = await provider.currentRoster()
+        XCTAssertEqual(snapshot.roster, [], "fail-closed: a reduced-accuracy fix recognises NOBODY")
+        XCTAssertEqual(snapshot.outcome, .preciseLocationOff,
+                       "Precise Location off is its own honest state, distinct from .outOfPremises")
+        XCTAssertTrue(snapshot.locationNeeded, "a premises-gated Click means location is needed")
+    }
+
+    /// THE RECOMPUTE-ON-FIX REGRESSION (#455): the missing edge from the location feed back to the
+    /// union. On a COLD camera open the union resolves while `currentCoordinate()` is still `nil` (no fix
+    /// yet) — a premises-gated family Click fails closed `.outOfPremises` (correct, fail-safe). ~1s later
+    /// a fix lands INSIDE the polygon. The bug: nothing re-scoped, so the Click stayed "outside the
+    /// fence" forever even though the device is inside it. The fix wires `onCoordinateUpdate` so the
+    /// fix triggers a re-run of `currentRoster()`, which now reads the inside coordinate and recomposes
+    /// the Click in. This proves the recompute-on-fix CONTRACT without a device: a second `currentRoster()`
+    /// call (what the hook drives) flips the gated Click from non-contributing to contributing.
+    func test_recomputeOnFix_coldOpenNoFix_thenFixInside_clickContributes() async {
+        let gated = UUID(), person = UUID()
+        let location = MovingFakeLocation(afterFix: GeoCoordinate(longitude: 5, latitude: 5)) // inside the square
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(perClick: [gated: .success([person: [blob(seed: 1)]])]),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships([clickRow(gated, name: "My family")]),
+            premises: FakePremises([permanentPremises(gated)]),       // the family Click is premises-gated
+            location: location,
+            names: FakeNames(map: [person: "Sam"]),
+            now: { self.fixedNow })
+
+        // (1) Cold open: no fix yet ⇒ fail-closed out-of-premises, the gated Click does NOT contribute.
+        let cold = await provider.currentRoster()
+        XCTAssertEqual(cold.roster, [], "cold open with no fix recognises NOBODY (fail-closed)")
+        XCTAssertEqual(cold.outcome, .outOfPremises)
+        XCTAssertTrue(cold.locationNeeded, "a premises-gated Click means location is armed")
+
+        // (2) Post-fix re-run (what `onCoordinateUpdate` drives): the fix is now inside the polygon, so
+        //     the gated Click recomposes into the union and its roster recognises here.
+        let afterFix = await provider.currentRoster()
+        guard case .ready(let contributing) = afterFix.outcome else {
+            return XCTFail("expected .ready after the fix lands, got \(afterFix.outcome)")
+        }
+        XCTAssertEqual(Set(afterFix.roster.map(\.id)), [person],
+                       "once the fix lands inside the polygon, the gated Click's roster recognises here")
+        XCTAssertEqual(Set(contributing.map(\.clickID)), [gated],
+                       "the inside-polygon Click is now contributing — the fence flipped within ~1s")
     }
 
     /// THE FAIL-OPEN REGRESSION (BLOCKING): the premises read THROWS while a Click HAS premises and the
@@ -552,7 +863,7 @@ final class BackendRosterProviderTests: XCTestCase {
     func test_bannerMapping_readyIsSilent_everyFailureIsLoud() {
         XCTAssertNil(ViewfinderModel.banner(for: .ready(contributing: [])))
         let failures: [BackendRosterProvider.RosterOutcome] =
-            [.signedOut, .noCaptureClick, .outOfPremises, .premisesUnavailable, .decryptFailed, .emptyRoster]
+            [.signedOut, .noCaptureClick, .outOfPremises, .preciseLocationOff, .premisesUnavailable, .decryptFailed, .emptyRoster]
         let banners = failures.map { ViewfinderModel.banner(for: $0) }
         for banner in banners { XCTAssertFalse((banner ?? "").isEmpty, "a fail-closed state must say so loudly") }
         XCTAssertEqual(Set(banners.compactMap { $0 }).count, failures.count, "each failure has its own copy")

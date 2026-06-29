@@ -20,6 +20,13 @@ final class ModeBGateTests: XCTestCase {
         XCTAssertTrue(reason.localizedCaseInsensitiveContains("premises"))
     }
 
+    func test_preciseLocationOff_isBlockedNamingTheFix() {
+        let snap = BackendRosterProvider.RosterSnapshot.empty(.preciseLocationOff)
+        guard case let .blocked(reason) = ModeBGate.decide(snap) else { return XCTFail("expected blocked") }
+        XCTAssertTrue(reason.localizedCaseInsensitiveContains("Precise Location"), "names the real cause")
+        XCTAssertTrue(reason.localizedCaseInsensitiveContains("Settings"), "points to the fix")
+    }
+
     func test_noCaptureClick_isBlocked() {
         guard case .blocked = ModeBGate.decide(.empty(.noCaptureClick)) else { return XCTFail("expected blocked") }
     }

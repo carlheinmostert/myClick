@@ -98,6 +98,15 @@ struct FloatingToolPill: View {
     /// old behaviour — the slot is empty until there is something to review.
     var inHandle: InHandle? = nil
 
+    /// THE STREAM SURFACE'S CONSOLIDATED CHROME (§15.2 / #494). nil on every camera / Light Table mount — when
+    /// nil this pill behaves EXACTLY as before (the toggle/action/nav path below). When NON-nil, the pill renders
+    /// the Stream's controls instead — a compact bar (Inbound|Outbound direction + the tool button) plus a
+    /// tap-to-open card holding the direction, the per-Click display filters (with a "+N" overflow), the
+    /// Feed/5-min/30-min/Day zoom, and the selected-photo Download / Retract arm-confirm actions — reusing the
+    /// SAME free-float / drag / clamp / persist geometry and capsule chrome. This is the locked decision that the
+    /// Stream has no top app bar and no bottom action bar; all of its chrome lives in this one floating pill.
+    var streamChrome: StreamPillChrome? = nil
+
     /// THE DRILL-OUT HANDLE (Light Table surfaces, part 3). nil on the viewfinder (which drills in, above). When
     /// present the bar's leading slot is the single back handle + a four-dot depth breadcrumb. A SINGLE press
     /// runs `onSingle` (the host's per-surface route: close the table / loupe-to-strip / loupe-zoom-to-fit); a
@@ -171,6 +180,7 @@ struct FloatingToolPill: View {
     private let breadcrumbDot: CGFloat = 5    // one depth-breadcrumb dot
     private let breadcrumbGap: CGFloat = 4    // spacing between breadcrumb dots
     private let undoChipSize: CGFloat = 34    // the temporary undo chip (matches a toggle chip)
+    private let streamDirectionWidth: CGFloat = 92  // the compact Inbound|Outbound segment on the Stream bar
 
     // MARK: drag + card state
 
@@ -231,6 +241,13 @@ struct FloatingToolPill: View {
     /// than baking a fixed leading spacer into each optional term — the order of optional segments (and which one
     /// happens to be first) then can't drift the total. The tool button is the one always-present child.
     private var barSize: CGSize {
+        // STREAM bar (additive): a compact capsule — the Inbound|Outbound segment + the tool button + the grip.
+        // Everything else (filters / zoom / Download / Retract) lives in the tap-to-open card, so the bar stays
+        // narrow enough for portrait. Reuses the same grip + tool-button + tuck math as the toggle bar.
+        if streamChrome != nil {
+            let capsuleW = hPad + streamDirectionWidth + barSpacing + toolButtonSize + cornerTuck
+            return CGSize(width: capsuleW + gripGap + gripReach, height: barHeight)
+        }
         let n = CGFloat(toggleTools.count)
         // The toggle chips are ONE laid-out child each (the divider/undo/nav sit beside the run as peers), so
         // their internal gaps are counted in the child-gap sum below — here we take just their bare widths.
@@ -269,13 +286,101 @@ struct FloatingToolPill: View {
     }
 
     var body: some View {
-        // RENDER GATE: a surface with NO tools AND no nav cluster shows nothing. The nav cluster is enough on
-        // its own to mount the bar (the viewfinder's entry handle lives here even when the mic is the only tool,
-        // and a future toolless surface could still need the drill-out), so the gate is "tools AND nav empty".
-        if tools.isEmpty && !showsNavCluster {
+        // STREAM path (additive): when the surface vends `streamChrome`, render the Stream's consolidated pill
+        // instead of the toggle/action path. The float / drag / clamp / persist machinery below is shared (it
+        // only depends on `barSize`, which already branches for the stream bar).
+        if streamChrome != nil {
+            streamBarBody
+        } else if tools.isEmpty && !showsNavCluster {
+            // RENDER GATE: a surface with NO tools AND no nav cluster shows nothing. The nav cluster is enough on
+            // its own to mount the bar (the viewfinder's entry handle lives here even when the mic is the only
+            // tool, and a future toolless surface could still need the drill-out), so the gate is "tools AND nav
+            // empty".
             EmptyView()
         } else {
             barBody
+        }
+    }
+
+    // MARK: the STREAM bar + card (additive — only mounted when `streamChrome` is set)
+
+    /// The Stream pill body — mirrors `barBody`: the compact bar at the resting centre (drag + persist reused),
+    /// stepping aside when the card is open, and the `StreamPillCard` rising from the bottom on a tool-button tap.
+    private var streamBarBody: some View {
+        ZStack {
+            streamToolbarBar
+                .position(restingCentre)
+                .opacity(cardOpen ? 0 : 1)
+                .allowsHitTesting(!cardOpen)
+
+            if cardOpen, let chrome = streamChrome {
+                StreamPillCard(
+                    chrome: chrome,
+                    glyphRotation: glyphRotation,
+                    bottomInset: cardBottomInset,
+                    armedActionID: armedActionID,
+                    armProgress: armProgress,
+                    reduceMotion: reduceMotion,
+                    onSetOutbound: { chrome.setOutbound($0) },
+                    onToggleClick: { chrome.toggleClick($0) },
+                    onSetZoom: { chrome.setZoom($0) },
+                    onDownloadTap: { handleStreamAction(id: Self.streamDownloadID, enabled: chrome.canDownload, fire: chrome.onDownload) },
+                    onRetractTap: { handleStreamAction(id: Self.streamRetractID, enabled: chrome.canRetract, fire: chrome.onRetract) },
+                    onDismiss: { closeCard() }
+                )
+            }
+        }
+        .animation(.spring(response: 0.32, dampingFraction: 0.86), value: cardOpen)
+    }
+
+    static let streamDownloadID = "stream.download"
+    static let streamRetractID = "stream.retract"
+
+    /// The Stream bar capsule — the Inbound|Outbound segment + the tool button, the grip outside. Mirrors
+    /// `toolbarBar`'s capsule + grip composition (same paddings, background, drag attach), so the stream pill
+    /// looks and drags exactly like the camera / Light Table pill.
+    private var streamToolbarBar: some View {
+        HStack(spacing: gripGap) {
+            HStack(spacing: barSpacing) {
+                if let chrome = streamChrome {
+                    StreamDirectionSegment(isOutbound: chrome.isOutbound,
+                                           width: streamDirectionWidth,
+                                           height: toggleChip,
+                                           glyphRotation: glyphRotation) { wantsOutbound in
+                        Haptics.tap()
+                        chrome.setOutbound(wantsOutbound)
+                    }
+                }
+                toolButton
+            }
+            .padding(.leading, hPad)
+            .padding(.trailing, cornerTuck)
+            .frame(height: barHeight)
+            .background(
+                Capsule()
+                    .fill(.black.opacity(0.62))
+                    .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+            )
+
+            dragGrip
+        }
+        .fixedSize()
+    }
+
+    /// A Stream card ACTION tap (Download / Retract) — the SAME arm-confirm gate the toggle/action card uses,
+    /// keyed by a stream id so it shares the pill's single-arm state (`armedActionID` + the countdown ring).
+    private func handleStreamAction(id: String, enabled: Bool, fire: @escaping () -> Void) {
+        let isThisArmed = (armedActionID == id)
+        switch ActionGate.tap(isArmed: isThisArmed, isEnabled: enabled) {
+        case .ignore:
+            return
+        case .arm:
+            armID(id)
+        case .fire:
+            disarm()
+            Haptics.shutter()
+            fire()
+            closeCard()
         }
     }
 
@@ -486,11 +591,15 @@ struct FloatingToolPill: View {
         }
     }
 
-    /// ARM an action: the single armed tile, a light haptic, the ring races a ~3s countdown. Under reduce-motion
-    /// the ring is pinned FULL (static). The window elapsing auto-DISARMS — it fires nothing.
-    private func arm(_ tool: PillTool) {
+    /// ARM an action by tool. Thin wrapper over `armID` so the toggle/action card and the stream card share one
+    /// countdown + single-arm state.
+    private func arm(_ tool: PillTool) { armID(tool.id) }
+
+    /// ARM an action by id: the single armed tile, a light haptic, the ring races a ~3s countdown. Under
+    /// reduce-motion the ring is pinned FULL (static). The window elapsing auto-DISARMS — it fires nothing.
+    private func armID(_ id: String) {
         disarm()
-        armedActionID = tool.id
+        armedActionID = id
         Haptics.tap()
         if reduceMotion {
             armProgress = 1
@@ -579,15 +688,17 @@ private struct InHandleView: View {
                 }
 
                 // THE INLINE COUNT (part 2) — baked into the disc, NOT the corner-offset badge the corner pill
-                // wore. A small dark pill hugging the disc's bottom edge; text stays upright (labels don't rotate).
-                if handle.count > 0 {
-                    Text("\(handle.count)").monospacedDigit()
-                        .font(.system(size: size * 0.3, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 4).padding(.vertical, 1)
-                        .background(Color.black.opacity(0.72), in: Capsule())
-                        .offset(y: size * 0.32)
-                }
+                // wore. White-on-red via the SHARED CountBadge (#362b): the platform "waiting on you"
+                // convention, the one sanctioned non-monochrome exception (actionable counts only). Pushed
+                // FURTHER SOUTH-WEST (item 4) so it rides mostly OUTSIDE the Light Table glyph instead of
+                // overlapping it — the earlier `.offset(y: size * 0.32)` parked it dead-bottom-centre over the
+                // negatives-stack icon, and `0.36` still grazed it. The bigger leading + downward offset lands
+                // the badge at the bottom-left corner of the disc, clear of the glyph, still inside the pill
+                // bounds. It stays UPRIGHT (OUTSIDE the `glyphRotation` group; build-56 rule: count labels don't
+                // counter-rotate, only glyphs spin), and CountBadge self-guards at <= 0 so it is hidden when
+                // there is nothing waiting.
+                CountBadge(count: handle.count)
+                    .offset(x: -size * 0.5, y: size * 0.5)
             }
             .frame(width: size, height: size)
         }

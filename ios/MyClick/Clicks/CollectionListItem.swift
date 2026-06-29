@@ -1,0 +1,146 @@
+import SwiftUI
+
+/// The shared **List-Item Pattern** behind every sub-collection on `ClickDetailView` (Recognised
+/// people, Members, Places, Pending members, Pending approvals). One reusable pair so the screen reads
+/// as ONE consistent pattern instead of five hand-rolled `Section`s:
+///
+///   * `CollectionRow` — the **call-site row (A)**: a leading icon, the plural entity name with its
+///     count in square brackets ("Places [3]") styled to stand out (the styled name IS the header — no
+///     separate `Section` header above it), the collection's one-line description INSIDE the row's card
+///     (not floating below), an optional rollup attention badge (the count of sub-items needing action),
+///     and a trailing chevron that drills into the subscreen.
+///   * `CollectionSubscreen` — the **subscreen scaffold (B)**: an app-bar title = the entity name (never
+///     repeated below the bar), an optional "Add …" action pinned to the TOP of the list, then the
+///     individual entity rows. No collection description here — it lives only at the call-site row.
+///
+/// Monochrome throughout (state via words + weight, never colour — house rule); the ONE sanctioned
+/// colour exception is the count/attention badge (`CountBadge`, white-on-red — Apple's notification
+/// convention). Both halves work in either orientation (plain `List` rows).
+///
+/// These are presentation scaffolds only: they own no model and run no actions. Each collection wires
+/// its own data + actions through them, so no behaviour moves into this file.
+
+// MARK: - A. The call-site collection row
+
+/// The call-site row for one sub-collection on `ClickDetailView`. Renders the styled "Name [count]"
+/// title (the header), the description inside the dark card, a rollup attention badge, and a chevron —
+/// and drills into `destination` on tap. The whole row is its own `Section` (no header) so the styled
+/// title carries the heading weight itself.
+struct CollectionRow<Destination: View>: View {
+    /// The SF Symbol for the leading icon.
+    let systemImage: String
+    /// The plural entity name, e.g. "Places", "Members", "Recognised people".
+    let pluralName: String
+    /// The number of items in the collection — shown in square brackets after the name. `nil` while the
+    /// count is still loading (the brackets are omitted rather than showing a misleading "[0]").
+    let count: Int?
+    /// The collection's one-line description, shown inside the row's card under the title.
+    let description: String
+    /// The rollup attention count — how many sub-items need action. `0` shows no badge (the badge view
+    /// renders nothing for a non-positive count).
+    var attentionCount: Int = 0
+    /// The subscreen this row drills into.
+    @ViewBuilder var destination: () -> Destination
+
+    var body: some View {
+        Section {
+            NavigationLink {
+                destination()
+            } label: {
+                HStack(spacing: 12) {
+                    // Leading drill-in icon = the app's BLUE action accent (`Color.accentColor`, the same
+                    // system blue the "Add …" buttons use): tapping the row drills in, so the icon is an
+                    // ACTION affordance, not data (house rule: blue = actions, white = data). It previously
+                    // rendered `.secondary` (muted grey/white), reading as data.
+                    Image(systemName: systemImage)
+                        .font(.body)
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 24)
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 6) {
+                            // The styled name IS the header — title weight, so it stands out without a
+                            // separate Section header above the row.
+                            Text(titleWithCount)
+                                .font(.headline)
+                                .foregroundStyle(.primary)
+                            // The rollup attention badge: the count of sub-items in this collection that
+                            // need action. Nothing for 0 (CountBadge self-hides). The ONE sanctioned
+                            // colour in the otherwise-monochrome UI.
+                            CountBadge(count: attentionCount)
+                        }
+                        // The description sits INSIDE the card (under the title), not floating below the
+                        // row as a Section footer would.
+                        Text(description)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        // Each Section inside a `translucentCardList()` carries its own frosted plate (#456) so the
+        // card-transparency slider visibly fades it; applied centrally here so every call-site row gets it.
+        .cardSurface()
+    }
+
+    /// "Name [count]" — the count in square brackets when known, just the name while loading.
+    private var titleWithCount: String {
+        guard let count else { return pluralName }
+        return "\(pluralName) [\(count)]"
+    }
+}
+
+// MARK: - B. The subscreen scaffold
+
+/// The subscreen scaffold drilled into from a `CollectionRow`. A full-space grouped `List`: an optional
+/// "Add …" action at the TOP, then `content` (the collection's individual rows). The app-bar title is
+/// the entity name; it is NEVER repeated below the bar (no header inside the list). No collection
+/// description here — that lives only on the call-site row.
+///
+/// `addAction` is optional: an action-queue collection (Pending members / Pending approvals) passes
+/// `nil` and shows no add affordance. When present, the add row is a single blue `Label` button at the
+/// top (house rule: blue = actions; never-blank-forms — the action mints / opens, it is not a form).
+struct CollectionSubscreen<Content: View>: View {
+    /// The app-bar title — the entity name.
+    let title: String
+    /// The "Add …" affordance pinned to the top, or `nil` for an action-queue with no add.
+    var addLabel: String? = nil
+    var addSystemImage: String = "plus"
+    var addAction: (() -> Void)? = nil
+    /// True while an add is in flight, to disable the affordance (one at a time).
+    var addDisabled: Bool = false
+    /// The collection's individual entity rows.
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        List {
+            // ADD-AT-TOP (never the bottom): a single blue button. Shown only when an add action exists.
+            if let addLabel, let addAction {
+                Button {
+                    addAction()
+                } label: {
+                    Label(addLabel, systemImage: addSystemImage)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.borderless)
+                .disabled(addDisabled)
+                .padding(.vertical, 2)
+            }
+            content()
+        }
+        .translucentCardList()
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+// MARK: - Per-item attention badge (subscreen rows)
+
+/// The per-item attention badge for a subscreen row — usually "1" (this item needs action). A thin
+/// alias over the shared `CountBadge` so call sites read intent ("this row needs you") rather than
+/// "render a count". Self-hides for a non-positive count, exactly like `CountBadge`.
+struct ItemAttentionBadge: View {
+    var count: Int = 1
+    var body: some View { CountBadge(count: count) }
+}

@@ -50,7 +50,11 @@ final class PendingMembersModel: ObservableObject {
     /// button), or `nil` when no admit is in flight. One at a time keeps the crypto ordering
     /// simple and the UI honest.
     @Published private(set) var admitting: UUID?
-    /// A failed admit fails loud here — surfaced as an alert by the view, cleared on dismiss.
+    /// The account currently being rejected (its row shows a spinner + disables its buttons), or
+    /// `nil` when no reject is in flight. Tracked separately from `admitting` so a row knows which
+    /// of its two actions is running; only one action runs at a time across the whole queue.
+    @Published private(set) var rejecting: UUID?
+    /// A failed admit OR reject fails loud here — surfaced as an alert by the view, cleared on dismiss.
     @Published var admitFailure: String?
     /// Decrypted pending-member display names per account id, filled by `resolveNames()` after a
     /// load. An account absent here has no resolvable name (fail-closed — a different admin than the
@@ -110,6 +114,13 @@ final class PendingMembersModel: ObservableObject {
         resolvedNames[accountID]
     }
 
+    /// How many accounts are waiting to join — the call-site row's `[count]` AND its attention badge (a
+    /// pending member is an action the admin owes). `0` while loading / failed (the row is hidden anyway).
+    var count: Int {
+        if case .loaded(let rows) = state { return rows.count }
+        return 0
+    }
+
     /// Admit a pending member — **distribute the group key, then flip the membership active**
     /// (PROTOCOL.md §6.2), in exactly that order. The distribution gives the new member the
     /// Click's current group key; only on its success do we call `admit_member`. If the
@@ -118,7 +129,7 @@ final class PendingMembersModel: ObservableObject {
     /// full success the row is dropped from the list locally and a fresh reload is left to the
     /// caller's `onChange` if it wants the authoritative count.
     func admit(_ accountID: UUID) async {
-        guard admitting == nil else { return }   // one admit at a time
+        guard admitting == nil, rejecting == nil else { return }   // one action at a time
         admitting = accountID
         defer { admitting = nil }
         do {
@@ -139,6 +150,27 @@ final class PendingMembersModel: ObservableObject {
             // distribute-failed and admit-failed cases land here identically: in both, the
             // member is still pending, so the admin can retry.
             admitFailure = "Couldn't admit this member right now. They're still waiting — try again in a moment."
+        }
+    }
+
+    /// Reject a pending member — turn the join request down. No crypto is involved (we're NOT handing
+    /// out the group key); `remove_member` (admin-gated) drops the not-yet-active membership, so the
+    /// account simply stops waiting. On success the row leaves the queue locally; fail-loud otherwise,
+    /// leaving the member pending so the admin can retry.
+    func reject(_ accountID: UUID) async {
+        guard admitting == nil, rejecting == nil else { return }   // one action at a time
+        rejecting = accountID
+        defer { rejecting = nil }
+        do {
+            try await api.removeMember(clickID: clickID, accountID: accountID)
+            if case .loaded(var rows) = state {
+                rows.removeAll { $0.accountID == accountID }
+                state = .loaded(rows)
+            }
+            resolvedNames[accountID] = nil   // drop the resolved name too; the row is gone
+            Haptics.tap()
+        } catch {
+            admitFailure = "Couldn't turn down this request right now. They're still waiting — try again in a moment."
         }
     }
 }

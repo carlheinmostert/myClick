@@ -34,6 +34,19 @@ protocol KeyDistributionApi {
     func fetchRosterCiphertext(clickID: UUID) async throws -> [RosterCiphertextRow]
     func fetchAccountPubkey(accountID: UUID) async throws -> String?
 
+    /// Escrow the caller's OWN group-key vault wrap for one version (migration 0054, ADR-0019
+    /// Option B): the group key sealed under the account's iCloud-escrowed vault key, base64. Admin-
+    /// gated on the resolved Click. Idempotent on (account, version). This is the durability write —
+    /// it lets the group key survive identity-key loss (reinstall / sign-out), so a peer Click the
+    /// account administers keeps recognising after a fresh identity key is minted.
+    func putGroupKeyVaultWrap(groupKeyVersionID: UUID, wrappedGroupKey: String) async throws
+
+    /// Read back the caller's OWN group-key vault wraps for a Click, all versions (migration 0054,
+    /// ADR-0019 Option B). Member-gated. The recovery seam: on identity-key loss the client unseals
+    /// each wrap with the recovered vault key and re-wraps the group key under the fresh identity key
+    /// via `distribute_group_key`. Opaque base64.
+    func fetchMyGroupKeyVaultWraps(clickID: UUID) async throws -> [GroupKeyVaultWrapRow]
+
     /// Fetch the admin device's pre-rotation re-seal inputs (migration 0031, PROTOCOL.md §9.6):
     /// the Click name ciphertext + each active member's account_id, identity public key, and
     /// member-name ciphertext/version, all opaque base64. Admin-gated. The admin re-seals every
@@ -44,6 +57,12 @@ protocol KeyDistributionApi {
     /// (migration 0029). The home-Click-independent recovery seam: the vault key always opens this
     /// wrap, so a stale/duplicate home Click can't block a name/age-band re-seal. Guardian-gated.
     func fetchMyPersonVaultWrap(personID: UUID) async throws -> String?
+
+    /// List the (person, Click) exposure rows for the caller's OWN people (`list_my_people_click_exposure`,
+    /// migration 0019, is_guardian-gated; excludes family Clicks). The Storage Port keeps only the opaque
+    /// ids for the content-key re-wrap (issue #496/#507); the rest of each row is app-domain PII the port
+    /// never traffics in. Adding it to family-6 lets the port enumerate a person's Clicks server-side.
+    func listMyPeopleClickExposure() async throws -> [PersonClickExposureRow]
 }
 
 /// `ApiClient` already implements every one of these — this just names the conformance so

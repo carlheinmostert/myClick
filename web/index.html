@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>myClick</title>
+  <meta name="description" content="A camera for parents and schools that keeps your people and quietly obscures everyone else's children. On-device, end-to-end encrypted." />
+  <meta name="robots" content="noindex" />
+  <style>
+    :root {
+      --bg: #ffffff;
+      --fg: #111111;
+      --muted: #6b6b6b;
+      --line: #e6e6e6;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b0b0c;
+        --fg: #f4f4f5;
+        --muted: #9a9a9f;
+        --line: #232326;
+      }
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 32px;
+    }
+    main {
+      max-width: 32rem;
+      text-align: center;
+    }
+    .wordmark {
+      font-size: clamp(2.5rem, 9vw, 4rem);
+      font-weight: 600;
+      letter-spacing: -0.02em;
+      margin: 0;
+      line-height: 1;
+    }
+    .wordmark b { font-weight: 700; }
+    .lead {
+      margin: 1.5rem auto 0;
+      font-size: clamp(1rem, 3.5vw, 1.125rem);
+      line-height: 1.6;
+      color: var(--muted);
+      max-width: 28rem;
+    }
+    .status {
+      margin-top: 2.5rem;
+      padding-top: 1.5rem;
+      border-top: 1px solid var(--line);
+      font-size: 0.875rem;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1 class="wordmark">my<b>Click</b></h1>
+    <p class="lead">A camera for parents and schools that keeps your people in the photo and quietly obscures everyone else's children. On-device, end-to-end encrypted.</p>
+    <p class="status">Coming soon</p>
+  </main>
+</body>
+</html>

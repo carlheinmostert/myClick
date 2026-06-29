@@ -83,6 +83,16 @@ final class MockKeyDistributionApi: KeyDistributionApi {
 
     func fetchMyGroupKeyWraps(clickID: UUID) async throws -> [GroupKeyWrapRow] { groupKeyRows }
     func fetchRosterCiphertext(clickID: UUID) async throws -> [RosterCiphertextRow] { rosterRows }
+
+    /// Group-key vault escrow (migration 0054, ADR-0019 Option B). Record-only: the durability
+    /// write is captured so the adapter's port-translation can be asserted; the recovery read is
+    /// canned. Default `nil` reader leaves suites that don't exercise escrow untouched.
+    private(set) var groupKeyVaultWraps: [(groupKeyVersionID: UUID, wrappedGroupKeyBase64: String)] = []
+    var groupKeyVaultWrapRows: [GroupKeyVaultWrapRow] = []
+    func putGroupKeyVaultWrap(groupKeyVersionID: UUID, wrappedGroupKey: String) async throws {
+        groupKeyVaultWraps.append((groupKeyVersionID, wrappedGroupKey))
+    }
+    func fetchMyGroupKeyVaultWraps(clickID: UUID) async throws -> [GroupKeyVaultWrapRow] { groupKeyVaultWrapRows }
     func fetchAccountPubkey(accountID: UUID) async throws -> String? { pubkeys[accountID] }
     func fetchRotationReSealInputs(clickID: UUID) async throws -> [RotationReSealInputRow] { rotationReSealInputRows }
 
@@ -98,4 +108,9 @@ final class MockKeyDistributionApi: KeyDistributionApi {
             .last(where: { $0.wrappedUnder == .vaultKey })?
             .wrappedContentKeyBase64
     }
+
+    /// Canned exposure rows for `list_my_people_click_exposure` (migration 0019). Default empty so the
+    /// suites that never exercise the content-key re-wrap are unaffected; a re-wrap test seeds the rows.
+    var peopleClickExposureRows: [PersonClickExposureRow] = []
+    func listMyPeopleClickExposure() async throws -> [PersonClickExposureRow] { peopleClickExposureRows }
 }

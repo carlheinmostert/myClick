@@ -1,5 +1,6 @@
 import Foundation
 import os
+import Supabase
 
 /// Auth/provisioning diagnostics: one shared logger and the single mapping from a raw
 /// thrown error to a short, public-facing message.
@@ -26,14 +27,14 @@ enum AuthDiagnostics {
 
     /// Which user action produced the error, so the public message fits the context.
     enum Context {
-        /// Email + password sign-in, magic-link send, or the magic-link callback exchange.
+        /// Passkey sign-in, magic-link send, or the magic-link callback exchange.
         case signIn
-        /// Email + password account creation.
+        /// Account creation (e.g. a first magic-link bootstrap that mints the account).
         case createAccount
         /// The Slice-0 account provisioning step (mint keys + `create_account`).
         case provisioning
-        /// Setting / changing the password for the signed-in account.
-        case setPassword
+        /// Registering a passkey for the signed-in account (spec §5.2).
+        case registerPasskey
         /// Signing out.
         case signOut
 
@@ -47,8 +48,8 @@ enum AuthDiagnostics {
                 return "Couldn't create your account — please try again."
             case .provisioning:
                 return "Couldn't set up your account — check your connection and try again."
-            case .setPassword:
-                return "Couldn't save your password — please try again."
+            case .registerPasskey:
+                return "Couldn't set up your passkey — please try again."
             case .signOut:
                 return "Couldn't sign out — please try again."
             }

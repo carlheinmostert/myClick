@@ -39,7 +39,14 @@ struct RosterExposureRig: View {
                 }
                 .environmentObject(settings)
                 .environmentObject(session)
-                .tint(.white)
+                // RosterListView now reads `@EnvironmentObject RosterAuthority` (the delete routes through
+                // it). Wrap the rig's own throwaway store in an authority so the screen mounts; the rig
+                // never deletes, so the server seam stays unused.
+                .environmentObject(model.authority(over: store))
+                // NO root `.tint(.white)` here: it would draw RosterListView's plain List buttons (e.g.
+                // "Enroll a Person") white-on-white — the exact app-wide empty-card regression the
+                // production fix removed from the NavigationStack root. The rig mirrors production: the
+                // white chrome tint is scoped to the viewfinder chip cluster, which this rig doesn't mount.
             } else {
                 Color(.systemBackground).ignoresSafeArea()
                     .overlay(Text("seeding…").foregroundStyle(.secondary))
@@ -103,6 +110,22 @@ private final class RosterExposureRigModel: ObservableObject {
         }
     }
 
+    /// A `RosterAuthority` over the rig's throwaway store, cached so the same instance is handed to the
+    /// environment on every body re-eval (a new one each time would thrash `@EnvironmentObject`). The
+    /// server seams are no-ops: the rig never signs in, never rehydrates, and never deletes, so the
+    /// authority just republishes the seeded store.
+    private var cachedAuthority: RosterAuthority?
+    func authority(over store: RosterStore) -> RosterAuthority {
+        if let cachedAuthority { return cachedAuthority }
+        let authority = RosterAuthority(
+            store: store,
+            tombstone: DeletionTombstone(fileURL: FileManager.default.temporaryDirectory
+                .appendingPathComponent("roster-exposure-rig-tombstone-\(UUID().uuidString).json")),
+            deleteApi: NoopDeletionApi())
+        cachedAuthority = authority
+        return authority
+    }
+
     /// One seeded capture: a real 512-d embedding (a single non-zero so the L2 norm is well-defined).
     /// `try!` is honest here — `values` is a statically-built 512-element array, so the dimension
     /// check can never fail; this is a dev-only seeding rig.
@@ -125,5 +148,10 @@ private final class SeededExposureApi: PeopleExposureReadApi, @unchecked Sendabl
 /// The placeholder before seeding completes (returns nothing).
 private final class EmptyExposureApi: PeopleExposureReadApi, @unchecked Sendable {
     func listMyPeopleClickExposure() async throws -> [PersonClickExposureRow] { [] }
+}
+
+/// A no-op server purge for the rig (the rig never deletes; this just keeps it off `Backend.api`).
+private final class NoopDeletionApi: PersonDeletionApi, @unchecked Sendable {
+    func deletePerson(personID: UUID) async throws {}
 }
 #endif

@@ -19,6 +19,7 @@ enum PillSurface: String, CaseIterable {
     case table          // Light Table strip (zoomed-out; `inspecting == nil`)
     case loupeAtFit     // loupe, photo at fit (`zoom <= fitZoom`)
     case loupeZoomed    // loupe, photo zoomed in (`zoom > fitZoom`)
+    case stream         // the Stream feed — its consolidated chrome rides the same FloatingToolPill (§15.2)
 
     /// Pure derivation of the Light Table surface from the host's live state. Not inspecting -> the strip;
     /// inspecting at/under fit -> the loupe-at-fit surface; inspecting above fit -> the loupe-zoomed surface.
@@ -53,6 +54,7 @@ enum PillNavDepth: Int, CaseIterable {
         case .table:       return .table
         case .loupeAtFit:  return .photo
         case .loupeZoomed: return .zoom
+        case .stream:      return .camera   // the Stream pill carries no drill-ladder nav; depth is unused
         }
     }
 }
@@ -76,6 +78,7 @@ enum PillOutRoute: Equatable {
         case .table:       return .closeTable
         case .loupeAtFit:  return .loupeToStrip
         case .loupeZoomed: return .loupeZoomToFit
+        case .stream:      return .none     // the Stream pill carries no drill-out handle
         }
     }
 
@@ -174,12 +177,12 @@ enum PillFloat {
     }
 }
 
-/// The resting identity of the whole pill: a SLIDERS / adjustments glyph (monochrome, single-accent — no
+/// The resting identity of the whole pill: a TOOLS glyph (wrench + screwdriver — monochrome, single-accent — no
 /// multi-colour, the app UI is monochrome). Stable across surfaces; the per-tool glyphs only appear inside
 /// the TOOL CARD the pill now opens. The pill telegraphs "opens a panel" with a subtle chevron-up badge
 /// (`chevronGlyph`) layered over the identity — see `FloatingToolPill`.
 enum PillIdentity {
-    static let glyph = "slider.horizontal.3"
+    static let glyph = "wrench.and.screwdriver"
     /// The chevron badge telegraphing "tapping me opens the card". It points DOWN (AH2, Carl): the card rises
     /// from the BOTTOM of the screen, so the arrow points toward where the card lives, not away from it. A small
     /// SF Symbol on the tool button — monochrome, like everything else.
@@ -406,6 +409,49 @@ struct PillTool: Identifiable {
         let n = confirmCueCount?() ?? 0
         return "\(prefix)\(n)\(confirmCueSuffix ?? "")"
     }
+}
+
+/// THE STREAM SURFACE'S CONSOLIDATED CHROME (§15.2 / #494). When a `FloatingToolPill` is handed this, it
+/// renders the Stream's controls — the Inbound|Outbound direction, the per-Click display filters (overflowing
+/// to a "+N" affordance), the Feed/5-min/30-min/Day zoom, and the selected-photo Download / Retract actions —
+/// INSTEAD of the toggle/action `tools` set, reusing the SAME free-float / drag / clamp / persist geometry and
+/// capsule chrome the camera and Light Table pills use. This is the locked decision: the Stream has NO top app
+/// bar and NO bottom action bar; all chrome lives in this one floating pill.
+///
+/// It is a pure value type carrying closures into the live `StreamViewModel`, so the pill stays decoupled from
+/// the streaming types — everything is String / Int / Bool / closures, no `StreamZoom` / `ClickID` import. Every
+/// camera / Light Table call site leaves the pill's `streamChrome` nil and renders exactly as before.
+struct StreamPillChrome {
+    /// The current direction (true = Outbound — your own published photos; false = Inbound — what you receive).
+    var isOutbound: Bool
+    /// Set the direction (the model reloads the feed for that side).
+    var setOutbound: (Bool) -> Void
+
+    /// One per-Click display-filter chip. `on` = the Click's photos are shown; a tap toggles it. A PURE display
+    /// filter — it never changes what is received. `id` is the Click's opaque UUID string.
+    struct ClickChip: Identifiable, Equatable {
+        let id: String
+        let name: String
+        let on: Bool
+    }
+    var clicks: [ClickChip]
+    /// Toggle one Click's display filter by id.
+    var toggleClick: (String) -> Void
+
+    /// The zoom ladder labels in order (Feed / 5-min / 30-min / Day) and the current index; `setZoom` jumps to an
+    /// index. Labels + index so the pill needs no `StreamZoom` import.
+    var zoomLabels: [String]
+    var zoomIndex: Int
+    var setZoom: (Int) -> Void
+
+    /// The selected photo's short label ("<Click> · <time>"), or nil when nothing is selected.
+    var selectedLabel: String?
+    /// Whether Download can fire (a photo is selected). Download crosses the iCloud-leak boundary -> two-tap arm.
+    var canDownload: Bool
+    /// Whether Retract can fire (a selected OUTBOUND photo — you can only pull back your own publishes) -> two-tap.
+    var canRetract: Bool
+    var onDownload: () -> Void
+    var onRetract: () -> Void
 }
 
 /// Whether a single TAP may invoke a tool of this kind. The destructive guard, expressed purely: a tap can

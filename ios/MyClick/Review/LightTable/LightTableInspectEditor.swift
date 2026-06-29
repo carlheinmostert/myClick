@@ -101,6 +101,12 @@ struct LightTableInspectEditor: View {
     /// / rigs that don't wire them stay harmless.
     var onKeepCurrent: () -> Void = {}
     var onCutCurrent: () -> Void = {}
+    /// §13 — the Publish BAND RACK for the loupe ("one large photo" surface). The host passes the same
+    /// `PublishBandRack` it mounts on the strip, so the loupe shows the photo's destination bands along its
+    /// bottom edge. Optional + defaulted to an empty view so existing call sites (previews / the repro harness)
+    /// compile unchanged. At full zoom (pixel-peek) the loupe SUPPRESSES the decision swipe (§13 full-zoom rule),
+    /// so Publish there is via the bands / Action toolbar, never an accidental flick.
+    var bottomBandRack: () -> AnyView = { AnyView(EmptyView()) }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -384,6 +390,20 @@ struct LightTableInspectEditor: View {
                 // geo centre still maps to the physical screen centre); on the sim, where `geo.size == screen`, it is
                 // a no-op centre-in-itself.
                 trueGlass(screen: screen, region: region, geo: geo)
+
+                // §13 — the Publish band rack along the loupe's bottom edge (the "one large photo" surface).
+                // Only at fit: a band rack mounted under a pixel-peeked photo would crowd the pan; at full zoom
+                // the loupe suppresses the publish flick anyway (the bands stay reachable when zoomed out). It is
+                // inset by the threaded safe area so it clears the home indicator. DEVICE-ONLY-TRUTH: its overlap
+                // with the loupe's pan/zoom gesture lanes is first-pass and verified on device.
+                if zoom <= fitZoom + 0.001 {
+                    VStack {
+                        Spacer()
+                        bottomBandRack()
+                            .padding(.bottom, max(safeArea.bottom, 12))
+                    }
+                    .transition(.opacity)
+                }
             }
         }
         .ignoresSafeArea()

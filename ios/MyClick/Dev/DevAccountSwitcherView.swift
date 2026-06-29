@@ -37,6 +37,7 @@ struct DevAccountSwitcherView: View {
             } footer: {
                 Text("Each account here keeps its own Secure-Enclave identity key on this device, so switching genuinely changes the signed-in principal and its keys. The first account you signed in with keeps the original keys untouched.")
             }
+            .cardSurface()
 
             Section {
                 Button {
@@ -47,6 +48,7 @@ struct DevAccountSwitcherView: View {
             } footer: {
                 Text("Arms the next sign-in to be held as an additional account, then opens the sign-in flow. Sign in there as a different account; it comes back here as a new row.")
             }
+            .cardSurface()
 
             if let error = switcher.lastError {
                 Section {
@@ -54,8 +56,10 @@ struct DevAccountSwitcherView: View {
                         .font(.footnote)
                         .foregroundStyle(.red)
                 }
+                .cardSurface()
             }
         }
+        .translucentCardList()
         .navigationTitle("Accounts (dev)")
         .navigationBarTitleDisplayMode(.inline)
         .task { await switcher.adoptCurrentIfNeeded(session: session, viewfinder: viewfinder) }
@@ -77,13 +81,15 @@ struct DevAccountSwitcherView: View {
                     }
             }
         }
-        // Finish an add-account that completed via the PASSWORD path inside the sign-in sheet.
+        // Finish an add-account whose session landed INSIDE the sign-in sheet (i.e. without
+        // routing through `MyClickApp.onOpenURL`).
         //
-        // The magic-link path finishes in `MyClickApp.onOpenURL` (it consumes the same one-shot
-        // pending flag). But password sign-in lands a session entirely inside `SignInView` without
-        // touching onOpenURL, so we catch the new account id appearing here and finish the add. The
-        // flag is one-shot and consumed atomically, so exactly ONE of the two paths ever runs — the
-        // other sees `false` and no-ops.
+        // The magic-link path normally finishes in `onOpenURL` (it consumes the same one-shot
+        // pending flag when the OS reopens the app on the callback URL). This `onChange` is the
+        // belt-and-braces seam for any sign-in that publishes a new `session.accountID` without an
+        // onOpenURL callback (a passkey add-account in a future slice, or a callback that lands
+        // while the sheet is up). The flag is one-shot and consumed atomically, so exactly ONE of
+        // the two seams ever runs the add — the other sees `false` and no-ops.
         .onChange(of: session.accountID) { _, newID in
             guard newID != nil, switcher.consumePendingAddAccount() else { return }
             Task {

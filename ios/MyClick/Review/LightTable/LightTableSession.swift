@@ -306,6 +306,25 @@ final class LightTableSession: ObservableObject {
         clampIndex()
     }
 
+    /// §13 My Photos band — save ONE frame's obscured render to Apple Photos (the leak boundary; the rename
+    /// of the old develop-to-Photos action). Unlike `develop`, the frame STAYS on the table (you may also
+    /// Publish it into a Click). Returns true on a successful save, false on any failure (fail-loud via the
+    /// returned bool; the caller surfaces the loud caption). The provenance stamp is written on-device.
+    func saveToMyPhotos(_ id: UUID, using saver: PhotoSaving) async -> Bool {
+        do {
+            try await store.saveOneToPhotos(id, using: saver)
+            return true
+        } catch {
+            lastError = "Couldn't save that photo to My Photos. Nothing was written."
+            print("[LightTable] My Photos save failed for \(id): \(error)")
+            return false
+        }
+    }
+
+    /// The small thumbnail for a frame (for the flowing-river glyph render — the obscured pixels, never the
+    /// raw original). nil if the frame is gone.
+    func thumbnail(of id: UUID) -> CGImage? { frames.first(where: { $0.id == id })?.thumbnail }
+
     /// The original, for entering inspect / face-fix on a persisted frame.
     func original(of id: UUID) throws -> CGImage { try store.decryptOriginal(id) }
 

@@ -29,11 +29,27 @@ struct LightTableFrame: Identifiable {
     /// The persistent STRIP ORDER (issue #153 item 2). The session sorts the strip by this and a take-back
     /// splice rewrites it (in memory here + on disk via the store) so the curated order survives a reopen.
     var displayOrder: Double
+    /// The opaque Click ids that gave this capture its recognition context (ADR-0014 provenance set), surfaced
+    /// from the pocket sidecar. The Publish band rack offers exactly these Clicks as Publish targets (plus the
+    /// My Photos band) — the "publish only to a contributing Click, never auto-fan" rule (streaming §13.1).
+    /// Empty for a legacy or a zero-Click (solo / Normal-Mode) capture: only My Photos is then a valid target.
+    var contributingClickIDs: [UUID]
 
     init(_ item: PocketItem) {
         id = item.id; thumbnail = item.thumbnail; render = nil; state = item.state
         createdAt = item.createdAt; faces = item.faces; displayOrder = item.displayOrder
+        contributingClickIDs = item.clickRefs ?? []
     }
+
+    #if DEBUG
+    /// DEV-ONLY memberwise init for the camera-less sim rigs (e.g. `-TeleportSimDemo`), which need a frame with
+    /// a known thumbnail + contributing Clicks WITHOUT a backing `PocketItem`. Never used by production.
+    init(id: UUID, thumbnail: CGImage, contributingClickIDs: [UUID], faces: [FaceRecord] = []) {
+        self.id = id; self.thumbnail = thumbnail; self.render = nil; self.state = .undecided
+        self.createdAt = Date(); self.faces = faces; self.displayOrder = 0
+        self.contributingClickIDs = contributingClickIDs
+    }
+    #endif
 
     /// The image to DISPLAY for this frame: the hydrated full render if it is in-window, else the always-held
     /// thumbnail as a placeholder. Never the raw original (privacy / fail-closed). Coordinate math must NOT use
@@ -58,7 +74,12 @@ enum FaceBridge {
                    shape: f.shape == .ellipse ? "ellipse" : "rect",
                    // Persist the captured name only for a recognised match; nil keeps a stranger/manual blur
                    // nameless (and a legacy sidecar decodes to nil all the same). AH27.
-                   name: (f.isMatch && !f.name.isEmpty) ? f.name : nil)
+                   name: (f.isMatch && !f.name.isEmpty) ? f.name : nil,
+                   // Persist the REAL server person id only for a recognised match — the key the publish/
+                   // distribute path resolves each child's per-Click sharing consent under. nil for a stranger/
+                   // manual blur (so the shared-copy masker leaves it obscured, fail-closed); a re-blurred face
+                   // already had its id cleared by `setHidden`, so `isMatch` is false here too.
+                   personID: f.isMatch ? f.personID : nil)
     }
     static func face(from r: FaceRecord) -> ReviewFace {
         ReviewFace(rect: r.rect, isMatch: r.isMatch, isHidden: r.isHidden,
@@ -69,6 +90,9 @@ enum FaceBridge {
                    name: r.name ?? "",
                    // Restore the persisted stable id; a legacy record with no id (nil) gets a fresh one HERE, so
                    // every face has a non-nil id from its first reopen and the placed-mask selection works (AH25).
-                   id: r.id ?? UUID())
+                   id: r.id ?? UUID(),
+                   // Restore the REAL server person id (legacy nil stays nil → an unidentified face the masker
+                   // leaves obscured, fail-closed). Separate from the review `id` restored just above.
+                   personID: r.personID)
     }
 }

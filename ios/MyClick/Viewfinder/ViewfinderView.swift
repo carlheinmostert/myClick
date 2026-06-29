@@ -51,6 +51,14 @@ struct ViewfinderView: View {
     /// re-runs `refreshAndProvision()` through it; reading it here also lets the People-route push the
     /// roster screen wired exactly like the People chip.
     @EnvironmentObject private var session: AuthSessionModel
+    /// The single roster publisher (Phase 1 RosterAuthority), injected at the app root over the whole nav
+    /// stack (the same instance `MyClickApp` constructs). Read here ONLY so the My Clicks hub `.sheet`
+    /// below can re-inject it on its content: a SwiftUI sheet drops the presenter's environment objects on
+    /// some iOS minors (the reason session/settings/liveFrameStore are re-injected there too), and the hub's
+    /// pushed `ClickDetailView` binds `@EnvironmentObject RosterAuthority` — so without this re-injection the
+    /// detail screen would crash ("No ObservableObject of type RosterAuthority found"). The viewfinder itself
+    /// reads recognition from `model.store`, not this — so the camera path is unaffected.
+    @EnvironmentObject private var roster: RosterAuthority
     /// App lifecycle, watched so the recognition roster re-decrypts on FOREGROUND (Slice 3 refresh
     /// trigger): a backgrounded app may have signed in, switched Click, or had its session refreshed
     /// elsewhere, so coming back to the foreground re-fetches the backend roster fail-closed.
@@ -67,11 +75,16 @@ struct ViewfinderView: View {
     /// Mirrors `model.cameraAccessDenied` into a presentation flag for the distinct permission-denied
     /// alert (#299), which offers an Open-Settings button the generic capture-failure alert lacks.
     @State private var showCameraAccessDenied = false
-    /// Whether the Clicks pill's dropdown panel is open (Clicks UX wave 2). The pill is a single tap that
-    /// toggles this; the panel is an anchored overlay (not a system `.popover`, whose default chrome fights
-    /// the dark camera UI) showing the contributing Clicks read-only + the entry to full management. Closed
-    /// on launch and whenever the Light Table comes up.
-    @State private var showClicksDropdown = false
+    /// Whether the My Clicks hub sheet is presented (item 19). The "My Clicks" button is a single tap that
+    /// flips this; the hub is a full sheet (titled "My Clicks", + Add a Click in the title bar) that REPLACES
+    /// the old anchored dropdown, the standalone manage screen, and the separate Family button. Closed on
+    /// launch and whenever the Light Table comes up.
+    @State private var showHub = false
+
+    /// The server-blind owed-approval counts (drill-down notifications design §5). Drives the SUMMED badge
+    /// on the "My Clicks" button (the grand total across admin Clicks) and is handed to the hub so its
+    /// per-row badges read the SAME source. Loaded on appear + foreground (§8); the hub also reloads it.
+    @StateObject private var actionableCounts = ActionableCountsModel()
     // Placeholder affordance for the future "Clicks" feature (issue #71). The icon ships now to signal the
     // shared-face-data direction; tapping it just shows a "coming soon" note. No Clicks feature is built yet —
     // that is a separate, larger track. Moved here off the old system nav bar in Layer 1 (floating tool pill).
@@ -87,6 +100,13 @@ struct ViewfinderView: View {
     /// invisible (the reopen-blank regression that only an app restart cleared). The fresh identity
     /// guarantees `onAppear` → `playActivation()` re-warms it every time.
     @State private var lightTableOpenCount = 0
+
+    #if MYCLICK_DEVELOPER
+    /// The label of the orientation PROBE currently pinned by the on-viewfinder "Cycle preview orientation"
+    /// control (item 5). Mirrors the same probe Settings exposes; both drive `camera.cyclePreviewOrientationOverride()`,
+    /// so cycling from either surface advances the SAME override. Dev builds only.
+    @State private var orientationProbeLabel = "off (device orientation)"
+    #endif
 
     /// THE DEVICE-TRUE SAFE-AREA INSETS, captured at the viewfinder ROOT where they are still real (issue #153
     /// items 12 + 14 — the loupe-chrome-invisible / handle-misplaced device bug). The Light Table is presented
@@ -194,11 +214,6 @@ struct ViewfinderView: View {
         /// The People screen — RosterListView, which owns the ResponsibilityGate + enrol entry (the
         /// `.emptyRoster` card CTA).
         case people
-        /// The full Clicks management screen — ClicksListView. Driven from the Clicks pill's dropdown
-        /// "Manage all your Clicks" row: tapping it closes the dropdown and pushes this destination. The
-        /// row can't be a plain NavigationLink because it lives inside the anchored dropdown overlay (not
-        /// on the nav stack), so it routes through this shared `.navigationDestination(item:)` instead.
-        case clicks
     }
 
     /// THE SOFT-GATE CARD (Slice 4, Carl's locked choice for the DURABLE outcomes). A restrained, honest
@@ -262,16 +277,17 @@ struct ViewfinderView: View {
         ContributingClicksPresentation(model.contributingClicks)
     }
 
-    /// THE CLICKS PILL — the collapsed control in the floating nav cluster. It merges the two old surfaces
-    /// (the standalone report chip + the round Clicks nav chip) into one: a Clicks glyph + the contributing
-    /// COUNT + a thin divider + a chevron. Single tap toggles the dropdown (`showClicksDropdown`). Same
-    /// translucency / stroke as `navChip` so it reads as part of the cluster; monochrome (no hue — the
-    /// design law), flat (no gradient/shadow). The glyph + chevron counter-rotate by `model.glyphRotation`
-    /// so they stay upright as the device turns, exactly like the round chips.
+    /// THE MY CLICKS BUTTON — the collapsed control in the floating nav cluster (item 19). It REPLACES the
+    /// old contributing-Clicks dropdown pill AND the separate Family nav chip: a Clicks glyph + the live
+    /// contributing COUNT, a single tap PRESENTS THE HUB sheet (`showHub`). A summed owed-approvals BADGE
+    /// (the grand total across admin Clicks, §6.1) rides the top-trailing corner when there is owed work —
+    /// this is #362's social drill-down at the top level (button sum → per-Click → admit/approve). Same
+    /// translucency / stroke as `navChip`; monochrome (no hue — design law), flat. The glyph counter-rotates
+    /// by `model.glyphRotation` so it stays upright as the device turns.
     @ViewBuilder private var clicksPill: some View {
         let p = clicksPresentation
         Button {
-            withAnimation(.easeInOut(duration: 0.18)) { showClicksDropdown.toggle() }
+            showHub = true
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "person.line.dotted.person")
@@ -283,112 +299,49 @@ struct ViewfinderView: View {
                     // The 0-state reads MUTED, not alarming — it's the calm everyone-is-blurred state, not
                     // a failure. Any positive count is full white.
                     .foregroundStyle(p.isEmpty ? .white.opacity(0.45) : .white)
-                Rectangle()
-                    .fill(.white.opacity(0.30))
-                    .frame(width: 1, height: 14)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 11, weight: .semibold))
-                    // Points down when closed, flips up when open. Counter-rotated WITH the glyph so the
-                    // open/closed flip composes cleanly with the device-orientation upright correction.
-                    .rotationEffect(.degrees(showClicksDropdown ? 180 : 0) + model.glyphRotation)
             }
             .foregroundStyle(.white)
-            .padding(.horizontal, 11)
+            .padding(.horizontal, 12)
             .frame(height: 36)
             .background(.white.opacity(0.14), in: Capsule())
             .overlay(Capsule().stroke(.white.opacity(0.30), lineWidth: 1))
+            // THE SUMMED OWED-APPROVALS BADGE (#362, §6.1) — the grand total across admin Clicks, riding
+            // the top-trailing corner. It GUIDES (down into the hub), never auto-acts; it appears whenever
+            // there is owed work, clears only on resolution, and renders greyed/hollow when last-known-stale
+            // (offline, §9) so it never shows a false fresh zero. Absent when nothing is owed (and fresh).
+            .overlay(alignment: .topTrailing) { myClicksOwedBadge }
             .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(p.pillAccessibilityLabel)
-        .accessibilityHint("Shows which Clicks recognise people here, and opens Click management.")
+        .accessibilityLabel(myClicksAccessibilityLabel(p))
+        .accessibilityHint("Opens your Clicks — see who's recognised here, mute a Click, and handle anything waiting on you.")
     }
 
-    /// THE CLICKS DROPDOWN — the anchored panel the pill opens. Top to bottom: a header, one read-only row
-    /// per contributing Click (eye glyph + name) OR the honest empty line when none, a divider, the
-    /// "Manage all your Clicks" entry to the full ClicksListView, and a founder-voice footer. A custom
-    /// anchored overlay rather than a system `.popover` so it inherits the dark camera styling cleanly
-    /// (popover chrome is light and fights it). Per-Click mute is a deliberate later follow-up — the rows
-    /// are display-only here.
-    @ViewBuilder private var clicksDropdown: some View {
-        let p = clicksPresentation
-        VStack(alignment: .leading, spacing: 0) {
-            Text(p.header)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.7))
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-                .padding(.bottom, 8)
+    /// The summed owed-approvals badge for the My Clicks button (§6.1) — the grand total across every admin
+    /// Click. White disc with a dark count when fresh; a hollow/greyed disc when the count is last-known-
+    /// stale (offline, §9) so the user reads it as remembered, not fresh. Absent when nothing is owed (and
+    /// not stale). Counter-rotated so the number stays upright as the device turns.
+    @ViewBuilder private var myClicksOwedBadge: some View {
+        // White-on-red via the SHARED CountBadge (#362b) — the platform "waiting on you" convention, the one
+        // sanctioned non-monochrome exception (actionable counts only). CountBadge self-guards at <= 0, so the
+        // `if total > 0` is gone. Counter-rotation stays: the rotation + corner offset wrap OUTSIDE the badge
+        // so the digits stay upright as the device turns (the badge itself draws upright on its own).
+        CountBadge(count: actionableCounts.grandTotal, isStale: actionableCounts.isStale)
+            .rotationEffect(model.glyphRotation)
+            .offset(x: 6, y: -6)
+    }
 
-            if p.isEmpty {
-                // The everyone-gets-blurred state — legible and calm, never alarming. Still reaches the
-                // manage row below, so the user is never stranded.
-                Text(p.emptyStateLine)
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.6))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 10)
-            } else {
-                ForEach(p.clicks) { click in
-                    HStack(spacing: 10) {
-                        Image(systemName: "eye")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .frame(width: 18)
-                        Text(click.name)
-                            .font(.subheadline)
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 7)
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel("Recognising people from \(click.name)")
-                }
-                .padding(.bottom, 4)
-            }
-
-            Divider().overlay(.white.opacity(0.18)).padding(.horizontal, 14)
-
-            // The full-management entry. Inside an overlay (not the nav stack), so it can't be a plain
-            // NavigationLink — it closes the dropdown then drives the shared `.navigationDestination`.
-            Button {
-                showClicksDropdown = false
-                nudgeRoute = .clicks
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "person.2.badge.gearshape")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .frame(width: 18)
-                    Text(p.manageRowTitle)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.white)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.5))
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 11)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            Text(p.footer)
-                .font(.caption2)
-                .foregroundStyle(.white.opacity(0.55))
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 14)
-                .padding(.top, 2)
-                .padding(.bottom, 12)
+    /// VoiceOver label for the My Clicks button — folds the contributing count AND any owed total into one
+    /// spoken phrase so it reads the same facts the glyph + badge show.
+    private func myClicksAccessibilityLabel(_ p: ContributingClicksPresentation) -> String {
+        var phrase = "My Clicks. \(p.pillAccessibilityLabel)"
+        let owed = actionableCounts.grandTotal
+        if owed > 0 {
+            phrase += actionableCounts.isStale
+                ? " \(owed) waiting on you, last known."
+                : " \(owed) waiting on you."
         }
-        .frame(width: 250, alignment: .leading)
-        .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(.white.opacity(0.22), lineWidth: 1))
-        .accessibilityAddTraits(.isModal)
+        return phrase
     }
 
     /// Run the soft-gate card's CTA. `.signIn` / `.enrol` push the corresponding screen on the existing
@@ -469,31 +422,10 @@ struct ViewfinderView: View {
     /// review surface is up, exactly as the old nav bar was (via the same `showReview` toggle).
     @ViewBuilder private var navChips: some View {
         HStack(spacing: 10) {
-            NavigationLink {
-                RosterListView(
-                    store: model.store,
-                    // Production: the calibrated `Matcher.defaultThreshold` constant via RecognitionConfig.
-                    // Developer builds: the live Settings > Developer slider override, so enrolment-side
-                    // matching tracks the same value the camera uses. The override branch is compiled out
-                    // of release.
-                    pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
-                    // BUG 2: re-read promptly when the DEBUG switcher swaps the active account's roster.
-                    rosterGeneration: localRosterGenerationValue,
-                    // After an enrolment opt-in (Slice 3 refresh trigger): the dual-write has just opted the
-                    // person into the active Click, so re-decrypt the backend roster to pick them up. The
-                    // refresh is async now (it decrypts on-device); fire it off the main-actor closure.
-                    onChange: { Task { await model.refreshRoster() } }
-                )
-            } label: {
-                navChip("person.2")
-            }
-            .accessibilityLabel("Family")
-
-            // The CLICKS PILL (Clicks UX wave 2) — replaces the round Clicks nav chip AND the old
-            // standalone contributing-Clicks report chip. It shows the live contributing COUNT and opens a
-            // dropdown listing each contributing Click read-only, with "Manage all your Clicks" routing to
-            // the SAME ClicksListView the round chip used to push (now via the `.clicks` nav route below,
-            // since the manage row lives inside an overlay, not on the nav stack).
+            // THE MY CLICKS BUTTON (item 19) — replaces the contributing-Clicks dropdown pill AND the
+            // separate Family nav chip. It shows the live contributing COUNT + a summed owed-approvals
+            // badge, and a tap presents the My Clicks HUB sheet (the family row inside the hub now opens
+            // the enrol/roster screen the old Family chip used to push).
             clicksPill
 
             NavigationLink {
@@ -591,6 +523,14 @@ struct ViewfinderView: View {
         // `.animation(value:)` stays keyed on the raw `model.rosterOutcome`.
         let nudge = ViewfinderModel.nudge(for: model.rosterOutcome)
         return ZStack {
+            // SOLID BLACK LETTERBOX BARS. The #216 "translucent viewfinder" frosted backdrop
+            // (FrostedViewfinderBackdrop, treatment .viewfinder) was REVERTED here: on iPhone 17 Pro /
+            // iOS 26.5.1 it `.scaledToFill()`-overflowed the back layer and INFLATED the device-size capture
+            // below (~45%, the documented Light-Table loupe width-inflation), shifting the whole viewfinder
+            // coordinate system — the preview lost its 4:3 letterbox, the camera-select button fell off the
+            // left edge, and the right-edge chrome ran off the right. Restoring the plain black back layer
+            // keeps the device-size capture honest. Re-doing #216's frosted bars WITHOUT inflating the layout
+            // (constrain + clip the backdrop) is a separate follow-up.
             Color.black.ignoresSafeArea()
                 // CAPTURE THE DEVICE-TRUE SAFE AREA + SIZE (issue #153 items 12 + 14 + 22). This backdrop
                 // `.ignoresSafeArea()`s, so a GeometryReader behind it spans the full glass and reports the REAL
@@ -602,9 +542,14 @@ struct ViewfinderView: View {
                 .background(
                     GeometryReader { proxy in
                         Color.clear
-                            .onAppear { deviceSafeArea = proxy.safeAreaInsets; deviceScreenSize = proxy.size }
-                            .onChange(of: proxy.safeAreaInsets) { _, new in deviceSafeArea = new }
-                            .onChange(of: proxy.size) { _, new in deviceScreenSize = new }
+                            .onAppear {
+                                deviceSafeArea = proxy.safeAreaInsets; deviceScreenSize = proxy.size
+                                // Mirror to the model so the ring's Light Table mount reads the SAME device-true
+                                // values (it can't measure its own without a camera-collapsing reader).
+                                model.deviceSafeArea = proxy.safeAreaInsets; model.deviceScreenSize = proxy.size
+                            }
+                            .onChange(of: proxy.safeAreaInsets) { _, new in deviceSafeArea = new; model.deviceSafeArea = new }
+                            .onChange(of: proxy.size) { _, new in deviceScreenSize = new; model.deviceScreenSize = new }
                     }
                     .ignoresSafeArea()
                 )
@@ -727,6 +672,37 @@ struct ViewfinderView: View {
                     .allowsHitTesting(false)
             }
         }
+        // ORIENTATION DIAGNOSIS HARNESS (item 5). The Settings toggle alone did nothing on the viewfinder — the
+        // body never mounted any UI for it (the only consumer was the `onAppear` call that toggles the camera's
+        // os_log). This overlay is the on-screen surface: it is gated on the `@ObservedObject settings`
+        // `showOrientationDiagnostics` flag, so flipping the toggle in Settings and returning to the viewfinder
+        // mounts/unmounts it LIVE (reactive, no relaunch). It shows the live readout the camera streams into
+        // `model.orientationDiagnostic` (angle · device · position · applied orientation · probe override),
+        // refreshed ~4x/sec on a pairing change, AND a "Cycle preview orientation" control that pins the LIVE
+        // preview through the four candidate orientations — the same probe Settings exposes, on the camera screen
+        // where the result is visible. Hit-testing is ENABLED (unlike the read-only cam line) so the button works;
+        // it rides below the cam line so the two never collide. Text is not counter-rotated (project rule).
+        .overlay(alignment: .topLeading) {
+            if settings.showOrientationDiagnostics {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(model.orientationDiagnostic.isEmpty ? "orient: waiting for frame…" : model.orientationDiagnostic)
+                        .font(.system(size: 11, weight: .regular, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .background(.black.opacity(0.4), in: Capsule())
+                    Button {
+                        orientationProbeLabel = model.camera.cyclePreviewOrientationOverride()
+                    } label: {
+                        Text("Cycle preview → \(orientationProbeLabel)")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(.black.opacity(0.55), in: Capsule())
+                    }
+                }
+                .padding(.leading, 14).padding(.top, 36)
+            }
+        }
         #endif
         // Async pipeline (issue #40): the immediate shutter BLINK. A full-bleed white flash that snaps
         // in and eases out the instant the shutter is pressed (`model.shutterFlash` bumps), so the press
@@ -762,6 +738,41 @@ struct ViewfinderView: View {
                         LightTableView(session: lightTable,
                                        liveFrame: model.displayImage,
                                        saver: PhotoLibrarySaver(),
+                                       // §13 Publish context — NOW LIVE (INV-3). The Light Table publishes
+                                       // through the real `SupabaseStreamRelayApiClient` (the same staging relay
+                                       // + device-side crypto the StreamingUIRig builds), so a downward flick
+                                       // actually seals the reviewed obscured copy, uploads its ciphertext (with
+                                       // REAL byte progress, INV-4), and lands `publish_stream_blob`. The on-device
+                                       // Click-name resolver is the SAME `contributingClicks` source the viewfinder
+                                       // chip + provenance report use (the relay never sees a name). The cleared
+                                       // subject set = the recognised-and-kept faces on the open table (the
+                                       // photographer's review already obscured anyone hidden; the shared copy then
+                                       // equals the reviewed copy) — the held interim until per-subject
+                                       // distribution consent lands. The My Photos band stays the real
+                                       // leak-boundary save. `-StreamingPublishMock` swaps in the in-memory mock
+                                       // for feel-only testing on the camera-less simulator.
+                                       publishContext: PublishContext.live(
+                                           contributingClicks: model.contributingClicks.map {
+                                               (clickID: $0.clickID, name: $0.name)
+                                           },
+                                           // LIVE name resolver (rename bug fix): read the CURRENT
+                                           // `contributingClicks` at call time, not a frozen snapshot. The
+                                           // camera re-decrypts the roster on every onAppear / scene-active
+                                           // refreshRoster(), so a Click renamed in settings shows its new
+                                           // name on the band with no relaunch. nil → not currently
+                                           // contributing (the context falls back to the id prefix).
+                                           liveClickName: { id in
+                                               model.contributingClicks.first(where: { $0.clickID == id })?.name
+                                           },
+                                           // #480 LIVE family filter (corrected, build 892): hide ONLY the
+                                           // family Click from publish destinations — the SAME signal the
+                                           // Clicks list uses to hide My Family. A peer/school Click ALWAYS
+                                           // shows, even single-member (My Photos still stands). Read the
+                                           // camera model's live `familyClickIDs` by id at render time.
+                                           liveFamilyClick: { id in
+                                               model.familyClickIDs.contains(id)
+                                           },
+                                           pocket: model.pocketStore),
                                        // The DEVICE-TRUE safe area + size captured at the viewfinder root (items
                                        // 12 + 14 + 22): the table's own GeometryReader reports zeros AND an
                                        // inflated width at this overlay depth on device, so the loupe must inset
@@ -800,42 +811,24 @@ struct ViewfinderView: View {
                 .transition(.opacity)
             }
         }
-        // THE OUTSIDE-TAP SCRIM for the Clicks dropdown — an invisible full-bleed catcher mounted ONLY
-        // while the dropdown is open, BELOW the nav cluster overlay so a tap anywhere off the panel
-        // dismisses it (the standard popover behaviour, hand-rolled so the panel keeps the dark camera
-        // styling). Hidden during the Light Table review along with everything else.
-        .overlay {
-            if !model.showReview, showClicksDropdown {
-                Color.black.opacity(0.001)
-                    .ignoresSafeArea()
-                    .contentShape(Rectangle())
-                    .onTapGesture { withAnimation(.easeInOut(duration: 0.18)) { showClicksDropdown = false } }
-            }
-        }
-        // THE FLOATING NAV CHIPS — People / Clicks / Settings (Layer 1, floating tool pill). Fixed (non-draggable)
-        // chips that replace the old system nav bar, which ate the draggable pill's touches at the top. Top-trailing
-        // in the safe area (below the Dynamic Island), where the old cluster sat. Hidden during the Light Table
-        // review, exactly as the old nav bar was (the same `showReview` toggle). CRITICAL z-order: this overlay
-        // comes IMMEDIATELY BEFORE the pill overlay in the chain, so it renders BELOW the pill — the draggable pill
-        // stays on top and can never be trapped under the chips. The Clicks DROPDOWN hangs off the bottom of the
-        // SAME cluster via a trailing-aligned overlay, so it re-anchors to the pill in BOTH orientations (no
-        // hard-coded offsets) and never clips off-screen — it stays inside the cluster's trailing edge.
+        // THE FLOATING NAV CHIPS — My Clicks + Settings (Layer 1, floating tool pill). Fixed (non-draggable)
+        // chips that replace the old system nav bar, which ate the draggable pill's touches at the top.
+        // Top-trailing in the safe area (below the Dynamic Island), where the old cluster sat. Hidden during
+        // the Light Table review, exactly as the old nav bar was (the same `showReview` toggle). CRITICAL
+        // z-order: this overlay comes IMMEDIATELY BEFORE the pill overlay in the chain, so it renders BELOW
+        // the pill — the draggable pill stays on top and can never be trapped under the chips. The My Clicks
+        // hub is a SHEET now (not an anchored dropdown), so there is no in-cluster panel overlay to anchor.
         .overlay(alignment: .topTrailing) {
             if !model.showReview {
                 navChips
+                    // The chrome glyphs are white (issue #135, no coral). This tint is scoped to the chip
+                    // cluster ONLY — it used to live on the NavigationStack root, where it leaked into every
+                    // pushed / presented card screen and drew their plain List buttons white-on-white (the
+                    // "Enroll a Person" empty-card regression). Keeping it here preserves the white chrome
+                    // without poisoning any destination.
+                    .tint(.white)
                     .padding(.trailing, 12)
                     .padding(.top, 8)
-                    .overlay(alignment: .topTrailing) {
-                        if showClicksDropdown {
-                            clicksDropdown
-                                // Hang just below the cluster, trailing-aligned so it tucks under the pill
-                                // and grows leftward (never past the screen's leading edge at width 250).
-                                .padding(.top, 44)
-                                .padding(.trailing, 12)
-                                .fixedSize()
-                                .transition(.move(edge: .top).combined(with: .opacity))
-                        }
-                    }
             }
         }
         // THE TRANSIENT FAIL-CLOSED BANNER (Slice 3 → Slice 4). The thin top capsule carries the PLACE-bound
@@ -860,6 +853,58 @@ struct ViewfinderView: View {
                     .accessibilityLabel("Recognition unavailable. \(nudge.message)")
             }
         }
+        // THE FAIL-LOUD UNDECRYPTABLE-ENROLMENT BANNER (#457). A SEPARATE, non-blocking, informational
+        // capsule shown whenever one or more enrolled faces held the group key on this device but would
+        // not decrypt — an orphaned/corrupt enrolment that would otherwise be silently obscured like a
+        // stranger. INDEPENDENT of the fail-closed `nudge` above: recognition can be `.ready` AND still
+        // carry an undecryptable person, so this shows even on the healthy path. Reuses the same capsule
+        // styling; offset further down so it never overlaps the transient banner when both are present.
+        // `.allowsHitTesting(false)` so it never eats a shutter/pill touch; hidden during the review.
+        .overlay(alignment: .top) {
+            if !model.showReview, let message = model.undecryptableBanner {
+                Text(message)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(.black.opacity(0.62), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 1))
+                    .padding(.horizontal, 24)
+                    // Sit below the transient fail-closed banner: when both show, this one is the second
+                    // line down rather than stacked on top of it. Harmless extra offset when it's alone.
+                    .padding(.top, nudge.style == .banner ? 64 : 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+                    .accessibilityLabel(message)
+            }
+        }
+        // THE FAIL-LOUD ORPHANED-CLICK BANNER (ADR-0019 Option D, #495). A THIRD, separate, non-blocking
+        // informational capsule shown when one or more of the photographer's Clicks have opted-in people
+        // on the wire but this device holds NO group key for them — the lost-device-identity-key orphan,
+        // where the whole Click vanishes and is otherwise indistinguishable from "nobody opted in." A
+        // DIFFERENT case + fix from the #457 banner above (whole-Click "no key," fix = re-join/re-admit),
+        // and INDEPENDENT of the fail-closed `nudge` (recognition can be `.ready` from other Clicks AND
+        // still carry an orphaned one). Same capsule styling; offset ONE MORE line down so it never
+        // overlaps the #457 banner or the transient banner. `.allowsHitTesting(false)`; hidden in review.
+        .overlay(alignment: .top) {
+            if !model.showReview, let message = model.orphanedClickBanner {
+                Text(message)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(.black.opacity(0.62), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 1))
+                    .padding(.horizontal, 24)
+                    // Sit below BOTH the transient fail-closed banner and the #457 undecryptable banner:
+                    // when all three show, this is the third line down. The base offset clears the
+                    // transient banner (when present); the extra +56 clears the #457 banner (when present).
+                    .padding(.top, (nudge.style == .banner ? 64 : 8) + (model.undecryptableBanner != nil ? 56 : 0))
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .allowsHitTesting(false)
+                    .accessibilityLabel(message)
+            }
+        }
         // (The old standalone contributing-Clicks report chip lived here. Clicks UX wave 2 merged it into
         // the Clicks PILL + dropdown in the nav cluster above: the pill shows the contributing COUNT and
         // its dropdown lists each contributing Click. One control, no overflow into the nav buttons.)
@@ -874,6 +919,12 @@ struct ViewfinderView: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: model.rosterOutcome)
+        // The fail-loud undecryptable banner (#457) changes independently of `rosterOutcome`, so it gets
+        // its own animation key — it fades in/out on the same easeInOut as the fail-closed banner.
+        .animation(.easeInOut(duration: 0.25), value: model.undecryptableBanner)
+        // The fail-loud orphaned-Click banner (ADR-0019 Option D, #495) also changes independently, so it
+        // gets its own animation key — same easeInOut as the other two banners.
+        .animation(.easeInOut(duration: 0.25), value: model.orphanedClickBanner)
         // The soft-gate card's CTA destinations (Slice 4), driven separately from the nav-chip links so
         // the card can push without touching them. People is wired EXACTLY like the People chip (same
         // store, pipeline, and async refresh-on-change); SignIn binds the shared session. A successful
@@ -888,16 +939,39 @@ struct ViewfinderView: View {
                     pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
                     rosterGeneration: localRosterGenerationValue,
                     onChange: { Task { await model.refreshRoster() } })
-            case .clicks:
-                // The full Clicks management screen — the SAME destination the old round Clicks nav chip
-                // pushed (handed the SHARED RosterStore so each Click's opt-in picker reads the ACTIVE
-                // account's roster). Reached from the Clicks pill's dropdown "Manage all your Clicks" row.
-                // `accountGeneration` is the SAME switch stamp `RosterListView` gets, so the Clicks list
-                // re-loads when the DEBUG switcher swaps accounts (BUG: a switched-in account saw a stale/
-                // empty Clicks list though `list_my_clicks` returns its Clicks). Constant 0 in production.
-                ClicksListView(accountGeneration: localRosterGenerationValue,
-                               enrolledChildren: { model.store.all() })
             }
+        }
+        // THE MY CLICKS HUB (item 19) — presented as a sheet from the My Clicks button. It folds the old
+        // dropdown, the standalone manage screen, and the Family chip into one list: all Clicks grouped by
+        // recognition status, with eye-toggle / people-count / owed-badge / share per row, the family row
+        // opening the enrol page, and "+ Add a Click" in its title bar. It shares the viewfinder's
+        // `actionableCounts` so the button's summed badge and the hub's per-row badges read one source.
+        .sheet(isPresented: $showHub) {
+            MyClicksHubView(model: model,
+                            session: session,
+                            counts: actionableCounts,
+                            rosterMatchThreshold: rosterMatchThreshold,
+                            accountGeneration: localRosterGenerationValue)
+                // Inject the environment the hub's pushed destinations read (ClickDetailView +
+                // RosterListView bind `session`; RosterListView also reads `settings`), so they resolve
+                // even if the sheet doesn't inherit the presenter's environment on every iOS minor.
+                .environmentObject(session)
+                .environmentObject(settings)
+                // The sheet drops the root's RosterAuthority on those same iOS minors, so re-inject it too —
+                // the hub's pushed ClickDetailView binds `@EnvironmentObject RosterAuthority` for the opt-in
+                // picker's reinstall-healed people (Phase 1). Without this, opening My Clicks -> a Click would
+                // crash ("No ObservableObject of type RosterAuthority found"). Re-injecting also lets the hub
+                // hand ClickDetailView the AUTHORITY's observed `people` (no explicit closure) instead of a
+                // raw store snapshot, so the picker shows the healed list straight after a reinstall.
+                .environmentObject(roster)
+                // The sheet doesn't inherit the root's live-frame store on every iOS minor, so re-inject it
+                // here too — the hub and everything pushed from it (Clicks list/detail, roster, premises,
+                // create-Click) then frost the REAL camera feed like the rest of the card screens.
+                .liveFrameStore(model.liveFrameStore)
+                // Likewise the user's card-transparency setting: re-inject it so the hub's cards (and
+                // everything pushed from it) honour the slider. `settings` is observed here, so a live
+                // drag re-renders this sheet content with the new opacity.
+                .cardSurfaceOpacity(settings.cardOpacity)
         }
         // THE FLOATING TOOL PILL on the viewfinder — a TAP opens the TOOL CARD (now with the Mic toggle on it;
         // see `viewfinderTools()`). The card is toggles-only on this surface (no actions yet). The pill is only
@@ -938,6 +1012,9 @@ struct ViewfinderView: View {
             // auth session + crypto finished bootstrapping (MyClickApp's async launch task); this catches
             // it up once the camera screen is shown. Fail-closed throughout — never reads the local roster.
             Task { await model.refreshRoster() }
+            // Freshness §8 moment 1: load the server-blind owed-approval counts on appear so the My Clicks
+            // button's summed badge is current the moment the camera shows. Fail-soft (keeps last-known).
+            Task { await actionableCounts.load() }
             // Apply the persisted mic state so the polite (muted) audio session is in force from the
             // first frame — this is what keeps other audio playing when the camera opens.
             model.applyMicrophone(enabled: settings.micEnabled)
@@ -946,6 +1023,10 @@ struct ViewfinderView: View {
             // live `@Published` value here keeps the model in step if the toggle was flipped while the
             // camera was closed, and the `onChange` below applies any flip while the camera is live.
             model.setPauseDetectionDuringBurst(settings.pauseDetectionDuringBurst)
+            // ORIENTATION DIAGNOSIS HARNESS (item 5): re-apply the persisted diagnostics flag whenever the camera
+            // comes back up (e.g. after returning from Settings), so the angle/orientation logging resumes. A
+            // no-op when the toggle is off; never touches the default preview path.
+            model.camera.setOrientationDiagnosticsEnabled(settings.showOrientationDiagnostics)
             #if DEBUG
             // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Under `-LoupeDiagnostic`, auto-enter the Light
             // Table review on launch (the same open path the review pill takes), so the loupe can then auto-open
@@ -957,27 +1038,47 @@ struct ViewfinderView: View {
                     model.showReview = true
                 }
             }
-            // Clicks UX wave 2 visual rig: under `-ClicksPillOpen`, auto-open the Clicks dropdown shortly
-            // after launch so a camera-less sim screenshot captures the OPEN panel with no manual tap.
-            // Launch-arg gated, DEBUG-only, no-op on a normal launch.
+            // Visual rig: under `-ClicksPillOpen`, auto-present the My Clicks hub shortly after launch so a
+            // camera-less sim screenshot captures the OPEN hub with no manual tap. Launch-arg gated,
+            // DEBUG-only, no-op on a normal launch.
             if ProcessInfo.processInfo.arguments.contains("-ClicksPillOpen") {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showClicksDropdown = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { showHub = true }
             }
             #endif
         }
-        .onDisappear { model.stop() }
+        // CAMERA LIFECYCLE IS SCENE-DRIVEN, NOT DISAPPEAR-DRIVEN (item 6 — keep the card-screen backdrop live).
+        // We deliberately do NOT `model.stop()` here. `onDisappear` fires whenever a card screen is PUSHED onto
+        // the NavigationStack (Settings, People, Clicks, premises) — the viewfinder root disappears under the
+        // push — so stopping the camera here froze the shared `liveFrameStore` on its last frame, which is what
+        // the frosted `FrostedViewfinderBackdrop` behind those cards reads (the "live for a sub-second then
+        // freezes" Settings bug). Leaving the session running keeps frames flowing into the store so the backdrop
+        // stays live behind every pushed card. The camera is instead torn down when the SCENE leaves `.active`
+        // (the onChange below), so a genuine background/teardown still releases the camera and GPS — a navigation
+        // push does not. `camera.start()`/`camera.stop()` are idempotent (guarded by `session.isRunning`).
+        .onDisappear { model.stopLocationUpdates() }
         // Slice 3 refresh trigger (foreground): re-decrypt the backend roster whenever the app returns to
         // the foreground. A backgrounded app may have signed in / switched Click / had its session
         // refreshed; coming back re-fetches fail-closed so the recognition roster is current. Never reads
         // the local plaintext roster — a failure simply yields the empty (everyone-obscured) snapshot.
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
+                // Camera lifecycle (item 6): re-start the session on return to the foreground. Idempotent
+                // (a no-op if it is already running because we never stopped it across a navigation push),
+                // so this only does real work after a true background teardown. This is the start side of
+                // the scene-driven lifecycle that replaced the disappear-driven `model.stop()`.
+                model.start()
                 Task { await model.refreshRoster() }
+                // Freshness §8 moment 1: refresh the owed-approval counts on foreground so the button
+                // badge is current when the user returns. Fail-soft (last-known on a failed fetch).
+                Task { await actionableCounts.load() }
             } else {
                 // Leaving the foreground (background / inactive): the camera is no longer the active
-                // recognition surface, so stop sampling GPS immediately (spec §5.2). Returning to
-                // `.active` re-runs refreshRoster, which re-arms location when a Click is premises-gated.
-                model.stopLocationUpdates()
+                // recognition surface. Tear the session down here (item 6) — this is now the ONLY place the
+                // camera stops, so a navigation push keeps it live (and the card backdrop with it) while a
+                // real background still releases the camera and GPS. `model.stop()` also stops GPS sampling
+                // immediately (spec §5.2). Returning to `.active` re-runs `start()` + `refreshRoster`, which
+                // re-arms location when a Click is premises-gated.
+                model.stop()
             }
         }
         // Apply a live flip of the mic toggle to the running camera's audio session immediately, so
@@ -991,11 +1092,10 @@ struct ViewfinderView: View {
         .onChange(of: settings.pauseDetectionDuringBurst) { _, newValue in
             model.setPauseDetectionDuringBurst(newValue)
         }
-        // Close the Clicks dropdown whenever the Light Table review surface comes up — its overlays are
-        // already guarded by `!model.showReview`, but resetting the state means the dropdown doesn't pop
-        // back open when the review closes again.
+        // Dismiss the My Clicks hub whenever the Light Table review surface comes up, so the hub sheet
+        // never sits over the review (the table vends its own chrome). Re-opening is a deliberate tap.
         .onChange(of: model.showReview) { _, isReviewing in
-            if isReviewing { showClicksDropdown = false }
+            if isReviewing { showHub = false }
         }
         .onChange(of: model.lastError) { _, newValue in showError = (newValue != nil) }
         .alert("Capture failed", isPresented: $showError) {

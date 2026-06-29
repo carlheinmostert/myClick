@@ -36,11 +36,18 @@ struct ReviewFace: Identifiable {
     /// matches the live viewfinder caption.
     var name: String = ""
 
+    /// The matched roster person's REAL server id (`EnrolledPerson.id` == `person_id`) for a recognised face —
+    /// the identity the publish/distribute path keys each recognised child's per-Click sharing consent on.
+    /// Distinct from `id`, which is a per-face REVIEW UUID used only for selection/persistence UX. `nil` for a
+    /// stranger / manual blur / head fallback — an unidentified face the shared-copy masker leaves obscured,
+    /// fail-closed. Cleared by `setHidden` (AH33 parity): a re-blurred face stops asserting who it is.
+    var personID: UUID? = nil
+
     /// `id` is last with a default so every positional call site (e.g. `ReviewFace(rect:isMatch:isHidden:...)`)
     /// compiles unchanged; the bridge passes `id:` explicitly to inject a persisted id (AH25).
     init(rect: CGRect, isMatch: Bool, isHidden: Bool,
          source: FaceSource = .detected, shape: FaceShape = .rect, name: String = "",
-         id: UUID = UUID()) {
+         id: UUID = UUID(), personID: UUID? = nil) {
         self.id = id
         self.rect = rect
         self.isMatch = isMatch
@@ -48,6 +55,7 @@ struct ReviewFace: Identifiable {
         self.source = source
         self.shape = shape
         self.name = name
+        self.personID = personID
     }
 
     /// A human-added, blur-only face: hidden, never a match, manual origin.
@@ -67,6 +75,10 @@ struct ReviewFace: Identifiable {
         if hidden {
             isMatch = false
             name = ""
+            // AH33 parity: a re-blurred face stops asserting WHO it is. Dropping the real person id keeps the
+            // distribute/publish path from ever resolving sharing consent for a face the user chose to obscure
+            // (and the shared-copy masker already skips hidden faces — they're blurred in the reviewed render).
+            personID = nil
         }
     }
 }

@@ -73,6 +73,43 @@ final class ApiClient {
         try await callVoid("reenroll_person", params: ReenrollPersonParams(personID: personID))
     }
 
+    /// ATOMIC self-family enrolment (migration 0036): ONE transactional RPC that inserts the person
+    /// + the caller's primary guardianship + every embedding + the vault content-key wrap + an
+    /// APPROVED opt-in + the group content-key wrap, all-or-nothing. Stands in for the old
+    /// create_person → store_embedding × N → put_content_key_wraps[vault] → opt_in_person →
+    /// approve_optin → put_content_key_wraps[group] sequence — so a mid-flow failure leaves NO
+    /// half-state on the server. Idempotent + resumable on the client-owned id; the returned id
+    /// always equals `id`. Auth-gated server-side (caller must be the person's guardian AND an admin
+    /// of the target Click). E2EE/server-blind: name + age + templates are sealed ciphertext, the
+    /// content key crosses only as the two wraps. The client computes ALL crypto in memory first.
+    @discardableResult
+    func enrolPerson(
+        id: UUID,
+        displayNameCiphertextBase64: String,
+        ageBandCiphertextBase64: String?,
+        isSelf: Bool,
+        clickID: UUID,
+        groupKeyVersionID: UUID,
+        embeddings: [EnrolEmbedding],
+        vaultWrappedContentKeyBase64: String,
+        groupWrappedContentKeyBase64: String,
+        modelVersion: String
+    ) async throws -> UUID {
+        try await callReturning(
+            "enrol_person",
+            params: EnrolPersonParams(
+                id: id,
+                displayNameCiphertextBase64: displayNameCiphertextBase64,
+                ageBandCiphertextBase64: ageBandCiphertextBase64,
+                isSelf: isSelf,
+                clickID: clickID,
+                groupKeyVersionID: groupKeyVersionID,
+                embeddings: embeddings,
+                vaultWrappedContentKeyBase64: vaultWrappedContentKeyBase64,
+                groupWrappedContentKeyBase64: groupWrappedContentKeyBase64,
+                modelVersion: modelVersion))
+    }
+
     // MARK: - Family 3: Click and membership (data-model.md §7.4)
 
     /// Mint a Click, the creator's admin membership, and the first group-key version.
@@ -275,6 +312,23 @@ final class ApiClient {
         try await callTable("fetch_roster_ciphertext", params: FetchClickParams(clickID: clickID))
     }
 
+    /// Escrow the caller's own group-key vault wrap for one version (migration 0054, ADR-0019
+    /// Option B). Admin-gated on the resolved Click; idempotent on (account, version). The wrap is
+    /// base64 of the group key sealed under the account's iCloud-escrowed vault key. A `void` RPC.
+    func putGroupKeyVaultWrap(groupKeyVersionID: UUID, wrappedGroupKey: String) async throws {
+        try await callVoid(
+            "put_group_key_vault_wrap",
+            params: PutGroupKeyVaultWrapParams(
+                groupKeyVersionID: groupKeyVersionID, wrappedGroupKeyBase64: wrappedGroupKey))
+    }
+
+    /// Read back the caller's own group-key vault wraps for a Click, all versions (migration 0054,
+    /// ADR-0019 Option B recovery). Member-gated. Opaque base64 — the recovered vault key unseals
+    /// each on-device. A table-returning RPC.
+    func fetchMyGroupKeyVaultWraps(clickID: UUID) async throws -> [GroupKeyVaultWrapRow] {
+        try await callTable("fetch_my_group_key_vault_wraps", params: FetchClickParams(clickID: clickID))
+    }
+
     /// List a Click's APPROVED recognised PEOPLE — the opted-in persons (distinct from members/
     /// accounts), for the member-facing "Recognised people" list (Clicks UX wave-2 #6, migration
     /// 0028). Member-gated server-side (a non-member gets an empty list). Each row carries the
@@ -338,6 +392,16 @@ final class ApiClient {
             "handover_person",
             params: HandoverPersonParams(personID: personID, newAccountID: newAccountID)
         )
+    }
+
+    /// PURGE a person server-side: their content-key wraps, embeddings, opt-ins, event exclusions,
+    /// pending guardian proposals + requests, guardianships, and finally the person row — in FK-safe
+    /// order, all-or-nothing (migration 0056). Guardian-gated server-side (only a guardian of the person
+    /// may purge them; a non-guardian fails loud) and idempotent (an already-gone person is a no-op). This
+    /// is the SERVER half of "delete must purge the server": deleting a person on-device left these rows
+    /// behind, which let the #473 reinstall-heal resurrect the person. A `void` RPC.
+    func deletePerson(personID: UUID) async throws {
+        try await callVoid("delete_person", params: DeletePersonParams(personID: personID))
     }
 
     // MARK: - Family 2 remainder: Click-scoped co-guardianship requests (#339, backend PR #391)
@@ -409,6 +473,37 @@ final class ApiClient {
         )
     }
 
+    // MARK: - Streaming Click controls (migration 0052)
+
+    /// Turn this Click's streaming on/off (`set_streaming_enabled`). Admin-gated; the RPC rejects a
+    /// family-category Click. Fails loud on the caller (no silent fallback) — the view reverts its toggle.
+    func setStreamingEnabled(clickID: UUID, enabled: Bool) async throws {
+        try await callVoid(
+            "set_streaming_enabled",
+            params: SetStreamingEnabledParams(clickID: clickID, enabled: enabled)
+        )
+    }
+
+    /// Set this Click's stream retention window in days (`set_stream_ttl_days`). Admin-gated; the RPC
+    /// enforces 7…90. Fails loud — the inline editor reverts the day count on a rejected write.
+    func setStreamTtlDays(clickID: UUID, days: Int) async throws {
+        try await callVoid(
+            "set_stream_ttl_days",
+            params: SetStreamTtlDaysParams(clickID: clickID, days: days)
+        )
+    }
+
+    /// Set the CALLER's OWN per-Click receive preference (`set_receive_scope`, off/mine/all). Caller-
+    /// scoped + member-gated server-side; the RPC rejects `all` for an ordinary member of a school
+    /// Click. The lightweight `ApiClient` wrapper the Clicks member surface uses (the streaming-relay
+    /// seam has its own equivalent for the Stream UI — distinct surfaces, not a duplicate on one client).
+    func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws {
+        try await callVoid(
+            "set_receive_scope",
+            params: SetMemberReceiveScopeParams(clickID: clickID, scope: scope)
+        )
+    }
+
     /// Leave a Click oneself. Self-scoped to the caller's own membership.
     func leaveClick(clickID: UUID) async throws {
         try await callVoid("leave_click", params: FetchClickParams(clickID: clickID))
@@ -445,6 +540,31 @@ final class ApiClient {
         try await callVoid(
             "opt_out_person",
             params: OptOutPersonParams(clickID: clickID, personID: personID)
+        )
+    }
+
+    /// An ADMIN removes a recognised person from a Click's recognition roster (`admin_remove_person`,
+    /// migration 0053 / ADR-0018) — the admin's roster-curation lever in the immediate-opt-in consent
+    /// model. `is_admin`-gated server-side (distinct from `opt_out_person`, which is the guardian's own-
+    /// child path): a non-admin's call fails loud. The removal STANDS — the opt-in is marked 'rejected' so
+    /// a guardian cannot silently re-add the child, and the person's group-key wraps for the Click are
+    /// dropped. Forward-only: it stops future recognition but cannot recall photos already streamed/taken.
+    func adminRemovePerson(clickID: UUID, personID: UUID) async throws {
+        try await callVoid(
+            "admin_remove_person",
+            params: AdminRemovePersonParams(clickID: clickID, personID: personID)
+        )
+    }
+
+    /// A guardian sets whether one recognised child APPEARS in shared (published) copies for THIS Click —
+    /// the per-child "distribute" / "Appear in shared photos" toggle (`optin.distribute`, migration 0052).
+    /// `is_guardian`-gated server-side: a non-guardian's call fails loud (the model reverts the optimistic
+    /// row). Distribution-OFF makes the child blurred in every published copy while staying recognised /
+    /// clear in the photographer's own My Photos copy; the seal path enforces it fail-closed.
+    func setDistribution(clickID: UUID, personID: UUID, distribute: Bool) async throws {
+        try await callVoid(
+            "set_distribution",
+            params: SetDistributionParams(personID: personID, clickID: clickID, distribute: distribute)
         )
     }
 
@@ -493,6 +613,25 @@ final class ApiClient {
         try await callVoid(
             "extend_event",
             params: ExtendEventParams(premisesID: premisesID, newEndAt: newEndAt)
+        )
+    }
+
+    /// Rewrite BOTH ends of an event premises' window (#438). Admin-gated; event-kind only; the backend
+    /// re-validates `endsAt > startsAt`. Unlike `extendEvent` (end-only), this makes the start editable too.
+    func updateEventWindow(premisesID: UUID, startsAt: Date, endsAt: Date) async throws {
+        try await callVoid(
+            "update_event_window",
+            params: UpdateEventWindowParams(eventID: premisesID, startsAt: startsAt, endsAt: endsAt)
+        )
+    }
+
+    /// Flip one premises between PERMANENT and TIME-LIMITED (#438 — the place/event UI unification). Pass
+    /// both dates to make it an event (window set), or both `nil` to make it permanent (window cleared);
+    /// the backend rejects exactly one. Admin-gated; `endsAt > startsAt` re-validated when set.
+    func setPremisesWindow(premisesID: UUID, startsAt: Date?, endsAt: Date?) async throws {
+        try await callVoid(
+            "set_premises_window",
+            params: SetPremisesWindowParams(premisesID: premisesID, startsAt: startsAt, endsAt: endsAt)
         )
     }
 
@@ -644,6 +783,17 @@ final class ApiClient {
         try await callTable("get_pending_approvals", params: FetchClickParams(clickID: clickID))
     }
 
+    /// The SERVER-BLIND owed-approval counts per Click the caller ADMINS (drill-down notifications
+    /// design §5.2). No params: the caller is the authenticated session, and the RPC restricts rows to
+    /// Clicks where the caller `is_admin`. Returns ONE row per admin Click carrying its `pending_admits`
+    /// + `pending_approvals` counts — NUMBERS ONLY, never a name, person id, or biometric. The names
+    /// behind the counts are decrypted on-device later, during the drill-down (`list_pending_members` /
+    /// `get_pending_approvals`), not here. The client sums the rows for the My Clicks button's total badge
+    /// and keeps the per-Click breakdown to badge each admin Click. A no-parameter table-returning RPC.
+    func myActionableCounts() async throws -> [ActionableCountRow] {
+        try await callTableNoParams("my_actionable_counts")
+    }
+
     /// Approve many opt-ins in one batch (all must be in Clicks the caller admins; a
     /// foreign one aborts the whole batch). Returns the count approved.
     @discardableResult
@@ -774,6 +924,18 @@ protocol ClicksReadApi: Sendable {
 
 extension ApiClient: ClicksReadApi {}
 
+// MARK: - ActionableCountsApi seam (drill-down notifications design §5.2)
+
+/// The narrow read surface the My Clicks hub depends on for the owed-approval badges — exactly the one
+/// server-blind family-8 read (`my_actionable_counts`) that returns per-admin-Click pending counts — so
+/// the hub model is unit-testable with a fake instead of a live `SupabaseClient` (mirrors
+/// `ClicksReadApi`). `ApiClient` already implements `myActionableCounts`, so the conformance adds nothing.
+protocol ActionableCountsApi: Sendable {
+    func myActionableCounts() async throws -> [ActionableCountRow]
+}
+
+extension ApiClient: ActionableCountsApi {}
+
 // MARK: - ClickNameWriteApi seam (migration 0024 — legacy Click-name member backfill)
 
 /// The narrow write surface the legacy Click-name backfill depends on — exactly the one `update_click`
@@ -829,10 +991,13 @@ extension ApiClient: InvitesApi {}
 /// (mirrors `ClicksReadApi` / `InvitesApi`). The group-key DISTRIBUTION that must precede an
 /// admit is NOT on this seam — it goes through `CryptoCore` (the admin's identity key lives
 /// there), and the model wires the two together so admit can never run without distribution.
-/// `ApiClient` already implements both methods, so the conformance adds nothing to its behaviour.
+/// `ApiClient` already implements all three methods, so the conformance adds nothing to its behaviour.
+/// `removeMember` doubles as the **reject** action for a pending member (turning the join request down
+/// removes the not-yet-active membership) — it's the same admin-gated RPC the active-member list uses.
 protocol MembershipAdminApi: Sendable {
     func listPendingMembers(clickID: UUID) async throws -> [PendingMemberRow]
     func admitMember(clickID: UUID, accountID: UUID) async throws
+    func removeMember(clickID: UUID, accountID: UUID) async throws
 }
 
 extension ApiClient: MembershipAdminApi {}

@@ -31,6 +31,16 @@ struct FaceRecord: Codable, Equatable {
     /// review-UX metadata, riding inside the already-encrypted per-item sidecar; it crosses no device boundary
     /// (the SwiftUI caption overlay is never written into the saved photo).
     var name: String? = nil
+
+    /// The matched roster person's REAL server id (`EnrolledPerson.id` == `person_id`) for a recognised face —
+    /// the identity the publish/distribute path keys each recognised child's per-Click sharing consent on (the
+    /// shared-copy masker and the face-region sidecar both read THIS, not the per-face review `id`). `nil` for a
+    /// stranger / manual blur / head fallback, which the masker leaves obscured (fail-closed). OPTIONAL
+    /// (defaulted nil) so legacy sidecars written before this field decode cleanly via the synthesized
+    /// `decodeIfPresent` (the same pattern `id`/`name`/`mode`/`clickRefs` use): a missing key maps to nil — an
+    /// unidentified face that stays blurred in any shared copy. Privacy-inert opaque id riding inside the
+    /// already-encrypted per-item sidecar; no name, no biometric, no server boundary crossed.
+    var personID: UUID? = nil
 }
 
 /// One pocket item's metadata. Holds the wrapped content key — removing the record

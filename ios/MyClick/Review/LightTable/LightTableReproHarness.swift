@@ -17,7 +17,26 @@ import CoreGraphics
 struct LightTableReproHarness: View {
     @StateObject private var model = LightTableReproModel()
 
-    static var isActive: Bool { ProcessInfo.processInfo.arguments.contains("-LightTableRepro") }
+    static var isActive: Bool {
+        ProcessInfo.processInfo.arguments.contains("-LightTableRepro")
+            || publishReproActive
+    }
+
+    /// Build 907: the REAL-STRIP publish repro. Seeds SEVERAL frames (real neighbours + real cover-flow
+    /// centering) with a contributing Click, mounts the REAL `LightTableView`, and (via the auto-fire block in
+    /// `LightTableView.onAppear`) arms two lanes + drives the REAL `publishCurrentFromStrip`, so the held-open
+    /// slot + drain + drain-end heal + cover-flow re-centering all run on production code. The mock
+    /// `TeleportSimRig` did NOT exercise any of that — this is the faithful repro that catches the device break.
+    static var publishReproActive: Bool {
+        ProcessInfo.processInfo.arguments.contains("-LightTablePublishRepro")
+            || stallDelivery
+    }
+
+    /// Build 907: stall the My Photos delivery so the publish outcome NEVER fires — reproduces the device's
+    /// stalled-live-upload condition (the case build 906's drain-end heal collapsed under).
+    static var stallDelivery: Bool {
+        ProcessInfo.processInfo.arguments.contains("-LightTablePublishReproStall")
+    }
 
     /// `-LoupeStart` lands straight in the loupe (the editor) so a manual mask can be placed without the pinch
     /// gesture the camera-less sim can't synthesize.
@@ -71,7 +90,15 @@ struct LightTableReproHarness: View {
                         LightTableView(
                             session: session,
                             liveFrame: nil,
-                            saver: NoOpPhotoSaver(),
+                            // Build 907: `-LightTablePublishReproStall` wires a HANGING saver so the My Photos
+                            // delivery outcome NEVER fires — the device's worst case (a stalled live upload, where
+                            // `onPublishOutcome` lands long after / never relative to the ~1s drain). That is the
+                            // exact condition build 906's bare drain-end `requestShred` collapsed under. The 907
+                            // flick-time animation-free swap must heal the strip cleanly regardless.
+                            saver: LightTableReproHarness.stallDelivery ? StallingPhotoSaver() : NoOpPhotoSaver(),
+                            // Build 907: under the publish repro, wire a MOCK publish context so the band rack
+                            // resolves the seeded Click's name and `publishCurrentFromStrip` runs the full path.
+                            publishContext: model.publishContext,
                             deviceSafeArea: capInsets,
                             deviceScreenSize: capSize,
                             onPowerOff: {}
@@ -92,11 +119,33 @@ private struct NoOpPhotoSaver: PhotoSaving {
     func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws {}
 }
 
+/// Build 907: a `PhotoSaving` that HANGS forever — so the My Photos publish destination never resolves and the
+/// aggregate `onPublishOutcome` never fires (the device's stalled-upload worst case). Used only under
+/// `-LightTablePublishReproStall` to prove the strip heals at flick regardless of delivery timing.
+private struct StallingPhotoSaver: PhotoSaving {
+    func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws {
+        try? await Task.sleep(nanoseconds: .max)   // never returns
+    }
+}
+
 @MainActor
 private final class LightTableReproModel: ObservableObject {
     @Published var session: LightTableSession?
     @Published var frame: LightTableFrame?
     private var store: EncryptedPocketStore?
+
+    /// Build 907: a fixed Click id seeded onto the repro frames so the band rack shows a Click lane (publishable)
+    /// in addition to My Photos — two armable lanes for the real-strip publish repro.
+    static let reproClickID = UUID(uuidString: "0000C71C-0000-0000-0000-0000000000C2")!
+
+    /// Build 907: a MOCK publish context (only used under `-LightTablePublishRepro`), so the band rack resolves
+    /// the seeded Click's name and a flick runs the full publish path without the live Supabase relay.
+    var publishContext: PublishContext? {
+        guard LightTableReproHarness.publishReproActive else { return nil }
+        let mock = MockStreamRelayApiClient()
+        return PublishContext(relay: mock,
+                              clickName: { _ in "MostertVille" })
+    }
 
     func seed() {
         guard session == nil else { return }
@@ -109,6 +158,12 @@ private final class LightTableReproModel: ObservableObject {
             let original = DeviceShapedImage.portrait()        // 3024 x 4032 portrait, the camera's persist shape
             let w = CGFloat(original.width), h = CGFloat(original.height)
             let obscurer: ImageObscuring = SegmentationObscurer()
+            // Build 907: under the publish repro, seed FIVE frames each carrying the repro Click — real strip
+            // neighbours so the cover-flow centering is exercised, and a publishable Click lane on the centre
+            // frame. The first frame keeps the centred blurred stranger; the rest are clean.
+            let publishRepro = LightTableReproHarness.publishReproActive
+            let clickRefs: [UUID]? = publishRepro ? [Self.reproClickID] : nil
+            let frameCount = publishRepro ? 5 : 2
 
             // Frame 1 — one centred blurred detected stranger (the detected-toggle path under a centre tap).
             let side = min(w, h) * 0.4
@@ -116,11 +171,13 @@ private final class LightTableReproModel: ObservableObject {
             let faces = [FaceRecord(rect: faceRect, isMatch: false, isHidden: true,
                                     source: "detected", shape: "rect")]
             let render1 = obscurer.obscure(original, blurring: [faceRect]) ?? original
-            _ = try store.putUndecided(original: original, render: render1, faces: faces)
+            _ = try store.putUndecided(original: original, render: render1, faces: faces, clickRefs: clickRefs)
 
-            // Frame 2 — a clean photo, so the strip has more than one and Keep/Shred have something to act on.
-            let render2 = obscurer.obscure(original, blurring: []) ?? original
-            _ = try store.putUndecided(original: original, render: render2, faces: [])
+            // Remaining frames — clean photos, so the strip has real neighbours and Keep/Shred/Publish act on them.
+            let cleanRender = obscurer.obscure(original, blurring: []) ?? original
+            for _ in 1..<frameCount {
+                _ = try store.putUndecided(original: original, render: cleanRender, faces: [], clickRefs: clickRefs)
+            }
 
             let s = LightTableSession(store: store)
             try s.load()

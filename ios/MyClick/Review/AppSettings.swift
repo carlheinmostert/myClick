@@ -22,8 +22,10 @@ final class AppSettings: ObservableObject {
     private static let acknowledgedResponsibilityVersionKey = "acknowledgedResponsibilityVersion"
     private static let pauseDetectionDuringBurstKey = "pauseDetectionDuringBurst"
     private static let showPeakMemoryKey = "showPeakMemory"
+    private static let orientationDiagnosticsKey = "orientationDiagnostics"
     private static let pillRestsKey = "pillRests"
     private static let spokenPosePromptsKey = "spokenPosePrompts"
+    private static let cardOpacityKey = "cardOpacity"
     private static let micKey = "micEnabled"
     #if MYCLICK_DEVELOPER
     private static let matchThresholdOverrideKey = "matchThresholdOverride"
@@ -47,6 +49,20 @@ final class AppSettings: ObservableObject {
     /// to VoiceOver (never doubles the system screen reader) at runtime; this is only the user-facing
     /// preference. A constant so the default lives in one place and the "absent key" seed below matches it.
     static let spokenPosePromptsDefault: Bool = true
+
+    /// The default OPACITY of the dark card surface (the `translucentCardList` rows). DEFAULT 0.65, i.e. the
+    /// "Card transparency" slider sits at 35% see-through on a fresh install (Carl's chosen default): the
+    /// content panels read as solid-enough dark-grey boxes for legibility while the frosted backdrop still
+    /// shows a touch through them. This multiplies the solid panel's opacity in `Theme.swift` (the
+    /// `CardSurfacePalette.panel` fill + the white rim/sheen); the backdrop transparency is separate and stays.
+    static let cardOpacityDefault: Double = 0.65
+
+    /// The user-facing range for the card-surface opacity. FULL 0.0...1.0 — at 0.0 the glass plate
+    /// (material + sheen + rim + shadow) is FULLY transparent, so only the row content floats over the
+    /// frosted backdrop; at 1.0 it is the shipped-default appearance. No readability floor: the user gets
+    /// the whole range. Surfaced in Settings as a "Card transparency" slider (1 - opacity), so the user
+    /// thinks in "how see-through", while the stored value stays an opacity for direct use.
+    static let cardOpacityRange: ClosedRange<Double> = 0.0...1.0
 
     /// The review next-card style. Standardised on Exposé (issue #71): the "Next-card style" setting was
     /// removed, so this is now a fixed value rather than a stored/user-selectable preference.
@@ -120,6 +136,17 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(showPeakMemory, forKey: Self.showPeakMemoryKey) }
     }
 
+    /// Developer-only: the LIVE-PREVIEW orientation diagnosis harness (item 5). When ON, the camera stands up a
+    /// diagnostic-only `RotationCoordinator` and logs the live preview angle alongside the orientation actually
+    /// applied, continuously as the phone rotates (`os_log`, category "session"), so the correct landscape mapping
+    /// can be read from device evidence. It also reveals the "Cycle preview orientation" probe in Settings, which
+    /// pins the live preview to each of the four candidate orientations in turn. Drives NOTHING by default — the
+    /// preview orientation is unchanged until the probe is used. Gated on this toggle AND `#if MYCLICK_DEVELOPER`
+    /// (the UI is compiled out of release). Default OFF.
+    @Published var showOrientationDiagnostics: Bool {
+        didSet { defaults.set(showOrientationDiagnostics, forKey: Self.orientationDiagnosticsKey) }
+    }
+
     /// The FLOATING TOOL PILL's resting position PER SURFACE (the draggable, edge-snapping adjustments pill —
     /// see `FloatingToolPill`). Keyed by `PillSurface.rawValue`, each entry a normalized `PillRest` (anchor +
     /// snapped edge). One combined dictionary persisted under a single key (JSON-encoded), so adding a fourth
@@ -141,6 +168,21 @@ final class AppSettings: ObservableObject {
     /// and `@Published` so a live flip mutes/unmutes the voice without leaving and re-entering enrolment.
     @Published var spokenPosePrompts: Bool {
         didSet { defaults.set(spokenPosePrompts, forKey: Self.spokenPosePromptsKey) }
+    }
+
+    /// The OPACITY of the app's dark-glass card surface (the `translucentCardList` rows used across
+    /// Settings, Clicks, the roster, premises and the hub). A user-facing setting that ships in every
+    /// build — surfaced in Settings as the "Card transparency" slider (which shows `1 - cardOpacity`, so
+    /// the user reasons in "how see-through"). Range `cardOpacityRange` (0.0...1.0) is the FULL range — at
+    /// 0.0 the glass plate is fully transparent (only the content floats over the backdrop); DEFAULT
+    /// `cardOpacityDefault` (1.0) is the current appearance, so a fresh install is unchanged. `Theme.swift`
+    /// reads it (via the `cardSurfaceOpacity`
+    /// environment value, fed from this property at the app root) to fade the glass plate, leaving the
+    /// blur/frost design itself untouched — only how much of the frosted backdrop shows through. Seeds
+    /// from the constant on first run; UserDefaults-backed (survives relaunch) and `@Published` so a live
+    /// drag updates every card surface immediately.
+    @Published var cardOpacity: Double {
+        didSet { defaults.set(cardOpacity, forKey: Self.cardOpacityKey) }
     }
 
     #if MYCLICK_DEVELOPER
@@ -185,6 +227,7 @@ final class AppSettings: ObservableObject {
         self.showShutterLatency = defaults.bool(forKey: Self.shutterLatencyKey) // absent key -> false
         self.showCameraDiagnostic = defaults.bool(forKey: Self.cameraDiagnosticKey) // absent key -> false
         self.showPeakMemory = defaults.bool(forKey: Self.showPeakMemoryKey) // absent key -> false
+        self.showOrientationDiagnostics = defaults.bool(forKey: Self.orientationDiagnosticsKey) // absent key -> false
         // Absent / un-decodable key -> an empty map; `pillRest(for:)` then falls back to the per-surface
         // default, so a first run shows the pill at its sensible resting edge rather than at (0,0).
         if let data = defaults.data(forKey: Self.pillRestsKey),
@@ -218,6 +261,16 @@ final class AppSettings: ObservableObject {
             self.spokenPosePrompts = Self.spokenPosePromptsDefault
         } else {
             self.spokenPosePrompts = defaults.bool(forKey: Self.spokenPosePromptsKey)
+        }
+        // Absent key -> the 1.0 default (UserDefaults.double returns 0.0 for a missing key, which would
+        // make the cards fully transparent on a fresh install — the opposite of "unchanged"), so seed
+        // explicitly from the constant. A stored value is clamped to the full 0.0...1.0 range so an
+        // out-of-range value written by an odd build can never escape valid opacity.
+        if defaults.object(forKey: Self.cardOpacityKey) == nil {
+            self.cardOpacity = Self.cardOpacityDefault
+        } else {
+            let stored = defaults.double(forKey: Self.cardOpacityKey)
+            self.cardOpacity = min(max(stored, Self.cardOpacityRange.lowerBound), Self.cardOpacityRange.upperBound)
         }
         #if MYCLICK_DEVELOPER
         // Absent key -> use the calibrated default (UserDefaults.double returns 0.0 for a missing key,
@@ -326,6 +379,56 @@ final class AppSettings: ObservableObject {
         defaults.set(try? JSONEncoder().encode(map), forKey: pillRestsKey)
     }
 
+    // MARK: - Stream filters (direction / zoom / hidden Clicks) — survive full app relaunch (Task C)
+    //
+    // The Stream's `side` (Inbound|Outbound), `zoom` (Feed/5-min/30-min/Day) and `hiddenClicks` display
+    // filter persist across a kill, mirroring the `storedPillRest` / `pillRest` construction-free idiom.
+    // `StreamViewModel.init` seeds from these and writes back on change (the `side` didSet, `setZoom`,
+    // `toggleHidden`). Stored as the enum raw values (String / Int) + an array of UUID strings; an absent /
+    // un-decodable key falls back to the model's own default (Inbound / Feed / nothing hidden).
+
+    private static let streamSideKey = "stream.side"
+    private static let streamZoomKey = "stream.zoom"
+    private static let streamHiddenClicksKey = "stream.hiddenClicks"
+
+    /// The persisted Stream direction (`StreamSide.rawValue` String). Absent / unrecognised -> `.inbound`
+    /// (the model's default — the receive view a member lands on).
+    static func storedStreamSide(defaults: UserDefaults = .standard) -> StreamSide {
+        guard let raw = defaults.string(forKey: streamSideKey), let s = StreamSide(rawValue: raw) else {
+            return .inbound
+        }
+        return s
+    }
+    static func storeStreamSide(_ side: StreamSide, defaults: UserDefaults = .standard) {
+        defaults.set(side.rawValue, forKey: streamSideKey)
+    }
+
+    /// The persisted Stream zoom level (`StreamZoom.rawValue` Int). Absent / unrecognised -> `.feed` (the
+    /// model's default — the actual-photos level). An absent key reads `0` from `integer(forKey:)`, which
+    /// IS `.feed`, but guard the decode anyway so an out-of-range stored Int can never crash the rawValue.
+    static func storedStreamZoom(defaults: UserDefaults = .standard) -> StreamZoom {
+        guard defaults.object(forKey: streamZoomKey) != nil,
+              let z = StreamZoom(rawValue: defaults.integer(forKey: streamZoomKey)) else {
+            return .feed
+        }
+        return z
+    }
+    static func storeStreamZoom(_ zoom: StreamZoom, defaults: UserDefaults = .standard) {
+        defaults.set(zoom.rawValue, forKey: streamZoomKey)
+    }
+
+    /// The persisted set of hidden-Click ids (the OFF display-filter pills), stored as an array of UUID
+    /// strings under one key. Absent / un-decodable -> empty (nothing hidden — the model's default).
+    static func storedStreamHiddenClicks(defaults: UserDefaults = .standard) -> Set<ClickID> {
+        guard let data = defaults.data(forKey: streamHiddenClicksKey),
+              let raw = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        return Set(raw.compactMap(UUID.init(uuidString:)))
+    }
+    static func storeStreamHiddenClicks(_ clicks: Set<ClickID>, defaults: UserDefaults = .standard) {
+        let raw = clicks.map { $0.uuidString }
+        defaults.set(try? JSONEncoder().encode(raw), forKey: streamHiddenClicksKey)
+    }
+
     // MARK: - Home (family) Click — the self-enrolment target + first-Click idempotency stamp
 
     /// The persisted **home (family) Click** id PER ACCOUNT. Stored as a `[accountID: clickID]`
@@ -398,6 +501,58 @@ final class AppSettings: ObservableObject {
 
     private static func decodeDisplayNameMap(_ defaults: UserDefaults) -> [String: String]? {
         guard let data = defaults.data(forKey: displayNamesKey),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else { return nil }
+        return decoded
+    }
+
+    // MARK: - Link-carried PENDING Click name (ITEM 1 — server-blind, on-device)
+
+    /// The friendly Click name carried IN AN INVITE LINK (`&c=`), stashed locally when the user asks to
+    /// join, keyed by Click id. Stored as a `[clickID: name]` string→string map under one key (the same
+    /// idiom as the home-Click + display-name stamps), so adding more pending joins never adds a
+    /// UserDefaults key.
+    ///
+    /// **Why it exists (ITEM 1).** A PENDING Click (asked-to-join, not yet admitted) holds no group key,
+    /// so its name ciphertext can never decrypt — the "Awaiting approval" row would otherwise read the
+    /// opaque id-stub `Click 6E6A`. But the invite LINK already told the joiner the real name
+    /// (server-blind — the inviter set `&c=` from its own cleartext; see `InviteLinks` / `JoinViewModel.
+    /// linkClickName`). Persisting that name at join time lets the pending row render the real name
+    /// instead of the stub, with NO server lookup (it never touched our server, so this stays
+    /// server-blind). Pruned when the Click resolves a real (decrypted) name — once admitted, the group
+    /// key decrypts the canonical name and this local stash is redundant.
+    private static let pendingClickNamesKey = "pendingClickNamesByClick"
+
+    /// The locally-stashed link-carried name for a pending Click, or `nil` if none was carried (an old
+    /// token-only link, or never joined via a named link). Absent / un-decodable map reads back `nil`.
+    static func storedPendingClickName(forClick clickID: UUID, defaults: UserDefaults = .standard) -> String? {
+        guard let map = decodePendingClickNameMap(defaults),
+              let name = map[clickID.uuidString]?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else { return nil }
+        return name
+    }
+
+    /// Persist the link-carried Click name for a pending Click (set at join time from
+    /// `JoinViewModel.linkClickName`). Patches only this Click's entry; others are untouched. A blank /
+    /// whitespace-only name is ignored (we never stash an empty stub). Idempotent in effect.
+    static func storePendingClickName(_ name: String, forClick clickID: UUID, defaults: UserDefaults = .standard) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        var map = decodePendingClickNameMap(defaults) ?? [:]
+        map[clickID.uuidString] = trimmed
+        defaults.set(try? JSONEncoder().encode(map), forKey: pendingClickNamesKey)
+    }
+
+    /// Drop the stashed pending name for a Click — called once the Click resolves a real decrypted name
+    /// (admitted; the group key now serves the canonical name, so the local stash is redundant). A no-op
+    /// when there is nothing to drop.
+    static func clearPendingClickName(forClick clickID: UUID, defaults: UserDefaults = .standard) {
+        guard var map = decodePendingClickNameMap(defaults), map[clickID.uuidString] != nil else { return }
+        map[clickID.uuidString] = nil
+        defaults.set(try? JSONEncoder().encode(map), forKey: pendingClickNamesKey)
+    }
+
+    private static func decodePendingClickNameMap(_ defaults: UserDefaults) -> [String: String]? {
+        guard let data = defaults.data(forKey: pendingClickNamesKey),
               let decoded = try? JSONDecoder().decode([String: String].self, from: data) else { return nil }
         return decoded
     }

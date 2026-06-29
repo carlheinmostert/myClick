@@ -13,7 +13,26 @@ struct RosterListView: View {
     /// production / single-account build this never changes (default 0), so the list behaves exactly as
     /// before — it reloads only on `.onAppear`.
     let rosterGeneration: Int
+    /// When true, the screen ARMS enrolment on first appear — exactly as if the user had tapped "Enroll a
+    /// Person", responsibility gate and all. This is how the Clicks "Enrol someone new" link lands the user
+    /// here READY TO ENROL (the Clicks screens can't enrol themselves; enrolment needs this view's
+    /// `RecognitionPipeline`). Default `false` — every existing call site is unchanged, so a plain push to
+    /// My Family still just shows the roster. Consumed once (a `@State` latch) so a back-navigation doesn't
+    /// re-trigger it.
+    let autoStartEnrolment: Bool
+    @State private var didAutoStartEnrolment = false
     @State private var people: [EnrolledPerson] = []
+    /// #473 — the DISPLAY pivot. The subset of server-sourced `people` whose CAPTURES could NOT be
+    /// rebuilt from the server (no family Click, a decrypt failure, or a fail-closed roster miss), so the
+    /// row shows the honest "synced · recognised here" line instead of a count. A server person WHOSE
+    /// captures WERE rebuilt (`OwnerFamilyRoster`) is NOT in this set — it renders the normal capture-count
+    /// row. Strictly a subset of `serverSourcedIDs`.
+    @State private var cloudOnlyIDs: Set<UUID> = []
+    /// #473 — the SWIPE-DELETE pivot. EVERY server-sourced row absent from the local roster (whether its
+    /// captures were rebuilt or not). These have no LOCAL record to swipe-delete, so the swipe handler
+    /// skips them — `cloudOnlyIDs` alone is no longer the right guard now that a rebuilt-captures row
+    /// renders as a normal row yet still has nothing on this device to delete.
+    @State private var serverSourcedIDs: Set<UUID> = []
 
     /// The per-(person, Click) exposure rows that drive each person card's Click pills (Clicks UX
     /// pass item 4). Loaded on appear; fail-soft (a blip leaves the pills absent, never blanks the
@@ -26,12 +45,14 @@ struct RosterListView: View {
          enrolmentWriter: EnrolmentBackendWriter = Backend.enrolmentWriter,
          exposure: PeopleExposureModel? = nil,
          rosterGeneration: Int = 0,
+         autoStartEnrolment: Bool = false,
          onChange: @escaping () -> Void) {
         self.store = store
         self.pipeline = pipeline
         self.enrolmentWriter = enrolmentWriter
         _exposure = StateObject(wrappedValue: exposure ?? PeopleExposureModel())
         self.rosterGeneration = rosterGeneration
+        self.autoStartEnrolment = autoStartEnrolment
         self.onChange = onChange
     }
 
@@ -42,6 +63,13 @@ struct RosterListView: View {
     // The signed-in auth session, injected at the app root over the whole nav stack. Read for the
     // account id the Slice-2 dual-write opts the enrolled person in under (the family-Click admin).
     @EnvironmentObject private var session: AuthSessionModel
+
+    // The single roster publisher (Phase 1 RosterAuthority), injected at the app root over the whole nav
+    // stack. A swipe-delete now routes through THIS (not `store.delete` directly) so the delete (1) purges
+    // the SERVER too (migration 0056) — without it the #473 heal resurrected the person on next launch —
+    // and (2) refreshes the published `people` immediately (#504). The `store` handed in is the authority's
+    // OWN store, so the local removal is byte-identical; the authority just adds the server purge + tombstone.
+    @EnvironmentObject private var roster: RosterAuthority
 
     // The Slice-2 backend dual-write: when a person is enrolled, ALSO write their embeddings to the
     // backend as E2EE ciphertext and opt them into the active Click. Additive to the local-roster
@@ -61,21 +89,12 @@ struct RosterListView: View {
     // visually removed when the person was not actually persisted as deleted.
     @State private var deleteFailure: String?
 
-    // MARK: - Slice 4: one-time local-roster import state
-
-    // The honest confirm before the ONE-TIME import of this device's legacy local people into the active
-    // Click. Driven by the explicit affordance below; runs the (idempotent) importer on confirm.
-    @State private var showImportConfirm = false
-    // The aggregated result line shown after a run ("Added X · Y already in your Click · couldn't add Z").
-    // nil = no result pending. Founder voice; fail-loud (a failed person is named with its reason).
-    @State private var importResultLine: String?
-    // True while the one-time import is running, so the affordance shows progress and a re-tap can't fire
-    // two concurrent runs.
-    @State private var importing = false
-    // The local people count captured when the screen appeared / reloaded — the import SOURCE size, the
-    // live N the affordance shows. Read from RosterStore.all() (the local roster is NOT retired; it is the
-    // additive import source). Recomputed in `reload()`.
-    @State private var localPeopleCount = 0
+    // NOTE (item 7): the Slice-4 one-time "Add to my Click" import was DECOMMISSIONED. Enrolment already
+    // auto-opts each enrolled person into the family Click (the enrolment dual-write), and a sign-in
+    // back-fill (`AuthSessionModel.refreshAndProvision` → `backfillLocalRosterIntoFamilyClick`) idempotently
+    // catches any people enrolled while signed out — so the manual import button, its confirm dialog, its
+    // result alert, and the `showImportAffordance` gate are gone. The cross-Click "Your people" opt-in
+    // (OptInChildView) is untouched.
 
     // The biometric-responsibility acknowledgment sheet (forced at the first enrol attempt and again on any
     // material wording change). Presented only when the gate fires; on "I understand" we record the version
@@ -109,20 +128,35 @@ struct RosterListView: View {
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(person.name)
-                                    // The total carries the headline reassurance; the per-set breakdown below it
-                                    // makes a base + glasses person read as the full count (the flat total alone
-                                    // hid that the variant pass landed — base 10 + reading glasses 10 = 20).
-                                    Text("^[\(person.captures.count) capture](inflect: true) on file")
-                                        .font(.caption).foregroundStyle(.secondary)
-                                    if PersonCardModel.showsBreakdown(person) {
-                                        Text(PersonCardModel.captureBreakdown(person))
-                                            .font(.caption2).foregroundStyle(.secondary)
+                                    if cloudOnlyIDs.contains(person.id) {
+                                        // #473: a server-sourced person whose LOCAL captures were wiped by a
+                                        // reinstall. They are STILL recognised (recognition rebuilds from the
+                                        // server) — re-enrol to restore on-device capture detail. Honest copy,
+                                        // never a misleading "0 captures on file".
+                                        Text("Synced from your account · recognised here")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    } else {
+                                        // The total carries the headline reassurance; the per-set breakdown below it
+                                        // makes a base + glasses person read as the full count (the flat total alone
+                                        // hid that the variant pass landed — base 10 + reading glasses 10 = 20).
+                                        Text("^[\(person.captures.count) capture](inflect: true) on file")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                        if PersonCardModel.showsBreakdown(person) {
+                                            Text(PersonCardModel.captureBreakdown(person))
+                                                .font(.caption2).foregroundStyle(.secondary)
+                                        }
                                     }
                                 }
                                 Spacer()
-                                Text("score \(Self.aggregateScoreLabel(person))")
-                                    .font(.caption).monospacedDigit()
-                                    .foregroundStyle(.secondary)
+                                if cloudOnlyIDs.contains(person.id) {
+                                    Image(systemName: "icloud")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                        .accessibilityLabel("Synced from your account")
+                                } else {
+                                    Text("score \(Self.aggregateScoreLabel(person))")
+                                        .font(.caption).monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                             // Item 4: which REAL Clicks this person is opted into (in / pending), with an
                             // admin marker on Clicks I administer. A calm "Only in My Family" when they're in
@@ -144,21 +178,37 @@ struct RosterListView: View {
                     }
                 }
                 .onDelete { offsets in
-                    // Fail loud, never `try?`: a swiped delete that can't be persisted (a disk-write
-                    // or sidecar-shred error in the store) must NOT be swallowed — that would diverge
-                    // the in-memory and on-disk roster (the row looks gone but the person is still
-                    // saved). Delete each selected person; on the first failure stop, surface the
-                    // existing alert affordance, and `reload()` so the list re-reads the store's truth
-                    // (the row is restored if the person wasn't actually persisted as deleted). The
-                    // happy path is unchanged — every delete persists, then one `reload()`.
-                    do {
-                        for i in offsets { try store.delete(people[i].id) }
-                    } catch {
-                        deleteFailure = "We couldn't remove them from this device. Please try again."
+                    // Fail loud, never `try?`: a swiped delete that can't be persisted (a disk-write or
+                    // sidecar-shred error in the store, OR a failed server purge) must NOT be swallowed —
+                    // surfacing the alert + a `reload()` (which re-reads the store's truth) keeps the list
+                    // honest. The IDs are snapshotted from `offsets` against the CURRENT `people` BEFORE the
+                    // async Task, so the later array mutation can never invalidate an index. On the first
+                    // failure the loop stops, the alert shows, and `reload()` restores any not-yet-deleted row.
+                    // A SERVER-SOURCED row (#473) has no LOCAL record to swipe-delete — skip it (removing a
+                    // synced/rebuilt person is a re-enrol/manage action, not a swipe of a device row that
+                    // isn't there). This covers BOTH the synced/empty rows AND the rows whose captures were
+                    // rebuilt from the server (rendered as normal rows but still nothing local to delete).
+                    let idsToDelete = offsets
+                        .map { people[$0].id }
+                        .filter { !serverSourcedIDs.contains($0) }
+                    // Route through the authority so each delete ALSO purges the server (migration 0056) and
+                    // refreshes the published people — not just the local store. Async, so it runs in a Task;
+                    // a failure (local shred OR server purge) surfaces the existing alert and re-reads truth.
+                    // The tombstone is recorded inside `delete` BEFORE the server call, so a purge failure
+                    // still keeps the person out of the #473 heal (no resurrection on relaunch).
+                    Task {
+                        do {
+                            for id in idsToDelete {
+                                try await roster.delete(id)
+                            }
+                        } catch {
+                            deleteFailure = "We couldn't remove them. Please try again."
+                        }
+                        reload()
                     }
-                    reload()
                 }
             }
+            .cardSurface()
             Section {
                 // Deliberate enrolment entry point, gated by the responsibility acknowledgment. Tapping
                 // this is the enrol action: if the user hasn't acknowledged the current note wording we
@@ -175,31 +225,11 @@ struct RosterListView: View {
                     Label("Enroll a Person", systemImage: "person.crop.circle.badge.plus")
                 }
             }
+            .cardSurface()
 
-            // ONE-TIME local-roster import (Slice 4). Shown ONLY when this device has legacy people enrolled
-            // locally, the account is signed in WITH an active Click, and the import hasn't already been run
-            // for this account. The local roster is NOT retired — this is the ADDITIVE bridge that pushes
-            // those people into the Click as E2EE ciphertext via the idempotent backend writer, so the
-            // camera (which recognises ONLY from the decrypted backend roster) can see them. Explicit and
-            // one-time (house rule); never auto-runs.
-            if showImportAffordance {
-                Section {
-                    Button {
-                        showImportConfirm = true
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 8) {
-                                if importing { ProgressView() }
-                                Text("Bring your saved people into your Click")
-                            }
-                            Text("^[\(localPeopleCount) person](inflect: true) enrolled on this device. They'll be added end-to-end encrypted — the server still can't read them.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .disabled(importing)
-                    .accessibilityIdentifier("import-local-roster")
-                }
-            }
+            // (item 7) The one-time "Bring your saved people into your Click" import section was removed:
+            // enrolment auto-opts each person into the family Click, and a sign-in back-fill catches anyone
+            // enrolled while signed out — so there is nothing for the user to do here by hand.
 
             // The note persists as a calm standing footer regardless of acknowledgment state. The one-liner
             // is always visible; "Why only family?" expands it inline to the full wording (option C). No
@@ -226,9 +256,25 @@ struct RosterListView: View {
                 .padding(.vertical, 2)
                 .listRowBackground(Color.clear)
             }
+            .cardSurface()
         }
+        .translucentCardList()
         .navigationTitle("My Family")
-        .onAppear(perform: reload)
+        .onAppear {
+            reload()
+            // In-app "Enrol someone new" landing (from a Click's Recognised-people screen): arm enrolment
+            // exactly as tapping "Enroll a Person" would — present the responsibility sheet if the gate
+            // fires, else push straight into enrolment. Latched so a back-navigation here doesn't re-fire it.
+            if autoStartEnrolment && !didAutoStartEnrolment {
+                didAutoStartEnrolment = true
+                if ResponsibilityGate.requiresAcknowledgment(
+                    acknowledgedVersion: settings.acknowledgedResponsibilityVersion) {
+                    showResponsibilitySheet = true
+                } else {
+                    startEnrolment = true
+                }
+            }
+        }
         // BUG 2: when the DEBUG switcher re-points the shared local roster to a different account, the
         // owner bumps `localRosterGeneration`. Re-read promptly so this list reflects the now-active
         // account at once — no multi-second window showing the previous account's people. A no-op in a
@@ -254,17 +300,13 @@ struct RosterListView: View {
                                   $0.id != excludingID && $0.name.caseInsensitiveCompare(name) == .orderedSame
                               }
                           }) { person in
-                // Idempotent upsert: enrolment auto-saves on every trigger (leave / completion /
-                // Next), all carrying the same stable id, so repeated commits update one record.
-                // This is the LOCAL half of the Slice-2 DUAL-WRITE — kept unchanged so the camera
-                // keeps recognising from the local roster this slice.
-                try? store.upsert(person)
-                reload()
-                // The BACKEND half: also write the person's embeddings to the backend as E2EE
-                // ciphertext and opt them into the active Click. Fire-and-forget on the main actor's
-                // task — the local roster (and thus the camera) is already updated above, so the
-                // user is never blocked on the network. Fail-loud: a backend/crypto error surfaces a
-                // curated alert, never a silent local-only fallback.
+                // ATOMIC enrolment (migration 0036): LOCAL-WRITE-LAST. The local roster upsert is no
+                // longer done optimistically up front — it now happens ONLY after the single
+                // `enrol_person` RPC succeeds (inside `writeEnrolledPersonToBackend`). So a backend
+                // failure leaves NO local entry AND no server state: the old lying half-state ("in My
+                // Family" locally while the server holds a half-written, un-opted-in person) is
+                // structurally impossible. The not-signed-in case (no account, no server to be atomic
+                // with) still writes locally — see `writeEnrolledPersonToBackend`.
                 writeEnrolledPersonToBackend(person)
             }
         }
@@ -312,113 +354,110 @@ struct RosterListView: View {
         } message: {
             Text(deleteFailure ?? "")
         }
-        // Slice 4: the ONE-TIME import's honest confirm. Names plainly what it does and the encryption
-        // promise; the primary action runs the import, Cancel does nothing. Founder voice, no colour.
-        .confirmationDialog("Bring your saved people into your Click?",
-                            isPresented: $showImportConfirm, titleVisibility: .visible) {
-            Button("Add to my Click") { runLocalRosterImport() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("^[\(localPeopleCount) person](inflect: true) enrolled on this device will be added to your Click, end-to-end encrypted. The server still can't read them, and this only needs doing once.")
-        }
-        // Slice 4: the aggregated result, fail-loud. One line names every bucket — added, already present,
-        // and any that failed (with their reason). An alert keeps it loud-enough-to-notice without a new
-        // surface; the done flag is stamped only on a fully-successful run (handled in `runLocalRosterImport`).
-        .alert("Import to your Click",
-               isPresented: Binding(get: { importResultLine != nil },
-                                    set: { if !$0 { importResultLine = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(importResultLine ?? "")
-        }
-    }
-
-    /// Whether the one-time local-roster import affordance should appear. ALL must hold: signed in (an
-    /// account to opt people in under), a home (family) Click stamped (somewhere to write — the writer
-    /// throws NoHomeClickError otherwise), at least one person enrolled locally (something to import), and
-    /// the per-account import-done flag NOT yet set (one-time). A partial-failure run leaves the flag unset,
-    /// so the affordance stays until a clean run completes. Computed from live state so it disappears the
-    /// instant a successful import stamps the flag.
-    private var showImportAffordance: Bool {
-        guard let accountID = session.accountID else { return false }
-        guard AppSettings.storedHomeClickID(forAccount: accountID) != nil else { return false }
-        guard localPeopleCount > 0 else { return false }
-        return !AppSettings.hasImportedLocalRoster(forAccount: accountID)
-    }
-
-    /// Run the Slice-4 one-time import: push this device's local people into the active Click via the
-    /// idempotent backend writer, aggregate the outcome, surface it, and — ONLY on a fully-successful run —
-    /// stamp the per-account import-done flag so the affordance never re-appears. Then re-decrypt the
-    /// backend roster so the migrated people show up in recognition. Sequenced only when the account is
-    /// Click-ready; a per-person NoActiveClick/NoHeldGroupKey error is surfaced honestly in the summary,
-    /// never crashes. Fail-loud + aggregated — never the single-person fire-and-forget alert.
-    private func runLocalRosterImport() {
-        guard let accountID = session.accountID, !importing else { return }
-        let people = store.all()                       // the live import source (local roster not retired)
-        guard !people.isEmpty else { return }
-        importing = true
-        Task {
-            let importer = LocalRosterImporter(
-                writer: enrolmentWriter,
-                // Curate every thrown error to a public-facing line (never the raw error, which can name
-                // RPCs / SQL); the full technical error is logged privately by AuthDiagnostics.
-                reason: { AuthDiagnostics.userFacingMessage(for: $0, context: .provisioning) })
-            let summary = await importer.run(people: people,
-                                             accountID: accountID,
-                                             modelVersion: Backend.embedderModelVersion)
-            // Stamp the done flag ONLY when nothing failed — a partial run stays retriable (the writer is
-            // idempotent on person.id, so a retry resends only what didn't land).
-            if summary.allSucceeded {
-                AppSettings.markLocalRosterImported(forAccount: accountID)
-            }
-            await MainActor.run {
-                importResultLine = summary.summaryLine
-                importing = false
-                reload()              // refresh the local count + the affordance visibility
-                // Re-decrypt the backend roster so the just-migrated people appear in recognition (Slice 3
-                // refresh trigger). Kept INSIDE the MainActor.run so the whole completion runs on the main
-                // actor with one isolation story; onChange spawns the refreshRoster Task, so behaviour is
-                // unchanged. Fail-closed throughout; never reads the local plaintext roster for templates.
-                onChange()
-            }
-        }
+        // (item 7) The Slice-4 import's confirm dialog and result alert were removed with the affordance.
     }
 
     private func reload() {
         people = store.all()
-        localPeopleCount = people.count
         onChange()
+        // #473: a reinstall wipes the LOCAL roster, so `store.all()` can come back empty even though the
+        // person + their embeddings are intact on the server. Re-merge the owner's SERVER persons so a
+        // wiped person REAPPEARS in "My Family" (and stays recognised). Fail-soft inside the merge.
+        Task { await mergeServerPeople() }
     }
 
-    /// The BACKEND half of the Slice-2 dual-write: write the just-enrolled person's embeddings to
-    /// the backend as E2EE ciphertext and opt them into the active Click, then surface the "Saved
-    /// securely to your Click" confirmation. The phone owns the person id (migration 0013), so the
-    /// local roster record and the backend records already share one id — there is nothing to
-    /// reconcile after the write. Fail-loud: any backend/crypto error is shown in a curated alert
-    /// (full error logged privately via AuthDiagnostics) — never a silent local-only fallback.
+    /// The honest label for a server-sourced person whose name could not be resolved (server decrypt
+    /// failed AND no local roster name to fall back to — rare post-reinstall edge). Never a blank.
+    private static let cloudPersonNamePlaceholder = "Your person"
+
+    /// #473 — ROW survival, NOW WITH CAPTURES. Merge the owner's SERVER persons (`fetch_my_persons`,
+    /// guardianship-gated) into the list so a reinstall (which wipes the local roster) can't blank "My
+    /// Family". A person already in the LOCAL roster keeps their full local detail (captures, score,
+    /// breakdown). A person present on the server but ABSENT locally has their CAPTURES rebuilt from the
+    /// server too (`OwnerFamilyRoster`): the owner holds the family Click's group key, so the embedding
+    /// blobs decrypt locally and reconstruct into real `QualityCapture`s — so the row shows the NORMAL
+    /// "N captures on file" count (the count is exact; the per-capture score reads "--" because the local
+    /// quality detail is genuinely gone). Only a person whose captures could NOT be rebuilt (no family
+    /// Click, a decrypt failure, or a fail-closed roster miss) falls back to the CLOUD-ONLY "synced ·
+    /// recognised here" row with no count — `cloudOnlyIDs` holds exactly that residual set. The name comes
+    /// from the durable `ServerBackedNameSource` either way. The person is still recognised on this device
+    /// regardless (recognition rebuilds from the server independently of this list). FAIL-SOFT throughout:
+    /// not signed in, or any transport/decrypt blip, keeps the local-only list and never blanks it; the
+    /// capture rebuild returning empty simply leaves those persons in the synced/empty state.
     ///
-    /// Requires a signed-in account (the family-Click admin the person is opted in under). With no
-    /// session there is no Click to write to, so we skip the backend write silently — NOT a
-    /// swallowed failure but the honest "not signed in yet" state (Slice 1 provisions the Click on
-    /// sign-in; until then enrolment stays local-only and the camera still works).
+    /// This is the My Family DISPLAY only — the camera's recognition roster is untouched (it comes from
+    /// `BackendRosterProvider.currentRoster`, not from this list).
+    @MainActor
+    private func mergeServerPeople() async {
+        guard session.accountID != nil else { return }   // not signed in → no server to source from
+        let serverNames = ServerBackedNameSource()
+        await serverNames.refresh()                       // one server round-trip populates rows + names
+        let rows = serverNames.ownedPersons()
+        guard !rows.isEmpty else { return }               // nothing on the server (or refresh failed) → keep local
+        let names = serverNames.nameByID()
+        // Rebuild the owner's family persons' CAPTURES from the server (fail-soft → empty map). Keyed by
+        // person id so each cloud row can claim its real captures; a person absent here gets the
+        // synced/empty fallback below.
+        let reconstructed = await OwnerFamilyRoster.reconstructedFamilyPersons()
+        let local = store.all()
+        let localIDs = Set(local.map(\.id))
+        var cloud: [EnrolledPerson] = []
+        var synced: Set<UUID> = []
+        var serverSourced: Set<UUID> = []
+        // SKIP tombstoned ids (the resurrection guard): this LEGACY heal must respect the same durable
+        // deletion tombstone the authority's rehydrate does — otherwise a person whose server purge failed
+        // (e.g. offline) would visually reappear in My Family on the next reload. `!roster.isTombstoned`
+        // is the only change to this merge; a non-tombstoned reinstall-gap person reappears exactly as before.
+        for row in rows where !localIDs.contains(row.personID) && !roster.isTombstoned(row.personID) {
+            let name = names[row.personID] ?? Self.cloudPersonNamePlaceholder
+            serverSourced.insert(row.personID)   // no local record → swipe-delete skips it (rebuilt or not)
+            if let rebuilt = reconstructed[row.personID], !rebuilt.captures.isEmpty {
+                // Real captures rebuilt from the server → the NORMAL capture-count row (name + "N captures
+                // on file"). Keep the durable server NAME (the reconstruction used a placeholder name).
+                cloud.append(EnrolledPerson(id: row.personID, name: name, captures: rebuilt.captures))
+            } else {
+                // No rebuildable captures → the honest cloud-only "synced · recognised here" row, no count.
+                cloud.append(EnrolledPerson(id: row.personID, name: name, captures: []))
+                synced.insert(row.personID)
+            }
+        }
+        people = local + cloud
+        cloudOnlyIDs = synced
+        serverSourcedIDs = serverSourced
+    }
+
+    /// ATOMIC enrolment (migration 0036) — LOCAL-WRITE-LAST. Run the single transactional
+    /// `enrol_person` backend write FIRST; write the local roster ONLY after it succeeds, then
+    /// surface the "Saved securely to your Click" confirmation. The phone owns the person id
+    /// (migration 0013), so the local roster record and the backend records share one id — there is
+    /// nothing to reconcile. Fail-loud: any backend/crypto error is shown in a curated alert (full
+    /// error logged privately) and writes NOTHING locally — so a failure can never leave the lying
+    /// "in My Family" half-state the old optimistic-local-write produced.
+    ///
+    /// NOT-SIGNED-IN case: with no session there is no Click to write to, so the backend write is
+    /// skipped — and enrolment stays LOCAL-ONLY (the honest "not signed in yet" state; Slice 1
+    /// provisions the Click on sign-in, the camera still works off the local roster). There is no
+    /// server to be atomic with, so the local upsert is the only correct write — it happens here.
     private func writeEnrolledPersonToBackend(_ person: EnrolledPerson) {
-        guard let accountID = session.accountID else { return }
+        // Not signed in → no backend to be atomic with → write locally (local-only enrolment).
+        guard let accountID = session.accountID else {
+            persistEnrolledPersonLocally(person)
+            return
+        }
         Task {
             do {
                 let result = try await enrolmentWriter.write(
                     person: person,
                     accountID: accountID,
                     modelVersion: Backend.embedderModelVersion)
-                // No id reconciliation: the phone owns the id, so the local roster record and the
-                // backend records already agree on person.id (== result.serverPersonID).
-                //
-                // Sync the CURRENT display name to the server too. `write` stamps the name only on
-                // its fire-once `create_person`, so a name edited on the review screen after the
-                // first save would otherwise never reach the backend (the server, and every other
-                // account, would keep the default mint name). This is idempotent and runs on each
-                // auto-save, so the edited name lands on the next save even though `write`
-                // short-circuited. Fail-soft + logged inside `syncDisplayName` — never blocks
-                // enrolment (the local name is already preserved).
+                // SERVER SUCCEEDED — now (and only now) write the local roster (local-write-last).
+                // The phone owns the id, so the local record and the backend records already agree
+                // on person.id (== result.serverPersonID); there is nothing to reconcile.
+                await MainActor.run { persistEnrolledPersonLocally(person) }
+                // Sync the CURRENT display name to the server too. `enrol_person` stamps the name on
+                // its fire-once write, so a name edited on the review screen after the first save
+                // would otherwise never reach the backend. This is idempotent and runs on each
+                // auto-save. Fail-soft + logged inside `syncDisplayName` — never blocks enrolment.
                 await enrolmentWriter.syncDisplayName(personID: result.serverPersonID, displayName: person.name, accountID: accountID)
                 await MainActor.run {
                     reload()
@@ -428,11 +467,32 @@ struct RosterListView: View {
                 }
             } catch {
                 // Fail loud — surface a curated message; never swallow, never silently fall back to
-                // local-only without telling the user. The full technical error is logged privately.
+                // a local-only write without telling the user. Crucially, NOTHING is written locally
+                // on failure (local-write-last), so there is no half-state. The full technical error
+                // is logged privately.
                 let message = AuthDiagnostics.userFacingMessage(for: error, context: .provisioning)
                 await MainActor.run { backendWriteFailure = message }
             }
         }
+    }
+
+    /// Write the just-enrolled person to the LOCAL roster (the camera's recognition source this
+    /// slice) and refresh the list. Idempotent: enrolment auto-saves on every trigger (leave /
+    /// completion / Next) under one stable id, so repeated commits update the one record. With
+    /// atomic enrolment this runs ONLY after the backend `enrol_person` succeeds (or, when not
+    /// signed in, as the sole local-only write) — never optimistically before the server is known
+    /// to have committed.
+    ///
+    /// ITEM 2: routes the write through the SHARED `RosterAuthority` (not `store.upsert` directly),
+    /// exactly as the #504 delete fix routed delete through it. `roster.upsert` forwards to the same
+    /// owned store (so recognition stays byte-identical — `model.store` IS `authority.store`) and then
+    /// re-reads the store to re-publish `roster.people`. Without this, a person enrolled mid-session
+    /// never appeared in the Clicks opt-in picker (which binds `RosterAuthority.people`) until a
+    /// restart re-seeded the publisher from disk. `reload()` still refreshes THIS view's local
+    /// `people` array + fires `onChange`.
+    private func persistEnrolledPersonLocally(_ person: EnrolledPerson) {
+        try? roster.upsert(person)
+        reload()
     }
 
     /// Item 4: the per-person Click-exposure pills. For each REAL Click this person is opted into, a
@@ -508,14 +568,27 @@ struct PersonDetailView: View {
     // re-captured / removed in this screen — so the changed set reaches the server, not just the
     // local roster.
     @EnvironmentObject private var session: AuthSessionModel
+
+    // The single roster publisher (Phase 1 RosterAuthority), injected at the app root over the whole nav
+    // stack (same source as RosterListView). "Remove from roster" routes through THIS so it purges the
+    // SERVER too (migration 0056) — without the server purge the #473 reinstall-heal resurrected the
+    // person on next launch — and refreshes the published people. The `store` is the authority's own store.
+    @EnvironmentObject private var roster: RosterAuthority
     @State private var editedName: String
     @FocusState private var nameFocused: Bool
+    /// Measured rendered width of the person-name text, so its dashed underline HUGS the name (item 3)
+    /// rather than spanning a fixed width that overshoots a short name. Seeded small-but-non-zero so the
+    /// dash never collapses before the first measurement; tracks the live text after.
+    @State private var nameUnderlineWidth: CGFloat = 80
 
     /// The inline-editable name of the SELECTED variant look (item 53: a named look is renamed in place,
     /// no blank form, no Save button). Empty/unused for the bare base set, which carries no name. Seeded
     /// from the selection and committed when its field loses focus, via `RosterStore.renameVariant`.
     @State private var editedLookName: String = ""
     @FocusState private var lookNameFocused: Bool
+    /// Measured rendered width of the LOOK-name text — its OWN state (distinct from `nameUnderlineWidth`)
+    /// so the two dashes never share a width when both fields are on screen at once (item 3).
+    @State private var lookNameUnderlineWidth: CGFloat = 80
     /// A FAILED variant rename (a clash with an existing look), surfaced loudly — never a silent merge.
     @State private var lookRenameFailure: String?
 
@@ -627,12 +700,17 @@ struct PersonDetailView: View {
                 // no Save button, auto-persists. The name is committed when editing ends (or on each
                 // change once it is valid), via the existing RosterStore.rename(_:to:).
                 VStack(alignment: .leading, spacing: 4) {
+                    // `.fixedSize()` renders the field at its intrinsic TEXT width (left-aligned, starting
+                    // at the row's leading edge); `.measuresInlineNameWidth()` publishes it so the dash
+                    // below HUGS the name (item 3) instead of a fixed 180pt that overshot a short name.
                     TextField("Name", text: $editedName)
                         .font(.title3)
+                        .fixedSize()
                         .focused($nameFocused)
                         .submitLabel(.done)
                         .onSubmit { commitName() }
-                    DashedUnderline().frame(width: 180)
+                        .measuresInlineNameWidth()
+                    DashedUnderline().frame(width: nameUnderlineWidth)
                     if nameClashes {
                         Text("Another person already uses that name")
                             .font(.caption).foregroundStyle(.red)
@@ -640,11 +718,14 @@ struct PersonDetailView: View {
                 }
                 .contentShape(Rectangle())
                 .onTapGesture { nameFocused = true }
+                // Track the rendered name width so the dash hugs it; floor it so the dash never vanishes.
+                .onPreferenceChange(InlineNameWidthKey.self) { nameUnderlineWidth = max($0, 24) }
             }
             // Commit when focus leaves the field (no explicit Save step).
             .onChange(of: nameFocused) { _, focused in
                 if !focused { commitName() }
             }
+            .cardSurface()
 
             Section("Face") {
                 // The honest post-ADR-0007 claim, in the founder voice: the math signature plus exactly
@@ -675,6 +756,7 @@ struct PersonDetailView: View {
                 }
                 #endif
             }
+            .cardSurface()
 
             // THE COMPASS POSE-GRID (Carl item 53). One fixed 3x3 grid, chip-switched between looks. The
             // chip row is ALWAYS present (even for a single bare look — the root cause of the device "no
@@ -726,17 +808,28 @@ struct PersonDetailView: View {
                     .accessibilityIdentifier("remove-this-look")
                 }
             }
+            .cardSurface()
 
             Section {
                 Button(role: .destructive) {
-                    try? store.delete(person.id)
-                    onChange()
-                    dismiss()
+                    // Route through the authority so the removal ALSO purges the server (migration 0056) and
+                    // refreshes the published people — not just the local store. The tombstone is recorded
+                    // inside `delete` before the server call, so a purge failure still keeps the person out
+                    // of the #473 heal. Fail-soft on the UI: dismiss regardless (the person IS gone locally
+                    // + tombstoned); the loud server-error log + tombstone-backed retry cover a purge blip.
+                    let personID = person.id
+                    Task {
+                        try? await roster.delete(personID)
+                        onChange()
+                        dismiss()
+                    }
                 } label: {
                     Label("Remove from roster", systemImage: "trash")
                 }
             }
+            .cardSurface()
         }
+        .translucentCardList()
         .navigationTitle(person.name)
         .navigationBarTitleDisplayMode(.inline)
         // Decrypt the sidecar crops for display ONLY while the owner is on this screen: load on appear,
@@ -911,13 +1004,18 @@ struct PersonDetailView: View {
     /// underline, committed when focus leaves (no Save button). A clash with another look fails loud.
     private var lookNameField: some View {
         VStack(alignment: .leading, spacing: 4) {
+            // `.fixedSize()` + `.measuresInlineNameWidth()` make the dash HUG the look name (item 3)
+            // instead of a fixed 160pt that overshot a short name. Its OWN width state so it never
+            // borrows the wider person-name field's measurement (both can be on screen at once).
             TextField("Look name", text: $editedLookName)
                 .font(.subheadline)
+                .fixedSize()
                 .focused($lookNameFocused)
                 .submitLabel(.done)
                 .onSubmit { commitLookName() }
                 .accessibilityIdentifier("look-name-field")
-            DashedUnderline().frame(width: 160)
+                .measuresInlineNameWidth()
+            DashedUnderline().frame(width: lookNameUnderlineWidth)
             if let lookRenameFailure {
                 Text(lookRenameFailure).font(.caption).foregroundStyle(.secondary)
             }
@@ -925,6 +1023,8 @@ struct PersonDetailView: View {
         .onChange(of: lookNameFocused) { _, focused in
             if !focused { commitLookName() }
         }
+        // Track the rendered look-name width so the dash hugs it; floor it so the dash never vanishes.
+        .onPreferenceChange(InlineNameWidthKey.self) { lookNameUnderlineWidth = max($0, 24) }
     }
 
     /// Persist an edited LOOK name if it is non-empty and changed; revert the field otherwise. A store
@@ -1487,7 +1587,13 @@ struct PersonDetailView: View {
             editedName = person.name   // revert invalid / unchanged edits
             return
         }
-        try? store.rename(person.id, to: trimmed)
+        // Route the rename through the SHARED `RosterAuthority` (not `store.rename` directly), exactly
+        // as the #504 delete fix and the ITEM 2 enrol fix routed delete/upsert through it. `roster.rename`
+        // forwards to the same owned store (so recognition stays byte-identical — `model.store` IS
+        // `authority.store`) and then re-reads the store to re-publish `roster.people`. Without this, an
+        // inline rename mid-session never reached the Clicks opt-in picker / the live recognised list
+        // (which bind `RosterAuthority.people`) until a restart re-seeded the publisher from disk.
+        try? roster.rename(person.id, to: trimmed)
         person.name = trimmed
         onChange()
         // Sync the rename to the server too, so the chosen name reaches every OTHER account (an

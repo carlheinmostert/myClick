@@ -1,0 +1,431 @@
+import SwiftUI
+
+/// **Members** through the shared List-Item Pattern — WHO is in this Click and what each is allowed to do
+/// (Clicks UX wave-2 #4). A member is an ACCOUNT with a relationship to the Click; deliberately distinct
+/// from "Recognised people" (the opted-in persons) so the two nouns are never conflated.
+///
+///   * `ClickMembersRow` — the call-site row ("Members [n]", description in the card, a chevron). Owns the
+///     members model AND (for an admin) the pending-members model, loading both on appear so the count is
+///     live and the pending count drives the row's attention badge.
+///   * `ClickMembersSubscreen` — the subscreen: "Create an Invite" at the TOP (that IS how you add a
+///     member — the old standalone Invite section folds in here), then any accounts WAITING to be let in
+///     (each a row with Approve / Reject — the old "Pending members" queue folded in here), then the
+///     active members. An admin viewer sees each other member's "Make / Remove admin" toggle inline.
+///
+/// Each row shows the member's decrypted name (E2EE at rest, migration 0027 — fail-closed to a neutral
+/// "Member <id-stub>"); compact monochrome rights tags (Admin / Capturer). Monochrome (blue = the invite
+/// action; never colour for state); both orientations.
+
+// MARK: - Call-site row
+
+struct ClickMembersRow: View {
+    let clickID: UUID
+    /// The Click's category — threaded down so the receive-scope picker can gate the "Everything" segment
+    /// (it's staff/admin-only for a school Click; mirrors `StreamClick.allowsEverythingScope`).
+    let category: ClickCategory
+    let viewerAccountID: UUID?
+    let viewerIsAdmin: Bool
+    /// The Click's decrypted name — for the invite share message.
+    let clickName: String
+    /// The viewer's own display name for the invite (server-blind, travels in the link).
+    let inviterDisplayName: String?
+    /// Seal the inviter's display name under the Click group key for the invite (best-effort). Injected so
+    /// the call site keeps owning the crypto seam; the subscreen just calls it.
+    let sealInviterName: () async -> String?
+    /// Called after a successful admit / reject so the host list can reload its member count.
+    var onChanged: () -> Void = {}
+
+    @StateObject private var model: ClickMembersModel
+    /// The admit queue for this Click — owned here so the pending count drives the row's attention badge
+    /// (the old standalone "Pending members" queue folded into Members). Loaded on appear for an admin
+    /// viewer; a non-admin gets an empty list server-side (the badge stays 0) so it's harmless to load.
+    @StateObject private var pendingModel: PendingMembersModel
+
+    init(clickID: UUID, category: ClickCategory, viewerAccountID: UUID?, viewerIsAdmin: Bool,
+         clickName: String, inviterDisplayName: String?, sealInviterName: @escaping () async -> String?,
+         onChanged: @escaping () -> Void = {}) {
+        self.clickID = clickID
+        self.category = category
+        self.viewerAccountID = viewerAccountID
+        self.viewerIsAdmin = viewerIsAdmin
+        self.clickName = clickName
+        self.inviterDisplayName = inviterDisplayName
+        self.sealInviterName = sealInviterName
+        self.onChanged = onChanged
+        _model = StateObject(wrappedValue: ClickMembersModel(
+            clickID: clickID, selfAccountID: viewerAccountID, viewerIsAdmin: viewerIsAdmin))
+        _pendingModel = StateObject(wrappedValue: PendingMembersModel(clickID: clickID))
+    }
+
+    #if DEBUG
+    /// DEBUG seam: inject a members model (and optionally a pending-members model) already seeded by a fake
+    /// so a camera-less rig can render the row + drill-in, including the inline pending-member rows.
+    init(clickID: UUID, category: ClickCategory = .peer, viewerIsAdmin: Bool, clickName: String,
+         model: ClickMembersModel, pendingModel: PendingMembersModel? = nil) {
+        self.clickID = clickID
+        self.category = category
+        self.viewerAccountID = nil
+        self.viewerIsAdmin = viewerIsAdmin
+        self.clickName = clickName
+        self.inviterDisplayName = nil
+        self.sealInviterName = { nil }
+        _model = StateObject(wrappedValue: model)
+        _pendingModel = StateObject(wrappedValue: pendingModel ?? PendingMembersModel(clickID: clickID))
+    }
+    #endif
+
+    private var count: Int? {
+        if case .loaded(let rows) = model.state { return rows.count }
+        return nil
+    }
+
+    var body: some View {
+        CollectionRow(
+            systemImage: "person.3",
+            pluralName: "Members",
+            count: count,
+            description: "The people with an account in this Click, and what each can do. A member isn't the same as someone recognised here.",
+            // The pending-members count surfaces as the attention badge — a member waiting to be let in is
+            // an action the admin owes. They approve it inside the Members subscreen.
+            attentionCount: viewerIsAdmin ? pendingModel.count : 0
+        ) {
+            ClickMembersSubscreen(
+                clickID: clickID, category: category, viewerIsAdmin: viewerIsAdmin, clickName: clickName,
+                inviterDisplayName: inviterDisplayName, sealInviterName: sealInviterName,
+                model: model, pendingModel: pendingModel, onChanged: onChanged)
+        }
+        .task { await model.load() }
+        // Load the admit queue too (admin-only — a non-admin gets an empty list), so the badge is live.
+        .task { if viewerIsAdmin { await pendingModel.load() } }
+    }
+}
+
+// MARK: - Subscreen
+
+struct ClickMembersSubscreen: View {
+    let clickID: UUID
+    /// The Click's category — gates the receive-scope picker's "Everything" segment (staff/admin-only
+    /// for a school Click).
+    let category: ClickCategory
+    let viewerIsAdmin: Bool
+    let clickName: String
+    let inviterDisplayName: String?
+    let sealInviterName: () async -> String?
+    /// Called after a successful admit / reject so the host list can reload its member count.
+    var onChanged: () -> Void = {}
+
+    @ObservedObject var model: ClickMembersModel
+    /// The admit queue — pending accounts waiting to be let in, rendered at the TOP of the list (the old
+    /// standalone "Pending members" queue folded in). Admin-only data; a non-admin gets an empty list.
+    @ObservedObject var pendingModel: PendingMembersModel
+
+    /// The current invite token, once an admin has minted one (nil = none outstanding). Held locally so
+    /// the row flips between "Create an Invite" → the share/revoke controls without a refetch. The Invite
+    /// section folded IN here: minting is the Members "Add" action (#5).
+    @State private var inviteToken: String?
+    @State private var inviteFailure: String?
+    @State private var confirmRevoke = false
+    @State private var isCreatingInvite = false
+
+    init(clickID: UUID, category: ClickCategory, viewerIsAdmin: Bool, clickName: String,
+         inviterDisplayName: String?, sealInviterName: @escaping () async -> String?,
+         model: ClickMembersModel, pendingModel: PendingMembersModel? = nil,
+         onChanged: @escaping () -> Void = {}) {
+        self.clickID = clickID
+        self.category = category
+        self.viewerIsAdmin = viewerIsAdmin
+        self.clickName = clickName
+        self.inviterDisplayName = inviterDisplayName
+        self.sealInviterName = sealInviterName
+        self.onChanged = onChanged
+        self._model = ObservedObject(wrappedValue: model)
+        self._pendingModel = ObservedObject(wrappedValue: pendingModel ?? PendingMembersModel(clickID: clickID))
+    }
+
+    #if DEBUG
+    /// DEBUG seam: seed an outstanding invite token so a camera-less rig can render the "Share invite +
+    /// Revoke" state without a live `createInvite` (production lacks the durable-invite migration).
+    init(clickID: UUID, category: ClickCategory = .peer, viewerIsAdmin: Bool, clickName: String,
+         inviterDisplayName: String?, sealInviterName: @escaping () async -> String?,
+         model: ClickMembersModel, seededInviteToken: String) {
+        self.clickID = clickID
+        self.category = category
+        self.viewerIsAdmin = viewerIsAdmin
+        self.clickName = clickName
+        self.inviterDisplayName = inviterDisplayName
+        self.sealInviterName = sealInviterName
+        self._model = ObservedObject(wrappedValue: model)
+        self._pendingModel = ObservedObject(wrappedValue: PendingMembersModel(clickID: clickID))
+        self._inviteToken = State(initialValue: seededInviteToken)
+    }
+    #endif
+
+    var body: some View {
+        CollectionSubscreen(
+            title: "Members",
+            // ADD-AT-TOP = "Create an Invite" — that IS how you add a member (#5, the old standalone
+            // Invite section's action folded in). Admin-only. Once minted, the controls below replace the
+            // single button with Share + Revoke.
+            addLabel: (viewerIsAdmin && inviteToken == nil) ? "Create an Invite" : nil,
+            addSystemImage: "envelope",
+            addAction: (viewerIsAdmin && inviteToken == nil) ? { runCreateInvite() } : nil,
+            addDisabled: isCreatingInvite
+        ) {
+            // Once an invite exists, its Share + Revoke controls sit at the top (where the create button
+            // was) — still the member-adding affordance, just in its "outstanding" state.
+            if viewerIsAdmin, let token = inviteToken {
+                Section {
+                    ShareLink(item: InviteLinks.shareMessage(token: token, clickName: clickName,
+                                                             inviterName: inviterDisplayName)) {
+                        Label("Share invite", systemImage: "square.and.arrow.up")
+                    }
+                    Button("Revoke this invite", role: .destructive) { confirmRevoke = true }
+                } footer: {
+                    Text("Anyone with the link can join this Click as a member. It doesn't bring their people in — opting someone in is a separate step they take themselves.")
+                        .font(.caption)
+                }
+                .cardSurface()
+            }
+
+            // WAITING TO BE LET IN — the admit queue, folded in from the old standalone "Pending members"
+            // queue. Admin-only, and shown only when someone's actually waiting (an empty queue is noise
+            // here — the count already lives as the call-site attention badge). Each row is Approve / Reject;
+            // Approve runs the distribute-then-admit orchestration under the hood (PROTOCOL.md §6.2).
+            if viewerIsAdmin, case .loaded(let pendingRows) = pendingModel.state, !pendingRows.isEmpty {
+                Section {
+                    ForEach(pendingRows) { member in
+                        // After Approve/Reject, reload BOTH local lists so the member moves immediately:
+                        // `model` (the active members list) picks the newly-admitted member up, and
+                        // `pendingModel` drops the row + updates the shared attention-badge count. Then
+                        // propagate `onChanged` so the Click-detail count refreshes too.
+                        PendingMemberApprovalRow(model: pendingModel, member: member,
+                            onChanged: {
+                                Task { await model.load(); await pendingModel.load() }
+                                onChanged()
+                            })
+                    }
+                } header: {
+                    Text("Waiting to be let in")
+                } footer: {
+                    Text("Approving hands them the key so they can take part. Until then they're waiting — they can't see this Click's roster.")
+                        .font(.caption)
+                }
+                .cardSurface()
+            }
+
+            Section {
+                switch model.state {
+                case .loading:
+                    HStack { ProgressView(); Text("Loading…").foregroundStyle(.secondary) }
+                case .failed(let message):
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(message).font(.callout).foregroundStyle(.secondary)
+                        Button("Try again") { Task { await model.load() } }
+                    }
+                case .loaded(let members):
+                    if members.isEmpty {
+                        Text("No one's in this Click yet.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else {
+                        ForEach(members) { member in
+                            memberRow(member)
+                        }
+                    }
+                }
+            }
+            .cardSurface()
+        }
+        .task { await model.load() }
+        // Keep the admit queue live in the subscreen too (admin-only — a non-admin gets an empty list).
+        .task { if viewerIsAdmin { await pendingModel.load() } }
+        // A failed admit / reject fails loud (no silent fallback): the member stays pending and we say so.
+        .alert("Couldn't do that",
+               isPresented: Binding(get: { pendingModel.admitFailure != nil },
+                                    set: { if !$0 { pendingModel.admitFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(pendingModel.admitFailure ?? "")
+        }
+        // A failed admin change fails loud; the member's flag is unchanged so the admin can retry.
+        .alert("Couldn't update that",
+               isPresented: Binding(get: { model.changeFailure != nil },
+                                    set: { if !$0 { model.changeFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.changeFailure ?? "")
+        }
+        // A failed receive-scope change fails loud; the picker reverts to the prior value (the model did
+        // that already) and we say so — e.g. the server rejected "Everything" for an ordinary member.
+        .alert("Couldn't change that",
+               isPresented: Binding(get: { model.scopeFailure != nil },
+                                    set: { if !$0 { model.scopeFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.scopeFailure ?? "")
+        }
+        // REVOKE INVITE confirm — honest about the one-sided effect: it stops NEW joins, it does not
+        // remove anyone already in (revocation is forward-only).
+        .confirmationDialog("Revoke this invite?",
+                            isPresented: $confirmRevoke, titleVisibility: .visible) {
+            Button("Revoke", role: .destructive) { runRevoke() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The link stops working, so no one new can join with it. It doesn't remove anyone who already joined.")
+        }
+        // A failed create / revoke fails loud, on its own alert so the message is exact.
+        .alert("Couldn't do that",
+               isPresented: Binding(get: { inviteFailure != nil },
+                                    set: { if !$0 { inviteFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(inviteFailure ?? "")
+        }
+    }
+
+    /// One member: name + "(you)" marker, the rights tags, and (for an admin viewer, on another member's
+    /// row) the admin toggle with a spinner while its own change is in flight.
+    @ViewBuilder private func memberRow(_ member: ClickMembersModel.Member) -> some View {
+        let isChangingThis = model.changing == member.accountID
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text(member.displayName).font(.body)
+                if member.isSelf {
+                    Text("(you)").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                if isChangingThis { ProgressView() }
+            }
+            HStack(spacing: 6) {
+                ForEach(rightsTags(member), id: \.self) { tag in
+                    RightsTag(text: tag)
+                }
+                if rightsTags(member).isEmpty {
+                    Text("Member").font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            // The one governance control: an admin can grant/revoke another member's admin (never their
+            // own — a self-revoke could lock the only admin out). A non-admin viewer sees no control.
+            if model.viewerIsAdmin && !member.isSelf {
+                Button(member.isAdmin ? "Remove admin" : "Make admin") {
+                    Task { await model.setAdmin(member.accountID, to: !member.isAdmin) }
+                }
+                .font(.callout)
+                .buttonStyle(.bordered)
+                .disabled(model.changing != nil)
+            }
+
+            // RECEIVE SCOPE (migration 0052). The viewer's OWN row gets an editable segmented picker —
+            // what they want to receive from this Click's stream. Another member's row, to an admin viewer,
+            // shows their scope read-only (no control — receive scope is a self-only choice, set_receive_scope
+            // is caller-scoped). A non-admin viewer sees only their own row's picker.
+            if member.isSelf {
+                receiveScopeControl(member)
+            } else if model.viewerIsAdmin {
+                HStack(spacing: 6) {
+                    Text("Receives").font(.caption).foregroundStyle(.secondary)
+                    Text(Self.receiveScopeLabel(member.receiveScope))
+                        .font(.caption.weight(.medium))
+                }
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// The viewer's own editable receive-scope picker. A segmented control over Off / MyFamily /
+    /// Everything; the "Everything" segment appears only when this viewer may pick it (`allowsEverything`),
+    /// mirroring `StreamClick.allowsEverythingScope` — a non-staff member of a school Click never sees it
+    /// (the server also rejects it). The binding writes through `model.setReceiveScope` (optimistic +
+    /// fail-loud revert); the picker disables while a write is in flight.
+    @ViewBuilder private func receiveScopeControl(_ member: ClickMembersModel.Member) -> some View {
+        // The "Everything" segment shows when this viewer may pick it (mirrors `allowsEverythingScope`):
+        // any non-school Click, or — in a school Click — a staff/admin or a capturer. It also stays shown
+        // when the current scope IS already `.all` (a stale grant after a demotion), so the segmented
+        // picker always has a tag matching the selection rather than rendering nothing-selected.
+        let allowsEverything = (category != .school) || viewerIsAdmin || member.canCapture
+        let showsEverything = allowsEverything || member.receiveScope == .all
+        let binding = Binding<ReceiveScope>(
+            get: { member.receiveScope },
+            set: { newScope in Task { await model.setReceiveScope(newScope) } }
+        )
+        VStack(alignment: .leading, spacing: 4) {
+            Text("What you receive here").font(.caption).foregroundStyle(.secondary)
+            Picker("What you receive here", selection: binding) {
+                Text("Off").tag(ReceiveScope.off)
+                Text("My family").tag(ReceiveScope.mine)
+                if showsEverything {
+                    Text("Everything").tag(ReceiveScope.all)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .disabled(model.changingScope)
+        }
+        .padding(.top, 2)
+    }
+
+    /// A receive scope as a short read-only label (the other-member admin view).
+    private static func receiveScopeLabel(_ scope: ReceiveScope) -> String {
+        switch scope {
+        case .off:  return "Off"
+        case .mine: return "My family"
+        case .all:  return "Everything"
+        }
+    }
+
+    /// The member's rights as short text tags, in a stable order. "Enrolled" is out of scope for now.
+    private func rightsTags(_ member: ClickMembersModel.Member) -> [String] {
+        var tags: [String] = []
+        if member.isAdmin { tags.append("Admin") }
+        if member.canCapture { tags.append("Capturer") }
+        return tags
+    }
+
+    // MARK: - Invite actions (folded in from the old standalone Invite section)
+
+    /// Mint an invite token (admin-gated RPC) and reveal the Share + Revoke controls. Fails loud. Best-
+    /// effort server-blind inviter name (migration 0027 / design §3.4): seal the inviter's OWN name under
+    /// this Click's group key so the invitee sees who invited them; a seal failure just omits it.
+    private func runCreateInvite() {
+        guard !isCreatingInvite else { return }
+        isCreatingInvite = true
+        Task {
+            defer { isCreatingInvite = false }
+            do {
+                let inviterNameCiphertextBase64 = await sealInviterName()
+                inviteToken = try await Backend.api.createInvite(
+                    clickID: clickID,
+                    inviterNameCiphertextBase64: inviterNameCiphertextBase64)
+                Haptics.tap()
+            } catch {
+                inviteFailure = "Couldn't create an invite. Check your connection and try again."
+            }
+        }
+    }
+
+    /// Revoke the outstanding invite token (admin-gated). On success the affordance returns to "Create an
+    /// Invite". Fails loud — a failed revoke leaves the token in place and says so.
+    private func runRevoke() {
+        guard let token = inviteToken else { return }
+        Task {
+            do {
+                try await Backend.api.revokeInvite(token: token)
+                inviteToken = nil
+            } catch {
+                inviteFailure = "Couldn't revoke that invite right now. Try again in a moment."
+            }
+        }
+    }
+}
+
+/// A small monochrome rights tag — a stroked capsule around short text, no colour (house rule: state via
+/// shape + weight, never hue). Mirrors the `ExposurePill` "admin" marker so the surfaces read as one family.
+struct RightsTag: View {
+    let text: String
+    var body: some View {
+        Text(text)
+            .font(.caption2.weight(.semibold))
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .overlay(Capsule().stroke(.secondary, lineWidth: 0.75))
+    }
+}

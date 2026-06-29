@@ -1,0 +1,217 @@
+// MyClick/Settings/PasskeyManagementView.swift
+import SwiftUI
+
+/// The passkey-management screen (ADR-0017, passkey design spec §5.5).
+///
+/// Lists the signed-in account's registered passkeys (label + last-used), with two ways to
+/// remove one — an explicit **Delete** button AND swipe-to-delete (the house rule keeps BOTH;
+/// row taps can starve a swipe, so the button is the reliable path). "Add a passkey" reuses the
+/// existing `PasskeyService.registerPasskey` flow.
+///
+/// **Guardrail (spec §5.5):** before removing the LAST passkey we show a confirm warning — that
+/// leaves email magic-link as the only way to sign in. The warning is honest, not alarmist.
+///
+/// Reached signed-in only (from Settings → Account → Passkeys). Fails loud: a list-load or a
+/// delete failure surfaces in a calm, public-facing line (curated via `AuthDiagnostics`), never
+/// swallowed.
+struct PasskeyManagementView: View {
+    /// The shared auth session — its `email` names a newly-added passkey (the WebAuthn userName),
+    /// exactly as the signed-in "Set up a passkey" action does in `SignInView`.
+    @ObservedObject var session: AuthSessionModel
+
+    /// The passkeys currently shown. Loaded on appear and after add/delete.
+    @State private var passkeys: [PasskeyService.PasskeyInfo] = []
+
+    /// First load in flight (distinct from a row-level action) so we can show a spinner.
+    @State private var isLoading = false
+
+    /// An add / delete is in flight — disables the controls so a double-tap can't fire twice.
+    @State private var isWorking = false
+
+    /// The passkey the user asked to delete that would empty the account — held while the
+    /// last-passkey confirmation dialog is up. nil when no such confirmation is pending.
+    @State private var pendingLastDelete: PasskeyService.PasskeyInfo?
+
+    /// The outcome / error line under the list. Curated, public-facing.
+    @State private var status: StatusLine?
+
+    private struct StatusLine: Equatable {
+        var text: String
+        var isError: Bool
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                if isLoading {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Loading…").foregroundStyle(.secondary)
+                    }
+                } else if passkeys.isEmpty {
+                    Text("No passkeys yet. Add one so you can sign in with just your face or device passcode.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(passkeys) { passkey in
+                        passkeyRow(passkey)
+                            // Swipe-to-delete kept ALONGSIDE the in-row Delete button (house rule).
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) {
+                                    requestDelete(passkey)
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                                .disabled(isWorking)
+                            }
+                    }
+                }
+            } header: {
+                Text("Your passkeys")
+            } footer: {
+                if let status {
+                    Text(status.text)
+                        .foregroundStyle(status.isError ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                } else {
+                    Text("A passkey signs you in with your face or device passcode — no password, nothing to phish. Add one per device you use.")
+                }
+            }
+            .cardSurface()
+
+            Section {
+                Button {
+                    Task { await addPasskey() }
+                } label: {
+                    HStack {
+                        Text("Add a passkey")
+                        if isWorking {
+                            Spacer()
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(isWorking)
+            }
+            .cardSurface()
+        }
+        .translucentCardList()
+        .navigationTitle("Passkeys")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        // Last-passkey guardrail (spec §5.5): confirm before removing the only way in by passkey.
+        .confirmationDialog(
+            "Remove your last passkey?",
+            isPresented: Binding(
+                get: { pendingLastDelete != nil },
+                set: { if !$0 { pendingLastDelete = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Remove passkey", role: .destructive) {
+                if let p = pendingLastDelete {
+                    pendingLastDelete = nil
+                    Task { await delete(p) }
+                }
+            }
+            Button("Keep it", role: .cancel) { pendingLastDelete = nil }
+        } message: {
+            Text("This leaves email magic-link as your only way to sign in.")
+        }
+    }
+
+    // MARK: - rows
+
+    @ViewBuilder private func passkeyRow(_ passkey: PasskeyService.PasskeyInfo) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(passkey.label?.isEmpty == false ? passkey.label! : "Passkey")
+                .font(.body)
+            Text(lastUsedLine(passkey))
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
+            // Explicit Delete button kept alongside the swipe (house rule). It's the reliable
+            // path; the swipe is the secondary affordance.
+            Button(role: .destructive) {
+                requestDelete(passkey)
+            } label: {
+                Text("Delete")
+                    .font(.footnote)
+            }
+            .buttonStyle(.borderless)
+            .disabled(isWorking)
+            .padding(.top, 2)
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// "Last used 12 Jun 2026" / "Never used yet" / "Added 12 Jun 2026" — plain English.
+    private func lastUsedLine(_ passkey: PasskeyService.PasskeyInfo) -> String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .none
+        if let used = passkey.lastUsedAt {
+            return "Last used \(formatter.string(from: used))"
+        }
+        if let added = passkey.createdAt {
+            return "Added \(formatter.string(from: added)) — not used yet"
+        }
+        return "Not used yet"
+    }
+
+    // MARK: - actions
+
+    /// Route a delete request. If this is the LAST passkey, raise the confirm dialog first;
+    /// otherwise delete straight away.
+    private func requestDelete(_ passkey: PasskeyService.PasskeyInfo) {
+        if passkeys.count <= 1 {
+            pendingLastDelete = passkey
+        } else {
+            Task { await delete(passkey) }
+        }
+    }
+
+    private func load() async {
+        isLoading = true
+        status = nil
+        defer { isLoading = false }
+        do {
+            passkeys = try await Backend.passkey.listPasskeys()
+        } catch {
+            status = StatusLine(
+                text: AuthDiagnostics.userFacingMessage(for: error, context: .registerPasskey),
+                isError: true)
+        }
+    }
+
+    private func addPasskey() async {
+        let email = session.email ?? ""
+        guard !email.isEmpty else {
+            status = StatusLine(text: "No email on this account to name the passkey.", isError: true)
+            return
+        }
+        isWorking = true
+        status = nil
+        defer { isWorking = false }
+        do {
+            try await Backend.passkey.registerPasskey(email: email)
+            passkeys = try await Backend.passkey.listPasskeys()
+            status = StatusLine(text: "Passkey added.", isError: false)
+        } catch {
+            status = StatusLine(
+                text: AuthDiagnostics.userFacingMessage(for: error, context: .registerPasskey),
+                isError: true)
+        }
+    }
+
+    private func delete(_ passkey: PasskeyService.PasskeyInfo) async {
+        isWorking = true
+        status = nil
+        defer { isWorking = false }
+        do {
+            _ = try await Backend.passkey.deletePasskey(credentialId: passkey.credentialID)
+            passkeys = try await Backend.passkey.listPasskeys()
+        } catch {
+            status = StatusLine(
+                text: AuthDiagnostics.userFacingMessage(for: error, context: .registerPasskey),
+                isError: true)
+        }
+    }
+}
