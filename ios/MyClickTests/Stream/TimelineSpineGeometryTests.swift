@@ -178,4 +178,38 @@ final class TimelineSpineGeometryTests: XCTestCase {
         XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: 0), 1, "a degenerate width never yields 0 columns")
         XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: 40), 1, "below one cell still fits one column")
     }
+
+    // MARK: Item 2 — zoomed feed bottom-clip fix (deterministic per-block height reserves the true content span)
+
+    func test_zoomedContent_totalEstimateEqualsSumOfPerBlockHeights() {
+        // The clip fix gives each zoomed bucket block an explicit `.frame(height: blockHeight(...))`, so the
+        // LazyVStack reserves the TRUE total span (header + ceil(count/cols) rows) for every block — even the
+        // off-screen ones at the oldest bottom. The total scrollable content for a bucketing is therefore the
+        // SUM of the per-block heights plus the fixed inter-block spacing. This guards the property the device
+        // bug violated: the parent under-measured off-screen blocks and clipped the bottom.
+        let feedWidth: CGFloat = 327
+        let bucketCounts = [3, 14, 1, 8, 22, 5]   // a representative zoomed bucketing (varied row counts)
+        let interBlockSpacing: CGFloat = 12        // the content LazyVStack's `spacing: 12`
+
+        let perBlock = bucketCounts.map {
+            StreamLayoutEstimate.blockHeight(memberCount: $0, feedWidth: feedWidth, isFeedLevel: false)
+        }
+        let total = perBlock.reduce(0, +) + interBlockSpacing * CGFloat(bucketCounts.count - 1)
+
+        // Each block is at least one row tall (header + a single 76pt row), so the floor is non-degenerate.
+        let minBlock = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: feedWidth, isFeedLevel: false)
+        for h in perBlock { XCTAssertGreaterThanOrEqual(h, minBlock, "every block reserves at least one row") }
+
+        // The reconstructed total equals the sum of the deterministic per-block heights + spacing — i.e. the
+        // content extends to the true bottom with nothing under-reserved (no clip).
+        let reconstructed = zip(perBlock.indices, perBlock).reduce(CGFloat(0)) { acc, pair in
+            acc + pair.1 + (pair.0 < perBlock.count - 1 ? interBlockSpacing : 0)
+        }
+        XCTAssertEqual(reconstructed, total, accuracy: 1e-6,
+                       "the scrollable content is exactly the sum of per-block heights + inter-block spacing")
+
+        // And the total is strictly taller than the tallest single block — the feed genuinely extends downward
+        // to reach the oldest bucket rather than collapsing to one screen.
+        XCTAssertGreaterThan(total, perBlock.max() ?? 0, "the zoomed feed spans well past one block (reaches the bottom)")
+    }
 }

@@ -70,6 +70,11 @@ struct StreamView: View {
     @State private var dbgTickCount: Int = 0
     #endif
 
+    /// The feed `content`'s horizontal padding (each side). Centralised because TWO things depend on it: the
+    /// rendered grid width inside `ClusterBlock`, and the deterministic per-block height the LazyVStack reserves
+    /// (Item 2 clip fix) — they MUST use the same inset or the spine drifts from the blocks.
+    static let contentHPadding: CGFloat = 10
+
     init(model: StreamViewModel, onBack: @escaping () -> Void) {
         self.model = model
         self.onBack = onBack
@@ -77,10 +82,13 @@ struct StreamView: View {
 
     var body: some View {
         GeometryReader { root in
-            // The feed column's width = the surface width minus the fixed spine column (must-fix 3). The spine
-            // uses it only to ESTIMATE a wrapped bucket's columns (and so its height) for the first frame before
-            // a block has measured; the measured heights win thereafter.
+            // The feed column's width = the surface width minus the fixed spine column (must-fix 3). The GRID
+            // content width is that minus the feed's own horizontal padding — the TRUE width the `ClusterBlock`
+            // grid wraps inside. Both the spine's pre-measure column estimate AND the deterministic per-block
+            // height (Item 2 clip fix) use the SAME grid content width, so the spine marks and the blocks they
+            // map to always agree on column count → row count → height.
             let feedColumnWidth = max(0, root.size.width - StreamingTheme.Metrics.spineWidth)
+            let gridContentWidth = max(0, feedColumnWidth - Self.contentHPadding * 2)
             ZStack(alignment: .top) {
                 StreamingTheme.Palette.bg.ignoresSafeArea()
 
@@ -97,7 +105,7 @@ struct StreamView: View {
                                   // closure is nil on the production (Release / App Store / TestFlight) build —
                                   // the gesture is then never even attached (see SecretResetGesture).
                                   onSecretReset: secretViewTimeReset,
-                                  feedWidth: feedColumnWidth)
+                                  feedWidth: gridContentWidth)
                         .frame(width: StreamingTheme.Metrics.spineWidth)
                     feed
                 }
@@ -279,13 +287,17 @@ struct StreamView: View {
     /// `applyAutoTrack` mapping; only the OFFSET SOURCE differs.
     @ViewBuilder
     private func scrollBody(outer: GeometryProxy, proxy: ScrollViewProxy) -> some View {
+        // The grid content width = this feed column (`outer.size.width`) minus the content's horizontal padding.
+        // It drives the DETERMINISTIC per-block height (Item 2 clip fix) so the LazyVStack reserves the real
+        // height of off-screen bucket blocks and the feed extends to the true (oldest) bottom — no clip.
+        let gridContentWidth = max(0, outer.size.width - Self.contentHPadding * 2)
         let scroll = ScrollView(.vertical, showsIndicators: false) {
             // A fixed-size offset probe at the TOP of the scroll content (FALLBACK source on iOS < 18). Its
             // minY in `streamFeed` is 0 at rest and goes NEGATIVE as the content scrolls up — the true scroll
             // offset for the legacy preference path.
             ScrollOffsetReader()
                 .frame(height: 0)
-            content
+            content(gridContentWidth: gridContentWidth)
         }
         // PULL-TO-REFRESH (Item 3) — unchanged. Composes with the feed scroll, the pinch, and the Spine thumb
         // drag (a sibling view). Fail-loud lives in `model.refresh()`.
@@ -353,19 +365,22 @@ struct StreamView: View {
             .onChange(of: outer.size.height) { _, h in feedViewportHeight = h; recomputeThumbHeight() }
     }
 
-    /// The feed's LazyVStack content (shared by both the iOS 18+ and the fallback branches).
-    private var content: some View {
+    /// The feed's LazyVStack content (shared by both the iOS 18+ and the fallback branches). `gridContentWidth`
+    /// is the width the `ClusterBlock` grid wraps inside (the feed column minus this content's horizontal
+    /// padding); the zoomed levels use it to reserve a DETERMINISTIC height per bucket block so the LazyVStack
+    /// never under-measures off-screen blocks and clips the bottom (Item 2).
+    private func content(gridContentWidth: CGFloat) -> some View {
         LazyVStack(alignment: .leading, spacing: 12) {
             if model.entitlementGated {
                 entitlementGate
             } else if model.isFeedLevel {
                 feedLevel
             } else {
-                clusteredLevels
+                clusteredLevels(gridContentWidth: gridContentWidth)
             }
             Color.clear.frame(height: 80)   // room for the floating bar
         }
-        .padding(.horizontal, 10).padding(.top, 10)
+        .padding(.horizontal, Self.contentHPadding).padding(.top, 10)
         // Measure the CONTENT height (for the viewport-proportional thumb + the auto-track span).
         // Item 8: this now reflects the WRAPPED bucket heights (the grid grows downward), so the
         // thumb-proportional height and the auto-track fraction stay correct when zoomed out.
@@ -553,7 +568,7 @@ struct StreamView: View {
         return set
     }
 
-    @ViewBuilder private var clusteredLevels: some View {
+    @ViewBuilder private func clusteredLevels(gridContentWidth: CGFloat) -> some View {
         // `clusters()` never yields an empty bucket (the grouping only emits keys that have entries), so each
         // cluster has a head; the `scrollTo` anchor below uses that head's non-optional id (it MUST match the
         // `BlobID` type `proxy.scrollTo` is handed in `scrollFeed`, not an `Optional<BlobID>`).
@@ -564,6 +579,19 @@ struct StreamView: View {
             // auto-track (Item 5) stay correct. The spine mark for this bucket spans the block's full vertical
             // extent (Item 8) — driven by `memberCount` in `spineMarks`.
             ClusterBlock(entries: cluster.entries, bucketLabel: model.bucketLabel(cluster.entries), model: model)
+                // ITEM 2 (clip fix) — give the block a DETERMINISTIC height so the enclosing LazyVStack reserves
+                // the correct space for OFF-SCREEN blocks. Without this, the lazy parent under-estimates the
+                // height of un-rendered bucket blocks (it can't measure a nested LazyVGrid it hasn't built), so
+                // the ScrollView's scrollable content was too short and the OLDEST buckets at the bottom were
+                // clipped/unreachable when zoomed above Feed. `StreamLayoutEstimate.blockHeight` is the SAME
+                // estimator the spine marks use (header + ceil(count/cols) rows of 76pt cells, 5pt spacing) and
+                // it mirrors `ClusterBlock`'s grid exactly, so the frame matches the rendered block with no gap
+                // or inner clip. `width` is the grid content width (feed column minus this content's padding) —
+                // identical to the spine's column estimate, so spine marks and blocks stay 1:1.
+                .frame(height: StreamLayoutEstimate.blockHeight(memberCount: cluster.entries.count,
+                                                                feedWidth: gridContentWidth,
+                                                                isFeedLevel: false),
+                       alignment: .top)
                 // SCRUB-TO-SCROLL ANCHOR (must-fix: dead spine drag when zoomed out). The wrapped bucket block
                 // carries a `scrollTo` anchor keyed to its HEAD entry id — the SAME id `spineMarks` emits for
                 // this bucket — so the Spine thumb drag can `proxy.scrollTo(headID)` it. Without this the
