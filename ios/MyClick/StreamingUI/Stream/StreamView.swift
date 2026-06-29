@@ -47,6 +47,29 @@ struct StreamView: View {
     /// and feed THAT to the model so the continuous scale tracks the finger. Reset to 1 on gesture end.
     @State private var lastMagnification: CGFloat = 1
 
+    // MARK: - DEBUG diagnostics (DELIVERABLE 1) — the on-screen auto-track HUD
+    //
+    // The feed → thumb wire has died on device TWICE before despite passing unit tests (a device-only failure
+    // the sim cannot reproduce). These mirror the live wire values so, if the thumb STILL sits still, the HUD
+    // tells us EXACTLY which value is frozen: offset frozen ⇒ the signal source is dead; offset moves but
+    // fraction frozen ⇒ the maths/gate; fraction moves but the thumb sits ⇒ the thumb binding. `#if DEBUG`
+    // only — never compiled into Release / TestFlight / App Store.
+    #if DEBUG
+    /// The raw scroll offset the ACTIVE wire is reading (signed like `autoTrackFraction`'s `offsetMinY`: 0 at
+    /// the top, negative as the feed scrolls up). On the iOS 18+ path this is `-contentOffset.y`; on the
+    /// fallback it is the `streamFeed` minY preference. Frozen here ⇒ the signal source is dead.
+    @State private var dbgRawOffset: CGFloat = 0
+    /// Which source last wrote `dbgRawOffset` — "scrollGeo" (onScrollGeometryChange) or "pref" (fallback). Tells
+    /// us at a glance which code path is live on Carl's OS.
+    @State private var dbgSource: String = "—"
+    /// The fraction `autoTrackFraction` last computed from `dbgRawOffset`. Frozen while the offset moves ⇒ the
+    /// maths or the content/viewport inputs are wrong.
+    @State private var dbgComputedFraction: CGFloat = 0
+    /// How many auto-track updates the active wire has delivered (a heartbeat — if this never ticks while you
+    /// scroll, the source is truly dead, not just numerically flat).
+    @State private var dbgTickCount: Int = 0
+    #endif
+
     init(model: StreamViewModel, onBack: @escaping () -> Void) {
         self.model = model
         self.onBack = onBack
@@ -84,6 +107,15 @@ struct StreamView: View {
                     StatusBanner(text: status, bottomInset: 72, accessibilityID: "stream-status")
                         .transition(.opacity)
                 }
+
+                #if DEBUG
+                // DELIVERABLE 1 — the auto-track diagnostic HUD. Top-left, monospaced, semi-transparent. Reads
+                // the live wire so a STILL thumb is diagnosable on device: which value is frozen tells us where
+                // the wire is broken (offset / fraction / binding). `#if DEBUG` — never in production.
+                autoTrackHUD
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .allowsHitTesting(false)
+                #endif
             }
             // THE ONE FLOATING PILL — the Stream's consolidated chrome (Inbound|Outbound direction, the per-Click
             // display filters, the Feed/5-min/30-min/Day zoom, and the selected-photo Download / Retract), all on
@@ -208,96 +240,188 @@ struct StreamView: View {
 
     // MARK: The feed
     //
-    // SLICE A (ADR-0022 §2.5) + ITEM 5 — the dead-wire scroll fix, now BIDIRECTIONAL. The feed is wrapped in a
+    // SLICE A (ADR-0022 §2.5) — the dead-wire scroll fix, BIDIRECTIONAL. The feed is wrapped in a
     // `ScrollViewReader` so the Spine thumb's drag can `scrollTo` a feed anchor. Two guarded directions keep
     // the drag and the auto-track from fighting (the `isDraggingThumb` guard):
     //   - DRAG → FEED: `.onChange(of: scrollFraction)` fires `scrollTo` ONLY while the thumb is being dragged.
-    //   - FEED → THUMB: the scroll-offset reader writes `scrollFraction` ONLY while NOT dragging.
-    // The viewport-proportional thumb height (`viewport / content`) uses the enclosing reader's height as the
-    // viewport and the measured content-height preference as the content (Item 5: the FEED → THUMB half was
-    // dead on device because the named coordinate space sat on the ScrollView; it now wraps an enclosing
-    // container so the content's offset reader reports a value that actually moves as you hand-scroll).
+    //   - FEED → THUMB: the scroll-offset signal writes `scrollFraction` ONLY while NOT dragging.
+    //
+    // THIRD-ATTEMPT FIX (DELIVERABLE 2): the FEED → THUMB half was DEAD ON DEVICE through two prior attempts —
+    // both relied on a `GeometryReader` + `.coordinateSpace(name:)` + `.frame(in: .named(...)).minY` probe to
+    // report the live scroll offset, and on Carl's iOS that probe did NOT update its reported minY during a
+    // UIScrollView scroll (the offset signal never changed, so the thumb sat still). The earlier comments
+    // invoked a "Light Table proven teleport-space pattern" that does NOT exist anywhere in the repo. We now
+    // drive the auto-track from Apple's `onScrollGeometryChange` (iOS 18+), which fires reliably on every
+    // UIScrollView scroll, and keep the old named-space minY preference ONLY as the iOS < 18 fallback.
 
     private var feed: some View {
-        // ITEM 5 / must-fix 4 — the auto-track (feed → thumb) DEAD-WIRE FIX, now ACTUALLY relocated. The named
-        // coordinate space must enclose BOTH the moving scroll content AND a FIXED reference, so a reader inside
-        // the content reports a value that MOVES as you scroll. The earlier attempt left `.coordinateSpace(name:)`
-        // ON the ScrollView (byte-identical to staging) — there the space's origin and the in-content offset
-        // reader effectively co-moved, so on device the probe's minY did NOT track a hand-scroll and the wire
-        // stayed dead. The proven pattern (the Light Table's teleport space) names the space on an ENCLOSING,
-        // NON-SCROLLING container. So the named space now sits on the `ScrollViewReader` (the fixed child of the
-        // enclosing `GeometryReader`), which encloses the scrolling ScrollView and the in-content probe. The
-        // probe's `minY` in `streamFeed` is therefore measured against a fixed origin: 0 at rest, going NEGATIVE
-        // as the content scrolls up — a reliably-moving true scroll offset. The viewport height is the enclosing
-        // reader's own height (no separate viewport preference race).
+        // The named `streamFeed` coordinate space now serves TWO consumers: on iOS < 18 it backs the fallback
+        // auto-track minY probe; on every OS it backs the per-block ViewTime area share (`blockAreaReporter`).
+        // It sits on the enclosing, non-scrolling `ScrollViewReader` so the per-block frames are measured
+        // against a fixed origin (an off-screen block reads share 0). The iOS 18+ auto-track no longer depends
+        // on it at all.
         GeometryReader { outer in
             ScrollViewReader { proxy in
-                ScrollView(.vertical, showsIndicators: false) {
-                    // A fixed-size offset probe at the TOP of the scroll content. Its minY in `streamFeed` is 0
-                    // at rest and goes NEGATIVE as the content scrolls up — the true scroll offset.
-                    ScrollOffsetReader()
-                        .frame(height: 0)
-                    LazyVStack(alignment: .leading, spacing: 12) {
-                        if model.entitlementGated {
-                            entitlementGate
-                        } else if model.isFeedLevel {
-                            feedLevel
-                        } else {
-                            clusteredLevels
-                        }
-                        Color.clear.frame(height: 80)   // room for the floating bar
-                    }
-                    .padding(.horizontal, 10).padding(.top, 10)
-                    // Measure the CONTENT height (for the viewport-proportional thumb + the auto-track span).
-                    // Item 8: this now reflects the WRAPPED bucket heights (the grid grows downward), so the
-                    // thumb-proportional height and the auto-track fraction stay correct when zoomed out.
-                    .background(GeometryReader { g in
-                        Color.clear.preference(key: FeedContentHeightKey.self, value: g.size.height)
-                    })
-                }
-                // PULL-TO-REFRESH (Item 3) — unchanged. Composes with the feed scroll, the pinch, and the
-                // Spine thumb drag (a sibling view). Fail-loud lives in `model.refresh()`.
-                .refreshable { await model.refresh() }
-                .onPreferenceChange(ScrollOffsetKey.self) { off in
-                    // FEED → THUMB (auto-track, Item 5) — suppressed while dragging the thumb (the drag owns
-                    // `scrollFraction`). The viewport is the enclosing reader's height (always measured), and
-                    // the content height comes from the content preference. The pure mapping is unit-tested.
-                    guard TimelineSpineGeometry.autoTrackAllowed(isDragging: isDraggingThumb) else { return }
-                    let f = TimelineSpineGeometry.autoTrackFraction(
-                        offsetMinY: off, viewport: outer.size.height, content: feedContentHeight)
-                    if abs(f - scrollFraction) > 0.002 { scrollFraction = f }
-                }
-                .onPreferenceChange(FeedContentHeightKey.self) { h in
-                    feedContentHeight = h
-                    recomputeThumbHeight()
-                }
-                // BLOCK AREA SHARES → the ViewTime sampler (Slice B / Item 7b). Each visible block (a feed row
-                // or a wrapped bucket) reports its visible-area share; the model splits each block's share
-                // across its member photos so a bucket's dwell divides across the photos in it.
-                .onPreferenceChange(BlockAreaShareKey.self) { blocks in
-                    model.setVisibleBlocks(blocks.map {
-                        ViewTimeBlockShare(members: $0.members, share: $0.share, height: $0.height)
-                    })
-                }
-                // DRAG → FEED (the dead-wire fix). A `scrollFraction` change DURING a thumb drag scrolls the
-                // feed to the matching anchor. Guarded by `isDraggingThumb` so the programmatic scroll's own
-                // offset echo cannot re-enter and fight the drag.
-                .onChange(of: scrollFraction) { _, frac in
-                    guard TimelineSpineGeometry.dragScrollAllowed(isDragging: isDraggingThumb) else { return }
-                    scrollFeed(to: frac, proxy: proxy)
-                }
-                // The enclosing reader IS the viewport; keep the @State in lockstep so the thumb height (which
-                // reads `feedViewportHeight`) stays correct across rotation / pill layout changes.
-                .onAppear { feedViewportHeight = outer.size.height; recomputeThumbHeight() }
-                .onChange(of: outer.size.height) { _, h in feedViewportHeight = h; recomputeThumbHeight() }
+                scrollBody(outer: outer, proxy: proxy)
             }
             // must-fix 4 — the named space sits on the ENCLOSING, NON-SCROLLING `ScrollViewReader` (the fixed
             // child of `outer`), NOT on the ScrollView. So the in-content `ScrollOffsetReader` and the per-block
             // `blockAreaReporter` measure their `minY` against a fixed origin that the scroll content moves
-            // relative to — a reliably-moving offset that drives the FEED → THUMB auto-track on device.
+            // relative to. On iOS < 18 (the FALLBACK path) this drives the FEED → THUMB auto-track; on iOS 18+
+            // the `onScrollGeometryChange` modifier drives it instead and this space serves only the per-block
+            // ViewTime area probe.
             .coordinateSpace(name: "streamFeed")
         }
     }
+
+    /// The feed's scroll body, factored out so the `@ViewBuilder` `if #available` branch (iOS 18+
+    /// `onScrollGeometryChange` vs the legacy preference reader) stays readable. Both branches drive the SAME
+    /// `applyAutoTrack` mapping; only the OFFSET SOURCE differs.
+    @ViewBuilder
+    private func scrollBody(outer: GeometryProxy, proxy: ScrollViewProxy) -> some View {
+        let scroll = ScrollView(.vertical, showsIndicators: false) {
+            // A fixed-size offset probe at the TOP of the scroll content (FALLBACK source on iOS < 18). Its
+            // minY in `streamFeed` is 0 at rest and goes NEGATIVE as the content scrolls up — the true scroll
+            // offset for the legacy preference path.
+            ScrollOffsetReader()
+                .frame(height: 0)
+            content
+        }
+        // PULL-TO-REFRESH (Item 3) — unchanged. Composes with the feed scroll, the pinch, and the Spine thumb
+        // drag (a sibling view). Fail-loud lives in `model.refresh()`.
+        .refreshable { await model.refresh() }
+
+        if #available(iOS 18.0, *) {
+            // PRIMARY (DELIVERABLE 2) — Apple's reliable scroll-geometry signal. `onScrollGeometryChange` fires
+            // on EVERY scroll on a real UIScrollView (the GeometryReader/named-space minY probe did NOT update
+            // mid-scroll on Carl's iOS — the dead wire). We read `contentOffset.y` (0 at top, POSITIVE as the
+            // feed scrolls up) and the geometry's own `contentSize` / `containerSize` so the auto-track no
+            // longer depends on the preference-measured content/viewport at all. We NEGATE the offset to match
+            // `autoTrackFraction`'s sign convention (`offsetMinY`: 0 at top, negative scrolling up). Works in
+            // both orientations (the geometry is orientation-agnostic — it reports the live scroll metrics).
+            commonWiring(scroll
+                .onScrollGeometryChange(for: ScrollProbe.self) { geo in
+                    ScrollProbe(offsetY: geo.contentOffset.y,
+                                content: geo.contentSize.height,
+                                container: geo.containerSize.height)
+                } action: { _, p in
+                    applyAutoTrack(offsetMinY: -p.offsetY, viewport: p.container,
+                                   content: p.content, source: "scrollGeo")
+                },
+                outer: outer, proxy: proxy)
+        } else {
+            // FALLBACK (iOS < 18) — the legacy GeometryReader/named-space minY preference. Unchanged behaviour
+            // so nothing regresses on iOS 17. `applyAutoTrack` is fed the preference minY + the
+            // content-height preference + the enclosing reader's viewport.
+            commonWiring(scroll
+                .onPreferenceChange(ScrollOffsetKey.self) { off in
+                    applyAutoTrack(offsetMinY: off, viewport: outer.size.height,
+                                   content: feedContentHeight, source: "pref")
+                },
+                outer: outer, proxy: proxy)
+        }
+    }
+
+    /// The wiring shared by BOTH scroll branches: the content-height preference (thumb proportion + the
+    /// fallback's auto-track span), the per-block ViewTime area share, the DRAG → FEED programmatic scroll, and
+    /// the viewport @State lockstep. Applied to whichever offset-sourced ScrollView the `if #available` picked,
+    /// so the two branches differ ONLY in their offset source.
+    private func commonWiring(_ scroll: some View, outer: GeometryProxy, proxy: ScrollViewProxy) -> some View {
+        scroll
+            .onPreferenceChange(FeedContentHeightKey.self) { h in
+                feedContentHeight = h
+                recomputeThumbHeight()
+            }
+            // BLOCK AREA SHARES → the ViewTime sampler (Slice B / Item 7b). Each visible block (a feed row or a
+            // wrapped bucket) reports its visible-area share; the model splits each block's share across its
+            // member photos so a bucket's dwell divides across the photos in it.
+            .onPreferenceChange(BlockAreaShareKey.self) { blocks in
+                model.setVisibleBlocks(blocks.map {
+                    ViewTimeBlockShare(members: $0.members, share: $0.share, height: $0.height)
+                })
+            }
+            // DRAG → FEED (the dead-wire fix). A `scrollFraction` change DURING a thumb drag scrolls the feed to
+            // the matching anchor. Guarded by `isDraggingThumb` so the programmatic scroll's own offset echo
+            // cannot re-enter and fight the drag.
+            .onChange(of: scrollFraction) { _, frac in
+                guard TimelineSpineGeometry.dragScrollAllowed(isDragging: isDraggingThumb) else { return }
+                scrollFeed(to: frac, proxy: proxy)
+            }
+            // The enclosing reader IS the viewport; keep the @State in lockstep so the thumb height (which reads
+            // `feedViewportHeight`) stays correct across rotation / pill layout changes.
+            .onAppear { feedViewportHeight = outer.size.height; recomputeThumbHeight() }
+            .onChange(of: outer.size.height) { _, h in feedViewportHeight = h; recomputeThumbHeight() }
+    }
+
+    /// The feed's LazyVStack content (shared by both the iOS 18+ and the fallback branches).
+    private var content: some View {
+        LazyVStack(alignment: .leading, spacing: 12) {
+            if model.entitlementGated {
+                entitlementGate
+            } else if model.isFeedLevel {
+                feedLevel
+            } else {
+                clusteredLevels
+            }
+            Color.clear.frame(height: 80)   // room for the floating bar
+        }
+        .padding(.horizontal, 10).padding(.top, 10)
+        // Measure the CONTENT height (for the viewport-proportional thumb + the auto-track span).
+        // Item 8: this now reflects the WRAPPED bucket heights (the grid grows downward), so the
+        // thumb-proportional height and the auto-track fraction stay correct when zoomed out.
+        .background(GeometryReader { g in
+            Color.clear.preference(key: FeedContentHeightKey.self, value: g.size.height)
+        })
+    }
+
+    /// The FEED → THUMB auto-track step, shared by BOTH offset sources (iOS 18+ `onScrollGeometryChange` and the
+    /// iOS < 18 preference reader). Suppressed while the thumb is being dragged (the drag owns `scrollFraction`);
+    /// publishes the new fraction only past the 0.002 deadband (so the programmatic scroll's own offset echo
+    /// cannot thrash). The pure mapping is unit-tested in `TimelineSpineGeometryTests`. Also feeds the DEBUG HUD
+    /// the raw values so a frozen value is diagnosable on device.
+    private func applyAutoTrack(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat, source: String) {
+        let f = TimelineSpineGeometry.autoTrackFraction(
+            offsetMinY: offsetMinY, viewport: viewport, content: content)
+        #if DEBUG
+        // The HUD must update on EVERY scroll callback, even while dragging (so Carl sees the source IS alive)
+        // and even when the fraction is below the deadband — that is the whole diagnostic point.
+        dbgRawOffset = offsetMinY
+        dbgSource = source
+        dbgComputedFraction = f
+        dbgTickCount &+= 1
+        #endif
+        guard TimelineSpineGeometry.autoTrackAllowed(isDragging: isDraggingThumb) else { return }
+        if abs(f - scrollFraction) > 0.002 { scrollFraction = f }
+    }
+
+    #if DEBUG
+    /// DELIVERABLE 1 — the on-screen auto-track HUD. Shows, updating LIVE as Carl scrolls the feed:
+    ///   - `src`   — which offset source is live (`scrollGeo` = iOS 18+ onScrollGeometryChange, `pref` =
+    ///               iOS < 18 fallback) and the heartbeat tick count.
+    ///   - `off`   — the raw scroll offset the wire reads (0 at top, negative scrolling up). FROZEN here while
+    ///               you scroll ⇒ the SIGNAL SOURCE is dead.
+    ///   - `frac`  — `autoTrackFraction` computed from `off`. Frozen while `off` moves ⇒ the MATHS / gate.
+    ///   - `pub`   — the published `scrollFraction` driving the thumb. Frozen while `frac` moves ⇒ the THUMB
+    ///               BINDING (or the drag guard is stuck true).
+    ///   - `drag`  — `isDraggingThumb` (the auto-track is intentionally suppressed while this is true).
+    ///   - `H`     — measured content height / viewport height (the auto-track span inputs).
+    /// Monospaced ~10pt, semi-transparent, never hit-testable. `#if DEBUG` only.
+    private var autoTrackHUD: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text("AUTO-TRACK HUD  src=\(dbgSource) #\(dbgTickCount)")
+            Text(String(format: "off=%.1f  frac=%.4f", dbgRawOffset, dbgComputedFraction))
+            Text(String(format: "pub=%.4f  drag=%@", scrollFraction, isDraggingThumb ? "YES" : "no"))
+            Text(String(format: "H content=%.0f  view=%.0f", feedContentHeight, feedViewportHeight))
+        }
+        .font(.system(size: 10, weight: .medium, design: .monospaced))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 6).padding(.vertical, 4)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.55)))
+        .padding(.leading, StreamingTheme.Metrics.spineWidth + 6)
+        .padding(.top, 10)
+        .accessibilityIdentifier("stream-autotrack-hud")
+    }
+    #endif
 
     /// DEV-ONLY (Item 4): the secret-reset closure handed to the Spine's double-tap. `#if DEBUG` returns a
     /// real closure (zero all ViewTime, fail-loud via a status flash); the Release build returns `nil`, so the
@@ -486,6 +610,17 @@ private struct ScrollOffsetReader: View {
                                    value: geo.frame(in: .named("streamFeed")).minY)
         }
     }
+}
+
+/// The iOS 18+ `onScrollGeometryChange` probe value (DELIVERABLE 2) — the live UIScrollView scroll metrics the
+/// feed → thumb auto-track reads. `Equatable` so SwiftUI only fires the action when one of these actually
+/// changes (a cheap, exact change signal — unlike the named-space minY preference that did NOT update
+/// mid-scroll on device). `offsetY` is 0 at the top and grows POSITIVE as the feed scrolls up (the view negates
+/// it to match `autoTrackFraction`'s sign).
+struct ScrollProbe: Equatable {
+    let offsetY: CGFloat
+    let content: CGFloat
+    let container: CGFloat
 }
 
 // MARK: - Slice A — viewport-proportional thumb plumbing (content + viewport heights)
