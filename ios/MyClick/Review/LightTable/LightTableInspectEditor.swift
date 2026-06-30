@@ -83,6 +83,11 @@ struct LightTableInspectEditor: View {
     /// nil so non-host callers (previews, repro harnesses, tests) are unchanged; when present the loupe writes
     /// `zoom` into it on every change.
     var loupeZoomBinding: Binding<CGFloat>? = nil
+    /// Mirrors the loupe's current DISCRETE zoom LEVEL (#17) UP to the host so the bar can draw a SINGLE-ACTIVE
+    /// three-segment indicator (fit · medium · max) with exactly one lit. Distinct from `loupeZoomBinding`
+    /// (the continuous scale, which drives the `.loupeAtFit`/`.loupeZoomed` surface flip): this carries which of
+    /// the three rungs the photo is resting on. Optional + nil for non-host callers, which never read it.
+    var loupeLevelBinding: Binding<LoupeZoomLevel>? = nil
     /// THE ZOOM-TO-FIT COMMAND (this wave, part 3). The host bumps this monotonic tick to ask the loupe to
     /// animate the photo back to fit WITHOUT exiting — the `.loupeZoomed` drill-out route, driven from the bar's
     /// out-handle now that the in-loupe zoom-out reset button is gone. The loupe observes it via `.onChange` and
@@ -129,11 +134,9 @@ struct LightTableInspectEditor: View {
     /// Photo fit (1x). Pinch below it inside the aperture does nothing to the photo; the dismiss is driven
     /// by the FRAME scale instead (a pinch-in at fit shrinks the whole frame — see the gesture handler).
     private let fitZoom: CGFloat = 1
-    /// A double-tap above this is treated as "zoomed" and animates the photo to fit; at/under it, the
-    /// double-tap EXITS the loupe.
-    private let doubleTapFitEpsilon: CGFloat = 1.05
-    /// The photo zoom a double-tap (from fit) springs INTO, anchored on the tap.
-    private let doubleTapZoom: CGFloat = 2.5
+    /// THE DISCRETE LEVEL THE LOUPE DEFAULTS TO ON OPEN (#17) — the MIDDLE rung, so a fresh inspect lands one
+    /// step in (not at fit). The three rungs (fit · medium · max) are `LoupeZoomLevel`; this is the entry rung.
+    private let defaultOpenLevel: LoupeZoomLevel = .medium
 
     /// The full-screen frame at rest is `frameScale == 1`. The interactive dismiss (and the entry/exit
     /// grow) drives `frameScale` between this floor and 1. The floor is the smallest the live dismiss lets
@@ -181,6 +184,11 @@ struct LightTableInspectEditor: View {
     /// The pinch's anchor in the aperture's local space (unit coords, 0...1), captured on the first pinch
     /// tick so the zoom grows AROUND the pinch point rather than the centre.
     @State private var pinchAnchor: UnitPoint = .center
+
+    /// THE CURRENT DISCRETE ZOOM LEVEL (#17) — the rung the photo is RESTING on (fit · medium · max). The live
+    /// `zoom` may travel continuously DURING a pinch for feel, but on release it snaps to this rung's scale.
+    /// Mirrored up to the host via `loupeLevelBinding` so the bar's single-active indicator lights exactly one.
+    @State private var zoomLevel: LoupeZoomLevel = .fit
 
     // MARK: frame scale + slide state (the WHOLE-frame transforms — entry/exit/dismiss/slide)
 
@@ -410,9 +418,14 @@ struct LightTableInspectEditor: View {
         .onAppear {
             seed()
             growIn()
-            // Seed the host's loupe-zoom mirror so its pill surface is correct from the first frame (a fresh
-            // loupe opens at fit). Subsequent zoom changes flow through `.onChange(of: zoom)` below.
+            // DEFAULT TO THE MIDDLE LEVEL ON OPEN (#17): a fresh loupe lands one rung in (medium), not at fit.
+            // Set after `seed()` (which resets to fit) so the entry grow swells the frame in WHILE the photo
+            // rests at the medium rung. Centred (pan zero) — the user pinches/double-taps/pans from there.
+            applyDefaultOpenZoom()
+            // Seed the host's loupe-zoom mirror so its pill surface + the single-active level indicator are
+            // correct from the first frame. Subsequent zoom changes flow through `.onChange(of: zoom)` below.
             loupeZoomBinding?.wrappedValue = zoom
+            loupeLevelBinding?.wrappedValue = zoomLevel
         }
         // Mirror the live photo zoom UP to the host so its floating-tool-pill surface flips between
         // `.loupeAtFit` and `.loupeZoomed`. A no-op for non-host callers (binding nil).
@@ -888,10 +901,13 @@ struct LightTableInspectEditor: View {
                 if reduceMotion { return }
                 let raw = committedZoom * value.magnification
                 if raw >= fitZoom {
-                    committedZoom = InspectClamp.clampedZoom(raw, fitZoom: fitZoom, maxZoom: maxPhotoZoom)
-                    zoom = committedZoom
+                    // SNAP TO THE NEAREST DISCRETE LEVEL (#17). The pinch tracked continuously above for feel;
+                    // on release it settles onto the closest of the three rungs (fit · medium · max) — there is
+                    // no continuous resting scale any more. The anchor is the live pinch centroid so the settle
+                    // grows around the same point the pinch did.
+                    let level = LoupeZoomLevel.nearest(to: raw, fitZoom: fitZoom, maxZoom: maxPhotoZoom)
                     frameScale = frameFitScale
-                    clampPan(aperture: aperture)
+                    snapToLevel(level, anchor: pinchAnchor, aperture: aperture)
                 } else if InspectClamp.dismissShouldExit(raw, releaseThreshold: frameDismissReleaseThreshold) {
                     exitFromDismiss()           // pulled most of the way closed -> exit to the table
                 } else {
@@ -1258,36 +1274,28 @@ struct LightTableInspectEditor: View {
         return aspectFitRect(imageSize: displayedImageSize, in: ap)
     }
 
-    /// DOUBLE-TAP — the discrete zoom toggle (spec): zoomed past ~1.05 -> animate the photo back to fit; at
-    /// fit -> EXIT the loupe to the strip. There is NO second fullscreen state, so a double-tap at fit has
-    /// nothing larger to grow into — its job is the way back out.
+    /// DOUBLE-TAP — the discrete-level CYCLE (#17). The loupe now zooms in three rungs (fit · medium · max), so a
+    /// double-tap steps ONE rung deeper and WRAPS from the deepest back to fit: medium -> max -> fit -> medium…
+    /// (the loupe opens at medium). It is a SNAP to a discrete level, never a continuous jump — the same three
+    /// rungs the pinch settles onto. The step is anchored on the TAP POINT so zooming in grows around where you
+    /// double-tapped; the wrap-to-fit clears the pan and re-centres.
     ///
-    /// THE ONE Reduce-Motion EXCEPTION. Under Reduce Motion the live pinch is suppressed, so double-tap is
-    /// the ONLY zoom-IN path — the loupe's whole reason to exist (close inspection / manual face-fix on small
-    /// faces) would be unreachable if double-tap-at-fit only ever exited. So under RM, a double-tap at fit
-    /// zooms IN to `doubleTapZoom` (anchored on the tap), and a second double-tap (now zoomed) returns to
-    /// fit; the xmark button stays the RM user's exit. Under normal motion the live pinch handles zoom-in, so
-    /// double-tap-at-fit is free to be the spec's exit.
+    /// This SUPERSEDES the old two-state "double-tap zoomed -> fit / double-tap at fit -> exit". The way OUT of
+    /// the loupe is now the surface tab / the bar's drill-out handle (back-to-camera is the tab, not a zoom-out),
+    /// so double-tap is free to be a pure zoom cycle. Reduce Motion needs no special case: the cycle is already
+    /// discrete and `snapToLevel` lands instantly under RM (the loupe's zoom-in path is preserved through it).
     ///
-    /// `SpatialTapGesture` (not plain `TapGesture`) reports the tap point so the RM zoom-in can anchor on it;
-    /// the point is in the full-screen container's space, mapped into the aperture's anchor space exactly as
-    /// the pinch anchor is. A separate high-priority gesture so it always resolves regardless of the
-    /// pinch/slide state.
+    /// `SpatialTapGesture` (not plain `TapGesture`) reports the tap point so the zoom-in step anchors on it; the
+    /// point is in the full-screen container's space, mapped into the aperture's anchor space exactly as the
+    /// pinch anchor is. A separate high-priority gesture so it always resolves regardless of pinch/slide state.
     private func doubleTapGesture(screen: CGSize, region: CGRect) -> some Gesture {
         let aperture = apertureSize(in: region.size)
         return SpatialTapGesture(count: 2)
             .onEnded { value in
-                if zoom > doubleTapFitEpsilon {
-                    animateToFit()                  // zoomed -> back to fit (both motion modes)
-                } else if reduceMotion {
-                    // RM only: double-tap at fit zooms IN (the sole zoom-in path without a live pinch),
-                    // anchored on the tap. `animateToZoom` lands instantly under Reduce Motion.
-                    let anchor = apertureAnchor(fromScreen: unitPoint(of: value.location, in: screen),
-                                                screen: screen, region: region, aperture: aperture)
-                    animateToZoom(doubleTapZoom, anchor: anchor, aperture: aperture)
-                } else {
-                    close()                         // spec: double-tap at fit EXITS the loupe to the strip
-                }
+                let next = zoomLevel.next                          // medium -> max -> fit -> medium…
+                let anchor = apertureAnchor(fromScreen: unitPoint(of: value.location, in: screen),
+                                            screen: screen, region: region, aperture: aperture)
+                snapToLevel(next, anchor: anchor, aperture: aperture)
             }
     }
 
@@ -1311,6 +1319,20 @@ struct LightTableInspectEditor: View {
         withAnimation(.spring(response: growResponse, dampingFraction: growDamping)) {
             frameScale = frameFitScale
         }
+    }
+
+    /// DEFAULT THE PHOTO TO THE MIDDLE LEVEL ON OPEN (#17). Lands the photo on the `defaultOpenLevel` rung
+    /// (medium), CENTRED — no anchor, pan zero — so a fresh inspect opens one rung in. Set directly (not through
+    /// `snapToLevel`'s anchored animate) because on open there is no tap/pinch point to grow around and the entry
+    /// `growIn` already carries the visible swell; under Reduce Motion this lands instantly, exactly like fit did.
+    private func applyDefaultOpenZoom() {
+        let scale = defaultOpenLevel.scale(fitZoom: fitZoom, maxZoom: maxPhotoZoom)
+        zoomLevel = defaultOpenLevel
+        zoom = scale
+        committedZoom = scale
+        pan = .zero
+        committedPan = .zero
+        pinchAnchor = .center
     }
 
     /// Rubber-band the slide at the ends: a drag toward a missing neighbour (start/end of the strip) tracks
@@ -1355,8 +1377,12 @@ struct LightTableInspectEditor: View {
         max(0, min(i, session.negativeFrames.count - 1))
     }
 
-    /// Animate the PHOTO zoom back to fit (double-tap when zoomed, or the reset control). Clears the pan.
+    /// Animate the PHOTO zoom back to fit (the `fit` rung of the discrete ladder — reached by a double-tap that
+    /// wraps, by the bar's zoom-to-fit out-handle, or by a pinch that settles to fit). Clears the pan and records
+    /// the `fit` level so the single-active indicator (#17) lights the fit segment whatever path brought us here.
     private func animateToFit() {
+        zoomLevel = .fit
+        loupeLevelBinding?.wrappedValue = .fit
         if reduceMotion {
             zoom = fitZoom; committedZoom = fitZoom; pan = .zero; committedPan = .zero
             pinchAnchor = .center
@@ -1388,6 +1414,23 @@ struct LightTableInspectEditor: View {
         }
         committedZoom = clamped
         clampPan(aperture: aperture)
+    }
+
+    /// SNAP to a DISCRETE zoom LEVEL (#17) — the single entry point for the three-rung ladder (fit · medium ·
+    /// max). It records the rung (`zoomLevel`, mirrored up to the host's indicator), then animates the photo to
+    /// that rung's scale: `.fit` routes through the existing `animateToFit()` (clears the pan, drops the surface
+    /// back to `.loupeAtFit`); medium/max ease to the rung's scale anchored on `anchor` (the pinch centroid or
+    /// the tap), so the zoom grows around where the finger is. Reduce Motion is honoured by the callees, which
+    /// land instantly. `committedZoom` is updated so a following pinch resumes from this rung, not from 1.
+    private func snapToLevel(_ level: LoupeZoomLevel, anchor: UnitPoint, aperture: CGSize) {
+        zoomLevel = level
+        loupeLevelBinding?.wrappedValue = level
+        if level == .fit {
+            animateToFit()
+            return
+        }
+        let target = level.scale(fitZoom: fitZoom, maxZoom: maxPhotoZoom)
+        animateToZoom(target, anchor: anchor, aperture: aperture)
     }
 
     /// Released a dismiss short of the exit threshold -> spring the whole FRAME back up to the full screen.
@@ -1707,6 +1750,10 @@ struct LightTableInspectEditor: View {
         // outline on a seeded auto-selection and only retract on a real view-only failure.
         decryptFailed = false
         zoom = fitZoom; committedZoom = fitZoom; pan = .zero; committedPan = .zero; pinchAnchor = .center
+        // A paged frame opens at fit (the slide gesture needs fit) — keep the discrete level + the host's
+        // indicator in step (#17). The initial open then bumps it to `defaultOpenLevel` in `onAppear`.
+        zoomLevel = .fit
+        loupeLevelBinding?.wrappedValue = .fit
         editFaces = frame.faces.map(FaceBridge.face)
         // AH16 — if the loupe was opened to edit a just-placed strip mask, select it now (once editFaces exist)
         // so its dashed outline + handles show on open. A plain double-tap open has `initialSelection == nil`.
