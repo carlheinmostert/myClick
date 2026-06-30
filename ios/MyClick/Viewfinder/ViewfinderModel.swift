@@ -7,6 +7,16 @@ import RecognitionKit
 import os
 import Combine
 
+/// The physical interface orientation the device is held in (Model B orientation refactor). The app's UI
+/// auto-rotates, so this is NOT used to counter-rotate any chrome — it feeds ONLY the shutter
+/// physical-bottom anchor (so the control cluster hugs the device home-indicator edge). `portraitUpsideDown`
+/// is intentionally absent: `UISupportedInterfaceOrientations` is Portrait + LandscapeLeft + LandscapeRight.
+enum ViewfinderPhysicalOrientation {
+    case portrait
+    case landscapeLeft
+    case landscapeRight
+}
+
 /// Owns the live camera, the shared detect-blur trunk, and the shutter path.
 /// Not @MainActor: the camera delivers frames on a background queue; we process there and
 /// publish @Published changes on the main queue. The roster is snapshotted under a lock.
@@ -56,13 +66,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// which tracks the deferred pass. A monotonic token so each press triggers exactly one blink.
     @Published var shutterFlash: Int = 0
     @Published var lastCaptureMs: Int?
-    /// Counter-rotation applied to the chrome GLYPHS so they stay upright when the phone is turned.
-    /// The chrome positions stay STABLE across rotation (Apple-Camera "controls don't jump around" feel) —
-    /// the bottom bar is gravity-bottom in both orientations and the floating chips hold their anchors — so
-    /// we counter-rotate each directional glyph by this angle, driven from the physical device orientation,
-    /// to keep the ICON reading upright in landscape without moving it. Updated on the main thread from
-    /// `UIDevice.orientationDidChangeNotification`. (Text LABELS are left un-rotated by design, build-56.)
-    @Published var glyphRotation: Angle = .zero
+    /// The current PHYSICAL interface orientation, resolved from the foreground window scene (Model B
+    /// orientation refactor). The app's UI auto-rotates (plain SwiftUI `WindowGroup`, landscape enabled,
+    /// NO orientation lock anywhere), so iOS already keeps chrome glyphs upright — there is no glyph
+    /// counter-rotation. This signal feeds ONLY the shutter physical-bottom anchor (the cluster must hug
+    /// the device home-indicator edge regardless of how the auto-rotated layout flows). Updated on the main
+    /// thread from `UIDevice.orientationDidChangeNotification` (resolved through the window scene's interface
+    /// orientation so a downward/upward tilt can't freeze it — confirmed pass from the glyph era).
+    @Published var physicalOrientation: ViewfinderPhysicalOrientation = .portrait
     /// THE DEVICE-TRUE SCREEN SIZE + SAFE AREA, mirrored here from `ViewfinderView`'s root capture (issue #153
     /// item 22). `ViewfinderView` measures these at its own root (a nested reader at overlay depth reports an
     /// inflated width + zero insets on device). The RING'S Light Table mount (`RingNavShell`) reads them here so
@@ -706,87 +717,81 @@ final class ViewfinderModel: NSObject, ObservableObject {
         #endif
     }
 
-    // MARK: Device-orientation -> glyph counter-rotation
+    // MARK: Interface-orientation signal (shutter anchor only)
     //
-    // The chrome KEEPS ITS POSITIONS across rotation (Apple-Camera "controls don't jump around" feel —
-    // the shutter holds a stable gravity-bottom anchor, the floating chips hold theirs). We watch the
-    // physical device orientation and counter-rotate the directional glyphs ourselves so icons stay
-    // upright as the phone is turned, without reflowing the layout. (Text labels are left upright as-is.)
+    // Model B orientation refactor: the app's UI AUTO-ROTATES (plain SwiftUI `WindowGroup`, landscape
+    // enabled in project.yml, NO orientation lock anywhere), so iOS already keeps chrome glyphs upright.
+    // There is NO glyph counter-rotation. This signal feeds ONLY the shutter physical-bottom anchor (the
+    // cluster must hug the device home-indicator edge regardless of how the auto-rotated layout flows;
+    // the camera buffer orientation is resolved separately, off the same physical orientation, in
+    // `CameraSession`).
 
     private var orientationObserver: NSObjectProtocol?
 
-    /// Pure mapping from a device orientation to the glyph counter-rotation angle. Single point of
-    /// change for the landscape sign. TUNABLE: the landscape signs below are starting values — verify in
-    /// the simulator and flip the sign here if a glyph rotates the wrong way. `.faceUp`/`.faceDown`/
-    /// `.unknown`/`.portraitUpsideDown` return nil so the caller KEEPS the previous angle (no flip-flop
+    /// Pure mapping from a device orientation to the physical interface orientation. `.faceUp`/`.faceDown`/
+    /// `.unknown`/`.portraitUpsideDown` return nil so the caller KEEPS the previous value (no flip-flop
     /// when the phone is laid flat, and upside-down is not a supported interface orientation —
     /// `UISupportedInterfaceOrientations` is Portrait + LandscapeLeft + LandscapeRight, NOT
-    /// PortraitUpsideDown — so there is no upright angle to honour for it). The two landscapes ARE
-    /// honoured: with the landscape-adaptive preview the chrome glyphs counter-rotate here to read upright.
-    static func glyphAngle(for orientation: UIDeviceOrientation) -> Angle? {
+    /// PortraitUpsideDown). This is the EARLY-LAUNCH fallback only; the window scene's interface
+    /// orientation is the primary source.
+    static func physicalOrientation(for orientation: UIDeviceOrientation) -> ViewfinderPhysicalOrientation? {
         switch orientation {
-        case .portrait:       return .degrees(0)
-        case .landscapeLeft:  return .degrees(90)    // sign flipped (build 55): device feedback showed glyphs upside-down
-        case .landscapeRight: return .degrees(-90)   // sign flipped (build 55): device feedback showed glyphs upside-down
+        case .portrait:       return .portrait
+        // UIKit inverts device<->interface for landscape
+        // (`UIDeviceOrientation.landscapeLeft == UIInterfaceOrientation.landscapeRight`), so map the raw
+        // accelerometer reading through that inversion to land on the interface-true value.
+        case .landscapeLeft:  return .landscapeRight
+        case .landscapeRight: return .landscapeLeft
         default:              return nil             // faceUp/faceDown/unknown/portraitUpsideDown: keep previous
         }
     }
 
     /// Pure mapping from the WINDOW SCENE'S INTERFACE orientation (the reliable signal that actually
-    /// rotated the UI) to the glyph counter-rotation angle. This is the primary driver — the raw
-    /// accelerometer (`glyphAngle(for: UIDeviceOrientation)`) goes faceUp/faceDown/unknown when the phone
-    /// is held at a downward/upward tilt (the normal camera posture), which froze the glyphs sideways in
-    /// landscape; the interface orientation does not.
-    ///
-    /// SIGNS: the device-orientation map above is landscapeLeft(device)->90, landscapeRight(device)->-90
-    /// (build-55, device-tuned). UIKit inverts device<->interface for landscape
-    /// (`UIDeviceOrientation.landscapeLeft == UIInterfaceOrientation.landscapeRight`, see
-    /// `CameraSession.interfaceOrientation(forDevice:)`), so the interface-keyed signs are
-    /// landscapeLeft(interface)->-90, landscapeRight(interface)->90 to keep the SAME physical result.
-    /// These landscape signs are DEVICE-VERIFIED — if exactly one landscape shows the glyphs upside-down
-    /// on device, flip BOTH signs. Portrait = 0 is unchanged and proven. `.unknown` /
-    /// `.portraitUpsideDown` return nil so the caller KEEPS the previous angle (no flip-flop;
-    /// `UISupportedInterfaceOrientations` is Portrait + LandscapeLeft + LandscapeRight, not upside-down).
-    static func glyphAngle(forInterface io: UIInterfaceOrientation) -> Angle? {
+    /// rotated the UI) to the physical-orientation enum. This is the primary driver — the raw
+    /// accelerometer (`physicalOrientation(for: UIDeviceOrientation)`) goes faceUp/faceDown/unknown when
+    /// the phone is held at a downward/upward tilt (the normal camera posture), which froze the old glyphs
+    /// sideways in landscape; the interface orientation does not. `.unknown` / `.portraitUpsideDown`
+    /// return nil so the caller KEEPS the previous value (no flip-flop).
+    static func physicalOrientation(forInterface io: UIInterfaceOrientation) -> ViewfinderPhysicalOrientation? {
         switch io {
-        case .portrait:       return .degrees(0)
-        case .landscapeLeft:  return .degrees(-90)   // device<->interface landscape inversion of the build-55 device map
-        case .landscapeRight: return .degrees(90)    // device<->interface landscape inversion of the build-55 device map
+        case .portrait:       return .portrait
+        case .landscapeLeft:  return .landscapeLeft
+        case .landscapeRight: return .landscapeRight
         default:              return nil             // unknown/portraitUpsideDown: keep previous
         }
     }
 
-    /// Recompute `glyphRotation` from the reliable UI signal. Resolves the foreground-active window
+    /// Recompute `physicalOrientation` from the reliable UI signal. Resolves the foreground-active window
     /// scene's `interfaceOrientation` (the value that actually rotated the chrome) and maps it through
-    /// `glyphAngle(forInterface:)`. Falls back to the raw device orientation ONLY when no active window
-    /// scene is found (e.g. very early launch). If BOTH resolve to nil, KEEPS the previous angle so the
-    /// glyphs never flip-flop. Call on the main thread (it touches the @Published `glyphRotation`).
-    func refreshGlyphRotation() {
+    /// `physicalOrientation(forInterface:)`. Falls back to the raw device orientation ONLY when no active
+    /// window scene is found (e.g. very early launch). If BOTH resolve to nil, KEEPS the previous value so
+    /// the shutter anchor never flip-flops. Call on the main thread (it touches the @Published value).
+    func refreshPhysicalOrientation() {
         let interfaceOrientation = UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .first { $0.activationState == .foregroundActive }?
             .interfaceOrientation
-        if let io = interfaceOrientation, let angle = Self.glyphAngle(forInterface: io) {
-            glyphRotation = angle
-        } else if let angle = Self.glyphAngle(for: UIDevice.current.orientation) {
+        if let io = interfaceOrientation, let resolved = Self.physicalOrientation(forInterface: io) {
+            physicalOrientation = resolved
+        } else if let resolved = Self.physicalOrientation(for: UIDevice.current.orientation) {
             // No active window scene yet — fall back to the accelerometer's last meaningful reading.
-            glyphRotation = angle
+            physicalOrientation = resolved
         }
-        // Both nil: keep the previous angle (no flip-flop).
+        // Both nil: keep the previous value (no flip-flop).
     }
 
     private func startObservingOrientation() {
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
-        // Seed from the reliable UI signal so we start upright even if no notification fires.
-        refreshGlyphRotation()
+        // Seed from the reliable UI signal so we start correct even if no notification fires.
+        refreshPhysicalOrientation()
         orientationObserver = NotificationCenter.default.addObserver(
             forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             guard let self else { return }
             // queue: .main guarantees this runs on the main thread, where @Published lives. We read the
             // window scene's interface orientation (not the raw accelerometer) so a downward/upward tilt
-            // can't freeze the glyphs sideways in landscape.
-            self.refreshGlyphRotation()
+            // can't freeze the shutter anchor in landscape.
+            self.refreshPhysicalOrientation()
         }
     }
 

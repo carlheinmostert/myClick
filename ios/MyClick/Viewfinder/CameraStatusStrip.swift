@@ -51,7 +51,7 @@ struct StatusGlyph: Equatable, Identifiable {
 
 /// The PURE "which glyphs, in which order" rule — Carl's mode discrimination, kept as a unit-testable
 /// table rather than logic buried in a view body (the same pattern as `CameraSession.orientation(for:)`
-/// and `ViewfinderModel.glyphAngle(for:)`). Each surface returns only the glyphs RELEVANT to it.
+/// and `ViewfinderModel.physicalOrientation(for:)`). Each surface returns only the glyphs RELEVANT to it.
 enum CameraStatus {
     /// `manualObscureOn` / `markersOn` are the floating tool pill's two Light Table toggle states
     /// (defaults match the pill spec: Manual obscure OFF, Markers ON). They are ignored by the
@@ -77,15 +77,13 @@ enum CameraStatus {
 
 /// A small, always-on row of status glyphs — a heads-up display of the camera's environment state.
 /// Deliberately quiet: small, low-key, and `.allowsHitTesting(false)` so it never intercepts a tap.
-/// The caller supplies the already-filtered glyph set (via `CameraStatus.glyphs(for:...)`) and the
-/// counter-rotation that keeps icon glyphs upright when the phone turns (build 56 rule: icons rotate
-/// to stay upright, text does not — these are icons).
+/// The caller supplies the already-filtered glyph set (via `CameraStatus.glyphs(for:...)`). Model B
+/// refactor: the UI auto-rotates, so these icons stay upright with no manual counter-rotation.
 ///
 /// MONOCHROME (item 7). Every glyph is plain white; state reads from the FILLED-vs-OUTLINE symbol and a
 /// full-vs-dimmed opacity, never from the brand accent (held entirely in reserve now).
 struct CameraStatusStrip: View {
     let glyphs: [StatusGlyph]
-    var glyphRotation: Angle = .zero
 
     var body: some View {
         HStack(spacing: 10) {
@@ -96,8 +94,6 @@ struct CameraStatusStrip: View {
                     // opacity. ON = full white; OFF = a quieter white. Consistent for every toggle, both
                     // surfaces — the brand accent encodes nothing here any more.
                     .foregroundStyle(.white.opacity(glyph.on ? 0.95 : 0.55))
-                    .rotationEffect(glyphRotation)
-                    .animation(.easeInOut(duration: 0.25), value: glyphRotation)
                     .accessibilityLabel(glyph.label)
             }
         }

@@ -8,8 +8,8 @@
 // Download / Retract arm-confirm actions.
 //
 // MONOCHROME (the app UI rule): a single accent (white on dark), no colour-coding. "Active" / "on" / "armed"
-// reads as a FILL, never a hue. Glyphs/labels counter-rotate by the host's `glyphRotation` so they stay upright
-// in landscape, matching the rest of the pill.
+// reads as a FILL, never a hue. Model B refactor: the UI auto-rotates, so glyphs/labels stay upright with no
+// manual counter-rotation, matching the rest of the pill.
 //
 // These are pure presentational views over plain inputs + closures (no StreamViewModel / StreamZoom / ClickID
 // import) — the model wiring lives in StreamView, which builds the `StreamPillChrome`.
@@ -25,7 +25,6 @@ struct StreamDirectionButton: View {
     /// The word to show beside the glyph (card only); nil on the bar (icon-only).
     var word: String? = nil
     let height: CGFloat
-    let glyphRotation: Angle
     let onCycle: () -> Void
 
     var body: some View {
@@ -40,7 +39,6 @@ struct StreamDirectionButton: View {
                         .foregroundStyle(.white)
                 }
             }
-            .rotationEffect(glyphRotation)
             .frame(maxWidth: word == nil ? nil : .infinity)
             .padding(.horizontal, word == nil ? 0 : 14)
             .frame(height: height)
@@ -65,7 +63,6 @@ struct StreamSelectToggle: View {
     /// nil on the bar (icon-only); "Select" in the card.
     var word: String? = nil
     let height: CGFloat
-    let glyphRotation: Angle
     let onToggle: (Bool) -> Void
 
     var body: some View {
@@ -80,7 +77,6 @@ struct StreamSelectToggle: View {
                         .foregroundStyle(on ? Color.black : Color.white.opacity(0.85))
                 }
             }
-            .rotationEffect(glyphRotation)
             .frame(maxWidth: word == nil ? nil : .infinity)
             .padding(.horizontal, word == nil ? 0 : 14)
             .frame(height: height)
@@ -102,7 +98,6 @@ struct StreamSelectToggle: View {
 struct StreamHeartFilterChip: View {
     let on: Bool
     let height: CGFloat
-    let glyphRotation: Angle
     let onToggle: (Bool) -> Void
 
     var body: some View {
@@ -110,7 +105,6 @@ struct StreamHeartFilterChip: View {
             Image(systemName: on ? "heart.fill" : "heart")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(on ? Color.black : Color.white.opacity(0.85))
-                .rotationEffect(glyphRotation)
                 .frame(width: height, height: height)
                 .background(
                     Circle().fill(on ? Color.white : Color.white.opacity(0.12))
@@ -160,7 +154,6 @@ struct StreamFilterPills: View {
 /// carries the dark-red fill; this filter chip is just the on/off state).
 struct StreamHeartFilterToggle: View {
     let on: Bool
-    let glyphRotation: Angle
     let onToggle: (Bool) -> Void
 
     var body: some View {
@@ -173,7 +166,6 @@ struct StreamHeartFilterToggle: View {
                     .font(.system(size: 12, weight: on ? .semibold : .regular))
                     .foregroundStyle(on ? Color.black : Color.white.opacity(0.8))
             }
-            .rotationEffect(glyphRotation)
             .padding(.horizontal, 12).padding(.vertical, 7)
             .background(
                 Capsule().fill(on ? Color.white : Color.white.opacity(0.10))
@@ -203,7 +195,6 @@ struct StreamActionTile: View {
     let isArmed: Bool
     let armProgress: CGFloat
     let confirmText: String
-    let glyphRotation: Angle
     let onTap: () -> Void
 
     var body: some View {
@@ -223,7 +214,6 @@ struct StreamActionTile: View {
                     Image(systemName: systemImage)
                         .font(.system(size: 20, weight: .medium))
                         .foregroundStyle(isArmed ? Color.black : Color.white)
-                        .rotationEffect(glyphRotation)
                 }
                 .frame(width: 50, height: 50)
             }
@@ -262,7 +252,6 @@ struct StreamActionTile: View {
 /// the armed tile (`armedActionID` + `armProgress`) and routes taps back up.
 struct StreamPillCard: View {
     let chrome: StreamPillChrome
-    let glyphRotation: Angle
     var bottomInset: CGFloat = 0
     let armedActionID: String?
     let armProgress: CGFloat
@@ -301,13 +290,13 @@ struct StreamPillCard: View {
 
             section("Direction") {
                 StreamDirectionButton(glyph: chrome.directionGlyph, word: chrome.directionWord,
-                                      height: 34, glyphRotation: glyphRotation,
+                                      height: 34,
                                       onCycle: onCycleDirection)
             }
 
             section("Select") {
                 StreamSelectToggle(on: chrome.selectOn, word: "Select", height: 34,
-                                   glyphRotation: glyphRotation, onToggle: onSetSelectMode)
+                                   onToggle: onSetSelectMode)
             }
 
             if !chrome.clicks.isEmpty {
@@ -317,7 +306,7 @@ struct StreamPillCard: View {
             }
 
             section("Hearts") {
-                StreamHeartFilterToggle(on: chrome.heartFilterOn, glyphRotation: glyphRotation,
+                StreamHeartFilterToggle(on: chrome.heartFilterOn,
                                         onToggle: onSetHeartFilter)
             }
 
@@ -346,7 +335,6 @@ struct StreamPillCard: View {
                                              isArmed: armedActionID == FloatingToolPill.streamBatchDownloadID,
                                              armProgress: armProgress,
                                              confirmText: "Tap again to save \(chrome.selectionCount) photo\(chrome.selectionCount == 1 ? "" : "s") to your library",
-                                             glyphRotation: glyphRotation,
                                              onTap: onBatchDownloadTap)
                             Spacer(minLength: 0)
                         }
@@ -367,14 +355,12 @@ struct StreamPillCard: View {
                                              isArmed: armedActionID == FloatingToolPill.streamDownloadID,
                                              armProgress: armProgress,
                                              confirmText: "Tap again to save to Photos",
-                                             glyphRotation: glyphRotation,
                                              onTap: onDownloadTap)
                             StreamActionTile(systemImage: "arrow.uturn.backward", label: "Retract",
                                              enabled: chrome.canRetract,
                                              isArmed: armedActionID == FloatingToolPill.streamRetractID,
                                              armProgress: armProgress,
                                              confirmText: "Tap again to retract",
-                                             glyphRotation: glyphRotation,
                                              onTap: onRetractTap)
                             Spacer(minLength: 0)
                         }
