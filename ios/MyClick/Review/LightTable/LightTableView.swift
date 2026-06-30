@@ -83,9 +83,6 @@ struct LightTableView: View {
     /// `settings.micEnabled.toggle()`; its `onChange(of:)` then applies the audio-session change, exactly as the
     /// viewfinder's mic toggle does. A no-op for non-host callers (previews / rigs).
     var onMicToggle: () -> Void = {}
-    /// The device-orientation glyph counter-rotation (`ViewfinderModel.glyphRotation`), threaded in by the
-    /// host so the status-strip glyphs stay upright in landscape, matching the pill. Defaults to no rotation.
-    var glyphRotation: Angle = .zero
     var onPowerOff: () -> Void              // the light switch: dismiss; the table persists
     /// MODE B — run the import on a picked batch of externally-taken photos (spec §6). The host (ViewfinderView)
     /// wires this to `ViewfinderModel.importImages`, which resolves the active Click context the same way the
@@ -1327,9 +1324,8 @@ struct LightTableView: View {
                     coordinateSpaceName: Self.tablePillSpace,
                     restFor: { AppSettings.storedPillRest(for: $0, orientation: $1) },
                     onRestChanged: { AppSettings.storedSetPillRest($2, for: $0, orientation: $1) },
-                    // The tool card's tile glyphs (and the pill's chevron) counter-rotate by this so they stay
-                    // upright in landscape, exactly like the status HUD glyphs above.
-                    glyphRotation: glyphRotation,
+                    // Model B refactor: no glyph rotation is threaded into the pill — the UI auto-rotates,
+                    // so the tool-card tile glyphs and the chevron stay upright on their own.
                     // Lift the tool card's content up by the pill frame's vertical overhang (AH15) so its bottom
                     // row sits on the VISIBLE bottom, not below it — the bar stays put; only the card moves.
                     cardBottomInset: pillVerticalOverhang(geo: geo),

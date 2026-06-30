@@ -25,7 +25,6 @@ import SwiftUI
 
 struct ActionTile: View {
     let tool: PillTool
-    let glyphRotation: Angle
     /// Whether THIS tile is the single currently-armed action (the pill enforces one-at-a-time).
     let isArmed: Bool
     /// The countdown ring's raced fraction (0 -> 1) while armed, driven by the pill's wall-clock timer. Under
@@ -92,14 +91,13 @@ struct ActionTile: View {
 
             // The rich custom card glyph (items M / N — keep-all washing line, shred-all laser) when the action
             // vends one, else its SF Symbol. Tint inverts with the armed fill (dark on the white armed chip).
+            // Model B refactor: upright via UI auto-rotation, no manual counter-rotation.
             if let icon = tool.cardIcon {
                 ToolIconView(kind: icon, tint: isArmed ? .black : .white, size: 30)
-                    .rotationEffect(glyphRotation)
             } else {
                 Image(systemName: tool.glyph)
                     .font(.system(size: 20, weight: .medium))
                     .foregroundStyle(isArmed ? Color.black : Color.white)
-                    .rotationEffect(glyphRotation)
             }
         }
         .frame(width: 50, height: 50)   // tighter chip (AH8), consistent with the toggle chips

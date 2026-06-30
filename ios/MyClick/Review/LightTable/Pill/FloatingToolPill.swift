@@ -80,8 +80,6 @@ struct FloatingToolPill: View {
     let restFor: (PillSurface, PillOrientation) -> PillRest
     /// Persist a new rest for a surface IN A GIVEN ORIENTATION after a drop (the host wires this to `AppSettings`).
     let onRestChanged: (PillSurface, PillOrientation, PillRest) -> Void
-    /// The device-orientation glyph counter-rotation, threaded so the chips / glyphs stay upright in landscape.
-    var glyphRotation: Angle = .zero
     /// How far to lift the TOOL CARD's content off the pill frame's bottom (AH15). The pill's frame is sized to
     /// the device-true screen, which can be TALLER than the visible area it's anchored in, so its bottom (and a
     /// card bottom-anchored to it) hangs off-screen. The host passes the overhang here; the card adds it to its
@@ -316,7 +314,6 @@ struct FloatingToolPill: View {
             if cardOpen, let chrome = streamChrome {
                 StreamPillCard(
                     chrome: chrome,
-                    glyphRotation: glyphRotation,
                     bottomInset: cardBottomInset,
                     armedActionID: armedActionID,
                     armProgress: armProgress,
@@ -345,8 +342,7 @@ struct FloatingToolPill: View {
                 if let chrome = streamChrome {
                     StreamDirectionSegment(isOutbound: chrome.isOutbound,
                                            width: streamDirectionWidth,
-                                           height: toggleChip,
-                                           glyphRotation: glyphRotation) { wantsOutbound in
+                                           height: toggleChip) { wantsOutbound in
                         Haptics.tap()
                         chrome.setOutbound(wantsOutbound)
                     }
@@ -395,7 +391,6 @@ struct FloatingToolPill: View {
                 ToolCard(
                     surface: surface,
                     tools: tools,
-                    glyphRotation: glyphRotation,
                     bottomInset: cardBottomInset,
                     armedActionID: armedActionID,
                     armProgress: armProgress,
@@ -421,13 +416,13 @@ struct FloatingToolPill: View {
                 // LEFT ZONE — the surface's BAR toggle set, then the temporary undo chip. This run grows leftward
                 // as items are added (it ends right against the divider).
                 ForEach(toggleTools) { tool in
-                    BarToggle(tool: tool, size: toggleChip, glyphRotation: glyphRotation) { handleBarToggle(tool) }
+                    BarToggle(tool: tool, size: toggleChip) { handleBarToggle(tool) }
                 }
                 // THE TEMPORARY UNDO CHIP (part 4) — a dashed-ring chip shown only while an undo is available;
                 // it disappears the instant there's nothing to undo. Tap-only, like the toggles. It is the
                 // trailing member of the left zone, butted against the divider.
                 if undoAvailable {
-                    UndoChip(size: undoChipSize, glyphRotation: glyphRotation) { handleBarUndo() }
+                    UndoChip(size: undoChipSize) { handleBarUndo() }
                 }
                 // THE DIVIDER SEAM — shown ONLY when the LEFT zone has content (bar toggles OR the undo chip).
                 // When the left zone is empty (the bare viewfinder: the in-handle is the nav, the mic is
@@ -443,10 +438,10 @@ struct FloatingToolPill: View {
                 // (the drag rides the grip + tool button), so dragging the nav never moves the bar — same
                 // discipline as the toggle chips. The breadcrumb stays attached to the out-handle and rides here.
                 if showsInHandle, let h = inHandle {
-                    InHandleView(handle: h, size: inHandleSize, glyphRotation: glyphRotation)
+                    InHandleView(handle: h, size: inHandleSize)
                 } else if showsOutHandle, let h = outHandle {
                     OutHandleView(handle: h, size: outHandleSize, dotSize: breadcrumbDot,
-                                  dotGap: breadcrumbGap, glyphRotation: glyphRotation)
+                                  dotGap: breadcrumbGap)
                 }
                 toolButton
             }
@@ -481,7 +476,6 @@ struct FloatingToolPill: View {
                 Image(systemName: PillIdentity.glyph)
                     .font(.system(size: 21, weight: .medium))
                     .foregroundStyle(.white)
-                    .rotationEffect(glyphRotation)
             }
             .frame(width: toolButtonSize, height: toolButtonSize)
         }
@@ -638,20 +632,19 @@ struct FloatingToolPill: View {
 /// THE DRILL-IN HANDLE (part 2) — the viewfinder's Light-Table entry, moved off the old bottom-right corner
 /// reviewPill ONTO the bar's leading slot. A circular obscured-thumbnail disc (NEVER the raw original) with an
 /// INLINE photo count baked into the disc (not the corner-offset badge the old pill wore) and a determinate
-/// processing ring while a batch is in flight. A tap opens the Light Table (the warm-up cross-dissolve). The
-/// thumbnail counter-rotates so the captured scene stays upright in landscape; the ring is a full circle (so
-/// it is orientation-agnostic) and the inline count is text (text never rotates).
+/// processing ring while a batch is in flight. A tap opens the Light Table (the warm-up cross-dissolve).
+/// Model B refactor: the UI auto-rotates, so the thumbnail and count stay upright with no manual rotation;
+/// the ring is a full circle (orientation-agnostic).
 private struct InHandleView: View {
     let handle: FloatingToolPill.InHandle
     let size: CGFloat
-    let glyphRotation: Angle
 
     var body: some View {
         // NAV cue fired at the press, before the host's pure-routing `onOpen` — drilling IN to the Light Table.
         Button { Haptics.navTap(); handle.onOpen() } label: {
             ZStack {
                 // The obscured thumbnail (or a neutral glyph until the first capture resolves), clipped to the
-                // disc. The PICTURE rolls with the phone (counter-rotated); the round frame stays fixed.
+                // disc. Model B refactor: the UI auto-rotates, so the picture stays upright with no manual rotation.
                 Group {
                     if let thumb = handle.thumbnail {
                         Image(decorative: thumb, scale: 1, orientation: .up)
@@ -669,7 +662,6 @@ private struct InHandleView: View {
                         }
                     }
                 }
-                .rotationEffect(glyphRotation)
                 .frame(width: size, height: size)
                 .clipShape(Circle())
                 // A thin white rim so the disc reads against any scene (matches the old pill rim).
@@ -694,9 +686,8 @@ private struct InHandleView: View {
                 // overlapping it — the earlier `.offset(y: size * 0.32)` parked it dead-bottom-centre over the
                 // negatives-stack icon, and `0.36` still grazed it. The bigger leading + downward offset lands
                 // the badge at the bottom-left corner of the disc, clear of the glyph, still inside the pill
-                // bounds. It stays UPRIGHT (OUTSIDE the `glyphRotation` group; build-56 rule: count labels don't
-                // counter-rotate, only glyphs spin), and CountBadge self-guards at <= 0 so it is hidden when
-                // there is nothing waiting.
+                // bounds. It reads upright because the UI auto-rotates (Model B refactor), and CountBadge
+                // self-guards at <= 0 so it is hidden when there is nothing waiting.
                 CountBadge(count: handle.count)
                     .offset(x: -size * 0.5, y: size * 0.5)
             }
@@ -715,7 +706,8 @@ private struct InHandleView: View {
 /// the three old scattered back affordances. A disc whose GLYPH reads the current depth, tap-only, with a
 /// four-dot DEPTH BREADCRUMB (camera · table · photo · zoom) beside it, the dots up to the current depth
 /// FILLED. A SINGLE press steps back one rung (the host's per-surface route); a LONG press goes straight to
-/// the camera from any depth. The glyph + the dots counter-rotate so they stay upright in landscape.
+/// the camera from any depth. Model B refactor: the UI auto-rotates, so the glyph + the dots stay upright
+/// with no manual counter-rotation.
 ///
 /// WHY THE GLYPH DEPENDS ON DEPTH: the out-handle does two semantically different things depending on where
 /// you stand on the ladder, so it should LOOK different to match.
@@ -732,7 +724,6 @@ private struct OutHandleView: View {
     let size: CGFloat
     let dotSize: CGFloat
     let dotGap: CGFloat
-    let glyphRotation: Angle
 
     /// Set true when a LONG-press fires, so the button's tap action (which fires on the SAME touch's release)
     /// is suppressed — a held-then-released touch is ONE gesture (go to camera), never both. Reset on the next
@@ -767,11 +758,10 @@ private struct OutHandleView: View {
                         .fill(.white.opacity(0.14))
                         .overlay(Circle().stroke(.white.opacity(0.30), lineWidth: 1))
                     // GLYPH-ONLY depth read: `power` (leave the surface) at the table rung, `chevron.backward`
-                    // (step back a rung) deeper in. Monochrome white, counter-rotated upright in landscape.
+                    // (step back a rung) deeper in. Monochrome white; upright via UI auto-rotation (Model B).
                     Image(systemName: glyphName)
                         .font(.system(size: size * 0.46, weight: .semibold))
                         .foregroundStyle(.white)
-                        .rotationEffect(glyphRotation)
                 }
                 .frame(width: size, height: size)
             }
@@ -792,7 +782,7 @@ private struct OutHandleView: View {
             .accessibilityHint("Long-press to go straight to the camera")
 
             // THE DEPTH BREADCRUMB — four dots, filled up to and including the current depth (a depth gauge).
-            // Counter-rotated as one row so it reads upright in landscape. Passive chrome (not a control).
+            // Upright via UI auto-rotation (Model B refactor). Passive chrome (not a control).
             HStack(spacing: dotGap) {
                 ForEach(PillNavDepth.allCases, id: \.rawValue) { d in
                     Circle()
@@ -800,7 +790,6 @@ private struct OutHandleView: View {
                         .frame(width: dotSize, height: dotSize)
                 }
             }
-            .rotationEffect(glyphRotation)
             .accessibilityElement()
             .accessibilityLabel("Depth")
             .accessibilityValue("\(handle.depth.rawValue + 1) of \(PillNavDepth.allCases.count)")
@@ -811,10 +800,9 @@ private struct OutHandleView: View {
 /// THE TEMPORARY UNDO CHIP (part 4) — shown on the bar only while an undo is available, gone the instant there
 /// is nothing to take back. Visually DISTINCT from the permanent toggle chips: a DASHED ring marks it as the
 /// transient member of the cluster. One tap takes back the pending shred (shreds only — develop is one-way).
-/// Counter-rotated upright.
+/// Upright via UI auto-rotation (Model B refactor).
 private struct UndoChip: View {
     let size: CGFloat
-    let glyphRotation: Angle
     let onTap: () -> Void
 
     var body: some View {
@@ -829,7 +817,6 @@ private struct UndoChip: View {
                 Image(systemName: "arrow.uturn.backward")
                     .font(.system(size: size * 0.46, weight: .semibold))
                     .foregroundStyle(.white)
-                    .rotationEffect(glyphRotation)
             }
             .frame(width: size, height: size)
         }
@@ -841,11 +828,10 @@ private struct UndoChip: View {
 
 /// A clickable STATUS-TOGGLE chip on the merged bar — both the status indicator and the shortcut. Renders the
 /// toggle's small SF Symbol (the rich card glyph stays on the card), inverted when on (white fill + dark glyph),
-/// hollow when off. One tap flips it. Counter-rotated so the glyph stays upright in landscape.
+/// hollow when off. One tap flips it. Upright via UI auto-rotation (Model B refactor).
 private struct BarToggle: View {
     let tool: PillTool
     let size: CGFloat
-    let glyphRotation: Angle
     let onTap: () -> Void
 
     var body: some View {
@@ -859,12 +845,10 @@ private struct BarToggle: View {
                 // Sized to nearly fill the chip so the white circle crops tightly around it (AH8).
                 if let icon = tool.cardIcon {
                     ToolIconView(kind: icon, on: on, tint: on ? .black : .white, size: size * 0.82)
-                        .rotationEffect(glyphRotation)
                 } else {
                     Image(systemName: tool.glyph)
                         .font(.system(size: size * 0.52, weight: .semibold))
                         .foregroundStyle(on ? Color.black : Color.white)
-                        .rotationEffect(glyphRotation)
                 }
             }
             .frame(width: size, height: size)

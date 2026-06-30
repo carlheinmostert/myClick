@@ -361,7 +361,6 @@ struct RingNavShell: View {
                                processingCount: model.processingCount,
                                micEnabled: settings.micEnabled,
                                onMicToggle: { settings.micEnabled.toggle() },
-                               glyphRotation: model.glyphRotation,
                                onPowerOff: {
                                    // The Light Table's power switch returns to the camera (the ring's home).
                                    cross(to: .camera)
