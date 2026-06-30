@@ -42,6 +42,25 @@ final class ViewfinderModelTests: XCTestCase {
         XCTAssertNil(ViewfinderModel.glyphAngle(for: .portraitUpsideDown))
     }
 
+    // MARK: - Interface orientation -> glyph counter-rotation (the reliable primary driver)
+
+    func test_glyphAngleInterface_portraitIsZero() {
+        XCTAssertEqual(ViewfinderModel.glyphAngle(forInterface: .portrait), .degrees(0))
+    }
+
+    func test_glyphAngleInterface_landscapeSignsAreInvertedFromTheDeviceMap() {
+        // UIKit inverts device<->interface for landscape, so the interface-keyed signs are the negatives
+        // of the device-keyed ones to keep the SAME physical (device-verified) result.
+        XCTAssertEqual(ViewfinderModel.glyphAngle(forInterface: .landscapeLeft), .degrees(-90))
+        XCTAssertEqual(ViewfinderModel.glyphAngle(forInterface: .landscapeRight), .degrees(90))
+    }
+
+    func test_glyphAngleInterface_unknownAndUpsideDownReturnNilSoTheAngleHolds() {
+        // nil means "keep the previous angle". Upside-down is not a supported interface orientation.
+        XCTAssertNil(ViewfinderModel.glyphAngle(forInterface: .unknown))
+        XCTAssertNil(ViewfinderModel.glyphAngle(forInterface: .portraitUpsideDown))
+    }
+
     // MARK: - shared on-table count (wave-lt-count): badge total includes still-processing captures
 
     @MainActor
