@@ -179,6 +179,58 @@ final class StreamGridViewTests: XCTestCase {
                                     "the zoomed snapshot is built from bucket sections")
     }
 
+    /// THE STALE-SHAPE FIX (device repro: portrait selfies rendering tall + overlapping among square thumbs at a
+    /// bucket zoom). A feed<->grid crossing moves the SAME blob ids between the `.feed` section and `.bucket`
+    /// sections, which diffable treats as a MOVE — the cell is REUSED, so its `UIHostingConfiguration` (built for
+    /// the OLD zone's shape) is NOT rebuilt by the cell registration unless we explicitly reconfigure it. Assert
+    /// that a real zone crossing reconfigures every carried-over id (so each reused cell rebuilds its body at the
+    /// new zone), while a same-zone re-apply reconfigures nothing.
+    func test_zoneFlip_reconfiguresCarriedCells_sameZoneDoesNot() async throws {
+        let click = UUID()
+        let now = Date()
+        // Three photos far enough apart in time to land in DISTINCT minute buckets when zoomed (so feed -> grid is
+        // a genuine re-grain), all carried across the crossing (a move, not an insert/delete).
+        let a = entry(UUID(), click: click, at: now)
+        let b = entry(UUID(), click: click, at: now.addingTimeInterval(-300))
+        let c = entry(UUID(), click: click, at: now.addingTimeInterval(-600))
+        let api = CountingFakeRelay(entries: [a, b, c])
+        let model = StreamViewModel(api: api, readState: ReadStateStore())
+        await model.load()
+        model.setZoom(.feed)
+        XCTAssertTrue(model.isFeedLevel, "starts at the Feed floor")
+
+        let (coordinator, _) = makeCoordinator(model)
+
+        // First build (feed). The first apply has no PRIOR zone, so nothing is reconfigured.
+        coordinator.rebuildSnapshot(animatingDifferences: false)
+        XCTAssertEqual(coordinator.lastReconfiguredCount, 0, "the first build has no prior zone to flip from")
+
+        // FEED -> GRID crossing: the same three ids move from the `.feed` section into `.bucket` sections (a move).
+        // Every carried-over id must be reconfigured so its reused cell rebuilds the body at the grid (square)
+        // shape — the bug was these cells keeping the feed 4:3 body and overflowing.
+        model.stepZoom(inward: false)
+        XCTAssertFalse(model.isFeedLevel, "stepped off the Feed floor into the grid zone")
+        coordinator.rebuildSnapshot(animatingDifferences: false)
+        XCTAssertEqual(coordinator.lastReconfiguredCount, 3,
+                       "a feed -> grid crossing reconfigures every carried-over cell (so it re-renders square)")
+
+        // GRID -> FEED crossing: the same ids move back into the single `.feed` section — reconfigure them all
+        // again so the reused thumbs rebuild as the 4:3 feed body.
+        model.setZoom(.feed)
+        XCTAssertTrue(model.isFeedLevel, "stepped back to the Feed floor")
+        coordinator.rebuildSnapshot(animatingDifferences: false)
+        XCTAssertEqual(coordinator.lastReconfiguredCount, 3,
+                       "a grid -> feed crossing reconfigures every carried-over cell back to the feed shape")
+
+        // A NON-zone-flip re-apply (a retract at the SAME zone) must reconfigure NOTHING — reconfiguration is only
+        // the zone-shape correction, not a per-apply cost.
+        try await api.retractStreamBlob(blobID: c.id, expectedVersion: 0)
+        await model.reload()
+        coordinator.rebuildSnapshot(animatingDifferences: false)
+        XCTAssertEqual(coordinator.lastReconfiguredCount, 0,
+                       "a same-zone re-apply (a retract) reconfigures nothing — zone unchanged")
+    }
+
     // MARK: Dev flag — default OFF, persists, model mirror seeds from it
 
     func test_devFlag_defaultsOff() {
