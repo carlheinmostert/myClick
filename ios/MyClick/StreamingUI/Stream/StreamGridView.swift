@@ -120,17 +120,29 @@ struct StreamGridView: UIViewRepresentable {
         // DRAG-TO-PAINT (select-mode multi-select sweep). A `UIPanGestureRecognizer` gated to BEGIN only when
         // `model.selectMode` (the delegate's `gestureRecognizerShouldBegin`), so OUTSIDE select mode it never
         // engages and the collection view's own scroll pan owns vertical drags exactly as today. INSIDE select
-        // mode, a drag that begins on a cell paints rather than scrolls: the delegate makes this paint pan and the
-        // scroll pan MUTUALLY EXCLUSIVE (not simultaneous), and because our paint pan's `shouldBegin` fires for a
-        // drag started on a cell it claims the gesture, starving the scroll for that drag — the inverse of the
-        // SwiftUI `.simultaneousGesture` starvation. The pinch stays simultaneous with both (you can still zoom).
-        // Edge AUTO-SCROLL inside the sweep is driven explicitly via `setContentOffset` (the model's own scroll),
-        // reusing `StreamPaintGeometry`'s velocity ramp.
+        // mode, a drag that begins on a cell paints rather than scrolls. Two delegate mechanisms make this paint
+        // pan and the scroll pan MUTUALLY EXCLUSIVE: `shouldRecognizeSimultaneouslyWith` returns false for the
+        // pair, and `gestureRecognizerShouldBegin` gates the paint pan to select-mode + on-a-cell. But neither
+        // mechanism contractually decides WHICH pan wins the same vertical drag — `shouldBegin` returning true
+        // only AUTHORISES the paint pan to begin, it does NOT suppress the scroll view's built-in pan, and
+        // mutual non-simultaneity alone leaves the winner up to UIKit's (non-deterministic) arbitration, which the
+        // scroll pan frequently wins. So we add the deterministic edge below: the scroll pan must REQUIRE the paint
+        // pan TO FAIL. Now a select-mode drag that begins on a cell holds the scroll until the paint pan resolves;
+        // the paint pan begins (its `shouldBegin` passes) and the scroll never starts — a sweep paints, not
+        // scrolls. Outside select mode (or off a cell) the paint pan fails its `shouldBegin`, the failure-
+        // requirement is satisfied immediately, and the scroll pan owns vertical drags exactly as today. The pinch
+        // stays simultaneous with both (you can still zoom mid-sweep). Edge AUTO-SCROLL inside the sweep is driven
+        // explicitly via `setContentOffset` (the model's own scroll), reusing `StreamPaintGeometry`'s velocity ramp.
         let paintPan = UIPanGestureRecognizer(target: context.coordinator,
                                               action: #selector(Coordinator.handlePaintPan(_:)))
         paintPan.delegate = context.coordinator
         paintPan.maximumNumberOfTouches = 1
         collectionView.addGestureRecognizer(paintPan)
+        // DETERMINISTIC EXCLUSIVITY: the scroll pan only fires once the paint pan has FAILED. In select mode on a
+        // cell the paint pan begins and the scroll is held off; everywhere else the paint pan fails its
+        // `gestureRecognizerShouldBegin` instantly and the scroll proceeds. This is the edge that makes "a sweep
+        // paints, not scrolls" robust rather than reliant on UIKit's non-contractual same-axis pan arbitration.
+        collectionView.panGestureRecognizer.require(toFail: paintPan)
         context.coordinator.paintPan = paintPan
 
         // First snapshot from the current zoom + visible set, non-animated (nothing to diff on the first mount).
@@ -571,6 +583,14 @@ struct StreamGridView: UIViewRepresentable {
         /// is held against the floor). Mirrors the eager path's `firedBoundaryHaptic`. Reset on `.began` / `.ended`.
         private var firedBoundaryHaptic = false
 
+        /// One-shot latch so the Feed->Focus CROSSING fires ONCE per gesture. The gate keeps routing `.enterFocus`
+        /// every `.changed` tick while the fingers stay spread past the floor (Focus is a SwiftUI overlay — it does
+        /// NOT cancel this live recognizer, and `.enterFocus` never moves `zoomScale`, so `isFeedLevel` stays true
+        /// and the gate keeps returning `.enterFocus`). Without this latch the crossing would re-fire boundaryGate +
+        /// navTap + select + decrypt + a fresh `withAnimation` EVERY frame. The eager path is immune via its
+        /// `guard focusedID == nil else { return }`; this is the grid's equivalent. Reset on `.began` / `.ended`.
+        private var crossedToFocusThisGesture = false
+
         /// TEST HOOK — the LAST pinch-gate outcome `applyZoom` routed to (so a unit test can assert a spread-past-
         /// floor reached `.enterFocus` and a confined spread reached `.clampAtFeedFloor`, without a live recognizer).
         /// Production never reads it. `nil` until the first routed tick.
@@ -599,6 +619,8 @@ struct StreamGridView: UIViewRepresentable {
                 let atFloor = model.isFeedLevel && model.zoomScale <= StreamZoomScale.minScale + 0.0001
                 pinchStartZone = FocusHandoff.entryStartZone(isAtFeedFloor: atFloor)
                 firedBoundaryHaptic = false
+                crossedToFocusThisGesture = false
+                didEnterFocusViaPinch = false
             case .changed:
                 let raw = recognizer.scale
                 let factor = lastPinchScale > 0 ? raw / lastPinchScale : 1
@@ -608,6 +630,7 @@ struct StreamGridView: UIViewRepresentable {
                 lastPinchScale = 1
                 pinchStartZone = nil
                 firedBoundaryHaptic = false
+                crossedToFocusThisGesture = false
                 settleZoom()
             default:
                 break
@@ -645,8 +668,12 @@ struct StreamGridView: UIViewRepresentable {
                 // there is one, else the newest visible (top of the feed) — the same target the eager no-arg
                 // `enterFocus()` resolves. The boundary haptic marks the crossing (the rung-detent tick stays OFF,
                 // Carl removed it). The `onFocus` closure raises the existing `FocusModeView` (same overlay the
-                // eager path + the double-tap use). One-shot per gesture — once Focus is up the recognizer's
-                // further ticks no-op (`isFeedLevel` flips false under Focus and the gate falls to `.stream`).
+                // eager path + the double-tap use). One-shot per gesture via the `crossedToFocusThisGesture` latch
+                // inside `enterFocusFromPinch`: the gate keeps routing `.enterFocus` every `.changed` tick while the
+                // fingers stay spread past the floor — Focus is a SwiftUI OVERLAY that does NOT cancel this live
+                // recognizer, and `.enterFocus` never moves `zoomScale`, so `isFeedLevel` stays true and the gate
+                // never falls to `.stream`. The latch is what stops boundaryGate + onFocus from re-firing per frame
+                // (the grid's equivalent of the eager path's `guard focusedID == nil else { return }`).
                 enterFocusFromPinch()
             case .clampAtFeedFloor:
                 // Confined to browse — a spread that began up-stream HOLDS at the Feed floor (the hard stop) and
@@ -670,11 +697,16 @@ struct StreamGridView: UIViewRepresentable {
         }
 
         /// Cross the GATE into Focus from the pinch — fire the boundary haptic, resolve the grid focus target
-        /// (selected else newest visible), and raise Focus via `onFocus`. Marks `didEnterFocusViaPinch` so the SIM
-        /// can verify the gate-haptic PATH is hit (the haptic feel itself is device-only). A no-op if the feed is
-        /// empty (no target).
+        /// (selected else newest visible), and raise Focus via `onFocus`. ONE-SHOT per gesture: the
+        /// `crossedToFocusThisGesture` latch (set here, reset on the recognizer's `.began` / `.ended`) makes the
+        /// SECOND and every later `.enterFocus` tick of the SAME spread a no-op, so boundaryGate + navTap + select +
+        /// decrypt + a fresh `withAnimation` fire EXACTLY ONCE at the crossing rather than every frame the fingers
+        /// stay past the floor. Marks `didEnterFocusViaPinch` so the SIM can verify the gate-haptic PATH is hit (the
+        /// haptic feel itself is device-only). A no-op if the feed is empty (no target).
         private func enterFocusFromPinch() {
+            guard !crossedToFocusThisGesture else { return }   // already crossed this gesture — don't re-fire
             guard let target = model.selectedID ?? model.visible.first?.id else { return }
+            crossedToFocusThisGesture = true
             Haptics.boundaryGate()   // the gate CROSSING — heavy, distinct from the (removed) rung-detent tick
             didEnterFocusViaPinch = true
             onFocus(target)
@@ -935,11 +967,13 @@ struct StreamGridView: UIViewRepresentable {
         /// the scroll pan would win arbitration and STARVE the pinch (the exact starvation the eager path's
         /// `.simultaneousGesture` was added to dodge).
         ///
-        /// THE ONE EXCEPTION — the PAINT pan vs the SCROLL pan must be MUTUALLY EXCLUSIVE (return false), so in
-        /// select mode a paint drag that began on a cell OWNS that gesture and STARVES the scroll (a paint sweep
-        /// paints rather than scrolls — the locked rule). The paint pan stays simultaneous with the PINCH (you can
-        /// zoom mid-sweep), and outside select mode the paint pan never begins (`gestureRecognizerShouldBegin`), so
-        /// the scroll pan owns vertical drags exactly as today.
+        /// THE ONE EXCEPTION — the PAINT pan vs the SCROLL pan must be MUTUALLY EXCLUSIVE (return false). This alone
+        /// does NOT decide which pan wins a shared vertical drag; the deterministic ordering comes from the
+        /// `scrollPan.require(toFail: paintPan)` edge installed in `makeUIView` (the scroll only begins once the
+        /// paint pan has failed). Together: in select mode a paint drag that began on a cell holds the scroll until
+        /// the paint pan resolves, then OWNS the gesture (a paint sweep paints rather than scrolls — the locked
+        /// rule); the paint pan stays simultaneous with the PINCH (you can zoom mid-sweep); and outside select mode
+        /// the paint pan fails its `gestureRecognizerShouldBegin` instantly, so the scroll owns drags as today.
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
             let scrollPan = collectionView?.panGestureRecognizer
