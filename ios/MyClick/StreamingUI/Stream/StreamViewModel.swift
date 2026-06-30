@@ -824,6 +824,42 @@ final class StreamViewModel: ObservableObject {
     /// Clear the whole multi-selection (after a batch action fires, or on an explicit clear).
     func clearSelection() { selection.removeAll() }
 
+    // MARK: Paint multi-select (the Apple-Photos drag-to-select sweep)
+    //
+    // In select mode, dragging a finger across the grid paints selection onto every cell the finger crosses. The
+    // START cell sets the whole sweep's polarity: begin on an UNSELECTED photo ⇒ the sweep SELECTS each cell it
+    // touches; begin on an already-SELECTED photo ⇒ the sweep DESELECTS. The view hit-tests the cell under the
+    // finger on every drag tick and calls `applyPaint` with the held mode; the pure mode-from-start-cell rule and
+    // the per-cell apply both live here so they are unit-testable away from the gesture.
+
+    /// The polarity of a paint sweep — decided once from the START cell and held for the whole gesture.
+    enum PaintMode { case selecting, deselecting }
+
+    /// Decide the sweep polarity from the cell the drag BEGAN on: an already-selected start cell DESELECTS, an
+    /// unselected start cell SELECTS. Pure (no mutation) so the start-cell rule is unit-testable.
+    func paintMode(startedOn id: BlobID) -> PaintMode {
+        selection.contains(id) ? .deselecting : .selecting
+    }
+
+    /// Apply a paint sweep's polarity to ONE cell the finger is over. Idempotent — a no-op when the cell is
+    /// already in the target state (so re-crossing a cell mid-sweep neither thrashes the set nor re-buzzes).
+    /// Returns true ONLY when the membership actually changed, so the view can fire a light haptic per newly
+    /// painted cell (not on every drag tick). Marks a newly-selected cell seen, mirroring `toggleSelection`.
+    @discardableResult
+    func applyPaint(to id: BlobID, mode: PaintMode) -> Bool {
+        switch mode {
+        case .selecting:
+            guard !selection.contains(id) else { return false }
+            selection.insert(id)
+            markSeen(id)
+            return true
+        case .deselecting:
+            guard selection.contains(id) else { return false }
+            selection.remove(id)
+            return true
+        }
+    }
+
     // MARK: Peek (item 4)
 
     /// PEEK a photo (item 4 — the select-OFF single tap). Pops it to feed-size over the hazy grid, decrypts it

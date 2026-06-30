@@ -75,6 +75,64 @@ struct StreamView: View {
     /// pinch-into-peek hands UP to Focus (which floats above Peek).
     @State private var peekedID: BlobID?
 
+    // MARK: - Paint multi-select (the Apple-Photos drag-to-select sweep)
+    //
+    // ONLY active while SELECT mode is on. A one-finger drag that BEGINS on a photo paints selection across every
+    // cell it crosses (the start cell sets the polarity — see `StreamViewModel.paintMode`). It composes with the
+    // two-finger pinch as a `.simultaneousGesture` so the column-density ramp is never starved, and it self-drives
+    // the feed scroll while the finger sits in the top/bottom edge zone so the whole set stays reachable in one
+    // sweep. In peek/normal mode this gesture is inert (it only paints when `model.selectMode`), so the existing
+    // scroll / peek-swipe behaviour is unchanged.
+
+    /// Live map of every rendered grid/feed cell's frame in the `streamFeed` named coordinate space, collected via
+    /// `CellFrameKey`. The paint drag hit-tests the finger location against THIS to find the cell under the finger
+    /// on each tick. Empty until the first layout pass; a missing cell (off-screen / mid-scroll) simply isn't hit.
+    @State private var cellFrames: [BlobID: CGRect] = [:]
+
+    /// The polarity of the IN-PROGRESS paint sweep, sampled ONCE from the cell the drag began on (nil ⇒ no sweep
+    /// armed yet this gesture). Held for the gesture's life so the whole sweep adds-or-removes consistently.
+    @State private var paintMode: StreamViewModel.PaintMode?
+
+    /// The last cell the paint sweep applied to — so we don't re-apply (and re-haptic) the same cell on every tick
+    /// while the finger dwells inside one thumb. Reset on gesture end.
+    @State private var lastPaintedID: BlobID?
+
+    /// The repeating auto-scroll driver, live only while the painting finger is parked in an edge zone. Each tick
+    /// nudges `scrollFraction` (with `isDraggingThumb` held true so the existing DRAG → FEED wire scrolls the
+    /// feed) toward the top/bottom so the sweep can run past a screenful. Nil when the finger is in the dead zone.
+    @State private var autoScrollTimer: Timer?
+    /// The signed auto-scroll velocity the live timer is applying (>0 scrolls toward the OLDEST/bottom, <0 toward
+    /// NEWEST/top), as a `scrollFraction` delta per tick. 0 ⇒ no auto-scroll this frame.
+    @State private var autoScrollVelocity: CGFloat = 0
+    /// The feed viewport's height (points), so the edge-zone test (and the auto-scroll ramp) know where the
+    /// top/bottom bands are. Seeded from the measured viewport height.
+    @State private var paintViewportHeight: CGFloat = 0
+    /// The feed viewport's GLOBAL top (minY), so a finger location read in `.global` space can be converted to a
+    /// feed-local Y (`fingerY - originY`) for the edge-zone test. The paint gesture + cell frames both read
+    /// `.global`, so the band test must subtract this origin.
+    @State private var paintViewportOriginY: CGFloat = 0
+
+    /// DEVICE-FEEL TUNABLES (paint multi-select) — exposed as named constants so Carl can tune the sweep on glass.
+    enum PaintTuning {
+        /// The drag distance (points) before the paint gesture engages. Deliberately TINY so the sweep feels
+        /// instant — it must beat the feed's scroll for ownership the moment the finger moves in select mode.
+        static let minimumDistance: CGFloat = 2
+        /// Shrinks each cell's hit rect inwards (points) before the finger-location test, so a finger grazing the
+        /// gap between two thumbs doesn't paint both. 0 ⇒ the full cell frame is the hit target.
+        static let hitTestInset: CGFloat = 3
+        /// The height (points) of the auto-scroll bands at the TOP and BOTTOM of the viewport. While the painting
+        /// finger sits inside a band the feed auto-scrolls so the sweep continues past a screenful.
+        static let edgeZoneHeight: CGFloat = 90
+        /// The auto-scroll tick interval (seconds) — the repeating timer's period. ~60 fps.
+        static let autoScrollTick: TimeInterval = 1.0 / 60.0
+        /// The MAX auto-scroll speed as a `scrollFraction` delta per SECOND, reached at the very edge of the
+        /// viewport. The per-tick delta is this × `autoScrollTick`, ramped by how deep into the band the finger is.
+        static let autoScrollMaxFractionPerSecond: CGFloat = 0.55
+        /// The ramp curve exponent for the edge-zone depth → speed mapping. 1 = linear; >1 eases in (gentle near
+        /// the band's inner edge, fast at the very edge) so a finger resting just inside the band crawls.
+        static let autoScrollRampExponent: CGFloat = 1.6
+    }
+
     // MARK: - Sliver ⇄ expanding spine overlay (Item 4 + 4-refine)
     //
     // The spine is no longer a fixed HStack column — the feed is FULL-WIDTH and the spine renders as a
@@ -250,6 +308,28 @@ struct StreamView: View {
                         if focusedID == nil, peekedID == nil { model.settleZoomToNearestRung() }
                     }
             )
+            // PAINT MULTI-SELECT (the Apple-Photos drag-to-select sweep) — a one-finger drag across the grid in
+            // SELECT mode paints selection onto every cell it crosses. Attached as a SECOND `.simultaneousGesture`
+            // so it runs ALONGSIDE the two-finger pinch (the column-density ramp is never starved) and alongside
+            // the feed's own scroll. A tiny `minimumDistance` makes it engage the instant the finger moves. The
+            // whole gesture is INERT unless `model.selectMode` — in peek/normal mode the body just bails on the
+            // first tick, so the existing scroll / peek-swipe behaviour is untouched. The frame map it hit-tests
+            // against is collected by `CellFrameKey` in the `streamFeed` space (the same space the location reads).
+            .simultaneousGesture(
+                DragGesture(minimumDistance: PaintTuning.minimumDistance, coordinateSpace: .global)
+                    .onChanged { value in handlePaintDrag(at: value.location) }
+                    .onEnded { _ in endPaintDrag() }
+            )
+            // CELL FRAMES → the paint hit-test map. Every rendered grid/feed cell reports its frame in the
+            // `streamFeed` space via `CellFrameKey`; we fold the array of (id, rect) pairs into the lookup the
+            // paint sweep tests the finger location against. Cheap — it only re-fires when a cell's frame moves
+            // (a scroll or a zoom-rung relayout), and the reduce keeps the LAST frame reported for each id.
+            .onPreferenceChange(CellFrameKey.self) { pairs in
+                var map: [BlobID: CGRect] = [:]
+                map.reserveCapacity(pairs.count)
+                for pair in pairs { map[pair.id] = pair.rect }
+                cellFrames = map
+            }
             // IDEMPOTENT (Task A): the hoisted model survives surface switches, so a re-mount of this view
             // must NOT wipe the cache or re-list. `loadIfNeeded` loads exactly once (the first mount);
             // subsequent mounts refresh the entry list in place WITHOUT clearing `decryptedImages` /
@@ -344,6 +424,100 @@ struct StreamView: View {
     private func enterPeek(on id: BlobID) {
         model.peek(id)
         withAnimation(.easeOut(duration: 0.18)) { peekedID = id }
+    }
+
+    // MARK: Paint multi-select (the Apple-Photos drag-to-select sweep)
+
+    /// One paint-drag tick (`.onChanged`). INERT unless select mode is on — in peek/normal mode this bails on the
+    /// first tick so the feed scroll / peek-swipe is untouched. On the FIRST live tick it samples the sweep
+    /// polarity from the cell under the finger (the start cell sets select-vs-deselect for the whole sweep); on
+    /// every tick it hit-tests the cell under the finger and paints it, and drives the edge auto-scroll.
+    private func handlePaintDrag(at location: CGPoint) {
+        guard model.selectMode else { return }
+        let hit = paintCell(at: location)
+
+        // ARM the sweep on the first tick that lands on a cell — the start cell decides select-vs-deselect. If the
+        // drag began in a gap (no cell), we wait for the first cell the finger reaches to set the polarity.
+        if paintMode == nil {
+            guard let startID = hit else { updateAutoScroll(for: location); return }
+            let mode = model.paintMode(startedOn: startID)
+            paintMode = mode
+            // While painting, OWN the scroll wire (the DRAG → FEED guard) so the edge auto-scroll can move the
+            // feed; the feed→thumb auto-track is suppressed for the gesture's life (it resumes on end).
+            isDraggingThumb = true
+            if model.applyPaint(to: startID, mode: mode) { lastPaintedID = startID; Haptics.tap() }
+            else { lastPaintedID = startID }
+            updateAutoScroll(for: location)
+            return
+        }
+
+        // STEADY STATE — paint the cell under the finger (skipping the one we just painted so a dwell doesn't
+        // re-buzz), then update the edge auto-scroll from the finger's depth into the top/bottom band.
+        if let mode = paintMode, let id = hit, id != lastPaintedID {
+            lastPaintedID = id
+            if model.applyPaint(to: id, mode: mode) { Haptics.tap() }
+        }
+        updateAutoScroll(for: location)
+    }
+
+    /// End the paint sweep (`.onEnded`) — tear down the auto-scroll timer, release the scroll wire, and clear the
+    /// per-gesture state so the next sweep re-samples its own start cell.
+    private func endPaintDrag() {
+        stopAutoScroll()
+        paintMode = nil
+        lastPaintedID = nil
+        // Release the DRAG → FEED ownership so the feed→thumb auto-track resumes (a no-op if a thumb-drag is
+        // genuinely in flight — these never overlap, paint owns one finger on the grid, the thumb the spine).
+        isDraggingThumb = false
+    }
+
+    /// Hit-test the cell under a finger location (in the `streamFeed` space). Returns the id of the cell whose
+    /// inset frame contains the point, or nil in a gap / off any cell. The inset (`hitTestInset`) keeps a finger
+    /// grazing the gutter between thumbs from painting both.
+    private func paintCell(at location: CGPoint) -> BlobID? {
+        for (id, rect) in cellFrames where rect.insetBy(dx: PaintTuning.hitTestInset,
+                                                        dy: PaintTuning.hitTestInset).contains(location) {
+            return id
+        }
+        return nil
+    }
+
+    /// Recompute the edge auto-scroll velocity from the finger's depth into the top/bottom band, and start/stop
+    /// the repeating timer accordingly. The deeper the finger sits in a band, the faster the feed scrolls (a
+    /// ramped curve so a finger resting just inside the band crawls). Outside both bands the velocity is 0 and
+    /// the timer is torn down — no scroll.
+    private func updateAutoScroll(for location: CGPoint) {
+        let viewport = paintViewportHeight
+        guard viewport > 0 else { stopAutoScroll(); return }
+        // The location reads `.global`; convert to a feed-local Y (0 at the viewport top) for the band test.
+        let localY = location.y - paintViewportOriginY
+        autoScrollVelocity = StreamPaintGeometry.autoScrollVelocity(
+            fingerY: localY, viewportHeight: viewport,
+            edgeZone: PaintTuning.edgeZoneHeight,
+            maxPerSecond: PaintTuning.autoScrollMaxFractionPerSecond,
+            rampExponent: PaintTuning.autoScrollRampExponent)
+        if autoScrollVelocity == 0 { stopAutoScroll() } else { startAutoScroll() }
+    }
+
+    /// Start (or keep alive) the repeating auto-scroll timer. Each tick nudges `scrollFraction` by the live
+    /// per-tick delta (velocity × tick); the existing DRAG → FEED `.onChange(of: scrollFraction)` wire (which we
+    /// hold open via `isDraggingThumb`) animates the feed to the new fraction. Clamped to 0...1.
+    private func startAutoScroll() {
+        guard autoScrollTimer == nil else { return }
+        autoScrollTimer = Timer.scheduledTimer(withTimeInterval: PaintTuning.autoScrollTick, repeats: true) { _ in
+            Task { @MainActor in
+                let delta = autoScrollVelocity * CGFloat(PaintTuning.autoScrollTick)
+                guard delta != 0 else { return }
+                scrollFraction = max(0, min(1, scrollFraction + delta))
+            }
+        }
+    }
+
+    /// Tear down the auto-scroll timer + zero the velocity (the finger left the band, or the sweep ended).
+    private func stopAutoScroll() {
+        autoScrollTimer?.invalidate()
+        autoScrollTimer = nil
+        autoScrollVelocity = 0
     }
 
     /// The PEEK overlay (item 4) — present only while a photo is peeked AND not focused (Focus floats above
@@ -764,8 +938,14 @@ struct StreamView: View {
             }
             // The enclosing reader IS the viewport; keep the @State in lockstep so the thumb height (which reads
             // `feedViewportHeight`) stays correct across rotation / pill layout changes.
-            .onAppear { feedViewportHeight = outer.size.height; recomputeThumbHeight() }
-            .onChange(of: outer.size.height) { _, h in feedViewportHeight = h; recomputeThumbHeight() }
+            .onAppear {
+                feedViewportHeight = outer.size.height
+                paintViewportHeight = outer.size.height
+                paintViewportOriginY = outer.frame(in: .global).minY
+                recomputeThumbHeight()
+            }
+            .onChange(of: outer.size.height) { _, h in feedViewportHeight = h; paintViewportHeight = h; recomputeThumbHeight() }
+            .onChange(of: outer.frame(in: .global).minY) { _, y in paintViewportOriginY = y }
     }
 
     /// The feed's LazyVStack content (shared by both the iOS 18+ and the fallback branches). `gridContentWidth`
@@ -1159,6 +1339,65 @@ private struct BlockAreaShareKey: PreferenceKey {
     }
 }
 
+// MARK: - Paint multi-select plumbing (cell-frame map + auto-scroll ramp)
+
+/// One rendered cell's id + frame (in the `streamFeed` space), the unit the paint sweep's hit-test map is built
+/// from. `Equatable` so SwiftUI only re-fires the collector when a frame actually moves (a scroll / zoom relayout).
+struct CellFrame: Equatable {
+    let id: BlobID
+    let rect: CGRect
+}
+
+/// Collects every visible grid/feed cell's `CellFrame` into one array the view folds into the paint hit-test
+/// lookup. Append-reduce, mirroring `BlockAreaShareKey`.
+private struct CellFrameKey: PreferenceKey {
+    static var defaultValue: [CellFrame] = []
+    static func reduce(value: inout [CellFrame], nextValue: () -> [CellFrame]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+private extension View {
+    /// Report this cell's frame (in the `streamFeed` space) into `CellFrameKey`, so the paint sweep can hit-test
+    /// the finger against it. A transparent background `GeometryReader` — no layout impact.
+    func reportsCellFrame(_ id: BlobID) -> some View {
+        background(
+            GeometryReader { geo in
+                Color.clear.preference(key: CellFrameKey.self,
+                                       value: [CellFrame(id: id, rect: geo.frame(in: .global))])
+            }
+        )
+    }
+}
+
+/// The pure geometry of the paint sweep's edge auto-scroll — factored out so it is unit-testable away from the
+/// gesture. Maps a finger's vertical position to a signed `scrollFraction` velocity (per second): negative (scroll
+/// toward the NEWEST/top) when the finger is in the TOP band, positive (toward the OLDEST/bottom) in the BOTTOM
+/// band, 0 in the dead zone between them. The deeper into a band the finger sits, the faster — ramped by
+/// `rampExponent` so a finger just inside the band crawls and one at the very edge runs.
+enum StreamPaintGeometry {
+    static func autoScrollVelocity(fingerY: CGFloat, viewportHeight: CGFloat,
+                                   edgeZone: CGFloat, maxPerSecond: CGFloat,
+                                   rampExponent: CGFloat) -> CGFloat {
+        guard viewportHeight > 0, edgeZone > 0 else { return 0 }
+        // Clamp the band so the two zones never overlap on a short viewport (each gets at most half the height).
+        let band = min(edgeZone, viewportHeight / 2)
+        guard band > 0 else { return 0 }
+        if fingerY < band {
+            // TOP band — scroll toward the NEWEST (fraction → 0), so a NEGATIVE velocity. Depth: 0 at the band's
+            // inner edge, 1 at the very top (and beyond, clamped — a finger dragged past the top keeps max speed).
+            let depth = max(0, min(1, (band - fingerY) / band))
+            return -maxPerSecond * pow(depth, rampExponent)
+        }
+        if fingerY > viewportHeight - band {
+            // BOTTOM band — scroll toward the OLDEST (fraction → 1), a POSITIVE velocity.
+            let depth = max(0, min(1, (fingerY - (viewportHeight - band)) / band))
+            return maxPerSecond * pow(depth, rampExponent)
+        }
+        return 0
+    }
+}
+
 // MARK: - A big feed photo row
 
 private struct BigPhotoRow: View {
@@ -1269,6 +1508,9 @@ private struct BigPhotoRow: View {
             }
         }
         .contentShape(Rectangle())
+        // PAINT HIT-TEST FRAME — report this feed photo's frame (in `streamFeed` space) so the drag-to-select
+        // sweep can paint it when the finger crosses it (the big-photo Feed level is paintable too).
+        .reportsCellFrame(entry.id)
         // DOUBLE-TAP first (count: 2 BEFORE count: 1) so it wins arbitration — a double-tap falls into Focus
         // Mode, EXCEPT while select mode is on (locked UX: select mode never enters Focus/peek — a tap only ever
         // toggles selection). SINGLE tap: select-ON ⇒ multi-select (item 5); select-OFF ⇒ PEEK (item 4). SwiftUI
@@ -1456,6 +1698,9 @@ private struct ClusterBlock: View {
             }
         }
         .contentShape(Rectangle())
+        // PAINT HIT-TEST FRAME — report this thumb's frame (in `streamFeed` space) so the drag-to-select sweep
+        // can find the cell under the finger. No layout impact (a transparent background reader).
+        .reportsCellFrame(p.id)
         // DOUBLE-TAP (count: 2 first) falls into Focus Mode on this photo, EXCEPT while select mode is on (locked
         // UX: select mode never enters Focus/peek). SINGLE tap: select-ON ⇒ multi-select (item 5); select-OFF ⇒
         // PEEK (item 4).
