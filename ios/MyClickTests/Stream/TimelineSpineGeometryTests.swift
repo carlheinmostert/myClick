@@ -248,27 +248,28 @@ final class TimelineSpineGeometryTests: XCTestCase {
     func test_blockHeightEstimate_feedLevelIsUniform() {
         // A Feed-level block is one big photo row — a fixed estimate regardless of member count, so all Feed
         // marks weigh equally (preserving the prior equal-segment behaviour before measurement lands).
-        let a = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: 327, isFeedLevel: true)
-        let b = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: 327, isFeedLevel: true)
+        let a = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: 327, isFeedLevel: true, rung: 1)
+        let b = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: 327, isFeedLevel: true, rung: 1)
         XCTAssertEqual(a, b, accuracy: 1e-9)
         XCTAssertEqual(a, StreamLayoutEstimate.feedRowHeight, accuracy: 1e-9)
     }
 
     func test_blockHeightEstimate_zoomedOutWrapsByRowsNotCount() {
-        // ~327pt wide, 76pt cells, 5pt spacing → 4 columns. A 14-photo bucket is ceil(14/4)=4 rows, a 1-photo
-        // bucket is 1 row. The 14-photo estimate must be ~3-4× the 1-photo estimate — NOT 14× (the bug).
-        let cols = StreamLayoutEstimate.columns(feedWidth: 327)
+        // ~327pt wide, 76pt cells (finest non-Feed rung 1), 5pt spacing → 4 columns. A 14-photo bucket is
+        // ceil(14/4)=4 rows, a 1-photo bucket is 1 row. The 14-photo estimate must be ~3-4× the 1-photo
+        // estimate — NOT 14× (the bug).
+        let cols = StreamLayoutEstimate.columns(feedWidth: 327, rung: 1)
         XCTAssertEqual(cols, 4, "327pt fits 4 × 76pt cells with 5pt spacing")
-        let one = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: 327, isFeedLevel: false)
-        let fourteen = StreamLayoutEstimate.blockHeight(memberCount: 14, feedWidth: 327, isFeedLevel: false)
+        let one = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: 327, isFeedLevel: false, rung: 1)
+        let fourteen = StreamLayoutEstimate.blockHeight(memberCount: 14, feedWidth: 327, isFeedLevel: false, rung: 1)
         let ratio = fourteen / one
         XCTAssertLessThan(ratio, 5, "a 4-row block is well under 5× a 1-row block — never the 14× photo-count bug")
         XCTAssertGreaterThan(ratio, 3, "four rows IS a few times taller than one row")
     }
 
     func test_blockHeightEstimate_columnsFloorAtOne() {
-        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: 0), 1, "a degenerate width never yields 0 columns")
-        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: 40), 1, "below one cell still fits one column")
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: 0, rung: 1), 1, "a degenerate width never yields 0 columns")
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: 40, rung: 1), 1, "below one cell still fits one column")
     }
 
     // MARK: Item 2 — zoomed feed bottom-clip fix (deterministic per-block height reserves the true content span)
@@ -284,12 +285,12 @@ final class TimelineSpineGeometryTests: XCTestCase {
         let interBlockSpacing: CGFloat = 12        // the content LazyVStack's `spacing: 12`
 
         let perBlock = bucketCounts.map {
-            StreamLayoutEstimate.blockHeight(memberCount: $0, feedWidth: feedWidth, isFeedLevel: false)
+            StreamLayoutEstimate.blockHeight(memberCount: $0, feedWidth: feedWidth, isFeedLevel: false, rung: 1)
         }
         let total = perBlock.reduce(0, +) + interBlockSpacing * CGFloat(bucketCounts.count - 1)
 
         // Each block is at least one row tall (header + a single 76pt row), so the floor is non-degenerate.
-        let minBlock = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: feedWidth, isFeedLevel: false)
+        let minBlock = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: feedWidth, isFeedLevel: false, rung: 1)
         for h in perBlock { XCTAssertGreaterThanOrEqual(h, minBlock, "every block reserves at least one row") }
 
         // The reconstructed total equals the sum of the deterministic per-block heights + spacing — i.e. the
@@ -354,13 +355,15 @@ final class TimelineSpineGeometryTests: XCTestCase {
     // MARK: Coarse-rung clip fix — a large single bucket reserves MANY rows, not one (1-week ~40-photo bucket)
 
     func test_blockHeight_largeSingleBucket_reservesManyRows() {
-        // At 1-week all ~40 photos collapse into ONE bucket. Its estimated block height must be a TALL wrapped
-        // grid (~ceil(40/cols) rows), well above a single-row block — never clipped to ~one photo. With the
-        // feed now FULL-WIDTH (~393pt) cols is ~4, so 40 photos is ceil(40/4)=10 rows.
+        // A large single bucket of ~40 photos must estimate to a TALL wrapped grid (~ceil(40/cols) rows), well
+        // above a single-row block — never clipped to ~one photo. Tested at the FINEST grid rung (1, 76pt
+        // cells): with the feed FULL-WIDTH (~393pt) cols is ~4, so 40 photos is ceil(40/4)=10 rows. (At coarser
+        // rungs the cell shrinks toward 48pt, fitting MORE columns / fewer rows — a separate zoom-shrink test
+        // covers that; this one guards the never-clip-to-one-row property.)
         let fullWidth: CGFloat = 393 - 2 * 10   // full iPhone 17 Pro width minus the feed's 10pt h-padding
-        let cols = StreamLayoutEstimate.columns(feedWidth: fullWidth)
-        let oneRow = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: fullWidth, isFeedLevel: false)
-        let big = StreamLayoutEstimate.blockHeight(memberCount: 40, feedWidth: fullWidth, isFeedLevel: false)
+        let cols = StreamLayoutEstimate.columns(feedWidth: fullWidth, rung: 1)
+        let oneRow = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: fullWidth, isFeedLevel: false, rung: 1)
+        let big = StreamLayoutEstimate.blockHeight(memberCount: 40, feedWidth: fullWidth, isFeedLevel: false, rung: 1)
 
         let expectedRows = Int((40.0 / Double(cols)).rounded(.up))
         XCTAssertGreaterThanOrEqual(expectedRows, 8, "40 photos at ~4 columns is ~10 rows, not one")

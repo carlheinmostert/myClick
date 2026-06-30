@@ -403,7 +403,8 @@ final class StreamViewModel: ObservableObject {
             if let h = blockHeights[mark.id], h > 0 { return h }
             return StreamLayoutEstimate.blockHeight(memberCount: mark.memberCount,
                                                     feedWidth: feedWidth,
-                                                    isFeedLevel: isFeedLevel)
+                                                    isFeedLevel: isFeedLevel,
+                                                    rung: visibleRung)
         }
     }
 
