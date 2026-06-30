@@ -136,19 +136,20 @@ struct ViewfinderView: View {
 
     /// Which physical screen edge is the device's PHYSICAL-BOTTOM (home-indicator) edge right now — the edge
     /// the shutter is glued to (Carl, iPhone convention: the shutter ALWAYS rides the physical-bottom edge and
-    /// never reflows to follow the screen's new bottom in landscape). Derived from the SAME device-orientation
-    /// signal the glyphs use (`model.glyphRotation`): portrait keeps the screen bottom; +90deg (device tilted
-    /// left, `UIDeviceOrientation.landscapeLeft`) puts the home edge on the screen RIGHT; -90deg (the other
-    /// landscape) on the screen LEFT. Flat/unknown keeps the last-good angle, so this never flip-flops.
+    /// never reflows to follow the screen's new bottom in landscape). Model B orientation refactor: the UI
+    /// auto-rotates, so glyphs need no counter-rotation; this is one of only two manual exceptions, fed by the
+    /// single interface-orientation signal `model.physicalOrientation`. portrait keeps the screen bottom;
+    /// `landscapeRight` (interface) puts the home edge on the screen RIGHT; `landscapeLeft` (interface) on the
+    /// screen LEFT. The signal holds its last-good value when flat/unknown, so this never flip-flops.
+    /// DEVICE-VERIFIABLE: the EDGE SIDE (which landscape maps to leading vs trailing) is confirmable only on a
+    /// real device; if the cluster lands on the wrong landscape edge, swap the two landscape cases below.
     private enum PhysicalBottomEdge { case bottom, leading, trailing }
 
     private var physicalBottomEdge: PhysicalBottomEdge {
-        // Compare against the published glyph angle. glyphAngle(for:) emits exactly 0 / +90 / -90 degrees and
-        // holds the previous value when flat, so an exact match on the rounded degrees is robust.
-        switch model.glyphRotation.degrees.rounded() {
-        case 90:   return .trailing   // device landscapeLeft  -> home edge on the RIGHT  (phone tilted left)
-        case -90:  return .leading    // device landscapeRight -> home edge on the LEFT
-        default:   return .bottom     // portrait (and any flat/unknown fallback) -> screen bottom, unchanged
+        switch model.physicalOrientation {
+        case .landscapeRight: return .trailing   // interface landscapeRight -> home edge on the RIGHT (was glyphRotation +90)
+        case .landscapeLeft:  return .leading     // interface landscapeLeft  -> home edge on the LEFT  (was glyphRotation -90)
+        case .portrait:       return .bottom      // portrait (and any flat/unknown fallback) -> screen bottom, unchanged
         }
     }
 
@@ -161,8 +162,8 @@ struct ViewfinderView: View {
     /// In a VERTICAL (landscape) cluster the first element sits at the TOP of the column. To keep "flip on one
     /// physical side of the shutter, balancer on the other" reading in the same rotational sense as portrait, the
     /// column order is reversed for the trailing edge so the flip glyph lands on the matching physical side of
-    /// the shutter. The glyphs themselves counter-rotate via `model.glyphRotation` (handled inside `flipButton`),
-    /// so they read upright regardless of the cluster axis. A NEUTRAL 56x56 balancer fills the slot opposite
+    /// the shutter. The glyphs read upright because the UI auto-rotates (Model B refactor — no manual glyph
+    /// counter-rotation), regardless of the cluster axis. A NEUTRAL 56x56 balancer fills the slot opposite
     /// `flipButton` so the shutter stays dead-centre on its edge (the mic control now lives on the tool card).
     @ViewBuilder private func bottomControlCluster(vertical: Bool, reversed: Bool) -> some View {
         if vertical {
@@ -221,15 +222,8 @@ struct ViewfinderView: View {
         } label: {
             Image(systemName: "arrow.triangle.2.circlepath.camera")
                 .font(.title2).foregroundStyle(.white)
-                // Counter-rotate the glyph (not the button frame) so it stays upright in landscape.
-                // IMPORTANT: rotate BEFORE constraining to the 56x56 box (issue #134). The flip glyph
-                // (`arrow.triangle.2.circlepath.camera`) is wider than it is tall; if the frame is
-                // applied first, layout reserves the UNROTATED box, and a 90-degree counter-rotation in
-                // landscape pushes the glyph's bounding box past 56pt so the ancestor clips its edges.
-                // Applying `.rotationEffect` first lets the fixed square frame measure the ROTATED glyph
-                // and centre it without clipping, in any orientation.
-                .rotationEffect(model.glyphRotation)
-                .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
+                // Model B refactor: the UI auto-rotates, so the glyph stays upright without any manual
+                // counter-rotation. No `.rotationEffect` here.
                 .frame(width: 56, height: 56)
         }
         .disabled(model.isSwitching)
@@ -238,6 +232,7 @@ struct ViewfinderView: View {
     // The viewfinder's Light Table entry COUNT lived here (`reviewCount` -> the drill-IN handle's badge). Both
     // were REMOVED in #12 — the Light Table entry + its count now live solely on RingNavShell's right-edge
     // PeanutHandle, fed by the SAME `model.onTableCount`. Nothing on the viewfinder bar reads the count any more.
+    // Model B note: there is no longer any thumbnail/count glyph here to counter-rotate — the UI auto-rotates.
 
     // MARK: - soft-gate nudge card (Slice 4)
 
@@ -318,8 +313,8 @@ struct ViewfinderView: View {
     /// contributing COUNT, a single tap PRESENTS THE HUB sheet (`showHub`). A summed owed-approvals BADGE
     /// (the grand total across admin Clicks, §6.1) rides the top-trailing corner when there is owed work —
     /// this is #362's social drill-down at the top level (button sum → per-Click → admit/approve). Same
-    /// translucency / stroke as `navChip`; monochrome (no hue — design law), flat. The glyph counter-rotates
-    /// by `model.glyphRotation` so it stays upright as the device turns.
+    /// translucency / stroke as `navChip`; monochrome (no hue — design law), flat. The glyph reads upright
+    /// because the UI auto-rotates (Model B refactor — no manual glyph counter-rotation).
     @ViewBuilder private var clicksPill: some View {
         let p = clicksPresentation
         Button {
@@ -328,14 +323,8 @@ struct ViewfinderView: View {
             HStack(spacing: 6) {
                 Image(systemName: "person.line.dotted.person")
                     .font(.system(size: 15, weight: .medium))
-                    // Counter-rotate the GLYPH so the contributing-Clicks icon reads upright in landscape,
-                    // consuming the SAME device-driven angle the flip glyph and nav chips use (build-56 rule).
-                    // Rotate BEFORE the fixed frame (issue #134 pattern): `person.line.dotted.person` is wider
-                    // than tall, so a 90deg turn would otherwise grow the HStack and shove the count; pinning a
-                    // square frame around the rotated glyph keeps the capsule width and the count fixed across
-                    // orientations. The easing matches the other glyphs so the whole cluster turns as one.
-                    .rotationEffect(model.glyphRotation)
-                    .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
+                    // Model B refactor: the UI auto-rotates, so the glyph stays upright with no manual
+                    // counter-rotation. Keep the fixed square frame so the capsule width stays stable.
                     .frame(width: 18, height: 18)
                 Text("\(p.count)")
                     .font(.system(size: 15, weight: .semibold))
@@ -354,7 +343,6 @@ struct ViewfinderView: View {
             // there is owed work, clears only on resolution, and renders greyed/hollow when last-known-stale
             // (offline, §9) so it never shows a false fresh zero. Absent when nothing is owed (and fresh).
             .overlay(alignment: .topTrailing) { myClicksOwedBadge }
-            .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(myClicksAccessibilityLabel(p))
@@ -364,14 +352,12 @@ struct ViewfinderView: View {
     /// The summed owed-approvals badge for the My Clicks button (§6.1) — the grand total across every admin
     /// Click. White disc with a dark count when fresh; a hollow/greyed disc when the count is last-known-
     /// stale (offline, §9) so the user reads it as remembered, not fresh. Absent when nothing is owed (and
-    /// not stale). Counter-rotated so the number stays upright as the device turns.
+    /// not stale). The digits read upright because the UI auto-rotates (Model B refactor).
     @ViewBuilder private var myClicksOwedBadge: some View {
         // White-on-red via the SHARED CountBadge (#362b) — the platform "waiting on you" convention, the one
         // sanctioned non-monochrome exception (actionable counts only). CountBadge self-guards at <= 0, so the
-        // `if total > 0` is gone. Counter-rotation stays: the rotation + corner offset wrap OUTSIDE the badge
-        // so the digits stay upright as the device turns (the badge itself draws upright on its own).
+        // `if total > 0` is gone. Model B refactor: no manual counter-rotation — the UI auto-rotates.
         CountBadge(count: actionableCounts.grandTotal, isStale: actionableCounts.isStale)
-            .rotationEffect(model.glyphRotation)
             .offset(x: 6, y: -6)
     }
 
@@ -440,8 +426,8 @@ struct ViewfinderView: View {
     }
 
     /// One circular floating nav chip — the visual language of the pill's tool button (a ~36pt translucent
-    /// circle, faint white stroke) wrapping a white SF Symbol that counter-rotates by `model.glyphRotation` so
-    /// it stays upright as the device turns (the build-56 glyph rule). Takes the glyph name and the label as
+    /// circle, faint white stroke) wrapping a white SF Symbol. Model B refactor: the UI auto-rotates, so the
+    /// glyph stays upright with no manual counter-rotation. Takes the glyph name and the label as
     /// content so People / Clicks / Settings share one look; the caller wraps it in a NavigationLink or Button.
     @ViewBuilder private func navChip(_ systemName: String) -> some View {
         ZStack {
@@ -451,8 +437,6 @@ struct ViewfinderView: View {
             Image(systemName: systemName)
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(.white)
-                .rotationEffect(model.glyphRotation)
-                .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
         }
         .frame(width: 36, height: 36)
     }
@@ -570,8 +554,8 @@ struct ViewfinderView: View {
                                 deviceScreenSize = new; model.deviceScreenSize = new
                                 // proxy.size changes exactly when the UI rotates (even with the phone held flat,
                                 // where the accelerometer reads faceUp/faceDown), so this is the reliable hook
-                                // that keeps the chrome glyphs + shutter anchor upright on every real rotation.
-                                model.refreshGlyphRotation()
+                                // that keeps the shutter anchor on the home-indicator edge on every real rotation.
+                                model.refreshPhysicalOrientation()
                             }
                     }
                     .ignoresSafeArea()
@@ -822,14 +806,14 @@ struct ViewfinderView: View {
                                        // In-flight captures not yet in the pocket, so the table's `index / total`
                                        // total matches the viewfinder badge's shared on-table count (wave-lt-count).
                                        processingCount: model.processingCount,
-                                       // Feed the Light Table's heads-up status strip: the mic mute state and
-                                       // the glyph counter-rotation, so its HUD matches the pill (the toggle
-                                       // states come from the shared LightTableSession inside the table itself).
+                                       // Feed the Light Table's heads-up status strip the mic mute state, so its
+                                       // HUD matches the pill (the toggle states come from the shared
+                                       // LightTableSession inside the table itself). Model B refactor: no glyph
+                                       // rotation is threaded — the UI auto-rotates and glyphs stay upright.
                                        micEnabled: settings.micEnabled,
                                        // The Light Table card's Mute toggle flips the SAME setting the viewfinder
                                        // does; the onChange(of: settings.micEnabled) below applies the audio session.
                                        onMicToggle: { settings.micEnabled.toggle() },
-                                       glyphRotation: model.glyphRotation,
                                        onPowerOff: { withAnimation(.easeInOut(duration: 1.0)) { model.showReview = false } },
                                        // MODE B — the import handler the Light Table's two entry points (the empty-table
                                        // on-glass CTA + the card's Import action) call. Routes a picked batch through the
@@ -1029,10 +1013,9 @@ struct ViewfinderView: View {
                         safeFrame: pillSafeFrame(proxy: proxy),
                         coordinateSpaceName: Self.viewfinderPillSpace,
                         restFor: { settings.pillRest(for: $0, orientation: $1) },
-                        onRestChanged: { settings.setPillRest($2, for: $0, orientation: $1) },
-                        // The card's Mic tile glyph (and the pill chevron) counter-rotate by this so they stay
-                        // upright in landscape, matching the flip / shutter glyphs and the status HUD.
-                        glyphRotation: model.glyphRotation
+                        onRestChanged: { settings.setPillRest($2, for: $0, orientation: $1) }
+                        // Model B refactor: no glyph rotation is threaded into the pill — the UI auto-rotates,
+                        // so the card glyphs and the chevron stay upright on their own.
                         // THE DRILL-IN HANDLE was REMOVED (#12) — the Light Table entry + photo count now live
                         // solely on RingNavShell's right-edge PeanutHandle (always visible, #329), so there is one
                         // discoverable entry point on the ring rather than a duplicate on the floating bar.
