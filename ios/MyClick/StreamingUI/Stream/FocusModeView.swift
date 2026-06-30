@@ -1,0 +1,271 @@
+import SwiftUI
+
+// MARK: - FocusModeView — the full-screen single-photo viewer that lives OVER the Stream
+//
+// You fall INTO Focus from the Feed (the finest zoom rung): double-tap a photo, or keep spreading your fingers
+// once the Stream is already at Feed (the continuous handoff — buckets → Feed → into the photo). Inside it is a
+// full-bleed single photo with pinch-to-zoom + pan. While the photo is SNAPPED to Level 1 (fit), a vertical
+// swipe BROWSES the stream to the previous/next photo (each new photo opens snapped, so you can keep swiping);
+// once zoomed IN, the same vertical swipe PANS the photo. A continuous pinch-IN at fit hands back to the Feed
+// (exit); a swipe-down-to-dismiss and a close button also exit.
+//
+// GESTURE OWNERSHIP: this overlay sits ABOVE the Stream's ScrollView, so its gestures are not starved by it.
+// Pinch + drag are combined with `.simultaneousGesture` so neither eats the other (the codebase's repeated
+// drag-starved-by-pinch gotcha). The double-tap entry lives on the FEED rows (StreamView), not here.
+//
+// All the MATH (zoom state machine, browse-vs-pan gate, next/prev over `visible`) lives in `FocusModeLogic`
+// and is unit-tested; this view is the thin SwiftUI shell that drives it from real gestures. The gesture FEEL
+// is device-only.
+
+struct FocusModeView: View {
+    @ObservedObject var model: StreamViewModel
+
+    /// The focused photo's id. Writing it (browse) swaps the displayed photo IN PLACE — the overlay stays up,
+    /// the new photo opens snapped to fit. `nil` is never passed here (the parent only mounts us with a value);
+    /// closing is the `onClose` callback so the parent owns the overlay's presence.
+    @Binding var focusedID: BlobID
+
+    /// Dismiss Focus back to the Feed (continuous pinch-in, swipe-down, or the close button).
+    let onClose: () -> Void
+
+    // MARK: Live zoom / pan state
+
+    /// The pure zoom state machine (fit ⇄ zoomed). The single source of truth for the browse-vs-pan gate.
+    @State private var zoomState = FocusZoomState()
+
+    /// The committed pan offset (points, aperture-space), clamped to keep the zoomed photo docked.
+    @State private var pan: CGSize = .zero
+    /// The pan at the start of the current drag (so the live drag adds onto it).
+    @State private var panAtDragStart: CGSize = .zero
+
+    /// The previous cumulative `MagnificationGesture` value, so we feed the INCREMENTAL factor (value /
+    /// lastMagnification) to the state machine each tick — the same pattern the Stream pinch uses.
+    @State private var lastMagnification: CGFloat = 1
+
+    /// The swipe-down-to-dismiss progress (0…1). A downward drag while SNAPPED both browses (on a flick) and,
+    /// on a slower sustained pull, fades + shrinks the overlay toward dismiss. We keep these separate from pan
+    /// (pan only exists when zoomed).
+    @State private var dismissDrag: CGFloat = 0
+
+    /// Guards the one-shot per-drag browse so a single long swipe doesn't page multiple photos.
+    @State private var browsedThisDrag = false
+
+    /// Below this downward pull (points) a release dismisses Focus entirely (swipe-down-to-dismiss).
+    private static let dismissReleaseDistance: CGFloat = 140
+
+    var body: some View {
+        GeometryReader { geo in
+            let aperture = geo.size
+            ZStack {
+                // A near-opaque scrim so the focused photo reads against whatever Stream sits beneath. Fades
+                // with the swipe-down dismiss so the underlying Feed shows through as you pull it away.
+                Color.black
+                    .opacity(1.0 - dismissDrag * 0.6)
+                    .ignoresSafeArea()
+
+                photoLayer(aperture: aperture)
+                    .scaleEffect(1.0 - dismissDrag * 0.12)   // a subtle shrink as you pull to dismiss
+                    .opacity(1.0 - dismissDrag * 0.35)
+
+                chrome
+            }
+            .contentShape(Rectangle())
+            // PINCH owns the continuous zoom axis. `.simultaneousGesture` so the drag (pan/browse/dismiss)
+            // runs alongside it and neither starves the other.
+            .simultaneousGesture(pinch(aperture: aperture))
+            // DRAG: branches on the zoom gate — snapped ⇒ browse / dismiss; zoomed ⇒ pan.
+            .simultaneousGesture(drag(aperture: aperture))
+            // DOUBLE-TAP toggles fit ⇄ zoom (and re-clamps pan). Higher priority than the single-tap chrome
+            // toggle so a double-tap is never consumed as two single taps.
+            .highPriorityGesture(doubleTap(aperture: aperture))
+        }
+        .accessibilityIdentifier("focus-mode")
+        .onChange(of: focusedID) { _, _ in
+            // A browse swapped the photo: open the new one SNAPPED to fit, centred — so you can keep swiping.
+            zoomState.snapToFit()
+            pan = .zero
+            dismissDrag = 0
+            model.ensureDecryptedForDisplay(focusedID)
+        }
+        .onAppear { model.ensureDecryptedForDisplay(focusedID) }
+    }
+
+    // MARK: - The photo
+
+    @ViewBuilder
+    private func photoLayer(aperture: CGSize) -> some View {
+        if let img = model.decryptedImage(focusedID) {
+            // The aspect-fit rect of THIS image inside the aperture — the Level-1 (fit) presentation. The pan
+            // clamp needs this real fit size (letterbox-aware), not the aperture, so a tall/wide photo docks on
+            // its letterboxed axis (reuses InspectClamp's dock law).
+            let fit = Self.aspectFitSize(imageSize: img.size, in: aperture)
+            Image(uiImage: img)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: aperture.width, height: aperture.height)
+                .scaleEffect(zoomState.zoom)
+                .offset(pan)
+                .accessibilityIdentifier("focus-photo")
+                .onAppear { _ = fit }   // keep `fit` referenced; clamps read it live in the gesture handlers
+        } else {
+            // Not yet decoded — show the encrypted placeholder full-bleed while the high-res decode lands.
+            EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(focusedID))
+                .frame(width: aperture.width, height: aperture.height)
+        }
+    }
+
+    // MARK: - Chrome (close affordance + a faint hint)
+
+    private var chrome: some View {
+        VStack {
+            HStack {
+                Spacer()
+                Button(action: dismiss) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(StreamingTheme.Palette.lit)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(Color.black.opacity(0.45))
+                            .overlay(Circle().strokeBorder(StreamingTheme.Palette.hairline, lineWidth: 1)))
+                }
+                .accessibilityIdentifier("focus-close")
+                .padding(.trailing, 14)
+                .padding(.top, 8)
+            }
+            Spacer()
+        }
+        .opacity(1.0 - dismissDrag)
+    }
+
+    // MARK: - Gestures
+
+    /// PINCH — drives the continuous Focus zoom axis. A spread zooms the pixels (fit → max); a pinch-IN at fit
+    /// hands back to the Feed (the continuous exit). Mirrors the Stream's incremental-factor pattern.
+    private func pinch(aperture: CGSize) -> some Gesture {
+        MagnificationGesture()
+            .onChanged { value in
+                let factor = lastMagnification > 0 ? value / lastMagnification : 1
+                lastMagnification = value
+
+                // The continuous hand-back: a pinch-IN while already snapped to fit pops us back to the Feed.
+                if zoomState.wouldExitOnPinchIn(factor: factor) {
+                    dismiss()
+                    return
+                }
+                zoomState.applyPinch(factor: factor)
+                reclampPan(aperture: aperture)
+            }
+            .onEnded { _ in
+                lastMagnification = 1
+                // If a pinch-in left us essentially at fit, snap clean so the gate is unambiguous.
+                if zoomState.isSnapped { withAnimation(.easeOut(duration: 0.15)) { snapClean(aperture: aperture) } }
+            }
+    }
+
+    /// DRAG — the key gate. SNAPPED ⇒ a vertical flick BROWSES (and a sustained downward pull DISMISSES);
+    /// ZOOMED ⇒ it PANS the photo. Routed through the pure `FocusBrowse.action` so the rule is testable.
+    private func drag(aperture: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                if zoomState.isZoomed {
+                    // PAN: add the live translation onto the committed pan, clamped to keep the photo docked.
+                    let raw = CGSize(width: panAtDragStart.width + value.translation.width,
+                                     height: panAtDragStart.height + value.translation.height)
+                    pan = clampPan(raw, aperture: aperture)
+                } else {
+                    // SNAPPED: a downward sustained pull tracks the dismiss; a sharp vertical flick browses.
+                    let dy = value.translation.height
+                    if dy > 0 { dismissDrag = min(1, dy / Self.dismissReleaseDistance) }
+
+                    if !browsedThisDrag {
+                        switch FocusBrowse.action(isSnapped: true, verticalTranslation: dy) {
+                        case .browse(let dir):
+                            // Only treat as a BROWSE flick (not a dismiss pull) when it isn't a slow downward
+                            // drag past the dismiss zone — a quick flick has small |dy| at fire time.
+                            if browse(direction: dir) {
+                                browsedThisDrag = true
+                                dismissDrag = 0
+                            }
+                        case .pan, .none:
+                            break
+                        }
+                    }
+                }
+            }
+            .onEnded { _ in
+                panAtDragStart = pan
+                if zoomState.isSnapped {
+                    if dismissDrag * Self.dismissReleaseDistance >= Self.dismissReleaseDistance * 0.85 {
+                        dismiss()
+                    } else {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { dismissDrag = 0 }
+                    }
+                }
+                browsedThisDrag = false
+            }
+    }
+
+    /// DOUBLE-TAP — fit ⇄ doubleTapZoom, re-clamping pan and snapping clean at fit.
+    private func doubleTap(aperture: CGSize) -> some Gesture {
+        TapGesture(count: 2)
+            .onEnded {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                    zoomState.toggleDoubleTap()
+                    if zoomState.isSnapped { snapClean(aperture: aperture) }
+                    else { reclampPan(aperture: aperture) }
+                }
+                Haptics.tap()
+            }
+    }
+
+    // MARK: - Browse / dismiss helpers
+
+    /// Browse to the neighbour in `direction` over the live visible order. Returns true if it moved (there was
+    /// a neighbour). `onChange(of: focusedID)` then re-snaps + re-decodes the new photo.
+    @discardableResult
+    private func browse(direction: FocusBrowse.BrowseDirection) -> Bool {
+        let order = model.visible.map(\.id)
+        guard let next = FocusBrowse.neighbour(of: focusedID, in: order, direction: direction) else { return false }
+        Haptics.tap()
+        focusedID = next
+        model.select(next)   // keep the Stream's selection + seen state in step with what you're viewing
+        return true
+    }
+
+    private func dismiss() {
+        Haptics.navTap()
+        onClose()
+    }
+
+    // MARK: - Pan clamping (reuses InspectClamp's dock law)
+
+    private func clampPan(_ raw: CGSize, aperture: CGSize) -> CGSize {
+        guard let img = model.decryptedImage(focusedID) else { return .zero }
+        let fit = Self.aspectFitSize(imageSize: img.size, in: aperture)
+        return InspectClamp.clampedPan(raw, fitContent: fit, aperture: aperture,
+                                       zoom: zoomState.zoom, fitZoom: FocusZoomState.fitZoom)
+    }
+
+    private func reclampPan(aperture: CGSize) {
+        pan = clampPan(pan, aperture: aperture)
+        panAtDragStart = pan
+    }
+
+    /// At/near fit: zero the pan and pin the state exactly to fit so the browse-vs-pan gate is unambiguous.
+    private func snapClean(aperture: CGSize) {
+        zoomState.snapToFit()
+        pan = .zero
+        panAtDragStart = .zero
+    }
+
+    // MARK: - Geometry
+
+    /// The aspect-fit size of `imageSize` inside `bounds` (letterboxed on the short axis). The pan clamp needs
+    /// this real content extent, not the aperture, so a tall/wide photo docks on its letterboxed axis.
+    static func aspectFitSize(imageSize: CGSize, in bounds: CGSize) -> CGSize {
+        guard imageSize.width > 0, imageSize.height > 0, bounds.width > 0, bounds.height > 0 else { return bounds }
+        let scale = min(bounds.width / imageSize.width, bounds.height / imageSize.height)
+        return CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+    }
+}

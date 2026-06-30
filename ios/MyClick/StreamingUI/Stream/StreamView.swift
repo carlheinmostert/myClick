@@ -53,6 +53,12 @@ struct StreamView: View {
     /// and feed THAT to the model so the continuous scale tracks the finger. Reset to 1 on gesture end.
     @State private var lastMagnification: CGFloat = 1
 
+    /// FOCUS MODE — the full-screen single-photo viewer that floats OVER the Stream. Non-nil ⇒ open, on that
+    /// photo. You fall into it by DOUBLE-TAPPING a feed photo, or by continuing to SPREAD once the Stream's
+    /// pinch has already collapsed to the Feed floor (the continuous handoff: buckets → Feed → into the photo).
+    /// The overlay owns its own pinch/pan/browse gestures (it sits above the ScrollView, so it is not starved).
+    @State private var focusedID: BlobID?
+
     // MARK: - Sliver ⇄ expanding spine overlay (Item 4 + 4-refine)
     //
     // The spine is no longer a fixed HStack column — the feed is FULL-WIDTH and the spine renders as a
@@ -145,6 +151,10 @@ struct StreamView: View {
             // over). Smaller, separately-typed sub-views keep the build fast and robust.
             streamContent(gridContentWidth: gridContentWidth)
             .overlay { pillOverlay }
+            // FOCUS MODE overlay — the full-screen single-photo viewer, floated above EVERYTHING (feed, spine,
+            // pill) so its own pinch/pan/browse gestures are not starved by the feed's ScrollView. Present only
+            // while a photo is focused. It dismisses back to the Feed (continuous pinch-in / swipe-down / close).
+            .overlay { focusOverlay }
             .animation(.easeInOut(duration: 0.2), value: model.status)
             // CONTINUOUS ZOOM (Item 6) — the pinch drives the continuous scale the WHOLE gesture, not just at
             // discrete >1.25/<0.8 thresholds. `MagnificationGesture.value` is cumulative from the gesture's
@@ -152,21 +162,33 @@ struct StreamView: View {
             // (`value / lastMagnification`); the model maps it onto the scale and auto-selects the ladder rung.
             // On lift-off the scale settles onto the nearest friendly rung (a gentle animated snap) so the feed
             // never rests between two units. Smooth, not jumpy.
+            //
             // SIMULTANEOUS (pinch starvation fix) — attach the two-finger pinch as a `.simultaneousGesture` rather
             // than a plain `.gesture`. A plain `.gesture` is the lowest-priority modifier, so the feed's inner
             // `ScrollView` wins gesture arbitration and STARVES the pinch — `applyPinch` never fires. As a
             // simultaneous gesture the two-finger pinch runs ALONGSIDE the one-finger scroll instead of losing to
             // it, so zoom and scroll coexist. Spine-thumb drag and pull-to-refresh are unaffected.
+            //
+            // FOCUS HANDOFF (focus mode): once the scale has collapsed to the Feed FLOOR, a further SPREAD does
+            // not just sit at the floor — it falls INTO the photo: we open Focus Mode on the selected/top photo.
+            // The routing decision is the pure `FocusHandoff.streamPinch`.
             .simultaneousGesture(
                 MagnificationGesture()
                     .onChanged { value in
                         let factor = lastMagnification > 0 ? value / lastMagnification : 1
                         lastMagnification = value
-                        model.applyPinch(factor: factor)
+                        // Already in Focus? The overlay owns the pinch; ignore here.
+                        guard focusedID == nil else { return }
+                        switch FocusHandoff.streamPinch(factor: factor, isAtFeedFloor: isAtFeedFloor) {
+                        case .enterFocus:
+                            enterFocus()
+                        case .stream:
+                            model.applyPinch(factor: factor)
+                        }
                     }
                     .onEnded { _ in
                         lastMagnification = 1
-                        model.settleZoomToNearestRung()
+                        if focusedID == nil { model.settleZoomToNearestRung() }
                     }
             )
             // IDEMPOTENT (Task A): the hoisted model survives surface switches, so a re-mount of this view
@@ -213,6 +235,53 @@ struct StreamView: View {
                 for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
                 model.setDeviceUnlocked(true)
             }
+        }
+    }
+
+    // MARK: Focus Mode (the full-screen single-photo viewer over the Stream)
+
+    /// True when the Stream's continuous zoom is sitting on the Feed FLOOR — the finest rung, per-photo, with
+    /// the scale at its minimum. ONLY here can a further spread fall into a photo (a spread while buckets are
+    /// still visible just keeps collapsing them toward Feed). Both conditions so a spread can't over-shoot the
+    /// floor into Focus before the buckets have fully collapsed.
+    private var isAtFeedFloor: Bool {
+        model.isFeedLevel && model.zoomScale <= StreamZoomScale.minScale + 0.0001
+    }
+
+    /// Fall INTO a photo from the Feed. The continuous pinch-handoff has no photo under the fingers (the pinch
+    /// is on the whole feed), so we focus the SELECTED photo if there is one, else the newest visible (top of
+    /// the feed). Double-tap entry passes the exact tapped id via `enterFocus(on:)`.
+    private func enterFocus() {
+        let target = model.selectedID ?? model.visible.first?.id
+        guard let id = target else { return }
+        enterFocus(on: id)
+    }
+
+    /// Open Focus Mode on a specific photo (the double-tap entry). Selects it (so browse + seen state track),
+    /// decrypts it for display, and raises the overlay with a gentle fade.
+    private func enterFocus(on id: BlobID) {
+        model.select(id)
+        model.ensureDecryptedForDisplay(id)
+        Haptics.navTap()
+        withAnimation(.easeOut(duration: 0.18)) { focusedID = id }
+    }
+
+    /// The Focus overlay — present only while a photo is focused. A `Binding` into `focusedID` lets the viewer
+    /// swap the displayed photo IN PLACE as you browse; `onClose` clears it (back to the Feed). The pinch the
+    /// handoff used to enter is reset on close so the Stream doesn't immediately re-trigger.
+    @ViewBuilder
+    private var focusOverlay: some View {
+        if let id = focusedID {
+            FocusModeView(
+                model: model,
+                focusedID: Binding(get: { id }, set: { focusedID = $0 }),
+                onClose: {
+                    lastMagnification = 1
+                    withAnimation(.easeOut(duration: 0.18)) { focusedID = nil }
+                }
+            )
+            .transition(.opacity)
+            .ignoresSafeArea()
         }
     }
 
@@ -798,7 +867,7 @@ struct StreamView: View {
             // `.id(p.id)` makes the row a `scrollTo` anchor for the Spine thumb drag (Slice A). A
             // geometry overlay reports its visible-area share for the ViewTime sampler (Slice B / Item 7b — a
             // Feed row is a one-member block).
-            BigPhotoRow(entry: p, index: i, model: model)
+            BigPhotoRow(entry: p, index: i, model: model, onFocus: { enterFocus(on: $0) })
                 .id(p.id)
                 .background(blockAreaReporter(members: [p.id]))
         }
@@ -852,7 +921,7 @@ struct StreamView: View {
             // auto-track (Item 5) stay correct. The spine mark for this bucket spans the block's full vertical
             // extent (Item 8) — driven by `memberCount` in `spineMarks`.
             ClusterBlock(entries: cluster.entries, bucketLabel: model.bucketLabel(cluster.entries),
-                         feedWidth: gridContentWidth, model: model)
+                         feedWidth: gridContentWidth, model: model, onFocus: { enterFocus(on: $0) })
                 // ITEM 2 (clip fix) — RESERVE a DETERMINISTIC MINIMUM height so the enclosing LazyVStack reserves
                 // sane space for OFF-SCREEN blocks (the lazy parent can't measure a nested LazyVGrid it hasn't
                 // built, so without this the scrollable content was too short and the OLDEST buckets at the
@@ -986,6 +1055,9 @@ private struct BigPhotoRow: View {
     /// This row's index in the visible feed — drives `prefetchAround` (Part b — prefetch the look-ahead).
     let index: Int
     @ObservedObject var model: StreamViewModel
+    /// DOUBLE-TAP a feed photo to fall into Focus Mode (the full-screen single-photo viewer). Single tap still
+    /// selects; the double-tap is registered at HIGHER priority so it is never consumed as two selects.
+    var onFocus: (BlobID) -> Void = { _ in }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -1063,6 +1135,9 @@ private struct BigPhotoRow: View {
             }
         }
         .contentShape(Rectangle())
+        // DOUBLE-TAP first (count: 2 BEFORE count: 1) so it wins arbitration — a double-tap falls into Focus
+        // Mode; a single tap still selects. SwiftUI resolves the higher-count tap when both are present.
+        .onTapGesture(count: 2) { onFocus(entry.id) }
         .onTapGesture { model.select(entry.id) }
         .onAppear {
             // Decrypt this photo for DISPLAY (lazy, on-appear) so the row shows the real image instead of the
@@ -1151,6 +1226,8 @@ private struct ClusterBlock: View {
     /// chunked rows match `StreamLayoutEstimate.columns(feedWidth:rung:)` exactly (spine ⇄ block lock-step).
     let feedWidth: CGFloat
     @ObservedObject var model: StreamViewModel
+    /// DOUBLE-TAP a thumbnail in a zoomed-out bucket to fall straight into Focus Mode on that photo.
+    var onFocus: (BlobID) -> Void = { _ in }
 
     /// The grid cell size — SCALES with the visible zoom rung (zoom-shrink): ~76pt at the finest non-Feed rung,
     /// interpolating DOWN to the ~48pt floor at the coarsest rung so more thumbs fit per page as you zoom out.
@@ -1222,6 +1299,8 @@ private struct ClusterBlock: View {
             }
         }
         .contentShape(Rectangle())
+        // DOUBLE-TAP (count: 2 first) falls into Focus Mode on this photo; single tap selects.
+        .onTapGesture(count: 2) { onFocus(p.id) }
         .onTapGesture { model.select(p.id) }
     }
 }
