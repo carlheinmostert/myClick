@@ -1004,8 +1004,20 @@ final class CameraSession: NSObject {
     /// distinction collapses — `front == rear` for every capture orientation.
     ///
     /// PORTRAIT is unchanged (`.right`) — verified correct on device (#287), DO NOT CHANGE. The two landscapes
-    /// are landscape-preserving and 180deg apart (`landscapeLeft -> .down`, `landscapeRight -> .up`); their
-    /// upright-vs-flipped sense is the one remaining binary Carl confirms on device.
+    /// are landscape-preserving and 180deg apart (`landscapeLeft -> .down`, `landscapeRight -> .up` for the REAR
+    /// camera); their upright-vs-flipped sense is the one remaining binary Carl confirms on device.
+    ///
+    /// FRONT-vs-REAR IN LANDSCAPE (selfie-upside-down fix): the rear landscape values above are NOT
+    /// position-blind. The TrueDepth (front) sensor is mounted a half-turn (180deg) from the rear sensor, so the
+    /// upright landscape value for the front camera is `rotated180(...)` of the rear value — `landscapeLeft/front
+    /// -> .up`, `landscapeRight/front -> .down`. The old map returned the REAR value for BOTH positions, which
+    /// saved every selfie-landscape still upside-down. PORTRAIT is unaffected (front and rear collapse to the
+    /// same upright `.right` there) and the REAR landscape pair is untouched. The value stays UN-mirrored (no
+    /// `.*Mirrored`) so the embedded matcher crop is never trained on a flipped face (#287).
+    ///
+    /// DEVICE-TRUTH: the front returns are `rotated180` of the rear returns, so the relationship is robust
+    /// either way. If a future device check shows a REAR landscape itself inverted, swap the REAR pair first
+    /// (`landscapeLeft`/`landscapeRight` rear values) and the front follows automatically.
     static func captureOrientation(for interfaceOrientation: UIInterfaceOrientation,
                                    position: AVCaptureDevice.Position) -> CGImagePropertyOrientation {
         // Portrait keeps the proven, un-mirrored value (`.right`). Landscape is assigned landscape-preserving
@@ -1016,8 +1028,8 @@ final class CameraSession: NSObject {
         // (front and rear already collapse to the same upright once the selfie mirror is gone).
         let base = unmirrored(orientation(for: interfaceOrientation, position: position))  // portrait -> .right
         switch interfaceOrientation {
-        case .landscapeLeft:  return .down
-        case .landscapeRight: return .up
+        case .landscapeLeft:  return position == .front ? rotated180(.down) : .down   // front -> .up
+        case .landscapeRight: return position == .front ? rotated180(.up)   : .up     // front -> .down
         default:              return base
         }
     }
