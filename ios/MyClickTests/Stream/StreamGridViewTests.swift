@@ -20,6 +20,9 @@ final class StreamGridViewTests: XCTestCase {
         AppSettings.storeStreamHiddenClicks([])
         AppSettings.storeStreamHeartFilter(false)
         AppSettings.storeStreamUseCollectionViewGrid(false)
+        // Deterministic zoom too — a prior sim run can leave a coarse persisted level, which the model seeds
+        // its scale from at init. Reset to the Feed floor so the guard test starts on a known rung.
+        AppSettings.storeStreamZoom(.feed)
     }
 
     private func entry(_ id: BlobID, click: ClickID, at: Date) -> StreamEntry {
@@ -111,6 +114,69 @@ final class StreamGridViewTests: XCTestCase {
         XCTAssertNil(coordinator.blobID(at: IndexPath(item: 5, section: 0)))
         XCTAssertNil(coordinator.blobID(at: IndexPath(item: 1, section: 0)))
         XCTAssertNotNil(coordinator.blobID(at: IndexPath(item: 0, section: 0)))
+    }
+
+    // MARK: Snapshot apply guard — pure churn skips, real change applies
+
+    /// THE FIX under test: `updateUIView` re-runs on EVERY `@Published` mutation of the `@ObservedObject` model,
+    /// but `rebuildSnapshot` must only COMMIT a diffable `apply` when the section + item identity actually moved.
+    /// A pure background churn — a selection flip (standing in for the decrypt-landing / viewTime-tick / status
+    /// family, all of which likewise never touch `visible` / `clusters()` / `isFeedLevel`) — leaves the
+    /// fingerprint unchanged, so NO re-apply. A real change — a retract (item set shrinks) or a rung crossing
+    /// (feed section ⇄ bucket sections) — shifts the fingerprint and DOES re-apply.
+    func test_rebuildSnapshot_pureChurnDoesNotReapply_realChangeDoes() async throws {
+        let click = UUID()
+        let now = Date()
+        let a = entry(UUID(), click: click, at: now)
+        let b = entry(UUID(), click: click, at: now.addingTimeInterval(-60))
+        let c = entry(UUID(), click: click, at: now.addingTimeInterval(-120))
+        let api = CountingFakeRelay(entries: [a, b, c])
+        let model = StreamViewModel(api: api, readState: ReadStateStore())
+        await model.load()
+        // Force the Feed floor explicitly so the test never depends on the persisted-zoom seed.
+        model.setZoom(.feed)
+        XCTAssertTrue(model.isFeedLevel, "test starts at the Feed floor")
+
+        let (coordinator, _) = makeCoordinator(model)
+
+        // First production-path build seeds the fingerprint + commits one apply.
+        coordinator.rebuildSnapshot(animatingDifferences: false)
+        XCTAssertEqual(coordinator.appliedCount, 1, "the first rebuild applies (fingerprint was nil)")
+        let feedItems = coordinator.currentItems()
+        XCTAssertEqual(feedItems.count, 3, "feed-level snapshot carries all three visible ids")
+
+        // PURE CHURN — a single-selection flip then a multi-selection set change. Neither touches the
+        // item/section set, so each `rebuildSnapshot` (as `updateUIView` would re-fire on the `@Published`
+        // change) must SKIP the apply. The cell bodies re-render the lit border reactively; the snapshot stands.
+        model.selectedID = b.id
+        coordinator.rebuildSnapshot(animatingDifferences: true)
+        model.selectMode = true
+        model.selection = [a.id, c.id]
+        coordinator.rebuildSnapshot(animatingDifferences: true)
+        model.selectedID = nil
+        coordinator.rebuildSnapshot(animatingDifferences: true)
+        XCTAssertEqual(coordinator.appliedCount, 1,
+                       "pure selection churn must NOT re-apply the snapshot (identity unchanged)")
+        XCTAssertEqual(coordinator.currentItems(), feedItems, "the applied item set is untouched by churn")
+
+        // REAL CHANGE 1 — a retract. `reload()` yields a smaller `visible`, so the item set (the fingerprint)
+        // moves and the rebuild MUST apply.
+        try await api.retractStreamBlob(blobID: c.id, expectedVersion: 0)
+        await model.reload()
+        XCTAssertEqual(model.visible.count, 2, "the retracted photo left the feed")
+        coordinator.rebuildSnapshot(animatingDifferences: true)
+        XCTAssertEqual(coordinator.appliedCount, 2, "a retract (item set shrank) re-applies the snapshot")
+        XCTAssertEqual(coordinator.currentItems(), model.visible.map { $0.id })
+
+        // REAL CHANGE 2 — a rung crossing. Stepping off the Feed floor re-grains the single `.feed` section into
+        // `.bucket` sections (a different Section set), so the fingerprint moves and the rebuild MUST apply.
+        XCTAssertTrue(model.isFeedLevel, "still at the Feed floor before the step")
+        model.stepZoom(inward: false)   // outward one rung — leaves the Feed floor
+        XCTAssertFalse(model.isFeedLevel, "stepped off the Feed floor into bucket sections")
+        coordinator.rebuildSnapshot(animatingDifferences: true)
+        XCTAssertEqual(coordinator.appliedCount, 3, "a rung crossing (feed -> buckets) re-applies the snapshot")
+        XCTAssertGreaterThanOrEqual(coordinator.currentSections().count, 1,
+                                    "the zoomed snapshot is built from bucket sections")
     }
 
     // MARK: Dev flag — default OFF, persists, model mirror seeds from it

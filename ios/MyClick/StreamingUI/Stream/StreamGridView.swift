@@ -90,11 +90,15 @@ struct StreamGridView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UICollectionView, context: Context) {
-        // Keep the coordinator's closures + model reference current (a SwiftUI re-init can hand fresh closures),
-        // then re-apply the snapshot from the live zoom + visible set. Diffable computes the insert / remove /
-        // move set, so a new arrival (or a rung crossing driven elsewhere — the pill +/- ) animates in WITHOUT a
-        // teardown. The layout's `rungPosition` is also re-synced here so a model-driven zoom (not from this
-        // view's own pinch) re-flows the cells.
+        // SwiftUI re-runs this on EVERY `@Published` mutation of the `@ObservedObject` model — including pure
+        // background churn that does NOT change the item/section set (a decrypt landing, the ~1 Hz `viewTimes`
+        // tick, a selection / peek / selectMode flip, a `status` flash, a per-tick `zoomScale`). So we keep the
+        // coordinator's closures + model reference current, re-sync the layout scalar, and ask `rebuildSnapshot`
+        // to re-apply ONLY when the section + item identity actually moved — its fingerprint guard turns the
+        // churn calls into cheap no-ops. The reactive cell updates (placeholder->image, heart / checkmark, the
+        // live ViewTime label) need no re-apply; the cell bodies observing the model already re-render them.
+        // A real change — a new arrival / retract, or a rung crossing driven elsewhere (the pill +/-) — shifts the
+        // fingerprint and animates in WITHOUT a teardown.
         context.coordinator.update(model: model, onPeek: onPeek, onFocus: onFocus)
         context.coordinator.syncLayoutRungPosition()
         context.coordinator.rebuildSnapshot(animatingDifferences: true)
@@ -118,11 +122,21 @@ struct StreamGridView: UIViewRepresentable {
         private var appliedSections: [(section: Section, items: [BlobID])] = []
 
         /// The (section ids + item ids) FINGERPRINT of the last snapshot we actually applied — the structure a
-        /// diffable apply diffs against. A pure ZOOM tick leaves this unchanged (same sections, same item ids, only
-        /// the layout scalar moved), so `rebuildSnapshot` can skip the contending animated `apply` and just reflow
-        /// the layout. It only differs (and we re-apply) on a real change: an arrival / retract, or a Feed<->zoomed
-        /// crossing that re-grains the sections. Seeded `nil` so the first build always applies.
+        /// diffable apply diffs against. ANY `@Published` model mutation re-runs `updateUIView` (the model is an
+        /// `@ObservedObject`), so pure background churn that does NOT touch the item/section set — a decrypt landing
+        /// (`decryptedImages` / `displayDecrypting`), a ~1 Hz `viewTimes` tick, a `selection` / `selectedID` /
+        /// `peekedID` / `selectMode` flip, a `status` flash, or a per-tick `zoomScale` — leaves this unchanged, so
+        /// `rebuildSnapshot` skips the contending animated `apply` and (for zoom) just reflows the layout. Those
+        /// reactive cell updates (placeholder->image, heart / checkmark, the live ViewTime label) are already
+        /// re-rendered by the cell bodies observing the model, so they need NO snapshot re-apply. The fingerprint
+        /// only differs (and we re-apply) on a real change: an arrival / retract, or a Feed<->zoomed crossing that
+        /// re-grains the sections. Seeded `nil` so the first build always applies.
         private var appliedFingerprint: [Section: [BlobID]]?
+
+        /// TEST HOOK — counts how many times `rebuildSnapshot` actually committed a diffable `apply` (i.e. the
+        /// fingerprint guard DID NOT skip). Unit tests read it to assert pure churn skips the apply while a real
+        /// item / rung-crossing change drives one. Production never reads it.
+        private(set) var appliedCount: Int = 0
 
         init(model: StreamViewModel, onPeek: @escaping (BlobID) -> Void, onFocus: @escaping (BlobID) -> Void) {
             self.model = model
@@ -231,6 +245,7 @@ struct StreamGridView: UIViewRepresentable {
                 snapshot.appendSections([entry.section])
                 snapshot.appendItems(entry.items, toSection: entry.section)
             }
+            appliedCount += 1
             dataSource.apply(snapshot, animatingDifferences: animatingDifferences)
         }
 
