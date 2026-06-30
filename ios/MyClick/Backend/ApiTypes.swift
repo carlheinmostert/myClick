@@ -319,10 +319,10 @@ enum CaptureRequestState: String, Codable, Hashable, Sendable {
     case declined
 }
 
-/// `request_photographer_role(p_click_id)` — the MEMBER asks to become a photographer (migration 0058
+/// `request_capture(p_click_id)` — the MEMBER asks to become a photographer (migration 0058
 /// / ADR-0025). Self-scoped server-side (the caller is the subject); does NOT flip `can_capture` — only
 /// an admin's approval does.
-struct RequestPhotographerRoleParams: Encodable, Sendable {
+struct RequestCaptureParams: Encodable, Sendable {
     var clickID: UUID
 
     enum CodingKeys: String, CodingKey {
@@ -330,10 +330,10 @@ struct RequestPhotographerRoleParams: Encodable, Sendable {
     }
 }
 
-/// `approve_photographer_role(p_click_id, p_account_id)` — an ADMIN grants the photographer role to a
+/// `approve_capture(p_click_id, p_account_id)` — an ADMIN grants the photographer role to a
 /// member who requested it (migration 0058 / ADR-0025). Admin-gated; flips `can_capture = true`. Also
-/// the shape of `decline_photographer_role` (admin turns the request down without granting).
-struct PhotographerRoleDecisionParams: Encodable, Sendable {
+/// the shape of `decline_capture` (admin turns the request down without granting).
+struct CaptureDecisionParams: Encodable, Sendable {
     var clickID: UUID
     var accountID: UUID
 
@@ -343,13 +343,13 @@ struct PhotographerRoleDecisionParams: Encodable, Sendable {
     }
 }
 
-/// One row of `list_pending_photographer_requests(click_id)` (migration 0058 / ADR-0025) — an ACTIVE
+/// One row of `list_pending_capture_requests(click_id)` (migration 0058 / ADR-0025) — an ACTIVE
 /// member of a Click with an OUTSTANDING photographer request, for the admin's approve/decline queue.
 /// Admin-gated server-side: a non-admin caller gets an empty result. The member name is BASE64
 /// CIPHERTEXT (sealed under the Click group key, migration 0027); the admin co-member decrypts it
 /// on-device. A `nil` ciphertext (name not set) drives the id-stub placeholder fallback. `Identifiable`
 /// via `accountID` so a row drops straight into a `ForEach`.
-struct PhotographerRequestRow: Decodable, Sendable, Identifiable, Equatable {
+struct CaptureRequestRow: Decodable, Sendable, Identifiable, Equatable {
     /// The member asking to be a photographer (the approve/decline target).
     let accountID: UUID
     /// The member's display name as BASE64 CIPHERTEXT (sealed under the Click group key, migration
