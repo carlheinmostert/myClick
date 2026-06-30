@@ -179,6 +179,11 @@ struct StreamGridView: UIViewRepresentable {
                 }
                 let isFeed = self.gridLayout?.isFeedZone ?? true
                 cell.backgroundColor = .clear
+                // Clip the hosted content to the cell bounds so nothing a transient size mismatch produces (e.g.
+                // a stale-zone body briefly larger than its frame during a grid<->feed re-grain) can spill over a
+                // neighbouring cell. The layout owns the frame; this guarantees the PIXELS stay inside it.
+                cell.contentView.clipsToBounds = true
+                cell.contentView.layer.masksToBounds = true
                 cell.contentConfiguration = UIHostingConfiguration {
                     StreamGridCellBody(entry: entry, model: self.model, isFeed: isFeed)
                 }

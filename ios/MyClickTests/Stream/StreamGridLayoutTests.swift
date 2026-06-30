@@ -205,6 +205,38 @@ final class StreamGridLayoutTests: XCTestCase {
         assertCoversAndNoOverlap(rungPosition: 3, sectionCounts: [7, 1, 13, 4], feedZone: false)
     }
 
+    /// THE TRANSITION DESYNC the device repro caught (the assert/overlap crash): the layout is in the FEED zone
+    /// (`appliedIsFeedZone == true`, flipped the instant `rebuildSnapshot` commits the new snapshot) while the
+    /// data source STILL vends the OLD MULTI-BUCKET sections — because the diffable `apply(...)` is asynchronous,
+    /// so for one runloop tick the Feed zone is laid out over a 2+-section data source. The old `prepareFeedZone`
+    /// laid out section 0 ONLY, leaving every item in sections >= 1 with NO attribute; they fell back to the
+    /// origin and piled up (the overlap, fail-loud as the prepare assert in DEBUG). The fix iterates ALL vended
+    /// sections in the feed block, so every vended item gets a full-width feed frame and none overlap — even mid
+    /// transition. Feed zone + a [4, 3, 5] data source is exactly that window.
+    func test_layout_feedZone_multiSectionDataSource_coversAllItems_noOverlap() {
+        // rungPosition 0 (Feed sizing) but the data source has THREE sections — the transient apply window.
+        assertCoversAndNoOverlap(rungPosition: 0, sectionCounts: [4, 3, 5], feedZone: true)
+    }
+
+    /// The symmetric tail of the same desync: the layout is in the FEED zone over a multi-section data source,
+    /// and EVERY vended item — including those in sections >= 1 — must lay out as a full-width 4:3 feed row (the
+    /// old code only reached section 0). Assert an item deep in the LAST section has a full-width feed frame, so
+    /// no item silently fell back to the origin.
+    func test_layout_feedZone_multiSection_lastSectionItemIsFullWidthRow() {
+        let width: CGFloat = 390
+        let layout = preparedLayout(rungPosition: 0, sectionCounts: [4, 3, 5], feedZone: true, width: width)
+        let feedWidth = width - StreamView.contentHPadding * 2
+        // An item in the LAST section (section 2) must have a full-width feed attribute, not a nil/origin fallback.
+        let deep = layout.layoutAttributesForItem(at: IndexPath(item: 4, section: 2))
+        XCTAssertNotNil(deep, "an item in a later section must still get a feed frame in the transition window")
+        XCTAssertEqual(deep?.frame.width ?? 0, feedWidth, accuracy: 0.5, "later-section item is a full-width feed row")
+        XCTAssertEqual(deep?.frame.height ?? 0, feedWidth * 3.0 / 4.0, accuracy: 0.5, "and 4:3 tall like every feed row")
+        // It sits BELOW all of section 0's and section 1's rows (one continuous flat run, newest-first order).
+        let firstRow = layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))
+        XCTAssertGreaterThan(deep?.frame.minY ?? 0, firstRow?.frame.minY ?? 0,
+                             "later sections stack below earlier ones in the flat feed run")
+    }
+
     /// THE DESYNC GUARD itself: even when the STALE external `sectionItemCounts` array disagrees with what the
     /// data source actually vends (the exact mid-re-grain desync that caused the device overlap), the layout —
     /// which now reads the data source, not that array — still gives every vended item a frame with no overlap.

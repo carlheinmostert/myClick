@@ -87,6 +87,19 @@ final class StreamGridLayout: UICollectionViewLayout {
         newBounds.width != collectionView?.bounds.width
     }
 
+    /// THE LAYOUT IS AUTHORITATIVE OVER CELL SELF-SIZING. `UIHostingConfiguration` cells self-size to their
+    /// SwiftUI content's intrinsic size and, by default, a cell whose preferred (content-fitting) size differs
+    /// from its attribute frame triggers a layout invalidation that lets the CONTENT size win over our computed
+    /// frame — which would let the hosted body (its `.aspectRatio`) override the exact 4:3 / square frame this
+    /// layout computes, a second class of the overlap/mixed-size bug. Returning FALSE here pins OUR computed
+    /// frame as the source of truth: a cell's self-measured preferred size never invalidates the layout, so the
+    /// cell always renders at the attribute frame and can never self-size past it.
+    override func shouldInvalidateLayout(
+        forPreferredLayoutAttributes preferredAttributes: UICollectionViewLayoutAttributes,
+        withOriginalAttributes originalAttributes: UICollectionViewLayoutAttributes) -> Bool {
+        false   // never let a cell's self-sized preferred size invalidate + override our computed frame
+    }
+
     override func prepare() {
         super.prepare()
         itemAttributes.removeAll(keepingCapacity: true)
@@ -127,24 +140,38 @@ final class StreamGridLayout: UICollectionViewLayout {
         }(), "StreamGridLayout vended an item with no attribute — section/zone desync (overlap-bug guard)")
     }
 
-    /// FEED zone (rungPosition < 1) — a single section of full-width 4:3 cells, one per row, the same 1-up frame
-    /// the eager `BigPhotoRow` renders. The cell HEIGHT is the column width / (4:3) so a width change just
-    /// re-flows; `interGroupSpacing` matches the eager feed's 12pt row gap.
+    /// FEED zone (rungPosition < 1) — full-width 4:3 cells, one per row, the same 1-up frame the eager
+    /// `BigPhotoRow` renders. The cell HEIGHT is the column width / (4:3) so a width change just re-flows; the
+    /// 12pt row gap matches the eager feed.
+    ///
+    /// DESYNC-PROOF (the overlap-bug fix): this lays out EVERY section + item the data source currently vends as
+    /// one flat vertical run, NOT just section 0. The committed Feed snapshot is a single `.feed` section, so at
+    /// rest this iterates exactly that one section — byte-identical to before. But a grid→feed transition flips
+    /// `appliedIsFeedZone` to FEED the instant `rebuildSnapshot` commits the new snapshot, and the diffable
+    /// `apply(...)` is ASYNCHRONOUS — so for one runloop tick the layout is in the Feed zone while the data
+    /// source STILL vends the OLD multi-bucket sections. The previous "section 0 only" code left every item in
+    /// sections >= 1 with NO attribute; they fell back to the origin and piled up (the overlap). Iterating all
+    /// vended sections here guarantees every vended item gets a feed attribute through that window, so nothing
+    /// can ever fall back to the origin. (`prepareGridZone` already iterates all sections — this makes the feed
+    /// block equally exhaustive, the symmetric guarantee.)
     private func prepareFeedZone(itemCounts: [Int], feedWidth: CGFloat, hInset: CGFloat, width: CGFloat) {
         let topInset: CGFloat = 10
         let rowSpacing: CGFloat = 12
         let cellHeight = feedWidth * 3.0 / 4.0   // 4:3 photo, height from the column width
         var y = topInset
-        // One section in the Feed zone — its count comes STRAIGHT from the data source (section 0).
-        let count = itemCounts.first ?? 0
-        for item in 0..<max(0, count) {
-            let indexPath = IndexPath(item: item, section: 0)
-            let attrs = UICollectionViewLayoutAttributes(forCellWith: indexPath)
-            attrs.frame = CGRect(x: hInset, y: y, width: feedWidth, height: cellHeight)
-            itemAttributes[indexPath] = attrs
-            y += cellHeight + rowSpacing
+        var laidOutAny = false
+        for (section, rawCount) in itemCounts.enumerated() {
+            let count = max(0, rawCount)
+            for item in 0..<count {
+                let indexPath = IndexPath(item: item, section: section)
+                let attrs = UICollectionViewLayoutAttributes(forCellWith: indexPath)
+                attrs.frame = CGRect(x: hInset, y: y, width: feedWidth, height: cellHeight)
+                itemAttributes[indexPath] = attrs
+                y += cellHeight + rowSpacing
+                laidOutAny = true
+            }
         }
-        if count > 0 { y -= rowSpacing }     // no trailing gap after the last row
+        if laidOutAny { y -= rowSpacing }     // no trailing gap after the last row
         let bottomInset: CGFloat = 80        // clearance for the floating pill, as the eager feed reserves
         computedContentSize = CGSize(width: width, height: y + bottomInset)
     }
