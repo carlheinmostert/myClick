@@ -63,7 +63,7 @@ The request is not a fire-and-forget signal; it is a durable, declinable members
 - **`approved`** — an admin approved; this is set in lockstep with `can_capture = true`.
 - **`declined`** — an admin declined; the member is not a photographer and can see they were declined (and may request again).
 
-The flow is served by enumerated SECURITY DEFINER RPCs (no direct DB access): `request_photographer_role(click_id)` (caller acts on their **own** membership — self-gated), `approve_photographer_role(click_id, account_id)` (`is_admin`-gated), a decline path (the symmetric `is_admin`-gated transition to `declined`), and `list_pending_photographer_requests(click_id)` (`is_admin`-gated — the admin's queue of `requested` memberships). The transitions are idempotent state-stamp moves, not exception-driven control flow.
+The flow is served by enumerated SECURITY DEFINER RPCs (no direct DB access): `request_capture(click_id)` (caller acts on their **own** membership — self-gated), `approve_capture(click_id, account_id)` (`is_admin`-gated), a decline path (the symmetric `is_admin`-gated transition to `declined`), and `list_pending_capture_requests(click_id)` (`is_admin`-gated — the admin's queue of `requested` memberships). The transitions are idempotent state-stamp moves, not exception-driven control flow.
 
 ### 2.4 Decoupled from the billing licence
 
@@ -93,7 +93,7 @@ Rationale: we are pre-launch with a tiny test user base, the existing testers ar
 
 ## 6. Affected artifacts
 
-- **A new migration** (the implementation; not part of this ADR's scope to write): redefine `admit_member` to set `can_capture = false` for all categories on new admissions (membership-only); add the `capture_request_state` column (with the grandfather back-fill — `approved` for existing `can_capture = true` rows, `none` otherwise); add `request_photographer_role(click_id)` (self-gated), `approve_photographer_role(click_id, account_id)` (`is_admin`-gated), the decline path, and `list_pending_photographer_requests(click_id)` (`is_admin`-gated). SECURITY DEFINER, empty `search_path`, EXECUTE granted to `authenticated` only. `create_click` is left as-is (creator stays `can_capture = true`).
+- **A new migration** (the implementation; not part of this ADR's scope to write): redefine `admit_member` to set `can_capture = false` for all categories on new admissions (membership-only); add the `capture_request_state` column (with the grandfather back-fill — `approved` for existing `can_capture = true` rows, `none` otherwise); add `request_capture(click_id)` (self-gated), `approve_capture(click_id, account_id)` (`is_admin`-gated), the decline path, and `list_pending_capture_requests(click_id)` (`is_admin`-gated). SECURITY DEFINER, empty `search_path`, EXECUTE granted to `authenticated` only. `create_click` is left as-is (creator stays `can_capture = true`).
 - **`PROTOCOL.md` §6.2** (in the public myclick-protocol repo) — the membership state machine gains the request → approve / decline transition; landed **spec-first**, before the migration, per "protocol spec first, code second."
 - **`data-model.md` §7.4** — the membership record gains `capture_request_state`; the prose notes that the photographer role is request/approve, not admission-granted.
 - **iOS `ApiClient` / `ApiTypes`** — bindings for the four new RPCs and the `captureRequestState` field.
