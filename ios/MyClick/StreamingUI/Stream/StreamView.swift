@@ -97,6 +97,13 @@ struct StreamView: View {
     /// while the finger dwells inside one thumb. Reset on gesture end.
     @State private var lastPaintedID: BlobID?
 
+    /// The last finger location (in `.global` space) the paint sweep saw — held so the edge auto-scroll can RE-PAINT
+    /// under a STATIONARY finger. While the finger parks in an edge band the feed scrolls but the gesture's
+    /// `.onChanged` never re-fires (the finger isn't moving), so without this the rows that slide under the parked
+    /// finger would be skipped. After each auto-scroll tick relays the cells we re-hit-test at THIS location and
+    /// paint the newly-arrived cell. Nil ⇒ no sweep finger down this gesture.
+    @State private var lastPaintLocation: CGPoint?
+
     /// The repeating auto-scroll driver, live only while the painting finger is parked in an edge zone. Each tick
     /// nudges `scrollFraction` (with `isDraggingThumb` held true so the existing DRAG → FEED wire scrolls the
     /// feed) toward the top/bottom so the sweep can run past a screenful. Nil when the finger is in the dead zone.
@@ -329,6 +336,11 @@ struct StreamView: View {
                 map.reserveCapacity(pairs.count)
                 for pair in pairs { map[pair.id] = pair.rect }
                 cellFrames = map
+                // EDGE AUTO-SCROLL REACHABILITY: the cells just relaid out (a scroll moved them). If a paint sweep
+                // is armed with the finger parked in an edge band, re-hit-test the parked finger against the new
+                // frames so the row that slid under it gets painted — without this, parking at the edge selects
+                // nothing (the gesture's `.onChanged` only fires while the finger MOVES).
+                repaintUnderParkedFinger()
             }
             // IDEMPOTENT (Task A): the hoisted model survives surface switches, so a re-mount of this view
             // must NOT wipe the cache or re-list. `loadIfNeeded` loads exactly once (the first mount);
@@ -358,6 +370,12 @@ struct StreamView: View {
                 model.setStreamOnScreen(false)
                 backdropActive = false   // pause the live backdrop the instant the Stream leaves the screen
                 cancelHideTimer()   // no orphaned timer firing into a torn-down view
+                // Same discipline for the PAINT auto-scroll timer: a programmatic surface switch (the hoisted model
+                // survives without a re-mount, see header) can drop this view mid-sweep — with the finger parked in
+                // an edge band and no `.onEnded` delivered — leaving the repeating timer firing into a torn-down
+                // view and `isDraggingThumb` stuck true (which pins the spine open + suppresses the feed→thumb
+                // auto-track). Mirror `endPaintDrag`'s teardown so no paint state survives the disappear.
+                endPaintDrag()
             }
             .onChange(of: scenePhase) { _, phase in
                 model.setAppActive(phase == .active)
@@ -434,6 +452,9 @@ struct StreamView: View {
     /// every tick it hit-tests the cell under the finger and paints it, and drives the edge auto-scroll.
     private func handlePaintDrag(at location: CGPoint) {
         guard model.selectMode else { return }
+        // Remember the finger location so the edge auto-scroll can re-paint under a parked finger (see
+        // `repaintUnderParkedFinger`). The finger may now sit STILL inside an edge band while the feed scrolls.
+        lastPaintLocation = location
         let hit = paintCell(at: location)
 
         // ARM the sweep on the first tick that lands on a cell — the start cell decides select-vs-deselect. If the
@@ -466,9 +487,24 @@ struct StreamView: View {
         stopAutoScroll()
         paintMode = nil
         lastPaintedID = nil
+        lastPaintLocation = nil
         // Release the DRAG → FEED ownership so the feed→thumb auto-track resumes (a no-op if a thumb-drag is
         // genuinely in flight — these never overlap, paint owns one finger on the grid, the thumb the spine).
         isDraggingThumb = false
+    }
+
+    /// RE-PAINT under a STATIONARY finger after the edge auto-scroll moves the feed. The paint sweep is driven by
+    /// the DragGesture's `.onChanged`, which only fires when the finger MOVES — but the whole point of edge
+    /// auto-scroll is to reach beyond a screenful with the finger PARKED at the viewport edge. As the feed scrolls,
+    /// fresh rows slide under the stationary finger; without this they'd be skipped (the gesture never re-fires).
+    /// Called when `cellFrames` relays (the scroll settled the cells into new positions) while a sweep is armed: we
+    /// re-hit-test the LAST finger location and paint the newly-arrived cell. `lastPaintedID` already guards against
+    /// re-painting (and re-haptic-ing) the same cell, so a finger dwelling over one thumb stays a no-op.
+    private func repaintUnderParkedFinger() {
+        guard model.selectMode, let mode = paintMode, let location = lastPaintLocation else { return }
+        guard let id = paintCell(at: location), id != lastPaintedID else { return }
+        lastPaintedID = id
+        if model.applyPaint(to: id, mode: mode) { Haptics.tap() }
     }
 
     /// Hit-test the cell under a finger location (in the `streamFeed` space). Returns the id of the cell whose
