@@ -508,6 +508,19 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
     /// DECODE-OPTIONAL with a `30` default for the same forward/backward-compatibility reason as
     /// `streamingEnabled` — absent pre-0052, populated after.
     let streamTtlDays: Int
+    /// M (ADR-0027 #2, migration 0059): how many people this Click recognises IN TOTAL — the count of
+    /// DISTINCT approved opt-in persons (the recognised-people roster's length). is_member-GATED on the
+    /// server, so it is `nil` when the caller is NOT an active member (a pending join): "M unavailable",
+    /// and the card shows N only. A plain server-blind integer (no name, no decrypt). DECODE-OPTIONAL
+    /// (`decodeIfPresent`): absent from `list_my_clicks()` until 0059 lands, so the pre-migration shape
+    /// still decodes (reading `nil` — the same as the non-member case, which the card already handles).
+    let recognisedTotal: Int?
+    /// N (ADR-0027 #2, migration 0059): how many of the recognised people in this Click are the CALLER'S
+    /// OWN — the count of DISTINCT approved opt-in persons the caller guards (guardianship, auth.uid()).
+    /// Guardianship-gated by construction, so always safe to return (even to a non-member guardian). A
+    /// plain server-blind integer. DECODE-OPTIONAL with a `0` default for the same forward/backward-compat
+    /// reason as `recognisedTotal` — absent pre-0059, populated after.
+    let myRecognised: Int
 
     var id: UUID { clickID }
 
@@ -526,7 +539,9 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
          state: MembershipState,
          memberCount: Int,
          streamingEnabled: Bool = false,
-         streamTtlDays: Int = 30) {
+         streamTtlDays: Int = 30,
+         recognisedTotal: Int? = nil,
+         myRecognised: Int = 0) {
         self.clickID = clickID
         self.nameCiphertextBase64 = nameCiphertextBase64
         self.nameNeedsBackfill = nameNeedsBackfill
@@ -538,6 +553,8 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
         self.memberCount = memberCount
         self.streamingEnabled = streamingEnabled
         self.streamTtlDays = streamTtlDays
+        self.recognisedTotal = recognisedTotal
+        self.myRecognised = myRecognised
     }
 
     enum CodingKeys: String, CodingKey {
@@ -552,6 +569,8 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
         case memberCount = "member_count"
         case streamingEnabled = "streaming_enabled"
         case streamTtlDays = "stream_ttl_days"
+        case recognisedTotal = "recognised_total"
+        case myRecognised = "my_recognised"
     }
 
     /// Custom wire decode. The required columns decode strictly; the migration-0052 streaming columns
@@ -571,6 +590,11 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
         self.memberCount = try c.decode(Int.self, forKey: .memberCount)
         self.streamingEnabled = try c.decodeIfPresent(Bool.self, forKey: .streamingEnabled) ?? false
         self.streamTtlDays = try c.decodeIfPresent(Int.self, forKey: .streamTtlDays) ?? 30
+        // M is decode-OPTIONAL and stays nil for both the pre-0059 shape (column absent) AND the
+        // non-member case (server returns SQL NULL) — the card treats both as "M unavailable, show N
+        // only", so the two collapse to one branch. N decode-optional with a 0 default (absent pre-0059).
+        self.recognisedTotal = try c.decodeIfPresent(Int.self, forKey: .recognisedTotal)
+        self.myRecognised = try c.decodeIfPresent(Int.self, forKey: .myRecognised) ?? 0
     }
 }
 

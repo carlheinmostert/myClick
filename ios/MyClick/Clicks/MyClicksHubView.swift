@@ -95,11 +95,29 @@ struct MyClicksHubView: View {
 
     // MARK: - Derived groupings
 
-    /// The set of Click ids contributing to recognition right now (the live union). A row is in
-    /// "Recognising here" iff its id is here. A muted Click is already absent from this set (the union
-    /// drops it), so muting moves a row to "Not currently recognised" with no extra bookkeeping.
+    /// Per-Click PLACEMENT (item #3), keyed by Click id — the live "Here vs Elsewhere" + premises-label
+    /// signal the camera computed for every active non-family Click, served straight off the viewfinder
+    /// model. A Click absent here (placements empty, or a Click the union didn't evaluate) falls back to
+    /// the contributing set below, so the hub never blanks.
+    private var placementByID: [UUID: BackendRosterProvider.ClickPlacement] {
+        Dictionary(model.clickPlacements.map { ($0.clickID, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// The set of Click ids contributing to recognition right now (the live union). The HERE/ELSEWHERE
+    /// fallback when a Click has no placement yet (e.g. before the first roster refresh): a contributing
+    /// Click is, by definition, here. Once placements arrive they are the authority (they also place a
+    /// muted-but-here or here-with-no-roster Click in "Here", which the contributing set alone can't).
     private var recognisingIDs: Set<UUID> {
         Set(model.contributingClicks.map(\.clickID))
+    }
+
+    /// Is this Click "Here" right now? The placement is the authority (it knows geo-eligibility, mute, and
+    /// no-roster all belong in "Here"); absent a placement, fall back to "contributing ⇒ here." A muted
+    /// Click that is geo-eligible STAYS in "Here" (shown muted) — mute is the user's own choice, a separate
+    /// axis from where the Click applies (item #3).
+    private func isHere(_ row: MyClickRow) -> Bool {
+        if let placement = placementByID[row.clickID] { return placement.isHere }
+        return recognisingIDs.contains(row.clickID)
     }
 
     /// The family Click row, if the account has one — surfaced as the special "My Family" row regardless
@@ -108,15 +126,17 @@ struct MyClicksHubView: View {
         clicks.clicks.first { $0.category == .family }
     }
 
-    /// Active, NON-family Clicks the camera is recognising here right now.
-    private var recognisingClicks: [MyClickRow] {
-        clicks.activeClicks.filter { recognisingIDs.contains($0.clickID) }
+    /// Active, NON-family Clicks that are HERE right now — at one of their premises now, or unrestricted
+    /// (always-on), including ones the user has muted this session (shown muted, still here).
+    private var hereClicks: [MyClickRow] {
+        clicks.activeClicks.filter { isHere($0) }
     }
 
-    /// Active, NON-family Clicks NOT recognising here right now (out of premises, nobody opted in, or
-    /// muted this session). Still fully actionable rows — only their recognition state differs.
-    private var notRecognisingClicks: [MyClickRow] {
-        clicks.activeClicks.filter { !recognisingIDs.contains($0.clickID) }
+    /// Active, NON-family Clicks that are PLACED but dormant — not at any of their premises right now (the
+    /// "Elsewhere / not here now" case), or we can't check the places this pass. Still fully actionable
+    /// rows — only their placement differs; the row shows WHERE the Click would light up.
+    private var elsewhereClicks: [MyClickRow] {
+        clicks.activeClicks.filter { !isHere($0) }
     }
 
     /// Clicks the user only ASKED to join (state `pending`) — dimmed, action-free "waiting to join" rows.
@@ -130,23 +150,26 @@ struct MyClicksHubView: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
-                // RECOGNISING HERE — the family row pins to the top of this group (it's the enrol home and
-                // is always present), then each Click contributing to the live union.
+                // HERE — the family row pins to the top of this group (it's the enrol home and is always
+                // present), then each Click that's HERE right now: at one of its places, or always-on
+                // (Anywhere), including ones you've muted this session (shown muted, still here). Two
+                // sibling Sections, NOT nested — nested Sections in a List are a SwiftUI limitation, so
+                // each placement group is its own top-level Section.
                 Section {
                     if let family = familyRow {
                         familyRowView(family)
                     }
-                    ForEach(recognisingClicks) { row in
-                        clickRow(row, recognising: true)
+                    ForEach(hereClicks) { row in
+                        clickRow(row, here: true)
                     }
-                    if familyRow == nil && recognisingClicks.isEmpty {
+                    if familyRow == nil && hereClicks.isEmpty {
                         // Honest, calm empty line — never alarming (the everyone-blurred state).
-                        Text("No Clicks are recognising people here right now.")
+                        Text("No Clicks are at one of their places right now.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
                 } header: {
-                    Text("Recognising here")
+                    Text("Here")
                         .onFrostedBackdrop(.header)
                 } footer: {
                     if let errorMessage = clicks.errorMessage {
@@ -155,18 +178,19 @@ struct MyClicksHubView: View {
                 }
                 .cardSurface()
 
-                // NOT CURRENTLY RECOGNISED — every other active Click (out of premises / no people /
-                // muted), then the dimmed waiting-to-join rows. Omitted entirely when there's nothing here.
-                if !notRecognisingClicks.isEmpty || !waitingToJoinClicks.isEmpty {
+                // NOT HERE NOW — every other active Click: placed somewhere, but you're not at its place
+                // right now (the row names WHERE it would light up), then the dimmed waiting-to-join rows.
+                // Omitted entirely when there's nothing here.
+                if !elsewhereClicks.isEmpty || !waitingToJoinClicks.isEmpty {
                     Section {
-                        ForEach(notRecognisingClicks) { row in
-                            clickRow(row, recognising: false)
+                        ForEach(elsewhereClicks) { row in
+                            clickRow(row, here: false)
                         }
                         ForEach(waitingToJoinClicks) { row in
                             waitingToJoinRow(row)
                         }
                     } header: {
-                        Text("Not currently recognised")
+                        Text("Not here now")
                             .onFrostedBackdrop(.header)
                     } footer: {
                         if !waitingToJoinClicks.isEmpty {
@@ -265,15 +289,16 @@ struct MyClicksHubView: View {
 
     // MARK: - Rows
 
-    /// One openable Click row: the eye toggle, a tappable name + category/member area (opens
+    /// One openable Click row: the mute toggle, a tappable name + place/people area (opens
     /// `ClickDetailView`), the owed-approvals badge (admin Clicks only), and the share control (admin
-    /// Clicks only). Plain row, NOT a `NavigationLink`, so the eye + share buttons keep their own taps; the
-    /// name area drives the programmatic `route`. `recognising` drives the eye glyph (eye vs eye-off).
-    @ViewBuilder private func clickRow(_ row: MyClickRow, recognising: Bool) -> some View {
+    /// Clicks only). Plain row, NOT a `NavigationLink`, so the mute + share buttons keep their own taps;
+    /// the name area drives the programmatic `route`. `here` drives the place marker on the caption line.
+    @ViewBuilder private func clickRow(_ row: MyClickRow, here: Bool) -> some View {
         HStack(spacing: 12) {
-            // EYE TOGGLE — eye = recognising here; eye-off = session mute that actually suppresses this
-            // Click's recognition. An independent button (its own hit target).
-            eyeToggle(for: row, recognising: recognising)
+            // MUTE TOGGLE — eye = recognising; eye-off = a session mute that actually suppresses this
+            // Click's recognition (your choice, separate from whether you're at its place). An independent
+            // button (its own hit target).
+            eyeToggle(for: row, here: here)
 
             // The tappable open area — name + caption. Only THIS region opens the Click, so the controls
             // either side stay independently tappable. A trailing chevron signals the affordance.
@@ -287,9 +312,16 @@ struct MyClicksHubView: View {
                                 .font(.body)
                             if row.isAdmin { adminMarker }
                         }
-                        Text("\(ClickDetailView.categoryLabel(row.category)) · ^[\(row.memberCount) member](inflect: true)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        // "N of M" recognised faces (item #2) + the place marker (item #3) on one caption
+                        // line. The counts come straight off the two integers on the row — no decrypt on
+                        // the card. The place marker is a pin (the active premises name) when the Click is
+                        // at a place, or an "Anywhere" caution when it's unrestricted.
+                        HStack(spacing: 6) {
+                            Text(recognisedCountLabel(for: row))
+                            placeMarker(for: row)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right")
@@ -320,7 +352,7 @@ struct MyClicksHubView: View {
     /// recognition union like any other.
     @ViewBuilder private func familyRowView(_ row: MyClickRow) -> some View {
         HStack(spacing: 12) {
-            eyeToggle(for: row, recognising: recognisingIDs.contains(row.clickID))
+            eyeToggle(for: row, here: isHere(row))
             Button {
                 // A plain family-row tap opens the roster to browse/enrol manually — it must NOT inherit
                 // the armed-enrolment state the "Enrol someone new" link sets, so clear it first, then push.
@@ -385,10 +417,13 @@ struct MyClicksHubView: View {
 
     // MARK: - Row pieces
 
-    /// The eye toggle — eye when this Click is recognising here, eye-off when muted this session. A
-    /// tap flips `ViewfinderModel.toggleMute`, which re-runs the union so the change is live on the
-    /// camera at once. Session-only + non-destructive (the mute set is in-memory and resets on relaunch).
-    @ViewBuilder private func eyeToggle(for row: MyClickRow, recognising: Bool) -> some View {
+    /// THE MUTE TOGGLE — your manual on/off, SEPARATE from whether you're at the Click's place (item #3).
+    /// Eye = this Click is recognising (un-muted); eye-off = you've muted it this session, which actually
+    /// suppresses its recognition. A tap flips `ViewfinderModel.toggleMute`, which re-runs the union so the
+    /// change is live on the camera at once. Session-only + non-destructive (the mute set is in-memory and
+    /// resets on relaunch). Mute is YOUR choice; it does not move the row out of "Here" (geo eligibility is
+    /// the other axis) — a muted-but-here Click stays in the Here section, shown muted.
+    @ViewBuilder private func eyeToggle(for row: MyClickRow, here: Bool) -> some View {
         let muted = model.mutedClickIDs.contains(row.clickID)
         Button {
             model.toggleMute(clickID: row.clickID)
@@ -400,9 +435,49 @@ struct MyClicksHubView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(muted ? "Muted for this session. Tap to recognise again."
-                                  : (recognising ? "Recognising here. Tap to mute for this session."
-                                                 : "Not recognising here. Tap to mute for this session."))
+        .accessibilityLabel(muted ? "Muted for this session. Tap to un-mute."
+                                  : (here ? "On. Recognising here. Tap to mute for this session."
+                                          : "On, but not at this Click's place right now. Tap to mute for this session."))
+    }
+
+    /// "N of M" recognised-faces label (item #2) — N of the people in this Click I recognise (my own
+    /// opted-in people), of M the Click recognises in total. Both come straight off the two server-blind
+    /// integers on the row (`myRecognised` / `recognisedTotal`); NO decrypt on the card. When M is
+    /// unavailable (the caller is a non-member guardian, so the server withheld the roster size — item #2)
+    /// the label shows N only ("N you recognise"), honest about not knowing the whole. N == 0 with M
+    /// present reads "0 of M".
+    private func recognisedCountLabel(for row: MyClickRow) -> String {
+        let mine = row.myRecognised
+        guard let total = row.recognisedTotal else {
+            // M withheld (non-member guardian). Show N alone — never imply a total we weren't given.
+            return "^[\(mine) person](inflect: true) you recognise"
+        }
+        return "\(mine) of \(total) recognised"
+    }
+
+    /// The place marker on a row's caption line (item #3): a PIN with the active premises name when the
+    /// Click is at a place now (or names WHERE it would light up when it's "Not here now"), or an
+    /// "Anywhere" caution when the Click is unrestricted (always-on, the warned case). Nothing when there's
+    /// no placement signal yet (placements not loaded) — the row just shows the count.
+    @ViewBuilder private func placeMarker(for row: MyClickRow) -> some View {
+        if let placement = placementByID[row.clickID] {
+            if placement.isUnrestricted {
+                // Unrestricted ⇒ applies everywhere. A cautionary marker, not a place — the stark-warning
+                // case (CLAUDE.md: unrestricted Clicks allowed "with a stark warning").
+                Label("Anywhere", systemImage: "exclamationmark.triangle")
+                    .labelStyle(.titleAndIcon)
+            } else if let label = placement.premisesLabel {
+                // At (or bound to) a named place ⇒ a pin + the premises name.
+                Label(label, systemImage: "mappin.and.ellipse")
+                    .labelStyle(.titleAndIcon)
+                    .lineLimit(1)
+            } else if !placement.isHere {
+                // Placed but dormant with no resolvable label (e.g. we can't check the places this pass) —
+                // an honest, calm "not here now" rather than a misleading place name.
+                Label("Not here now", systemImage: "mappin.slash")
+                    .labelStyle(.titleAndIcon)
+            }
+        }
     }
 
     /// The owed-approvals badge for an admin Click (§6.1) — a small pill of the summed pending count,
