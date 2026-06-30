@@ -235,6 +235,11 @@ struct MyClicksHubView: View {
             familyAutoEnrol = true
             path = [.family]
         }
+        // DONE-TO-ROOT (#4): this hub IS the flow root for everything Clicks/enrolment/roster. Install the
+        // pop-to-root closure so every screen pushed below (a Click, its Members/Recognised-people/Places
+        // subscreens, a place editor, a dependent's page, My Family, enrolment) can offer an express "Done"
+        // that clears the whole path back here in one tap — distinct from the system back chevron's one hop.
+        .popToFlowRootAction { path.removeAll() }
         // Reset the armed flag whenever the path no longer ends at the family enrol push, so a later plain
         // family-row tap (which pushes `.family` with the flag already cleared to false) never inherits it.
         .onChange(of: path) { _, newPath in

@@ -373,10 +373,12 @@ struct ClickMembersSubscreen: View {
     }
 
     /// The member's rights as short text tags, in a stable order. "Enrolled" is out of scope for now.
+    /// The capture right reads "Photographer" to the user (the canCapture identifier is unchanged) —
+    /// it's the plainer, warmer word for "this person takes the photos under this Click".
     private func rightsTags(_ member: ClickMembersModel.Member) -> [String] {
         var tags: [String] = []
         if member.isAdmin { tags.append("Admin") }
-        if member.canCapture { tags.append("Capturer") }
+        if member.canCapture { tags.append("Photographer") }
         return tags
     }
 
