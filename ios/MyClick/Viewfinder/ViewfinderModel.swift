@@ -712,18 +712,61 @@ final class ViewfinderModel: NSObject, ObservableObject {
         }
     }
 
+    /// Pure mapping from the WINDOW SCENE'S INTERFACE orientation (the reliable signal that actually
+    /// rotated the UI) to the glyph counter-rotation angle. This is the primary driver — the raw
+    /// accelerometer (`glyphAngle(for: UIDeviceOrientation)`) goes faceUp/faceDown/unknown when the phone
+    /// is held at a downward/upward tilt (the normal camera posture), which froze the glyphs sideways in
+    /// landscape; the interface orientation does not.
+    ///
+    /// SIGNS: the device-orientation map above is landscapeLeft(device)->90, landscapeRight(device)->-90
+    /// (build-55, device-tuned). UIKit inverts device<->interface for landscape
+    /// (`UIDeviceOrientation.landscapeLeft == UIInterfaceOrientation.landscapeRight`, see
+    /// `CameraSession.interfaceOrientation(forDevice:)`), so the interface-keyed signs are
+    /// landscapeLeft(interface)->-90, landscapeRight(interface)->90 to keep the SAME physical result.
+    /// These landscape signs are DEVICE-VERIFIED — if exactly one landscape shows the glyphs upside-down
+    /// on device, flip BOTH signs. Portrait = 0 is unchanged and proven. `.unknown` /
+    /// `.portraitUpsideDown` return nil so the caller KEEPS the previous angle (no flip-flop;
+    /// `UISupportedInterfaceOrientations` is Portrait + LandscapeLeft + LandscapeRight, not upside-down).
+    static func glyphAngle(forInterface io: UIInterfaceOrientation) -> Angle? {
+        switch io {
+        case .portrait:       return .degrees(0)
+        case .landscapeLeft:  return .degrees(-90)   // device<->interface landscape inversion of the build-55 device map
+        case .landscapeRight: return .degrees(90)    // device<->interface landscape inversion of the build-55 device map
+        default:              return nil             // unknown/portraitUpsideDown: keep previous
+        }
+    }
+
+    /// Recompute `glyphRotation` from the reliable UI signal. Resolves the foreground-active window
+    /// scene's `interfaceOrientation` (the value that actually rotated the chrome) and maps it through
+    /// `glyphAngle(forInterface:)`. Falls back to the raw device orientation ONLY when no active window
+    /// scene is found (e.g. very early launch). If BOTH resolve to nil, KEEPS the previous angle so the
+    /// glyphs never flip-flop. Call on the main thread (it touches the @Published `glyphRotation`).
+    func refreshGlyphRotation() {
+        let interfaceOrientation = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }?
+            .interfaceOrientation
+        if let io = interfaceOrientation, let angle = Self.glyphAngle(forInterface: io) {
+            glyphRotation = angle
+        } else if let angle = Self.glyphAngle(for: UIDevice.current.orientation) {
+            // No active window scene yet — fall back to the accelerometer's last meaningful reading.
+            glyphRotation = angle
+        }
+        // Both nil: keep the previous angle (no flip-flop).
+    }
+
     private func startObservingOrientation() {
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
-        // Seed from the current orientation so we start upright even if no notification fires.
-        if let angle = Self.glyphAngle(for: UIDevice.current.orientation) { glyphRotation = angle }
+        // Seed from the reliable UI signal so we start upright even if no notification fires.
+        refreshGlyphRotation()
         orientationObserver = NotificationCenter.default.addObserver(
             forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            // queue: .main guarantees this runs on the main thread, where @Published lives.
-            if let angle = Self.glyphAngle(for: UIDevice.current.orientation) {
-                self.glyphRotation = angle
-            }
+            // queue: .main guarantees this runs on the main thread, where @Published lives. We read the
+            // window scene's interface orientation (not the raw accelerometer) so a downward/upward tilt
+            // can't freeze the glyphs sideways in landscape.
+            self.refreshGlyphRotation()
         }
     }
 
