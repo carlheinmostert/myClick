@@ -164,4 +164,41 @@ enum StreamLayoutEstimate {
         blockHeight(memberCount: memberCount, feedWidth: feedWidth, isFeedLevel: isFeedLevel,
                     rungPosition: CGFloat(rung))
     }
+
+    /// ZONE-AWARE block-height estimate (CROP-RELAX (b) — the masonry fix). The plain `blockHeight(...)` above
+    /// assumes a SQUARE grid: `ceil(count / cols)` rows of `cellSize`-tall thumbs. That is correct for the
+    /// >=3-column square zone, but in the <=2-column MASONRY zone the rendered cells are `colWidth` wide (much
+    /// wider than the square `cellSize`) and as tall as `colWidth / aspect` — so a masonry section is MUCH TALLER
+    /// than the square estimate, and a spine fed the square estimate maps the masonry zone badly (the deferred
+    /// note). This routes the estimate by the SAME column count the layout uses
+    /// (`columns(feedWidth:rungPosition:) <= 2` ⇒ masonry) so the spine's pre-measurement fallback tracks the
+    /// rendered masonry block, not a square grid.
+    ///
+    /// MASONRY ESTIMATE: with `cols` columns of width `colWidth = (feedWidth - (cols-1)*spacing) / cols`, the
+    /// cells distribute across the columns shortest-first, so the TALLEST column (the section's height) is
+    /// ~`ceil(count / cols)` cells tall. Each cell's height is `colWidth / aspect`; with the aspect unknown
+    /// pre-decrypt the layout falls back to a 1:1 SQUARE (`colWidth` tall) — the same fallback this estimate uses,
+    /// so the estimate matches the rendered first frame exactly. Once cells measure, the MEASURED height supersedes
+    /// this anyway (`StreamViewModel.spineMarkWeights` prefers `blockHeights`); this is purely the first-frame /
+    /// off-screen-section fallback.
+    static func zonedBlockHeight(memberCount: Int, feedWidth: CGFloat, isFeedLevel: Bool,
+                                 rungPosition pos: CGFloat) -> CGFloat {
+        if isFeedLevel { return feedRowHeight }
+        let cols = columns(feedWidth: feedWidth, rungPosition: pos)
+        guard cols <= 2, feedWidth > 0 else {
+            // >=3 columns (or a degenerate width): the square-grid estimate is correct — defer to it unchanged.
+            return blockHeight(memberCount: memberCount, feedWidth: feedWidth, isFeedLevel: isFeedLevel,
+                               rungPosition: pos)
+        }
+        // <=2 columns — the MASONRY estimate. Column width mirrors `prepareMasonryGridZone` exactly.
+        let safeCols = max(1, cols)
+        let colWidth = (feedWidth - CGFloat(safeCols - 1) * cellSpacing) / CGFloat(safeCols)
+        let count = max(1, memberCount)
+        let rows = Int((Double(count) / Double(safeCols)).rounded(.up))
+        let safeRows = max(1, rows)
+        // Each masonry cell falls back to a 1:1 square of `colWidth` (unknown aspect), so the tallest column is
+        // `safeRows` cells of `colWidth` with `cellSpacing` between them — plus the header band (same as square).
+        let gridHeight = CGFloat(safeRows) * colWidth + CGFloat(safeRows - 1) * cellSpacing
+        return headerHeight + headerToGridSpacing + gridHeight
+    }
 }

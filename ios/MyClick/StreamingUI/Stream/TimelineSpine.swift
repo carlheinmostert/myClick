@@ -248,15 +248,20 @@ struct TimelineSpine: View {
                 StreamingTheme.Palette.panel.opacity(0.35)
 
                 if !marks.isEmpty {
+                    // AUDIT #2 — the heatmap marks are drawn as a SINGLE `Canvas`, not one rect-view per photo. A
+                    // long feed projected hundreds of `Rectangle` views (one per mark) into the view tree; the
+                    // Canvas folds them into ONE GPU-backed draw pass (no per-photo view churn on each scroll /
+                    // ViewTime repaint). Same compressed-sliver marks: full sliver width, the block's proportional
+                    // height. The colour curve is untouched.
                     let layout = TimelineSpineGeometry.markLayout(
                         weights: model.spineMarkWeights(feedWidth: feedWidth), trackHeight: H, topInset: 8)
-                    ForEach(Array(marks.enumerated()), id: \.element.id) { (i, m) in
-                        // The compressed mark: same colour, full sliver width, the block's proportional height.
-                        Rectangle()
-                            .fill(markColor(for: m, peak: peak))
-                            .frame(maxWidth: .infinity)
-                            .frame(height: max(1.5, layout[i].height - 1))
-                            .offset(y: layout[i].y)
+                    Canvas { ctx, size in
+                        for (i, m) in marks.enumerated() where i < layout.count {
+                            let rect = CGRect(x: 0, y: layout[i].y,
+                                              width: size.width,
+                                              height: max(1.5, layout[i].height - 1))
+                            ctx.fill(Path(rect), with: .color(markColor(for: m, peak: peak)))
+                        }
                     }
                 }
 
@@ -325,18 +330,52 @@ struct TimelineSpine: View {
                     // alignment. At the Feed level every block is one uniform row ⇒ equal weights ⇒ equal marks.
                     let layout = TimelineSpineGeometry.markLayout(
                         weights: model.spineMarkWeights(feedWidth: feedWidth), trackHeight: H, topInset: 8)
-                    ForEach(Array(marks.enumerated()), id: \.element.id) { (i, m) in
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(markColor(for: m, peak: peak))
-                            .frame(width: 8, height: max(2, layout[i].height - 1))
-                            .shadow(color: glow(for: m, peak: peak), radius: 4)
-                            .offset(x: 0, y: layout[i].y)
-                            .frame(maxWidth: .infinity)
-                            // The marks must NOT swallow the track-tap — they sit above the tappable background
-                            // but are decorative, so let taps fall through to the background's jump handler.
-                            .allowsHitTesting(false)
+                    // AUDIT #2 — the marks (and their glow + the day ticks) are drawn in a SINGLE `Canvas`, not one
+                    // `RoundedRectangle` view per photo. A long feed previously pushed hundreds of mark views (each
+                    // with its own `.shadow` + `.offset` + `.frame`) into the tree, re-evaluated on every scroll and
+                    // every ~1 Hz ViewTime repaint; the Canvas folds them into one GPU draw pass. The marks are
+                    // DECORATIVE (the track-tap-to-jump lives on the background layer below), so the Canvas takes
+                    // no hit-testing — taps fall straight through to the jump handler, exactly as the
+                    // `.allowsHitTesting(false)` per-mark views did. Same 8pt centred rounded marks, same glow,
+                    // same day ticks at the first mark of each day.
+                    Canvas { ctx, size in
+                        let markWidth: CGFloat = 8
+                        let x = (size.width - markWidth) / 2
+                        // GLOW pass first (drawn under the marks) so a strongly-viewed mark haloes the dark UI.
+                        for (i, m) in marks.enumerated() where i < layout.count {
+                            let g = glow(for: m, peak: peak)
+                            guard g != .clear else { continue }
+                            let h = max(2, layout[i].height - 1)
+                            let rect = CGRect(x: x, y: layout[i].y, width: markWidth, height: h)
+                            ctx.drawLayer { layer in
+                                layer.addFilter(.shadow(color: g, radius: 4))
+                                layer.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(g))
+                            }
+                        }
+                        // The mark bodies.
+                        for (i, m) in marks.enumerated() where i < layout.count {
+                            let h = max(2, layout[i].height - 1)
+                            let rect = CGRect(x: x, y: layout[i].y, width: markWidth, height: h)
+                            ctx.fill(Path(roundedRect: rect, cornerRadius: 2),
+                                     with: .color(markColor(for: m, peak: peak)))
+                        }
+                        // DAY TICKS — a "T" at the top of the first mark of Today, a "·" for each later day. Drawn
+                        // in the same Canvas, resolving each glyph to a sized `Text`.
+                        let firstOfDay = firstIndexPerDay(marks.map { $0.entry })
+                        for i in firstOfDay where i < layout.count {
+                            let glyph = StreamViewModel.dayLabel(marks[i].entry.uploadedAt) == "Today" ? "T" : "·"
+                            let text = ctx.resolve(Text(glyph)
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundColor(StreamingTheme.Palette.ink))
+                            // Match the prior day-tick placement exactly: x=16 from the leading edge, y nudged up 4.
+                            let at = CGPoint(x: 16, y: layout[i].y - 4)
+                            ctx.drawLayer { layer in
+                                layer.addFilter(.shadow(color: .black, radius: 3))
+                                layer.draw(text, at: at, anchor: .topLeading)
+                            }
+                        }
                     }
-                    dayTicks(marks: marks, layout: layout)
+                    .allowsHitTesting(false)
                 }
 
                 // The draggable scrubber = the current viewport, as a TRUE scrollbar thumb (§2.5). Its height
@@ -419,23 +458,9 @@ struct TimelineSpine: View {
         return Color.white.opacity(alpha)
     }
 
-    /// Day ticks aligned to the (Item-8) weighted mark layout — each tick sits at the TOP of the first mark of
-    /// a new day, using the same `MarkRect.y` the marks use, so the ticks track the variable mark heights when
-    /// zoomed out (a tall bucket no longer pushes the tick off-position).
-    @ViewBuilder private func dayTicks(marks: [StreamViewModel.SpineMark],
-                                       layout: [TimelineSpineGeometry.MarkRect]) -> some View {
-        let firstOfDay = firstIndexPerDay(marks.map { $0.entry })
-        ForEach(Array(firstOfDay), id: \.self) { i in
-            if i < layout.count {
-                Text(StreamViewModel.dayLabel(marks[i].entry.uploadedAt) == "Today" ? "T" : "·")
-                    .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(StreamingTheme.Palette.ink)
-                    .shadow(color: .black, radius: 3)
-                    .offset(x: 16, y: layout[i].y - 4)
-            }
-        }
-    }
-
+    /// The first mark index of each distinct day (newest-first), so the Canvas can draw a day tick at the TOP of
+    /// the first mark of every new day — aligned to the same weighted `MarkRect.y` the marks use, so the ticks
+    /// track the variable mark heights when zoomed out (a tall bucket no longer pushes the tick off-position).
     private func firstIndexPerDay(_ items: [StreamEntry]) -> [Int] {
         var out: [Int] = []
         var last: String?

@@ -668,22 +668,26 @@ struct StreamView: View {
             // ONE floating pill (the overlay further below). No top app bar, no bottom action bar — all chrome
             // moved into the pill.
             //
-            // DEV GRID (Stream grid rebuild, Slice 0). When the dev flag is ON *and* we are at the FEED level, the
-            // FEED-LEVEL render swaps to the `UICollectionView`-backed `StreamGridView` (cell recycling proof).
-            // The eager feed + the auto-hiding spine / edge-reveal overlays stay EXACTLY as today on the flag-OFF
-            // path AND on the zoomed path (Slice 1 brings the grid to the zoomed levels). The spine is
-            // grid-coupled (its scrub wires drive the eager `ScrollView`), so under the new grid it is deliberately
-            // NOT mounted yet — it stays inert rather than driving a scroll surface it no longer owns (a later
-            // slice re-wires it). With the flag OFF this is byte-for-byte the wave's behaviour.
+            // DEV GRID (Stream grid rebuild, Slice 1 + spine re-host). When the dev flag is ON the WHOLE zoom range
+            // renders through the `UICollectionView`-backed `StreamGridView`. The Timeline Spine + the ViewTime
+            // heatmap are NOW re-hosted onto the grid's own scroll (the prior slice left them inert): the grid's
+            // `scrollViewDidScroll` publishes the auto-track fraction + thumb proportion + the visible-block area
+            // shares/heights through the model bridge, and the spine's drag / tap-to-jump scroll the collection
+            // view through `model.gridRequestScroll`. So the SAME spine + edge-reveal overlays mount here, bound to
+            // the grid bridge instead of the eager `@State`. With the flag OFF this whole branch is dead and the
+            // eager path below is byte-for-byte the wave's behaviour.
             if useGridFeed {
                 StreamGridView(model: model,
-                               // PEEK / FOCUS are wired in a later slice (the grid's own tap routing). For Slice 0
-                               // the closures exist so the representable's shape is final, but the call sites pass
-                               // the SAME handlers the eager rows use so the wiring is ready to light up.
                                onPeek: { enterPeek(on: $0) },
                                onFocus: { enterFocus(on: $0) })
                     .padding(.top, 8)
                     .accessibilityIdentifier("stream-collectionview-grid")
+                    // THE AUTO-HIDING SPINE OVERLAY — re-hosted onto the grid. Same frosted leading-edge spine,
+                    // bound to the model's grid scroll bridge (`gridScrollFraction` / `gridThumbHeightFraction`)
+                    // rather than the eager `@State`, so its thumb + heatmap track the collection view's scroll.
+                    .overlay(alignment: .leading) { gridSpineOverlay(gridContentWidth: gridContentWidth) }
+                    // THE LEFT-EDGE REVEAL AFFORDANCE — identical to the eager path; reveals the collapsed spine.
+                    .overlay(alignment: .leading) { edgeRevealAffordance }
             } else {
                 feed
                     .padding(.top, 8)
@@ -831,6 +835,68 @@ struct StreamView: View {
             }
             .animation(.easeInOut(duration: 0.22), value: spineExpanded)
             .accessibilityIdentifier("stream-spine-overlay")
+    }
+
+    /// The spine overlay RE-HOSTED onto the `UICollectionView` grid (Stream grid rebuild — spine re-host). It is
+    /// the SAME `TimelineSpine` view + the same frosted leading-edge styling + the same sliver⇄expand lifecycle as
+    /// `spineOverlay`, with TWO wires re-routed onto the grid bridge instead of the eager `@State`:
+    ///   - FEED → THUMB: the thumb position + height read `model.gridScrollFraction` / `model.gridThumbHeightFraction`,
+    ///     which the grid's `scrollViewDidScroll` publishes. A binding into `gridScrollFraction` lets the thumb's
+    ///     drag write a target fraction the model forwards to the grid (below). `isDragging` writes the model's
+    ///     drag guard so the grid stands its auto-track down during a scrub.
+    ///   - DRAG → FEED / TAP-TO-JUMP: a `scrollFraction` change WHILE dragging, or a track tap, calls
+    ///     `model.gridRequestScroll(toFraction:)` → the Coordinator scrolls the collection view (the grid analogue
+    ///     of the eager `scrollFeed`). The reveal / idle-collapse share the SAME `spineExpanded` state + helpers.
+    private func gridSpineOverlay(gridContentWidth: CGFloat) -> some View {
+        // Bind the spine's `scrollFraction` to the model bridge, but intercept WRITES (a thumb drag) to forward
+        // them to the grid: the model publishes the live fraction on scroll; the drag writes a target the grid
+        // honours. `isDragging` drives both the model's auto-track guard and the spine reveal / idle-pin.
+        let fractionBinding = Binding<CGFloat>(
+            get: { model.gridScrollFraction },
+            set: { newValue in
+                model.gridScrollFraction = newValue
+                // Only a live thumb drag should SCROLL the grid; a published auto-track write must not echo back.
+                if isDraggingThumb { model.gridRequestScroll(toFraction: newValue) }
+            })
+        let draggingBinding = Binding<Bool>(
+            get: { isDraggingThumb },
+            set: { dragging in
+                isDraggingThumb = dragging
+                model.gridSpineIsDragging = dragging
+            })
+        return TimelineSpine(model: model,
+                             scrollFraction: fractionBinding,
+                             thumbHeightFraction: Binding(get: { model.gridThumbHeightFraction },
+                                                          set: { model.gridThumbHeightFraction = $0 }),
+                             isDragging: draggingBinding,
+                             onSecretReset: secretViewTimeReset,
+                             feedWidth: gridContentWidth,
+                             collapsed: !spineExpanded,
+                             sliverWidth: Self.sliverWidth,
+                             // TAP-TO-JUMP: a tap on the expanded spine's cold track scrolls the grid there.
+                             onTrackJump: spineExpanded ? { frac in gridJump(to: frac) } : nil)
+            .background(.ultraThinMaterial)
+            .frame(width: spineExpanded ? StreamingTheme.Metrics.spineWidth : Self.sliverWidth)
+            .opacity(spineExpanded ? 1 : 0.85)
+            .padding(.top, 8)
+            .onChange(of: isDraggingThumb) { _, dragging in
+                if dragging { cancelHideTimer() } else { expandSpine() }
+            }
+            // The grid publishes its scroll fraction on every scroll tick; reveal the spine on a genuine move
+            // (mirrors the eager `applyAutoTrack` reveal) so it surfaces while the user scrolls the grid.
+            .onChange(of: model.gridScrollFraction) { _, _ in
+                if !isDraggingThumb { expandSpine() }
+            }
+            .animation(.easeInOut(duration: 0.22), value: spineExpanded)
+            .accessibilityIdentifier("stream-spine-overlay")
+    }
+
+    /// TAP-TO-JUMP on the re-hosted grid spine — scroll the grid to the tapped fraction + re-arm the idle collapse.
+    /// The grid analogue of `jumpFeed`; routes through the model bridge to the Coordinator's `scrollGrid`.
+    private func gridJump(to frac: CGFloat) {
+        model.gridRequestScroll(toFraction: frac)
+        scheduleHide(after: Self.idleHideDelay)
+        Haptics.tap()
     }
 
     /// The thin, leading-edge affordance that EXPANDS the spine — present ONLY while it is the collapsed sliver

@@ -147,6 +147,11 @@ struct StreamGridView: UIViewRepresentable {
 
         // First snapshot from the current zoom + visible set, non-animated (nothing to diff on the first mount).
         context.coordinator.rebuildSnapshot(animatingDifferences: false)
+        // SPINE RE-HOST: register as the spine's scroll target (DRAG → FEED) and publish the initial auto-track +
+        // visible-block share/height once the first layout settles, so the re-hosted spine is correct BEFORE the
+        // first scroll (the eager path got this from its layout-driven preferences for free).
+        model.attachGridScroller(context.coordinator)
+        DispatchQueue.main.async { context.coordinator.publishSpineState() }
         return collectionView
     }
 
@@ -174,6 +179,13 @@ struct StreamGridView: UIViewRepresentable {
         // snapshot apply's async completion lands — closing the last stale-shape straggler that survived the
         // single post-apply reconfigure (a cell still mid-move-animation when that completion ran).
         context.coordinator.refreshVisibleCellShapesIfZoneChanged()
+        // SPINE RE-HOST: re-publish the auto-track fraction + the visible-block share/height after this update
+        // tick. `updateUIView` fires on every `@Published` mutation — including a zoom tick (the cells just
+        // resized, so the content height + each section's masonry extent moved) and an arrival / rung crossing
+        // (the section set + heights changed). Re-publishing here keeps the spine's thumb proportion + the heatmap
+        // mark heights in lock-step with the live layout WITHOUT waiting for the next scroll. Deferred to the next
+        // runloop so it reads the SETTLED layout (the snapshot apply + the layout invalidate above commit first).
+        DispatchQueue.main.async { context.coordinator.publishSpineState() }
     }
 
     /// Tear down any live paint auto-scroll timer when SwiftUI removes the representable (the Stream surface left,
@@ -181,12 +193,14 @@ struct StreamGridView: UIViewRepresentable {
     /// `endPaintSweep` is idempotent (a no-op if no sweep was running).
     static func dismantleUIView(_ uiView: UICollectionView, coordinator: Coordinator) {
         coordinator.endPaintSweep()
+        // SPINE RE-HOST: drop the scroll target so the model never forwards a spine drag into a torn-down grid.
+        coordinator.model.attachGridScroller(nil)
     }
 
     // MARK: - Coordinator — owns the diffable data source + the delegate / prefetch / pinch hooks
 
     final class Coordinator: NSObject, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching,
-                             UIGestureRecognizerDelegate {
+                             UIGestureRecognizerDelegate, StreamGridScrolling {
         private(set) var model: StreamViewModel
         private var onPeek: (BlobID) -> Void
         private var onFocus: (BlobID) -> Void
@@ -531,6 +545,125 @@ struct StreamGridView: UIViewRepresentable {
                             willDisplay cell: UICollectionViewCell, forItemAt indexPath: IndexPath) {
             guard let id = blobID(at: indexPath) else { return }
             model.ensureDecryptedForDisplay(id)
+        }
+
+        // MARK: Scroll — re-host the Timeline Spine + ViewTime heatmap onto the grid's scroll
+        //
+        // The eager grid drove the spine through SwiftUI `@State` (`applyAutoTrack` + the per-block geometry
+        // reporters). The `UICollectionView` owns its own scroll, so the SAME two jobs run here on every scroll
+        // tick — exactly the brief's "hook `scrollViewDidScroll` -> applyAutoTrack + the visible-cell share block":
+        //   1. FEED → THUMB auto-track: publish the live scroll fraction + viewport-proportional thumb height to
+        //      the model (the `gridScrollFraction` / `gridThumbHeightFraction` bridge), which the re-hosted spine
+        //      binds to. Same pure `TimelineSpineGeometry` maths the eager path uses.
+        //   2. ViewTime area shares + spine mark HEIGHTS: walk the laid-out cells, fold them into per-SECTION
+        //      blocks (a feed photo = a one-member block; a bucket section = its member ids), each carrying its
+        //      visible-area share AND its MEASURED rendered height, and hand them to `model.setVisibleBlocks`. The
+        //      measured height is what fixes the masonry spine map (CROP-RELAX (b)) — the spine's
+        //      `spineMarkWeights` prefers the measured height over the square-grid estimate.
+        // PRIVACY: pure on-device UI — `scrollViewDidScroll` reads only laid-out frames + the model's in-memory
+        // decrypt supply; no protocol, no server field, nothing synced.
+        func scrollViewDidScroll(_ scrollView: UIScrollView) {
+            publishAutoTrack(scrollView)
+            publishVisibleBlocks(scrollView)
+        }
+
+        /// FEED → THUMB (the auto-track half). Maps the collection view's live scroll offset onto the spine's
+        /// scroll fraction + viewport-proportional thumb height via the model bridge, using the SAME pure geometry
+        /// the eager path's `applyAutoTrack` / `recomputeThumbHeight` use. `offsetMinY` matches
+        /// `autoTrackFraction`'s sign convention (0 at the top, negative as the content scrolls up) by negating the
+        /// content offset against the top inset. The model stands the write down while the thumb is being dragged.
+        private func publishAutoTrack(_ scrollView: UIScrollView) {
+            let viewport = scrollView.bounds.height
+            let content = scrollView.contentSize.height
+            // The scrollable offset measured from the resting top (= -adjustedContentInset.top). 0 at rest,
+            // growing positive as the feed scrolls up; negate to the `autoTrackFraction` convention.
+            let offsetFromTop = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+            model.gridPublishScroll(offsetMinY: -offsetFromTop, viewport: viewport, content: content)
+        }
+
+        /// ViewTime area shares + spine mark HEIGHTS (the visible-cell share block). Folds the laid-out cells into
+        /// one `ViewTimeBlockShare` per SECTION — its member photo ids, the section's total visible-area share of
+        /// the viewport, and the section's MEASURED rendered height (the union of its cell frames). At the Feed
+        /// level each section is one photo (a one-member block, byte-identical accrual to the eager feed row); a
+        /// bucket section carries all its photos so the dwell splits across them. Handing the MEASURED height to
+        /// `model.setVisibleBlocks` is the masonry spine fix (CROP-RELAX (b)): the spine then maps a 2-up masonry
+        /// section by its true variable-aspect column height, not the square-grid estimate.
+        private func publishVisibleBlocks(_ scrollView: UIScrollView) {
+            let viewport = scrollView.bounds.height
+            guard viewport > 0, let cv = collectionView else { model.setVisibleBlocks([]); return }
+            let layout = cv.collectionViewLayout
+            // The visible window in CONTENT space (what the area share intersects against).
+            let visibleTop = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
+            let visibleBottom = visibleTop + viewport
+
+            var blocks: [ViewTimeBlockShare] = []
+            blocks.reserveCapacity(appliedSections.count)
+            for (sectionIndex, applied) in appliedSections.enumerated() {
+                guard !applied.items.isEmpty else { continue }
+                // Union the section's cell frames into one rect — its full rendered extent (the masonry's tallest
+                // column falls straight out of the cells' max-Y). A section whose cells are not yet laid out (just
+                // scrolled into existence) is skipped this tick; the next scroll tick measures it.
+                var sectionRect: CGRect?
+                for item in applied.items.indices {
+                    let path = IndexPath(item: item, section: sectionIndex)
+                    guard let attrs = layout.layoutAttributesForItem(at: path) else { continue }
+                    sectionRect = sectionRect.map { $0.union(attrs.frame) } ?? attrs.frame
+                }
+                guard let rect = sectionRect else { continue }
+                // Visible-area share = the section's on-screen vertical fraction of the viewport (the same area
+                // weighting the eager `blockAreaReporter` emits — a full-bleed section ~1.0, a half-scrolled one
+                // by its visible height, an off-screen one 0).
+                let top = max(visibleTop, rect.minY)
+                let bottom = min(visibleBottom, rect.maxY)
+                let visibleH = max(0, bottom - top)
+                let share = Double(visibleH / viewport)
+                // The MEASURED rendered height (the masonry fix) — the union rect's height, the true extent the
+                // spine weights its mark by. Independent of scroll position (it is the laid-out extent, not the
+                // clipped-visible height), so a section's mark stays correctly sized whether on- or off-screen.
+                blocks.append(ViewTimeBlockShare(members: applied.items, share: max(0, share),
+                                                 height: rect.height))
+            }
+            model.setVisibleBlocks(blocks)
+        }
+
+        /// Run the FEED → THUMB + visible-block share/height publish ONCE OUTSIDE a scroll — after the first
+        /// layout, a rung crossing, or a snapshot apply — so the spine is correct BEFORE the user scrolls (the
+        /// eager path got this for free from its layout-driven preferences). `layoutIfNeeded` forces the layout to
+        /// settle so the cell frames + content size are real, not stale. A no-op-safe wrapper over the two scroll
+        /// publishers, driven from `updateUIView` + post-apply.
+        func publishSpineState() {
+            guard model.useCollectionViewGrid, let cv = collectionView else { return }
+            cv.layoutIfNeeded()
+            publishAutoTrack(cv)
+            publishVisibleBlocks(cv)
+        }
+
+        // MARK: StreamGridScrolling — DRAG → FEED (the spine thumb drag / tap-to-jump scrolls the grid)
+
+        /// DRAG → FEED: map a spine scroll fraction (0 = newest/top, 1 = oldest/bottom) onto the collection view's
+        /// content offset and scroll there — the grid analogue of the eager path's `scrollFeed(to:proxy:)`. The
+        /// fraction picks the target SECTION (the same `TimelineSpineGeometry.index(forFraction:count:)` mapping
+        /// over the applied section count the spine marks use), and we scroll that section's TOP to the viewport
+        /// top (matching the eager `.top` anchor), clamped to the scrollable range. Feeds the auto-track + share
+        /// publish right after so the thumb + heatmap settle on the new position immediately (the model stands the
+        /// auto-track down while `gridSpineIsDragging`, so this never fights the live drag).
+        func scrollGrid(toFraction frac: CGFloat) {
+            guard let cv = collectionView, !appliedSections.isEmpty else { return }
+            let count = appliedSections.count
+            guard let sectionIdx = TimelineSpineGeometry.index(forFraction: frac, count: count) else { return }
+            cv.layoutIfNeeded()
+            // The target = the FIRST item of the target section (its header pins just above it). Scroll that
+            // cell's top to the viewport top. A section with no laid-out first cell (just re-grained) is skipped.
+            let path = IndexPath(item: 0, section: sectionIdx)
+            guard let attrs = cv.collectionViewLayout.layoutAttributesForItem(at: path) else { return }
+            let headerH = StreamLayoutEstimate.headerHeight + StreamLayoutEstimate.headerToGridSpacing
+            // Land the section header (if any) at the top, else the cell itself — subtract the header band when
+            // zoomed (bucket sections carry a header); at the Feed level there is no header so the band is unused.
+            let targetTop = attrs.frame.minY - (model.isFeedLevel ? 0 : headerH)
+            let minY = -cv.adjustedContentInset.top
+            let maxY = max(minY, cv.contentSize.height - cv.bounds.height + cv.adjustedContentInset.bottom)
+            let clamped = min(maxY, max(minY, targetTop - cv.adjustedContentInset.top))
+            cv.setContentOffset(CGPoint(x: cv.contentOffset.x, y: clamped), animated: false)
         }
 
         // MARK: Prefetch — warm the look-ahead window

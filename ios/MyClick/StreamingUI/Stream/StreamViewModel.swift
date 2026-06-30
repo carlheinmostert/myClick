@@ -57,6 +57,15 @@ enum StreamZoom: Int, CaseIterable, Sendable {
     }
 }
 
+/// The scroll target the re-hosted Timeline Spine drives (Stream grid rebuild — spine re-host). The grid
+/// Coordinator conforms; the model holds it weakly and forwards the spine's drag / tap-to-jump fraction so the
+/// SwiftUI spine overlay can scroll the UIKit collection view it sits over. Pure on-device UI plumbing.
+@MainActor
+protocol StreamGridScrolling: AnyObject {
+    /// Scroll the grid so `frac` (0 = newest/top, 1 = oldest/bottom) maps onto the collection view's offset.
+    func scrollGrid(toFraction frac: CGFloat)
+}
+
 @MainActor
 final class StreamViewModel: ObservableObject {
 
@@ -348,6 +357,60 @@ final class StreamViewModel: ObservableObject {
     /// (Slice 1 adds it). A pure on-device render choice — never a server / protocol value.
     @Published var useCollectionViewGrid: Bool = AppSettings.storedStreamUseCollectionViewGrid()
 
+    // MARK: - Timeline-spine ⇄ UICollectionView grid scroll bridge (Stream grid rebuild — spine re-host)
+    //
+    // The Timeline Spine + the ViewTime heatmap were wired to the OLD eager `LazyVStack` scroll (via SwiftUI
+    // `@State` + a `ScrollViewReader`). The new `UICollectionView` grid owns its own scroll, so the spine is
+    // re-hosted onto it through this thin bridge — the same two wires the eager path uses, just routed through
+    // the model so the SwiftUI spine overlay and the UIKit collection view can talk:
+    //   - FEED → THUMB: the grid's `scrollViewDidScroll` writes `gridScrollFraction` + `gridThumbHeightFraction`
+    //     (the SAME `TimelineSpineGeometry.autoTrackFraction` / `thumbHeightFraction` maths the eager path uses);
+    //     the spine binds to them so its thumb + position track the grid's scroll.
+    //   - DRAG → FEED: the spine's thumb drag / tap-to-jump calls `gridRequestScroll(toFraction:)`, which the
+    //     attached `gridScroller` (the grid Coordinator) turns into a `setContentOffset`.
+    // PRIVACY: pure on-device UI plumbing — no protocol, no server field, nothing synced. Only meaningful while
+    // the `UICollectionView` grid is mounted; the eager path keeps its own SwiftUI `@State` wiring untouched.
+
+    /// The grid's scroll fraction (0 = newest/top, 1 = oldest/bottom), written by the grid's `scrollViewDidScroll`
+    /// and read by the re-hosted spine. `@Published` so the spine's binding re-renders the thumb on each scroll
+    /// tick. Mirrors the eager path's `scrollFraction` `@State`, now sourced from the collection view's offset.
+    @Published var gridScrollFraction: CGFloat = 0
+
+    /// The grid's viewport-proportional thumb height as a fraction of the spine track (§2.5), written by the
+    /// grid's `scrollViewDidScroll` from `contentSize` vs the viewport. Read by the re-hosted spine. Mirrors the
+    /// eager path's `thumbHeightFraction` `@State`.
+    @Published var gridThumbHeightFraction: CGFloat = 1
+
+    /// The DRAG-VS-AUTO-TRACK guard for the grid spine (§2.5). True while the thumb is being dragged; the grid's
+    /// `scrollViewDidScroll` then stands its FEED → THUMB write DOWN so the drag's own offset echo can't fight it.
+    /// Set by the spine's `isDragging` binding (via `gridSpineDragging`).
+    var gridSpineIsDragging = false
+
+    /// The scroll target the spine drives — the grid Coordinator, attached on `makeUIView`. Weak so the
+    /// representable owns its lifetime; cleared when the grid is dismantled.
+    private weak var gridScroller: StreamGridScrolling?
+
+    /// Attach (or clear) the grid's scroll target so the spine's drag / jump can move the collection view.
+    func attachGridScroller(_ scroller: StreamGridScrolling?) { gridScroller = scroller }
+
+    /// FEED → THUMB: the grid's `scrollViewDidScroll` publishes the live scroll fraction + thumb proportion here,
+    /// computed with the SAME pure geometry the eager path uses. Stands down (no write) while the thumb is being
+    /// dragged so the drag's own offset echo can't fight the auto-track. A tiny deadband avoids thrash.
+    func gridPublishScroll(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat) {
+        let thumb = TimelineSpineGeometry.thumbHeightFraction(viewport: viewport, content: content)
+        if thumb != gridThumbHeightFraction { gridThumbHeightFraction = thumb }
+        guard TimelineSpineGeometry.autoTrackAllowed(isDragging: gridSpineIsDragging) else { return }
+        let f = TimelineSpineGeometry.autoTrackFraction(
+            offsetMinY: offsetMinY, viewport: viewport, content: content)
+        if abs(f - gridScrollFraction) > 0.002 { gridScrollFraction = f }
+    }
+
+    /// DRAG → FEED: the spine's thumb drag / tap-to-jump asks the grid to scroll to a fraction. Forwarded to the
+    /// attached Coordinator, which maps it onto a `setContentOffset` over the collection view's scrollable span.
+    func gridRequestScroll(toFraction frac: CGFloat) {
+        gridScroller?.scrollGrid(toFraction: max(0, min(1, frac)))
+    }
+
     /// Refresh `favourites` from the on-disk sidecars (the explicit-choice subset). Called on reload and after
     /// a heart toggle so the heart + the filter reflect the persisted state.
     func refreshFavourites() {
@@ -550,13 +613,16 @@ final class StreamViewModel: ObservableObject {
     func spineMarkWeights(feedWidth: CGFloat) -> [CGFloat] {
         spineMarks.map { mark in
             if let h = blockHeights[mark.id], h > 0 { return h }
-            // Pre-measurement fallback reads the SAME CONTINUOUS rung position (Item 3) the rendered
-            // `ClusterBlock` cell + column count use, so the spine estimate tracks the live photo size across
-            // the whole pinch — not the snapped rung, which would drift the marks from the blocks mid-gesture.
-            return StreamLayoutEstimate.blockHeight(memberCount: mark.memberCount,
-                                                    feedWidth: feedWidth,
-                                                    isFeedLevel: isFeedLevel,
-                                                    rungPosition: visibleRungPosition)
+            // Pre-measurement fallback reads the SAME CONTINUOUS rung position (Item 3) the rendered grid cell +
+            // column count use, so the spine estimate tracks the live photo size across the whole pinch — not the
+            // snapped rung, which would drift the marks from the blocks mid-gesture. ZONE-AWARE (CROP-RELAX (b)):
+            // `zonedBlockHeight` uses the masonry estimate (wide `colWidth`-tall cells) when the column count is
+            // <=2 and the square-grid estimate when it is >=3, so the spine maps BOTH zones — the prior plain
+            // `blockHeight` assumed a square grid and mis-sized the 2-up masonry marks.
+            return StreamLayoutEstimate.zonedBlockHeight(memberCount: mark.memberCount,
+                                                         feedWidth: feedWidth,
+                                                         isFeedLevel: isFeedLevel,
+                                                         rungPosition: visibleRungPosition)
         }
     }
 
