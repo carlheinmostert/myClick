@@ -23,6 +23,12 @@ struct StreamView: View {
 
     @Environment(\.scenePhase) private var scenePhase
 
+    /// Whether the live "Matrix" streaming backdrop (MatrixBackdrop) should animate. Driven by the SAME
+    /// on-screen + scene-active lifecycle the feed already uses (`setStreamOnScreen` / `scenePhase`), so the
+    /// always-on rain pauses the instant the Stream leaves the screen or the app backgrounds — it never
+    /// animates off-screen. True only while the Stream is on-screen AND the app is active.
+    @State private var backdropActive = false
+
     /// The scrubber position (0 = Now/top, 1 = oldest/bottom). The Spine's drag WRITES it; the feed's
     /// `ScrollViewReader` READS it to `scrollTo` (the dead-wire fix, ADR-0022 §2.5). The feed-driven
     /// auto-track also writes it — but ONLY while not dragging (the guard below).
@@ -179,6 +185,9 @@ struct StreamView: View {
                 model.setStreamOnScreen(true)
                 model.setAppActive(scenePhase == .active)
                 model.setDeviceUnlocked(UIApplication.shared.isProtectedDataAvailable)
+                // The live backdrop animates only while the Stream is on-screen AND the app is active — same
+                // gating as ViewTime accrual, so the rain never runs off-screen or in the background.
+                backdropActive = scenePhase == .active
                 // DISCOVERABILITY (Item 4): pulse the spine open on Stream open, then auto-hide, so a first-time
                 // user sees it exists. ViewTime accrual is driven by the gates above + the feed's block reporters
                 // — wholly independent of whether the spine is shown — so this pulse never touches accrual.
@@ -186,9 +195,14 @@ struct StreamView: View {
             }
             .onDisappear {
                 model.setStreamOnScreen(false)
+                backdropActive = false   // pause the live backdrop the instant the Stream leaves the screen
                 cancelHideTimer()   // no orphaned timer firing into a torn-down view
             }
-            .onChange(of: scenePhase) { _, phase in model.setAppActive(phase == .active) }
+            .onChange(of: scenePhase) { _, phase in
+                model.setAppActive(phase == .active)
+                // Pause/resume the backdrop with the app's active state (it only animates while foregrounded).
+                backdropActive = phase == .active
+            }
             // Device LOCK / UNLOCK — protected data becomes unavailable on lock, available on unlock. These
             // fire even while the Stream stays mounted (a lock while looking), so accrual pauses on lock.
             .onReceive(NotificationCenter.default.publisher(
@@ -211,6 +225,16 @@ struct StreamView: View {
     private func streamContent(gridContentWidth: CGFloat) -> some View {
         ZStack(alignment: .top) {
             StreamingTheme.Palette.bg.ignoresSafeArea()
+
+            // THE LIVE "MATRIX" STREAMING BACKDROP — a subtle top-to-bottom glyph rain BEHIND the photos, to
+            // signify a live stream. It is the vertical cousin of the Light Table PublishView "flowing-river
+            // band" (same monochrome streaming-theme ink + system font), re-oriented to FALL DOWNWARD (the
+            // Stream runs Now→past, top→bottom). It sits between the near-black ground and the feed, so it
+            // shows only through the dark gaps and never competes with the actual photos (low opacity). It is
+            // cheap (a single Canvas, a fixed small column count) and PAUSES when `backdropActive` is false —
+            // tied below to the same on-screen / scene-active gates the feed uses, so it never animates
+            // off-screen.
+            MatrixBackdrop(active: backdropActive)
 
             // The Stream surface is now just THREE things (§15.2 / #494): the vertical photo FEED (full width),
             // the auto-hiding LEFT-EDGE timeline spine (a transient overlay on the feed's leading edge), and the
