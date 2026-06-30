@@ -12,6 +12,8 @@
 > decision. The user-facing copy and the one-line addition to the "what we store" page are owed when we
 > build this, not changed now — they are noted here so nothing is forgotten.
 
+> **Amendment (2026-06-30, [ADR-0030](adr/0030-notification-crypto-bridge-cached-group-key.md)).** Building the lock-screen push (flavor A) surfaced that the assembling extension is a separate process that **cannot reach the Secure-Enclave identity key** (its keychain access group is fixed at creation and cannot be shared for existing users), so it cannot recover a group key the in-app way. To assemble a thumbnail on a cold push, the recipient device now **caches each Click's group key at rest**, wrapped under a fresh **device-local notification keypair** (in a shared keychain access group), inside a **file-protected, backup-excluded App Group container**. This is an honest **at-rest posture change** — on the recipient's device only; the server still holds no key and nothing it can decrypt — recorded in [ADR-0030](adr/0030-notification-crypto-bridge-cached-group-key.md) and [PROTOCOL.md §12](https://github.com/carlheinmostert/myclick-protocol/blob/main/PROTOCOL.md). The owed "what we store" line accordingly grows to include the **wrapped group-key cache** (on-device, encrypted, no server copy) alongside the push tokens.
+
 ## Table of Contents
 
 1. [In one paragraph](#1-in-one-paragraph)
@@ -180,9 +182,12 @@ actually built, and they ship **with** it:
   tile. No third-party SDK — consistent with the no-SDK rule and the short "what we store" page.
 - **One new line on the "what we store" page.** To send a notification to your phone, we have to store the
   routing tokens Apple gives us (a per-device push token, and the Live Activity tokens). They carry no
-  photo and no biometric — they are an address, not content. That is a small, honest addition to the page,
-  to be written **when we build this**, not now. We do not edit the live page for a feature that does not
-  exist yet.
+  photo and no biometric — they are an address, not content. That same line now also notes the
+  **wrapped group-key cache** that flavor A's extension needs ([ADR-0030](adr/0030-notification-crypto-bridge-cached-group-key.md)):
+  a small, **on-device, encrypted** store of each Click's group key, wrapped under a device-local
+  notification key, in a file-protected container — **no copy of it ever reaches our server**, and it is
+  useless off your phone. That is a small, honest addition to the page, to be written **when we build
+  this**, not now. We do not edit the live page for a feature that does not exist yet.
 - **The notification copy.** The plain locked-phone strings ("New photo in Class 3B"), the "go live"
   control, and the event-name default. This is brand-voice copy that belongs in the build, owned by this
   feature (the triggering feature ships its own copy), and is not written into the copy guide in advance.
