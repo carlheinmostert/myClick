@@ -264,7 +264,22 @@ final class AuthSessionModel: ObservableObject {
     /// - Throws: any error from key bootstrap or the `create_account` RPC.
     func refreshAndProvision() async throws {
         await refresh()
-        guard let accountID else { return }
+        guard let accountID else {
+            // KNOWN-UNUSABLE RESTORE — fail FAST, don't spin out the 20s watchdog (review). `beginLaunchGate`
+            // raised `.restoring` because a session blob existed on disk, but the refresh just resolved NO
+            // account from it (an expired / corrupt token that can't refresh into an account). Waiting the full
+            // `restoreTimeout` before the watchdog flips the gate makes a launch with a dead session sit on a
+            // calm spinner for 20s for nothing. We already KNOW it's unusable, so flip the gate to its loud
+            // tap-to-retry state immediately and cancel the watchdog. Only while still `.restoring` — a mid-app
+            // Settings sign-out path (already `.dismissed`) must not re-raise the gate.
+            if gate == .restoring {
+                restoreWatchdog?.cancel()
+                restoreWatchdog = nil
+                gate = .timedOut
+                AuthDiagnostics.log.error("sign-in gate: saved session resolved no account — failing fast to tap-to-retry instead of waiting the restore watchdog")
+            }
+            return
+        }
 
         // The auth ref the account row stores is the signed-in email.
         let authRef = (await auth.currentSession())?.user.email ?? ""
