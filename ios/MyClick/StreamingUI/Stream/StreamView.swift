@@ -202,6 +202,14 @@ struct StreamView: View {
                         lastMagnification = value
                         // Already in Focus? The overlay owns the pinch; ignore here.
                         guard focusedID == nil else { return }
+                        // PEEKING? The peek overlay (a descendant in this simultaneous-gesture tree) owns the
+                        // pinch — its own spread hands UP to Focus on the PEEKED photo. Without this symmetric
+                        // bail-out (mirroring the `focusedID == nil` guard above) the same two-finger spread
+                        // double-dispatches: this outer gesture would either mutate the hazy grid's `zoomScale`
+                        // hidden BEHIND the peek (violating the slice's "exit preserves zoom" contract) or race
+                        // the peek's `onFocus(liveID)` by entering Focus on a DIFFERENT photo (the no-arg
+                        // newest/selected variant). While peeking, the peek overlay is the sole pinch owner.
+                        guard peekedID == nil else { return }
                         // Sample the start zone ONCE, on the first tick — held for the gesture's life so the
                         // gesture can't grant itself crossing permission mid-flight.
                         let zone = pinchStartZone ?? {
@@ -230,7 +238,10 @@ struct StreamView: View {
                         lastMagnification = 1
                         pinchStartZone = nil
                         firedBoundaryHaptic = false
-                        if focusedID == nil { model.settleZoomToNearestRung() }
+                        // Only settle the feed's zoom when this outer gesture actually drove it — never while
+                        // Focus or Peek owns the pinch (settling here would snap the hazy grid's rung behind a
+                        // live peek, the same "exit preserves zoom" violation the onChanged guard prevents).
+                        if focusedID == nil, peekedID == nil { model.settleZoomToNearestRung() }
                     }
             )
             // IDEMPOTENT (Task A): the hoisted model survives surface switches, so a re-mount of this view
