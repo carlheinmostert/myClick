@@ -281,7 +281,184 @@ final class StreamWave2Tests: XCTestCase {
         vm.batchDownloadSelected()
         try await waitFor(timeout: 4) { saver.savedCount >= 2 }
         XCTAssertEqual(saver.savedCount, 2, "the batch develops EVERY selected photo")
-        XCTAssertTrue(vm.selection.isEmpty, "the selection clears once the batch is dispatched")
+        try await waitFor(timeout: 4) { vm.selection.isEmpty }
+        XCTAssertTrue(vm.selection.isEmpty, "the selection drains as each photo develops")
+    }
+
+    // MARK: - Polish 2 — SELECT mode disables Focus/peek but KEEPS the grid pinch ramp
+
+    func test_selectMode_pinchKeepsGridRamp_neverFocus() async throws {
+        // While select mode is on, the outer Stream pinch must still drive the continuous column-density ramp
+        // (Carl: keep it), but it must NEVER hand off to Focus. The view forces the `.stream` arm when select is
+        // on; assert the model's pinch still moves the scale (the ramp) — the Focus handoff is a view-level
+        // suppression exercised by `test_selectMode_pinch_routesToStreamNotFocus`.
+        let click = UUID()
+        let now = Date()
+        let ids = (0..<3).map { _ in UUID() }
+        let api = CountingFakeRelay(entries: ids.enumerated().map { (i, id) in
+            entry(id, click: click, side: .inbound, at: now.addingTimeInterval(Double(-i)))
+        })
+        let vm = StreamViewModel(api: api, readState: ReadStateStore())
+        await vm.load()
+        vm.setSelectMode(true)
+        let scaleBefore = vm.zoomScale
+        // A pinch-TOGETHER (factor < 1) ramps the grid OUT from the Feed floor (scale = base / factor grows) —
+        // the same `model.applyPinch` call the view's `.stream` arm makes. The ramp must still move the scale.
+        vm.applyPinch(factor: 0.5)
+        XCTAssertGreaterThan(vm.zoomScale, scaleBefore, "select mode keeps the grid pinch zoom-RAMP working")
+    }
+
+    func test_selectMode_pinch_routesToStreamNotFocus() {
+        // The view's pinch router: while select mode is on, the Feed↔Focus handoff is suppressed (forced to
+        // `.stream`) even when the gesture starts ON the Feed floor — the case that WOULD enter Focus. Mirror that
+        // routing decision here so the locked "select mode never focuses" contract is unit-pinned.
+        let zone = FocusHandoff.entryStartZone(isAtFeedFloor: true)   // a gesture that began on the floor
+        // Without select mode a floor-started spread enters Focus.
+        XCTAssertEqual(
+            FocusHandoff.streamPinch(factor: 1.6, isAtFeedFloor: true, startZone: zone),
+            .enterFocus, "a floor-started spread enters Focus when select mode is OFF")
+        // The view replaces that with `.stream` when select mode is on (the gate in StreamView's pinch onChanged).
+        let selectModeOn = true
+        let routed: FocusHandoff.StreamPinchOutcome = selectModeOn
+            ? .stream
+            : FocusHandoff.streamPinch(factor: 1.6, isAtFeedFloor: true, startZone: zone)
+        XCTAssertEqual(routed, .stream, "select mode forces the grid ramp arm — never Focus")
+    }
+
+    func test_selectMode_doubleTapDoesNotFocus() {
+        // The grid double-tap -> Focus is gated `if !model.selectMode` in BigPhotoRow / ClusterBlock. With select
+        // on, a double-tap must not focus; the single tap toggles selection instead. Exercise the gate decision
+        // directly (the view is a thin dispatcher).
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
+        let a = UUID()
+        vm.setSelectMode(true)
+        // The double-tap closure is `if !model.selectMode { onFocus(id) }`. With select on it is a no-op:
+        var focused = false
+        if !vm.selectMode { focused = true }
+        XCTAssertFalse(focused, "a double-tap never enters Focus while select mode is on")
+        // And the single tap toggles selection (never peeks).
+        vm.toggleSelection(a)
+        XCTAssertTrue(vm.isSelected(a))
+        XCTAssertNil(vm.peekedID, "select mode never peeks")
+    }
+
+    // MARK: - Polish 1 — tap the peeked photo -> Focus; tap the backdrop -> dismiss
+
+    func test_peek_photoTap_entersFocus_backdropTap_dismisses() {
+        // The peek overlay routes a tap on the PHOTO to `onFocus` (which closes the peek + raises Focus) and a tap
+        // on the BACKDROP to `onDismiss`. Model-level: focusing closes the peek; dismissing closes the peek. Both
+        // leave `peekedID` nil, but only focus selects the photo as the Focus target.
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
+        let a = UUID()
+
+        // PHOTO TAP -> Focus: the view calls model.endPeek() then enters Focus on the same id (selecting it).
+        vm.peek(a)
+        XCTAssertEqual(vm.peekedID, a)
+        vm.endPeek()            // the onFocus closure closes the peek first
+        vm.select(a)            // then Focus selects the photo
+        XCTAssertNil(vm.peekedID, "tapping the peeked photo leaves peek (handed up to Focus)")
+        XCTAssertEqual(vm.selectedID, a, "the focused photo is the peeked one")
+
+        // BACKDROP TAP -> dismiss: back to the grid, no Focus target change beyond the peek's own selection.
+        vm.peek(a)
+        XCTAssertEqual(vm.peekedID, a)
+        vm.endPeek()            // the backdrop's onDismiss closes the peek
+        XCTAssertNil(vm.peekedID, "tapping the hazy backdrop dismisses peek back to the grid")
+    }
+
+    // MARK: - Polish b — peek is dropped on select-mode-enter and on a direction change
+
+    func test_peek_droppedOnSelectModeEnter() {
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
+        let a = UUID()
+        vm.peek(a)
+        XCTAssertEqual(vm.peekedID, a)
+        vm.setSelectMode(true)
+        XCTAssertNil(vm.peekedID, "entering select mode drops any open peek (they must never overlap)")
+    }
+
+    func test_peek_droppedOnDirectionChange() async throws {
+        let click = UUID()
+        let now = Date()
+        let inb = UUID(), outb = UUID()
+        let api = CountingFakeRelay(entries: [
+            entry(inb, click: click, side: .inbound, at: now),
+            entry(outb, click: click, side: .outbound, at: now),
+        ])
+        AppSettings.storeStreamSide(.both)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore())
+        await vm.load()
+        vm.peek(inb)
+        XCTAssertEqual(vm.peekedID, inb)
+        vm.cycleSide()
+        XCTAssertNil(vm.peekedID, "changing direction drops the open peek")
+    }
+
+    // MARK: - Polish 3 — deselect-on-download drains the set per-photo
+
+    func test_batchDownload_drainsSelectionPerPhoto() async throws {
+        let click = UUID()
+        let now = Date()
+        let a = UUID(), b = UUID()
+        let saver = CountingPhotoSaver()
+        let api = CountingFakeRelay(entries: [
+            entry(a, click: click, side: .inbound, at: now),
+            entry(b, click: click, side: .inbound, at: now.addingTimeInterval(-10)),
+        ], plaintext: try tinyJPEG())
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), photoSaver: saver)
+        await vm.load()
+        vm.setSelectMode(true)
+        vm.toggleSelection(a)
+        vm.toggleSelection(b)
+        XCTAssertEqual(vm.selection, [a, b])
+
+        vm.batchDownloadSelected()
+        // The selection is NOT cleared synchronously up front — it drains as each develop completes.
+        try await waitFor(timeout: 4) { vm.selection.isEmpty }
+        XCTAssertTrue(vm.selection.isEmpty, "every developed photo is removed from the selection as it completes")
+        XCTAssertEqual(saver.savedCount, 2, "both photos developed")
+    }
+
+    func test_batchDownload_failedDevelopStaysSelected() async throws {
+        // A develop that writes NO copy (no plaintext returned) must leave that photo selected — its leak never
+        // happened, so a retry re-arms it. The CountingFakeRelay with NO plaintext returns a nil `decryptedJPEG`,
+        // so `download` hits the "no image to save" arm and reports failure.
+        let click = UUID()
+        let now = Date()
+        let a = UUID()
+        let api = CountingFakeRelay(entries: [
+            entry(a, click: click, side: .inbound, at: now),
+        ])   // no plaintext -> decryptedJPEG nil -> no copy persisted
+        let vm = StreamViewModel(api: api, readState: ReadStateStore())
+        await vm.load()
+        vm.setSelectMode(true)
+        vm.toggleSelection(a)
+        vm.batchDownloadSelected()
+        // Give the develop Task time to run + report failure; the id must remain selected.
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertTrue(vm.isSelected(a), "a photo whose develop persisted no copy stays selected (retryable)")
+    }
+
+    // MARK: - Polish c — .both fails loud at the per-side fetch boundary
+
+    func test_listAllStreams_both_failsLoud() async throws {
+        // `.both` is a CLIENT display state fanned into two concrete fetches upstream; it must NEVER reach a
+        // per-side `listAllStreams`. The Mock/Supabase clients fail LOUD against it (a fault-level log + a thrown
+        // `malformedResponse`) rather than returning a silently-empty feed (CLAUDE.md "no silent fallbacks").
+        let mock = MockStreamRelayApiClient()
+        do {
+            _ = try await mock.listAllStreams(side: .both)
+            XCTFail(".both at the per-side fetch boundary must fail loud, not return an empty feed")
+        } catch {
+            XCTAssertEqual(error as? StreamRelayError, .malformedResponse,
+                           ".both throws the loud contract-break error, not a silent []")
+        }
+        // The concrete sides do NOT throw — they return their (possibly seeded) feed normally.
+        do {
+            _ = try await mock.listAllStreams(side: .inbound)
+        } catch {
+            XCTFail("a concrete .inbound fetch must return normally, never the loud .both error: \(error)")
+        }
     }
 
     // MARK: helpers

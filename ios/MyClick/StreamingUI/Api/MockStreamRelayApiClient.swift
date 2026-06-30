@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // MARK: - MockStreamRelayApiClient — the in-memory relay used until the backend RPCs land
 //
@@ -16,6 +17,9 @@ import Foundation
 
 @MainActor
 public final class MockStreamRelayApiClient: StreamRelayApiClient, StreamArrivalSimulating {
+
+    /// Loud diagnostic channel — used for fail-loud contract breaks (e.g. `.both` reaching a per-side fetch).
+    private static let log = Logger(subsystem: "camera.myclick", category: "stream-relay-mock")
 
     // The world.
     private(set) var clicks: [StreamClick]
@@ -197,7 +201,16 @@ public final class MockStreamRelayApiClient: StreamRelayApiClient, StreamArrival
 
     /// Aggregate convenience the view-model uses: merge every subscribed Click's page for a side
     /// (now a `StreamRelayApiClient` protocol method — the real client fans `list_stream` the same way).
+    ///
+    /// FAIL LOUD on `.both` (no silent fallbacks): `.both` is a CLIENT display state only — the model fans it
+    /// into two concrete `.inbound` / `.outbound` fetches BEFORE it ever reaches a per-side fetch, so `.both`
+    /// arriving here is a fan-out contract break, not a runtime condition. Log it loudly and throw instead of
+    /// returning an empty (silently wrong) feed.
     public func listAllStreams(side: StreamSide) async throws -> [StreamEntry] {
+        guard side != .both else {
+            Self.log.fault("listAllStreams received .both — must be fanned out upstream; no relay RPC takes .both")
+            throw StreamRelayError.malformedResponse
+        }
         var out: [StreamEntry] = []
         for c in clicks {
             let page = try await listStream(clickID: c.id, side: side, cursor: nil)

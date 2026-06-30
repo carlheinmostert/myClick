@@ -217,8 +217,14 @@ struct StreamView: View {
                             pinchStartZone = z
                             return z
                         }()
-                        switch FocusHandoff.streamPinch(factor: factor, isAtFeedFloor: isAtFeedFloor,
-                                                        startZone: zone) {
+                        // SELECT MODE never enters Focus (locked UX: select mode keeps the grid pinch zoom-RAMP but
+                        // never crosses into Focus). When select is on, force the gesture down the `.stream` arm so
+                        // the continuous column-density ramp still works (Carl confirmed: keep the ramp), but the
+                        // Feed↔Focus handoff is suppressed — a spread just clamps at the Feed floor.
+                        let routed: FocusHandoff.StreamPinchOutcome = model.selectMode
+                            ? .stream
+                            : FocusHandoff.streamPinch(factor: factor, isAtFeedFloor: isAtFeedFloor, startZone: zone)
+                        switch routed {
                         case .enterFocus:
                             Haptics.boundaryGate()   // the gate CROSSING — heavy, distinct from the rung tick
                             enterFocus()
@@ -1264,9 +1270,10 @@ private struct BigPhotoRow: View {
         }
         .contentShape(Rectangle())
         // DOUBLE-TAP first (count: 2 BEFORE count: 1) so it wins arbitration — a double-tap falls into Focus
-        // Mode. SINGLE tap: select-ON ⇒ multi-select (item 5); select-OFF ⇒ PEEK (item 4). SwiftUI resolves the
-        // higher-count tap when both are present.
-        .onTapGesture(count: 2) { onFocus(entry.id) }
+        // Mode, EXCEPT while select mode is on (locked UX: select mode never enters Focus/peek — a tap only ever
+        // toggles selection). SINGLE tap: select-ON ⇒ multi-select (item 5); select-OFF ⇒ PEEK (item 4). SwiftUI
+        // resolves the higher-count tap when both are present.
+        .onTapGesture(count: 2) { if !model.selectMode { onFocus(entry.id) } }
         .onTapGesture { model.selectMode ? model.toggleSelection(entry.id) : onPeek(entry.id) }
         .onAppear {
             // Decrypt this photo for DISPLAY (lazy, on-appear) so the row shows the real image instead of the
@@ -1449,9 +1456,10 @@ private struct ClusterBlock: View {
             }
         }
         .contentShape(Rectangle())
-        // DOUBLE-TAP (count: 2 first) falls into Focus Mode on this photo. SINGLE tap: select-ON ⇒ multi-select
-        // (item 5); select-OFF ⇒ PEEK (item 4). The double-tap stays the Focus path either way.
-        .onTapGesture(count: 2) { onFocus(p.id) }
+        // DOUBLE-TAP (count: 2 first) falls into Focus Mode on this photo, EXCEPT while select mode is on (locked
+        // UX: select mode never enters Focus/peek). SINGLE tap: select-ON ⇒ multi-select (item 5); select-OFF ⇒
+        // PEEK (item 4).
+        .onTapGesture(count: 2) { if !model.selectMode { onFocus(p.id) } }
         .onTapGesture { model.selectMode ? model.toggleSelection(p.id) : onPeek(p.id) }
     }
 
@@ -1488,6 +1496,10 @@ private struct StreamPeekOverlay: View {
     @State private var lastBrowse: FocusBrowse.BrowseDirection = .older
     /// Guards the one-shot per-drag browse so one long swipe doesn't page several photos.
     @State private var browsedThisDrag = false
+    /// Guards the one-shot per-pinch hand-off to Focus (cleanup a — mirrors `browsedThisDrag`). `MagnificationGesture`
+    /// fires `.onChanged` every tick a spread is held; without this latch `onFocus` would fire on EVERY tick past the
+    /// 1.04 threshold for the whole gesture, not once. Set true on the first crossing, reset on gesture end.
+    @State private var focusedThisPinch = false
 
     var body: some View {
         ZStack {
@@ -1506,10 +1518,17 @@ private struct StreamPeekOverlay: View {
                 .transition(slide)
                 .padding(.horizontal, 16)
         }
-        // PINCH-into-peek hands UP to Focus (item 4: tap = peek, double-tap/pinch = focus). Any spread enters.
+        // PINCH-into-peek hands UP to Focus (item 4: tap = peek, pinch = focus). Any spread enters. ONE-SHOT
+        // (cleanup a): `onFocus` fires ONCE per pinch gesture via the `focusedThisPinch` latch (mirroring the
+        // `browsedThisDrag` one-shot in the browse path) — not on every `.onChanged` tick the spread is held.
         .simultaneousGesture(
             MagnificationGesture()
-                .onChanged { value in if value > 1.04 { onFocus(liveID) } }
+                .onChanged { value in
+                    guard !focusedThisPinch, value > 1.04 else { return }
+                    focusedThisPinch = true
+                    onFocus(liveID)
+                }
+                .onEnded { _ in focusedThisPinch = false }
         )
         // VERTICAL SWIPE flips through the grid, staying in peek. Reuses the FocusBrowse gate + neighbour walk.
         .simultaneousGesture(
@@ -1534,7 +1553,9 @@ private struct StreamPeekOverlay: View {
 
     /// The 1-up peeked photo: the decrypted image (or the encrypted placeholder), the heart (favourite works),
     /// and the source-Click + live ViewTime labels — the same readouts the feed row carries, in a tap-to-focus
-    /// surface. A DOUBLE-TAP hands up to Focus (higher priority than the backdrop's single-tap dismiss).
+    /// surface. A SINGLE tap ON THE PHOTO hands up to Focus (the progressive zoom: grid-tap -> peek, peek-photo-tap
+    /// -> Focus, backdrop-tap -> grid). It wins over the backdrop's single-tap dismiss because the photo sits ABOVE
+    /// the backdrop in the ZStack and a `contentShape(Rectangle())` makes the whole photo frame hit-test the tap.
     private var peekPhoto: some View {
         let id = liveID
         return ZStack(alignment: .topTrailing) {
@@ -1560,8 +1581,11 @@ private struct StreamPeekOverlay: View {
             .accessibilityIdentifier("stream-peek-heart")
         }
         .contentShape(Rectangle())
-        // DOUBLE-TAP -> Focus (count: 2 wins arbitration over the single-tap backdrop dismiss underneath).
-        .onTapGesture(count: 2) { onFocus(id) }
+        // SINGLE TAP ON THE PHOTO -> Focus (locked UX: peek-photo-tap enters Focus on this photo). The photo sits
+        // above the backdrop, so this tap is consumed here and never falls through to the backdrop's dismiss. The
+        // old double-tap-from-peek path is removed — it fought this single-tap (a single tap would arm a pending
+        // double-tap and delay Focus); the grid-level double-tap -> Focus shortcut stays for entering from the grid.
+        .onTapGesture { onFocus(id) }
     }
 
     /// The item-13 asymmetric slide: on a browse to OLDER the current photo exits the TOP and the next enters

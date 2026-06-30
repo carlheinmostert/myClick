@@ -418,6 +418,14 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     }
 
     public func listAllStreams(side: StreamSide) async throws -> [StreamEntry] {
+        // FAIL LOUD on `.both` (no silent fallbacks): `.both` is a CLIENT display state only — the model fans it
+        // into two concrete `.inbound` / `.outbound` fetches BEFORE this per-side fetch, and no relay RPC takes
+        // `.both`. `.both` reaching here is a fan-out contract break, so log it loudly and throw rather than
+        // return a silently-empty (wrong) feed.
+        guard side != .both else {
+            Self.log.fault("listAllStreams received .both — must be fanned out upstream; no relay RPC takes .both")
+            throw StreamRelayError.malformedResponse
+        }
         var out: [StreamEntry] = []
         for c in clickWorld {
             if let page = try? await listStream(clickID: c.id, side: side, cursor: nil) {

@@ -117,6 +117,10 @@ final class StreamViewModel: ObservableObject {
         didSet {
             guard oldValue != selectMode else { return }
             if !selectMode { selection.removeAll() }
+            // COHERENCE (polish b): select mode and an open peek must never overlap (a tap means "select", not
+            // "the peeked photo"). Entering select mode drops any open peek; the view observes `peekedID` and
+            // animates the overlay out. Nilling directly (not via `endPeek()`) keeps this a pure state mutation.
+            if selectMode { peekedID = nil }
         }
     }
 
@@ -795,6 +799,11 @@ final class StreamViewModel: ObservableObject {
     func cycleSide() {
         side = side.nextInCycle
         selectedID = nil
+        // COHERENCE (polish b): changing direction drops any open peek — the peeked photo may not even be on the
+        // new side, so a lingering overlay over a photo the new side filters out is incoherent. The reload the
+        // `side` didSet kicks would catch a now-absent peek anyway, but nil it eagerly so the overlay drops at the
+        // tap, not a reload tick later.
+        peekedID = nil
     }
 
     // MARK: Multi-selection (item 5 — batch select)
@@ -966,18 +975,31 @@ final class StreamViewModel: ObservableObject {
     /// arm-confirms ("Save N photos to your library?") BEFORE calling this (same arm-confirm gate as the
     /// single-photo Download). Each photo runs the SAME per-photo `download` path (fetch -> decrypt ->
     /// provenance-stamped Photos write -> mark downloaded), so the per-recipient stamp + the fail-loud posture
-    /// are identical. Clears the multi-selection once the batch is dispatched.
+    /// are identical.
+    ///
+    /// DESELECT-ON-DOWNLOAD (polish 3) — the selection is NOT cleared synchronously up front. Each id is removed
+    /// from `selection` as THAT photo's develop COMPLETES, so the lit/checked affordances visibly DRAIN as the
+    /// batch progresses (the selection set IS the progress feedback). A photo whose develop fails stays selected
+    /// (its leak never happened), so a retry re-arms only the still-pending photos.
     func batchDownloadSelected() {
         let ids = visible.map(\.id).filter { selection.contains($0) }   // stable newest-first order
         guard !ids.isEmpty else { return }
-        for id in ids { download(id) }
-        clearSelection()
+        for id in ids {
+            download(id) { [weak self] succeeded in
+                guard succeeded else { return }   // a failed develop stays selected (no leak, retryable)
+                self?.selection.remove(id)
+            }
+        }
     }
 
     /// The count the batch-confirm hint states ("Save N photos…") — the in-selection photos still visible.
     var batchDownloadCount: Int { visible.reduce(0) { $0 + (selection.contains($1.id) ? 1 : 0) } }
 
-    func download(_ id: BlobID) {
+    /// Develop one photo to Apple Photos (the leak-boundary act). `onComplete` (when supplied — the batch path)
+    /// fires on the main actor with `true` iff a copy was actually written to the library, `false` on any
+    /// failure (no plaintext, undecryptable blob, Photos-write error, lapsed entitlement). The batch uses it for
+    /// deselect-on-download progress; the single-photo call site passes nil.
+    func download(_ id: BlobID, onComplete: (@MainActor (Bool) -> Void)? = nil) {
         Task {
             do {
                 let ref = try await api.fetchStreamBlobCiphertext(blobID: id)
@@ -990,6 +1012,7 @@ final class StreamViewModel: ObservableObject {
                           ? "Fetched encrypted bytes — no plaintext returned (stub / missing object)"
                           : "Fetched — no image to save")
                     Haptics.cutTear()
+                    onComplete?(false)   // no copy persisted — stays selected, retryable
                     return
                 }
                 decryptedImages[id] = img
@@ -1012,14 +1035,17 @@ final class StreamViewModel: ObservableObject {
                 if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].downloaded = true }
                 flash("Saved to your Photos")
                 Haptics.keepLanded()
+                onComplete?(true)   // a copy landed in Photos — drain this id from the selection
             } catch StreamRelayError.noEntitlement {
                 flash("Subscribe to download — you can only see a waiting count")
                 Haptics.cutTear()
+                onComplete?(false)
             } catch {
                 // Fail-CLOSED + LOUD: an undecryptable blob OR a Photos-write failure — explicit, never a
                 // silent or LYING "saved". Not marked downloaded (no copy persisted).
                 flash("Download failed — \(describeDownloadError(error))")
                 Haptics.cutTear()
+                onComplete?(false)
             }
         }
     }

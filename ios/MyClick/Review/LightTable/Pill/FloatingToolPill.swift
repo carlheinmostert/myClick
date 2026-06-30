@@ -247,8 +247,8 @@ struct FloatingToolPill: View {
         if streamChrome != nil {
             let streamChips: CGFloat = 3                     // direction, select, heart-filter — each chip-sized
             let chipsW = streamChips * toggleChip
-            // One `barSpacing` between each adjacent child: the 3 chips + the tool button => 4 children.
-            let interChildSpacing = (streamChips + 1 - 1) * barSpacing
+            // One `barSpacing` between each adjacent child: the 3 chips + the tool button => 4 children, so 3 gaps.
+            let interChildSpacing = streamChips * barSpacing
             let capsuleW = hPad + chipsW + interChildSpacing + toolButtonSize + cornerTuck
             return CGSize(width: capsuleW + gripGap + gripReach, height: barHeight)
         }
