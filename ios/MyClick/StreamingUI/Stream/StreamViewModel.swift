@@ -456,10 +456,13 @@ final class StreamViewModel: ObservableObject {
     func spineMarkWeights(feedWidth: CGFloat) -> [CGFloat] {
         spineMarks.map { mark in
             if let h = blockHeights[mark.id], h > 0 { return h }
+            // Pre-measurement fallback reads the SAME CONTINUOUS rung position (Item 3) the rendered
+            // `ClusterBlock` cell + column count use, so the spine estimate tracks the live photo size across
+            // the whole pinch — not the snapped rung, which would drift the marks from the blocks mid-gesture.
             return StreamLayoutEstimate.blockHeight(memberCount: mark.memberCount,
                                                     feedWidth: feedWidth,
                                                     isFeedLevel: isFeedLevel,
-                                                    rung: visibleRung)
+                                                    rungPosition: visibleRungPosition)
         }
     }
 
@@ -738,9 +741,20 @@ final class StreamViewModel: ObservableObject {
 
     // MARK: Zoom — the CONTINUOUS scale + the friendly-unit ladder (Item 6)
 
-    /// The visible ladder RUNG for the current continuous scale (0 = Feed). Drives the rendered granularity,
-    /// the spine, and the area split. The scale stays continuous; THIS is the snapped rung the feed shows.
+    /// The visible ladder RUNG for the current continuous scale (0 = Feed). Drives the TIME-GROUPING granularity
+    /// (`clusters()` / `bucketSeconds`), the spine marks, and the area split — the grouping snaps to a whole
+    /// rung (with `round()` hysteresis) so buckets re-grain cleanly. The scale stays continuous; THIS is the
+    /// snapped rung the buckets render at.
     var visibleRung: Int { StreamZoomScale.visibleRung(forScale: zoomScale) }
+
+    /// The CONTINUOUS rung POSITION for the current scale (Item 3 — the single size axis). Unlike `visibleRung`
+    /// (which rounds to a whole rung for the time-grouping), this is the smooth Double position the PHOTO SIZE
+    /// rides: the rendered `ClusterBlock` cell, its column count, and the spine's pre-measure height estimate all
+    /// read THIS so the photos grow / shrink continuously across the whole pinch with no per-rung size cliff,
+    /// while the grouping period coarsens at the rung the same axis snaps to. Big photos (low position, toward
+    /// the Feed floor) ⇄ fine minute buckets; small photos (high position) ⇄ coarse hour/day/week buckets —
+    /// size and grouping move together off this one value.
+    var visibleRungPosition: CGFloat { StreamZoomScale.rungPosition(forScale: zoomScale) }
 
     /// Seconds per visible time bucket (0 = the Feed/per-photo level). Read off the continuous scale via the
     /// ladder — the single rendering-time granularity. Replaces the old `zoom.bucketSeconds`.

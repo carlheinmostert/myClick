@@ -9,12 +9,25 @@ import Foundation
 // just scrolled into existence), so the spine is never wildly wrong before measurement lands.
 //
 // The estimate mirrors `ClusterBlock`'s layout exactly: an eager grid of square thumbs whose edge is the
-// rung-scaled `cellSize(forRung:)` (~76pt at the finest non-Feed rung, shrinking toward ~48pt at the coarsest
-// — the zoom-shrink feature), `cellSpacing` apart, wrapping ~`columns` per row, above which sits a one-line
-// header. A taller bucket is taller because it wraps into MORE ROWS — NOT linearly in photo count (the bug the
-// must-fix corrects: 14 photos at ~4 columns is 4 rows ≈ 3.5× a one-photo block, not 14×). As you zoom OUT the
-// cell shrinks so more thumbs fit per page; the estimate reads the SAME per-rung cell as the rendered grid so
-// the spine marks and blocks never desync (which reintroduces the clip / mis-size bugs).
+// scale-driven `cellSize(forRungPosition:)` (~76pt at the finest grid position, shrinking toward ~48pt at the
+// coarsest — the small end of the size ramp), `cellSpacing` apart, wrapping ~`columns` per row, above which
+// sits a one-line header. A taller bucket is taller because it wraps into MORE ROWS — NOT linearly in photo
+// count (the bug the must-fix corrects: 14 photos at ~4 columns is 4 rows ≈ 3.5× a one-photo block, not 14×).
+// As you zoom OUT the cell shrinks so more thumbs fit per page; the estimate reads the SAME cell as the
+// rendered grid so the spine marks and blocks never desync (which reintroduces the clip / mis-size bugs).
+//
+// SINGLE CONTINUOUS RAMP (Item 3 — Feed = 1-up): the cell edge is now a CONTINUOUS function of the pinch's
+// `rungPosition` (the Double position into `BucketLadder`, 0.0 at the Feed floor), NOT the discrete rung. So a
+// pinch grows / shrinks the photos smoothly the whole gesture instead of jumping a fixed size at each rung
+// crossing. The ramp runs continuously from the ~48pt floor (coarsest), up through ~76pt (the finest grid
+// position, rung 1), and on UP toward ~feed-width as the position falls below 1 toward the Feed floor — so
+// 1-up (one photo per column) is simply the natural bottom of the size ramp, not a separate mode reached over
+// a cliff. `columns(feedWidth:rungPosition:)` and `blockHeight(...rungPosition:)` read that SAME continuous
+// cell, so the column count climbs smoothly toward 1 (Feed) and falls toward many as the photos shrink, with
+// the spine estimate and the rendered grid agreeing 1:1 at EVERY point on the ramp (not just at the rungs).
+// The discrete `cellSize(forRung:)` / `columns(feedWidth:rung:)` / `blockHeight(...rung:)` survive as thin
+// wrappers (the continuous function at an integer position) so the integer-rung endpoints (76 / 48) are
+// byte-identical and the discrete callers / tests still resolve.
 enum StreamLayoutEstimate {
 
     /// The `ClusterBlock` grid cell edge (points) at the FINEST non-Feed rung — kept in lock-step with
@@ -29,27 +42,53 @@ enum StreamLayoutEstimate {
     /// The `ClusterBlock` grid inter-cell spacing — kept in lock-step with `ClusterBlock.cellSpacing`.
     static let cellSpacing: CGFloat = 5
 
-    /// The per-rung grid cell edge (points) — the zoom-shrink curve. The single source of truth for how big a
-    /// `ClusterBlock` thumb is at a given visible rung, read IDENTICALLY by the rendered grid (`ClusterBlock`)
-    /// and the spine's pre-measurement estimate (`columns` / `blockHeight`) so the spine marks and blocks stay
-    /// 1:1 — desyncing them reintroduces the clip / mis-size bugs.
+    /// The CONTINUOUS grid cell edge (points) for a continuous `rungPosition` (the Double position into
+    /// `BucketLadder`, 0.0 at the Feed floor) — the single source of truth for how big a `ClusterBlock` thumb is
+    /// at the current pinch scale, read IDENTICALLY by the rendered grid (`ClusterBlock`) and the spine's
+    /// pre-measurement estimate (`columns` / `blockHeight`) so the spine marks and blocks stay 1:1 — desyncing
+    /// them reintroduces the clip / mis-size bugs.
     ///
-    /// CURVE: a LINEAR interpolation from `cell` (~76pt) at the finest non-Feed rung (rung 1) DOWN to `minCell`
-    /// (~48pt) at the coarsest rung (`BucketLadder.count - 1`). Because the coarsest reachable rung lands
-    /// EXACTLY on `minCell` by construction, the floor IS the zoom-out limit — no rung yields a cell below it.
-    /// Monotonically non-increasing in the rung index. Feed (rung 0) renders big photos, not this grid, so the
-    /// value there is immaterial; we return `cell` for it. Clamped to `[minCell, cell]` defensively so the
-    /// floor holds even if the ladder is re-tuned.
-    static func cellSize(forRung rung: Int) -> CGFloat {
-        // The finest grid rung is 1 (rung 0 is Feed / big photos); the coarsest is the last ladder index.
-        let finest = 1
-        let coarsest = max(finest, BucketLadder.count - 1)
-        let r = max(finest, min(coarsest, rung))
-        let span = CGFloat(coarsest - finest)
-        guard span > 0 else { return cell }                 // single grid rung ⇒ no interpolation
-        let t = CGFloat(r - finest) / span                  // 0 at finest, 1 at coarsest
+    /// THE SIZE RAMP (Item 3): one continuous curve over the whole pinch, no per-rung cliff. Two segments meet
+    /// smoothly at the finest grid position (pos == 1, the ~76pt contact-sheet cell):
+    ///   - pos >= 1 (the GRID zone): LINEAR from `cell` (~76pt) at pos 1 DOWN to `minCell` (~48pt) at the
+    ///     coarsest position (`BucketLadder.count - 1`). The coarsest reachable position lands EXACTLY on
+    ///     `minCell`, so the floor IS the zoom-out limit — no position yields a cell below it. Identical to the
+    ///     old per-rung curve at integer positions.
+    ///   - pos in [0, 1) (the FEED APPROACH): the cell GROWS from `cell` (~76pt at pos 1) UP toward `feedWidth`
+    ///     (one photo filling the column = 1-up) as pos → 0. So the ramp continues smoothly PAST the finest
+    ///     grid cell up to feed-width 1-up — that bottom of the ramp simply IS the Feed view. Linear in pos so
+    ///     the photos grow steadily as you keep spreading toward Feed; clamped so it never exceeds `feedWidth`.
+    /// Monotonically non-increasing as the position coarsens. `feedWidth <= 0` (degenerate) falls back to the
+    /// grid-zone curve. Clamped to `[minCell, max(cell, feedWidth)]` defensively so the floor + the 1-up ceiling
+    /// hold even if the ladder is re-tuned.
+    static func cellSize(forRungPosition pos: CGFloat, feedWidth: CGFloat = 0) -> CGFloat {
+        // The finest GRID position is 1 (position 0 is the Feed floor / 1-up); the coarsest is the last index.
+        let finest: CGFloat = 1
+        let coarsest = max(finest, CGFloat(BucketLadder.count - 1))
+        if pos < finest {
+            // FEED-APPROACH segment (pos in [0,1)): grow from the ~76pt finest grid cell up toward feed-width as
+            // the position falls toward the Feed floor. Needs a real `feedWidth` ceiling; without one (a pure
+            // geometry caller that didn't supply a width) hold at the finest grid cell so we never under/over-shoot.
+            guard feedWidth > cell else { return cell }
+            let p = max(0, pos)                              // 0 at the Feed floor, 1 at the finest grid cell
+            let size = feedWidth - (feedWidth - cell) * p    // feedWidth at p=0 (1-up) → cell at p=1
+            return max(cell, min(feedWidth, size))
+        }
+        // GRID segment (pos >= 1): the ~76pt → ~48pt shrink as the position coarsens.
+        let p = min(coarsest, pos)
+        let span = coarsest - finest
+        guard span > 0 else { return cell }                 // single grid position ⇒ no interpolation
+        let t = (p - finest) / span                         // 0 at finest, 1 at coarsest
         let size = cell - (cell - minCell) * t
         return max(minCell, min(cell, size))
+    }
+
+    /// The per-rung grid cell edge (points) — the DISCRETE wrapper over the continuous ramp, evaluated at the
+    /// integer rung position. Kept so the discrete callers + the spine-estimate tests still resolve and the
+    /// integer-rung endpoints (76pt at rung 1, 48pt at the coarsest) stay byte-identical. Feed (rung 0) renders
+    /// big photos, not this grid, so the value there is immaterial; the curve returns `cell` for it.
+    static func cellSize(forRung rung: Int) -> CGFloat {
+        cellSize(forRungPosition: CGFloat(rung))
     }
     /// The bucket header's rendered height (a ~10.5pt semibold line) plus the VStack spacing to the grid.
     static let headerHeight: CGFloat = 14
@@ -59,30 +98,50 @@ enum StreamLayoutEstimate {
     /// immaterial, but a sane default keeps the math non-degenerate before measurement.
     static let feedRowHeight: CGFloat = 320
 
-    /// How many columns the EAGER grid fits across `feedWidth` AT A GIVEN RUNG. SwiftUI / `ClusterBlock` fit
-    /// `floor((width + spacing) / (cell + spacing))` columns, floored at 1, where `cell` is the rung-scaled
-    /// size — so as the cell shrinks at coarser rungs MORE columns fit per row (the point of zoom-shrink). A
-    /// non-positive width falls back to 1 column (degenerate, but never a divide-by-zero or 0 columns).
-    static func columns(feedWidth: CGFloat, rung: Int) -> Int {
+    /// How many columns the EAGER grid fits across `feedWidth` for a CONTINUOUS `rungPosition` (Item 3 — the
+    /// single size axis). SwiftUI / `ClusterBlock` fit `floor((width + spacing) / (cell + spacing))` columns,
+    /// floored at 1, where `cell` is the CONTINUOUS `cellSize(forRungPosition:feedWidth:)` — so as the photos
+    /// shrink smoothly toward the coarse end MORE columns fit per row, and as they grow toward 1-up FEWER do,
+    /// with no per-rung cliff. `feedWidth` is also the 1-up ceiling the cell grows to as the position nears the
+    /// Feed floor (so at the very bottom the column count is exactly 1 = Feed). A non-positive width falls back
+    /// to 1 column (degenerate, but never a divide-by-zero or 0 columns).
+    static func columns(feedWidth: CGFloat, rungPosition pos: CGFloat) -> Int {
         guard feedWidth > 0 else { return 1 }
-        let c = cellSize(forRung: rung)
+        let c = cellSize(forRungPosition: pos, feedWidth: feedWidth)
         let n = Int(((feedWidth + cellSpacing) / (c + cellSpacing)).rounded(.down))
         return max(1, n)
     }
 
-    /// Estimate one block's rendered height in points AT A GIVEN RUNG. A FEED-level block is one big photo row.
-    /// A ZOOMED-OUT block is a header above a wrapped grid: `ceil(memberCount / columns)` rows of rung-scaled
-    /// `cellSize`-tall thumbs, `cellSpacing` between rows. Reads the SAME `cellSize(forRung:)` and `columns`
-    /// the rendered `ClusterBlock` uses, so the spine's pre-measurement fallback matches the rendered block at
-    /// every zoom level (must-fix 3 — spine ⇄ block lock-step; desyncing them reintroduces the clip bugs).
-    static func blockHeight(memberCount: Int, feedWidth: CGFloat, isFeedLevel: Bool, rung: Int) -> CGFloat {
+    /// The DISCRETE column wrapper — evaluated at an integer rung position. Kept so the discrete callers + the
+    /// column tests still resolve; byte-identical to the old per-rung column count at integer rungs (where the
+    /// continuous cell equals the per-rung cell). No `feedWidth` ceiling is supplied, so a finer-than-grid
+    /// position holds at the ~76pt cell — the grid call sites always pass a real rung >= 1.
+    static func columns(feedWidth: CGFloat, rung: Int) -> Int {
+        columns(feedWidth: feedWidth, rungPosition: CGFloat(rung))
+    }
+
+    /// Estimate one block's rendered height in points for a CONTINUOUS `rungPosition` (Item 3). A FEED-level
+    /// block is one big photo row. A ZOOMED-OUT block is a header above a wrapped grid: `ceil(memberCount /
+    /// columns)` rows of continuously-scaled `cellSize`-tall thumbs, `cellSpacing` between rows. Reads the SAME
+    /// continuous `cellSize(forRungPosition:feedWidth:)` and `columns(feedWidth:rungPosition:)` the rendered
+    /// `ClusterBlock` uses, so the spine's pre-measurement fallback matches the rendered block at every point on
+    /// the pinch ramp (must-fix 3 — spine ⇄ block lock-step; desyncing them reintroduces the clip bugs).
+    static func blockHeight(memberCount: Int, feedWidth: CGFloat, isFeedLevel: Bool,
+                            rungPosition pos: CGFloat) -> CGFloat {
         if isFeedLevel { return feedRowHeight }
-        let cellEdge = cellSize(forRung: rung)
-        let cols = columns(feedWidth: feedWidth, rung: rung)
+        let cellEdge = cellSize(forRungPosition: pos, feedWidth: feedWidth)
+        let cols = columns(feedWidth: feedWidth, rungPosition: pos)
         let count = max(1, memberCount)
         let rows = Int((Double(count) / Double(cols)).rounded(.up))
         let safeRows = max(1, rows)
         let gridHeight = CGFloat(safeRows) * cellEdge + CGFloat(safeRows - 1) * cellSpacing
         return headerHeight + headerToGridSpacing + gridHeight
+    }
+
+    /// The DISCRETE block-height wrapper — evaluated at an integer rung position. Kept so the discrete callers +
+    /// the spine-estimate tests still resolve; byte-identical to the old per-rung estimate at integer rungs.
+    static func blockHeight(memberCount: Int, feedWidth: CGFloat, isFeedLevel: Bool, rung: Int) -> CGFloat {
+        blockHeight(memberCount: memberCount, feedWidth: feedWidth, isFeedLevel: isFeedLevel,
+                    rungPosition: CGFloat(rung))
     }
 }

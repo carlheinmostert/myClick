@@ -140,4 +140,76 @@ final class StreamZoomShrinkTests: XCTestCase {
                                                       rung: BucketLadder.count - 1)
         XCTAssertLessThan(coarse, fine, "the same bucket wraps shorter at a coarser rung (smaller cells, more columns)")
     }
+
+    // MARK: The CONTINUOUS single-axis ramp (Item 3 — Feed = 1-up, no per-rung cliff)
+
+    func test_continuousCell_matchesTheDiscreteWrapperAtIntegerPositions() {
+        // The discrete `cellSize(forRung:)` is just the continuous curve at an integer position — so the
+        // integer-rung endpoints (76 / 48) and every grid rung between stay byte-identical. Proves the discrete
+        // callers/tests are unaffected by the continuous rewrite.
+        for r in 0..<BucketLadder.count {
+            XCTAssertEqual(StreamLayoutEstimate.cellSize(forRungPosition: CGFloat(r)),
+                           StreamLayoutEstimate.cellSize(forRung: r), accuracy: 1e-9,
+                           "the continuous curve at integer position \(r) equals the discrete per-rung cell")
+        }
+    }
+
+    func test_continuousCell_growsSmoothlyTowardFeedWidthAsPositionApproachesTheFeedFloor() {
+        // THE FEED APPROACH (Item 3): below the finest grid position (1) the cell GROWS continuously toward
+        // `feedWidth` (1-up) as the position falls to the Feed floor (0). At pos 0 it is exactly feed-width (one
+        // photo per column = Feed); at pos 1 it is the ~76pt grid cell; in between it interpolates with no cliff.
+        let feedWidth: CGFloat = 327
+        let atFloor = StreamLayoutEstimate.cellSize(forRungPosition: 0, feedWidth: feedWidth)
+        let atGrid = StreamLayoutEstimate.cellSize(forRungPosition: 1, feedWidth: feedWidth)
+        let mid = StreamLayoutEstimate.cellSize(forRungPosition: 0.5, feedWidth: feedWidth)
+        XCTAssertEqual(atFloor, feedWidth, accuracy: 1e-6, "pos 0 = feed-width 1-up (the Feed view IS the ramp's bottom)")
+        XCTAssertEqual(atGrid, StreamLayoutEstimate.cell, accuracy: 1e-6, "pos 1 = the ~76pt finest grid cell")
+        XCTAssertGreaterThan(mid, atGrid, "a feed-approach position grows the cell ABOVE the grid cell")
+        XCTAssertLessThan(mid, atFloor, "but stays BELOW feed-width until it reaches the floor — a smooth ramp, no cliff")
+    }
+
+    func test_continuousCell_isMonotonicAcrossTheWholeRamp_noCliff() {
+        // Walk the ENTIRE continuous position range (Feed floor 0 → coarsest) in fine steps: the cell only ever
+        // shrinks (or holds) as the position coarsens — never a jump UP, never a discontinuity. This is the
+        // single-axis "no cliff" guarantee the size ramp must hold across the whole pinch, not just at rungs.
+        let feedWidth: CGFloat = 327
+        let coarsest = CGFloat(BucketLadder.count - 1)
+        var last = StreamLayoutEstimate.cellSize(forRungPosition: 0, feedWidth: feedWidth)
+        var pos: CGFloat = 0.02
+        while pos <= coarsest {
+            let c = StreamLayoutEstimate.cellSize(forRungPosition: pos, feedWidth: feedWidth)
+            XCTAssertLessThanOrEqual(c, last + 1e-6, "position \(pos): the continuous cell jumped UP — a cliff")
+            last = c
+            pos += 0.02
+        }
+    }
+
+    func test_continuousColumns_climbToOneUpAtTheFeedFloor_andGrowAsPhotosShrink() {
+        // Columns ride the SAME continuous cell: at the Feed floor (pos 0) the cell is feed-width ⇒ exactly ONE
+        // column (1-up = Feed); at the finest grid (pos 1) the ~76pt cell yields several; at the coarse end many.
+        // So the column count climbs smoothly 1 → 2 → 3 → … as you pinch out, with 1-up the natural bottom.
+        let width: CGFloat = 327
+        let atFloor = StreamLayoutEstimate.columns(feedWidth: width, rungPosition: 0)
+        let atGrid = StreamLayoutEstimate.columns(feedWidth: width, rungPosition: 1)
+        let coarse = StreamLayoutEstimate.columns(feedWidth: width, rungPosition: CGFloat(BucketLadder.count - 1))
+        XCTAssertEqual(atFloor, 1, "the Feed floor is exactly 1-up (one photo fills the column)")
+        XCTAssertGreaterThanOrEqual(atGrid, 4, "the ~76pt finest grid fits several columns")
+        XCTAssertGreaterThan(coarse, atGrid, "the shrunk coarse-end cells fit even more columns")
+    }
+
+    func test_continuousColumns_neverDecreaseAsPositionCoarsens() {
+        // The column count is monotonically NON-DECREASING from the Feed floor outward — a coarsening pinch can
+        // only add columns (smaller photos), never drop one. The integer steps are the only "jumps", and they
+        // are the natural contact-sheet reflow, not a size cliff (the cell underneath moves continuously).
+        let width: CGFloat = 327
+        let coarsest = CGFloat(BucketLadder.count - 1)
+        var last = StreamLayoutEstimate.columns(feedWidth: width, rungPosition: 0)
+        var pos: CGFloat = 0.05
+        while pos <= coarsest {
+            let n = StreamLayoutEstimate.columns(feedWidth: width, rungPosition: pos)
+            XCTAssertGreaterThanOrEqual(n, last, "position \(pos): columns decreased while coarsening")
+            last = n
+            pos += 0.05
+        }
+    }
 }

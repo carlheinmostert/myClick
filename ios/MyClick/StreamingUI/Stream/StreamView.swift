@@ -974,7 +974,7 @@ struct StreamView: View {
                 .frame(minHeight: StreamLayoutEstimate.blockHeight(memberCount: cluster.entries.count,
                                                                    feedWidth: gridContentWidth,
                                                                    isFeedLevel: false,
-                                                                   rung: model.visibleRung),
+                                                                   rungPosition: model.visibleRungPosition),
                        alignment: .top)
                 // SCRUB-TO-SCROLL ANCHOR + STALE-VIEW FIX (build 1023). The block carries a `scrollTo` anchor
                 // AND its SwiftUI identity as one COMPOSITE id (`clusterScrollID` = key + head + count). It must
@@ -1262,18 +1262,25 @@ private struct ClusterBlock: View {
     /// DOUBLE-TAP a thumbnail in a zoomed-out bucket to fall straight into Focus Mode on that photo.
     var onFocus: (BlobID) -> Void = { _ in }
 
-    /// The grid cell size — SCALES with the visible zoom rung (zoom-shrink): ~76pt at the finest non-Feed rung,
-    /// interpolating DOWN to the ~48pt floor at the coarsest rung so more thumbs fit per page as you zoom out.
-    /// Read from `StreamLayoutEstimate.cellSize(forRung:)` — the SINGLE source of truth shared with the spine's
-    /// height estimate, so the rendered grid and the spine marks agree 1:1 (desyncing reintroduces clip bugs).
-    private var cell: CGFloat { StreamLayoutEstimate.cellSize(forRung: model.visibleRung) }
+    /// The grid cell size — rides the CONTINUOUS pinch position (Item 3 — the single size axis), NOT the snapped
+    /// rung, so the photos grow / shrink SMOOTHLY across the whole pinch with no per-rung cliff: ~76pt at the
+    /// finest grid position, interpolating DOWN to the ~48pt floor toward the coarse end (more thumbs per page)
+    /// and UP toward `feedWidth` (1-up = Feed) as the position nears the Feed floor. Read from
+    /// `StreamLayoutEstimate.cellSize(forRungPosition:feedWidth:)` — the SINGLE source of truth shared with the
+    /// spine's height estimate, so the rendered grid and the spine marks agree 1:1 (desyncing reintroduces the
+    /// clip bugs). `model.zoomScale` is `@Published`, so this re-evaluates on every pinch tick, not just at a
+    /// rung crossing.
+    private var cell: CGFloat {
+        StreamLayoutEstimate.cellSize(forRungPosition: model.visibleRungPosition, feedWidth: feedWidth)
+    }
     private let cellSpacing: CGFloat = StreamLayoutEstimate.cellSpacing
 
     /// The EAGER column count: `floor((width + spacing)/(cell + spacing))`, floored at 1. IDENTICAL to
-    /// `StreamLayoutEstimate.columns(feedWidth:rung:)` so the spine's mark-height estimate and the rendered grid
-    /// agree 1:1 on columns → rows → height — at EVERY zoom rung (the cell shrinks, more columns fit).
+    /// `StreamLayoutEstimate.columns(feedWidth:rungPosition:)` so the spine's mark-height estimate and the
+    /// rendered grid agree 1:1 on columns → rows → height — at EVERY point on the continuous pinch ramp (the
+    /// cell shrinks, more columns fit; it grows toward 1-up, fewer fit).
     private var cols: Int {
-        StreamLayoutEstimate.columns(feedWidth: feedWidth, rung: model.visibleRung)
+        StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: model.visibleRungPosition)
     }
 
     /// The entries chunked into rows of `cols` — the eager grid's rows. Every photo is in exactly one row, so
