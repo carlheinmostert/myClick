@@ -978,9 +978,13 @@ final class CameraSession: NSObject {
         // landscape-preserving (`captureOrientation` below), so changing the preview here does NOT affect
         // saved photos.
         case .landscapeLeft:
-            return front ? .downMirrored : .down
+            // FRONT landscape fix: the front returns were 180deg off (selfie preview upside-down in landscape).
+            // Front is the horizontal mirror of the device-confirmed front CAPTURE, so landscapeLeft -> .upMirrored
+            // (mirror of the rear .down stays unchanged). DEVICE-VERIFIED BINARY: if exactly one landscape now
+            // shows an upside-down selfie preview, the front up/down sense is the thing to swap.
+            return front ? .upMirrored : .down
         case .landscapeRight:
-            return front ? .upMirrored : .up
+            return front ? .downMirrored : .up
         // Upside-down is not an allowed UI orientation; unknown -> safe portrait fallback.
         case .portraitUpsideDown:
             return front ? .rightMirrored : .left

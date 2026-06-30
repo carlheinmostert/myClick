@@ -60,15 +60,18 @@ final class CameraOrientationPipelineTests: XCTestCase {
         XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .down)
     }
 
-    func test_pipeline_preview_front_isMirroredCounterpartOfRear_inEveryHeldOrientation() {
-        // The preview front value is always the EXIF horizontal mirror of the rear value — composed through
-        // the real device->interface map. Pins that the preview mirror is applied at exactly one place.
+    func test_pipeline_preview_front_isMirroredCounterpartOfFrontCapture_inEveryHeldOrientation() {
+        // The front preview is always a pure EXIF horizontal MIRROR of the device-confirmed FRONT capture —
+        // composed through the real device->interface map. In PORTRAIT front capture == rear capture, so this
+        // also coincides with the rear preview there; in LANDSCAPE the front-landscape fix makes the preview the
+        // mirror of FRONT capture (a half-turn from rear, since the TrueDepth sensor is mounted 180deg from the
+        // rear). Pins that the preview mirror is applied at exactly one place, against the front lane.
         for device in [UIDeviceOrientation.portrait, .landscapeLeft, .landscapeRight] {
             let io = resolvedInterface(forDevice: device)
-            let rear = CameraSession.orientation(for: io, position: .back)
-            let front = CameraSession.orientation(for: io, position: .front)
-            XCTAssertEqual(CameraSession.unmirrored(front), rear,
-                           "front preview must be the mirrored counterpart of rear for device \(device.rawValue)")
+            let frontCapture = CameraSession.captureOrientation(for: io, position: .front)
+            let frontPreview = CameraSession.orientation(for: io, position: .front)
+            XCTAssertEqual(CameraSession.unmirrored(frontPreview), frontCapture,
+                           "front preview must be the mirrored counterpart of front capture for device \(device.rawValue)")
         }
     }
 
