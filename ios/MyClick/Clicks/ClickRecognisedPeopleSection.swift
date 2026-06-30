@@ -598,86 +598,74 @@ struct ClickDependentDetailView: View {
     @State private var pendingRevoke = false
     /// A pending admin removal (a non-own dependent) awaiting confirmation.
     @State private var pendingAdminRemove = false
-    /// ITEM 3: the four inline consent checkboxes (no timers). The toggle arms only once all are `true`.
-    @State private var consent = [false, false, false, false]
+    /// ITEM 3: the inline RECOGNISE consent checkboxes (no timers). The recognise toggle arms only once all
+    /// are `true`. One bool per statement in `recogniseConfirmations`.
+    @State private var recogniseConsent = [false, false, false, false]
+    /// The STREAMING consent checkboxes — the same gated pattern for switch 2. The streaming toggle arms
+    /// (for the first turn-on) only once all are `true`. One bool per statement in `streamingConfirmations`.
+    @State private var streamingConsent = [false, false]
 
     private var isSchool: Bool { category == .school }
     private var recognised: Bool { model.isRecognisedHere(personID) }
     private var distributes: Bool { model.distributes(personID) }
     private var working: Bool { model.removing == personID || optIn.isWorking }
 
-    /// ITEM 3: all four consent statements checked — the toggle ARMS.
-    private var allConsented: Bool { consent.allSatisfy { $0 } }
-    /// ITEM 3: show the inline consent checklist — an OWN dependent the viewer can opt in (active member),
-    /// who is NOT yet recognised here. Once recognised it disappears (one-time per person × Click).
+    /// ITEM 3: all RECOGNISE consent statements checked — the recognise toggle ARMS.
+    private var allRecogniseConsented: Bool { recogniseConsent.allSatisfy { $0 } }
+    /// All STREAMING consent statements checked — the streaming toggle ARMS (for the first turn-on).
+    private var allStreamingConsented: Bool { streamingConsent.allSatisfy { $0 } }
+    /// ITEM 3: show the inline RECOGNISE consent checklist — an OWN dependent the viewer can opt in (active
+    /// member), who is NOT yet recognised here. Once recognised it disappears (one-time per person × Click).
     private var showsConsentChecklist: Bool {
         isOwn && !recognised && isActiveMember && optIn.canOptIn
+    }
+    /// Show the STREAMING consent checklist — an OWN, RECOGNISED dependent who is NOT yet streamed. Streaming
+    /// requires recognition first (switch 1 ON), then this honest confirmation before the first turn-on. Once
+    /// streamed it disappears and the toggle is a free off/on switch (one-time, like recognise).
+    private var showsStreamingChecklist: Bool {
+        isOwn && recognised && !distributes && !working
     }
 
     var body: some View {
         List {
-            // SWITCH 1 — Recognise. ONE card (founder layout): title + description at the TOP, then — only
-            // while not-yet-opted-in — the four consent checkboxes that ARM the flip, then the switch at the
-            // BOTTOM with a simple "Opt-In" label. Once opted in (recognised) the checklist COLLAPSES,
-            // leaving just the description + the bottom toggle (a free off/on switch). A leading `faceid`
-            // icon (accent) heads the card. Own dependent = editable; admin-on-another = read-only.
+            // SWITCH 1 — Recognise. The shared gated opt-in card (`GatedOptInCard`): title + description at
+            // the TOP, then — only while not-yet-opted-in — the consent checkboxes that ARM the flip, then
+            // the switch at the BOTTOM with a simple "Opt-In" label. Once opted in (recognised) the checklist
+            // COLLAPSES, leaving just the description + the bottom toggle (a free off/on switch). A leading
+            // `faceid` icon (accent) heads the card. Own dependent = editable; admin-on-another = read-only.
             Section {
-                VStack(alignment: .leading, spacing: 14) {
-                    // 1 — TITLE + DESCRIPTION at the top of the card (the On/Off explanation).
-                    HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: "faceid")
-                            .font(.title3)
-                            .foregroundStyle(Color.accentColor)
-                            .frame(width: 26)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(switch1Title).font(.callout.weight(.medium))
-                                // Dim the title while the toggle is still gated (not-yet-consented), so the
-                                // disabled switch below reads as "confirm first", not broken.
-                                .foregroundStyle(switch1Armed || recognised || !isOwn ? .primary : .secondary)
-                            Text(switch1Detail).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-
-                    // 2 — the four consent checkboxes, INSIDE the card, below the description. Shown ONLY for
-                    // a not-yet-opted-in own dependent (arms the switch); COLLAPSES once opted in.
-                    if showsConsentChecklist {
-                        consentChecklist
-                    }
-
-                    // 3 — the switch at the BOTTOM of the card, with a simple "Opt-In" label.
-                    Divider().opacity(0.4)
-                    Toggle(isOn: switch1Binding) {
-                        Text("Opt-In")
-                            .font(.callout.weight(.medium))
-                            // Match the gated/dimmed treatment so a disabled control reads as "confirm first".
-                            .foregroundStyle(switch1Armed || recognised || !isOwn ? .primary : .secondary)
-                    }
-                    // ITEM 3: an own, not-yet-recognised dependent's toggle ARMS only once all four consent
-                    // boxes are checked. A recognised dependent's toggle is a FREE off/on switch (no re-
-                    // consent). A non-own / inactive / model-less case stays disabled as before.
-                    .disabled(!switch1Enabled)
-                }
+                GatedOptInCard(
+                    icon: "faceid",
+                    title: switch1Title,
+                    detail: switch1Detail,
+                    confirmations: showsConsentChecklist ? recogniseConfirmations : nil,
+                    consent: $recogniseConsent,
+                    consentIdentifierPrefix: "consent",
+                    toggleLabel: "Opt-In",
+                    isOn: switch1Binding,
+                    toggleEnabled: switch1Enabled,
+                    titleActive: switch1Armed || recognised || !isOwn,
+                    armedHint: "flip the switch below to switch \(name) on.")
             }
             .cardSurface()
 
-            // SWITCH 2 — Appear in the streamed photos. A leading `eye` icon (accent) reinforces it. ITEM 3:
-            // LIGHTER treatment — no checklist gate; simply enabled when switch 1 is ON (recognised).
+            // SWITCH 2 — Appear in the streamed photos. The SAME shared gated opt-in card: turning it ON the
+            // first time is gated behind an honest confirmation checklist (shared with everyone in this Click,
+            // forward-only revocation), with the switch moved to the BOTTOM. Once it's on, the checklist
+            // collapses and it's a free off/on switch. Disabled until switch 1 is ON (recognised).
             Section {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: "eye")
-                        .font(.title3)
-                        .foregroundStyle(Color.accentColor)
-                        .frame(width: 26)
-                    Toggle(isOn: switch2Binding) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(switch2Title).font(.callout.weight(.medium))
-                                .foregroundStyle(recognised ? .primary : .secondary)
-                            Text(recognised ? switch2Detail : switch2DisabledHint)
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .disabled(!isOwn || !recognised || working)
-                }
+                GatedOptInCard(
+                    icon: "eye",
+                    title: switch2Title,
+                    detail: recognised ? switch2Detail : switch2DisabledHint,
+                    confirmations: showsStreamingChecklist ? streamingConfirmations : nil,
+                    consent: $streamingConsent,
+                    consentIdentifierPrefix: "streaming-consent",
+                    toggleLabel: "Appear in streamed photos",
+                    isOn: switch2Binding,
+                    toggleEnabled: switch2Enabled,
+                    titleActive: recognised,
+                    armedHint: "flip the switch below to put \(name) in the streamed photos.")
             } footer: {
                 if isOwn {
                     Text("Sharing (streaming) only affects new streamed photos — it can't reach copies already streamed out. Neither switch ever changes your own saved photos.")
@@ -778,12 +766,22 @@ struct ClickDependentDetailView: View {
         guard isOwn, !working else { return false }
         if recognised { return true }                 // free toggle once recognised (turn off)
         guard isActiveMember, optIn.canOptIn else { return false }
-        return allConsented                            // arms only after the four boxes are ticked
+        return allRecogniseConsented                   // arms only after the four boxes are ticked
     }
 
     /// ITEM 3: the toggle is ARMED (ready for the deliberate flip) — own, not-yet-recognised, all consented.
     private var switch1Armed: Bool {
-        isOwn && !recognised && isActiveMember && optIn.canOptIn && allConsented
+        isOwn && !recognised && isActiveMember && optIn.canOptIn && allRecogniseConsented
+    }
+
+    /// Whether the STREAMING toggle is interactive. An already-streamed dependent's toggle is a free off/on
+    /// switch (turn back off). A recognised-but-not-yet-streamed dependent's toggle ARMS only once both
+    /// streaming consent boxes are checked (the gated first turn-on). A non-own / not-recognised / busy case
+    /// is disabled.
+    private var switch2Enabled: Bool {
+        guard isOwn, recognised, !working else { return false }
+        if distributes { return true }                 // free toggle once streamed (turn off)
+        return allStreamingConsented                   // arms only after the streaming boxes are ticked
     }
 
     /// Switch 1. ON (from off) runs the INLINE opt-in (own dependent, after consent) — the deliberate flip.
@@ -812,9 +810,9 @@ struct ClickDependentDetailView: View {
         "inline-consent-v1:\(ISO8601DateFormatter().string(from: Date()))"
     }
 
-    /// ITEM 3 — the four inline consent statements (no timers). Lifted from the old modal's consent copy
+    /// ITEM 3 — the inline RECOGNISE consent statements (no timers). Lifted from the old modal's consent copy
     /// (`OptInChildView.consentLine` headlines), category-neutralised to "this Click".
-    private var consentStatements: [String] {
+    private var recogniseConfirmations: [String] {
         [
             "\(name)'s face becomes recognisable to everyone in \(clickName).",
             "Only this Click's members can recognise them — the server never sees their face.",
@@ -823,52 +821,29 @@ struct ClickDependentDetailView: View {
         ]
     }
 
-    /// ITEM 3 — the inline consent checklist: a quiet "Confirm these to enable" header, then the four
-    /// statements as tappable checkbox rows. Shown UNDER the dimmed Recognise switch (not hidden behind a
-    /// dead control), so the guardian sees exactly what arms it. Monochrome: the check is the accent fill.
-    @ViewBuilder private var consentChecklist: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Confirm these to enable")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("consent-checklist-header")
-            ForEach(Array(consentStatements.enumerated()), id: \.offset) { index, statement in
-                Button {
-                    consent[index].toggle()
-                } label: {
-                    HStack(alignment: .top, spacing: 10) {
-                        Image(systemName: consent[index] ? "checkmark.circle.fill" : "circle")
-                            .font(.body)
-                            .foregroundStyle(consent[index] ? Color.accentColor : Color.secondary)
-                        Text(statement)
-                            .font(.caption)
-                            .foregroundStyle(.primary)
-                            .multilineTextAlignment(.leading)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("consent-checkbox-\(index)")
-                .accessibilityAddTraits(consent[index] ? [.isSelected] : [])
-            }
-            Text(allConsented
-                 ? "All set — flip the switch above to switch \(name) on."
-                 : "Tick each statement, then the switch above turns on.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .padding(.top, 2)
-        }
-        .padding(.top, 6)
+    /// The STREAMING consent statements — honest about what "appear in the streamed photos" means: every
+    /// member of this Click sees the clear photo, and switching it back off is forward-only (it can't reach
+    /// copies already streamed out). Category-neutralised to "this Click".
+    private var streamingConfirmations: [String] {
+        [
+            "\(name) will be clear in the streamed photos — shared with everyone in \(clickName).",
+            "You can switch this back off later, but it's forward-only — it can't reach copies already streamed out."
+        ]
     }
 
     /// Switch 2: set whether this recognised dependent appears in the streamed photos (`set_distribution`).
-    /// Read reflects the server row; the setter is a no-op for a non-own or not-recognised dependent.
+    /// Read reflects the server row; the setter is a no-op for a non-own or not-recognised dependent. Turning
+    /// it ON the FIRST time is gated behind the streaming consent checklist (the switch arms only once both
+    /// boxes are ticked, matching the recognise gate); once streamed it's a free off/on switch.
     private var switch2Binding: Binding<Bool> {
         Binding(
             get: { recognised && distributes },
             set: { wantOn in
                 guard isOwn, recognised else { return }
+                if wantOn && !distributes {
+                    // The deliberate first turn-on — only reachable when the streaming checklist is consented.
+                    guard allStreamingConsented else { return }
+                }
                 Task { await model.setDistribution(personID, to: wantOn) }
             })
     }
@@ -902,6 +877,135 @@ struct ClickDependentDetailView: View {
     /// Switch-2 hint when it's DISABLED (switch 1 off): point at switch 1 first.
     private var switch2DisabledHint: String {
         "Turn on 'Recognise \(name)' first."
+    }
+}
+
+// MARK: - Shared gated opt-in card (ITEM 8)
+
+/// THE SHARED GATED OPT-IN CARD — the one founder layout both opt-in switches use (recognition AND
+/// streaming): a leading accent icon + title + description at the TOP, an optional honest confirmation
+/// CHECKBOX LIST in the middle (fully readable, multi-line — never truncated to one line), and the opt-in
+/// SWITCH at the BOTTOM. While the checklist is present the switch is dimmed and ARMS only once every box is
+/// ticked; the host owns the gate (`toggleEnabled`) and the crypto/RPC the flip runs. Pass `confirmations:
+/// nil` for the free off/on state (already opted in) — the checklist collapses, leaving just the description
+/// and the bottom toggle. Monochrome single-accent: the check is the accent fill, state reads via fill +
+/// words, never colour. Wrapping text + a plain `VStack` work in both orientations.
+private struct GatedOptInCard: View {
+    /// The leading SF Symbol (accent) heading the card — `faceid` for recognise, `eye` for streaming.
+    let icon: String
+    /// The card title (the On/Off explanation headline).
+    let title: String
+    /// The one-line description under the title.
+    let detail: String
+    /// The confirmation statements to show as a checkbox list, or `nil` to collapse the checklist (the free
+    /// off/on state once already opted in).
+    let confirmations: [String]?
+    /// The per-statement checked state — one bool per `confirmations` entry. The host arms its toggle off
+    /// `allSatisfy`.
+    @Binding var consent: [Bool]
+    /// The accessibility-identifier prefix for the checklist, so the two cards' boxes are distinguishable in
+    /// tests ("consent" for recognise, "streaming-consent" for streaming) — the recognise prefix keeps the
+    /// existing `consent-checkbox-N` / `consent-checklist-header` identifiers.
+    let consentIdentifierPrefix: String
+    /// The bottom switch's label (e.g. "Opt-In" / "Appear in streamed photos").
+    let toggleLabel: String
+    /// The bottom switch binding — the host's gated flip (recognise opt-in / set-distribution).
+    let isOn: Binding<Bool>
+    /// Whether the bottom switch is interactive (the host's armed/free/disabled gate).
+    let toggleEnabled: Bool
+    /// Whether the title + label render at full strength (vs dimmed "confirm first"): true once armed /
+    /// already opted in / read-only.
+    let titleActive: Bool
+    /// The tail line shown once every box is ticked — "All set — <armedHint>".
+    let armedHint: String
+
+    private var allConsented: Bool { consent.allSatisfy { $0 } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            // 1 — TITLE + DESCRIPTION at the top of the card (the On/Off explanation).
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: icon)
+                    .font(.title3)
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 26)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.callout.weight(.medium))
+                        // Dim the title while the toggle is still gated (not-yet-consented), so the disabled
+                        // switch below reads as "confirm first", not broken.
+                        .foregroundStyle(titleActive ? .primary : .secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            // 2 — the confirmation checkboxes, INSIDE the card, below the description. Shown ONLY while the
+            // host passes statements (not-yet-opted-in); COLLAPSES to nothing once opted in.
+            if let confirmations {
+                confirmationChecklist(confirmations)
+            }
+
+            // 3 — the switch at the BOTTOM of the card.
+            Divider().opacity(0.4)
+            Toggle(isOn: isOn) {
+                Text(toggleLabel)
+                    .font(.callout.weight(.medium))
+                    // Match the gated/dimmed treatment so a disabled control reads as "confirm first".
+                    .foregroundStyle(titleActive ? .primary : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .disabled(!toggleEnabled)
+        }
+    }
+
+    /// The confirmation checklist: a quiet "Confirm these to enable" header, then each statement as a
+    /// tappable checkbox row. Shown UNDER the dimmed switch (not hidden behind a dead control), so the
+    /// guardian sees exactly what arms it. The statement text is fully readable — multi-line, never
+    /// truncated to one line (`fixedSize` + leading alignment) (ITEM 8). The check is the accent fill.
+    @ViewBuilder private func confirmationChecklist(_ statements: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Confirm these to enable")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("\(consentIdentifierPrefix)-checklist-header")
+            ForEach(Array(statements.enumerated()), id: \.offset) { index, statement in
+                Button {
+                    guard consent.indices.contains(index) else { return }
+                    consent[index].toggle()
+                } label: {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: isChecked(index) ? "checkmark.circle.fill" : "circle")
+                            .font(.body)
+                            .foregroundStyle(isChecked(index) ? Color.accentColor : Color.secondary)
+                        Text(statement)
+                            .font(.caption)
+                            .foregroundStyle(.primary)
+                            .multilineTextAlignment(.leading)
+                            // Wrap to as many lines as the statement needs — never clipped to one line.
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("\(consentIdentifierPrefix)-checkbox-\(index)")
+                .accessibilityAddTraits(isChecked(index) ? [.isSelected] : [])
+            }
+            Text(allConsented
+                 ? "All set — \(armedHint)"
+                 : "Tick each statement, then the switch below turns on.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 2)
+        }
+        .padding(.top, 6)
+    }
+
+    /// A bounds-safe read of a checkbox state (defends against a `consent` array shorter than `statements`).
+    private func isChecked(_ index: Int) -> Bool {
+        consent.indices.contains(index) ? consent[index] : false
     }
 }
 
