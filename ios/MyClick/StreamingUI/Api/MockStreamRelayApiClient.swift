@@ -82,17 +82,26 @@ public final class MockStreamRelayApiClient: StreamRelayApiClient, StreamArrival
         let now = Date()
         func ago(_ minutes: Int) -> Date { now.addingTimeInterval(-Double(minutes) * 60) }
         #if DEBUG
-        // DEV-ONLY (true-aspect crop-relax sim harness): under `-StreamingUIGridAspectSeed` cluster the newest
-        // photos into one tight ~16s window so they fall into the SAME fine (rung-1) bucket — a multi-photo
-        // masonry SECTION the 2-up stagger is visible in. The relay itself returns the clustered timestamps, so a
-        // reload preserves the clustering (the model's render seed alone would be overwritten by a reload).
+        // DEV-ONLY (gap-cluster + crop-relax sim harness): under `-StreamingUIGridAspectSeed` seed VARIED-DENSITY
+        // content so the camera-less simulator can VISUALLY verify gap-based adaptive clustering:
+        //   - a BURST of 15 class3B photos within ~2 minutes (consecutive ~8s gaps) — must collapse into ONE
+        //     tight cluster with a "span · 15 photos" header;
+        //   - then SPARSE photos hours apart — each must flow under day dividers WITHOUT artificial grouping.
+        // The relay returns these timestamps so a reload preserves the spread (the model's render seed alone
+        // would be overwritten by a reload).
         if ProcessInfo.processInfo.arguments.contains("-StreamingUIGridAspectSeed") {
             func agoSecs(_ s: Double) -> Date { now.addingTimeInterval(-s) }
-            // 8 class3B photos within ~16s (one bucket), then a few older ones for the rest of the feed.
-            let clustered: [(ClickID, Date, Bool)] =
-                (0..<8).map { (class3BID, agoSecs(Double($0) * 2), false) }
-                + [(familyID, ago(77), false), (swimSquadID, ago(222), true),
-                   (class3BID, ago(339), true), (familyID, ago(1290), true)]
+            // 15 class3B photos within ~2 minutes (one burst → one tight cluster), then several sparse photos
+            // hours apart (each its own cluster — they must NOT be forced together).
+            let burst: [(ClickID, Date, Bool)] = (0..<15).map { (class3BID, agoSecs(Double($0) * 8), false) }
+            let sparse: [(ClickID, Date, Bool)] = [
+                (familyID, ago(77), false),       // ~1.3h ago
+                (swimSquadID, ago(222), true),    // ~3.7h ago
+                (class3BID, ago(339), true),      // ~5.7h ago
+                (familyID, ago(1290), true),      // ~21.5h ago (yesterday)
+                (swimSquadID, ago(1740), true),   // ~29h ago
+            ]
+            let clustered = burst + sparse
             for (i, r) in clustered.enumerated() {
                 let id = UUID()
                 let ttl = ttlDays(for: r.0)

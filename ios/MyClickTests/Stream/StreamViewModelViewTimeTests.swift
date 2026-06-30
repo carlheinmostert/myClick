@@ -283,10 +283,10 @@ final class StreamViewModelViewTimeTests: XCTestCase {
 
     // MARK: Item 6/7a — spineMarks recompute against the CURRENT continuous granularity, not 4 fixed levels
 
-    func test_spineMarks_followContinuousGranularity_liveAsYouPinch() async throws {
-        // Three photos within ~6 minutes. Pinch to the Feed floor ⇒ 3 per-photo marks. Pinch out onto the 5m
-        // rung ⇒ the photos that share a 5-minute bucket collapse. The marks track the CONTINUOUS scale, not
-        // the old four fixed levels.
+    func test_spineMarks_feedFloorIsPerPhoto_zoomedIsGapClusters() async throws {
+        // Feed floor ⇒ one mark per photo. Zoomed ⇒ the spine marks follow the GAP CLUSTERS (decoupled from the
+        // zoom rung — the clustering is the same at any zoomed size). A tight pair (a,b) close in time clusters
+        // together; a far-apart photo (c, hours later) is its own cluster.
         let click = UUID()
         let a = UUID(), b = UUID(), c = UUID()
         let cache = try makeCache()
@@ -295,9 +295,9 @@ final class StreamViewModelViewTimeTests: XCTestCase {
             try cache.store(blobID: id, displayJPEG: bytes(0xF1), expiresAt: base.addingTimeInterval(90 * 24 * 3600), version: 0)
         }
         let api = CountingFakeRelay(entries: [
-            entry(a, click: click, at: base),                          // bucket boundary anchor
-            entry(b, click: click, at: base.addingTimeInterval(120)),  // +2m — same 5m bucket as a
-            entry(c, click: click, at: base.addingTimeInterval(360))   // +6m — a later 5m bucket
+            entry(a, click: click, at: base),                            // run start
+            entry(b, click: click, at: base.addingTimeInterval(20)),     // +20s — same tight run as a
+            entry(c, click: click, at: base.addingTimeInterval(3 * 3600)) // +3h — a clear break from a/b
         ])
         let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
         await vm.load()
@@ -308,40 +308,74 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertEqual(vm.spineMarks.count, 3, "Feed floor ⇒ one mark per photo")
         XCTAssertTrue(vm.spineMarks.allSatisfy { $0.memberCount == 1 })
 
-        // Pinch out onto the 5-minute rung — a/b collapse into one bucket, c is its own.
-        let fiveMinRung = BucketLadder.rungs.firstIndex(of: 300)!
-        vm.setRung(fiveMinRung)
-        XCTAssertFalse(vm.isFeedLevel)
-        XCTAssertEqual(vm.bucketSeconds, 300, "granularity is now 5 minutes")
-        let zoomed = vm.spineMarks
-        XCTAssertEqual(zoomed.count, 2, "two 5-minute buckets at this granularity")
-        XCTAssertEqual(zoomed.map { $0.memberCount }.max(), 2, "the a+b bucket carries 2 members")
+        // Pinch out to ANY zoomed rung — the gap clusters are the same regardless of which rung (decoupled). a+b
+        // collapse into one cluster, c is its own.
+        for rung in [3, 6, 11] {   // 5m-ish, 30m-ish, 1d-ish rungs — clustering must NOT vary across them
+            vm.setRung(rung)
+            XCTAssertFalse(vm.isFeedLevel)
+            let zoomed = vm.spineMarks
+            XCTAssertEqual(zoomed.count, 2, "two gap-clusters at rung \(rung) (a+b together, c apart)")
+            XCTAssertEqual(zoomed.map { $0.memberCount }.max(), 2, "the a+b cluster carries 2 members")
+        }
     }
 
-    // MARK: Item 6 — the continuous scale seeds from the persisted level + the pill ladder readout
+    // MARK: Continuous zoom — the rung is now a SIZE axis; the label is an honest size, not a duration
 
-    func test_zoomLabel_and_visibleRung_trackTheScale() async throws {
+    func test_zoomLabel_isHonestSize_andVisibleRung_tracksTheScale() async throws {
         let click = UUID()
         let cache = try makeCache()
         let api = CountingFakeRelay(entries: [entry(UUID(), click: click, at: Date())])
         let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
         await vm.load()
         vm.setRung(0)
-        XCTAssertEqual(vm.zoomLabel, "Feed")
+        XCTAssertEqual(vm.zoomLabel, "Feed", "the floor is the actual photos")
         XCTAssertEqual(vm.visibleRung, 0)
-        let oneHourRung = BucketLadder.rungs.firstIndex(of: 3600)!
-        vm.setRung(oneHourRung)
-        XCTAssertEqual(vm.zoomLabel, "1h")
-        XCTAssertEqual(vm.visibleRung, oneHourRung)
+        // A zoomed rung's label is an honest SIZE word (never a misleading time duration like "1h"). The exact
+        // word depends on where the rung falls on the size ramp; assert it is the size label, not a duration.
+        let midRung = BucketLadder.rungs.firstIndex(of: 3600)!
+        vm.setRung(midRung)
+        XCTAssertEqual(vm.visibleRung, midRung)
+        XCTAssertEqual(vm.zoomLabel, BucketLadder.sizeLabel(forRung: midRung),
+                       "the readout is the honest size word for the rung")
+        XCTAssertFalse(vm.zoomLabel.contains("h"), "never a duration like 1h — that grouping no longer exists")
+    }
+
+    // MARK: Continuous zoom — NO SNAP on release (Carl 2026-06-30 — the photos stay the size your fingers left)
+
+    func test_settleZoomNoSnap_leavesScaleExactlyWhereThePinchLeftIt() async throws {
+        let click = UUID()
+        let cache = try makeCache()
+        let api = CountingFakeRelay(entries: [entry(UUID(), click: click, at: Date())])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        // Park the continuous scale at a NON-INTEGER rung position (between rung 2 and 3) — the state a pinch
+        // leaves the feed in mid-stretch. `setScaleForSimRungPosition` is the only way to reach a fractional rung.
+        vm.setScaleForSimRungPosition(2.4)
+        let parkedScale = vm.zoomScale
+        let parkedPos = vm.visibleRungPosition
+        XCTAssertEqual(parkedPos, 2.4, accuracy: 0.001, "parked at a fractional rung position")
+
+        // SETTLE WITH NO SNAP: the scale must NOT move — no animation back to an integer rung.
+        vm.settleZoomNoSnap(feedWidth: 372)
+        XCTAssertEqual(vm.zoomScale, parkedScale, accuracy: 1e-9,
+                       "no-snap settle leaves the scale EXACTLY where the pinch left it")
+        XCTAssertEqual(vm.visibleRungPosition, parkedPos, accuracy: 0.001,
+                       "the continuous rung position is unchanged — the photos stay the size your fingers left")
+
+        // CONTRAST: the OLD eager-path settle DOES snap to the nearest integer rung (rung 2 from pos 2.4).
+        vm.setScaleForSimRungPosition(2.4)
+        vm.settleZoomToNearestRung()
+        XCTAssertEqual(vm.visibleRungPosition, 2.0, accuracy: 0.001,
+                       "the legacy snap settle moves the position onto the nearest whole rung (the behaviour we removed for the grid)")
     }
 
     // MARK: Build 1023 — every photo renders at every coarse rung (the drop bug) — clusters() keeps them ALL
 
-    func test_clusters_atOneWeekRung_includeEveryPhoto_acrossWeekBoundary() async throws {
-        // The drop bug: at 1-week, photos straddling a Unix-epoch week boundary split into ≥1 bucket, and the
-        // feed must render EVERY photo across ALL week-buckets — never collapse to a single one. Replicates the
-        // mock's exact spread (20 photos, 33min … 1840min ago). Assert clusters() at rung 12 sums to 20 with no
-        // drops, regardless of how many week-buckets the spread happens to straddle.
+    func test_clusters_atCoarsestRung_includeEveryPhoto_noDrops() async throws {
+        // NO-DROP invariant (was the build-1023 drop bug): the gap-clusters are a PARTITION of the visible set,
+        // so summing every cluster's entries is always the full feed — at any zoomed rung, no photo is dropped.
+        // Replicates the mock's exact spread (20 photos, 33min … 1840min ago).
         let click = UUID()
         let now = Date()
         let mins = [33, 34, 36, 37, 77, 222, 339, 341, 343, 345, 347,
@@ -354,24 +388,24 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
         await vm.load()
 
-        let oneWeekRung = BucketLadder.rungs.firstIndex(of: 604800)!
-        vm.setRung(oneWeekRung)
-        XCTAssertEqual(vm.visibleRung, oneWeekRung, "the 1-week rung is selected")
-        XCTAssertFalse(vm.isFeedLevel, "1-week is a coarse (non-Feed) rung")
+        let coarsest = BucketLadder.count - 1
+        vm.setRung(coarsest)
+        XCTAssertEqual(vm.visibleRung, coarsest, "the coarsest rung is selected")
+        XCTAssertFalse(vm.isFeedLevel, "the coarsest rung is a non-Feed rung")
 
         let buckets = vm.clusters()
-        XCTAssertGreaterThanOrEqual(buckets.count, 1, "at least one week-bucket")
+        XCTAssertGreaterThanOrEqual(buckets.count, 1, "at least one cluster")
         let totalPhotos = buckets.reduce(0) { $0 + $1.entries.count }
         XCTAssertEqual(totalPhotos, mins.count,
-                       "EVERY photo renders across ALL week-buckets — none dropped (the drop bug)")
-        // And the spine marks cover the same buckets 1:1 (no bucket without a mark).
-        XCTAssertEqual(vm.spineMarks.count, buckets.count, "one spine mark per week-bucket, all present")
+                       "EVERY photo renders across ALL clusters — none dropped (no-drop partition invariant)")
+        // And the spine marks cover the same clusters 1:1 (no cluster without a mark).
+        XCTAssertEqual(vm.spineMarks.count, buckets.count, "one spine mark per cluster, all present")
     }
 
-    func test_clusters_atEveryCoarseRung_keepEveryPhoto() async throws {
-        // Across the WHOLE coarse ladder (1m … 1wk) the union of every bucket's entries is always the full
-        // visible set — no rung silently drops photos. Photos spread over ~30 hours so every rung produces a
-        // non-trivial bucketing.
+    func test_clusters_atEveryCoarseRung_keepEveryPhoto_andAreZoomIndependent() async throws {
+        // GAP CLUSTERING IS DECOUPLED FROM ZOOM: across the WHOLE ladder the clustering is IDENTICAL (same number
+        // of clusters, same membership) AND the union is always the full visible set — no rung drops photos and
+        // no rung re-grains the grouping. Photos spread over ~30 hours.
         let click = UUID()
         let now = Date()
         let mins = [33, 34, 36, 37, 77, 222, 339, 341, 343, 345, 347,
@@ -384,12 +418,21 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
         await vm.load()
 
+        var reference: [[String]]?   // the cluster membership at the first zoomed rung, to compare the rest to
         for rung in 1..<BucketLadder.count {
             vm.setRung(rung)
             let buckets = vm.clusters()
             let union = Set(buckets.flatMap { $0.entries.map { $0.id } })
             XCTAssertEqual(union.count, mins.count,
-                           "rung \(rung) (\(BucketLadder.label(forRung: rung))) keeps every photo — no drop")
+                           "rung \(rung) (\(BucketLadder.sizeLabel(forRung: rung))) keeps every photo — no drop")
+            // Membership signature (each cluster's ids, in order) — must be IDENTICAL at every rung (decoupled).
+            let signature = buckets.map { $0.entries.map { $0.id.uuidString } }
+            if let ref = reference {
+                XCTAssertEqual(signature, ref,
+                               "clustering must NOT change with zoom rung \(rung) — it is decoupled from size")
+            } else {
+                reference = signature
+            }
         }
     }
 

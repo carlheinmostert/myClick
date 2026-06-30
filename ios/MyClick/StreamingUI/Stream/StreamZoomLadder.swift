@@ -66,8 +66,29 @@ enum BucketLadder {
     }
 
     /// The bucket span in SECONDS for a rung INDEX (clamped). `0` (Feed) ⇒ 0.
+    ///
+    /// VESTIGIAL (continuous zoom + gap clustering, 2026-06-30): grouping is now GAP-BASED and DECOUPLED from
+    /// zoom, so this span no longer drives any clustering — `rungPosition` is purely the continuous SIZE axis.
+    /// Retained only as the size-axis's even-spacing backbone (one rung per scale-doubling) and for the
+    /// persisted-coarse-level bridge; nothing reads it as a time window anymore.
     static func seconds(forRung rung: Int) -> TimeInterval {
         rungs[max(0, min(rungs.count - 1, rung))]
+    }
+
+    /// The HONEST SIZE label for a zoom rung (continuous zoom, 2026-06-30). Since the rung is now purely a SIZE
+    /// step (not a time bucket), the old duration labels ("10m", "30m", "1d") are misleading — they imply a fixed
+    /// clock window that no longer exists. This labels the SIZE axis truthfully: "Feed" (the actual photos, 1-up)
+    /// at the floor, then "Big" → … → "Tiny" as the photos shrink and more fit across. The pill's jump-to-size
+    /// segments + any size readout use THIS; the gap-cluster headers carry the real per-cluster span separately.
+    static func sizeLabel(forRung rung: Int) -> String {
+        let i = max(0, min(rungs.count - 1, rung))
+        if i == 0 { return "Feed" }
+        // Spread a small, legible set of size words evenly across the non-Feed rungs (finest → coarsest).
+        let words = ["Big", "Large", "Medium", "Small", "Tiny"]
+        let nonFeed = max(1, rungs.count - 1)          // rungs 1...count-1
+        let pos = i - 1                                  // 0-based across the non-Feed rungs
+        let bucket = min(words.count - 1, pos * words.count / nonFeed)
+        return words[bucket]
     }
 }
 

@@ -102,8 +102,8 @@ final class StreamWave3Tests: XCTestCase {
                       "dates on different calendar days ⇒ multi-day")
     }
 
-    func test_bucketLabel_singleDayFeed_isUnprefixed() async throws {
-        // A whole feed inside ONE calendar day: the sub-day bucket header is just the time range, no day token.
+    func test_bucketLabel_singleDayFeed_isUnprefixed_butCarriesSpanAndCount() async throws {
+        // A whole feed inside ONE calendar day: the cluster header is the real time range + count, no DAY TOKEN.
         let click = UUID()
         let cal = Calendar.current
         let base = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 8, minute: 52))!
@@ -116,11 +116,16 @@ final class StreamWave3Tests: XCTestCase {
         await vm.load()
         XCTAssertFalse(vm.feedSpansMultipleDays, "the whole feed is within one day")
         let label = vm.bucketLabel(vm.visible)
-        XCTAssertFalse(label.contains("·"), "a single-day feed's sub-day header carries no day token: \(label)")
+        // The honest cluster label carries the REAL span + count, e.g. "8:52am–8:53am · 2 photos".
+        XCTAssertTrue(label.contains("–"), "a multi-photo cluster shows its real time range: \(label)")
+        XCTAssertTrue(label.contains("2 photos"), "a multi-photo cluster shows its count: \(label)")
+        // A single-day feed carries NO day token — i.e. no "Today"/"Yesterday"/weekday prefix before the range.
+        XCTAssertFalse(label.contains("Today"), "a single-day feed's header carries no day token: \(label)")
+        XCTAssertFalse(label.hasPrefix("Yesterday"), "no day-token prefix on a single-day feed: \(label)")
     }
 
     func test_bucketLabel_multiDayFeed_prefixesDay() async throws {
-        // A feed spanning two calendar days: a sub-day bucket header gains its day-token prefix.
+        // A feed spanning two calendar days: a single-photo cluster header gains its day-token prefix.
         let click = UUID()
         let cal = Calendar.current
         let day1 = cal.date(from: DateComponents(year: 2026, month: 6, day: 22, hour: 9))!
@@ -133,10 +138,11 @@ final class StreamWave3Tests: XCTestCase {
         let vm = StreamViewModel(api: api, readState: ReadStateStore())
         await vm.load()
         XCTAssertTrue(vm.feedSpansMultipleDays, "the feed spans two calendar days")
-        // The single-photo bucket for `a` is sub-day at the default fine grain; it must carry a day-token prefix.
+        // The single-photo cluster for `a` is sub-day; on a multi-day feed it must carry a day-token prefix
+        // (the "·" middot separator joins the day token to the time).
         let label = vm.bucketLabel([vm.visible.first { $0.id == a }!])
         XCTAssertTrue(label.contains("·"),
-                      "a multi-day feed's sub-day header carries a day-token prefix: \(label)")
+                      "a multi-day feed's single-photo header carries a day-token prefix: \(label)")
     }
 
     // MARK: - Item 6 — the heart LEVEL is identical between the grid and Focus

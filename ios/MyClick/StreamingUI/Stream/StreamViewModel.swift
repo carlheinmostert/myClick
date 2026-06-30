@@ -1038,9 +1038,10 @@ final class StreamViewModel: ObservableObject {
     /// rather than wrapped bucket blocks. Replaces the old `zoom == .feed` checks.
     var isFeedLevel: Bool { visibleRung == 0 }
 
-    /// The friendly unit label for the current granularity ("Feed", "5m", "1h", …) — the pill readout + the
-    /// per-bucket header unit (Item 6).
-    var zoomLabel: String { BucketLadder.label(forRung: visibleRung) }
+    /// The honest SIZE label for the current zoom rung ("Feed", "Big" … "Tiny") — continuous zoom (2026-06-30).
+    /// The rung is a photo SIZE now, not a time bucket (grouping is gap-based + decoupled), so this names the size
+    /// truthfully rather than a misleading duration.
+    var zoomLabel: String { BucketLadder.sizeLabel(forRung: visibleRung) }
 
     /// LIVE pinch (Item 6) — apply a `MagnificationGesture` factor continuously to the scale. The granularity
     /// auto-follows via `visibleRung`. No animation here: the scale tracks the finger; the feed/spine recompute
@@ -1065,7 +1066,32 @@ final class StreamViewModel: ObservableObject {
             withAnimation(.easeInOut(duration: 0.18)) { zoomScale = target }
         }
         AppSettings.storeStreamZoom(StreamZoom.nearestLevel(forRung: rung))   // Task C — persist the granularity
-        flash(rung == 0 ? "Feed — the actual photos" : "Grouped by \(BucketLadder.label(forRung: rung))")
+        // HONEST size readout, not a fake bucket-duration (continuous zoom + gap clustering 2026-06-30): the rung
+        // is a SIZE, and grouping is gap-based, so "Grouped by 10m" would lie. (This is the eager-path settle.)
+        flash(rung == 0 ? "Feed — the actual photos" : "\(BucketLadder.sizeLabel(forRung: rung)) photos")
+    }
+
+    /// CONTINUOUS-ZOOM settle (Carl 2026-06-30 — kill the snap). Unlike `settleZoomToNearestRung`, this leaves
+    /// `zoomScale` EXACTLY where the pinch left it — no animation back to an integer rung, so the photos stay the
+    /// size your fingers left them ("they collapse on release" was the snap; this removes it). It still persists
+    /// the nearest coarse level (so a relaunch resumes near the resting size) and flashes an HONEST readout for a
+    /// continuous size axis — the column count, NOT a fake bucket-duration (the old "Grouped by 10m" was
+    /// misleading once buckets are gap-based, not clock windows). The NEW grid path calls this on pinch lift-off.
+    func settleZoomNoSnap(feedWidth: CGFloat) {
+        // Persist the nearest coarse level so a relaunch resumes near the resting size (a coarse bridge value —
+        // the live scale itself stays continuous and is not persisted as a raw float, per the Item-6 design).
+        AppSettings.storeStreamZoom(StreamZoom.nearestLevel(forRung: visibleRung))
+        flash(zoomReadout(feedWidth: feedWidth))
+    }
+
+    /// The HONEST continuous-zoom readout (Carl 2026-06-30) — describes the SIZE axis truthfully, never a fake
+    /// bucket-duration. At the Feed floor it is the photos themselves; zoomed it is the live column count (how
+    /// many photos sit across a row at the current size). A column count is a true property of the continuous
+    /// size; a "10m" duration was a vestige of the removed fixed time-windows.
+    func zoomReadout(feedWidth: CGFloat) -> String {
+        if isFeedLevel { return "Feed — the actual photos" }
+        let cols = StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: visibleRungPosition)
+        return cols <= 1 ? "1 across" : "\(cols) across"
     }
 
     /// Step one rung along the ladder (the pill's +/- and the cluster overflow tap). Inward = finer (toward
@@ -1074,7 +1100,7 @@ final class StreamViewModel: ObservableObject {
         let next = max(0, min(BucketLadder.count - 1, visibleRung + (inward ? -1 : 1)))
         guard next != visibleRung else { return }
         setRung(next)
-        flash(next == 0 ? "Feed — the actual photos" : "Grouped by \(BucketLadder.label(forRung: next))")
+        flash(next == 0 ? "Feed — the actual photos" : "\(BucketLadder.sizeLabel(forRung: next)) photos")
         Haptics.tap()
     }
 
@@ -1109,35 +1135,51 @@ final class StreamViewModel: ObservableObject {
     }
     #endif
 
-    /// The clustered groups for the CURRENT continuous granularity: bucket key → entries (earliest-left within
-    /// a bucket). Empty at the Feed floor. Newest bucket first (the spine + feed are top=Now). Reads
-    /// `bucketSeconds` off the continuous scale, so the buckets re-grain live as you pinch (Item 6/7a).
+    /// The clustered groups: cluster key → entries (earliest-left within a cluster). Empty at the Feed floor (the
+    /// feed renders per-photo there). Newest cluster first (the spine + feed are top=Now).
+    ///
+    /// GAP-BASED ADAPTIVE (replaces the fixed time-rung buckets). The grouping now EMERGES FROM THE DATA: a run
+    /// of consecutive photos stays one cluster until the gap to the next is "meaningfully larger than the LOCAL
+    /// rhythm" (`StreamGapCluster` over `StreamClusterTuning`). A burst (many photos, tiny gaps) is ONE tight
+    /// cluster; sparse photos far apart each flow alone — neither sliced by an arbitrary clock window nor forced
+    /// into an artificial group. DECOUPLED FROM ZOOM: it reads ONLY the timestamps + the tunables, NOT
+    /// `bucketSeconds` / `rungPosition`, so the clusters are STABLE as you pinch (zoom changes photo size, not
+    /// grouping). The tuple shape `(key, entries)` is unchanged so the renderers + `BucketScrollID` are untouched;
+    /// the `key` is now the head's stable index in the newest-first order, not a clock bucket.
     func clusters() -> [(key: Int, entries: [StreamEntry])] {
-        let secs = bucketSeconds
-        guard secs > 0 else { return [] }
-        let grouped = Dictionary(grouping: visible) { Int($0.uploadedAt.timeIntervalSince1970 / secs) }
-        return grouped.keys.sorted(by: >).map { k in
-            (k, (grouped[k] ?? []).sorted { $0.uploadedAt < $1.uploadedAt })
-        }
+        guard !isFeedLevel else { return [] }
+        return StreamGapCluster.cluster(visible, time: { $0.uploadedAt })
+            .map { (key: $0.key, entries: $0.elements) }
     }
 
-    /// The friendly-unit header label for a bucket (Item 6) — the time RANGE the bucket covers at the current
-    /// granularity, e.g. "9:05am–9:10am" or "Mon 3 Jun". A single-photo bucket shows just its time.
+    /// The header label for a gap-cluster — its REAL span + count, e.g. "8:52am–8:59am · 23 photos". The cluster
+    /// IS the data now (no fixed window), so its TRUE span is the honest label: a single-photo cluster shows just
+    /// its time; a multi-photo cluster shows the actual first→last range and a "· N photos" count. This
+    /// supersedes the old logical-window label (the window was the arbitrary thing we removed).
     ///
-    /// DAY TOKEN (Stream wave-2): at SUB-DAY zoom the range alone ("8:52am–8:59am") is ambiguous across days
-    /// once the feed spans more than one calendar day. So ONLY when the visible feed spans >1 day do we prefix
-    /// the bucket's day — "Today · …", "Yesterday · …", or a short "Mon 23 · …" once older than yesterday. A
-    /// single-day feed gets NO prefix (the time alone is unambiguous). Day-grain (and coarser) buckets already
-    /// name the day in full, so they never take the prefix.
+    /// DAY TOKEN (Stream wave-2): a sub-day range alone ("8:52am–8:59am") is ambiguous across days once the feed
+    /// spans more than one calendar day, so when it does we prefix the cluster's day — "Today · …", "Yesterday ·
+    /// …", or a short "Mon 23 · …". A single-day feed gets NO prefix. A cluster whose own span crosses a day
+    /// boundary names both ends in full ("Mon 23 8:52am – Tue 24 9:10am") so the range is never ambiguous.
     func bucketLabel(_ entries: [StreamEntry]) -> String {
         guard let first = entries.first else { return "" }
-        let secs = bucketSeconds
-        if secs >= 86400 { return Self.dayLabel(first.uploadedAt) }
-        let range: String = {
-            guard let last = entries.last, entries.count > 1 else { return Self.fmt(first.uploadedAt) }
-            return "\(Self.fmt(first.uploadedAt))–\(Self.fmt(last.uploadedAt))"
-        }()
-        return Self.subDayLabel(range: range, bucketDate: first.uploadedAt, spansMultipleDays: feedSpansMultipleDays)
+        let count = entries.count
+        let countSuffix = count > 1 ? " · \(count) photos" : ""
+        // Single-photo cluster: just its time (with the day token on a multi-day feed).
+        guard let last = entries.last, count > 1 else {
+            return Self.subDayLabel(range: Self.fmt(first.uploadedAt), bucketDate: first.uploadedAt,
+                                    spansMultipleDays: feedSpansMultipleDays)
+        }
+        // A cluster spanning >1 calendar day names BOTH ends with their day, so the range can't be misread.
+        if !Calendar.current.isDate(first.uploadedAt, inSameDayAs: last.uploadedAt) {
+            let from = "\(Self.dayToken(first.uploadedAt)) \(Self.fmt(first.uploadedAt))"
+            let to = "\(Self.dayToken(last.uploadedAt)) \(Self.fmt(last.uploadedAt))"
+            return "\(from) – \(to)\(countSuffix)"
+        }
+        let range = "\(Self.fmt(first.uploadedAt))–\(Self.fmt(last.uploadedAt))"
+        let dayed = Self.subDayLabel(range: range, bucketDate: first.uploadedAt,
+                                     spansMultipleDays: feedSpansMultipleDays)
+        return "\(dayed)\(countSuffix)"
     }
 
     /// Does the visible feed span more than one calendar day? Drives whether a sub-day bucket header is prefixed

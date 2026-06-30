@@ -42,11 +42,13 @@ struct StreamGridView: UIViewRepresentable {
 
     // MARK: Diffable section / item
 
-    /// A diffable SECTION. `.feed` is the single Feed-floor section (1-up big photos); `.bucket` is one zoomed
-    /// bucket, keyed by the `BucketScrollID` COMPOSITE (key + head + count) — the SAME id the eager grid uses
-    /// for a bucket block's SwiftUI identity (the build-1023 stale-identity fix). Reusing it means a bucket whose
-    /// membership or granularity changes is a DIFFERENT section, so a rung crossing diffs cleanly (no stale block
-    /// carried forward). Newest bucket first, matching `model.clusters()`.
+    /// A diffable SECTION. `.feed` is the single Feed-floor section (1-up big photos); `.bucket` is one
+    /// gap-cluster, keyed by the `BucketScrollID` COMPOSITE (key + head + count) — the SAME id the eager grid uses
+    /// for a cluster block's SwiftUI identity (the build-1023 stale-identity fix). Reusing it means a cluster
+    /// whose membership changes is a DIFFERENT section, so an arrival / retract diffs cleanly (no stale block
+    /// carried forward). Clusters are GAP-BASED + decoupled from zoom, so a pure pinch leaves the section set
+    /// unchanged (only the cell SIZE moves) — the snapshot is rebuilt only when the data, not the zoom, changes.
+    /// Newest cluster first, matching `model.clusters()`.
     enum Section: Hashable {
         case feed
         case bucket(BucketScrollID)
@@ -565,23 +567,28 @@ struct StreamGridView: UIViewRepresentable {
             }
         }
 
-        /// Lift-off settle — snap the model's scale onto the nearest friendly rung, then animate the layout's
-        /// `rungPosition` onto the snapped value with the wave's settle easing (UIView spring-free easeInOut,
-        /// matching `settleZoomToNearestRung`'s 0.18s). A whole-rung crossing also rebuilds the section snapshot
-        /// (now animated) so the buckets re-grain cleanly onto the resting granularity.
+        /// Lift-off settle — CONTINUOUS ZOOM, NO SNAP (Carl 2026-06-30). The model's `zoomScale` STAYS exactly
+        /// where the pinch left it — there is no animation back to an integer rung, so the photos stay the size
+        /// your fingers left them (the "collapse on release" was the rung snap; this removes it). We only persist
+        /// the nearest coarse level + flash the honest column-count readout (`settleZoomNoSnap`), then re-assert
+        /// the layout at the RESTING `rungPosition` (no scale change, so this just commits the final frame). The
+        /// grouping is gap-based + decoupled from zoom, so there is no bucket re-grain to settle onto here — the
+        /// feed-vs-grid SECTION shape is still driven mid-gesture by `applyZoom` when the Feed floor is crossed.
         private func settleZoom() {
-            let beforeFeed = model.isFeedLevel
-            model.settleZoomToNearestRung()
-            if model.isFeedLevel != beforeFeed {
-                rebuildSnapshot(animatingDifferences: true)
-            }
+            model.settleZoomNoSnap(feedWidth: settleFeedWidth())
             gridLayout?.sectionItemCounts = appliedSections.map { $0.items.count }
-            let target = model.visibleRungPosition
-            UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseInOut]) { [weak self] in
-                self?.gridLayout?.rungPosition = target
-                self?.gridLayout?.invalidateLayout()
-                self?.collectionView?.layoutIfNeeded()
-            }
+            // No animated scale move — the rung position is already at rest (the pinch left it there). A single
+            // invalidate commits the final layout at that resting size.
+            gridLayout?.rungPosition = model.visibleRungPosition
+            gridLayout?.invalidateLayout()
+            collectionView?.layoutIfNeeded()
+        }
+
+        /// The feed CONTENT width (points) the column-count readout is computed against — the collection view's
+        /// width minus the same horizontal gutters the layout uses, so the "N across" matches the rendered grid.
+        private func settleFeedWidth() -> CGFloat {
+            let width = collectionView?.bounds.width ?? 0
+            return max(0, width - StreamView.contentHPadding * 2)
         }
 
         // MARK: UIGestureRecognizerDelegate — let zoom + scroll coexist
