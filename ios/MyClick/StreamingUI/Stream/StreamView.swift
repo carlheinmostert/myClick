@@ -53,6 +53,16 @@ struct StreamView: View {
     /// and feed THAT to the model so the continuous scale tracks the finger. Reset to 1 on gesture end.
     @State private var lastMagnification: CGFloat = 1
 
+    /// THE GUARDED GATE (the Feed↔Focus detent). Which world the CURRENT Stream pinch gesture started in,
+    /// sampled ONCE on the first `.onChanged` tick and held for the gesture's life (reset to nil on end). A
+    /// gesture that began UP in browse is confined — a spread clamps at the Feed floor and cannot enter Focus;
+    /// only a gesture that began ON the floor crosses. See `FocusHandoff.entryStartZone`.
+    @State private var pinchStartZone: FocusHandoff.GestureStartZone?
+
+    /// Latches that this gesture has already fired the heavy boundary haptic at the clamp, so a confined spread
+    /// held against the Feed floor buzzes ONCE, not every tick. Reset on gesture end.
+    @State private var firedBoundaryHaptic = false
+
     /// FOCUS MODE — the full-screen single-photo viewer that floats OVER the Stream. Non-nil ⇒ open, on that
     /// photo. You fall into it by DOUBLE-TAPPING a feed photo, or by continuing to SPREAD once the Stream's
     /// pinch has already collapsed to the Feed floor (the continuous handoff: buckets → Feed → into the photo).
@@ -170,8 +180,12 @@ struct StreamView: View {
             // it, so zoom and scroll coexist. Spine-thumb drag and pull-to-refresh are unaffected.
             //
             // FOCUS HANDOFF (focus mode): once the scale has collapsed to the Feed FLOOR, a further SPREAD does
-            // not just sit at the floor — it falls INTO the photo: we open Focus Mode on the selected/top photo.
-            // The routing decision is the pure `FocusHandoff.streamPinch`.
+            // not just sit at the floor — it can fall INTO the photo. But the seam is GUARDED (founder choice
+            // (a)): a single continuous pinch can NOT cross it. A spread that REACHES the floor while the gesture
+            // STARTED up-stream clamps at the floor (with a heavy boundary haptic, once); only a NEW pinch that
+            // began ON the floor crosses into Focus. The zone the gesture started in is sampled once on the first
+            // tick (`pinchStartZone`) and held for the gesture's life. The routing is the pure
+            // `FocusHandoff.streamPinch`.
             .simultaneousGesture(
                 MagnificationGesture()
                     .onChanged { value in
@@ -179,15 +193,34 @@ struct StreamView: View {
                         lastMagnification = value
                         // Already in Focus? The overlay owns the pinch; ignore here.
                         guard focusedID == nil else { return }
-                        switch FocusHandoff.streamPinch(factor: factor, isAtFeedFloor: isAtFeedFloor) {
+                        // Sample the start zone ONCE, on the first tick — held for the gesture's life so the
+                        // gesture can't grant itself crossing permission mid-flight.
+                        let zone = pinchStartZone ?? {
+                            let z = FocusHandoff.entryStartZone(isAtFeedFloor: isAtFeedFloor)
+                            pinchStartZone = z
+                            return z
+                        }()
+                        switch FocusHandoff.streamPinch(factor: factor, isAtFeedFloor: isAtFeedFloor,
+                                                        startZone: zone) {
                         case .enterFocus:
+                            Haptics.boundaryGate()   // the gate CROSSING — heavy, distinct from the rung tick
                             enterFocus()
+                        case .clampAtFeedFloor:
+                            // Hard stop: confined to browse, hold at the floor. Buzz the boundary ONCE.
+                            if !firedBoundaryHaptic {
+                                firedBoundaryHaptic = true
+                                Haptics.boundaryGate()
+                            }
+                            // Do NOT drive the model past the floor — it already clamps to minScale, so simply
+                            // not entering Focus IS the clamp.
                         case .stream:
                             model.applyPinch(factor: factor)
                         }
                     }
                     .onEnded { _ in
                         lastMagnification = 1
+                        pinchStartZone = nil
+                        firedBoundaryHaptic = false
                         if focusedID == nil { model.settleZoomToNearestRung() }
                     }
             )

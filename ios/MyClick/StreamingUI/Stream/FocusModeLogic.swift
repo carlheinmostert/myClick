@@ -32,24 +32,99 @@ import CoreGraphics
 /// The pure handoff decision at the Feed↔Focus seam. Given the Stream's current continuous scale and whether
 /// it is already at the Feed floor, decide what a live pinch `factor` should do. Factored out so the seam — the
 /// trickiest gesture-arbitration point — is unit-tested without a running gesture.
+//
+// THE GUARDED GATE (the detent at the Feed↔Focus boundary).
+//
+// The Feed↔Focus seam is the one place where two SEPARATE pinch worlds meet: the BROWSE zone (coarse buckets ↔
+// Feed) and the FOCUS zone (fit ↔ pixels). Without a guard a single continuous spread runs straight through the
+// seam — browse the stream, slip into one photo — which is too easy to do by accident. Founder choice (a): a
+// HARD STOP that requires a re-pinch.
+//
+//   - A pinch CONFINED to its start zone clamps at the boundary and never crosses it on that gesture.
+//   - Only a NEW pinch that BEGINS at the boundary may cross it (browse → focus on a spread, focus → browse on a
+//     pinch-in). After it crosses, that gesture is free to keep going continuously in the zone it entered.
+//
+// `gestureStartZone` captures which world the finger-down landed in (or that it landed exactly ON the boundary).
+// It is sampled ONCE per gesture (on `.onChanged`'s first tick) and held for the gesture's life, so a gesture
+// can't change its own permission mid-flight. Within a zone the pinch is unchanged — fully continuous.
 enum FocusHandoff {
+
+    /// Which world a pinch gesture STARTED in. Sampled once at finger-down and held for the gesture's life.
+    /// Determines whether this gesture is allowed to cross the Feed↔Focus boundary.
+    enum GestureStartZone: Equatable {
+        /// Started up in the BROWSE world (buckets, or Feed but not yet sitting on the floor). Confined to
+        /// browse — a spread clamps AT the Feed floor and cannot enter Focus on this gesture.
+        case browse
+        /// Started inside the FOCUS world (zoomed past fit). Confined to focus — a pinch-in clamps AT fit and
+        /// cannot drop back to the Feed on this gesture.
+        case focus
+        /// Started EXACTLY on the boundary (Stream sitting on the Feed floor, or Focus snapped to fit). This is
+        /// the only zone permitted to CROSS — a spread enters Focus, a pinch-in exits to the Feed.
+        case boundary
+    }
 
     /// The outcome of a pinch arriving at the Stream while NO focus overlay is open.
     enum StreamPinchOutcome: Equatable {
         /// Keep driving the Stream's bucket zoom (not yet at the Feed floor, or the pinch is coarsening).
         case stream
-        /// Fall INTO the focused photo — open Focus Mode (at Feed floor AND the fingers are spreading).
+        /// A spread reached the Feed floor but this gesture STARTED up-stream, so it is confined to browse: hold
+        /// at the floor and fire the boundary haptic ONCE. The user must lift and re-pinch to enter Focus.
+        case clampAtFeedFloor
+        /// Fall INTO the focused photo — open Focus Mode. Only a gesture that BEGAN on the Feed floor crosses.
         case enterFocus
     }
 
-    /// At the Stream level (no focus open): a SPREAD (`factor > 1`) once we are already at the Feed floor falls
-    /// into the photo; everything else stays a Stream-bucket pinch. `isAtFeedFloor` is the model's
-    /// `isFeedLevel` (visibleRung == 0) AND the continuous scale sitting on the floor, so a spread can't
-    /// over-shoot the floor into Focus until the buckets have fully collapsed to per-photo.
-    static func streamPinch(factor: CGFloat, isAtFeedFloor: Bool) -> StreamPinchOutcome {
+    /// The outcome of a pinch arriving at the Focus overlay (exit side — symmetric with the entry side).
+    enum FocusPinchOutcome: Equatable {
+        /// Keep zooming the photo's pixels (the normal in-zone pinch — spread in, or pinch toward fit).
+        case zoomPhoto
+        /// A pinch-in reached fit but this gesture STARTED zoomed, so it is confined to focus: hold AT fit and
+        /// fire the boundary haptic ONCE. The user must lift and re-pinch to drop back to the Feed.
+        case clampAtFit
+        /// Hand back OUT to the Feed (exit Focus). Only a gesture that BEGAN at fit crosses.
+        case exitToFeed
+    }
+
+    /// Classify which zone a pinch gesture is starting in, on the ENTRY (Stream) side. Sampled once at
+    /// finger-down. At the Feed floor the gesture sits ON the boundary (may cross); above the floor it is a
+    /// browse gesture (confined).
+    static func entryStartZone(isAtFeedFloor: Bool) -> GestureStartZone {
+        isAtFeedFloor ? .boundary : .browse
+    }
+
+    /// Classify which zone a pinch gesture is starting in, on the EXIT (Focus) side. Sampled once at finger-down.
+    /// Snapped to fit ⇒ ON the boundary (may cross back out); zoomed ⇒ a focus gesture (confined).
+    static func exitStartZone(isSnapped: Bool) -> GestureStartZone {
+        isSnapped ? .boundary : .focus
+    }
+
+    /// ENTRY-side gate. A live pinch on the Stream (no focus open), given the zone the gesture STARTED in and
+    /// whether the scale is NOW at the Feed floor.
+    ///
+    /// - A coarsening pinch (`factor < 1`) is always a plain stream pinch (it walks away from the boundary).
+    /// - A spread that has NOT yet reached the floor is a plain stream pinch (still collapsing buckets).
+    /// - A spread that HAS reached the floor either CROSSES (gesture began on the boundary) or CLAMPS at the
+    ///   floor and asks for the boundary haptic (gesture began up in browse — the hard stop).
+    static func streamPinch(factor: CGFloat, isAtFeedFloor: Bool,
+                            startZone: GestureStartZone) -> StreamPinchOutcome {
         // Apple's MagnificationGesture: factor > 1 ⇒ fingers spreading (zoom IN / closer).
-        if isAtFeedFloor && factor > 1.0 { return .enterFocus }
-        return .stream
+        guard factor > 1.0, isAtFeedFloor else { return .stream }
+        // A spread that has reached the floor. Cross only if this gesture began on the boundary; else hard-stop.
+        return startZone == .boundary ? .enterFocus : .clampAtFeedFloor
+    }
+
+    /// EXIT-side gate (symmetric with `streamPinch`). A live pinch inside Focus, given the zone the gesture
+    /// STARTED in and whether the photo zoom is NOW snapped to fit.
+    ///
+    /// - A spread (`factor > 1`) always zooms the photo (it walks away from the fit boundary).
+    /// - A pinch-in while NOT yet at fit always zooms toward fit (still in the focus zone).
+    /// - A pinch-in that HAS reached fit either CROSSES out to the Feed (gesture began at fit) or CLAMPS at fit
+    ///   and asks for the boundary haptic (gesture began zoomed — the hard stop).
+    static func focusPinch(factor: CGFloat, isSnapped: Bool,
+                          startZone: GestureStartZone) -> FocusPinchOutcome {
+        guard factor < 1.0, isSnapped else { return .zoomPhoto }
+        // A pinch-in that has reached fit. Cross only if this gesture began at fit; else hard-stop.
+        return startZone == .boundary ? .exitToFeed : .clampAtFit
     }
 }
 
