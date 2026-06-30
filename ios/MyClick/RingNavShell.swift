@@ -366,9 +366,11 @@ struct RingNavShell: View {
                                    // The Light Table's power switch returns to the camera (the ring's home).
                                    cross(to: .camera)
                                },
-                               onImport: { images, onProgress in
-                                   await model.importImages(images, onProgress: onProgress)
-                               })
+                               onImport: { images, onProgress, onTick in
+                                   await model.importImages(images, onProgress: onProgress, onTick: onTick)
+                               },
+                               // MODE B — finish-current-then-stop for the attended import (ADR-0026, item #19).
+                               onCancelImport: { model.cancelImport() })
             } else {
                 // The session is nil ONLY if the encrypted pocket couldn't open (no Keychain key, etc.) — the
                 // same fail-soft state the camera shows. Calm placeholder, never a crash.
