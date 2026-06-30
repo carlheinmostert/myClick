@@ -75,6 +75,9 @@ struct StreamGridView: UIViewRepresentable {
         collectionView.isPrefetchingEnabled = true
         context.coordinator.attach(collectionView: collectionView)
         context.coordinator.makeDataSource(for: collectionView)
+        // Install the per-photo aspect provider (true-aspect crop-relax) so the <=2-column zones read each
+        // photo's persisted display-cache aspect. ON-DEVICE ONLY — sourced from the encrypted sidecar.
+        context.coordinator.installAspectProvider()
 
         // INTERACTIVE PINCH-ZOOM (Slice 1) — a `UIPinchGestureRecognizer` on the collection view. The
         // coordinator is its delegate so it can run SIMULTANEOUSLY with the scroll pan (zoom + scroll coexist,
@@ -101,6 +104,11 @@ struct StreamGridView: UIViewRepresentable {
         // fingerprint and animates in WITHOUT a teardown.
         context.coordinator.update(model: model, onPeek: onPeek, onFocus: onFocus)
         context.coordinator.syncLayoutRungPosition()
+        // TRUE-ASPECT crop-relax: a NEW per-photo aspect landing (a never-yet-cached photo's first decrypt
+        // recorded its real shape) must reshape just that <=2-column cell in place — invalidate the layout when
+        // the `@Published displayAspects` map moved. A cached-aspect feed (the common case after first view /
+        // warmEntireFeed / relaunch) painted true-aspect on the first frame, so this is a no-op there.
+        context.coordinator.invalidateLayoutIfAspectsChanged()
         context.coordinator.rebuildSnapshot(animatingDifferences: true)
         // After any structural re-grain, re-assert the cell SHAPE for the current zone. `updateUIView` fires on
         // every `@Published zoomScale` tick of the zoom animation, so this idempotently catches the Feed<->grid
@@ -185,6 +193,39 @@ struct StreamGridView: UIViewRepresentable {
         /// invalidates only when it actually changed, so this is cheap to call every update tick.
         func syncLayoutRungPosition() {
             gridLayout?.rungPosition = model.visibleRungPosition
+        }
+
+        /// Install the per-photo ASPECT PROVIDER onto the layout (true-aspect crop-relax). It resolves an
+        /// `IndexPath` -> `BlobID` (via the applied section model) -> the model's persisted display-cache aspect.
+        /// The layout reads it ONLY in the <=2-column zones; at >=3 columns the grid is uniform 1:1 and this is
+        /// never consulted. PRIVACY: the aspect lives ONLY in the local encrypted display-cache sidecar — the
+        /// provider reads `model.displayAspect`, which is sourced from that sidecar; nothing crosses a server
+        /// boundary. Installed once (the closure captures `self` weakly + reads the live model each `prepare`).
+        func installAspectProvider() {
+            gridLayout?.aspectProvider = { [weak self] indexPath in
+                guard let self, let id = self.blobID(at: indexPath) else { return nil }
+                return self.model.displayAspect(id)
+            }
+        }
+
+        /// The last `displayAspects` identity we relayed-out for — so a NEW aspect landing (a never-yet-cached
+        /// photo's first decrypt records its true shape) drives ONE invalidate of the <=2-column layout, while
+        /// pure churn that didn't touch the aspect map is a cheap no-op. We compare by the SET of ids that carry
+        /// an aspect plus a coarse value fingerprint, both cheap for the page-ish feed. `nil` until the first sync.
+        private var lastAspectFingerprint: [BlobID: Double]?
+
+        /// Re-assert the layout when the per-photo aspect map MOVED (a first-decrypt aspect record), so a masonry
+        /// / 1-up cell that fell back to 1:1 reshapes to its true aspect IN PLACE. A no-op when the map is
+        /// unchanged (pure churn) or the zone is >=3 columns (square grid never reads aspect). Driven from
+        /// `updateUIView`, which re-runs on the `@Published displayAspects` mutation.
+        func invalidateLayoutIfAspectsChanged() {
+            guard model.useCollectionViewGrid else { return }
+            let now = model.displayAspects
+            guard now != lastAspectFingerprint else { return }
+            lastAspectFingerprint = now
+            // Only the <=2-column zones read aspect; a >=3-column square grid is unaffected, but invalidating is
+            // cheap (a no-op reflow at the same square frames) so we don't branch on the zone here.
+            gridLayout?.invalidateLayout()
         }
 
         /// The Feed-vs-grid zone the VISIBLE cells were last reconfigured for. Separate from `appliedZoneWasFeed`
@@ -624,10 +665,14 @@ struct StreamGridCellBody: View {
             // FILL THE CELL FRAME via a greedy `Color.clear` BASE, then OVERLAY the photo scaled-to-fill + clipped
             // to that base. This is the load-bearing fix for the unequal-thumb artefact: a `UIHostingConfiguration`
             // host SELF-SIZES to its content, so an `Image.scaledToFill()` driving the size collapsed the cell to
-            // the image's OWN aspect (a portrait rendered 51x76 tall, a landscape 76x51 short — unequal heights
-            // among the squares). `Color.clear.frame(maxWidth:.infinity, maxHeight:.infinity)` is GREEDY: it fills
-            // the cell's square frame and DEFINES the host size, so the overlaid photo fills + clips to a uniform
-            // square regardless of the photo's own aspect. The Feed cell stays 4:3 because ITS frame is 4:3.
+            // the image's OWN aspect. `Color.clear.frame(maxWidth:.infinity, maxHeight:.infinity)` is GREEDY: it
+            // fills WHATEVER frame the LAYOUT computed and DEFINES the host size, so the overlaid photo fills +
+            // clips to exactly that frame. The LAYOUT owns the cell SHAPE (true-aspect crop-relax, Carl-approved
+            // 2-up threshold): at >=3 columns the frame is a UNIFORM 1:1 SQUARE, so the photo fills + clips to a
+            // square regardless of its own aspect (the shipped contact-sheet look, unchanged); at <=2 columns
+            // (the 2-up masonry + the 1-up feed) the frame is the photo's TRUE ASPECT (`colWidth / (w/h)`), so the
+            // SAME `scaledToFill` fills it edge-to-edge with NO crop — the photo shows its real shape (portrait
+            // tall, landscape wide). One body serves both; the frame shape is the only difference.
             Color.clear
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(

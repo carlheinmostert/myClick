@@ -1369,7 +1369,29 @@ struct StreamViewHosting: View {
         self.onBack = onBack
     }
 
-    var body: some View { StreamView(model: model, onBack: onBack) }
+    var body: some View {
+        StreamView(model: model, onBack: onBack)
+        #if DEBUG
+        // DEV-ONLY true-aspect crop-relax sim harness: under `-StreamingUIGridAspectSeed`, force the new grid ON
+        // and seed mixed portrait/landscape decrypted images + aspects so the camera-less simulator can VISUALLY
+        // verify the masonry crop-relax (the mock relay otherwise renders aspect-less placeholders). Pure
+        // on-device render seed — no relay/Supabase/persistence. Re-seed after each load so a reload's image
+        // clear is repopulated.
+        .task {
+            guard ProcessInfo.processInfo.arguments.contains("-StreamingUIGridAspectSeed") else { return }
+            model.useCollectionViewGrid = true
+            await model.loadIfNeeded()
+            model.seedMixedAspectImagesForSim()
+            // Optionally PARK at a specific continuous rung position so the bench can screenshot the 2-up masonry
+            // (e.g. 0.7) or a >=3-up square grid (e.g. 4.0) deterministically — the sim can't drive a real pinch.
+            let args = ProcessInfo.processInfo.arguments
+            if let i = args.firstIndex(of: "-StreamingUIGridPos"), i + 1 < args.count,
+               let pos = Double(args[i + 1]) {
+                model.setScaleForSimRungPosition(CGFloat(pos))
+            }
+        }
+        #endif
+    }
 }
 
 // MARK: - Scroll offset plumbing

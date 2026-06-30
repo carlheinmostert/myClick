@@ -53,6 +53,37 @@ final class StreamGridLayout: UICollectionViewLayout {
     /// snapshot has been applied.
     var isFeedZone: Bool { appliedIsFeedZone }
 
+    /// THE PER-PHOTO ASPECT SOURCE (true-aspect crop-relax) — a closure the Coordinator installs that maps an
+    /// `IndexPath` to the photo's `width / height` (resolving IndexPath -> BlobID -> the model's persisted
+    /// display-cache aspect). `nil` (or a `nil` return) means the aspect is not yet known, so the cell falls back
+    /// to a 1:1 SQUARE — that one cell then relayouts when its first decrypt records the aspect. ONLY read in the
+    /// <=2-column zones (feed 1-up + the 2-column masonry); at >=3 columns the grid is uniform 1:1 and this is
+    /// never consulted (the shipped square behaviour is byte-for-byte unchanged). PRIVACY: the aspect rides ONLY
+    /// in the local encrypted display-cache sidecar — never synced, never sent to the relay, never EXIF/XMP; the
+    /// server never sees photo dimensions. This is pure on-device geometry.
+    var aspectProvider: ((IndexPath) -> CGFloat?)?
+
+    /// The fallback aspect for a cell whose photo aspect is not yet known (a never-yet-decrypted photo) — 1:1, a
+    /// square, exactly as the task specifies. The single cell relayouts to its true aspect the instant its first
+    /// decrypt records the aspect (the model republishes `displayAspects`, `updateUIView` re-syncs, the layout
+    /// invalidates).
+    private static let fallbackAspect: CGFloat = 1.0
+
+    /// Clamp an aspect to a sane band so a degenerate decode (a 1xN sliver) can't produce an absurd cell. The
+    /// band is generous — taller than a 9:16 portrait, wider than a 16:9 landscape — so every real photo is
+    /// faithful; only pathological values are reined in.
+    private static func clampAspect(_ aspect: CGFloat) -> CGFloat {
+        guard aspect.isFinite, aspect > 0 else { return fallbackAspect }
+        return min(max(aspect, 0.4), 2.5)
+    }
+
+    /// The (possibly-fallback) aspect for the cell at `indexPath` — the provider's value clamped, else the 1:1
+    /// fallback. The single read point the <=2-column blocks use.
+    private func aspect(at indexPath: IndexPath) -> CGFloat {
+        guard let raw = aspectProvider?(indexPath) else { return Self.fallbackAspect }
+        return Self.clampAspect(raw)
+    }
+
     /// DEPRECATED as a layout input — retained only so existing call sites that set it still compile. The layout
     /// no longer READS this in `prepare()`: per-section item counts now come STRAIGHT from the data source
     /// (`collectionView.numberOfItems(inSection:)`), which is the single source of truth for what is vended, so
@@ -140,30 +171,32 @@ final class StreamGridLayout: UICollectionViewLayout {
         }(), "StreamGridLayout vended an item with no attribute — section/zone desync (overlap-bug guard)")
     }
 
-    /// FEED zone (rungPosition < 1) — full-width 4:3 cells, one per row, the same 1-up frame the eager
-    /// `BigPhotoRow` renders. The cell HEIGHT is the column width / (4:3) so a width change just re-flows; the
-    /// 12pt row gap matches the eager feed.
+    /// FEED zone (1-up) — full-width cells, one per row, at the photo's TRUE ASPECT (true-aspect crop-relax,
+    /// Carl-approved 2-up threshold: at <=2 columns the crop is relaxed; 1-up is the <=2 floor, so NO forced
+    /// 4:3 here either). The cell HEIGHT is the column width / (the photo's `width/height`), so a portrait is
+    /// tall and a landscape is short — its real shape, not a 4:3 letterbox. A photo whose aspect is not yet
+    /// known (never decrypted) falls back to a 1:1 SQUARE and relayouts to true-aspect the instant its first
+    /// decrypt records the aspect. The 12pt row gap matches the eager feed.
     ///
     /// DESYNC-PROOF (the overlap-bug fix): this lays out EVERY section + item the data source currently vends as
     /// one flat vertical run, NOT just section 0. The committed Feed snapshot is a single `.feed` section, so at
-    /// rest this iterates exactly that one section — byte-identical to before. But a grid→feed transition flips
-    /// `appliedIsFeedZone` to FEED the instant `rebuildSnapshot` commits the new snapshot, and the diffable
-    /// `apply(...)` is ASYNCHRONOUS — so for one runloop tick the layout is in the Feed zone while the data
-    /// source STILL vends the OLD multi-bucket sections. The previous "section 0 only" code left every item in
-    /// sections >= 1 with NO attribute; they fell back to the origin and piled up (the overlap). Iterating all
-    /// vended sections here guarantees every vended item gets a feed attribute through that window, so nothing
-    /// can ever fall back to the origin. (`prepareGridZone` already iterates all sections — this makes the feed
-    /// block equally exhaustive, the symmetric guarantee.)
+    /// rest this iterates exactly that one section. But a grid→feed transition flips `appliedIsFeedZone` to FEED
+    /// the instant `rebuildSnapshot` commits the new snapshot, and the diffable `apply(...)` is ASYNCHRONOUS — so
+    /// for one runloop tick the layout is in the Feed zone while the data source STILL vends the OLD multi-bucket
+    /// sections. The previous "section 0 only" code left every item in sections >= 1 with NO attribute; they fell
+    /// back to the origin and piled up (the overlap). Iterating all vended sections here guarantees every vended
+    /// item gets a feed attribute through that window, so nothing can ever fall back to the origin.
     private func prepareFeedZone(itemCounts: [Int], feedWidth: CGFloat, hInset: CGFloat, width: CGFloat) {
         let topInset: CGFloat = 10
         let rowSpacing: CGFloat = 12
-        let cellHeight = feedWidth * 3.0 / 4.0   // 4:3 photo, height from the column width
         var y = topInset
         var laidOutAny = false
         for (section, rawCount) in itemCounts.enumerated() {
             let count = max(0, rawCount)
             for item in 0..<count {
                 let indexPath = IndexPath(item: item, section: section)
+                // TRUE-ASPECT 1-up: height = width / aspect (aspect = w/h). Unknown aspect => 1:1 square.
+                let cellHeight = feedWidth / aspect(at: indexPath)
                 let attrs = UICollectionViewLayoutAttributes(forCellWith: indexPath)
                 attrs.frame = CGRect(x: hInset, y: y, width: feedWidth, height: cellHeight)
                 itemAttributes[indexPath] = attrs
@@ -176,14 +209,35 @@ final class StreamGridLayout: UICollectionViewLayout {
         computedContentSize = CGSize(width: width, height: y + bottomInset)
     }
 
-    /// ZOOMED grid zone (rungPosition >= 1) — bucket SECTIONS, each a one-line header above a wrapped grid of
-    /// square thumbs. The cell edge + the column count come STRAIGHT from `StreamLayoutEstimate` (the spine's
-    /// source of truth) off `rungPosition`, so as the pinch coarsens the cells shrink and MORE columns fit, with
-    /// the spine's per-mark height estimate matching this block 1:1. Header height is the estimate's too.
+    /// ZOOMED grid zone (rungPosition >= 1) — bucket SECTIONS, each a one-line header above a grid of thumbs.
+    ///
+    /// THE 2-UP THRESHOLD (Carl-approved, true-aspect crop-relax): the column count comes STRAIGHT from
+    /// `StreamLayoutEstimate.columns(...)` off `rungPosition` (the spine's source of truth, unchanged). When that
+    /// is >=3 (3-up and tighter) every thumb is a UNIFORM 1:1 SQUARE — the exact shipped behaviour, byte-for-byte
+    /// (`prepareSquareGridZone`). When it is <=2 (the 2-up zone) the crop RELAXES: a 2-COLUMN MASONRY where each
+    /// cell is `colWidth x (colWidth / aspect)` — the photo's real shape — placed into the currently SHORTER
+    /// column so the two columns grow independently with no overlap (`prepareMasonryGridZone`). A photo whose
+    /// aspect is not yet known falls back to 1:1 and relayouts on its first decrypt.
     private func prepareGridZone(itemCounts: [Int], feedWidth: CGFloat, hInset: CGFloat, width: CGFloat) {
+        let columns = max(1, StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: rungPosition))
+        if columns <= 2 {
+            prepareMasonryGridZone(itemCounts: itemCounts, columns: columns,
+                                   feedWidth: feedWidth, hInset: hInset, width: width)
+        } else {
+            prepareSquareGridZone(itemCounts: itemCounts, columns: columns,
+                                  feedWidth: feedWidth, hInset: hInset, width: width)
+        }
+    }
+
+    /// The >=3-column SQUARE grid — the shipped uniform-1:1 contact sheet, UNCHANGED. The cell edge comes
+    /// STRAIGHT from `StreamLayoutEstimate` off `rungPosition`, so as the pinch coarsens the cells shrink and
+    /// MORE columns fit, with the spine's per-mark height estimate matching this block 1:1. Header height is the
+    /// estimate's too. (This is the prior `prepareGridZone` body verbatim — the flag-OFF + >=3-up path stays the
+    /// wave's exact geometry.)
+    private func prepareSquareGridZone(itemCounts: [Int], columns: Int, feedWidth: CGFloat,
+                                       hInset: CGFloat, width: CGFloat) {
         let topInset: CGFloat = 10
         let cellEdge = StreamLayoutEstimate.cellSize(forRungPosition: rungPosition, feedWidth: feedWidth)
-        let columns = max(1, StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: rungPosition))
         let spacing = StreamLayoutEstimate.cellSpacing
         let headerH = StreamLayoutEstimate.headerHeight
         let headerGap = StreamLayoutEstimate.headerToGridSpacing
@@ -217,6 +271,60 @@ final class StreamGridLayout: UICollectionViewLayout {
                 ? CGFloat(rows) * cellEdge + CGFloat(rows - 1) * spacing
                 : 0
             y += gridHeight
+            y += sectionGap
+        }
+        if !itemCounts.isEmpty { y -= sectionGap }   // no trailing gap after the last section
+        let bottomInset: CGFloat = 80
+        computedContentSize = CGSize(width: width, height: y + bottomInset)
+    }
+
+    /// The <=2-column MASONRY grid (true-aspect crop-relax). `columns` is 1 or 2 (from `StreamLayoutEstimate`).
+    /// Each cell is `colWidth x (colWidth / aspect)` — the photo's REAL shape (portrait tall, landscape wide) —
+    /// and each next cell is placed in the currently SHORTER column, so the columns grow to INDEPENDENT heights
+    /// with NO overlap and no broken gaps. The section content height is the TALLEST column. A photo whose aspect
+    /// is not yet known falls back to a 1:1 square (and relayouts on its first decrypt). At `columns == 1` it
+    /// degenerates to a single full-width true-aspect column (a zoomed cousin of the feed 1-up).
+    private func prepareMasonryGridZone(itemCounts: [Int], columns: Int, feedWidth: CGFloat,
+                                        hInset: CGFloat, width: CGFloat) {
+        let topInset: CGFloat = 10
+        let cols = max(1, columns)
+        let spacing = StreamLayoutEstimate.cellSpacing
+        let headerH = StreamLayoutEstimate.headerHeight
+        let headerGap = StreamLayoutEstimate.headerToGridSpacing
+        let sectionGap: CGFloat = 12
+        // Column width: the content width split into `cols` columns with `spacing` gutters between them.
+        let colWidth = (feedWidth - CGFloat(cols - 1) * spacing) / CGFloat(cols)
+
+        var y = topInset
+        for (section, rawCount) in itemCounts.enumerated() {
+            let count = max(0, rawCount)
+            // The bucket header (one line) — pinned to the leading gutter, full content width.
+            let headerPath = IndexPath(item: 0, section: section)
+            let header = UICollectionViewLayoutAttributes(
+                forSupplementaryViewOfKind: Self.headerKind, with: headerPath)
+            header.frame = CGRect(x: hInset, y: y, width: feedWidth, height: headerH)
+            headerAttributes[section] = header
+            let gridTop = y + headerH + headerGap
+
+            // Per-section masonry: each column's running BOTTOM (relative to `gridTop`), independent heights.
+            var columnBottoms = [CGFloat](repeating: 0, count: cols)
+            for item in 0..<count {
+                // Place into the currently SHORTEST column (ties go to the leftmost — `firstIndex(of: min)`).
+                let shortest = columnBottoms.firstIndex(of: columnBottoms.min() ?? 0) ?? 0
+                let indexPath = IndexPath(item: item, section: section)
+                let cellHeight = colWidth / aspect(at: indexPath)   // unknown aspect => 1:1 square
+                let x = hInset + CGFloat(shortest) * (colWidth + spacing)
+                let cellY = gridTop + columnBottoms[shortest]
+                let attrs = UICollectionViewLayoutAttributes(forCellWith: indexPath)
+                attrs.frame = CGRect(x: x, y: cellY, width: colWidth, height: cellHeight)
+                itemAttributes[indexPath] = attrs
+                // Advance this column's bottom past the cell + a gap (the gap is trimmed by being a "bottom").
+                columnBottoms[shortest] += cellHeight + spacing
+            }
+            // The section's grid height is the TALLEST column (drop its trailing gap).
+            let tallest = (columnBottoms.max() ?? 0)
+            let gridHeight = tallest > 0 ? tallest - spacing : 0
+            y = gridTop + max(0, gridHeight)
             y += sectionGap
         }
         if !itemCounts.isEmpty { y -= sectionGap }   // no trailing gap after the last section

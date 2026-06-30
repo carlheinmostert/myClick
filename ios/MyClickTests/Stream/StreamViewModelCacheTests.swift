@@ -42,6 +42,21 @@ final class StreamViewModelCacheTests: XCTestCase {
         return out as Data
     }
 
+    /// A non-square JPEG of `w` x `h` — so the recorded display aspect (w/h) is verifiably non-1.
+    private func solidJPEG(w: Int, h: Int) throws -> Data {
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(red: 0.5, green: 0.5, blue: 0.5, alpha: 1)
+        ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        let cg = ctx.makeImage()!
+        let out = NSMutableData()
+        let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, cg, nil)
+        CGImageDestinationFinalize(dest)
+        return out as Data
+    }
+
     private func entry(_ id: BlobID, click: ClickID, version: Int = 0) -> StreamEntry {
         StreamEntry(id: id, clickID: click, side: .inbound, uploadedAt: Date(),
                     expiresAt: Date().addingTimeInterval(3600), faceCount: 1, renderSeed: 1, version: version)
@@ -256,6 +271,65 @@ final class StreamViewModelCacheTests: XCTestCase {
         vm.prefetchAround(index: 3)
         try await Task.sleep(nanoseconds: 20_000_000)
         XCTAssertEqual(api.fetchCount, before)
+    }
+
+    // MARK: TRUE-ASPECT crop-relax — first decrypt records + persists + publishes the per-photo aspect
+
+    /// A cache-MISS decrypt computes the photo's aspect from the decrypted image, persists it to the encrypted
+    /// sidecar, AND publishes it on `model.displayAspects` — so the masonry can read it. The fixture is a 30x60
+    /// portrait => aspect w/h = 0.5.
+    func test_firstDecrypt_recordsAndPersistsAndPublishesAspect() async throws {
+        let click = UUID()
+        let id = UUID()
+        let api = CountingFakeRelay(entries: [entry(id, click: click)], plaintext: try solidJPEG(w: 30, h: 60))
+        let cache = try makeCache()
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        vm.ensureDecryptedForDisplay(id)
+        try await waitFor { vm.decryptedImage(id) != nil }
+        // Published map carries the aspect (the layout reads this).
+        try await waitFor { vm.displayAspect(id) != nil }
+        XCTAssertEqual(vm.displayAspect(id) ?? 0, 0.5, accuracy: 0.02, "the published aspect is the photo's w/h (portrait)")
+        // Persisted to the encrypted sidecar (durable across relaunch).
+        try await waitFor { cache.displayAspect(id) != nil }
+        XCTAssertEqual(cache.displayAspect(id) ?? 0, 0.5, accuracy: 0.02, "the aspect persisted to the sidecar")
+    }
+
+    /// A landscape fixture (60x30 => aspect 2.0) records a >1 aspect, proving the value reflects the real shape
+    /// (not a fixed default). Also proves a cache-HIT path records the aspect onto a sidecar that lacked it.
+    func test_cacheHit_backfillsAspectOntoOlderSidecar() async throws {
+        let click = UUID()
+        let id = UUID()
+        let landscape = try solidJPEG(w: 60, h: 30)
+        let cache = try makeCache()
+        // Seed a sidecar WITHOUT an aspect (a prior-session cache that predates the field): store the bytes,
+        // which writes a record whose displayAspect is nil.
+        try cache.store(blobID: id, displayJPEG: landscape, expiresAt: Date().addingTimeInterval(3600), version: 0)
+        XCTAssertNil(cache.displayAspect(id), "the seeded sidecar has no aspect yet")
+        let api = CountingFakeRelay(entries: [entry(id, click: click)], plaintext: landscape)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        let fetchesBefore = api.fetchCount
+        vm.ensureDecryptedForDisplay(id)        // a cache HIT (no fetch)
+        try await waitFor { cache.displayAspect(id) != nil }
+        XCTAssertEqual(cache.displayAspect(id) ?? 0, 2.0, accuracy: 0.05, "the cache-hit path backfilled the aspect")
+        XCTAssertEqual(api.fetchCount, fetchesBefore, "the aspect backfill rode a cache HIT — no fetch")
+    }
+
+    /// `reload()` seeds `displayAspects` from the on-disk sidecars (alongside favourites/viewTimes), so a cached
+    /// photo's aspect is known BEFORE its first decrypt — the masonry paints true-aspect on the FIRST frame
+    /// across a relaunch.
+    func test_reload_seedsDisplayAspectsFromSidecars() async throws {
+        let click = UUID()
+        let id = UUID()
+        let cache = try makeCache()
+        try cache.store(blobID: id, displayJPEG: try tinyJPEG(), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        try cache.setDisplayAspect(id, 0.75)     // a prior session recorded the aspect
+        let api = CountingFakeRelay(entries: [entry(id, click: click)], plaintext: try tinyJPEG())
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()                          // load() -> reload() -> refreshDisplayAspects()
+        XCTAssertEqual(vm.displayAspect(id) ?? 0, 0.75, accuracy: 1e-9,
+                       "reload seeds the aspect from disk so the first paint is true-aspect (no decrypt needed)")
     }
 
     // MARK: helper — poll a condition

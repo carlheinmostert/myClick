@@ -81,6 +81,37 @@ public final class MockStreamRelayApiClient: StreamRelayApiClient, StreamArrival
         // "Now" reference; the feed reads relative to it.
         let now = Date()
         func ago(_ minutes: Int) -> Date { now.addingTimeInterval(-Double(minutes) * 60) }
+        #if DEBUG
+        // DEV-ONLY (true-aspect crop-relax sim harness): under `-StreamingUIGridAspectSeed` cluster the newest
+        // photos into one tight ~16s window so they fall into the SAME fine (rung-1) bucket — a multi-photo
+        // masonry SECTION the 2-up stagger is visible in. The relay itself returns the clustered timestamps, so a
+        // reload preserves the clustering (the model's render seed alone would be overwritten by a reload).
+        if ProcessInfo.processInfo.arguments.contains("-StreamingUIGridAspectSeed") {
+            func agoSecs(_ s: Double) -> Date { now.addingTimeInterval(-s) }
+            // 8 class3B photos within ~16s (one bucket), then a few older ones for the rest of the feed.
+            let clustered: [(ClickID, Date, Bool)] =
+                (0..<8).map { (class3BID, agoSecs(Double($0) * 2), false) }
+                + [(familyID, ago(77), false), (swimSquadID, ago(222), true),
+                   (class3BID, ago(339), true), (familyID, ago(1290), true)]
+            for (i, r) in clustered.enumerated() {
+                let id = UUID()
+                let ttl = ttlDays(for: r.0)
+                blobs[id] = StreamEntry(id: id, clickID: r.0, side: .inbound, uploadedAt: r.1,
+                                        expiresAt: r.1.addingTimeInterval(Double(ttl) * 86400),
+                                        faceCount: 1 + (i % 3), renderSeed: 100 + i, version: 0,
+                                        seen: r.2, downloaded: false)
+            }
+            for (i, r) in [(familyID, 600), (swimSquadID, 1500)].enumerated() {
+                let id = UUID()
+                let ttl = ttlDays(for: r.0)
+                blobs[id] = StreamEntry(id: id, clickID: r.0, side: .outbound, uploadedAt: ago(r.1),
+                                        expiresAt: ago(r.1).addingTimeInterval(Double(ttl) * 86400),
+                                        faceCount: 1 + (i % 2), renderSeed: 200 + i, version: 0,
+                                        seen: true, downloaded: false)
+            }
+            return
+        }
+        #endif
         // (clickID, minutesAgo, seen)
         let raw: [(ClickID, Int, Bool)] = [
             (class3BID, 33, false), (class3BID, 34, false), (class3BID, 36, false), (class3BID, 37, false),

@@ -227,6 +227,41 @@ final class StreamDisplayCacheStore {
         try journal.upsert(record)
     }
 
+    // MARK: Display aspect (true-aspect crop-relax — on-device-only layout hint, mirrors the heart)
+
+    /// Read the persisted per-photo DISPLAY ASPECT (width / height) for `blobID`, or `nil` on a cache miss /
+    /// absent field. NEVER shreds and NEVER mutates recency — a pure metadata read, the SAME posture as
+    /// `favourite` / `viewTime`. ON-DEVICE ONLY: it only decodes the already-encrypted sidecar; the server
+    /// NEVER sees photo dimensions (the aspect is not in StreamEntry, the relay, EXIF or XMP — only here).
+    func displayAspect(_ blobID: BlobID) -> Double? {
+        (try? journal.loadOne(blobID))?.displayAspect ?? nil
+    }
+
+    /// Every cached entry's `(blobID, displayAspect)` where an aspect has been recorded — the masonry layout's
+    /// source of truth so a cached photo lays out true-aspect on the FIRST paint (no reflow), including across
+    /// relaunch. Entries with no recorded aspect are absent (the caller falls back to 1:1). ON-DEVICE ONLY.
+    func displayAspects() -> [BlobID: Double] {
+        var out: [BlobID: Double] = [:]
+        for record in (try? loadRecords()) ?? [] {
+            if let aspect = record.displayAspect { out[record.blobID] = aspect }
+        }
+        return out
+    }
+
+    /// SET the recorded display aspect (width / height) for `blobID`. Re-seals the SAME sidecar in place via the
+    /// journal (no shred, no display-byte change, no version/expiry/recency change) — byte-identical except this
+    /// field, exactly the `addViewTime` / `setFavourite` re-seal posture. A blob with no cached sidecar yet is
+    /// SKIPPED (the aspect rides the display-cache record's lifecycle, like the heart, and is crypto-shredded
+    /// WITH it). A non-finite / non-positive aspect is ignored (a degenerate decode). ON-DEVICE ONLY: never a
+    /// server write, never synced. Fail-loud on a true I/O/crypto error.
+    func setDisplayAspect(_ blobID: BlobID, _ aspect: Double) throws {
+        guard aspect.isFinite, aspect > 0 else { return }
+        guard var record = try journal.loadOne(blobID) else { return }
+        guard record.displayAspect != aspect else { return }
+        record.displayAspect = aspect
+        try journal.upsert(record)
+    }
+
     // MARK: Write
 
     /// Cache a downsampled display JPEG for `blobID`. Blob FIRST, sidecar LAST (the sidecar is the commit
@@ -458,6 +493,16 @@ struct DisplayCacheRecord: Codable, Equatable {
     /// written into a developed photo's EXIF/XMP, shares this record's lifecycle and is crypto-shredded WITH
     /// the record. Default `nil` so an older sidecar written before this field decodes as "no explicit choice".
     var favourite: Bool? = nil
+    /// DISPLAY ASPECT (true-aspect crop-relax) — the photo's `width / height`, computed from the decrypted
+    /// display image's size on the FIRST decrypt (when the photo first streams into the cache) and persisted
+    /// here so the masonry layout (<=2 columns) paints the photo's real shape on the FIRST frame — including
+    /// across relaunch, after `warmEntireFeed`, with NO reflow. Same privacy posture as `viewTime` / `favourite`:
+    /// it rides INSIDE the already-encrypted sidecar, is server-invisible BY CONSTRUCTION (the aspect is NOT in
+    /// `StreamEntry`, the relay, EXIF or XMP — the server NEVER sees photo dimensions), is NEVER synced, shares
+    /// this record's lifecycle and is crypto-shredded WITH the record. Default `nil` so an older sidecar written
+    /// before this field decodes as "aspect not yet known" (the layout falls back to 1:1 until the next decrypt
+    /// records it).
+    var displayAspect: Double? = nil
 }
 
 // MARK: - DisplayCacheJournal — one sealed sidecar per cached entry (modelled on PocketJournal / ADR-0008)

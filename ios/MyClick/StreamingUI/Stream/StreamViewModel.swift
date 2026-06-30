@@ -178,6 +178,11 @@ final class StreamViewModel: ObservableObject {
             if let cache, let jpeg = try? cache.read(id, now: Date(), liveVersion: liveVersion) {
                 if let img = await Self.downsampledImage(jpeg: jpeg, maxPixel: Self.displayMaxPixel) {
                     decryptedImages[id] = img
+                    // FIRST-decrypt aspect record (true-aspect crop-relax): persist this photo's real shape to
+                    // the encrypted sidecar so the masonry (<=2 cols) paints it true-aspect on first paint. A
+                    // cache hit means the record already exists, so this is the cheap re-seal that backfills the
+                    // aspect onto an older sidecar written before the field existed. ON-DEVICE ONLY.
+                    recordDisplayAspect(id, from: img)
                     return
                 }
             }
@@ -211,6 +216,11 @@ final class StreamViewModel: ObservableObject {
             // invalidates this copy.
             try? cache?.store(blobID: id, displayJPEG: result.jpeg,
                               expiresAt: result.expiresAt, version: result.version)
+            // FIRST-decrypt aspect record (true-aspect crop-relax) — AFTER `store`, so the sidecar exists to
+            // re-seal the aspect onto. The masonry layout (<=2 cols) reads this so a never-yet-cached photo,
+            // which fell back to 1:1, relayouts to its true aspect the instant this first decrypt lands +
+            // records it. ON-DEVICE ONLY — never synced, never EXIF/XMP; the server never sees dimensions.
+            recordDisplayAspect(id, from: result.display)
         }
     }
 
@@ -343,6 +353,45 @@ final class StreamViewModel: ObservableObject {
     func refreshFavourites() {
         guard let displayCache else { return }
         favourites = displayCache.favourites()
+    }
+
+    // MARK: Display aspect (true-aspect crop-relax — on-device-only layout hint, mirrors the heart)
+
+    /// The per-photo DISPLAY ASPECT (`width / height`), keyed by id, for the photos whose aspect has been
+    /// recorded (computed from the decrypted display image at the FIRST decrypt and persisted to the encrypted
+    /// sidecar). Absent ⇒ aspect not yet known (the masonry layout falls back to 1:1 for that one cell until its
+    /// first decrypt lands + records it). Seeded from the on-device display-cache sidecars; `@Published` so the
+    /// grid relayouts when a never-yet-cached photo's aspect first lands. ON-DEVICE ONLY — exactly like
+    /// `favourites` / `viewTimes`, the aspect never leaves the device, never syncs, never enters EXIF/XMP.
+    @Published private(set) var displayAspects: [BlobID: Double] = [:]
+
+    /// Refresh `displayAspects` from the on-disk sidecars. Called on reload (alongside `refreshFavourites`) so a
+    /// cached photo's aspect is known before its first paint — the masonry then renders true-aspect on the FIRST
+    /// frame with NO reflow, including across relaunch.
+    func refreshDisplayAspects() {
+        guard let displayCache else { return }
+        displayAspects = displayCache.displayAspects()
+    }
+
+    /// One photo's recorded display aspect (`width / height`), or `nil` if not yet known. The masonry layout
+    /// (<=2 columns) reads this; a `nil` falls back to 1:1 for that cell until its first decrypt records it.
+    func displayAspect(_ id: BlobID) -> CGFloat? { displayAspects[id].map { CGFloat($0) } }
+
+    /// Record + persist `image`'s aspect for `id` at its FIRST decrypt — the SAME write path the heart uses
+    /// (re-seal the encrypted sidecar in place; on-device only). Idempotent: a no-op if the aspect is already
+    /// recorded with the same value or the image is degenerate. Republishes `displayAspects` so a masonry cell
+    /// that fell back to 1:1 (a never-yet-cached photo) relayouts to true-aspect the instant its decrypt lands.
+    /// Fail-soft on the persist (the aspect is a layout nicety, not load-bearing): a failed sidecar write is
+    /// logged, the in-memory map still updates so the live layout is correct this session.
+    private func recordDisplayAspect(_ id: BlobID, from image: UIImage) {
+        let size = image.size
+        guard size.width > 0, size.height > 0 else { return }
+        let aspect = Double(size.width / size.height)
+        guard aspect.isFinite, aspect > 0, displayAspects[id] != aspect else { return }
+        displayAspects[id] = aspect
+        guard let displayCache else { return }
+        do { try displayCache.setDisplayAspect(id, aspect) }
+        catch { Self.cacheLog.error("recordDisplayAspect: display-cache re-seal failed for \(id, privacy: .public): \(String(describing: error), privacy: .public)") }
     }
 
     /// One photo's explicit favourite tri-state: `true` (hearted), `false` (un-hearted), `nil` (no choice/auto).
@@ -714,6 +763,10 @@ final class StreamViewModel: ObservableObject {
         // Refresh the on-device heart state too (Heart Slice A) — the explicit-favourite tri-state from the
         // SAME encrypted sidecars, so the per-photo heart + the heart filter reflect the persisted choices.
         refreshFavourites()
+        // Refresh the on-device DISPLAY ASPECTS too (true-aspect crop-relax) — the per-photo width/height from
+        // the SAME encrypted sidecars, so the masonry (<=2 cols) paints true-aspect on the FIRST frame after a
+        // relaunch (a cached photo's aspect is known before its first decrypt). ON-DEVICE ONLY.
+        refreshDisplayAspects()
     }
 
     /// FULL-FEED WARMING (Stream-speed): decrypt + cache EVERY listed entry (bounded by the limiter, at
@@ -742,6 +795,53 @@ final class StreamViewModel: ObservableObject {
             catch { Self.cacheLog.error("warmEntireFeed: display-cache size-cap shred incomplete (retried next pass): \(String(describing: error), privacy: .public)") }
         }
     }
+
+    #if DEBUG
+    /// DEV-ONLY (true-aspect crop-relax sim harness): seed every visible mock entry with a real, MIXED
+    /// portrait/landscape decrypted image + its recorded display aspect, so the camera-less simulator can
+    /// VISUALLY verify the masonry crop-relax (the mock relay otherwise renders aspect-less placeholders, so
+    /// there'd be nothing varied to lay out). Alternates portrait (3:4) and landscape (3:2) by index. This is a
+    /// PURE on-device render seed — it touches no relay, no Supabase, no persistence; it only fills the
+    /// in-memory `decryptedImages` + publishes `displayAspects`, exactly what a real decrypt would. Never
+    /// compiled into a release build (`#if DEBUG`) and only ever called by `StreamViewHosting` under the
+    /// `-StreamingUIGridAspectSeed` launch arg.
+    func seedMixedAspectImagesForSim() {
+        // The newest entries are clustered into one tight bucket by the mock relay (under the same launch arg),
+        // so at a fine (rung-1) granularity they form ONE multi-photo masonry section — the 2-up stagger is
+        // visible there. Here we only fill the in-memory render state (images + aspects) for every entry.
+        var images: [BlobID: UIImage] = decryptedImages
+        var aspects: [BlobID: Double] = displayAspects
+        for (i, entry) in entries.enumerated() {
+            // Alternate shapes so the masonry visibly staggers: portrait 3:4 (w/h 0.75), landscape 3:2 (1.5),
+            // plus a tall 9:16 (0.5625) and a wide 16:9 (1.7778) in the rotation for variety.
+            let shapes: [(w: Int, h: Int)] = [(120, 160), (180, 120), (90, 160), (160, 90)]
+            let shape = shapes[i % shapes.count]
+            if let img = Self.solidSimImage(w: shape.w, h: shape.h, seed: entry.renderSeed) {
+                images[entry.id] = img
+                aspects[entry.id] = Double(shape.w) / Double(shape.h)
+            }
+        }
+        decryptedImages = images
+        displayAspects = aspects
+    }
+
+    /// A flat-coloured `w` x `h` UIImage for the sim aspect seed — a distinct hue per `seed` so the staggered
+    /// tiles are individually legible in a screenshot. DEBUG sim harness only.
+    private static func solidSimImage(w: Int, h: Int, seed: Int) -> UIImage? {
+        let size = CGSize(width: w, height: h)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { ctx in
+            let hue = CGFloat((seed * 37) % 360) / 360.0
+            UIColor(hue: hue, saturation: 0.55, brightness: 0.85, alpha: 1).setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            // A thin frame so adjacent tiles are distinguishable even when hues are close.
+            UIColor.white.withAlphaComponent(0.5).setStroke()
+            let path = UIBezierPath(rect: CGRect(origin: .zero, size: size).insetBy(dx: 2, dy: 2))
+            path.lineWidth = 3
+            path.stroke()
+        }
+    }
+    #endif
 
     /// Logger for the display-cache fail-loud paths (must-fix 2 — a swallowed shred must still be VISIBLE).
     private static let cacheLog = Logger(subsystem: "camera.myclick", category: "stream-display-cache")
@@ -994,6 +1094,20 @@ final class StreamViewModel: ObservableObject {
         withAnimation(.easeInOut(duration: 0.2)) { zoomScale = target }
         AppSettings.storeStreamZoom(StreamZoom.nearestLevel(forRung: clamped))
     }
+
+    #if DEBUG
+    /// DEV-ONLY (true-aspect crop-relax sim harness): set the CONTINUOUS scale to land exactly on a fractional
+    /// `rungPosition` — the only way to reach the 2-up masonry zone (a position in [0.5, 1.0), where the cell has
+    /// grown past the finest grid cell so only 2 columns fit), which `setRung` (integer rungs only) can't reach.
+    /// The simulator cannot drive a pinch gesture (synthetic swipes emit no intermediate move events), so this
+    /// is how the bench parks the view at 2-up for a screenshot. Pure on-device geometry; no persistence write.
+    func setScaleForSimRungPosition(_ pos: CGFloat) {
+        let clamped = max(0, min(CGFloat(BucketLadder.count - 1), pos))
+        // Invert rungPosition -> scale: scale = minScale * 2^(pos * doublingsPerRung).
+        zoomScale = StreamZoomScale.clampScale(
+            StreamZoomScale.minScale * pow(2, clamped * StreamZoomScale.doublingsPerRung))
+    }
+    #endif
 
     /// The clustered groups for the CURRENT continuous granularity: bucket key → entries (earliest-left within
     /// a bucket). Empty at the Feed floor. Newest bucket first (the spine + feed are top=Now). Reads

@@ -282,4 +282,116 @@ final class DisplayCacheViewTimeTests: XCTestCase {
         XCTAssertNil(store.favourite(id), "a sidecar predating the favourite field decodes as nil (auto)")
         XCTAssertEqual(store.viewTime(id), 5, "the pre-existing viewTime still decodes")
     }
+
+    // MARK: True-aspect crop-relax — the `displayAspect: Double?` field on DisplayCacheRecord (set / persist / shred)
+
+    func test_freshlyCachedRecord_hasNilDisplayAspect() throws {
+        let store = try makeStore()
+        let id = UUID()
+        try store.store(blobID: id, displayJPEG: bytes(0x71), expiresAt: nil, version: 0)
+        XCTAssertNil(store.displayAspect(id), "a newly cached photo has NO recorded aspect (nil = not yet known)")
+    }
+
+    func test_setDisplayAspect_persistsAndReadsBack() throws {
+        let store = try makeStore()
+        let id = UUID()
+        try store.store(blobID: id, displayJPEG: bytes(0x72), expiresAt: nil, version: 0)
+        try store.setDisplayAspect(id, 0.75)   // a 3:4 portrait (w/h = 0.75)
+        XCTAssertEqual(store.displayAspect(id) ?? 0, 0.75, accuracy: 1e-9, "the aspect persists + reads back")
+        try store.setDisplayAspect(id, 1.5)    // re-record a 3:2 landscape
+        XCTAssertEqual(store.displayAspect(id) ?? 0, 1.5, accuracy: 1e-9, "re-recording overwrites the aspect")
+    }
+
+    func test_setDisplayAspect_uncachedPhotoIsSkipped() throws {
+        let store = try makeStore()
+        // No sidecar yet — the aspect rides the record's lifecycle, so a set on an uncached blob is a no-op.
+        XCTAssertNoThrow(try store.setDisplayAspect(UUID(), 1.0))
+        XCTAssertNil(store.displayAspect(UUID()))
+    }
+
+    func test_setDisplayAspect_ignoresNonPositiveOrNonFinite() throws {
+        let store = try makeStore()
+        let id = UUID()
+        try store.store(blobID: id, displayJPEG: bytes(0x73), expiresAt: nil, version: 0)
+        try store.setDisplayAspect(id, 0)
+        try store.setDisplayAspect(id, -2)
+        try store.setDisplayAspect(id, .infinity)
+        try store.setDisplayAspect(id, .nan)
+        XCTAssertNil(store.displayAspect(id), "a degenerate aspect is ignored — the field stays nil")
+    }
+
+    func test_displayAspects_returnsOnlyRecordedAspects() throws {
+        let store = try makeStore()
+        let a = UUID(), b = UUID(), c = UUID()
+        for id in [a, b, c] { try store.store(blobID: id, displayJPEG: bytes(0x74), expiresAt: nil, version: 0) }
+        try store.setDisplayAspect(a, 0.75)
+        try store.setDisplayAspect(b, 1.5)
+        // c has no aspect recorded.
+        let aspects = store.displayAspects()
+        XCTAssertEqual(aspects[a] ?? 0, 0.75, accuracy: 1e-9)
+        XCTAssertEqual(aspects[b] ?? 0, 1.5, accuracy: 1e-9)
+        XCTAssertNil(aspects[c], "a photo with no recorded aspect is absent from the map")
+    }
+
+    func test_displayAspect_survivesAcrossStoreInstances() throws {
+        let id = UUID()
+        do {
+            let store = try makeStore()
+            try store.store(blobID: id, displayJPEG: bytes(0x75), expiresAt: nil, version: 0)
+            try store.setDisplayAspect(id, 0.5625)   // 9:16 portrait
+        }
+        let reopened = try makeStore()
+        XCTAssertEqual(reopened.displayAspect(id) ?? 0, 0.5625, accuracy: 1e-9,
+                       "the aspect is durable on disk (true-aspect on first paint across relaunch)")
+    }
+
+    func test_setDisplayAspect_doesNotChangeDisplayBytesOrViewTimeOrVersionOrFavourite() throws {
+        let store = try makeStore()
+        let id = UUID()
+        let payload = bytes(0x76, 128)
+        try store.store(blobID: id, displayJPEG: payload, expiresAt: nil, version: 9)
+        try store.addViewTime(id, delta: 4)
+        try store.setFavourite(id, true)
+        try store.setDisplayAspect(id, 1.5)
+        XCTAssertEqual(try store.read(id), payload, "the aspect re-seal leaves the display bytes byte-identical")
+        XCTAssertEqual(store.viewTime(id), 4, "the aspect re-seal leaves ViewTime intact")
+        XCTAssertEqual(store.favourite(id), true, "the aspect re-seal leaves the heart intact")
+        XCTAssertTrue(store.has(id, version: 9), "the aspect re-seal leaves the version fingerprint intact")
+    }
+
+    func test_shred_dropsDisplayAspectWithTheRecord() throws {
+        let store = try makeStore()
+        let id = UUID()
+        try store.store(blobID: id, displayJPEG: bytes(0x77), expiresAt: nil, version: 0)
+        try store.setDisplayAspect(id, 1.3333)
+        try store.shred(id)
+        XCTAssertNil(store.displayAspect(id), "a shredded photo's aspect is gone (crypto-shredded with the record)")
+        XCTAssertNil(store.displayAspects()[id], "the shredded photo is absent from the aspects map")
+    }
+
+    func test_oldSidecarWithoutDisplayAspect_decodesAsNil() throws {
+        // A sidecar predating the `displayAspect` field decodes as nil (aspect not yet known), not a failure.
+        let id = UUID()
+        let storeKey = try key.storeKey()
+        let legacy: [String: Any] = [
+            "blobID": id.uuidString,
+            "wrappedContentKey": Data([0x00]).base64EncodedString(),
+            "displayBlob": "\(id).display.enc",
+            "cachedAt": 0,
+            "expiresAt": Date().addingTimeInterval(3600).timeIntervalSinceReferenceDate,
+            "lastReadAt": 0,
+            "version": 3,
+            "viewTime": 5.0,
+            "favourite": true
+            // NOTE: no "displayAspect" key.
+        ]
+        let plaintext = try JSONSerialization.data(withJSONObject: legacy)
+        let sealed = try BlobCrypto.seal(plaintext, with: storeKey)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try sealed.write(to: metaURL(id))
+        let store = try makeStore()
+        XCTAssertNil(store.displayAspect(id), "a sidecar predating displayAspect decodes as nil (aspect unknown)")
+        XCTAssertEqual(store.viewTime(id), 5, "the pre-existing viewTime still decodes")
+        XCTAssertEqual(store.favourite(id), true, "the pre-existing favourite still decodes")
+    }
 }

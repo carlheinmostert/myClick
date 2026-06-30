@@ -83,8 +83,9 @@ final class StreamGridLayoutTests: XCTestCase {
 
     // MARK: Layout item size + columns read from StreamLayoutEstimate
 
-    /// At the Feed floor (rungPosition 0) the layout lays out ONE full-width 4:3 cell per row — the column is the
-    /// collection width minus the eager grid's gutters, the height is that width / (4:3). One section of N.
+    /// At the Feed floor (rungPosition 0) the layout lays out ONE full-width cell per row. With NO aspect provider
+    /// installed (the helper's default), an unknown aspect falls back to a 1:1 SQUARE (the true-aspect crop-relax
+    /// fallback) — NOT the old forced 4:3. The full-width + stacked-rows contract is unchanged.
     func test_layout_feedZone_isOneFullWidthColumn() {
         let width: CGFloat = 390
         let layout = preparedLayout(rungPosition: 0, sectionCounts: [3], width: width, height: 800)
@@ -94,7 +95,9 @@ final class StreamGridLayoutTests: XCTestCase {
         let first = layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))
         XCTAssertNotNil(first)
         XCTAssertEqual(first?.frame.width ?? 0, feedWidth, accuracy: 0.5, "feed cell is full content width")
-        XCTAssertEqual(first?.frame.height ?? 0, feedWidth * 3.0 / 4.0, accuracy: 0.5, "4:3 height from width")
+        // No aspect provider => 1:1 fallback (true-aspect crop-relax: 1-up is NO forced 4:3; an unknown-aspect
+        // photo is a square until its first decrypt records the real shape).
+        XCTAssertEqual(first?.frame.height ?? 0, feedWidth, accuracy: 0.5, "unknown aspect => 1:1 square fallback")
         // All three cells exist, stacked.
         XCTAssertNotNil(layout.layoutAttributesForItem(at: IndexPath(item: 2, section: 0)))
         let second = layout.layoutAttributesForItem(at: IndexPath(item: 1, section: 0))
@@ -230,7 +233,8 @@ final class StreamGridLayoutTests: XCTestCase {
         let deep = layout.layoutAttributesForItem(at: IndexPath(item: 4, section: 2))
         XCTAssertNotNil(deep, "an item in a later section must still get a feed frame in the transition window")
         XCTAssertEqual(deep?.frame.width ?? 0, feedWidth, accuracy: 0.5, "later-section item is a full-width feed row")
-        XCTAssertEqual(deep?.frame.height ?? 0, feedWidth * 3.0 / 4.0, accuracy: 0.5, "and 4:3 tall like every feed row")
+        // No aspect provider => 1:1 fallback (true-aspect crop-relax; not the old forced 4:3).
+        XCTAssertEqual(deep?.frame.height ?? 0, feedWidth, accuracy: 0.5, "and a 1:1 square fallback like every feed row")
         // It sits BELOW all of section 0's and section 1's rows (one continuous flat run, newest-first order).
         let firstRow = layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))
         XCTAssertGreaterThan(deep?.frame.minY ?? 0, firstRow?.frame.minY ?? 0,
@@ -262,6 +266,144 @@ final class StreamGridLayoutTests: XCTestCase {
         // item 20 (which the [99] array would have produced) has no attribute. We lay out the data source, not it.
         XCTAssertNil(layout.layoutAttributesForItem(at: IndexPath(item: 20, section: 0)),
                      "the stale array's extra items are not laid out — only what the data source vends")
+    }
+
+    // MARK: True-aspect crop-relax — the <=2-column zones read the per-photo aspect (cached => true on first paint)
+
+    /// Build a layout with a per-photo aspect provider installed (the Coordinator does this in production from the
+    /// model's persisted display-cache aspect). `aspects` maps a FLAT item index (across the single section) to a
+    /// `w/h` aspect; an absent index returns nil (the layout falls back to 1:1). Lays out at `pos` over one
+    /// section of `count` items.
+    private func preparedAspectLayout(rungPosition pos: CGFloat, count: Int, feedZone: Bool? = nil,
+                                      aspects: [Int: CGFloat], width: CGFloat = 390,
+                                      height: CGFloat = 2400) -> StreamGridLayout {
+        let layout = StreamGridLayout()
+        layout.rungPosition = pos
+        layout.appliedIsFeedZone = feedZone ?? (pos < 1)
+        let cv = UICollectionView(frame: CGRect(x: 0, y: 0, width: width, height: height),
+                                  collectionViewLayout: layout)
+        let cellReg = UICollectionView.CellRegistration<UICollectionViewCell, Int> { _, _, _ in }
+        let source = UICollectionViewDiffableDataSource<Int, Int>(collectionView: cv) { cv, indexPath, id in
+            cv.dequeueConfiguredReusableCell(using: cellReg, for: indexPath, item: id)
+        }
+        var snapshot = NSDiffableDataSourceSnapshot<Int, Int>()
+        snapshot.appendSections([0])
+        snapshot.appendItems(Array(0..<count), toSection: 0)
+        source.applySnapshotUsingReloadData(snapshot)
+        heldDataSource = source
+        // Install the aspect provider keyed by the item index (single section). The provider IS the layout's only
+        // window onto the per-photo aspect (resolving IndexPath -> the persisted display-cache aspect in prod).
+        layout.aspectProvider = { indexPath in aspects[indexPath.item] }
+        layout.prepare()
+        return layout
+    }
+
+    /// 1-up (Feed zone): each photo is a full-width TRUE-ASPECT cell — a portrait is taller than a landscape, NO
+    /// forced 4:3. A photo with a KNOWN aspect lays out true on the FIRST paint (the cached-aspect path), so a
+    /// relaunch with warmed aspects paints correctly with no reflow.
+    func test_feed1Up_trueAspect_portraitTallerThanLandscape() {
+        let width: CGFloat = 390
+        let feedWidth = width - StreamView.contentHPadding * 2
+        // item 0 = 3:4 portrait (w/h 0.75), item 1 = 3:2 landscape (w/h 1.5).
+        let layout = preparedAspectLayout(rungPosition: 0, count: 2, feedZone: true,
+                                          aspects: [0: 0.75, 1: 1.5], width: width)
+        let portrait = layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))
+        let landscape = layout.layoutAttributesForItem(at: IndexPath(item: 1, section: 0))
+        XCTAssertEqual(portrait?.frame.width ?? 0, feedWidth, accuracy: 0.5, "1-up is full content width")
+        XCTAssertEqual(landscape?.frame.width ?? 0, feedWidth, accuracy: 0.5, "1-up is full content width")
+        // height = width / aspect: portrait 0.75 => taller; landscape 1.5 => shorter. NO 4:3 (which would be equal).
+        XCTAssertEqual(portrait?.frame.height ?? 0, feedWidth / 0.75, accuracy: 0.5, "portrait true-aspect height")
+        XCTAssertEqual(landscape?.frame.height ?? 0, feedWidth / 1.5, accuracy: 0.5, "landscape true-aspect height")
+        XCTAssertGreaterThan(portrait?.frame.height ?? 0, landscape?.frame.height ?? 0,
+                             "the portrait is TALLER than the landscape (true aspect, not forced 4:3)")
+    }
+
+    /// 1-up with an UNKNOWN aspect (never-yet-decrypted photo) falls back to a 1:1 SQUARE — full-width, height ==
+    /// width. The single cell relayouts to true-aspect when its first decrypt records the aspect.
+    func test_feed1Up_unknownAspect_fallsBackToSquare() {
+        let width: CGFloat = 390
+        let feedWidth = width - StreamView.contentHPadding * 2
+        let layout = preparedAspectLayout(rungPosition: 0, count: 1, feedZone: true, aspects: [:], width: width)
+        let cell = layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))
+        XCTAssertEqual(cell?.frame.width ?? 0, feedWidth, accuracy: 0.5)
+        XCTAssertEqual(cell?.frame.height ?? -1, feedWidth, accuracy: 0.5, "unknown aspect => 1:1 square fallback")
+    }
+
+    /// 2-UP (the masonry zone): the layout reaches 2 columns at the FINEST grid position (rungPosition 1 with the
+    /// ~76pt cell yields many cols on a 390pt screen, so we force a coarse-but-2-col case by picking a rung where
+    /// `columns == 2`). We assert: two columns, each cell `colWidth x (colWidth/aspect)`, a tall portrait pushes
+    /// its column down so the next cell lands in the OTHER (shorter) column, and NO two cells overlap.
+    func test_2Up_masonry_staggeredTrueAspect_noOverlap() {
+        let width: CGFloat = 390
+        let feedWidth = width - StreamView.contentHPadding * 2
+        // Find a rungPosition whose column count is exactly 2 (the 2-up zone the threshold targets).
+        let pos = rungPositionForColumns(2, feedWidth: feedWidth)
+        let spacing = StreamLayoutEstimate.cellSpacing
+        let colWidth = (feedWidth - spacing) / 2
+        // item 0 tall portrait (0.5 => height 2x colWidth), 1 + 2 + 3 landscapes (1.6 => short).
+        let aspects: [Int: CGFloat] = [0: 0.5, 1: 1.6, 2: 1.6, 3: 1.6]
+        let layout = preparedAspectLayout(rungPosition: pos, count: 4, feedZone: false,
+                                          aspects: aspects, width: width)
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: pos), 2,
+                       "the chosen rung is the 2-up zone")
+        let c0 = layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))!
+        let c1 = layout.layoutAttributesForItem(at: IndexPath(item: 1, section: 0))!
+        let c2 = layout.layoutAttributesForItem(at: IndexPath(item: 2, section: 0))!
+        let c3 = layout.layoutAttributesForItem(at: IndexPath(item: 3, section: 0))!
+        // Each cell is colWidth wide, true-aspect tall.
+        XCTAssertEqual(c0.frame.width, colWidth, accuracy: 0.5, "masonry cell == column width")
+        XCTAssertEqual(c0.frame.height, colWidth / 0.5, accuracy: 0.5, "portrait true-aspect height (tall)")
+        XCTAssertEqual(c1.frame.height, colWidth / 1.6, accuracy: 0.5, "landscape true-aspect height (short)")
+        // Two columns: items 0 and 1 are side by side (left + right), same top y.
+        XCTAssertEqual(c0.frame.minY, c1.frame.minY, accuracy: 0.5, "the first two cells share row-top")
+        XCTAssertLessThan(c0.frame.minX, c1.frame.minX, "item 0 is the left column, item 1 the right")
+        // STAGGER: item 0 is a tall portrait, so the LEFT column is now taller; the next cell (item 2) lands in
+        // the RIGHT column (the shorter one), UNDER item 1 — not under the tall portrait.
+        XCTAssertEqual(c2.frame.minX, c1.frame.minX, accuracy: 0.5, "item 2 goes into the shorter (right) column")
+        XCTAssertGreaterThan(c2.frame.minY, c1.frame.minY, "item 2 stacks below item 1 in the right column")
+        // No two cells overlap.
+        let frames = [c0, c1, c2, c3].map { $0.frame }
+        for i in 0..<frames.count {
+            for j in (i + 1)..<frames.count {
+                XCTAssertFalse(frames[i].intersects(frames[j]), "masonry cells \(i),\(j) must not overlap")
+            }
+        }
+    }
+
+    /// THE >=3-column SQUARE grid is UNCHANGED by the aspect provider: even with portrait/landscape aspects
+    /// recorded, every thumb stays a uniform 1:1 square at >=3 columns (the threshold: relax ONLY at <=2). This
+    /// pins the shipped contact-sheet behaviour.
+    func test_3UpOrTighter_staysUniformSquare_ignoringAspect() {
+        let width: CGFloat = 390
+        let feedWidth = width - StreamView.contentHPadding * 2
+        // A coarse rung with >=3 columns.
+        let pos = CGFloat(BucketLadder.count - 1)
+        XCTAssertGreaterThanOrEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: pos), 3,
+                                    "the coarsest rung is a >=3-column grid")
+        let expectedEdge = StreamLayoutEstimate.cellSize(forRungPosition: pos, feedWidth: feedWidth)
+        let layout = preparedAspectLayout(rungPosition: pos, count: 6, feedZone: false,
+                                          aspects: [0: 0.5, 1: 1.8, 2: 0.6], width: width)
+        for item in 0..<6 {
+            let a = layout.layoutAttributesForItem(at: IndexPath(item: item, section: 0))
+            XCTAssertEqual(a?.frame.width ?? 0, expectedEdge, accuracy: 0.5, "thumb \(item) stays square edge")
+            XCTAssertEqual(a?.frame.height ?? 0, expectedEdge, accuracy: 0.5,
+                           "thumb \(item) stays a 1:1 square at >=3 columns despite a recorded aspect")
+        }
+    }
+
+    /// Find a rungPosition whose column count is `target`. The 2-up zone lives in the FEED-APPROACH band — rung 1
+    /// (so `appliedIsFeedZone == false`, a real grid zone) at a position in [0.5, 1.0) where the cell has grown
+    /// past the ~76pt finest grid cell toward feed-width, so only 2 columns fit. We scan that band finely (the
+    /// grid zone proper, pos >= 1, only ever yields >=3 columns on a phone-width screen, so 2-up is reachable
+    /// ONLY here — exactly the intermediate density the 2-up threshold targets).
+    private func rungPositionForColumns(_ target: Int, feedWidth: CGFloat) -> CGFloat {
+        // Scan the whole reachable continuous range finely; return the first position whose column count matches.
+        var pos: CGFloat = 0.5
+        while pos < CGFloat(BucketLadder.count - 1) {
+            if StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: pos) == target { return pos }
+            pos += 0.01
+        }
+        return 0.7   // a sane 2-up fallback (should not be hit on standard widths)
     }
 
     // MARK: Section build from clusters()
