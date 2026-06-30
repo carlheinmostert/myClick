@@ -305,9 +305,10 @@ struct ClickRecognisedPeopleSubscreen: View {
                 }
             } header: {
                 Text("Your People")
+                    .onFrostedBackdrop(.header)
             } footer: {
                 Text("Tap a dependent to switch recognition on or off and choose whether they appear in this Click's streamed photos. Only members can recognise them, and the server can't read any of it.")
-                    .font(.caption)
+                    .onFrostedBackdrop()
             }
             .cardSurface()
 
@@ -338,6 +339,7 @@ struct ClickRecognisedPeopleSubscreen: View {
             }
         } header: {
             Text("Enrol someone new")
+                .onFrostedBackdrop(.header)
         }
         .cardSurface()
     }
@@ -457,9 +459,10 @@ struct ClickRecognisedPeopleSubscreen: View {
             }
         } header: {
             Text("Shared With You")
+                .onFrostedBackdrop(.header)
         } footer: {
             Text("Other guardians brought these people into \(clickName) — your camera keeps them clear too. You can't change their settings; only their own guardian can.")
-                .font(.caption)
+                .onFrostedBackdrop()
         }
         .cardSurface()
     }
@@ -681,7 +684,7 @@ struct ClickDependentDetailView: View {
             } footer: {
                 if isOwn {
                     Text("Sharing (streaming) only affects new streamed photos — it can't reach copies already streamed out. Neither switch ever changes your own saved photos.")
-                        .font(.caption)
+                        .onFrostedBackdrop()
                 }
             }
             .cardSurface()
@@ -706,7 +709,7 @@ struct ClickDependentDetailView: View {
                     .disabled(working)
                 } footer: {
                     Text("Another guardian brought \(name) into \(clickName). Removing them stops this Click recognising them — it's forward-only and doesn't reach photos already taken.")
-                        .font(.caption)
+                        .onFrostedBackdrop()
                 }
                 .cardSurface()
             }

@@ -156,7 +156,7 @@ struct PendingMembersSubscreen: View {
                 }
             } footer: {
                 Text("Approving hands them the key so they can take part. Until then they're waiting — they can't see this Click's roster.")
-                    .font(.caption)
+                    .onFrostedBackdrop()
             }
             .cardSurface()
         }
@@ -211,7 +211,7 @@ struct PendingApprovalsSubscreen: View {
                 }
             } footer: {
                 Text("Approving adds this person to the Click's recognition — only members can recognise them, and the server can't read any of it.")
-                    .font(.caption)
+                    .onFrostedBackdrop()
             }
             .cardSurface()
         }

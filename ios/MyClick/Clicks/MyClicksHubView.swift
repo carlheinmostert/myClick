@@ -147,9 +147,10 @@ struct MyClicksHubView: View {
                     }
                 } header: {
                     Text("Recognising here")
+                        .onFrostedBackdrop(.header)
                 } footer: {
                     if let errorMessage = clicks.errorMessage {
-                        Text(errorMessage).font(.caption).foregroundStyle(.secondary)
+                        Text(errorMessage).onFrostedBackdrop()
                     }
                 }
                 .cardSurface()
@@ -166,10 +167,11 @@ struct MyClicksHubView: View {
                         }
                     } header: {
                         Text("Not currently recognised")
+                            .onFrostedBackdrop(.header)
                     } footer: {
                         if !waitingToJoinClicks.isEmpty {
                             Text("You've asked to join the waiting ones. We'll open them once an admin lets you in.")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .onFrostedBackdrop()
                         }
                     }
                     .cardSurface()

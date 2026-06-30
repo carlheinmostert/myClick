@@ -48,6 +48,68 @@ enum CardSurfacePalette {
     static let panel = Color(white: 0.16)
 }
 
+// MARK: - On-backdrop text legibility (app-wide, OS-vibrancy driven)
+
+extension View {
+    /// The app's ONE legibility treatment for text that renders DIRECTLY on the frosted viewfinder backdrop
+    /// (`FrostedViewfinderBackdrop`) rather than inside a solid `CardPlate` — section HEADERS and the
+    /// body/footer PARAGRAPHS that float between the dark-grey panels on every card screen. The backdrop is a
+    /// light-blurred, slightly BRIGHTENED continuation of the live camera frame, so plain white-or-grey text
+    /// laid straight onto it reads as "white-on-light-blur" — hard to read (Carl, device test).
+    ///
+    /// The fix is the SAME one the Light Table already uses for its on-frost notices (`errorBanner`,
+    /// `importBanner`): give the text a true OS **material** chip and let **OS vibrancy** carry the contrast.
+    /// `.ultraThinMaterial` is a genuine system material — it adapts its own opacity/blur to whatever it sits
+    /// over, so legibility is guaranteed by the OS with NO per-frame CPU cost on our side (the backdrop
+    /// repaints every camera frame; a static material chip has nothing to recompute). The foreground is a
+    /// vibrancy hierarchy style (`.secondary`), which the OS renders as a contrast-correct blend against the
+    /// material, never a hardcoded colour — so this honours the house rule: legibility via material + weight +
+    /// vibrancy, NEVER colour. A slightly heavier weight adds OS-driven contrast without changing hue.
+    ///
+    /// Two roles share the one treatment so headers and paragraphs stay visually distinct while both leaning
+    /// on the same material/vibrancy machinery:
+    ///   - `.header` — the small UPPERCASE section label ("Your People", "Danger zone"). Compact chip.
+    ///   - `.body` — the footer/paragraph copy (the honest-limit lines). A roomier chip, caption text.
+    ///
+    /// Text inside the dark `CardPlate` panels (the row content) stays exactly as it is — white-on-grey is
+    /// already legible there; this modifier is ONLY for the text that sits on the transparent backdrop.
+    func onFrostedBackdrop(_ role: FrostedBackdropTextRole = .body) -> some View {
+        modifier(FrostedBackdropTextModifier(role: role))
+    }
+}
+
+/// Which kind of on-backdrop text this is — picks the chip's metrics and the text treatment, while both
+/// roles lean on the SAME `.ultraThinMaterial` + vibrancy legibility machinery (see `onFrostedBackdrop`).
+enum FrostedBackdropTextRole {
+    /// A section HEADER — the small uppercase label that floats above a card. Compact chip, header weight.
+    case header
+    /// A footer / paragraph BODY line — the honest-limit copy between cards. Roomier chip, caption weight.
+    case body
+}
+
+/// Backs `onFrostedBackdrop(_:)`. Wraps the text in a true `.ultraThinMaterial` chip and leans on OS
+/// vibrancy (`.secondary`) for the contrast, so the OS guarantees legibility over the ever-repainting frosted
+/// backdrop with no per-frame work and no colour. The two roles differ only in chip metrics + text weight.
+private struct FrostedBackdropTextModifier: ViewModifier {
+    let role: FrostedBackdropTextRole
+
+    func body(content: Content) -> some View {
+        content
+            // Vibrancy carries the contrast — a hierarchy style the OS blends correctly against the material,
+            // never a fixed colour (house rule: material + weight + vibrancy, never colour).
+            .foregroundStyle(.secondary)
+            // A slightly heavier weight is OS-driven extra contrast without touching hue. Header reads as a
+            // label; body stays caption-sized so the paragraph copy doesn't shout.
+            .font(role == .header ? .footnote.weight(.semibold) : .caption)
+            .padding(.horizontal, role == .header ? 10 : 12)
+            .padding(.vertical, role == .header ? 5 : 8)
+            // The genuine OS material — it adapts to whatever it sits over, so the chip stays readable on a
+            // bright OR dark stretch of the blurred camera continuation. A static chip = zero per-frame cost.
+            .background(.ultraThinMaterial,
+                        in: RoundedRectangle(cornerRadius: role == .header ? 8 : 12, style: .continuous))
+    }
+}
+
 // MARK: - Dark card surface (the Light Table aesthetic, app-wide)
 
 /// The live camera frame the card screens float their glass plates over — the SAME frame the Light Table

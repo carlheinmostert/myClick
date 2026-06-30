@@ -182,7 +182,7 @@ struct ClickMembersSubscreen: View {
                     Button("Revoke this invite", role: .destructive) { confirmRevoke = true }
                 } footer: {
                     Text("Anyone with the link can join this Click as a member. It doesn't bring their people in — opting someone in is a separate step they take themselves.")
-                        .font(.caption)
+                        .onFrostedBackdrop()
                 }
                 .cardSurface()
             }
@@ -206,9 +206,10 @@ struct ClickMembersSubscreen: View {
                     }
                 } header: {
                     Text("Waiting to be let in")
+                        .onFrostedBackdrop(.header)
                 } footer: {
                     Text("Approving hands them the key so they can take part. Until then they're waiting — they can't see this Click's roster.")
-                        .font(.caption)
+                        .onFrostedBackdrop()
                 }
                 .cardSurface()
             }

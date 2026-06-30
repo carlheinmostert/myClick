@@ -64,9 +64,10 @@ struct CreateClickView: View {
                 }
             } header: {
                 Text("What kind of Click?")
+                    .onFrostedBackdrop(.header)
             } footer: {
                 Text("You can rename it on the next screen — we'll give it a starter name so there's never a blank form.")
-                    .font(.caption)
+                    .onFrostedBackdrop()
             }
             .cardSurface()
         }
