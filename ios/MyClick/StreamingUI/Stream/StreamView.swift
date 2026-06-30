@@ -695,6 +695,19 @@ struct StreamView: View {
         cluster.entries.first?.id ?? BlobID(uuid: (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0))
     }
 
+    /// The bucket block's SwiftUI identity AND its `scrollTo` anchor — a COMPOSITE of the bucket key, the head
+    /// photo id, and the member COUNT (build 1023 drop-bug fix). The prior `.id(headID)` used ONLY the head
+    /// photo id, which is STABLE across zoom rungs (the oldest photo heads its singleton bucket at a fine rung
+    /// AND the big bucket at a coarse rung). `setRung`'s 0.2s scale animation ramps `visibleRung` through the
+    /// intermediate rungs, so the ForEach rebuilds at each — and SwiftUI's matched-identity carried a STALE
+    /// 1-entry ClusterBlock forward into the coarse rung (the device repro: clu=1 c0=20 yet the block rendered
+    /// 1 photo). Folding the key + count into the identity means a bucket with different membership is NEVER
+    /// matched as "the same view", so it is rebuilt fresh with all its photos. `scrollFeed` builds the SAME
+    /// composite so the scrub-to-scroll anchor still resolves.
+    private func clusterScrollID(_ cluster: (key: Int, entries: [StreamEntry])) -> BucketScrollID {
+        BucketScrollID(key: cluster.key, head: clusterHeadID(cluster), count: cluster.entries.count)
+    }
+
     private func scrollFeed(to frac: CGFloat, proxy: ScrollViewProxy) {
         if model.isFeedLevel {
             let items = model.visible
@@ -702,9 +715,8 @@ struct StreamView: View {
             proxy.scrollTo(items[idx].id, anchor: .top)
         } else {
             let buckets = model.clusters()
-            guard let idx = TimelineSpineGeometry.index(forFraction: frac, count: buckets.count),
-                  let headID = buckets[idx].entries.first?.id else { return }
-            proxy.scrollTo(headID, anchor: .top)
+            guard let idx = TimelineSpineGeometry.index(forFraction: frac, count: buckets.count) else { return }
+            proxy.scrollTo(clusterScrollID(buckets[idx]), anchor: .top)
         }
     }
 
@@ -788,7 +800,8 @@ struct StreamView: View {
             // split (Item 7b), and its measured height feeds the content-height preference so the thumb +
             // auto-track (Item 5) stay correct. The spine mark for this bucket spans the block's full vertical
             // extent (Item 8) — driven by `memberCount` in `spineMarks`.
-            ClusterBlock(entries: cluster.entries, bucketLabel: model.bucketLabel(cluster.entries), model: model)
+            ClusterBlock(entries: cluster.entries, bucketLabel: model.bucketLabel(cluster.entries),
+                         feedWidth: gridContentWidth, model: model)
                 // ITEM 2 (clip fix) — RESERVE a DETERMINISTIC MINIMUM height so the enclosing LazyVStack reserves
                 // sane space for OFF-SCREEN blocks (the lazy parent can't measure a nested LazyVGrid it hasn't
                 // built, so without this the scrollable content was too short and the OLDEST buckets at the
@@ -809,15 +822,15 @@ struct StreamView: View {
                                                                    feedWidth: gridContentWidth,
                                                                    isFeedLevel: false),
                        alignment: .top)
-                // SCRUB-TO-SCROLL ANCHOR (must-fix: dead spine drag when zoomed out). The wrapped bucket block
-                // carries a `scrollTo` anchor keyed to its HEAD entry id — the SAME id `spineMarks` emits for
-                // this bucket — so the Spine thumb drag can `proxy.scrollTo(headID)` it. Without this the
-                // zoomed-out hierarchy had NO matching `.id()`, so `scrollTo` was a documented no-op and the
-                // headline scrub-to-scroll affordance was dead at every bucket level. The id MUST be the
-                // non-optional `BlobID` (not `Optional<BlobID>`) so it matches the value `scrollFeed` hands
-                // `proxy.scrollTo`; `clusterHeadID` resolves the head (with a never-an-anchor-target all-zero
-                // UUID fallback only for the empty case the grouping never produces).
-                .id(clusterHeadID(cluster))
+                // SCRUB-TO-SCROLL ANCHOR + STALE-VIEW FIX (build 1023). The block carries a `scrollTo` anchor
+                // AND its SwiftUI identity as one COMPOSITE id (`clusterScrollID` = key + head + count). It must
+                // include the member count + bucket key, NOT just the head photo id: the head id is stable across
+                // zoom rungs, so a head-only `.id()` let SwiftUI's matched-identity carry a STALE 1-entry block
+                // from an intermediate rung (during `setRung`'s scale animation) into the coarse rung — the
+                // device drop-bug (clu=1 c0=20, yet 1 photo rendered). The composite changes whenever the
+                // bucketing changes, so the block is rebuilt fresh with ALL its photos. `scrollFeed` builds the
+                // same id so the spine drag's `proxy.scrollTo` still resolves the anchor.
+                .id(clusterScrollID(cluster))
                 .background(blockAreaReporter(members: cluster.entries.map { $0.id }))
         }
     }
@@ -866,6 +879,17 @@ struct ScrollProbe: Equatable {
     let offsetY: CGFloat
     let content: CGFloat
     let container: CGFloat
+}
+
+/// The COMPOSITE identity + `scrollTo` anchor of a zoomed-out bucket block (build 1023 drop-bug fix). Folds
+/// the bucket `key`, the `head` photo id, and the member `count` into one `Hashable` so a bucket whose
+/// membership or granularity changes is a DIFFERENT SwiftUI identity — never matched to a stale block from
+/// another zoom rung during the pinch/`setRung` scale animation. `scrollFeed` rebuilds the same value so the
+/// spine-drag `proxy.scrollTo` still finds the block.
+struct BucketScrollID: Hashable {
+    let key: Int
+    let head: BlobID
+    let count: Int
 }
 
 // MARK: - Slice A — viewport-proportional thumb plumbing (content + viewport heights)
@@ -991,27 +1015,49 @@ private struct BigPhotoRow: View {
     }
 }
 
-// MARK: - A zoomed-out bucket as a WRAPPED grid block (Item 8)
+// MARK: - A zoomed-out bucket as a WRAPPED grid block (Item 8 — EAGER, non-lazy)
 //
-// Each time-bucket renders as a header + a downward-growing adaptive grid of thumbnails, so EVERY photo in
-// the bucket stays on screen — a 14-photo bucket wraps into multiple rows instead of overflowing the right
-// edge (the screenshot-confirmed bug). The grid is a `LazyVGrid` with an ADAPTIVE column so the cell count
-// per row follows the available width; the block's measured height (taller bucket → taller block) feeds the
-// content-height preference (thumb + auto-track) and the spine mark (which spans the block's vertical extent
-// via `memberCount`).
+// Each time-bucket renders as a header + a downward-growing grid of thumbnails, so EVERY photo in the bucket
+// stays on screen — a 14-photo bucket wraps into multiple rows instead of overflowing the right edge (the
+// screenshot-confirmed bug).
+//
+// THE DROP-BUG FIX (build 1023): the grid was a `LazyVGrid` NESTED inside the feed's `LazyVStack`. Nested
+// lazy containers do NOT instantiate all of their inner cells on device — the outer lazy parent only builds
+// the inner grid's visible window, so at coarse zoom whole buckets dropped photos and at 1-week only a single
+// photo rendered (full-width, feed-style). The cure is an EAGER, non-lazy grid: we compute the column count
+// from the feed width with the SAME `floor((width + spacing)/(cell + spacing))` formula `StreamLayoutEstimate`
+// uses (so the spine marks and blocks agree on column → row → height), chunk the entries into rows of `cols`,
+// and render a plain `VStack` of `HStack` rows. Every photo is unconditionally instantiated, so nothing drops
+// at any zoom; the block's intrinsic height is then its true laid-out height. The `.frame(minHeight:)` floor
+// in `clusteredLevels` is kept only as a reserve for off-screen blocks — the eager grid never needs it to
+// reach its real height.
 private struct ClusterBlock: View {
     let entries: [StreamEntry]
     let bucketLabel: String
+    /// The grid content width (the feed column minus its h-padding) — drives the EAGER column count so the
+    /// chunked rows match `StreamLayoutEstimate.columns(feedWidth:)` exactly (spine ⇄ block lock-step).
+    let feedWidth: CGFloat
     @ObservedObject var model: StreamViewModel
 
-    /// The adaptive grid cell size (Item 8 tunable). A `GridItem(.adaptive(minimum:))` sizes the columns so
-    /// cells are at least this wide; SwiftUI fits as many per row as the width allows and WRAPS the rest
-    /// downward. ~76pt gives ~4 across a phone column and reads as a contact sheet.
+    /// The grid cell size — kept in lock-step with `StreamLayoutEstimate.cell` / `.cellSpacing`. ~76pt gives
+    /// ~4 across a phone column and reads as a contact sheet.
     private let cell: CGFloat = 76
     private let cellSpacing: CGFloat = 5
 
-    private var columns: [GridItem] {
-        [GridItem(.adaptive(minimum: cell, maximum: cell), spacing: cellSpacing, alignment: .topLeading)]
+    /// The EAGER column count: `floor((width + spacing)/(cell + spacing))`, floored at 1. IDENTICAL to
+    /// `StreamLayoutEstimate.columns(feedWidth:)` so the spine's mark-height estimate and the rendered grid
+    /// agree 1:1 on columns → rows → height.
+    private var cols: Int {
+        max(1, Int(((feedWidth + cellSpacing) / (cell + cellSpacing)).rounded(.down)))
+    }
+
+    /// The entries chunked into rows of `cols` — the eager grid's rows. Every photo is in exactly one row, so
+    /// the `VStack`/`HStack` render instantiates ALL of them (no lazy drop).
+    private var rows: [[StreamEntry]] {
+        guard !entries.isEmpty else { return [] }
+        return stride(from: 0, to: entries.count, by: cols).map { start in
+            Array(entries[start..<min(start + cols, entries.count)])
+        }
     }
 
     var body: some View {
@@ -1024,10 +1070,15 @@ private struct ClusterBlock: View {
                     .font(.system(size: 10.5)).foregroundStyle(StreamingTheme.Palette.inkFaint)
             }
             .padding(.horizontal, 2)
-            // WRAP DOWNWARD: every photo is laid out; the grid flows into as many rows as needed. No
-            // horizontal overflow, nothing runs off the right edge (Item 8).
-            LazyVGrid(columns: columns, alignment: .leading, spacing: cellSpacing) {
-                ForEach(entries) { p in clusterThumb(p) }
+            // EAGER WRAP DOWNWARD: every photo is laid out in a plain (non-lazy) VStack of HStack rows, so a
+            // nested lazy container can never drop inner cells. Nothing runs off the right edge (Item 8); the
+            // block takes its true intrinsic height.
+            VStack(alignment: .leading, spacing: cellSpacing) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { (_, row) in
+                    HStack(spacing: cellSpacing) {
+                        ForEach(row) { p in clusterThumb(p) }
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

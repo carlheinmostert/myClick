@@ -16,10 +16,11 @@ import SwiftUI
 //   lift         = floor + (1 - floor) * shaped           // 0..1, a small floor so a real view is visible
 //   rgb          = hotColour * lift                        // black at s = 0, full hotColour at saturation
 //
-// ZOOMED-OUT buckets: a bucket's mark is the curve applied to the AVERAGE SECONDS of its member photos
-//   (`StreamViewModel.spineMarks` averages seconds via `ViewTimeHeatmap.bucketAverage`, THEN feeds those
-//   average seconds here) — so the display stays coherent with the granularity. A bucket of [20s, 0s, 0s, 0s]
-//   reads like ~5s, not like 20s.
+// ZOOMED-OUT buckets: a bucket's mark is the curve applied to the MAX (hottest member's) SECONDS of its
+//   member photos (`StreamViewModel.spineMarks` takes the max via `ViewTimeHeatmap.bucketMax`, THEN feeds
+//   those seconds here) — so a bucket holding one heavily-viewed photo glows full red instead of being washed
+//   out by dilution. A bucket of [44s, 0s, 0s, …] reads like 44s (hot), not ~2s (near-black). DISPLAY-COLOUR
+//   only — the per-photo ViewTime accrual / split is unchanged.
 //
 // PRIVACY: this is a DISPLAY mapping only — a pure on-device projection of the on-device ViewTime field. It
 //   never reads or writes a server seam; the stored `viewTime`, flush, sync posture, and EXIF/XMP are
@@ -68,13 +69,22 @@ enum ViewTimeHeatmap {
         return floor + (1 - floor) * shaped
     }
 
-    /// The bucket's projected ViewTime (§2.4) = the AVERAGE SECONDS of the photos it covers. An empty bucket is
-    /// 0. Averaging (not summing / max) keeps the curve honest as you zoom: a row of mostly-unseen photos with
-    /// one heavily-viewed one reads dim. The AVERAGE SECONDS are fed into the curve above (not pre-curved
-    /// intensities), so the zoomed display stays coherent with the granularity.
+    /// The bucket's AVERAGE SECONDS of the photos it covers. An empty bucket is 0. Kept for callers that want
+    /// the mean (and for its existing tests); the spine mark colour now uses `bucketMax` instead — see below.
     static func bucketAverage(_ values: [Double]) -> Double {
         guard !values.isEmpty else { return 0 }
         return values.reduce(0, +) / Double(values.count)
+    }
+
+    /// The bucket's projected ViewTime for the SPINE-MARK COLOUR (build 1023) = the MAX (hottest member's)
+    /// SECONDS of the photos it covers. An empty bucket is 0. MAX, not average: a 2-minute bucket holding ONE
+    /// heavily-viewed 44s photo should glow FULL red — the average washed that out (44s across 20 photos read
+    /// like ~2s, near-black). The hottest member drives the bucket's heat, so attention is never hidden by
+    /// dilution. The MAX SECONDS are fed into the pure-absolute curve above (not pre-curved intensities), so the
+    /// zoomed display stays coherent with the granularity. DISPLAY-COLOUR only — the per-photo ViewTime accrual
+    /// / split is unchanged.
+    static func bucketMax(_ values: [Double]) -> Double {
+        values.max() ?? 0
     }
 
     // MARK: Colour (single hot hue, black → hotColour)

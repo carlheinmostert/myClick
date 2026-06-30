@@ -3,7 +3,7 @@ import CryptoKit
 @testable import MyClick
 
 /// Slices B–D at the view-model seam: the ViewTime source the Spine reads (`viewTimes` / `viewTimePeak`),
-/// the zoom-aware Spine marks with bucket averaging (`spineMarks` / `spinePeak`), and the sampler→store→
+/// the zoom-aware Spine marks with bucket MAX colouring (`spineMarks` / `spinePeak`), and the sampler→store→
 /// refresh round-trip. Reuses the same encrypted on-disk cache + counting fake relay as the cache tests.
 @MainActor
 final class StreamViewModelViewTimeTests: XCTestCase {
@@ -113,7 +113,7 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertEqual(cache.viewTime(a), 0, "the on-disk sidecar is zeroed in place (not shredded)")
     }
 
-    // MARK: Slice D — zoom-aware spineMarks + bucket averaging (§2.4)
+    // MARK: Slice D — zoom-aware spineMarks + bucket MAX colouring (build 1023)
 
     func test_spineMarks_atFeedLevel_arePerPhoto() async throws {
         let click = UUID()
@@ -138,10 +138,10 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertEqual(vm.spinePeak, 10)
     }
 
-    func test_spineMarks_zoomedOut_projectBucketAverage_notSum() async throws {
-        // Two photos in the SAME day bucket: one heavily viewed (100s), one unseen (0s). The Day-zoom mark
-        // must be the AVERAGE (50s), not the sum (100s) or max (100s) — §2.4, so the relative scale stays
-        // honest as you zoom.
+    func test_spineMarks_zoomedOut_projectBucketMax_notAverage() async throws {
+        // Two photos in the SAME day bucket: one heavily viewed (100s), one unseen (0s). Build 1023 — the
+        // Day-zoom mark must be the MAX (100s, the hottest member), NOT the average (50s) or the sum (100s).
+        // MAX so a single heavily-viewed photo glows full red rather than being washed out by dilution.
         let click = UUID()
         let hot = UUID(), cold = UUID()
         let cache = try makeCache()
@@ -164,9 +164,9 @@ final class StreamViewModelViewTimeTests: XCTestCase {
 
         let marks = vm.spineMarks
         XCTAssertEqual(marks.count, 1, "the two same-day photos collapse onto one Day-bucket mark")
-        XCTAssertEqual(marks.first?.viewTime ?? -1, 50, accuracy: 1e-9,
-                       "the bucket mark is the AVERAGE (50), not the sum (100) or max (100)")
-        XCTAssertEqual(vm.spinePeak, 50, accuracy: 1e-9, "the zoomed-out peak is the highest bucket average")
+        XCTAssertEqual(marks.first?.viewTime ?? -1, 100, accuracy: 1e-9,
+                       "the bucket mark is the MAX (100, the hottest member), not the average (50)")
+        XCTAssertEqual(vm.spinePeak, 100, accuracy: 1e-9, "the zoomed-out peak is the highest bucket max")
         XCTAssertEqual(marks.first?.memberCount, 2, "the bucket mark carries its photo count (Item 8 sizing)")
     }
 
@@ -222,6 +222,64 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         vm.setRung(oneHourRung)
         XCTAssertEqual(vm.zoomLabel, "1h")
         XCTAssertEqual(vm.visibleRung, oneHourRung)
+    }
+
+    // MARK: Build 1023 — every photo renders at every coarse rung (the drop bug) — clusters() keeps them ALL
+
+    func test_clusters_atOneWeekRung_includeEveryPhoto_acrossWeekBoundary() async throws {
+        // The drop bug: at 1-week, photos straddling a Unix-epoch week boundary split into ≥1 bucket, and the
+        // feed must render EVERY photo across ALL week-buckets — never collapse to a single one. Replicates the
+        // mock's exact spread (20 photos, 33min … 1840min ago). Assert clusters() at rung 12 sums to 20 with no
+        // drops, regardless of how many week-buckets the spread happens to straddle.
+        let click = UUID()
+        let now = Date()
+        let mins = [33, 34, 36, 37, 77, 222, 339, 341, 343, 345, 347,
+                    1290, 1292, 1298, 1305, 1310, 1318, 1325, 1330, 1840]
+        let ids = mins.map { _ in UUID() }
+        let cache = try makeCache()
+        let api = CountingFakeRelay(entries: zip(ids, mins).map {
+            entry($0.0, click: click, at: now.addingTimeInterval(-Double($0.1) * 60))
+        })
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        let oneWeekRung = BucketLadder.rungs.firstIndex(of: 604800)!
+        vm.setRung(oneWeekRung)
+        XCTAssertEqual(vm.visibleRung, oneWeekRung, "the 1-week rung is selected")
+        XCTAssertFalse(vm.isFeedLevel, "1-week is a coarse (non-Feed) rung")
+
+        let buckets = vm.clusters()
+        XCTAssertGreaterThanOrEqual(buckets.count, 1, "at least one week-bucket")
+        let totalPhotos = buckets.reduce(0) { $0 + $1.entries.count }
+        XCTAssertEqual(totalPhotos, mins.count,
+                       "EVERY photo renders across ALL week-buckets — none dropped (the drop bug)")
+        // And the spine marks cover the same buckets 1:1 (no bucket without a mark).
+        XCTAssertEqual(vm.spineMarks.count, buckets.count, "one spine mark per week-bucket, all present")
+    }
+
+    func test_clusters_atEveryCoarseRung_keepEveryPhoto() async throws {
+        // Across the WHOLE coarse ladder (1m … 1wk) the union of every bucket's entries is always the full
+        // visible set — no rung silently drops photos. Photos spread over ~30 hours so every rung produces a
+        // non-trivial bucketing.
+        let click = UUID()
+        let now = Date()
+        let mins = [33, 34, 36, 37, 77, 222, 339, 341, 343, 345, 347,
+                    1290, 1292, 1298, 1305, 1310, 1318, 1325, 1330, 1840]
+        let ids = mins.map { _ in UUID() }
+        let cache = try makeCache()
+        let api = CountingFakeRelay(entries: zip(ids, mins).map {
+            entry($0.0, click: click, at: now.addingTimeInterval(-Double($0.1) * 60))
+        })
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        for rung in 1..<BucketLadder.count {
+            vm.setRung(rung)
+            let buckets = vm.clusters()
+            let union = Set(buckets.flatMap { $0.entries.map { $0.id } })
+            XCTAssertEqual(union.count, mins.count,
+                           "rung \(rung) (\(BucketLadder.label(forRung: rung))) keeps every photo — no drop")
+        }
     }
 
     // MARK: Item 7b — the model splits a bucket BLOCK's area share across its members for the sampler

@@ -161,6 +161,40 @@ final class ViewTimeHeatmapTests: XCTestCase {
         XCTAssertEqual(ViewTimeHeatmap.bucketAverage([]), 0)
     }
 
+    // MARK: Bucket MAX — the SPINE-MARK colour now uses the hottest member (build 1023)
+
+    func test_bucketMax_isTheHottestMembersSeconds() {
+        // A 2-min bucket holding ONE heavily-viewed 44s photo (and 19 unseen) projects 44s — the hottest member
+        // — NOT the ~2s average. So the bucket glows full red instead of near-black.
+        var bucket = Array(repeating: 0.0, count: 19)
+        bucket.insert(44, at: 7)
+        XCTAssertEqual(ViewTimeHeatmap.bucketMax(bucket), 44, accuracy: 1e-9,
+                       "a bucket projects its HOTTEST member's seconds for the mark colour")
+    }
+
+    func test_bucketMax_oneHotPhotoGlowsFullRed_notWashedOut() {
+        // The whole point of MAX over average: a single hot photo lights the bucket. The MAX seconds curve to a
+        // far brighter lift than the AVERAGE would.
+        let bucket = [44.0, 0, 0, 0, 0, 0, 0, 0, 0, 0]   // average 4.4s, max 44s
+        let maxLift = ViewTimeHeatmap.lift(value: ViewTimeHeatmap.bucketMax(bucket))
+        let avgLift = ViewTimeHeatmap.lift(value: ViewTimeHeatmap.bucketAverage(bucket))
+        XCTAssertGreaterThan(maxLift, avgLift + 0.3,
+                             "the hottest-member bucket glows far brighter than the averaged one (no wash-out)")
+        // And the MAX bucket reads near a full dwell (44s > fullyHotSeconds 29), i.e. bright red.
+        XCTAssertGreaterThan(maxLift, 0.8, "a 44s hottest member reads bright red")
+    }
+
+    func test_bucketMax_emptyIsZero() {
+        XCTAssertEqual(ViewTimeHeatmap.bucketMax([]), 0, "an empty bucket projects 0 (black)")
+    }
+
+    func test_bucketMax_allZeroStaysBlack() {
+        // A bucket of all-unseen photos stays black (max 0).
+        XCTAssertEqual(ViewTimeHeatmap.bucketMax([0, 0, 0, 0]), 0, accuracy: 1e-9)
+        XCTAssertEqual(ViewTimeHeatmap.lift(value: ViewTimeHeatmap.bucketMax([0, 0, 0, 0])), 0,
+                       "an all-unseen bucket stays pure black")
+    }
+
     // MARK: helpers
 
     private func rgb(_ color: Color) -> (CGFloat, CGFloat, CGFloat) {

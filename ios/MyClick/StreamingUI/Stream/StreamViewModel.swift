@@ -323,7 +323,8 @@ final class StreamViewModel: ObservableObject {
 
     /// One mark on the Timeline Spine: an entry (or the FIRST entry of a zoomed-out bucket) plus the ViewTime
     /// the heatmap should render for it. At the feed level that ViewTime is the photo's own; at a zoomed-out
-    /// level it is the AVERAGE ViewTime of the photos the row covers (ADR-0022 §2.4 — averaged, not summed).
+    /// level it is the MAX (hottest member's) ViewTime of the photos the row covers (build 1023 — so a single
+    /// hot photo glows full red rather than being washed out by the average).
     struct SpineMark: Identifiable {
         let id: BlobID
         let entry: StreamEntry
@@ -335,28 +336,30 @@ final class StreamViewModel: ObservableObject {
     }
 
     /// The marks the Timeline Spine projects (ADR-0022 §2.4). At the feed level, one mark per visible photo
-    /// carrying its own ViewTime. At a zoomed-out level, one mark per time-bucket carrying the AVERAGE
-    /// ViewTime of the photos in that bucket (averaging keeps the relative scale honest as you zoom). Newest
-    /// first (top of the Spine = Now, §2.1).
+    /// carrying its own ViewTime. At a zoomed-out level, one mark per time-bucket carrying the MAX (hottest
+    /// member's) ViewTime of the photos in that bucket (build 1023 — the hottest photo drives the bucket's
+    /// heat, so attention is never hidden by dilution). Newest first (top of the Spine = Now, §2.1).
     var spineMarks: [SpineMark] {
         if isFeedLevel {
             return visible.map { SpineMark(id: $0.id, entry: $0, viewTime: viewTimes[$0.id] ?? 0,
                                            memberCount: 1) }
         }
         // Zoomed out: one mark per bucket = the first (earliest) entry of that bucket, coloured by the
-        // bucket's AVERAGE ViewTime. `clusters()` is already newest-bucket-first. `memberCount` carries the
-        // bucket size so the spine can size each mark to its wrapped block's vertical extent (Item 8).
+        // bucket's MAX (hottest member's) ViewTime (build 1023) — so a bucket holding one heavily-viewed photo
+        // glows full red instead of being washed out by the average. `clusters()` is already
+        // newest-bucket-first. `memberCount` carries the bucket size so the spine can size each mark to its
+        // wrapped block's vertical extent (Item 8). DISPLAY-COLOUR only — per-photo accrual is unchanged.
         return clusters().compactMap { cluster in
             guard let head = cluster.entries.first else { return nil }
-            let avg = ViewTimeHeatmap.bucketAverage(cluster.entries.map { viewTimes[$0.id] ?? 0 })
-            return SpineMark(id: head.id, entry: head, viewTime: avg, memberCount: cluster.entries.count)
+            let hottest = ViewTimeHeatmap.bucketMax(cluster.entries.map { viewTimes[$0.id] ?? 0 })
+            return SpineMark(id: head.id, entry: head, viewTime: hottest, memberCount: cluster.entries.count)
         }
     }
 
     /// The peak ViewTime ACROSS THE CURRENT SPINE MARKS (ADR-0022 §2.3, zoom-aware). At the feed level this
-    /// equals `viewTimePeak`; at a zoomed-out level the marks are bucket AVERAGES, so the peak is the highest
-    /// bucket average — keeping the relative scale honest within the current zoom (the brightest row is
-    /// always the most-attended bucket, never washed out by one heavily-viewed photo). `0` ⇒ all black.
+    /// equals `viewTimePeak`; at a zoomed-out level the marks are bucket MAXES, so the peak is the highest
+    /// bucket max. The COLOUR mapping is pure-absolute (a mark's seconds drive its own brightness, peak
+    /// ignored), so this is retained only for the call sites that still read a relative peak. `0` ⇒ all black.
     var spinePeak: Double { spineMarks.map { $0.viewTime }.max() ?? 0 }
 
     /// The MEASURED rendered height (points) of each on-screen block, keyed by the block's HEAD photo id (the

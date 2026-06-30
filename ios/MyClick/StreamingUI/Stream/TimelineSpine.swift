@@ -9,8 +9,8 @@ import SwiftUI
 //      hue (blue) carries it: a never-viewed photo is BLACK; the more you have viewed a photo, the brighter
 //      BLUE it glows. The scale is RELATIVE to the user's own stream (§2.3) — the most-viewed photo maps to
 //      full blue, everything scaled against it (no absolute constant). Zoomed-out rows that cover several
-//      photos project ONE mark = the AVERAGE ViewTime of those photos (§2.4 — averaged, not summed, so the
-//      relative scale stays honest). On the OUTBOUND side, where the question is time-to-expiry not
+//      photos project ONE mark = the MAX (hottest member's) ViewTime of those photos (build 1023 — so a single
+//      heavily-viewed photo glows full red rather than being washed out). On the OUTBOUND side, where the question is time-to-expiry not
 //      attention, the strip keeps its monochrome soonest-to-expire brightness (ViewTime is a receive-side
 //      attention signal). It is a pure projection of the view-model's `visible` set + the on-device-only
 //      `viewTimes` — never a positional region fill — so when the feed reorders each photo's mark travels
@@ -34,13 +34,50 @@ enum TimelineSpineGeometry {
     /// The minimum on-screen thumb fraction — a deeply-zoomed-in feed still leaves a grabbable thumb.
     static let minThumbFraction: CGFloat = 0.06
 
+    /// The minimum rendered handle height in points — a grabbable floor so the thumb is never an unhittable
+    /// sliver no matter how long the feed. The HARD cap below keeps the floor from ever exceeding the track.
+    static let minHandlePts: CGFloat = 28
+
+    // MARK: - The TWO VIEWPORTS (§2.5) — the named model the handle cap reads
+    //
+    // The scrollbar thumb's size is the ratio of two heights, named explicitly so the relationship is
+    // unambiguous and the hard cap below is obviously correct:
+    //   - `bucketViewport` = the TOTAL laid-out content height of the feed at the current zoom (all blocks).
+    //   - `screenViewport` = the SPINE TRACK height — the visible window the thumb travels within.
+    // When `bucketViewport <= screenViewport` everything fits: nothing to scroll, so the thumb is the FULL
+    // track (`thumbFraction == 1.0`) — never more. As the content grows past the screen the fraction shrinks
+    // toward `minThumbFraction`. The rendered handle's height is then HARD-CAPPED to the track so it can
+    // physically never paint taller than its track (the device bug a prior, un-rendered clamp missed).
+
+    /// The viewport-proportional thumb FRACTION of the track (§2.5): `screenViewport / bucketViewport`,
+    /// clamped to `[minThumbFraction, 1]`. `bucketViewport <= screenViewport` (everything fits) ⇒ 1.0 (a FULL
+    /// track, never more). A non-positive `bucketViewport` (not measured yet) yields 1.0 (a full thumb until
+    /// the first layout). Named after the two viewports so the "everything fits => full track" state is
+    /// explicit.
+    static func thumbFraction(screenViewport: CGFloat, bucketViewport: CGFloat) -> CGFloat {
+        guard bucketViewport > 0 else { return 1 }
+        return max(minThumbFraction, min(1, screenViewport / bucketViewport))
+    }
+
     /// The viewport-proportional thumb height as a fraction of the track (§2.5): `viewport / content`,
     /// clamped to `[minThumbFraction, 1]`. 1.0 when everything fits (content <= viewport — a full,
     /// non-scrolling thumb); smaller as the feed grows past the viewport. A non-positive content height
-    /// (not measured yet) yields 1.0 (a full thumb until the first layout).
+    /// (not measured yet) yields 1.0 (a full thumb until the first layout). Thin alias over `thumbFraction`
+    /// (content == bucketViewport, viewport == screenViewport) kept for the existing call sites/tests.
     static func thumbHeightFraction(viewport: CGFloat, content: CGFloat) -> CGFloat {
-        guard content > 0 else { return 1 }
-        return max(minThumbFraction, min(1, viewport / content))
+        thumbFraction(screenViewport: viewport, bucketViewport: content)
+    }
+
+    /// The HARD-CAPPED rendered handle height in POINTS — the value the actual handle View's `.frame(height:)`
+    /// receives, so the thumb can PHYSICALLY never paint taller than its track (the device bug: a prior clamp
+    /// claimed to bound the handle but didn't reach the rendered frame). `min(trackHeight, max(minHandlePts,
+    /// thumbFraction * trackHeight))` — the OUTERMOST `min(trackHeight, …)` is the hard cap, applied AFTER the
+    /// `max(minHandlePts, …)` floor so even a tiny track (track < minHandlePts) yields a handle == track, never
+    /// the floor poking past it. A zero/unmeasured track yields 0 (no NaN, no overflow).
+    static func handleHeight(trackHeight: CGFloat, thumbFraction: CGFloat) -> CGFloat {
+        guard trackHeight > 0 else { return 0 }
+        let f = max(0, min(1, thumbFraction))
+        return min(trackHeight, max(minHandlePts, f * trackHeight))
     }
 
     /// Map a scroll fraction (0 = newest/top, 1 = oldest/bottom) onto an index in a `count`-length feed
@@ -244,15 +281,22 @@ struct TimelineSpine: View {
     private var expandedBody: some View {
         GeometryReader { geo in
             let H = geo.size.height
-            // The marks the Spine projects (§2.4): per-photo at the feed level, one-per-bucket (AVERAGE
-            // ViewTime) when zoomed out. `spinePeak` is the relative-scale peak across exactly these marks.
+            // The marks the Spine projects (§2.4): per-photo at the feed level, one-per-bucket (MAX / hottest
+            // member's ViewTime) when zoomed out. `spinePeak` is the relative-scale peak across exactly these marks.
             let marks = model.spineMarks
             let peak = model.spinePeak
             // The draggable scrubber's geometry, computed up front so the track-tap can EXCLUDE the handle's hit
             // area (Item 6 gesture arbitration — a track-tap must not steal the thumb's drag-to-scrub or the dev
             // double-tap reset). `track`/`handleH`/`travel` mirror the thumb's own layout below exactly.
+            //
+            // TWO-VIEWPORT MODEL + HARD HANDLE CAP (build 1023): `track` is the LIVE on-screen track height (the
+            // screenViewport in spine space). The rendered handle height comes from the SAME pure
+            // `TimelineSpineGeometry.handleHeight(trackHeight:thumbFraction:)` the unit tests cover, so the
+            // handle View below physically can never be taller than its track — `min(track, max(minHandle, frac*
+            // track))`. The prior `max(28, min(track, …))` ordering could poke 28pt past a sub-28pt track; the
+            // outermost `min(track, …)` here forbids that.
             let track = max(1, H - 16)
-            let handleH = max(28, min(track, thumbHeightFraction * track))
+            let handleH = TimelineSpineGeometry.handleHeight(trackHeight: track, thumbFraction: thumbHeightFraction)
             let travel = max(0, track - handleH)
             let handleTop = 8 + scrollFraction * travel
             ZStack(alignment: .top) {

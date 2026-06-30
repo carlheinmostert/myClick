@@ -39,6 +39,98 @@ final class TimelineSpineGeometryTests: XCTestCase {
                        "before the first layout (content 0) the thumb is full")
     }
 
+    // MARK: Build 1023 — the bucket block identity distinguishes membership (the stale-view drop fix)
+
+    func test_bucketScrollID_sameHeadDifferentCount_areDistinctIdentities() {
+        // The drop bug: the prior `.id(headID)` was STABLE across zoom rungs (the oldest photo heads its
+        // singleton fine-rung bucket AND the big coarse-rung bucket), so SwiftUI matched a stale 1-entry block
+        // into the coarse rung. The composite id folds in the member COUNT + bucket key, so a bucket whose
+        // membership changed is a DIFFERENT identity and is rebuilt fresh with all its photos.
+        let head = UUID()
+        let fineRung = BucketScrollID(key: 100, head: head, count: 1)   // singleton bucket at a fine rung
+        let coarseRung = BucketScrollID(key: 200, head: head, count: 20) // same head, big bucket at a coarse rung
+        XCTAssertNotEqual(fineRung, coarseRung,
+                          "same head photo but different count/key => DISTINCT identity (no stale view reuse)")
+        // Even at the SAME rung key, a membership change (a photo arrived/left) is a fresh identity.
+        let grew = BucketScrollID(key: 100, head: head, count: 2)
+        XCTAssertNotEqual(fineRung, grew, "a bucket that gained a member is a new identity")
+    }
+
+    func test_bucketScrollID_identicalBucket_isStableIdentity() {
+        // The SAME bucket (same key, head, count) keeps a STABLE identity, so an unchanged block is NOT
+        // needlessly rebuilt (and its `scrollTo` anchor resolves consistently).
+        let head = UUID()
+        let a = BucketScrollID(key: 42, head: head, count: 5)
+        let b = BucketScrollID(key: 42, head: head, count: 5)
+        XCTAssertEqual(a, b, "an unchanged bucket keeps a stable identity + scroll anchor")
+        XCTAssertEqual(a.hashValue, b.hashValue, "equal identities hash equally")
+    }
+
+    // MARK: Two-viewport model + HARD handle cap (build 1023 — handle never taller than its track)
+
+    func test_thumbFraction_everythingFits_isFullTrack() {
+        // bucketViewport <= screenViewport => everything fits, nothing to scroll => the thumb is the FULL track
+        // (fraction 1.0), never more. The correct "everything fits" state.
+        XCTAssertEqual(TimelineSpineGeometry.thumbFraction(screenViewport: 800, bucketViewport: 800),
+                       1.0, accuracy: 1e-9, "bucket == screen => full track")
+        XCTAssertEqual(TimelineSpineGeometry.thumbFraction(screenViewport: 866, bucketViewport: 198),
+                       1.0, accuracy: 1e-9, "bucket < screen => full track (clamped to 1, never > 1)")
+    }
+
+    func test_thumbFraction_longFeed_isProportionalButFloored() {
+        // A long feed (bucket 4x the screen) => ~1/4 track; an enormous feed floors at minThumbFraction.
+        XCTAssertEqual(TimelineSpineGeometry.thumbFraction(screenViewport: 800, bucketViewport: 3200),
+                       0.25, accuracy: 1e-9, "screen/bucket == 0.25")
+        XCTAssertEqual(TimelineSpineGeometry.thumbFraction(screenViewport: 100, bucketViewport: 100_000),
+                       TimelineSpineGeometry.minThumbFraction, accuracy: 1e-9, "floors at the grabbable minimum")
+    }
+
+    func test_handleHeight_everythingFits_equalsTrack_neverGreater() {
+        // The RENDERED handle frame: when the fraction is 1.0 (everything fits) the handle height == the track
+        // height EXACTLY — a full track, NEVER greater (the handle-bigger-than-screen bug).
+        let track: CGFloat = 866
+        let f = TimelineSpineGeometry.thumbFraction(screenViewport: 866, bucketViewport: 198)   // 1.0
+        let h = TimelineSpineGeometry.handleHeight(trackHeight: track, thumbFraction: f)
+        XCTAssertEqual(h, track, accuracy: 1e-9, "everything-fits => handle == track")
+        XCTAssertLessThanOrEqual(h, track, "the rendered handle is never taller than its track")
+    }
+
+    func test_handleHeight_largeFeed_smallButAtLeastMinHandle() {
+        // A long feed => a small handle, but never smaller than the grabbable floor (minHandlePts), and still
+        // never taller than the track.
+        let track: CGFloat = 800
+        let f = TimelineSpineGeometry.thumbFraction(screenViewport: 800, bucketViewport: 100_000)   // floored
+        let h = TimelineSpineGeometry.handleHeight(trackHeight: track, thumbFraction: f)
+        XCTAssertGreaterThanOrEqual(h, TimelineSpineGeometry.minHandlePts, "a long feed still leaves a grabbable handle")
+        XCTAssertLessThanOrEqual(h, track, "still capped at the track")
+    }
+
+    func test_handleHeight_hardCapBeatsTheMinFloorOnATinyTrack() {
+        // The OUTERMOST min(track, …) is the hard cap: even when the minHandle floor (28) would exceed a
+        // sub-28pt track, the handle == the track, never the floor poking past it.
+        let track: CGFloat = 20   // smaller than minHandlePts (28)
+        let h = TimelineSpineGeometry.handleHeight(trackHeight: track, thumbFraction: 1.0)
+        XCTAssertEqual(h, track, accuracy: 1e-9, "the hard track cap wins over the min-handle floor on a tiny track")
+        XCTAssertLessThanOrEqual(h, track, "never taller than the track even when the floor would overflow")
+    }
+
+    func test_handleHeight_zeroOrUnmeasuredTrack_isZeroNoNaN() {
+        // A zero / unmeasured track yields a 0 handle with no NaN and no overflow (the live track was 0 before
+        // the first layout). Guards the device case where trackHeight arrived stale/zero.
+        let h0 = TimelineSpineGeometry.handleHeight(trackHeight: 0, thumbFraction: 1.0)
+        XCTAssertEqual(h0, 0, accuracy: 1e-9, "an unmeasured track yields a zero handle")
+        XCTAssertFalse(h0.isNaN, "no NaN from a zero track")
+        let hNeg = TimelineSpineGeometry.handleHeight(trackHeight: -10, thumbFraction: 0.5)
+        XCTAssertEqual(hNeg, 0, accuracy: 1e-9, "a negative track is treated as unmeasured (0), no overflow")
+    }
+
+    func test_handleHeight_clampsAStaleOrUnclampedFraction() {
+        // Even if a stale / unclamped fraction > 1 reaches the renderer, the handle is still capped at the track.
+        let track: CGFloat = 500
+        let h = TimelineSpineGeometry.handleHeight(trackHeight: track, thumbFraction: 3.0)
+        XCTAssertEqual(h, track, accuracy: 1e-9, "a fraction > 1 still caps the handle at the track, never beyond")
+    }
+
     // MARK: Fraction → index scroll mapping (§2.1 / §2.5 — top=Now, bottom=oldest)
 
     func test_fractionMapsToIndex_topIsNewest_bottomIsOldest() {
