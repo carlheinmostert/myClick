@@ -268,6 +268,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// anything, because in the automatic-union model there is nothing to switch.
     @Published private(set) var contributingClicks: [BackendRosterProvider.ClickRef] = []
 
+    /// ITEM #3: where each active non-family Click sits relative to the device right now — the placement
+    /// (Here / Elsewhere / a degraded reason) + the active premises label + the unrestricted ("Anywhere")
+    /// marker that drives the My Clicks hub's LOCATION-BASED sections. Derived on every `refreshRoster()`
+    /// from the snapshot's `clickPlacements` (computed on-device from the SAME premises rows + location fix
+    /// recognition scoped against, so the hub and the camera never disagree about which Clicks are live
+    /// here). Empty on the signed-out / no-Clicks / membership-read-failed paths, where the hub falls back
+    /// to its own grouping. The hub reads this LIVE (by Click id) to place + label each row.
+    @Published private(set) var clickPlacements: [BackendRosterProvider.ClickPlacement] = []
+
     /// #480 (corrected, build 892): the entitled Clicks that are the FAMILY Click (`category == .family`).
     /// The Publish band rack hides ONLY the family Click — the SAME signal the Clicks list uses to hide My
     /// Family — so a peer/school Click ALWAYS shows as a destination, even single-member (My Photos always
@@ -829,6 +838,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // stays the thin banner. The two never disagree — both derive from the SAME outcome.
             self.rosterOutcome = snapshot.outcome
             self.contributingClicks = contributing
+            // ITEM #3: publish the per-Click placements (Here / Elsewhere + premises label + Anywhere
+            // marker) so the My Clicks hub groups + labels its rows. Recomputed on every refresh from the
+            // same fix recognition scoped against, so the hub and the camera agree on which Clicks are here.
+            self.clickPlacements = snapshot.clickPlacements
             // #480 (corrected, build 892): publish the family-Click set so the Publish bands hide ONLY the
             // family Click. Mirrors the contributing set's freshness — recomputed on every roster refresh.
             self.familyClickIDs = snapshot.familyClickIDs
