@@ -944,13 +944,14 @@ final class StreamViewModel: ObservableObject {
 
     /// LIVE pinch (Item 6) — apply a `MagnificationGesture` factor continuously to the scale. The granularity
     /// auto-follows via `visibleRung`. No animation here: the scale tracks the finger; the feed/spine recompute
-    /// reactively. A light DETENT haptic fires each time the snapped rung crosses (a picker-like feel) — but NO
-    /// status flash mid-gesture (that would be jumpy UI on a fast pinch); the label + persistence land on
-    /// `settleZoomToNearestRung` at lift-off. Returns nothing — `@Published zoomScale` drives the views.
+    /// reactively. NO zoom haptic fires (Carl, 2026-06-30: no buzz on a pinch) and NO status flash mid-gesture
+    /// (that would be jumpy UI on a fast pinch); the label + persistence land on `settleZoomToNearestRung` at
+    /// lift-off. Returns nothing — `@Published zoomScale` drives the views.
     func applyPinch(factor: CGFloat) {
-        let before = visibleRung
         zoomScale = StreamZoomScale.applyPinch(base: zoomScale, factor: factor)
-        if visibleRung != before { Haptics.tap() }   // a detent click at each rung crossing
+        // NO zoom haptic: Carl asked for no buzz on a pinch (2026-06-30). The per-rung-crossing detent click is
+        // removed here, so a pinch never buzzes on either grid. The Feed<->Focus GATE crossing
+        // (`Haptics.boundaryGate()` in StreamView) is a DIFFERENT, wanted signal and is untouched.
     }
 
     /// Settle the scale onto the NEAREST rung when a pinch ends (Item 6) — a gentle animated snap so the feed

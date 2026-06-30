@@ -26,17 +26,45 @@ final class StreamGridLayoutTests: XCTestCase {
         AppSettings.storeStreamZoom(.feed)
     }
 
-    /// Build the custom layout attached to a sized collection view (for its bounds width) and run `prepare()`
-    /// directly — the pure unit-test path that doesn't depend on a windowed view's layout lifecycle. Returns the
-    /// laid-out layout so the test reads frames off it.
-    private func preparedLayout(rungPosition pos: CGFloat, sectionCounts: [Int],
+    /// A tiny diffable data source we keep alive for the layout tests — the layout now derives its section / item
+    /// structure STRAIGHT from the collection view's data source (the overlap-bug fix), so a unit test must vend
+    /// real sections / items rather than push the old external `sectionItemCounts` array. Section + item ids are
+    /// just `Int`s (the layout reads only the COUNTS, not the photos). Held so it isn't deallocated.
+    private var heldDataSource: UICollectionViewDiffableDataSource<Int, Int>?
+
+    /// Build the custom layout attached to a sized collection view that VENDS `sectionCounts` through a real
+    /// diffable data source (matching production, where `prepare()` reads `numberOfSections` /
+    /// `numberOfItems(inSection:)`), then run `prepare()`. `feedZone` sets the layout's applied structural zone
+    /// (Feed vs grid) the same way the production apply sites do. Returns the laid-out layout so the test reads
+    /// frames off it.
+    private func preparedLayout(rungPosition pos: CGFloat, sectionCounts: [Int], feedZone: Bool? = nil,
+                                staleSectionItemCounts: [Int]? = nil,
                                 width: CGFloat = 390, height: CGFloat = 1600) -> StreamGridLayout {
         let layout = StreamGridLayout()
         layout.rungPosition = pos
-        layout.sectionItemCounts = sectionCounts
+        // Default the structural zone from the rung the same way the caller would commit it on an apply (Feed at
+        // pos 0, grid above) unless the test pins it explicitly.
+        layout.appliedIsFeedZone = feedZone ?? (pos < 1)
+        // Optionally POISON the deprecated external array so it disagrees with what the data source vends — the
+        // mid-re-grain desync that caused the device overlap. The layout must IGNORE it (it lays out from the
+        // data source), so the laid-out frames are unaffected.
+        if let stale = staleSectionItemCounts { layout.sectionItemCounts = stale }
         let cv = UICollectionView(frame: CGRect(x: 0, y: 0, width: width, height: height),
                                   collectionViewLayout: layout)
-        _ = cv   // hold the binding so the layout keeps its `collectionView` for `prepare()`'s bounds read
+        // A trivial cell registration so the data source is well-formed; the layout tests never display cells.
+        let cellReg = UICollectionView.CellRegistration<UICollectionViewCell, Int> { _, _, _ in }
+        let source = UICollectionViewDiffableDataSource<Int, Int>(collectionView: cv) { cv, indexPath, id in
+            cv.dequeueConfiguredReusableCell(using: cellReg, for: indexPath, item: id)
+        }
+        var snapshot = NSDiffableDataSourceSnapshot<Int, Int>()
+        var nextItem = 0
+        for (section, count) in sectionCounts.enumerated() {
+            snapshot.appendSections([section])
+            let ids = (0..<max(0, count)).map { _ -> Int in defer { nextItem += 1 }; return nextItem }
+            snapshot.appendItems(ids, toSection: section)
+        }
+        source.applySnapshotUsingReloadData(snapshot)   // synchronous commit — numberOfSections reads through now
+        heldDataSource = source
         layout.prepare()
         return layout
     }
@@ -135,6 +163,73 @@ final class StreamGridLayoutTests: XCTestCase {
         let layout = preparedLayout(rungPosition: 0, sectionCounts: [], width: 390, height: 800)
         XCTAssertGreaterThanOrEqual(layout.collectionViewContentSize.height, 0)
         XCTAssertNil(layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0)))
+    }
+
+    // MARK: The overlap-bug fix — the attribute set covers the data source's vended items, with NO overlap
+
+    /// Assert that EVERY item the data source vends has a non-nil attribute (the layout never leaves a vended
+    /// cell without a frame — the root of the device overlap bug) AND that no two item frames intersect (cells
+    /// never pile up). Runs over an explicit `sectionCounts` shape laid out at `pos`.
+    private func assertCoversAndNoOverlap(rungPosition pos: CGFloat, sectionCounts: [Int],
+                                          feedZone: Bool? = nil, file: StaticString = #filePath,
+                                          line: UInt = #line) {
+        let layout = preparedLayout(rungPosition: pos, sectionCounts: sectionCounts, feedZone: feedZone)
+        var frames: [CGRect] = []
+        for (section, count) in sectionCounts.enumerated() {
+            for item in 0..<count {
+                let attrs = layout.layoutAttributesForItem(at: IndexPath(item: item, section: section))
+                XCTAssertNotNil(attrs, "every vended item must have an attribute — [\(section),\(item)] had none",
+                                file: file, line: line)
+                if let f = attrs?.frame { frames.append(f) }
+            }
+        }
+        // No two item frames overlap. O(n^2) is fine for the small page-ish counts these tests use.
+        for i in 0..<frames.count {
+            for j in (i + 1)..<frames.count {
+                XCTAssertFalse(frames[i].intersects(frames[j]),
+                               "item frames \(i) and \(j) overlap (\(frames[i]) vs \(frames[j]))",
+                               file: file, line: line)
+            }
+        }
+    }
+
+    /// FEED snapshot: one section of N full-width rows — every item has a frame, none overlap.
+    func test_layout_feed_coversAllItems_noOverlap() {
+        assertCoversAndNoOverlap(rungPosition: 0, sectionCounts: [6])
+    }
+
+    /// ZOOMED multi-bucket snapshot: several bucket sections of varying counts at a real grid rung — every vended
+    /// thumb has a frame and no two thumbs (across rows OR across sections) intersect. This is the exact shape a
+    /// re-grain produces; the fix (laying out from the data source) is what guarantees full coverage here.
+    func test_layout_zoomedMultiBucket_coversAllItems_noOverlap() {
+        assertCoversAndNoOverlap(rungPosition: 3, sectionCounts: [7, 1, 13, 4], feedZone: false)
+    }
+
+    /// THE DESYNC GUARD itself: even when the STALE external `sectionItemCounts` array disagrees with what the
+    /// data source actually vends (the exact mid-re-grain desync that caused the device overlap), the layout —
+    /// which now reads the data source, not that array — still gives every vended item a frame with no overlap.
+    func test_layout_staleSectionItemCounts_doesNotDesync() {
+        // Data source vends [5, 8] (13 items); the external array is poisoned with a single-section [99] shape
+        // that matches NOTHING the data source vends. The layout must ignore the array entirely.
+        let layout = preparedLayout(rungPosition: 3, sectionCounts: [5, 8], feedZone: false,
+                                    staleSectionItemCounts: [99])
+        var frames: [CGRect] = []
+        for (section, count) in [5, 8].enumerated() {
+            for item in 0..<count {
+                let attrs = layout.layoutAttributesForItem(at: IndexPath(item: item, section: section))
+                XCTAssertNotNil(attrs, "vended item [\(section),\(item)] must have a frame despite the stale array")
+                if let f = attrs?.frame { frames.append(f) }
+            }
+        }
+        for i in 0..<frames.count {
+            for j in (i + 1)..<frames.count {
+                XCTAssertFalse(frames[i].intersects(frames[j]), "no overlap despite stale sectionItemCounts")
+            }
+        }
+        // And the poisoned array's phantom items were NEVER laid out — section 0 only has the 5 vended items, so
+        // item 20 (which the [99] array would have produced) has no attribute. We lay out the data source, not it.
+        XCTAssertNil(layout.layoutAttributesForItem(at: IndexPath(item: 20, section: 0)),
+                     "the stale array's extra items are not laid out — only what the data source vends")
     }
 
     // MARK: Section build from clusters()

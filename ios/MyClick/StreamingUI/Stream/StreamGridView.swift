@@ -223,9 +223,10 @@ struct StreamGridView: UIViewRepresentable {
             let sections = currentSectionModel()
             appliedSections = sections
 
-            // Keep the layout's section counts + zoom scalar in lock-step with the live model EVERY call (both are
-            // `didSet`-guarded, so they only invalidate when they actually moved). A pure zoom tick reflows the
-            // layout through here even when the diffable apply below is skipped.
+            // Keep the layout's zoom scalar in lock-step with the live model EVERY call (`didSet`-guarded, so it
+            // only invalidates when it actually moved). A pure zoom tick reflows the layout through here even when
+            // the diffable apply below is skipped. (`sectionItemCounts` is set too for source compat, but the
+            // layout no longer READS it — it lays out from the data source — so it can't desync the layout.)
             gridLayout?.sectionItemCounts = sections.map { $0.items.count }
             gridLayout?.rungPosition = model.visibleRungPosition
 
@@ -239,6 +240,11 @@ struct StreamGridView: UIViewRepresentable {
             let fingerprint = Dictionary(sections.map { ($0.section, $0.items) }, uniquingKeysWith: { a, _ in a })
             if fingerprint == appliedFingerprint { return }
             appliedFingerprint = fingerprint
+
+            // Flip the layout's STRUCTURAL zone to match the snapshot we are about to apply — set ONLY here, on a
+            // real apply, so the layout's feed-vs-grid block can never lead the vended sections. (`rungPosition`
+            // stays the per-tick SIZING input; this is the committed level that decided the section shape.)
+            gridLayout?.appliedIsFeedZone = model.isFeedLevel
 
             var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
             for entry in sections {
@@ -264,6 +270,8 @@ struct StreamGridView: UIViewRepresentable {
             snapshot.appendSections([.feed])
             snapshot.appendItems(ids, toSection: .feed)
             gridLayout?.sectionItemCounts = [ids.count]
+            // This path applies the single `.feed` section, so the layout's structural zone is the Feed zone.
+            gridLayout?.appliedIsFeedZone = true
             dataSource.apply(snapshot, animatingDifferences: animatingDifferences)
         }
 

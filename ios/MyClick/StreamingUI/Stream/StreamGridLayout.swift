@@ -34,16 +34,31 @@ final class StreamGridLayout: UICollectionViewLayout {
         didSet { if oldValue != rungPosition { invalidateLayout() } }
     }
 
-    /// True when the layout is in the FEED zone (1-up big photos, one section) vs the ZOOMED grid zone (bucket
-    /// sections). Derived from `rungPosition` the SAME way `StreamViewModel.isFeedLevel` derives from the rounded
-    /// rung, so the layout's zone and the model's section build agree. The boundary is the finest grid position
-    /// (1.0): below it we are approaching Feed (1-up), at/above it the contact-sheet grid.
-    var isFeedZone: Bool { rungPosition < 1 }
+    /// Whether the LAST-APPLIED snapshot was the Feed-floor section shape (one `.feed` section of 1-up big
+    /// photos) vs the zoomed grid shape (bucket sections of square thumbs). The caller sets this from
+    /// `model.isFeedLevel` AT THE MOMENT it applies a snapshot — the SAME committed level that decided the
+    /// section shape the data source now vends. The layout reads THIS (not the per-tick `rungPosition`) to pick
+    /// the feed-vs-grid block so the zone can NEVER lead the applied sections: during a re-grain the pinch path
+    /// bumps `rungPosition` every tick, but the zone only flips once the snapshot it matches has been applied, so
+    /// `prepare()` always lays out the shape the data source is actually vending. `rungPosition` stays the SOLE
+    /// SIZING input (cell edge / columns / feed-cell shape); this is purely the structural zone selector.
+    var appliedIsFeedZone: Bool = true {
+        didSet { if oldValue != appliedIsFeedZone { invalidateLayout() } }
+    }
 
-    /// The per-section member counts, in section order — the ONLY model state the layout needs to lay out the
-    /// wrapped grids (it doesn't need the photos themselves; the data source vends those). The caller refreshes
-    /// this from the snapshot it just applied (feed = one section of N; zoomed = one entry per bucket). Drives
-    /// the row-wrapping math per section. Empty ⇒ nothing to lay out.
+    /// True when the layout lays out the FEED zone (1-up big photos, one section) vs the ZOOMED grid zone (bucket
+    /// sections). Reflects the LAST-APPLIED section shape (`appliedIsFeedZone`), not the per-tick `rungPosition`,
+    /// so the zone the layout (and the cell body, which reads this for its 1-up-vs-thumb chrome) uses always
+    /// agrees with the sections the data source is currently vending — even mid-pinch, before a re-grain's new
+    /// snapshot has been applied.
+    var isFeedZone: Bool { appliedIsFeedZone }
+
+    /// DEPRECATED as a layout input — retained only so existing call sites that set it still compile. The layout
+    /// no longer READS this in `prepare()`: per-section item counts now come STRAIGHT from the data source
+    /// (`collectionView.numberOfItems(inSection:)`), which is the single source of truth for what is vended, so
+    /// the layout can never lay out a section/count structure that disagrees with the data source (the overlap
+    /// bug: a vended item with no computed attribute fell back to the origin and piled up). Setting it is a no-op
+    /// beyond storage.
     var sectionItemCounts: [Int] = []
 
     // MARK: Computed frames (rebuilt each `prepare`)
@@ -85,23 +100,43 @@ final class StreamGridLayout: UICollectionViewLayout {
         let width = collectionView.bounds.width
         let feedWidth = max(0, width - hInset * 2)
 
+        // Read the section / item structure STRAIGHT from the data source — the single source of truth for what
+        // is vended right now — so the laid-out attributes ALWAYS cover exactly the items the data source will
+        // ask for. This is what makes the layout incapable of desyncing: `sectionItemCounts` (an external array
+        // pushed on a different cadence than the snapshot apply) is no longer read, so there is no path where a
+        // vended item lacks an attribute and falls back to the origin (the overlap bug).
+        let sectionCount = collectionView.numberOfSections
+        let itemCounts = (0..<sectionCount).map { collectionView.numberOfItems(inSection: $0) }
+
         if isFeedZone {
-            prepareFeedZone(feedWidth: feedWidth, hInset: hInset, width: width)
+            prepareFeedZone(itemCounts: itemCounts, feedWidth: feedWidth, hInset: hInset, width: width)
         } else {
-            prepareGridZone(feedWidth: feedWidth, hInset: hInset, width: width)
+            prepareGridZone(itemCounts: itemCounts, feedWidth: feedWidth, hInset: hInset, width: width)
         }
+
+        // DEBUG fail-loud: every item the data source vends MUST have a computed attribute. If this ever trips,
+        // the layout's section/zone derivation has drifted from what the data source vends — exactly the class of
+        // desync the overlap bug came from — and we want it to fail at the source, not silently pile cells up.
+        assert({
+            for section in 0..<sectionCount {
+                for item in 0..<itemCounts[section] {
+                    if itemAttributes[IndexPath(item: item, section: section)] == nil { return false }
+                }
+            }
+            return true
+        }(), "StreamGridLayout vended an item with no attribute — section/zone desync (overlap-bug guard)")
     }
 
     /// FEED zone (rungPosition < 1) — a single section of full-width 4:3 cells, one per row, the same 1-up frame
     /// the eager `BigPhotoRow` renders. The cell HEIGHT is the column width / (4:3) so a width change just
     /// re-flows; `interGroupSpacing` matches the eager feed's 12pt row gap.
-    private func prepareFeedZone(feedWidth: CGFloat, hInset: CGFloat, width: CGFloat) {
+    private func prepareFeedZone(itemCounts: [Int], feedWidth: CGFloat, hInset: CGFloat, width: CGFloat) {
         let topInset: CGFloat = 10
         let rowSpacing: CGFloat = 12
         let cellHeight = feedWidth * 3.0 / 4.0   // 4:3 photo, height from the column width
         var y = topInset
-        // One section in the Feed zone — read its count from the model snapshot (section 0).
-        let count = sectionItemCounts.first ?? 0
+        // One section in the Feed zone — its count comes STRAIGHT from the data source (section 0).
+        let count = itemCounts.first ?? 0
         for item in 0..<max(0, count) {
             let indexPath = IndexPath(item: item, section: 0)
             let attrs = UICollectionViewLayoutAttributes(forCellWith: indexPath)
@@ -118,7 +153,7 @@ final class StreamGridLayout: UICollectionViewLayout {
     /// square thumbs. The cell edge + the column count come STRAIGHT from `StreamLayoutEstimate` (the spine's
     /// source of truth) off `rungPosition`, so as the pinch coarsens the cells shrink and MORE columns fit, with
     /// the spine's per-mark height estimate matching this block 1:1. Header height is the estimate's too.
-    private func prepareGridZone(feedWidth: CGFloat, hInset: CGFloat, width: CGFloat) {
+    private func prepareGridZone(itemCounts: [Int], feedWidth: CGFloat, hInset: CGFloat, width: CGFloat) {
         let topInset: CGFloat = 10
         let cellEdge = StreamLayoutEstimate.cellSize(forRungPosition: rungPosition, feedWidth: feedWidth)
         let columns = max(1, StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: rungPosition))
@@ -128,7 +163,7 @@ final class StreamGridLayout: UICollectionViewLayout {
         let sectionGap: CGFloat = 12   // matches the eager LazyVStack's inter-block spacing
 
         var y = topInset
-        for (section, rawCount) in sectionItemCounts.enumerated() {
+        for (section, rawCount) in itemCounts.enumerated() {
             let count = max(0, rawCount)
             // The bucket header (one line) — pinned to the leading gutter, full content width.
             let headerPath = IndexPath(item: 0, section: section)
@@ -157,7 +192,7 @@ final class StreamGridLayout: UICollectionViewLayout {
             y += gridHeight
             y += sectionGap
         }
-        if !sectionItemCounts.isEmpty { y -= sectionGap }   // no trailing gap after the last section
+        if !itemCounts.isEmpty { y -= sectionGap }   // no trailing gap after the last section
         let bottomInset: CGFloat = 80
         computedContentSize = CGSize(width: width, height: y + bottomInset)
     }
