@@ -102,6 +102,12 @@ struct StreamGridView: UIViewRepresentable {
         context.coordinator.update(model: model, onPeek: onPeek, onFocus: onFocus)
         context.coordinator.syncLayoutRungPosition()
         context.coordinator.rebuildSnapshot(animatingDifferences: true)
+        // After any structural re-grain, re-assert the cell SHAPE for the current zone. `updateUIView` fires on
+        // every `@Published zoomScale` tick of the zoom animation, so this idempotently catches the Feed<->grid
+        // crossing the instant it happens (and re-asserts on the following ticks), independent of when the
+        // snapshot apply's async completion lands — closing the last stale-shape straggler that survived the
+        // single post-apply reconfigure (a cell still mid-move-animation when that completion ran).
+        context.coordinator.refreshVisibleCellShapesIfZoneChanged()
     }
 
     // MARK: - Coordinator — owns the diffable data source + the delegate / prefetch / pinch hooks
@@ -136,9 +142,12 @@ struct StreamGridView: UIViewRepresentable {
         /// The Feed-vs-grid ZONE of the LAST applied snapshot. A diffable `apply` that moves a blob id from the
         /// `.feed` section into a `.bucket` section (or back) is a MOVE, not an insert — so the cell is REUSED and
         /// its `UIHostingConfiguration` (built for the OLD zone's 4:3-feed / square-thumb shape) is NOT rebuilt by
-        /// the cell registration. That left a feed-shaped body inside a small grid cell, overflowing + overlapping
-        /// (the device repro). We track the applied zone and, when it flips, explicitly `reconfigureItems` every
-        /// id so each cell's content config is rebuilt at the new zone. `nil` until the first apply.
+        /// the cell registration, and the hosted body does not re-evaluate `model.isFeedLevel` for that instance
+        /// because SwiftUI saw no change to ITS data. That left some on-screen cells at the stale 4:3/3:4 shape
+        /// among the squares until a scroll recycled them (Carl's "scroll away and back fixes it" tell). We track
+        /// the applied zone and, when it flips, reconfigure every snapshot id AND (post-settle) every visible
+        /// cell, so each on-screen cell rebuilds its body at the new zone IN PLACE — no scroll required. `nil`
+        /// until the first apply.
         private var appliedZoneWasFeed: Bool?
 
         /// TEST HOOK — counts how many times `rebuildSnapshot` actually committed a diffable `apply` (i.e. the
@@ -178,21 +187,59 @@ struct StreamGridView: UIViewRepresentable {
             gridLayout?.rungPosition = model.visibleRungPosition
         }
 
+        /// The Feed-vs-grid zone the VISIBLE cells were last reconfigured for. Separate from `appliedZoneWasFeed`
+        /// (which tracks the snapshot apply): this drives the in-place cell-shape refresh from `updateUIView`,
+        /// which fires on every zoom tick, so the crossing is caught regardless of the apply's async timing.
+        private var lastRefreshedZoneFeed: Bool?
+
+        /// Re-assert every VISIBLE cell's SHAPE for the current zone, the instant a Feed<->grid crossing is seen.
+        /// The cell body's `isFeed` is captured at config time, so a cell REUSED across a re-grain (its id moved
+        /// from `.feed` to `.bucket` or back — a move, not a re-dequeue) keeps the OLD shape until something
+        /// reconfigures it. The post-apply completion reconfigures most, but a cell still mid-move-animation when
+        /// that completion fires can be missed (the lone first-row straggler). Driven from `updateUIView` — which
+        /// re-runs on every `@Published zoomScale` tick of the zoom animation — this reconfigures the visible
+        /// cells on the crossing tick AND the following ticks, so no straggler survives. Idempotent + cheap (it
+        /// only fires work when the zone actually flipped, and only reconfigures realised cells).
+        func refreshVisibleCellShapesIfZoneChanged() {
+            let nowFeed = model.isFeedLevel
+            guard lastRefreshedZoneFeed != nowFeed else { return }
+            lastRefreshedZoneFeed = nowFeed
+            reconfigureVisibleCells()
+        }
+
+        /// Reconfigure exactly the currently-visible items so each realised cell re-runs the registration and
+        /// rebuilds its `UIHostingConfiguration` body at the current zone's shape — IN PLACE, no scroll. A
+        /// non-animated follow-up apply; a no-op if nothing is on screen yet.
+        private func reconfigureVisibleCells() {
+            guard let dataSource, let cv = collectionView else { return }
+            cv.layoutIfNeeded()
+            let visibleIDs = cv.indexPathsForVisibleItems.compactMap { dataSource.itemIdentifier(for: $0) }
+            guard !visibleIDs.isEmpty else { return }
+            var refresh = dataSource.snapshot()
+            refresh.reconfigureItems(visibleIDs)
+            dataSource.apply(refresh, animatingDifferences: false)
+        }
+
         // MARK: Data source + cell / header registration
 
         func makeDataSource(for collectionView: UICollectionView) {
-            // ONE cell registration hosting the ported SwiftUI body via `UIHostingConfiguration`. The body reads
-            // its zone (1-up Feed photo vs zoomed thumb) LIVE off `model.isFeedLevel` — NOT a value captured here
-            // at config time — so the SAME body renders the right shape across the whole zoom range AND re-renders
-            // square the instant a zoom crosses into the grid, even inside a recycled cell that was last
-            // configured in the Feed zone (the stale-shape overlap fix). The body observes `model`, so the
-            // placeholder → image swap and the zone flip both re-render REACTIVELY inside a recycled cell.
+            // ONE cell registration hosting the ported SwiftUI body via `UIHostingConfiguration`. `isFeed` is
+            // captured EXPLICITLY here from the live `model.isFeedLevel` and passed into the body as a stored
+            // value — NOT read reactively inside the body. This is load-bearing for the stale-shape fix: a
+            // `UIHostingConfiguration` diffs its content and only re-lays-out the hosted body when that content
+            // changes; a body that merely READS `model.isFeedLevel` internally is byte-identical across a zone
+            // flip (same `entry`, same `model`), so the host considers it unchanged and keeps the OLD frame —
+            // which is why some reused cells stayed 4:3 among the squares until a scroll recycled them. Capturing
+            // `isFeed` as an explicit value means a zone flip changes the config (true→false), so the follow-up
+            // `reconfigureItems` (in `rebuildSnapshot`) rebuilds every realised cell's body at the new shape IN
+            // PLACE — no scroll. The body still observes `model` for the placeholder→image swap + chrome.
             let cellReg = UICollectionView.CellRegistration<UICollectionViewCell, Item> {
                 [weak self] cell, _, id in
                 guard let self, let entry = self.entry(for: id) else {
                     cell.contentConfiguration = nil
                     return
                 }
+                let isFeed = self.model.isFeedLevel
                 cell.backgroundColor = .clear
                 // Clip the hosted content to the cell bounds so nothing a transient size mismatch produces (e.g.
                 // a stale-zone body briefly larger than its frame during a grid<->feed re-grain) can spill over a
@@ -200,7 +247,7 @@ struct StreamGridView: UIViewRepresentable {
                 cell.contentView.clipsToBounds = true
                 cell.contentView.layer.masksToBounds = true
                 cell.contentConfiguration = UIHostingConfiguration {
-                    StreamGridCellBody(entry: entry, model: self.model)
+                    StreamGridCellBody(entry: entry, model: self.model, isFeed: isFeed)
                 }
                 .margins(.all, 0)
             }
@@ -259,9 +306,6 @@ struct StreamGridView: UIViewRepresentable {
             // the fingerprint and still applies.
             let fingerprint = Dictionary(sections.map { ($0.section, $0.items) }, uniquingKeysWith: { a, _ in a })
             if fingerprint == appliedFingerprint { return }
-            // Capture the OUTGOING id set (before we overwrite the fingerprint) so the zone-flip reconfigure below
-            // can identify carried-over ids (reused cells) vs brand-new inserts.
-            previousFingerprintIDs = Set((appliedFingerprint ?? [:]).values.flatMap { $0 })
             appliedFingerprint = fingerprint
 
             // Flip the layout's STRUCTURAL zone to match the snapshot we are about to apply — set ONLY here, on a
@@ -275,33 +319,33 @@ struct StreamGridView: UIViewRepresentable {
                 snapshot.appendItems(entry.items, toSection: entry.section)
             }
 
-            // ZONE FLIP ⇒ RECONFIGURE EVERY CELL. A blob id present in BOTH the old and new snapshot (a re-grain
-            // moves the same ids from `.feed` to `.bucket` or back) is diffed as a MOVE, so the cell is reused
-            // with its OLD-zone `UIHostingConfiguration` (feed 4:3 body in a grid square, or vice versa) — the
-            // overflow/overlap repro. Mark every carried-over id for reconfiguration so the cell registration
-            // re-runs and rebuilds the body at the new zone's shape. Only on an actual zone change (cheap; the
-            // common same-zone re-grain skips it).
+            // Detect a ZONE FLIP — the cause of the stale cell SHAPE. A re-grain moves the same blob ids between
+            // the `.feed` section and `.bucket` sections; diffable treats that as a MOVE, so the cell is REUSED
+            // and its `UIHostingConfiguration` body does NOT re-evaluate `model.isFeedLevel` (SwiftUI saw no
+            // change to THAT instance's data), keeping the stale 4:3/3:4 shape among the squares until a scroll
+            // recycles it (Carl's "scroll away and back fixes it" tell).
             let nowFeed = model.isFeedLevel
-            var reconfiguredCount = 0
-            if let was = appliedZoneWasFeed, was != nowFeed {
-                let carried = snapshot.itemIdentifiers.filter { appliedFingerprintContains($0) }
-                if !carried.isEmpty { snapshot.reconfigureItems(carried); reconfiguredCount = carried.count }
-            }
+            let zoneFlipped = appliedZoneWasFeed.map { $0 != nowFeed } ?? false
             appliedZoneWasFeed = nowFeed
-            lastReconfiguredCount = reconfiguredCount
+            // The count of items the zone-flip follow-up WILL reconfigure (the whole snapshot), recorded
+            // synchronously so the unit test reads it deterministically right after `rebuildSnapshot`.
+            lastReconfiguredCount = zoneFlipped ? snapshot.itemIdentifiers.count : 0
 
             appliedCount += 1
-            dataSource.apply(snapshot, animatingDifferences: animatingDifferences)
+            // Apply the STRUCTURAL change first (the section move). Then, on a zone flip, a SEPARATE follow-up
+            // apply reconfigures EVERY item — NOT folded into the structural apply, because a `reconfigureItems`
+            // on an id that is simultaneously being MOVED is skipped (the move animation wins), which is exactly
+            // why a few moved cells kept the old shape. Reconfiguring in a second, settled apply re-runs the cell
+            // registration for every realised cell, rebuilding its body at the new zone IN PLACE — no scroll.
+            dataSource.apply(snapshot, animatingDifferences: animatingDifferences) { [weak self] in
+                guard zoneFlipped, let self, let dataSource = self.dataSource else { return }
+                self.collectionView?.layoutIfNeeded()
+                var refresh = dataSource.snapshot()
+                guard !refresh.itemIdentifiers.isEmpty else { return }
+                refresh.reconfigureItems(refresh.itemIdentifiers)
+                dataSource.apply(refresh, animatingDifferences: false)
+            }
         }
-
-        /// True when `id` was in the PREVIOUS applied fingerprint — i.e. it is carried over across this apply (a
-        /// move, not an insert), so on a zone flip its reused cell needs reconfiguring to the new zone's shape.
-        private func appliedFingerprintContains(_ id: BlobID) -> Bool {
-            previousFingerprintIDs.contains(id)
-        }
-        /// The flat id set of the fingerprint BEFORE this apply — captured each apply so the zone-flip reconfigure
-        /// can tell carried-over ids (reused cells) from brand-new ones (freshly dequeued, already correct).
-        private var previousFingerprintIDs: Set<BlobID> = []
 
         /// FEED-section apply over an EXPLICIT entry array — the Slice 0 entry point, kept so the Slice 0 tests
         /// (which drive a single feed section from a passed-in, possibly-shrunk array) still exercise the snapshot
@@ -548,19 +592,22 @@ struct StreamGridBucketHeader: View {
 // zoomed-out thumb (a tighter corner radius, square aspect, the big bottom labels suppressed — a contact-sheet
 // thumb, not a captioned row). The SAME body serves the whole zoom range without a second cell type.
 //
-// REACTIVE ZONE (the stale-shape fix): `isFeed` is computed LIVE from `model.isFeedLevel`, NOT captured at
-// cell-config time. The body holds `@ObservedObject var model`, so when a zoom crosses the Feed boundary every
-// hosted body re-renders at the new zone's shape — a cell configured (dequeued) in the Feed zone and then REUSED
-// in the grid (its item id persists across a feed->bucket re-grain, so it is moved, not re-dequeued) no longer
-// keeps a stale `isFeed=true` 4:3 body that overflows its small grid frame and overlaps its neighbours (the
-// device repro: portrait selfies rendering tall + overlapping among square landscape thumbs). The grid-zone
-// thumb is now always a uniform square regardless of when its cell was last dequeued.
+// ZONE AS AN EXPLICIT STORED VALUE (the stale-shape fix). `isFeed` is passed IN (captured from
+// `model.isFeedLevel` at cell-config time), NOT read reactively from the model inside the body. A
+// `UIHostingConfiguration` only re-lays-out its hosted body when its CONTENT changes; a body that merely reads
+// `model.isFeedLevel` internally is byte-identical across a zone flip (same `entry`, same `model` reference), so
+// the host treats it as unchanged and keeps the OLD frame — which left some reused cells at the stale 4:3/3:4
+// shape among the squares until a scroll recycled them. With `isFeed` an explicit stored value, a zone flip
+// changes the content (true→false), so the follow-up `reconfigureItems` rebuilds every realised cell's body at
+// the new shape IN PLACE — no scroll. The body still observes `model` for the placeholder→image swap + chrome.
 struct StreamGridCellBody: View {
     let entry: StreamEntry
     @ObservedObject var model: StreamViewModel
-    /// Feed level (1-up big photo) vs a zoomed-out thumb. Read LIVE off the model so a zoom re-renders THIS body
-    /// at the correct zone even inside a recycled cell that was last configured in the other zone.
-    private var isFeed: Bool { model.isFeedLevel }
+    /// Feed level (1-up big photo) vs a zoomed-out thumb. An EXPLICIT stored value (captured from
+    /// `model.isFeedLevel` at config time), so a zone flip CHANGES the hosted content and a `reconfigureItems`
+    /// rebuilds the body at the new shape — a reactively-read value would not change the config and the host
+    /// would keep the stale frame.
+    var isFeed: Bool = true
 
     /// Whether this cell shows the LIT border: select mode ⇒ the multi-selection set, else the single-selection.
     /// Identical rule to `BigPhotoRow.lit`.
@@ -574,25 +621,27 @@ struct StreamGridCellBody: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            Group {
-                if let img = model.decryptedImage(entry.id) {
-                    // REAL decrypted photo (PROTOCOL.md §11.3) — rendered once a display-decrypt landed on device.
-                    Image(uiImage: img).resizable().scaledToFill()
-                } else if model.bytesEncrypted {
-                    EncryptedScenePlaceholder(big: isFeed, loading: model.displayDecrypting.contains(entry.id))
-                } else {
-                    ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: isFeed)
-                }
-            }
-                // FILL THE CELL FRAME — do NOT impose an aspect ratio. The LAYOUT already gives the cell its
-                // shape (a 4:3 cell at the Feed level, a uniform square thumb in the grid zone), so the body just
-                // fills that frame and clips. The old `.aspectRatio(isFeed ? 4/3 : 1, .fill)` made the hosted body
-                // impose its OWN shape on a `UIHostingConfiguration` host that self-sizes — a feed-shaped body
-                // (4:3) rendered ~171x114 inside a 76x76 grid cell and overflowed, overlapping neighbours (the
-                // device repro: tall portrait selfies among square thumbs). Filling + clipping to the cell frame
-                // makes the thumb a uniform square in the grid regardless of the photo's own aspect, and the
-                // Feed cell stays 4:3 because its FRAME is 4:3.
+            // FILL THE CELL FRAME via a greedy `Color.clear` BASE, then OVERLAY the photo scaled-to-fill + clipped
+            // to that base. This is the load-bearing fix for the unequal-thumb artefact: a `UIHostingConfiguration`
+            // host SELF-SIZES to its content, so an `Image.scaledToFill()` driving the size collapsed the cell to
+            // the image's OWN aspect (a portrait rendered 51x76 tall, a landscape 76x51 short — unequal heights
+            // among the squares). `Color.clear.frame(maxWidth:.infinity, maxHeight:.infinity)` is GREEDY: it fills
+            // the cell's square frame and DEFINES the host size, so the overlaid photo fills + clips to a uniform
+            // square regardless of the photo's own aspect. The Feed cell stays 4:3 because ITS frame is 4:3.
+            Color.clear
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(
+                    Group {
+                        if let img = model.decryptedImage(entry.id) {
+                            // REAL decrypted photo (PROTOCOL.md §11.3) — once a display-decrypt landed on device.
+                            Image(uiImage: img).resizable().scaledToFill()
+                        } else if model.bytesEncrypted {
+                            EncryptedScenePlaceholder(big: isFeed, loading: model.displayDecrypting.contains(entry.id))
+                        } else {
+                            ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: isFeed)
+                        }
+                    }
+                )
                 .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(lit ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2,

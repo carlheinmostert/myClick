@@ -179,12 +179,13 @@ final class StreamGridViewTests: XCTestCase {
                                     "the zoomed snapshot is built from bucket sections")
     }
 
-    /// THE STALE-SHAPE FIX (device repro: portrait selfies rendering tall + overlapping among square thumbs at a
-    /// bucket zoom). A feed<->grid crossing moves the SAME blob ids between the `.feed` section and `.bucket`
-    /// sections, which diffable treats as a MOVE — the cell is REUSED, so its `UIHostingConfiguration` (built for
-    /// the OLD zone's shape) is NOT rebuilt by the cell registration unless we explicitly reconfigure it. Assert
-    /// that a real zone crossing reconfigures every carried-over id (so each reused cell rebuilds its body at the
-    /// new zone), while a same-zone re-apply reconfigures nothing.
+    /// THE STALE-SHAPE FIX (device repro: portrait selfies rendering tall among square thumbs at a bucket zoom).
+    /// A feed<->grid crossing moves the SAME blob ids between the `.feed` section and `.bucket` sections, which
+    /// diffable treats as a MOVE — the cell is REUSED, so its `UIHostingConfiguration` (built for the OLD zone's
+    /// `isFeed` shape) is NOT rebuilt by the cell registration unless we explicitly reconfigure it. On a real
+    /// zone crossing `rebuildSnapshot` schedules a reconfigure of every snapshot id (`lastReconfiguredCount`
+    /// records the count synchronously), so each reused cell rebuilds its body at the new zone; a same-zone
+    /// re-apply reconfigures nothing.
     func test_zoneFlip_reconfiguresCarriedCells_sameZoneDoesNot() async throws {
         let click = UUID()
         let now = Date()
