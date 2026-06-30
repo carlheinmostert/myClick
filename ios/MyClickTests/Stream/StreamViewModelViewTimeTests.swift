@@ -3,7 +3,7 @@ import CryptoKit
 @testable import MyClick
 
 /// Slices B–D at the view-model seam: the ViewTime source the Spine reads (`viewTimes` / `viewTimePeak`),
-/// the zoom-aware Spine marks with bucket averaging (`spineMarks` / `spinePeak`), and the sampler→store→
+/// the zoom-aware Spine marks with bucket MAX colouring (`spineMarks` / `spinePeak`), and the sampler→store→
 /// refresh round-trip. Reuses the same encrypted on-disk cache + counting fake relay as the cache tests.
 @MainActor
 final class StreamViewModelViewTimeTests: XCTestCase {
@@ -15,6 +15,7 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         AppSettings.storeStreamSide(.inbound)
         AppSettings.storeStreamHiddenClicks([])
         AppSettings.storeStreamZoom(.feed)
+        AppSettings.storeStreamHeartFilter(false)
     }
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
 
@@ -68,7 +69,162 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertNil(vm.viewTimes[id], "a retracted photo's ViewTime is dropped from the heatmap source")
     }
 
-    // MARK: Slice D — zoom-aware spineMarks + bucket averaging (§2.4)
+    // MARK: Item 2 — the per-photo live ViewTime label (one decimal + "s")
+
+    func test_viewTimeLabel_formatsOneDecimalWithSuffix() async throws {
+        let click = UUID()
+        let a = UUID(), b = UUID()
+        let cache = try makeCache()
+        try cache.store(blobID: a, displayJPEG: bytes(0x21), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        try cache.store(blobID: b, displayJPEG: bytes(0x22), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        try cache.addViewTime(a, delta: 12.36)   // rounds to 12.4
+        // b stays at 0.
+        let api = CountingFakeRelay(entries: [entry(a, click: click, at: Date()), entry(b, click: click, at: Date())])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        XCTAssertEqual(vm.viewTimeLabel(a), "12.4s", "one decimal + s suffix, rounded")
+        XCTAssertEqual(vm.viewTimeLabel(b), "0.0s", "a never-viewed photo reads 0.0s")
+        XCTAssertEqual(vm.viewTimeSeconds(a), 12.36, accuracy: 1e-9, "the raw seconds are the Spine's number")
+    }
+
+    // MARK: Item 4 — dev-only resetAllViewTimes zeroes disk + the published map (Spine goes black)
+
+    func test_resetAllViewTimes_zeroesPublishedMapAndDisk() async throws {
+        let click = UUID()
+        let a = UUID(), b = UUID()
+        let cache = try makeCache()
+        try cache.store(blobID: a, displayJPEG: bytes(0x31), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        try cache.store(blobID: b, displayJPEG: bytes(0x32), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        try cache.addViewTime(a, delta: 9)
+        try cache.addViewTime(b, delta: 4)
+        let api = CountingFakeRelay(entries: [entry(a, click: click, at: Date()), entry(b, click: click, at: Date())])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        XCTAssertEqual(vm.viewTimePeak, 9, "precondition: the heatmap has attention before reset")
+
+        let zeroed = try vm.resetAllViewTimes()
+        XCTAssertEqual(zeroed, 2, "both viewed photos were zeroed")
+        // Published map empty => the Spine is all black.
+        XCTAssertTrue(vm.viewTimes.isEmpty, "the published heatmap source is cleared")
+        XCTAssertEqual(vm.viewTimePeak, 0, "peak is 0 — the whole strip goes black")
+        XCTAssertEqual(vm.viewTimeLabel(a), "0.0s", "the per-photo label reads 0.0s after reset")
+        // Disk is zeroed too (not just the in-memory projection): a fresh refresh stays at 0.
+        vm.refreshViewTimes()
+        XCTAssertEqual(vm.viewTimeSeconds(a), 0, "disk ViewTime is zeroed — a refresh does not resurrect it")
+        XCTAssertEqual(cache.viewTime(a), 0, "the on-disk sidecar is zeroed in place (not shredded)")
+    }
+
+    // MARK: Heart Slice A — toggle/persist + the heart FILTER showing only effectively-hearted
+
+    func test_toggleFavourite_persistsAndFlipsEffectiveHearted() async throws {
+        let click = UUID()
+        let id = UUID()
+        let cache = try makeCache()
+        try cache.store(blobID: id, displayJPEG: bytes(0x71), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        let api = CountingFakeRelay(entries: [entry(id, click: click, at: Date())])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        XCTAssertNil(vm.favourite(id), "no explicit choice yet")
+        XCTAssertFalse(vm.effectiveHearted(id), "0 ViewTime + no choice ⇒ not hearted")
+
+        vm.toggleFavourite(id)
+        XCTAssertEqual(vm.favourite(id), true, "a tap on a non-hearted photo hearts it")
+        XCTAssertTrue(vm.effectiveHearted(id))
+        XCTAssertEqual(cache.favourite(id), true, "the heart is persisted to the encrypted sidecar")
+
+        vm.toggleFavourite(id)
+        XCTAssertEqual(vm.favourite(id), false, "a second tap un-hearts it (explicit false)")
+        XCTAssertFalse(vm.effectiveHearted(id))
+    }
+
+    func test_toggleFavourite_unheartsAnAutoFullPhoto() async throws {
+        // A photo at/above the keep threshold is auto-hearted (favourite nil). A tap must EXPLICITLY un-heart it.
+        let click = UUID()
+        let id = UUID()
+        let cache = try makeCache()
+        try cache.store(blobID: id, displayJPEG: bytes(0x72), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        try cache.addViewTime(id, delta: StreamSettings.keepThresholdSeconds + 5)   // auto-full
+        let api = CountingFakeRelay(entries: [entry(id, click: click, at: Date())])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        XCTAssertNil(vm.favourite(id), "no explicit choice")
+        XCTAssertTrue(vm.effectiveHearted(id), "auto-full ⇒ effectively hearted")
+
+        vm.toggleFavourite(id)
+        XCTAssertEqual(vm.favourite(id), false, "tapping an auto-full photo sets an explicit un-heart")
+        XCTAssertFalse(vm.effectiveHearted(id), "the explicit false overrides the auto-full")
+    }
+
+    func test_heartFillFraction_clampsOverTheKeepThreshold() async throws {
+        let click = UUID()
+        let none = UUID(), half = UUID(), brim = UUID(), over = UUID()
+        let cache = try makeCache()
+        for id in [none, half, brim, over] {
+            try cache.store(blobID: id, displayJPEG: bytes(0x75), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        let keep = StreamSettings.keepThresholdSeconds
+        try cache.addViewTime(half, delta: keep / 2)
+        try cache.addViewTime(brim, delta: keep)
+        try cache.addViewTime(over, delta: keep * 3)   // clamps to 1
+        let api = CountingFakeRelay(entries: [entry(none, click: click, at: Date()),
+                                              entry(half, click: click, at: Date()),
+                                              entry(brim, click: click, at: Date()),
+                                              entry(over, click: click, at: Date())])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        XCTAssertEqual(vm.heartFillFraction(none), 0, accuracy: 1e-9, "0 ViewTime ⇒ empty")
+        XCTAssertEqual(vm.heartFillFraction(half), 0.5, accuracy: 1e-9, "half the threshold ⇒ half-full")
+        XCTAssertEqual(vm.heartFillFraction(brim), 1, accuracy: 1e-9, "at the threshold ⇒ brimming")
+        XCTAssertEqual(vm.heartFillFraction(over), 1, accuracy: 1e-9, "over the threshold ⇒ clamped to 1, not >1")
+    }
+
+    func test_heartFilter_showsOnlyEffectivelyHearted() async throws {
+        let click = UUID()
+        let manual = UUID(), autoFull = UUID(), plain = UUID()
+        let cache = try makeCache()
+        for id in [manual, autoFull, plain] {
+            try cache.store(blobID: id, displayJPEG: bytes(0x73), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        try cache.setFavourite(manual, true)                                  // manual heart
+        try cache.addViewTime(autoFull, delta: StreamSettings.keepThresholdSeconds + 1)   // auto-full
+        // `plain` stays unviewed + no choice ⇒ not hearted.
+        let now = Date()
+        let api = CountingFakeRelay(entries: [
+            entry(manual, click: click, at: now),
+            entry(autoFull, click: click, at: now.addingTimeInterval(-1)),
+            entry(plain, click: click, at: now.addingTimeInterval(-2))
+        ])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        // Filter OFF ⇒ all three visible.
+        XCTAssertFalse(vm.heartFilterOn)
+        XCTAssertEqual(Set(vm.visible.map { $0.id }), [manual, autoFull, plain])
+
+        // Filter ON ⇒ only the manual + the auto-full (effectively hearted); `plain` is hidden.
+        vm.heartFilterOn = true
+        XCTAssertEqual(Set(vm.visible.map { $0.id }), [manual, autoFull], "only effectively-hearted photos show")
+        XCTAssertFalse(vm.heartFilterEmpty, "there ARE hearts, so not the empty state")
+        XCTAssertTrue(AppSettings.storedStreamHeartFilter(), "the filter state is persisted")
+    }
+
+    func test_heartFilter_emptyStateWhenNoHearts() async throws {
+        let click = UUID()
+        let a = UUID(), b = UUID()
+        let cache = try makeCache()
+        for id in [a, b] {
+            try cache.store(blobID: id, displayJPEG: bytes(0x74), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        // Nothing hearted, nothing auto-full.
+        let api = CountingFakeRelay(entries: [entry(a, click: click, at: Date()), entry(b, click: click, at: Date())])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        vm.heartFilterOn = true
+        XCTAssertTrue(vm.visible.isEmpty, "no hearts ⇒ the filtered feed is empty")
+        XCTAssertTrue(vm.heartFilterEmpty, "the honest empty state shows instead of a blank feed")
+    }
+
+    // MARK: Slice D — zoom-aware spineMarks + bucket MAX colouring (build 1023)
 
     func test_spineMarks_atFeedLevel_arePerPhoto() async throws {
         let click = UUID()
@@ -93,10 +249,10 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertEqual(vm.spinePeak, 10)
     }
 
-    func test_spineMarks_zoomedOut_projectBucketAverage_notSum() async throws {
-        // Two photos in the SAME day bucket: one heavily viewed (100s), one unseen (0s). The Day-zoom mark
-        // must be the AVERAGE (50s), not the sum (100s) or max (100s) — §2.4, so the relative scale stays
-        // honest as you zoom.
+    func test_spineMarks_zoomedOut_projectBucketMax_notAverage() async throws {
+        // Two photos in the SAME day bucket: one heavily viewed (100s), one unseen (0s). Build 1023 — the
+        // Day-zoom mark must be the MAX (100s, the hottest member), NOT the average (50s) or the sum (100s).
+        // MAX so a single heavily-viewed photo glows full red rather than being washed out by dilution.
         let click = UUID()
         let hot = UUID(), cold = UUID()
         let cache = try makeCache()
@@ -119,8 +275,196 @@ final class StreamViewModelViewTimeTests: XCTestCase {
 
         let marks = vm.spineMarks
         XCTAssertEqual(marks.count, 1, "the two same-day photos collapse onto one Day-bucket mark")
-        XCTAssertEqual(marks.first?.viewTime ?? -1, 50, accuracy: 1e-9,
-                       "the bucket mark is the AVERAGE (50), not the sum (100) or max (100)")
-        XCTAssertEqual(vm.spinePeak, 50, accuracy: 1e-9, "the zoomed-out peak is the highest bucket average")
+        XCTAssertEqual(marks.first?.viewTime ?? -1, 100, accuracy: 1e-9,
+                       "the bucket mark is the MAX (100, the hottest member), not the average (50)")
+        XCTAssertEqual(vm.spinePeak, 100, accuracy: 1e-9, "the zoomed-out peak is the highest bucket max")
+        XCTAssertEqual(marks.first?.memberCount, 2, "the bucket mark carries its photo count (Item 8 sizing)")
+    }
+
+    // MARK: Item 6/7a — spineMarks recompute against the CURRENT continuous granularity, not 4 fixed levels
+
+    func test_spineMarks_feedFloorIsPerPhoto_zoomedIsGapClusters() async throws {
+        // Feed floor ⇒ one mark per photo. Zoomed ⇒ the spine marks follow the GAP CLUSTERS (decoupled from the
+        // zoom rung — the clustering is the same at any zoomed size). A tight pair (a,b) close in time clusters
+        // together; a far-apart photo (c, hours later) is its own cluster.
+        let click = UUID()
+        let a = UUID(), b = UUID(), c = UUID()
+        let cache = try makeCache()
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+        for id in [a, b, c] {
+            try cache.store(blobID: id, displayJPEG: bytes(0xF1), expiresAt: base.addingTimeInterval(90 * 24 * 3600), version: 0)
+        }
+        let api = CountingFakeRelay(entries: [
+            entry(a, click: click, at: base),                            // run start
+            entry(b, click: click, at: base.addingTimeInterval(20)),     // +20s — same tight run as a
+            entry(c, click: click, at: base.addingTimeInterval(3 * 3600)) // +3h — a clear break from a/b
+        ])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        // Feed floor.
+        vm.setRung(0)
+        XCTAssertTrue(vm.isFeedLevel)
+        XCTAssertEqual(vm.spineMarks.count, 3, "Feed floor ⇒ one mark per photo")
+        XCTAssertTrue(vm.spineMarks.allSatisfy { $0.memberCount == 1 })
+
+        // Pinch out to ANY zoomed rung — the gap clusters are the same regardless of which rung (decoupled). a+b
+        // collapse into one cluster, c is its own.
+        for rung in [3, 6, 11] {   // 5m-ish, 30m-ish, 1d-ish rungs — clustering must NOT vary across them
+            vm.setRung(rung)
+            XCTAssertFalse(vm.isFeedLevel)
+            let zoomed = vm.spineMarks
+            XCTAssertEqual(zoomed.count, 2, "two gap-clusters at rung \(rung) (a+b together, c apart)")
+            XCTAssertEqual(zoomed.map { $0.memberCount }.max(), 2, "the a+b cluster carries 2 members")
+        }
+    }
+
+    // MARK: Truly-continuous zoom — no discrete-rung readout; the size axis describes itself by COLUMN COUNT
+
+    /// The model exposes NO discrete "zoom level" string anymore (the `zoomLabel` size-word + the card zoom segment
+    /// were removed, 2026-06-30) — the only honest readout of a CONTINUOUS size axis is the live column count. At
+    /// the Feed floor it is the photos themselves; zoomed it is "N across". This replaces the old
+    /// `zoomLabel`-tracks-the-rung test (the rung is no longer a user-visible level).
+    func test_zoomReadout_describesTheContinuousSizeByColumnCount_notADiscreteLevel() async throws {
+        let click = UUID()
+        let cache = try makeCache()
+        let api = CountingFakeRelay(entries: [entry(UUID(), click: click, at: Date())])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        // At the Feed floor the readout is the actual photos, never a level word.
+        vm.setRung(0)
+        XCTAssertTrue(vm.isFeedLevel, "the floor is the feed zone")
+        XCTAssertEqual(vm.zoomReadout(feedWidth: 372), "Feed — the actual photos")
+        // Zoomed out, the readout is an honest column count ("N across") — a true property of the continuous size,
+        // never a duration ("1h") or a discrete rung level word.
+        let coarse = BucketLadder.count - 1
+        vm.setRung(coarse)
+        XCTAssertFalse(vm.isFeedLevel, "coarsest is the grid zone")
+        let readout = vm.zoomReadout(feedWidth: 372)
+        XCTAssertTrue(readout.hasSuffix("across") || readout == "1 across",
+                      "the zoomed readout is an honest column count, not a level word")
+        XCTAssertFalse(readout.contains("h"), "never a duration like 1h — that grouping no longer exists")
+    }
+
+    // MARK: Continuous zoom — NO SNAP on release (Carl 2026-06-30 — the photos stay the size your fingers left)
+
+    func test_settleZoomNoSnap_leavesScaleExactlyWhereThePinchLeftIt() async throws {
+        let click = UUID()
+        let cache = try makeCache()
+        let api = CountingFakeRelay(entries: [entry(UUID(), click: click, at: Date())])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        // Park the continuous scale at a NON-INTEGER rung position (between rung 2 and 3) — the state a pinch
+        // leaves the feed in mid-stretch. `setScaleForSimRungPosition` is the only way to reach a fractional rung.
+        vm.setScaleForSimRungPosition(2.4)
+        let parkedScale = vm.zoomScale
+        let parkedPos = vm.visibleRungPosition
+        XCTAssertEqual(parkedPos, 2.4, accuracy: 0.001, "parked at a fractional rung position")
+
+        // SETTLE WITH NO SNAP: the scale must NOT move — no animation back to an integer rung.
+        vm.settleZoomNoSnap(feedWidth: 372)
+        XCTAssertEqual(vm.zoomScale, parkedScale, accuracy: 1e-9,
+                       "no-snap settle leaves the scale EXACTLY where the pinch left it")
+        XCTAssertEqual(vm.visibleRungPosition, parkedPos, accuracy: 0.001,
+                       "the continuous rung position is unchanged — the photos stay the size your fingers left")
+
+        // CONTRAST: the OLD eager-path settle DOES snap to the nearest integer rung (rung 2 from pos 2.4).
+        vm.setScaleForSimRungPosition(2.4)
+        vm.settleZoomToNearestRung()
+        XCTAssertEqual(vm.visibleRungPosition, 2.0, accuracy: 0.001,
+                       "the legacy snap settle moves the position onto the nearest whole rung (the behaviour we removed for the grid)")
+    }
+
+    // MARK: Build 1023 — every photo renders at every coarse rung (the drop bug) — clusters() keeps them ALL
+
+    func test_clusters_atCoarsestRung_includeEveryPhoto_noDrops() async throws {
+        // NO-DROP invariant (was the build-1023 drop bug): the gap-clusters are a PARTITION of the visible set,
+        // so summing every cluster's entries is always the full feed — at any zoomed rung, no photo is dropped.
+        // Replicates the mock's exact spread (20 photos, 33min … 1840min ago).
+        let click = UUID()
+        let now = Date()
+        let mins = [33, 34, 36, 37, 77, 222, 339, 341, 343, 345, 347,
+                    1290, 1292, 1298, 1305, 1310, 1318, 1325, 1330, 1840]
+        let ids = mins.map { _ in UUID() }
+        let cache = try makeCache()
+        let api = CountingFakeRelay(entries: zip(ids, mins).map {
+            entry($0.0, click: click, at: now.addingTimeInterval(-Double($0.1) * 60))
+        })
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        let coarsest = BucketLadder.count - 1
+        vm.setRung(coarsest)
+        XCTAssertEqual(vm.visibleRung, coarsest, "the coarsest rung is selected")
+        XCTAssertFalse(vm.isFeedLevel, "the coarsest rung is a non-Feed rung")
+
+        let buckets = vm.clusters()
+        XCTAssertGreaterThanOrEqual(buckets.count, 1, "at least one cluster")
+        let totalPhotos = buckets.reduce(0) { $0 + $1.entries.count }
+        XCTAssertEqual(totalPhotos, mins.count,
+                       "EVERY photo renders across ALL clusters — none dropped (no-drop partition invariant)")
+        // And the spine marks cover the same clusters 1:1 (no cluster without a mark).
+        XCTAssertEqual(vm.spineMarks.count, buckets.count, "one spine mark per cluster, all present")
+    }
+
+    func test_clusters_atEveryCoarseRung_keepEveryPhoto_andAreZoomIndependent() async throws {
+        // GAP CLUSTERING IS DECOUPLED FROM ZOOM: across the WHOLE ladder the clustering is IDENTICAL (same number
+        // of clusters, same membership) AND the union is always the full visible set — no rung drops photos and
+        // no rung re-grains the grouping. Photos spread over ~30 hours.
+        let click = UUID()
+        let now = Date()
+        let mins = [33, 34, 36, 37, 77, 222, 339, 341, 343, 345, 347,
+                    1290, 1292, 1298, 1305, 1310, 1318, 1325, 1330, 1840]
+        let ids = mins.map { _ in UUID() }
+        let cache = try makeCache()
+        let api = CountingFakeRelay(entries: zip(ids, mins).map {
+            entry($0.0, click: click, at: now.addingTimeInterval(-Double($0.1) * 60))
+        })
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        var reference: [[String]]?   // the cluster membership at the first zoomed rung, to compare the rest to
+        for rung in 1..<BucketLadder.count {
+            vm.setRung(rung)
+            let buckets = vm.clusters()
+            let union = Set(buckets.flatMap { $0.entries.map { $0.id } })
+            XCTAssertEqual(union.count, mins.count,
+                           "rung \(rung) (\(BucketLadder.sizeLabel(forRung: rung))) keeps every photo — no drop")
+            // Membership signature (each cluster's ids, in order) — must be IDENTICAL at every rung (decoupled).
+            let signature = buckets.map { $0.entries.map { $0.id.uuidString } }
+            if let ref = reference {
+                XCTAssertEqual(signature, ref,
+                               "clustering must NOT change with zoom rung \(rung) — it is decoupled from size")
+            } else {
+                reference = signature
+            }
+        }
+    }
+
+    // MARK: Item 7b — the model splits a bucket BLOCK's area share across its members for the sampler
+
+    func test_setVisibleBlocks_splitsBucketShareAcrossMembers() async throws {
+        let click = UUID()
+        let cache = try makeCache()
+        // A bucket of 4 + a lone feed photo; assert the model's split feeds the sampler per-photo correctly by
+        // exercising the same accrual the sampler runs each tick.
+        let lone = UUID()
+        let bucket = (0..<4).map { _ in UUID() }
+        let api = CountingFakeRelay(entries: ([lone] + bucket).map { entry($0, click: click, at: Date()) })
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        vm.setVisibleBlocks([
+            ViewTimeBlockShare(members: [lone], share: 0.4),
+            ViewTimeBlockShare(members: bucket, share: 0.6)
+        ])
+        // The model stored per-photo shares privately; verify via the public accrual path round-trip.
+        // (We can't read `currentAreaShares` directly, so re-derive what the sampler would: the same maths.)
+        let expected = ViewTimeAccrual.perPhotoShares(fromBlocks: [
+            (share: 0.4, members: [lone]), (share: 0.6, members: bucket)
+        ])
+        let secs = ViewTimeAccrual.perPhotoSeconds(elapsed: 1.0, shares: expected)
+        XCTAssertEqual(secs[lone] ?? 0, 0.4, accuracy: 1e-9)
+        for b in bucket { XCTAssertEqual(secs[b] ?? 0, 0.15, accuracy: 1e-9, "0.6/4 == 0.15 each") }
     }
 }

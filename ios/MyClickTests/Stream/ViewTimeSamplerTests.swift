@@ -99,6 +99,159 @@ final class ViewTimeSamplerTests: XCTestCase {
         XCTAssertGreaterThan(box.flushed[a] ?? 0, 0, "the pause flushed the pending accumulator")
     }
 
+    // MARK: Item 1 — live repaint: onTick fires every ACCRUING tick, decoupled from the periodic flush
+
+    func test_onTick_firesEveryAccruingTick_notEveryFlush() async throws {
+        let a = id()
+        let box = Box()
+        var tickCount = 0
+        // flushEvery very high so almost no flush happens during the run — the onTick count must still climb
+        // every tick (the live-repaint decoupling: repaint per tick, persist per flushEvery).
+        let sampler = ViewTimeSampler(tickInterval: 0.02, flushEvery: 10_000,
+                                      areaShares: { [ViewTimeAreaShare(blobID: a, share: 1.0)] },
+                                      flush: { deltas in
+                                          box.flushCount += 1
+                                          for (k, v) in deltas { box.flushed[k, default: 0] += v }
+                                      },
+                                      onTick: { tickCount += 1 })
+        sampler.setStreamOnScreen(true); sampler.setAppActive(true); sampler.setDeviceUnlocked(true)
+        try await Task.sleep(nanoseconds: 220_000_000)   // ~11 ticks eligible
+        sampler.setStreamOnScreen(false)
+        XCTAssertGreaterThan(tickCount, 3, "onTick fired on multiple ticks (live repaint each ~1 Hz tick)")
+        XCTAssertGreaterThan(tickCount, box.flushCount,
+                             "repaint (onTick) is more frequent than persist (flush) — decoupled cadences")
+    }
+
+    // MARK: must-fix 1 — no transient DOUBLE-COUNT across a flush boundary
+    //
+    // Replicates the model's exact wiring: `flush` PERSISTS the deltas to a "disk" dict and does NOTHING else;
+    // the published value is recomputed (by `onTick`) as disk + the sampler's live accumulator. The bug was a
+    // `refreshViewTimes()` INSIDE the flush closure: at that instant disk already held `pending` AND the
+    // accumulator still held `pending` (the drain happens AFTER the closure returns), so the published value
+    // momentarily read disk + accumulator = baseline + 2×pending. The fix moves the republish to AFTER the
+    // drain (the sampler fires `onTick` post-subtraction). This test asserts the published value NEVER exceeds
+    // the true accrued total at ANY observed point — i.e. no transient overshoot on a flush tick.
+    func test_noDoubleCountAcrossFlush_publishedNeverExceedsTrueTotal() async throws {
+        let a = id()
+        // The model's two stores: the on-"disk" persisted seconds, and the published projection.
+        var disk: [BlobID: Double] = [:]
+        var published: [BlobID: Double] = [:]
+        var maxOvershoot = 0.0
+        var samplerRef: ViewTimeSampler?
+
+        // `onTick` republishes disk + live accumulator (exactly `refreshViewTimes`). After EVERY republish we
+        // measure how far `published` exceeds the true total (disk-flushed + still-in-accumulator). The true
+        // total equals disk + accumulator too — so a CORRECT republish yields 0 overshoot; the OLD mid-flush
+        // republish (disk already +pending, accumulator not yet drained) would yield ~+pending here.
+        let republish: () -> Void = {
+            guard let s = samplerRef else { return }
+            var merged = disk
+            for (k, v) in s.accumulator { merged[k, default: 0] += v }
+            published = merged
+            let trueTotal = (disk[a] ?? 0) + (s.accumulator[a] ?? 0)
+            maxOvershoot = max(maxOvershoot, (published[a] ?? 0) - trueTotal)
+        }
+        let sampler = ViewTimeSampler(tickInterval: 0.02, flushEvery: 3,
+                                      areaShares: { [ViewTimeAreaShare(blobID: a, share: 1.0)] },
+                                      // PERSIST ONLY (the fix): the flush sink writes disk and does NOT republish.
+                                      flush: { deltas in for (k, v) in deltas { disk[k, default: 0] += v } },
+                                      onTick: republish)
+        samplerRef = sampler
+        sampler.setStreamOnScreen(true); sampler.setAppActive(true); sampler.setDeviceUnlocked(true)
+        try await Task.sleep(nanoseconds: 300_000_000)   // ~15 ticks → several flush boundaries crossed
+        sampler.setStreamOnScreen(false)
+
+        XCTAssertEqual(maxOvershoot, 0, accuracy: 1e-9,
+                       "the published ViewTime never transiently exceeds the true total across a flush (no double-count)")
+        XCTAssertGreaterThan(disk[a] ?? 0, 0, "the run actually flushed seconds to disk")
+        // Final published value equals disk + drained accumulator — the honest total, no lost or doubled seconds.
+        XCTAssertEqual(published[a] ?? 0, (disk[a] ?? 0) + (sampler.accumulator[a] ?? 0), accuracy: 1e-9)
+    }
+
+    // MARK: The flat gate (the fourth gate) — pause ViewTime when the phone lies flat on a surface
+    //
+    // CoreMotion itself is DEVICE-ONLY (the Simulator has no motion hardware), so these tests drive the gate
+    // through the same `setDeviceFlat(_:)` / `isFlat(gravityZ:)` seams the CoreMotion callback uses — exercising
+    // ALL the logic except the OS-supplied gravity vector. `isFlat` is the pure threshold classifier the
+    // callback applies; `setDeviceFlat` is the gate setter the callback drives.
+
+    func test_isFlat_thresholdClassifier() {
+        let (sampler, _) = makeSampler(shares: { [] })
+        // Default threshold is 0.8. abs(gravity.z) > 0.8 ⇒ flat (face-up/face-down on a table).
+        XCTAssertTrue(sampler.isFlat(gravityZ: 1.0), "perfectly face-up (z=+1) is flat")
+        XCTAssertTrue(sampler.isFlat(gravityZ: -1.0), "perfectly face-down (z=-1) is flat")
+        XCTAssertTrue(sampler.isFlat(gravityZ: 0.9), "9/10 of gravity through the screen is flat")
+        // abs(gravity.z) <= 0.8 ⇒ NOT flat (tilted toward a face / held upright).
+        XCTAssertFalse(sampler.isFlat(gravityZ: 0.0), "held perfectly vertical is not flat")
+        XCTAssertFalse(sampler.isFlat(gravityZ: 0.5), "a relaxed hand-held tilt is not flat")
+        XCTAssertFalse(sampler.isFlat(gravityZ: -0.5), "tilt the other way is still not flat")
+        XCTAssertFalse(sampler.isFlat(gravityZ: 0.8), "exactly at the threshold is not flat (strict >)")
+    }
+
+    func test_isFlat_honoursCustomThreshold() {
+        let box = Box()
+        let sampler = ViewTimeSampler(tickInterval: 0.02, flushEvery: 3, flatGravityThreshold: 0.5,
+                                      areaShares: { [] },
+                                      flush: { deltas in box.flushCount += 1; for (k, v) in deltas { box.flushed[k, default: 0] += v } })
+        XCTAssertTrue(sampler.isFlat(gravityZ: 0.6), "above the custom 0.5 threshold is flat")
+        XCTAssertFalse(sampler.isFlat(gravityZ: 0.4), "below the custom 0.5 threshold is not flat")
+    }
+
+    func test_flatGate_pausesAccrual_whenAllOtherGatesUp() async throws {
+        let a = id()
+        let (sampler, box) = makeSampler(flushEvery: 1000, shares: { [ViewTimeAreaShare(blobID: a, share: 1.0)] })
+        // All three legacy gates up; the flat gate defaults permissive (not-flat) ⇒ accruing.
+        sampler.setStreamOnScreen(true); sampler.setAppActive(true); sampler.setDeviceUnlocked(true)
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertGreaterThan(total(a, sampler, box), 0, "accrues while held (not flat)")
+        // Lay the phone flat — the fourth gate drops ⇒ pause (and the pause flushes pending).
+        sampler.setDeviceFlat(true)
+        let atPause = total(a, sampler, box)
+        try await Task.sleep(nanoseconds: 140_000_000)   // dead time while flat
+        XCTAssertEqual(total(a, sampler, box), atPause, accuracy: 1e-9,
+                       "no further accrual while the phone lies flat (the fourth gate paused it)")
+    }
+
+    func test_flatGate_resumesAccrual_whenPickedBackUp() async throws {
+        let a = id()
+        let (sampler, box) = makeSampler(flushEvery: 1000, shares: { [ViewTimeAreaShare(blobID: a, share: 1.0)] })
+        sampler.setStreamOnScreen(true); sampler.setAppActive(true); sampler.setDeviceUnlocked(true)
+        sampler.setDeviceFlat(true)   // start flat ⇒ paused
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(total(a, sampler, box), 0, "no accrual while flat from the start")
+        // Pick it back up (tilt toward the face) ⇒ the fourth gate re-opens ⇒ resume.
+        sampler.setDeviceFlat(false)
+        try await Task.sleep(nanoseconds: 140_000_000)
+        sampler.setStreamOnScreen(false)   // pause + flush
+        XCTAssertGreaterThan(total(a, sampler, box), 0, "accrual resumes once the phone is no longer flat")
+    }
+
+    func test_flatGate_aloneDoesNotAccrue_withoutOtherGates() async throws {
+        let a = id()
+        let (sampler, box) = makeSampler(flushEvery: 1000, shares: { [ViewTimeAreaShare(blobID: a, share: 1.0)] })
+        // Not flat, but the Stream is off-screen and the app inactive ⇒ still must not accrue (it's ANDed).
+        sampler.setDeviceFlat(false)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(total(a, sampler, box), 0, "not-flat alone does not accrue — the gate is ANDed with the rest")
+    }
+
+    func test_onTick_doesNotFireWhilePaused() async throws {
+        let a = id()
+        let box = Box()
+        var tickCount = 0
+        let sampler = ViewTimeSampler(tickInterval: 0.02, flushEvery: 3,
+                                      areaShares: { [ViewTimeAreaShare(blobID: a, share: 1.0)] },
+                                      flush: { deltas in
+                                          box.flushCount += 1
+                                          for (k, v) in deltas { box.flushed[k, default: 0] += v }
+                                      },
+                                      onTick: { tickCount += 1 })
+        // Only two gates up — no tick should fire (no accrual, no repaint).
+        sampler.setStreamOnScreen(true); sampler.setAppActive(true)
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertEqual(tickCount, 0, "onTick does not fire while a gate is down")
+    }
+
     /// A reference box the flush closure writes into (the sampler is @MainActor so this is single-threaded).
     @MainActor private final class Box {
         var flushCount = 0

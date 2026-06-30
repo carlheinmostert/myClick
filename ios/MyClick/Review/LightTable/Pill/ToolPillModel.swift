@@ -422,10 +422,25 @@ struct PillTool: Identifiable {
 /// the streaming types — everything is String / Int / Bool / closures, no `StreamZoom` / `ClickID` import. Every
 /// camera / Light Table call site leaves the pill's `streamChrome` nil and renders exactly as before.
 struct StreamPillChrome {
-    /// The current direction (true = Outbound — your own published photos; false = Inbound — what you receive).
-    var isOutbound: Bool
-    /// Set the direction (the model reloads the feed for that side).
-    var setOutbound: (Bool) -> Void
+    /// The DIRECTION button's current single glyph (item 5 — the tri-state button: Both / In / Out). The bar
+    /// shows the glyph ALONE; the card pairs it with `directionWord`.
+    var directionGlyph: String
+    /// The direction button's word for the card (Both / In / Out).
+    var directionWord: String
+    /// Advance the direction one step in its `Both -> In -> Out -> Both` cycle (one tap = one step).
+    var cycleDirection: () -> Void
+
+    /// SELECT MODE (item 5 — the toolbar toggle). OFF: a single tap on a photo PEEKS it; ON: a single tap
+    /// MULTI-SELECTS. The bar shows it as an icon-only chip; the card pairs the icon with the word "Select".
+    var selectOn: Bool
+    var setSelectMode: (Bool) -> Void
+    /// How many photos are picked right now (drives the card's batch-download enablement + the confirm count).
+    var selectionCount: Int
+    /// Whether BATCH DOWNLOAD can fire (≥1 photo selected). Develop crosses the iCloud-leak boundary -> two-tap
+    /// arm-confirm, EXACTLY like the single-photo Download.
+    var canBatchDownload: Bool
+    /// Fire the batch develop of every selected photo (after the arm-confirm).
+    var onBatchDownload: () -> Void
 
     /// One per-Click display-filter chip. `on` = the Click's photos are shown; a tap toggles it. A PURE display
     /// filter — it never changes what is received. `id` is the Click's opaque UUID string.
@@ -438,11 +453,16 @@ struct StreamPillChrome {
     /// Toggle one Click's display filter by id.
     var toggleClick: (String) -> Void
 
-    /// The zoom ladder labels in order (Feed / 5-min / 30-min / Day) and the current index; `setZoom` jumps to an
-    /// index. Labels + index so the pill needs no `StreamZoom` import.
-    var zoomLabels: [String]
-    var zoomIndex: Int
-    var setZoom: (Int) -> Void
+    /// The HEART display FILTER (Heart Slice A): false = show all, true = show only effectively-hearted photos.
+    /// `setHeartFilter` flips it (the model filters `visible` + persists). A pure display filter, like the Click
+    /// pills.
+    var heartFilterOn: Bool
+    var setHeartFilter: (Bool) -> Void
+
+    // TRULY-CONTINUOUS ZOOM (2026-06-30): the zoom ladder labels + index + `setZoom` were REMOVED from the chrome.
+    // The Stream zoom is a continuous size axis driven only by the pinch — there is no discrete level to surface in
+    // the pill, so the card no longer carries a zoom segment (and this struct no longer needs the `StreamZoom`
+    // bridge fields).
 
     /// The selected photo's short label ("<Click> · <time>"), or nil when nothing is selected.
     var selectedLabel: String?

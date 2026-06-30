@@ -12,6 +12,11 @@ import os
 // relay seam. Talks to the relay ONLY through `StreamRelayApiClient`; reads/writes seen+downloaded
 // ONLY through `ReadStateStoring` (never the relay — that would be a read-receipt).
 
+/// LEGACY discrete zoom levels (pre-Item-6). The Stream zoom is now a CONTINUOUS scale snapped onto the
+/// `BucketLadder` (see `StreamZoomLadder.swift`); this enum survives ONLY as the persisted-default bridge —
+/// `AppSettings` stores/reads a coarse level so a relaunch resumes near the saved granularity, and the
+/// `bucketSeconds` here map a legacy level onto the nearest continuous rung. New rendering reads the model's
+/// `bucketSeconds` (continuous), never this enum's four cases.
 enum StreamZoom: Int, CaseIterable, Sendable {
     case feed = 0, fiveMin = 1, thirtyMin = 2, day = 3
     var label: String {
@@ -31,6 +36,34 @@ enum StreamZoom: Int, CaseIterable, Sendable {
         case .day: return 24 * 3600
         }
     }
+
+    /// The continuous-ladder RUNG nearest this legacy level — the bridge that seeds the continuous scale from
+    /// the persisted coarse default and back. Feed→rung 0; 5-min→the 5m rung; 30-min→the 30m rung; Day→the 1d
+    /// rung. Resolved against `BucketLadder.rungs` so editing the ladder keeps the bridge correct.
+    var ladderRung: Int {
+        let target = bucketSeconds
+        guard target > 0 else { return 0 }
+        // Nearest rung by absolute span difference.
+        return BucketLadder.rungs.enumerated().min(by: {
+            abs($0.element - target) < abs($1.element - target)
+        })?.offset ?? 0
+    }
+
+    /// The legacy level whose `ladderRung` is nearest a continuous rung — the inverse bridge for persistence.
+    static func nearestLevel(forRung rung: Int) -> StreamZoom {
+        let secs = BucketLadder.seconds(forRung: rung)
+        guard secs > 0 else { return .feed }
+        return allCases.min(by: { abs($0.bucketSeconds - secs) < abs($1.bucketSeconds - secs) }) ?? .feed
+    }
+}
+
+/// The scroll target the re-hosted Timeline Spine drives (Stream grid rebuild — spine re-host). The grid
+/// Coordinator conforms; the model holds it weakly and forwards the spine's drag / tap-to-jump fraction so the
+/// SwiftUI spine overlay can scroll the UIKit collection view it sits over. Pure on-device UI plumbing.
+@MainActor
+protocol StreamGridScrolling: AnyObject {
+    /// Scroll the grid so `frac` (0 = newest/top, 1 = oldest/bottom) maps onto the collection view's offset.
+    func scrollGrid(toFraction frac: CGFloat)
 }
 
 @MainActor
@@ -69,17 +102,48 @@ final class StreamViewModel: ObservableObject {
     /// The raw entries for the current side, newest-first (the relay's delivered set).
     @Published private(set) var entries: [StreamEntry] = []
 
-    @Published var side: StreamSide = .inbound {
+    @Published var side: StreamSide = .both {
         didSet {
             guard oldValue != side else { return }
             AppSettings.storeStreamSide(side)   // Task C — persist the direction across full relaunch
             Task { await reload() }
         }
     }
-    @Published var zoom: StreamZoom = .feed
+    /// The CONTINUOUS zoom scale (Item 6) — the pinch-driven magnitude, `1.0` = the Feed floor, growing as you
+    /// zoom OUT. The visible bucket granularity is auto-selected from it via `BucketLadder`. The discrete
+    /// `StreamZoom` enum is gone from rendering; everything reads `bucketSeconds` / `visibleRung` off THIS.
+    /// Seeded from the persisted coarse default on init (so a relaunch resumes near the saved granularity).
+    @Published private(set) var zoomScale: CGFloat = StreamZoomScale.minScale
     /// Clicks whose pills are OFF (a pure display filter — never changes what is received).
     @Published var hiddenClicks: Set<ClickID> = []
     @Published var selectedID: BlobID?
+
+    /// SELECT MODE (item 5 — the toolbar toggle). OFF (default): a single tap on a photo PEEKS it (item 4); ON:
+    /// a single tap MULTI-SELECTS (toggles the photo's membership in `selection`) for batch actions. A pure
+    /// client display/interaction state — never persisted, never a server flow. Turning it OFF clears the
+    /// in-progress multi-selection so a re-entry starts clean.
+    @Published var selectMode: Bool = false {
+        didSet {
+            guard oldValue != selectMode else { return }
+            if !selectMode { selection.removeAll() }
+            // COHERENCE (polish b): select mode and an open peek must never overlap (a tap means "select", not
+            // "the peeked photo"). Entering select mode drops any open peek; the view observes `peekedID` and
+            // animates the overlay out. Nilling directly (not via `endPeek()`) keeps this a pure state mutation.
+            if selectMode { peekedID = nil }
+        }
+    }
+
+    /// The MULTI-SELECTION set (item 5) — the photos picked for a batch action while `selectMode` is on. The
+    /// single-selection `selectedID` (the card's one-photo Download / Retract target, the focus/peek anchor)
+    /// stays the pre-existing path; this is the orthogonal batch set a thumb's selected affordance reads.
+    @Published var selection: Set<BlobID> = []
+
+    /// PEEK (item 4) — the photo currently popped to feed-size over a hazy grid, or nil when not peeking. While
+    /// non-nil ViewTime accrues EXCLUSIVELY to this id (see `currentAreaShares`), and a tap-out clears it back to
+    /// the same zoomed-out grid (the zoom scale is untouched, so it is preserved). A pure on-device display
+    /// state — never persisted, never a server flow.
+    @Published var peekedID: BlobID?
+
     @Published var status: String?
 
     /// In-memory cache of DECRYPTED photos (PROTOCOL.md §11.3): blob id → the opened UIImage, populated when
@@ -123,6 +187,11 @@ final class StreamViewModel: ObservableObject {
             if let cache, let jpeg = try? cache.read(id, now: Date(), liveVersion: liveVersion) {
                 if let img = await Self.downsampledImage(jpeg: jpeg, maxPixel: Self.displayMaxPixel) {
                     decryptedImages[id] = img
+                    // FIRST-decrypt aspect record (true-aspect crop-relax): persist this photo's real shape to
+                    // the encrypted sidecar so the masonry (<=2 cols) paints it true-aspect on first paint. A
+                    // cache hit means the record already exists, so this is the cheap re-seal that backfills the
+                    // aspect onto an older sidecar written before the field existed. ON-DEVICE ONLY.
+                    recordDisplayAspect(id, from: img)
                     return
                 }
             }
@@ -156,6 +225,11 @@ final class StreamViewModel: ObservableObject {
             // invalidates this copy.
             try? cache?.store(blobID: id, displayJPEG: result.jpeg,
                               expiresAt: result.expiresAt, version: result.version)
+            // FIRST-decrypt aspect record (true-aspect crop-relax) — AFTER `store`, so the sidecar exists to
+            // re-seal the aspect onto. The masonry layout (<=2 cols) reads this so a never-yet-cached photo,
+            // which fell back to 1:1, relayouts to its true aspect the instant this first decrypt lands +
+            // records it. ON-DEVICE ONLY — never synced, never EXIF/XMP; the server never sees dimensions.
+            recordDisplayAspect(id, from: result.display)
         }
     }
 
@@ -250,6 +324,172 @@ final class StreamViewModel: ObservableObject {
     /// (not `@Published` — only the sampler reads it, every tick).
     private var currentAreaShares: [ViewTimeAreaShare] = []
 
+    /// The area shares the sampler ACTUALLY accrues against this tick. While PEEKING (item 4) the whole
+    /// eligible second goes to the peeked photo ALONE — a peek is a deliberate, exclusive look, so it must not
+    /// dilute across whatever grid sits hazy behind it. Outside a peek it is exactly the live layout's
+    /// `currentAreaShares` (byte-identical to before), so nothing about the grid/feed accrual changes.
+    private var effectiveAreaShares: [ViewTimeAreaShare] {
+        if let id = peekedID { return [ViewTimeAreaShare(blobID: id, share: 1.0)] }
+        return currentAreaShares
+    }
+
+    // MARK: Favourite / Heart (Heart Slice A — on-device-only display mark)
+
+    /// The per-photo explicit FAVOURITE tri-state, keyed by id, for the photos that carry an EXPLICIT choice
+    /// (`true`/`false`). Absent ⇒ no explicit choice (auto). Read from the on-device display-cache sidecars;
+    /// `@Published` so the heart + the heart filter re-derive when a heart is toggled. ON-DEVICE ONLY — never
+    /// leaves the device, never syncs, no receipts (same posture as `viewTimes`).
+    @Published private(set) var favourites: [BlobID: Bool] = [:]
+
+    /// The HEART display FILTER (Heart Slice A): when on, `visible` shows ONLY effectively-hearted photos. A
+    /// pure display filter — it never changes what is received. Persisted in `AppSettings` like the other
+    /// display filters. ON-DEVICE ONLY.
+    @Published var heartFilterOn = false {
+        didSet { AppSettings.storeStreamHeartFilter(heartFilterOn) }
+    }
+
+    /// The DEV flag (Stream grid rebuild, Slice 0) that swaps the FEED-LEVEL render from the existing eager
+    /// `LazyVStack` of big-photo rows to the new `UICollectionView`-backed `StreamGridView`. Mirrored onto the
+    /// model (seeded at init from `AppSettings.storedStreamUseCollectionViewGrid`) so the view — which observes
+    /// the model — re-renders the correct feed path when the toggle is flipped in Settings and the Stream is
+    /// re-opened (the hoisted model survives surface switches, so the model mirror is the reactive read point).
+    /// DEFAULT FALSE — the eager path is unchanged with it off. The ZOOMED path stays the old eager grid for now
+    /// (Slice 1 adds it). A pure on-device render choice — never a server / protocol value.
+    @Published var useCollectionViewGrid: Bool = AppSettings.storedStreamUseCollectionViewGrid()
+
+    // MARK: - Timeline-spine ⇄ UICollectionView grid scroll bridge (Stream grid rebuild — spine re-host)
+    //
+    // The Timeline Spine + the ViewTime heatmap were wired to the OLD eager `LazyVStack` scroll (via SwiftUI
+    // `@State` + a `ScrollViewReader`). The new `UICollectionView` grid owns its own scroll, so the spine is
+    // re-hosted onto it through this thin bridge — the same two wires the eager path uses, just routed through
+    // the model so the SwiftUI spine overlay and the UIKit collection view can talk:
+    //   - FEED → THUMB: the grid's `scrollViewDidScroll` writes `gridScrollFraction` + `gridThumbHeightFraction`
+    //     (the SAME `TimelineSpineGeometry.autoTrackFraction` / `thumbHeightFraction` maths the eager path uses);
+    //     the spine binds to them so its thumb + position track the grid's scroll.
+    //   - DRAG → FEED: the spine's thumb drag / tap-to-jump calls `gridRequestScroll(toFraction:)`, which the
+    //     attached `gridScroller` (the grid Coordinator) turns into a `setContentOffset`.
+    // PRIVACY: pure on-device UI plumbing — no protocol, no server field, nothing synced. Only meaningful while
+    // the `UICollectionView` grid is mounted; the eager path keeps its own SwiftUI `@State` wiring untouched.
+
+    /// The grid's scroll fraction (0 = newest/top, 1 = oldest/bottom), written by the grid's `scrollViewDidScroll`
+    /// and read by the re-hosted spine. `@Published` so the spine's binding re-renders the thumb on each scroll
+    /// tick. Mirrors the eager path's `scrollFraction` `@State`, now sourced from the collection view's offset.
+    @Published var gridScrollFraction: CGFloat = 0
+
+    /// The grid's viewport-proportional thumb height as a fraction of the spine track (§2.5), written by the
+    /// grid's `scrollViewDidScroll` from `contentSize` vs the viewport. Read by the re-hosted spine. Mirrors the
+    /// eager path's `thumbHeightFraction` `@State`.
+    @Published var gridThumbHeightFraction: CGFloat = 1
+
+    /// The DRAG-VS-AUTO-TRACK guard for the grid spine (§2.5). True while the thumb is being dragged; the grid's
+    /// `scrollViewDidScroll` then stands its FEED → THUMB write DOWN so the drag's own offset echo can't fight it.
+    /// Set by the spine's `isDragging` binding (via `gridSpineDragging`).
+    var gridSpineIsDragging = false
+
+    /// The scroll target the spine drives — the grid Coordinator, attached on `makeUIView`. Weak so the
+    /// representable owns its lifetime; cleared when the grid is dismantled.
+    private weak var gridScroller: StreamGridScrolling?
+
+    /// Attach (or clear) the grid's scroll target so the spine's drag / jump can move the collection view.
+    func attachGridScroller(_ scroller: StreamGridScrolling?) { gridScroller = scroller }
+
+    /// FEED → THUMB: the grid's `scrollViewDidScroll` publishes the live scroll fraction + thumb proportion here,
+    /// computed with the SAME pure geometry the eager path uses. Stands down (no write) while the thumb is being
+    /// dragged so the drag's own offset echo can't fight the auto-track. A tiny deadband avoids thrash.
+    func gridPublishScroll(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat) {
+        let thumb = TimelineSpineGeometry.thumbHeightFraction(viewport: viewport, content: content)
+        if thumb != gridThumbHeightFraction { gridThumbHeightFraction = thumb }
+        guard TimelineSpineGeometry.autoTrackAllowed(isDragging: gridSpineIsDragging) else { return }
+        let f = TimelineSpineGeometry.autoTrackFraction(
+            offsetMinY: offsetMinY, viewport: viewport, content: content)
+        if abs(f - gridScrollFraction) > 0.002 { gridScrollFraction = f }
+    }
+
+    /// DRAG → FEED: the spine's thumb drag / tap-to-jump asks the grid to scroll to a fraction. Forwarded to the
+    /// attached Coordinator, which maps it onto a `setContentOffset` over the collection view's scrollable span.
+    func gridRequestScroll(toFraction frac: CGFloat) {
+        gridScroller?.scrollGrid(toFraction: max(0, min(1, frac)))
+    }
+
+    /// Refresh `favourites` from the on-disk sidecars (the explicit-choice subset). Called on reload and after
+    /// a heart toggle so the heart + the filter reflect the persisted state.
+    func refreshFavourites() {
+        guard let displayCache else { return }
+        favourites = displayCache.favourites()
+    }
+
+    // MARK: Display aspect (true-aspect crop-relax — on-device-only layout hint, mirrors the heart)
+
+    /// The per-photo DISPLAY ASPECT (`width / height`), keyed by id, for the photos whose aspect has been
+    /// recorded (computed from the decrypted display image at the FIRST decrypt and persisted to the encrypted
+    /// sidecar). Absent ⇒ aspect not yet known (the masonry layout falls back to 1:1 for that one cell until its
+    /// first decrypt lands + records it). Seeded from the on-device display-cache sidecars; `@Published` so the
+    /// grid relayouts when a never-yet-cached photo's aspect first lands. ON-DEVICE ONLY — exactly like
+    /// `favourites` / `viewTimes`, the aspect never leaves the device, never syncs, never enters EXIF/XMP.
+    @Published private(set) var displayAspects: [BlobID: Double] = [:]
+
+    /// Refresh `displayAspects` from the on-disk sidecars. Called on reload (alongside `refreshFavourites`) so a
+    /// cached photo's aspect is known before its first paint — the masonry then renders true-aspect on the FIRST
+    /// frame with NO reflow, including across relaunch.
+    func refreshDisplayAspects() {
+        guard let displayCache else { return }
+        displayAspects = displayCache.displayAspects()
+    }
+
+    /// One photo's recorded display aspect (`width / height`), or `nil` if not yet known. The masonry layout
+    /// (<=2 columns) reads this; a `nil` falls back to 1:1 for that cell until its first decrypt records it.
+    func displayAspect(_ id: BlobID) -> CGFloat? { displayAspects[id].map { CGFloat($0) } }
+
+    /// Record + persist `image`'s aspect for `id` at its FIRST decrypt — the SAME write path the heart uses
+    /// (re-seal the encrypted sidecar in place; on-device only). Idempotent: a no-op if the aspect is already
+    /// recorded with the same value or the image is degenerate. Republishes `displayAspects` so a masonry cell
+    /// that fell back to 1:1 (a never-yet-cached photo) relayouts to true-aspect the instant its decrypt lands.
+    /// Fail-soft on the persist (the aspect is a layout nicety, not load-bearing): a failed sidecar write is
+    /// logged, the in-memory map still updates so the live layout is correct this session.
+    private func recordDisplayAspect(_ id: BlobID, from image: UIImage) {
+        let size = image.size
+        guard size.width > 0, size.height > 0 else { return }
+        let aspect = Double(size.width / size.height)
+        guard aspect.isFinite, aspect > 0, displayAspects[id] != aspect else { return }
+        displayAspects[id] = aspect
+        guard let displayCache else { return }
+        do { try displayCache.setDisplayAspect(id, aspect) }
+        catch { Self.cacheLog.error("recordDisplayAspect: display-cache re-seal failed for \(id, privacy: .public): \(String(describing: error), privacy: .public)") }
+    }
+
+    /// One photo's explicit favourite tri-state: `true` (hearted), `false` (un-hearted), `nil` (no choice/auto).
+    func favourite(_ id: BlobID) -> Bool? { favourites[id] }
+
+    /// The EFFECTIVE hearted state for a photo (Heart Slice A): a manual choice wins; absent an explicit choice,
+    /// a full auto-fill (ViewTime >= the keep threshold) counts as hearted. Pure logic in `StreamHeart`.
+    func effectiveHearted(_ id: BlobID) -> Bool {
+        StreamHeart.effectiveHearted(favourite: favourites[id], viewTimeSeconds: viewTimeSeconds(id))
+    }
+
+    /// The heart's bottom-to-top dark-red fill fraction (0...1) for a photo — a linear progress-to-kept gauge
+    /// over the unified keep threshold. Drives the per-photo heart fill. ON-DEVICE ONLY.
+    func heartFillFraction(_ id: BlobID) -> Double {
+        StreamHeart.fillFraction(viewTimeSeconds: viewTimeSeconds(id))
+    }
+
+    /// TOGGLE the heart for a photo (Heart Slice A). It sets an EXPLICIT choice that is the OPPOSITE of the
+    /// current EFFECTIVE state — so a tap always flips what the user sees: tapping an (auto-full or manual)
+    /// hearted photo sets `favourite=false`; tapping a non-hearted one sets `favourite=true`. Persists to the
+    /// encrypted sidecar (re-seal in place) and republishes `favourites`. ON-DEVICE ONLY — never a server write,
+    /// never synced, never a receipt. Fail-loud (a status flash) on a persist error.
+    func toggleFavourite(_ id: BlobID) {
+        guard let displayCache else { return }
+        let next = !effectiveHearted(id)
+        do {
+            try displayCache.setFavourite(id, next)
+            refreshFavourites()
+            Haptics.tap()
+        } catch {
+            flash("Couldn't save the heart")
+            Haptics.cutTear()
+        }
+    }
+
     /// Refresh `viewTimes` from the on-disk sidecars merged with the live in-memory accumulator. Called on
     /// reload and after a flush so the heatmap reflects both persisted and freshly-accrued attention.
     func refreshViewTimes() {
@@ -261,48 +501,129 @@ final class StreamViewModel: ObservableObject {
         viewTimes = merged
     }
 
+    /// DEV-ONLY (Item 4 — secret double-tap reset on the scrubber thumb): zero ALL ViewTime so the heatmap can
+    /// be re-tested from black repeatedly. Order matters: (1) ZERO the on-disk sidecars, (2) DROP the sampler's
+    /// in-memory accumulator WITHOUT flushing (so a pending flush can't re-add the seconds we just discarded),
+    /// (3) clear the published `viewTimes` so the Spine goes black and every per-photo label reads `0.0s`
+    /// immediately. ON-DEVICE ONLY. A no-op (returns 0) when there is no display cache (the mock path).
+    /// Fail-loud: a failed disk zero propagates so the caller can surface it (no silent fallbacks).
+    @discardableResult
+    func resetAllViewTimes() throws -> Int {
+        guard let displayCache else { return 0 }
+        let zeroed = try displayCache.resetAllViewTimes()
+        viewTimeSampler?.clearAccumulator()
+        viewTimes = [:]
+        return zeroed
+    }
+
     /// The stream's PEAK ViewTime — the single most-viewed photo's seconds (ADR-0022 §2.3 relative scale).
     /// The heatmap maps this to full blue and scales every other photo against it. `0` when nothing has been
     /// viewed yet (the whole strip is then black, which is correct).
     var viewTimePeak: Double { viewTimes.values.max() ?? 0 }
 
+    /// One photo's CURRENT ViewTime in seconds — the SAME number the Spine projects: the persisted seconds
+    /// plus the live in-memory accumulator (because `refreshViewTimes` folds the accumulator into `viewTimes`
+    /// every tick, Item 1). Drives the per-photo live readout label (Item 2). `0` for a never-viewed photo.
+    /// ON-DEVICE ONLY — `viewTimes` never leaves the device (ADR-0022 §3).
+    func viewTimeSeconds(_ id: BlobID) -> Double { viewTimes[id] ?? 0 }
+
+    /// The per-photo ViewTime readout (Item 2): one decimal + an `s` suffix, e.g. `12.4s`. Increments live
+    /// while you dwell (it reads `viewTimeSeconds`, which the ~1 Hz live repaint keeps current).
+    func viewTimeLabel(_ id: BlobID) -> String {
+        String(format: "%.1fs", viewTimeSeconds(id))
+    }
+
     /// One mark on the Timeline Spine: an entry (or the FIRST entry of a zoomed-out bucket) plus the ViewTime
     /// the heatmap should render for it. At the feed level that ViewTime is the photo's own; at a zoomed-out
-    /// level it is the AVERAGE ViewTime of the photos the row covers (ADR-0022 §2.4 — averaged, not summed).
+    /// level it is the MAX (hottest member's) ViewTime of the photos the row covers (build 1023 — so a single
+    /// hot photo glows full red rather than being washed out by the average).
     struct SpineMark: Identifiable {
         let id: BlobID
         let entry: StreamEntry
         let viewTime: Double
+        /// How many photos this mark covers (Item 8) — 1 at the Feed level, the bucket size when zoomed out.
+        /// The spine sizes each mark proportionally to this so a taller wrapped block gets a taller mark and
+        /// the heatmap lines up vertically with what's on screen.
+        let memberCount: Int
     }
 
     /// The marks the Timeline Spine projects (ADR-0022 §2.4). At the feed level, one mark per visible photo
-    /// carrying its own ViewTime. At a zoomed-out level, one mark per time-bucket carrying the AVERAGE
-    /// ViewTime of the photos in that bucket (averaging keeps the relative scale honest as you zoom). Newest
-    /// first (top of the Spine = Now, §2.1).
+    /// carrying its own ViewTime. At a zoomed-out level, one mark per time-bucket carrying the MAX (hottest
+    /// member's) ViewTime of the photos in that bucket (build 1023 — the hottest photo drives the bucket's
+    /// heat, so attention is never hidden by dilution). Newest first (top of the Spine = Now, §2.1).
     var spineMarks: [SpineMark] {
-        if zoom == .feed {
-            return visible.map { SpineMark(id: $0.id, entry: $0, viewTime: viewTimes[$0.id] ?? 0) }
+        if isFeedLevel {
+            return visible.map { SpineMark(id: $0.id, entry: $0, viewTime: viewTimes[$0.id] ?? 0,
+                                           memberCount: 1) }
         }
         // Zoomed out: one mark per bucket = the first (earliest) entry of that bucket, coloured by the
-        // bucket's AVERAGE ViewTime. `clusters()` is already newest-bucket-first.
+        // bucket's MAX (hottest member's) ViewTime (build 1023) — so a bucket holding one heavily-viewed photo
+        // glows full red instead of being washed out by the average. `clusters()` is already
+        // newest-bucket-first. `memberCount` carries the bucket size so the spine can size each mark to its
+        // wrapped block's vertical extent (Item 8). DISPLAY-COLOUR only — per-photo accrual is unchanged.
         return clusters().compactMap { cluster in
             guard let head = cluster.entries.first else { return nil }
-            let avg = ViewTimeHeatmap.bucketAverage(cluster.entries.map { viewTimes[$0.id] ?? 0 })
-            return SpineMark(id: head.id, entry: head, viewTime: avg)
+            let hottest = ViewTimeHeatmap.bucketMax(cluster.entries.map { viewTimes[$0.id] ?? 0 })
+            return SpineMark(id: head.id, entry: head, viewTime: hottest, memberCount: cluster.entries.count)
         }
     }
 
     /// The peak ViewTime ACROSS THE CURRENT SPINE MARKS (ADR-0022 §2.3, zoom-aware). At the feed level this
-    /// equals `viewTimePeak`; at a zoomed-out level the marks are bucket AVERAGES, so the peak is the highest
-    /// bucket average — keeping the relative scale honest within the current zoom (the brightest row is
-    /// always the most-attended bucket, never washed out by one heavily-viewed photo). `0` ⇒ all black.
+    /// equals `viewTimePeak`; at a zoomed-out level the marks are bucket MAXES, so the peak is the highest
+    /// bucket max. The COLOUR mapping is pure-absolute (a mark's seconds drive its own brightness, peak
+    /// ignored), so this is retained only for the call sites that still read a relative peak. `0` ⇒ all black.
     var spinePeak: Double { spineMarks.map { $0.viewTime }.max() ?? 0 }
 
-    /// Set the on-screen photos' visible-area shares for THIS tick window (Slice B). The Stream view calls
-    /// this whenever the visible window changes (scroll / zoom / layout). A no-op when the sampler is absent
-    /// (mock path).
-    func setAreaShares(_ shares: [ViewTimeAreaShare]) {
-        currentAreaShares = shares
+    /// The MEASURED rendered height (points) of each on-screen block, keyed by the block's HEAD photo id (the
+    /// id `spineMarks` emits for that block). The Spine weights each mark by this so a mark's height is a true
+    /// 1:1 map of the wrapped block on screen — NOT a raw-photo-count weighting, which drifts badly on a
+    /// `LazyVGrid` where a 14-photo bucket is ~ceil(14/cols) rows tall, not 14× a single row (must-fix 3).
+    /// `@Published` so the Spine re-lays-out as blocks measure / change. ON-DEVICE layout state only.
+    @Published private(set) var blockHeights: [BlobID: CGFloat] = [:]
+
+    /// Set the on-screen BLOCKS' visible-area shares for THIS tick window (Item 7b — split accrual). Each
+    /// block is a feed row (Feed level, one member) or a wrapped bucket block (zoomed out, N members). The
+    /// model SPLITS each block's on-screen area share evenly across its member photos via
+    /// `ViewTimeAccrual.perPhotoShares`, so a bucket's dwell divides across the photos in it and the sampler
+    /// accrues per-photo exactly as at the Feed level (where N == 1 ⇒ full credit, byte-identical to before).
+    /// This is what makes the heatmap glow when zoomed out. ALSO records each block's MEASURED rendered height
+    /// keyed by its head id for the Spine's 1:1 mark layout (must-fix 3). A no-op for accrual when the sampler
+    /// is absent (mock path), but the heights are still captured so the Spine lays out correctly everywhere.
+    func setVisibleBlocks(_ blocks: [ViewTimeBlockShare]) {
+        currentAreaShares = ViewTimeAccrual.perPhotoShares(
+            fromBlocks: blocks.map { ($0.share, $0.members) })
+        var heights: [BlobID: CGFloat] = [:]
+        for b in blocks {
+            guard let head = b.members.first, b.height > 0 else { continue }
+            // A block's head id is its FIRST member at both levels: a feed row's single id, or the bucket's
+            // earliest entry (the same head `spineMarks` keys its mark on). Keep the tallest report for a head
+            // (a block re-measures as it scrolls; the full height is the stable maximum).
+            heights[head] = max(heights[head] ?? 0, b.height)
+        }
+        // Only republish when the set actually changed — avoids a layout→publish→layout feedback loop.
+        if heights != blockHeights { blockHeights = heights }
+    }
+
+    /// The per-mark WEIGHTS the Spine feeds `markLayout` (must-fix 3): each spine mark's block height in
+    /// points. Prefers the MEASURED height (`blockHeights[mark.id]`); before a block has been measured (the
+    /// first frame, or a bucket just scrolled into existence) it falls back to an ESTIMATE from the member
+    /// count and the feed width, so the spine is never wildly wrong even pre-measurement. At the Feed level a
+    /// measured row height (or the uniform estimate) applies equally to every one-photo mark ⇒ equal weights,
+    /// preserving the prior equal-segment behaviour.
+    func spineMarkWeights(feedWidth: CGFloat) -> [CGFloat] {
+        spineMarks.map { mark in
+            if let h = blockHeights[mark.id], h > 0 { return h }
+            // Pre-measurement fallback reads the SAME CONTINUOUS rung position (Item 3) the rendered grid cell +
+            // column count use, so the spine estimate tracks the live photo size across the whole pinch — not the
+            // snapped rung, which would drift the marks from the blocks mid-gesture. ZONE-AWARE (CROP-RELAX (b)):
+            // `zonedBlockHeight` uses the masonry estimate (wide `colWidth`-tall cells) when the column count is
+            // <=2 and the square-grid estimate when it is >=3, so the spine maps BOTH zones — the prior plain
+            // `blockHeight` assumed a square grid and mis-sized the 2-up masonry marks.
+            return StreamLayoutEstimate.zonedBlockHeight(memberCount: mark.memberCount,
+                                                         feedWidth: feedWidth,
+                                                         isFeedLevel: isFeedLevel,
+                                                         rungPosition: visibleRungPosition)
+        }
     }
 
     /// Drive the ViewTime sampler's "Stream on-screen" gate (Slice B). The Stream view sets `true` on appear
@@ -339,8 +660,13 @@ final class StreamViewModel: ObservableObject {
         // already shows the user's last direction / zoom / hidden-Click selection. Set the backing stored
         // properties directly (the `side` didSet would otherwise re-write the same value it just read).
         self.side = AppSettings.storedStreamSide()
-        self.zoom = AppSettings.storedStreamZoom()
+        // Item 6: seed the CONTINUOUS scale from the persisted coarse level via the ladder bridge, so a
+        // relaunch resumes near the saved granularity without persisting a raw float.
+        self.zoomScale = StreamZoomScale.scale(forRung: AppSettings.storedStreamZoom().ladderRung)
         self.hiddenClicks = AppSettings.storedStreamHiddenClicks()
+        // Heart Slice A — seed the persisted heart FILTER before the publisher could fire (set the backing
+        // stored property directly so the `didSet` doesn't re-write the value it just read, mirroring `side`).
+        self.heartFilterOn = AppSettings.storedStreamHeartFilter()
         // Re-derive the heatmap whenever a read flag flips.
         readState.objectWillChangePublisher
             .sink { [weak self] in self?.objectWillChange.send() }
@@ -351,13 +677,21 @@ final class StreamViewModel: ObservableObject {
         // target is the encrypted sidecar, never a server seam.
         if let displayCache {
             self.viewTimeSampler = ViewTimeSampler(
-                areaShares: { [weak self] in self?.currentAreaShares ?? [] },
-                flush: { [weak self] deltas in
+                areaShares: { [weak self] in self?.effectiveAreaShares ?? [] },
+                flush: { deltas in
                     // The flush runs on the main actor (the sampler is `@MainActor`); `addViewTime` is too.
-                    guard let self else { return }
+                    // PERSIST ONLY — do NOT republish `viewTimes` here. At this point the disk already holds
+                    // `deltas` but the sampler's accumulator has NOT yet been drained (the subtraction happens
+                    // back in `flushNow` AFTER this closure returns), so a `refreshViewTimes()` here would read
+                    // disk + accumulator = baseline + 2×deltas — a ~1 s transient double-count on the heatmap
+                    // and the per-photo label (Item 1 must-fix). The sampler republishes via `onTick` AFTER it
+                    // drains, which folds the corrected disk + drained-accumulator total.
                     for (id, secs) in deltas { try displayCache.addViewTime(id, delta: secs) }
-                    self.refreshViewTimes()
-                })
+                },
+                // LIVE REPAINT (Item 1): every ~1 Hz accruing tick re-merges the in-memory accumulator into
+                // the published `viewTimes` so the Spine heatmap AND the per-photo ViewTime labels increment
+                // live while you dwell — decoupled from the ~10 s disk flush (battery: no disk write here).
+                onTick: { [weak self] in self?.refreshViewTimes() })
         }
     }
 
@@ -365,6 +699,30 @@ final class StreamViewModel: ObservableObject {
         clicks = (try? await api.subscribedClicks()) ?? []
         await reload()
         loadedOnce = true
+    }
+
+    /// PULL-TO-REFRESH (Item 3) — the same Stream pull a reload runs, driven by the feed's drag-down. Unlike
+    /// the silent `reload()` (which `try?`-swallows a transient list failure during normal surface re-mounts),
+    /// this surfaces a FAILED pull LOUDLY (a status flash — no silent swallow), because a deliberate
+    /// pull-to-refresh that fetched nothing must tell the user, not look like a successful empty refresh. It
+    /// re-resolves Clicks if they are missing (a prior failure) and then reloads the entry list + heatmap.
+    /// Real-time push is the eventual replacement; this is the stop-gap manual pull (#508 follow-on).
+    func refresh() async {
+        do {
+            if clicks.isEmpty { clicks = try await api.subscribedClicks() }
+            // The list pull itself — fail loud if it throws (the deliberate-pull contract). `.both` fans into
+            // the two concrete directions (the relay never takes `.both`).
+            let raw = try await fetchDisplayEntries()
+            entries = raw
+            // Reuse the full reconcile / entitlement / heatmap-refresh path so a manual pull behaves exactly
+            // like an automatic reload once the fetch succeeded.
+            await reload()
+            Haptics.tap()
+        } catch {
+            // FAIL-LOUD (no silent fallbacks): a deliberate pull that could not fetch tells the user.
+            flash("Couldn't refresh — \(describeDownloadError(error))")
+            Haptics.cutTear()
+        }
     }
 
     /// IDEMPOTENT entry for the view's `.task` (Task A). The FIRST mount runs the full `load()` (list +
@@ -378,11 +736,38 @@ final class StreamViewModel: ObservableObject {
         await reload()
     }
 
+    /// Fetch the entries for the CURRENT display side. `.both` (item 5 — the merged feed) is a CLIENT display
+    /// state only: it is NEVER passed to the relay (`listAllStreams` only knows `.inbound` / `.outbound`). For
+    /// `.both` we fetch the two concrete directions separately and merge them, newest-first; each entry keeps its
+    /// own concrete `StreamEntry.side` (so per-photo Retract stays outbound-only in the merged view).
+    private func fetchDisplayEntries() async throws -> [StreamEntry] {
+        switch side {
+        case .inbound, .outbound:
+            return try await api.listAllStreams(side: side)
+        case .both:
+            let inbound = try await api.listAllStreams(side: .inbound)
+            let outbound = try await api.listAllStreams(side: .outbound)
+            return (inbound + outbound).sorted { $0.uploadedAt > $1.uploadedAt }
+        }
+    }
+
     func reload() async {
-        let raw = (try? await api.listAllStreams(side: side)) ?? []
+        let raw = (try? await fetchDisplayEntries()) ?? []
         entries = raw
-        if side == .inbound {
-            // Surface the entitlement-gated count-only state when every Click came back gated.
+        // PEEK INVALIDATION (single-source-of-truth) — a receiver learns of a remote retract / expiry / re-blur
+        // by the peeked blob vanishing from the freshly-listed live set. A peek is always raised on a photo in
+        // the currently-shown `visible` (a select-OFF tap on a thumb), so the just-replaced `entries` IS the
+        // authoritative live set for it. If the peeked id is no longer present, nil the peek: otherwise the
+        // overlay (driven off `model.peekedID`) would sit over a vanished photo and the ViewTime sampler would
+        // keep funnelling the whole eligible second to a dead id (effectiveAreaShares returns [share 1.0] for
+        // it). The view observes `model.peekedID`, so nilling it here unmounts the overlay and accrual falls
+        // back to the live layout.
+        if let peeked = peekedID, !entries.contains(where: { $0.id == peeked }) {
+            peekedID = nil
+        }
+        if side == .inbound || side == .both {
+            // Surface the entitlement-gated count-only state when every Click came back gated. The merged feed
+            // (`.both`) probes the inbound entitlement too — outbound (your own publishes) is never gated.
             let pages = await gatedProbe()
             entitlementGated = pages.gated
             waitingCount = pages.count
@@ -441,6 +826,13 @@ final class StreamViewModel: ObservableObject {
         // the persisted per-photo seconds (plus any live, not-yet-flushed accumulator) so the Spine's
         // black-to-blue attention map reflects the latest attention. ON-DEVICE ONLY.
         refreshViewTimes()
+        // Refresh the on-device heart state too (Heart Slice A) — the explicit-favourite tri-state from the
+        // SAME encrypted sidecars, so the per-photo heart + the heart filter reflect the persisted choices.
+        refreshFavourites()
+        // Refresh the on-device DISPLAY ASPECTS too (true-aspect crop-relax) — the per-photo width/height from
+        // the SAME encrypted sidecars, so the masonry (<=2 cols) paints true-aspect on the FIRST frame after a
+        // relaunch (a cached photo's aspect is known before its first decrypt). ON-DEVICE ONLY.
+        refreshDisplayAspects()
     }
 
     /// FULL-FEED WARMING (Stream-speed): decrypt + cache EVERY listed entry (bounded by the limiter, at
@@ -470,6 +862,53 @@ final class StreamViewModel: ObservableObject {
         }
     }
 
+    #if DEBUG
+    /// DEV-ONLY (true-aspect crop-relax sim harness): seed every visible mock entry with a real, MIXED
+    /// portrait/landscape decrypted image + its recorded display aspect, so the camera-less simulator can
+    /// VISUALLY verify the masonry crop-relax (the mock relay otherwise renders aspect-less placeholders, so
+    /// there'd be nothing varied to lay out). Alternates portrait (3:4) and landscape (3:2) by index. This is a
+    /// PURE on-device render seed — it touches no relay, no Supabase, no persistence; it only fills the
+    /// in-memory `decryptedImages` + publishes `displayAspects`, exactly what a real decrypt would. Never
+    /// compiled into a release build (`#if DEBUG`) and only ever called by `StreamViewHosting` under the
+    /// `-StreamingUIGridAspectSeed` launch arg.
+    func seedMixedAspectImagesForSim() {
+        // The newest entries are clustered into one tight bucket by the mock relay (under the same launch arg),
+        // so at a fine (rung-1) granularity they form ONE multi-photo masonry section — the 2-up stagger is
+        // visible there. Here we only fill the in-memory render state (images + aspects) for every entry.
+        var images: [BlobID: UIImage] = decryptedImages
+        var aspects: [BlobID: Double] = displayAspects
+        for (i, entry) in entries.enumerated() {
+            // Alternate shapes so the masonry visibly staggers: portrait 3:4 (w/h 0.75), landscape 3:2 (1.5),
+            // plus a tall 9:16 (0.5625) and a wide 16:9 (1.7778) in the rotation for variety.
+            let shapes: [(w: Int, h: Int)] = [(120, 160), (180, 120), (90, 160), (160, 90)]
+            let shape = shapes[i % shapes.count]
+            if let img = Self.solidSimImage(w: shape.w, h: shape.h, seed: entry.renderSeed) {
+                images[entry.id] = img
+                aspects[entry.id] = Double(shape.w) / Double(shape.h)
+            }
+        }
+        decryptedImages = images
+        displayAspects = aspects
+    }
+
+    /// A flat-coloured `w` x `h` UIImage for the sim aspect seed — a distinct hue per `seed` so the staggered
+    /// tiles are individually legible in a screenshot. DEBUG sim harness only.
+    private static func solidSimImage(w: Int, h: Int, seed: Int) -> UIImage? {
+        let size = CGSize(width: w, height: h)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { ctx in
+            let hue = CGFloat((seed * 37) % 360) / 360.0
+            UIColor(hue: hue, saturation: 0.55, brightness: 0.85, alpha: 1).setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            // A thin frame so adjacent tiles are distinguishable even when hues are close.
+            UIColor.white.withAlphaComponent(0.5).setStroke()
+            let path = UIBezierPath(rect: CGRect(origin: .zero, size: size).insetBy(dx: 2, dy: 2))
+            path.lineWidth = 3
+            path.stroke()
+        }
+    }
+    #endif
+
     /// Logger for the display-cache fail-loud paths (must-fix 2 — a swallowed shred must still be VISIBLE).
     private static let cacheLog = Logger(subsystem: "camera.myclick", category: "stream-display-cache")
 
@@ -490,7 +929,19 @@ final class StreamViewModel: ObservableObject {
     var visible: [StreamEntry] {
         entries
             .filter { !hiddenClicks.contains($0.clickID) }
+            // HEART FILTER (Heart Slice A) — when on, show ONLY effectively-hearted photos (manual heart wins;
+            // absent a choice, an auto-full ViewTime counts). Composes with the Click pills above + the side
+            // toggle. A pure display filter; never changes what is received.
+            .filter { !heartFilterOn || effectiveHearted($0.id) }
             .sorted { $0.uploadedAt > $1.uploadedAt }
+    }
+
+    /// Whether the heart filter is ON but NOTHING is effectively hearted — drives the honest empty state ("No
+    /// hearts yet") instead of a blank feed. Computed against the Click-filtered (non-heart-filtered) set so it
+    /// answers "are there zero hearts in what you'd otherwise see".
+    var heartFilterEmpty: Bool {
+        guard heartFilterOn else { return false }
+        return !entries.contains { !hiddenClicks.contains($0.clickID) && effectiveHearted($0.id) }
     }
 
     var unseenVisibleCount: Int { visible.filter { !readState.isSeen($0.id) }.count }
@@ -515,6 +966,107 @@ final class StreamViewModel: ObservableObject {
         Haptics.tap()
     }
 
+    // MARK: Direction cycle (item 5 — the tri-state button)
+
+    /// Advance the direction button one step in its `Both -> In -> Out -> Both` cycle (item 5). Clears the
+    /// single selection (the selected photo may no longer be visible on the new side) and reloads via the
+    /// `side` didSet. Pure cycle order lives on `StreamSide.nextInCycle`.
+    func cycleSide() {
+        side = side.nextInCycle
+        selectedID = nil
+        // COHERENCE (polish b): changing direction drops any open peek — the peeked photo may not even be on the
+        // new side, so a lingering overlay over a photo the new side filters out is incoherent. The reload the
+        // `side` didSet kicks would catch a now-absent peek anyway, but nil it eagerly so the overlay drops at the
+        // tap, not a reload tick later.
+        peekedID = nil
+        // COHERENCE (same reason): also clear the MULTI-SELECTION set. Its members may not be on the new side, so
+        // a populated selection you can no longer see is incoherent — matching the eager drop-peek / clear-
+        // selectedID above. The `selectMode` toggle stays on; only the picked set resets.
+        selection.removeAll()
+    }
+
+    // MARK: Multi-selection (item 5 — batch select)
+
+    /// Toggle SELECT MODE (item 5 — the toolbar toggle). The `selectMode` didSet clears the multi-selection when
+    /// it turns off.
+    func setSelectMode(_ on: Bool) { selectMode = on }
+
+    /// Toggle one photo's membership in the multi-selection set (item 5). The select-ON single-tap path. Marks
+    /// the photo seen (you looked at it to pick it) with a light haptic, mirroring `select`'s seen behaviour.
+    func toggleSelection(_ id: BlobID) {
+        if selection.contains(id) { selection.remove(id) } else { selection.insert(id); markSeen(id) }
+        Haptics.tap()
+    }
+
+    func isSelected(_ id: BlobID) -> Bool { selection.contains(id) }
+
+    /// Clear the whole multi-selection (after a batch action fires, or on an explicit clear).
+    func clearSelection() { selection.removeAll() }
+
+    // MARK: Paint multi-select (the Apple-Photos drag-to-select sweep)
+    //
+    // In select mode, dragging a finger across the grid paints selection onto every cell the finger crosses. The
+    // START cell sets the whole sweep's polarity: begin on an UNSELECTED photo ⇒ the sweep SELECTS each cell it
+    // touches; begin on an already-SELECTED photo ⇒ the sweep DESELECTS. The view hit-tests the cell under the
+    // finger on every drag tick and calls `applyPaint` with the held mode; the pure mode-from-start-cell rule and
+    // the per-cell apply both live here so they are unit-testable away from the gesture.
+
+    /// The polarity of a paint sweep — decided once from the START cell and held for the whole gesture.
+    enum PaintMode { case selecting, deselecting }
+
+    /// Decide the sweep polarity from the cell the drag BEGAN on: an already-selected start cell DESELECTS, an
+    /// unselected start cell SELECTS. Pure (no mutation) so the start-cell rule is unit-testable.
+    func paintMode(startedOn id: BlobID) -> PaintMode {
+        selection.contains(id) ? .deselecting : .selecting
+    }
+
+    /// Apply a paint sweep's polarity to ONE cell the finger is over. Idempotent — a no-op when the cell is
+    /// already in the target state (so re-crossing a cell mid-sweep neither thrashes the set nor re-buzzes).
+    /// Returns true ONLY when the membership actually changed, so the view can fire a light haptic per newly
+    /// painted cell (not on every drag tick). Marks a newly-selected cell seen, mirroring `toggleSelection`.
+    @discardableResult
+    func applyPaint(to id: BlobID, mode: PaintMode) -> Bool {
+        switch mode {
+        case .selecting:
+            guard !selection.contains(id) else { return false }
+            selection.insert(id)
+            markSeen(id)
+            return true
+        case .deselecting:
+            guard selection.contains(id) else { return false }
+            selection.remove(id)
+            return true
+        }
+    }
+
+    // MARK: Peek (item 4)
+
+    /// PEEK a photo (item 4 — the select-OFF single tap). Pops it to feed-size over the hazy grid, decrypts it
+    /// for display, and accrues ViewTime to it EXCLUSIVELY while peeking. Marks it seen + a light nav cue. Does
+    /// NOT touch the multi-selection or the zoom scale (so a tap-out lands back on the same zoomed-out grid).
+    func peek(_ id: BlobID) {
+        peekedID = id
+        selectedID = id          // keep the card's one-photo target + the focus anchor in step with the peek
+        markSeen(id)
+        ensureDecryptedForDisplay(id)
+        Haptics.navTap()
+    }
+
+    /// Tap-out of peek (item 4) — back to the zoomed-out grid at the SAME zoom level (untouched here).
+    func endPeek() { peekedID = nil }
+
+    /// Swap the peeked photo to its neighbour while staying in peek (item 4 — swipe up/down flips through the
+    /// grid). `direction` walks the live `visible` order (newest-first); a nil neighbour (an end) leaves the
+    /// peek where it is. Returns true if it moved.
+    @discardableResult
+    func peekNeighbour(_ direction: FocusBrowse.BrowseDirection) -> Bool {
+        guard let current = peekedID else { return false }
+        let order = visible.map(\.id)
+        guard let next = FocusBrowse.neighbour(of: current, in: order, direction: direction) else { return false }
+        peek(next)
+        return true
+    }
+
     /// Mark a photo seen — the dwell rule (≥50% in viewport for ~400ms) or an open. Idempotent, local.
     func markSeen(_ id: BlobID) {
         readState.markSeen(id)
@@ -527,36 +1079,235 @@ final class StreamViewModel: ObservableObject {
     /// not from the relay — the relay never sees a name (it is group-key-sealed roster state).
     func clickName(_ id: ClickID) -> String { clicks.first { $0.id == id }?.name ?? "Click" }
 
-    // MARK: Zoom ladder
+    // MARK: Zoom — the CONTINUOUS scale + the friendly-unit ladder (Item 6)
 
+    /// The nearest integer ladder step for the current continuous scale — used ONLY for the two places that must
+    /// land on a whole step: the persisted-default bridge (`StreamZoom.nearestLevel(forRung:)`, so a relaunch
+    /// resumes near the resting size) and the deliberate integer jumps `setRung` / `stepZoom`. NOT a user-visible
+    /// "zoom level" anymore: the size axis is the CONTINUOUS `visibleRungPosition` (truly-continuous zoom,
+    /// 2026-06-30 — the card zoom segment + the discrete size-word readout were removed). Nothing renders off this.
+    var visibleRung: Int { StreamZoomScale.visibleRung(forScale: zoomScale) }
+
+    /// The CONTINUOUS rung POSITION for the current scale (Item 3 — the single size axis). Unlike `visibleRung`
+    /// (which rounds to a whole rung for the time-grouping), this is the smooth Double position the PHOTO SIZE
+    /// rides: the rendered `ClusterBlock` cell, its column count, and the spine's pre-measure height estimate all
+    /// read THIS so the photos grow / shrink continuously across the whole pinch with no per-rung size cliff,
+    /// while the grouping period coarsens at the rung the same axis snaps to. Big photos (low position, toward
+    /// the Feed floor) ⇄ fine minute buckets; small photos (high position) ⇄ coarse hour/day/week buckets —
+    /// size and grouping move together off this one value.
+    var visibleRungPosition: CGFloat { StreamZoomScale.rungPosition(forScale: zoomScale) }
+
+    /// True when the continuous size axis is sitting in the Feed-floor zone (1-up big photos) rather than the
+    /// wrapped grid. Keyed DIRECTLY off the CONTINUOUS `visibleRungPosition` (truly-continuous zoom, 2026-06-30) —
+    /// the feed zone is `position < 1` (`StreamLayoutEstimate`'s own boundary: the 1-up feed-approach segment), so
+    /// this is the structural feed-vs-grid selector with NO discrete-rung rounding in the path. The threshold is
+    /// the midpoint of the feed-approach zone (`< 0.5`) so the feed↔grid flip happens cleanly mid-pinch, matching
+    /// the previous `visibleRung == 0` behaviour byte-for-byte (rung 0 ⇔ position rounds to 0 ⇔ position < 0.5)
+    /// while no longer routing through the rounded rung. Drives the section shape (`clusters()` vs `model.visible`)
+    /// and the cell chrome (1-up vs thumb).
+    var isFeedLevel: Bool { visibleRungPosition < 0.5 }
+
+    /// LIVE pinch (Item 6) — apply a `MagnificationGesture` factor continuously to the scale. The granularity
+    /// auto-follows via `visibleRung`. No animation here: the scale tracks the finger; the feed/spine recompute
+    /// reactively. NO zoom haptic fires (Carl, 2026-06-30: no buzz on a pinch) and NO status flash mid-gesture
+    /// (that would be jumpy UI on a fast pinch); the label + persistence land on `settleZoomToNearestRung` at
+    /// lift-off. Returns nothing — `@Published zoomScale` drives the views.
+    func applyPinch(factor: CGFloat) {
+        zoomScale = StreamZoomScale.applyPinch(base: zoomScale, factor: factor)
+        // NO zoom haptic: Carl asked for no buzz on a pinch (2026-06-30). The per-rung-crossing detent click is
+        // removed here, so a pinch never buzzes on either grid. The Feed<->Focus GATE crossing
+        // (`Haptics.boundaryGate()` in StreamView) is a DIFFERENT, wanted signal and is untouched.
+    }
+
+    /// Settle the scale onto the NEAREST rung when a pinch ends (Item 6) — a gentle animated snap so the feed
+    /// rests exactly on a friendly unit, never between two — and persist the nearest coarse level + flash the
+    /// resting granularity (once, at lift-off, not mid-gesture). Always persists/flashes even if the scale was
+    /// already exactly on a rung (so a pinch that lands cleanly still records + announces where it rested).
+    func settleZoomToNearestRung() {
+        let rung = visibleRung
+        let target = StreamZoomScale.scale(forRung: rung)
+        if abs(target - zoomScale) > 0.0001 {
+            withAnimation(.easeInOut(duration: 0.18)) { zoomScale = target }
+        }
+        AppSettings.storeStreamZoom(StreamZoom.nearestLevel(forRung: rung))   // Task C — persist the granularity
+        // HONEST size readout, not a fake bucket-duration (continuous zoom + gap clustering 2026-06-30): the rung
+        // is a SIZE, and grouping is gap-based, so "Grouped by 10m" would lie. (This is the eager-path settle.)
+        flash(rung == 0 ? "Feed — the actual photos" : "\(BucketLadder.sizeLabel(forRung: rung)) photos")
+    }
+
+    /// CONTINUOUS-ZOOM settle (Carl 2026-06-30 — kill the snap). Unlike `settleZoomToNearestRung`, this leaves
+    /// `zoomScale` EXACTLY where the pinch left it — no animation back to an integer rung, so the photos stay the
+    /// size your fingers left them ("they collapse on release" was the snap; this removes it). It still persists
+    /// the nearest coarse level (so a relaunch resumes near the resting size) and flashes an HONEST readout for a
+    /// continuous size axis — the column count, NOT a fake bucket-duration (the old "Grouped by 10m" was
+    /// misleading once buckets are gap-based, not clock windows). The NEW grid path calls this on pinch lift-off.
+    func settleZoomNoSnap(feedWidth: CGFloat) {
+        // Persist the nearest coarse level so a relaunch resumes near the resting size (a coarse bridge value —
+        // the live scale itself stays continuous and is not persisted as a raw float, per the Item-6 design).
+        AppSettings.storeStreamZoom(StreamZoom.nearestLevel(forRung: visibleRung))
+        flash(zoomReadout(feedWidth: feedWidth))
+    }
+
+    /// The HONEST continuous-zoom readout (Carl 2026-06-30) — describes the SIZE axis truthfully, never a fake
+    /// bucket-duration. At the Feed floor it is the photos themselves; zoomed it is the live column count (how
+    /// many photos sit across a row at the current size). A column count is a true property of the continuous
+    /// size; a "10m" duration was a vestige of the removed fixed time-windows.
+    func zoomReadout(feedWidth: CGFloat) -> String {
+        if isFeedLevel { return "Feed — the actual photos" }
+        let cols = StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: visibleRungPosition)
+        return cols <= 1 ? "1 across" : "\(cols) across"
+    }
+
+    /// Step one rung along the ladder (the pill's +/- and the cluster overflow tap). Inward = finer (toward
+    /// Feed); outward = coarser. Snaps the continuous scale exactly onto the neighbouring rung.
     func stepZoom(inward: Bool) {
-        let next = zoom.rawValue + (inward ? -1 : 1)
-        guard let z = StreamZoom(rawValue: max(0, min(3, next))), z != zoom else { return }
-        withAnimation(.easeInOut(duration: 0.22)) { zoom = z }
-        AppSettings.storeStreamZoom(z)   // Task C — persist the zoom level
-        flash(z == .feed ? "Feed — the actual photos" : "Zoomed out · grouped by \(z.label)")
+        let next = max(0, min(BucketLadder.count - 1, visibleRung + (inward ? -1 : 1)))
+        guard next != visibleRung else { return }
+        setRung(next)
+        flash(next == 0 ? "Feed — the actual photos" : "\(BucketLadder.sizeLabel(forRung: next)) photos")
         Haptics.tap()
     }
 
-    func setZoom(_ z: StreamZoom) {
-        guard z != zoom else { return }
-        withAnimation(.easeInOut(duration: 0.2)) { zoom = z }
-        AppSettings.storeStreamZoom(z)   // Task C — persist the zoom level
+    /// LEGACY bridge (pre-Item-6): jump to a coarse `StreamZoom` level by snapping the continuous scale onto
+    /// that level's nearest ladder rung. Kept so older call sites + tests that speak in `.feed`/`.day` still
+    /// work against the continuous model; new code uses `setRung` / the pinch.
+    func setZoom(_ level: StreamZoom) {
+        setRung(level.ladderRung)
     }
 
-    /// The clustered groups for a zoomed-out level: bucket key → entries (earliest-left within a bucket).
+    /// Jump the continuous scale exactly onto a ladder RUNG (the pill segment tap + step). Animated snap;
+    /// persists the nearest coarse level.
+    func setRung(_ rung: Int) {
+        let clamped = max(0, min(BucketLadder.count - 1, rung))
+        let target = StreamZoomScale.scale(forRung: clamped)
+        guard abs(target - zoomScale) > 0.0001 else { return }
+        withAnimation(.easeInOut(duration: 0.2)) { zoomScale = target }
+        AppSettings.storeStreamZoom(StreamZoom.nearestLevel(forRung: clamped))
+    }
+
+    #if DEBUG
+    /// DEV-ONLY (true-aspect crop-relax sim harness): set the CONTINUOUS scale to land exactly on a fractional
+    /// `rungPosition` — the only way to reach the 2-up masonry zone (a position in [0.5, 1.0), where the cell has
+    /// grown past the finest grid cell so only 2 columns fit), which `setRung` (integer rungs only) can't reach.
+    /// The simulator cannot drive a pinch gesture (synthetic swipes emit no intermediate move events), so this
+    /// is how the bench parks the view at 2-up for a screenshot. Pure on-device geometry; no persistence write.
+    func setScaleForSimRungPosition(_ pos: CGFloat) {
+        let clamped = max(0, min(CGFloat(BucketLadder.count - 1), pos))
+        // Invert rungPosition -> scale: scale = minScale * 2^(pos * doublingsPerRung).
+        zoomScale = StreamZoomScale.clampScale(
+            StreamZoomScale.minScale * pow(2, clamped * StreamZoomScale.doublingsPerRung))
+    }
+    #endif
+
+    /// The clustered groups: cluster key → entries (earliest-left within a cluster). Empty at the Feed floor (the
+    /// feed renders per-photo there). Newest cluster first (the spine + feed are top=Now).
+    ///
+    /// GAP-BASED ADAPTIVE (replaces the fixed time-rung buckets). The grouping now EMERGES FROM THE DATA: a run
+    /// of consecutive photos stays one cluster until the gap to the next is "meaningfully larger than the LOCAL
+    /// rhythm" (`StreamGapCluster` over `StreamClusterTuning`). A burst (many photos, tiny gaps) is ONE tight
+    /// cluster; sparse photos far apart each flow alone — neither sliced by an arbitrary clock window nor forced
+    /// into an artificial group. DECOUPLED FROM ZOOM: it reads ONLY the timestamps + the tunables, NOT
+    /// `bucketSeconds` / `rungPosition`, so the clusters are STABLE as you pinch (zoom changes photo size, not
+    /// grouping). The tuple shape `(key, entries)` is unchanged so the renderers + `BucketScrollID` are untouched;
+    /// the `key` is now the head's stable index in the newest-first order, not a clock bucket.
     func clusters() -> [(key: Int, entries: [StreamEntry])] {
-        let secs = zoom.bucketSeconds
-        guard secs > 0 else { return [] }
-        let grouped = Dictionary(grouping: visible) { Int($0.uploadedAt.timeIntervalSince1970 / secs) }
-        return grouped.keys.sorted(by: >).map { k in
-            (k, (grouped[k] ?? []).sorted { $0.uploadedAt < $1.uploadedAt })
+        guard !isFeedLevel else { return [] }
+        return StreamGapCluster.cluster(visible, time: { $0.uploadedAt })
+            .map { (key: $0.key, entries: $0.elements) }
+    }
+
+    /// The header label for a gap-cluster — its REAL span + count, e.g. "8:52am–8:59am · 23 photos". The cluster
+    /// IS the data now (no fixed window), so its TRUE span is the honest label: a single-photo cluster shows just
+    /// its time; a multi-photo cluster shows the actual first→last range and a "· N photos" count. This
+    /// supersedes the old logical-window label (the window was the arbitrary thing we removed).
+    ///
+    /// DAY TOKEN (Stream wave-2): a sub-day range alone ("8:52am–8:59am") is ambiguous across days once the feed
+    /// spans more than one calendar day, so when it does we prefix the cluster's day — "Today · …", "Yesterday ·
+    /// …", or a short "Mon 23 · …". A single-day feed gets NO prefix. A cluster whose own span crosses a day
+    /// boundary names both ends in full ("Mon 23 8:52am – Tue 24 9:10am") so the range is never ambiguous.
+    func bucketLabel(_ entries: [StreamEntry]) -> String {
+        guard let first = entries.first else { return "" }
+        let count = entries.count
+        let countSuffix = count > 1 ? " · \(count) photos" : ""
+        // Single-photo cluster: just its time (with the day token on a multi-day feed).
+        guard let last = entries.last, count > 1 else {
+            return Self.subDayLabel(range: Self.fmt(first.uploadedAt), bucketDate: first.uploadedAt,
+                                    spansMultipleDays: feedSpansMultipleDays)
         }
+        // A cluster spanning >1 calendar day names BOTH ends with their day, so the range can't be misread.
+        if !Calendar.current.isDate(first.uploadedAt, inSameDayAs: last.uploadedAt) {
+            let from = "\(Self.dayToken(first.uploadedAt)) \(Self.fmt(first.uploadedAt))"
+            let to = "\(Self.dayToken(last.uploadedAt)) \(Self.fmt(last.uploadedAt))"
+            return "\(from) – \(to)\(countSuffix)"
+        }
+        let range = "\(Self.fmt(first.uploadedAt))–\(Self.fmt(last.uploadedAt))"
+        let dayed = Self.subDayLabel(range: range, bucketDate: first.uploadedAt,
+                                     spansMultipleDays: feedSpansMultipleDays)
+        return "\(dayed)\(countSuffix)"
+    }
+
+    /// Does the visible feed span more than one calendar day? Drives whether a sub-day bucket header is prefixed
+    /// with its day token (a single-day feed is unambiguous, so it isn't). Computed over `visible` upload dates.
+    var feedSpansMultipleDays: Bool { Self.spansMultipleDays(visible.map(\.uploadedAt)) }
+
+    /// PURE: do these dates fall on more than one calendar day (current calendar)? Empty / single ⇒ false.
+    static func spansMultipleDays(_ dates: [Date], calendar: Calendar = .current) -> Bool {
+        guard let first = dates.first else { return false }
+        return dates.contains { !calendar.isDate($0, inSameDayAs: first) }
+    }
+
+    /// PURE: compose a sub-day bucket header. With a single-day feed (`spansMultipleDays == false`) the time
+    /// `range` is returned unchanged. With a multi-day feed it is prefixed with the bucket's day token
+    /// ("Today" / "Yesterday" / short "Mon 23") and a middot separator, e.g. "Yesterday · 8:52am–8:59am".
+    static func subDayLabel(range: String, bucketDate: Date, spansMultipleDays: Bool,
+                            now: Date = Date(), calendar: Calendar = .current) -> String {
+        guard spansMultipleDays else { return range }
+        return "\(dayToken(bucketDate, now: now, calendar: calendar)) · \(range)"
+    }
+
+    /// PURE: the SHORT day token that prefixes a sub-day bucket header on a multi-day feed — "Today",
+    /// "Yesterday", or a short "EEE d" ("Mon 23") once older than yesterday. (Distinct from `dayLabel`'s longer
+    /// "EEE d MMM" used as a day-grain bucket's whole header.)
+    static func dayToken(_ d: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        if calendar.isDate(d, inSameDayAs: now) { return "Today" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(d, inSameDayAs: yesterday) { return "Yesterday" }
+        let f = DateFormatter(); f.dateFormat = "EEE d"
+        return f.string(from: d)
     }
 
     // MARK: Actions (Download / Retract) through the relay seam
 
-    func download(_ id: BlobID) {
+    /// BATCH DOWNLOAD (item 5) — develop every selected photo to Apple Photos. This is the LEAK BOUNDARY:
+    /// developing to Apple Photos syncs to iCloud and is irreversible / unrevokable, so the toolbar two-tap
+    /// arm-confirms ("Save N photos to your library?") BEFORE calling this (same arm-confirm gate as the
+    /// single-photo Download). Each photo runs the SAME per-photo `download` path (fetch -> decrypt ->
+    /// provenance-stamped Photos write -> mark downloaded), so the per-recipient stamp + the fail-loud posture
+    /// are identical.
+    ///
+    /// DESELECT-ON-DOWNLOAD (polish 3) — the selection is NOT cleared synchronously up front. Each id is removed
+    /// from `selection` as THAT photo's develop COMPLETES, so the lit/checked affordances visibly DRAIN as the
+    /// batch progresses (the selection set IS the progress feedback). A photo whose develop fails stays selected
+    /// (its leak never happened), so a retry re-arms only the still-pending photos.
+    func batchDownloadSelected() {
+        let ids = visible.map(\.id).filter { selection.contains($0) }   // stable newest-first order
+        guard !ids.isEmpty else { return }
+        for id in ids {
+            download(id) { [weak self] succeeded in
+                guard succeeded else { return }   // a failed develop stays selected (no leak, retryable)
+                self?.selection.remove(id)
+            }
+        }
+    }
+
+    /// The count the batch-confirm hint states ("Save N photos…") — the in-selection photos still visible.
+    var batchDownloadCount: Int { visible.reduce(0) { $0 + (selection.contains($1.id) ? 1 : 0) } }
+
+    /// Develop one photo to Apple Photos (the leak-boundary act). `onComplete` (when supplied — the batch path)
+    /// fires on the main actor with `true` iff a copy was actually written to the library, `false` on any
+    /// failure (no plaintext, undecryptable blob, Photos-write error, lapsed entitlement). The batch uses it for
+    /// deselect-on-download progress; the single-photo call site passes nil.
+    func download(_ id: BlobID, onComplete: (@MainActor (Bool) -> Void)? = nil) {
         Task {
             do {
                 let ref = try await api.fetchStreamBlobCiphertext(blobID: id)
@@ -569,6 +1320,7 @@ final class StreamViewModel: ObservableObject {
                           ? "Fetched encrypted bytes — no plaintext returned (stub / missing object)"
                           : "Fetched — no image to save")
                     Haptics.cutTear()
+                    onComplete?(false)   // no copy persisted — stays selected, retryable
                     return
                 }
                 decryptedImages[id] = img
@@ -591,14 +1343,17 @@ final class StreamViewModel: ObservableObject {
                 if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].downloaded = true }
                 flash("Saved to your Photos")
                 Haptics.keepLanded()
+                onComplete?(true)   // a copy landed in Photos — drain this id from the selection
             } catch StreamRelayError.noEntitlement {
                 flash("Subscribe to download — you can only see a waiting count")
                 Haptics.cutTear()
+                onComplete?(false)
             } catch {
                 // Fail-CLOSED + LOUD: an undecryptable blob OR a Photos-write failure — explicit, never a
                 // silent or LYING "saved". Not marked downloaded (no copy persisted).
                 flash("Download failed — \(describeDownloadError(error))")
                 Haptics.cutTear()
+                onComplete?(false)
             }
         }
     }
@@ -627,6 +1382,10 @@ final class StreamViewModel: ObservableObject {
                 try await api.retractStreamBlob(blobID: id, expectedVersion: entry.version)
                 entries.removeAll { $0.id == id }
                 if selectedID == id { selectedID = nil }
+                // Drop the peek too if THIS is the peeked photo — same single-source-of-truth invalidation as
+                // reload(): the view observes `model.peekedID`, so nilling it unmounts the peek overlay rather
+                // than leaving it over a just-retracted blob (and stops ViewTime accruing to a dead id).
+                if peekedID == id { peekedID = nil }
                 readState.purgeSeen(id)
                 decryptedImages.removeValue(forKey: id)
                 // Crypto-shred the on-disk cache copy of a retracted blob — LOUD, never `try?` (must-fix 2:

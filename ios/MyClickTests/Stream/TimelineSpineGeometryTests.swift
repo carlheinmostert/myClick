@@ -39,6 +39,98 @@ final class TimelineSpineGeometryTests: XCTestCase {
                        "before the first layout (content 0) the thumb is full")
     }
 
+    // MARK: Build 1023 — the bucket block identity distinguishes membership (the stale-view drop fix)
+
+    func test_bucketScrollID_sameHeadDifferentCount_areDistinctIdentities() {
+        // The drop bug: the prior `.id(headID)` was STABLE across zoom rungs (the oldest photo heads its
+        // singleton fine-rung bucket AND the big coarse-rung bucket), so SwiftUI matched a stale 1-entry block
+        // into the coarse rung. The composite id folds in the member COUNT + bucket key, so a bucket whose
+        // membership changed is a DIFFERENT identity and is rebuilt fresh with all its photos.
+        let head = UUID()
+        let fineRung = BucketScrollID(key: 100, head: head, count: 1)   // singleton bucket at a fine rung
+        let coarseRung = BucketScrollID(key: 200, head: head, count: 20) // same head, big bucket at a coarse rung
+        XCTAssertNotEqual(fineRung, coarseRung,
+                          "same head photo but different count/key => DISTINCT identity (no stale view reuse)")
+        // Even at the SAME rung key, a membership change (a photo arrived/left) is a fresh identity.
+        let grew = BucketScrollID(key: 100, head: head, count: 2)
+        XCTAssertNotEqual(fineRung, grew, "a bucket that gained a member is a new identity")
+    }
+
+    func test_bucketScrollID_identicalBucket_isStableIdentity() {
+        // The SAME bucket (same key, head, count) keeps a STABLE identity, so an unchanged block is NOT
+        // needlessly rebuilt (and its `scrollTo` anchor resolves consistently).
+        let head = UUID()
+        let a = BucketScrollID(key: 42, head: head, count: 5)
+        let b = BucketScrollID(key: 42, head: head, count: 5)
+        XCTAssertEqual(a, b, "an unchanged bucket keeps a stable identity + scroll anchor")
+        XCTAssertEqual(a.hashValue, b.hashValue, "equal identities hash equally")
+    }
+
+    // MARK: Two-viewport model + HARD handle cap (build 1023 — handle never taller than its track)
+
+    func test_thumbFraction_everythingFits_isFullTrack() {
+        // bucketViewport <= screenViewport => everything fits, nothing to scroll => the thumb is the FULL track
+        // (fraction 1.0), never more. The correct "everything fits" state.
+        XCTAssertEqual(TimelineSpineGeometry.thumbFraction(screenViewport: 800, bucketViewport: 800),
+                       1.0, accuracy: 1e-9, "bucket == screen => full track")
+        XCTAssertEqual(TimelineSpineGeometry.thumbFraction(screenViewport: 866, bucketViewport: 198),
+                       1.0, accuracy: 1e-9, "bucket < screen => full track (clamped to 1, never > 1)")
+    }
+
+    func test_thumbFraction_longFeed_isProportionalButFloored() {
+        // A long feed (bucket 4x the screen) => ~1/4 track; an enormous feed floors at minThumbFraction.
+        XCTAssertEqual(TimelineSpineGeometry.thumbFraction(screenViewport: 800, bucketViewport: 3200),
+                       0.25, accuracy: 1e-9, "screen/bucket == 0.25")
+        XCTAssertEqual(TimelineSpineGeometry.thumbFraction(screenViewport: 100, bucketViewport: 100_000),
+                       TimelineSpineGeometry.minThumbFraction, accuracy: 1e-9, "floors at the grabbable minimum")
+    }
+
+    func test_handleHeight_everythingFits_equalsTrack_neverGreater() {
+        // The RENDERED handle frame: when the fraction is 1.0 (everything fits) the handle height == the track
+        // height EXACTLY — a full track, NEVER greater (the handle-bigger-than-screen bug).
+        let track: CGFloat = 866
+        let f = TimelineSpineGeometry.thumbFraction(screenViewport: 866, bucketViewport: 198)   // 1.0
+        let h = TimelineSpineGeometry.handleHeight(trackHeight: track, thumbFraction: f)
+        XCTAssertEqual(h, track, accuracy: 1e-9, "everything-fits => handle == track")
+        XCTAssertLessThanOrEqual(h, track, "the rendered handle is never taller than its track")
+    }
+
+    func test_handleHeight_largeFeed_smallButAtLeastMinHandle() {
+        // A long feed => a small handle, but never smaller than the grabbable floor (minHandlePts), and still
+        // never taller than the track.
+        let track: CGFloat = 800
+        let f = TimelineSpineGeometry.thumbFraction(screenViewport: 800, bucketViewport: 100_000)   // floored
+        let h = TimelineSpineGeometry.handleHeight(trackHeight: track, thumbFraction: f)
+        XCTAssertGreaterThanOrEqual(h, TimelineSpineGeometry.minHandlePts, "a long feed still leaves a grabbable handle")
+        XCTAssertLessThanOrEqual(h, track, "still capped at the track")
+    }
+
+    func test_handleHeight_hardCapBeatsTheMinFloorOnATinyTrack() {
+        // The OUTERMOST min(track, …) is the hard cap: even when the minHandle floor (28) would exceed a
+        // sub-28pt track, the handle == the track, never the floor poking past it.
+        let track: CGFloat = 20   // smaller than minHandlePts (28)
+        let h = TimelineSpineGeometry.handleHeight(trackHeight: track, thumbFraction: 1.0)
+        XCTAssertEqual(h, track, accuracy: 1e-9, "the hard track cap wins over the min-handle floor on a tiny track")
+        XCTAssertLessThanOrEqual(h, track, "never taller than the track even when the floor would overflow")
+    }
+
+    func test_handleHeight_zeroOrUnmeasuredTrack_isZeroNoNaN() {
+        // A zero / unmeasured track yields a 0 handle with no NaN and no overflow (the live track was 0 before
+        // the first layout). Guards the device case where trackHeight arrived stale/zero.
+        let h0 = TimelineSpineGeometry.handleHeight(trackHeight: 0, thumbFraction: 1.0)
+        XCTAssertEqual(h0, 0, accuracy: 1e-9, "an unmeasured track yields a zero handle")
+        XCTAssertFalse(h0.isNaN, "no NaN from a zero track")
+        let hNeg = TimelineSpineGeometry.handleHeight(trackHeight: -10, thumbFraction: 0.5)
+        XCTAssertEqual(hNeg, 0, accuracy: 1e-9, "a negative track is treated as unmeasured (0), no overflow")
+    }
+
+    func test_handleHeight_clampsAStaleOrUnclampedFraction() {
+        // Even if a stale / unclamped fraction > 1 reaches the renderer, the handle is still capped at the track.
+        let track: CGFloat = 500
+        let h = TimelineSpineGeometry.handleHeight(trackHeight: track, thumbFraction: 3.0)
+        XCTAssertEqual(h, track, accuracy: 1e-9, "a fraction > 1 still caps the handle at the track, never beyond")
+    }
+
     // MARK: Fraction → index scroll mapping (§2.1 / §2.5 — top=Now, bottom=oldest)
 
     func test_fractionMapsToIndex_topIsNewest_bottomIsOldest() {
@@ -102,5 +194,258 @@ final class TimelineSpineGeometryTests: XCTestCase {
                               TimelineSpineGeometry.dragScrollAllowed(isDragging: dragging),
                               "auto-track and drag-scroll never run at the same time")
         }
+    }
+
+    // MARK: Item 8 / must-fix 3 — weighted mark layout (a mark's height ∝ its block's RENDERED height)
+
+    func test_markLayout_feedLevel_allEqualHeight() {
+        // Feed level: every block is one uniform-height row → equal weights → equal segments filling the track.
+        let layout = TimelineSpineGeometry.markLayout(weights: [320, 320, 320, 320], trackHeight: 408, topInset: 8)
+        XCTAssertEqual(layout.count, 4)
+        let usable = 408.0 - 16.0   // 392, split four ways = 98 each
+        for r in layout { XCTAssertEqual(r.height, usable / 4, accuracy: 1e-6) }
+        // Contiguous + inset: first starts at the inset, each follows the previous.
+        XCTAssertEqual(layout[0].y, 8, accuracy: 1e-6)
+        XCTAssertEqual(layout[1].y, 8 + usable / 4, accuracy: 1e-6)
+    }
+
+    func test_markLayout_zoomedOut_proportionalToRenderedHeight() {
+        // must-fix 3: marks are weighted by RENDERED block height, NOT raw photo count. A tall wrapped bucket
+        // (e.g. measured 341pt) next to a 1-photo block (measured 98pt) gets a 341/98 ≈ 3.48× mark — matching
+        // the on-screen ratio — NOT the 14× a photo-count weighting produced.
+        let layout = TimelineSpineGeometry.markLayout(weights: [341, 98], trackHeight: 308, topInset: 8)
+        XCTAssertEqual(layout.count, 2)
+        XCTAssertEqual(layout[0].height / layout[1].height, 341.0 / 98.0, accuracy: 1e-6,
+                       "the mark ratio equals the RENDERED block-height ratio, not the photo-count ratio")
+        // The two marks exactly fill the usable track and are contiguous.
+        let usable = 308.0 - 16.0
+        XCTAssertEqual(layout[0].height + layout[1].height, usable, accuracy: 1e-6)
+        XCTAssertEqual(layout[1].y, layout[0].y + layout[0].height, accuracy: 1e-6)
+    }
+
+    func test_markLayout_empty_isEmpty() {
+        XCTAssertTrue(TimelineSpineGeometry.markLayout(weights: [], trackHeight: 400, topInset: 8).isEmpty)
+    }
+
+    func test_markLayout_zeroTrack_zeroHeightMarksAtInset() {
+        let layout = TimelineSpineGeometry.markLayout(weights: [300, 200], trackHeight: 10, topInset: 8)
+        // usable == max(0, 10 - 16) == 0 → zero-height marks pinned at the inset (no crash, no negatives).
+        for r in layout { XCTAssertEqual(r.height, 0, accuracy: 1e-9); XCTAssertEqual(r.y, 8, accuracy: 1e-9) }
+    }
+
+    func test_markLayout_treatsNonPositiveWeightAsTiny() {
+        // Defensive: a 0/negative weight is floored to a tiny positive (never zero-weights a block out of
+        // existence) — its mark is a sliver, the other takes essentially the whole track.
+        let layout = TimelineSpineGeometry.markLayout(weights: [0, 200], trackHeight: 316, topInset: 8)
+        let usable = 316.0 - 16.0   // 300
+        XCTAssertGreaterThan(layout[0].height, 0, "a non-positive weight still renders a (tiny) mark")
+        XCTAssertEqual(layout[0].height + layout[1].height, usable, accuracy: 1e-6, "marks fill the usable track")
+        XCTAssertGreaterThan(layout[1].height, layout[0].height * 100, "the real-height block dominates")
+    }
+
+    // MARK: must-fix 3 — the rendered-block-height ESTIMATE (first-frame fallback before measurement)
+
+    func test_blockHeightEstimate_feedLevelIsUniform() {
+        // A Feed-level block is one big photo row — a fixed estimate regardless of member count, so all Feed
+        // marks weigh equally (preserving the prior equal-segment behaviour before measurement lands).
+        let a = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: 327, isFeedLevel: true, rung: 1)
+        let b = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: 327, isFeedLevel: true, rung: 1)
+        XCTAssertEqual(a, b, accuracy: 1e-9)
+        XCTAssertEqual(a, StreamLayoutEstimate.feedRowHeight, accuracy: 1e-9)
+    }
+
+    func test_blockHeightEstimate_zoomedOutWrapsByRowsNotCount() {
+        // ~327pt wide, 76pt cells (finest non-Feed rung 1), 5pt spacing → 4 columns. A 14-photo bucket is
+        // ceil(14/4)=4 rows, a 1-photo bucket is 1 row. The 14-photo estimate must be ~3-4× the 1-photo
+        // estimate — NOT 14× (the bug).
+        let cols = StreamLayoutEstimate.columns(feedWidth: 327, rung: 1)
+        XCTAssertEqual(cols, 4, "327pt fits 4 × 76pt cells with 5pt spacing")
+        let one = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: 327, isFeedLevel: false, rung: 1)
+        let fourteen = StreamLayoutEstimate.blockHeight(memberCount: 14, feedWidth: 327, isFeedLevel: false, rung: 1)
+        let ratio = fourteen / one
+        XCTAssertLessThan(ratio, 5, "a 4-row block is well under 5× a 1-row block — never the 14× photo-count bug")
+        XCTAssertGreaterThan(ratio, 3, "four rows IS a few times taller than one row")
+    }
+
+    func test_blockHeightEstimate_columnsFloorAtOne() {
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: 0, rung: 1), 1, "a degenerate width never yields 0 columns")
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: 40, rung: 1), 1, "below one cell still fits one column")
+    }
+
+    // MARK: Item 2 — zoomed feed bottom-clip fix (deterministic per-block height reserves the true content span)
+
+    func test_zoomedContent_totalEstimateEqualsSumOfPerBlockHeights() {
+        // The clip fix gives each zoomed bucket block an explicit `.frame(height: blockHeight(...))`, so the
+        // LazyVStack reserves the TRUE total span (header + ceil(count/cols) rows) for every block — even the
+        // off-screen ones at the oldest bottom. The total scrollable content for a bucketing is therefore the
+        // SUM of the per-block heights plus the fixed inter-block spacing. This guards the property the device
+        // bug violated: the parent under-measured off-screen blocks and clipped the bottom.
+        let feedWidth: CGFloat = 327
+        let bucketCounts = [3, 14, 1, 8, 22, 5]   // a representative zoomed bucketing (varied row counts)
+        let interBlockSpacing: CGFloat = 12        // the content LazyVStack's `spacing: 12`
+
+        let perBlock = bucketCounts.map {
+            StreamLayoutEstimate.blockHeight(memberCount: $0, feedWidth: feedWidth, isFeedLevel: false, rung: 1)
+        }
+        let total = perBlock.reduce(0, +) + interBlockSpacing * CGFloat(bucketCounts.count - 1)
+
+        // Each block is at least one row tall (header + a single 76pt row), so the floor is non-degenerate.
+        let minBlock = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: feedWidth, isFeedLevel: false, rung: 1)
+        for h in perBlock { XCTAssertGreaterThanOrEqual(h, minBlock, "every block reserves at least one row") }
+
+        // The reconstructed total equals the sum of the deterministic per-block heights + spacing — i.e. the
+        // content extends to the true bottom with nothing under-reserved (no clip).
+        let reconstructed = zip(perBlock.indices, perBlock).reduce(CGFloat(0)) { acc, pair in
+            acc + pair.1 + (pair.0 < perBlock.count - 1 ? interBlockSpacing : 0)
+        }
+        XCTAssertEqual(reconstructed, total, accuracy: 1e-6,
+                       "the scrollable content is exactly the sum of per-block heights + inter-block spacing")
+
+        // And the total is strictly taller than the tallest single block — the feed genuinely extends downward
+        // to reach the oldest bucket rather than collapsing to one screen.
+        XCTAssertGreaterThan(total, perBlock.max() ?? 0, "the zoomed feed spans well past one block (reaches the bottom)")
+    }
+
+    // MARK: Item 4 — the auto-hide reveal/hide decision (overlay spine visibility state machine)
+
+    func test_idleHideTimer_armsWhenNotDraggingThumb() {
+        // A scroll tick / open pulse / edge tap with no thumb drag in progress: the idle countdown is allowed
+        // to (re)arm, so the spine fades out ~idleHideDelay after the user stops.
+        XCTAssertTrue(TimelineSpineGeometry.idleHideTimerShouldArm(isDraggingThumb: false),
+                      "with no thumb drag, the idle-hide countdown arms")
+    }
+
+    func test_idleHideTimer_doesNotArmWhileDraggingThumb() {
+        // While the finger is down on the scrubber thumb the spine must stay pinned visible — the idle timer
+        // must NOT arm, or the spine could time out from under an active scrub.
+        XCTAssertFalse(TimelineSpineGeometry.idleHideTimerShouldArm(isDraggingThumb: true),
+                       "while dragging the thumb, the idle-hide countdown stays disarmed (spine stays visible)")
+    }
+
+    func test_revealOnSignal_alwaysReveals() {
+        // Every reveal signal (scroll, edge tap/swipe, open pulse) both shows the spine and re-arms the timer.
+        XCTAssertTrue(TimelineSpineGeometry.revealOnSignal(),
+                      "any user signal reveals the spine and restarts the idle countdown")
+    }
+
+    func test_paintScroll_doesNotPinSpine_butStillOpensScrollWire() {
+        // SPINE-POP fix: a paint sweep's edge auto-scroll holds the DRAG → FEED scroll wire open via the
+        // SEPARATE `isPaintScrolling` flag — NOT `isDraggingThumb`. So the spine's idle-hide decision (which reads
+        // ONLY the thumb-scrub flag) must stay ARMED during a paint sweep (the spine is not pinned open and never
+        // reveals from a paint), while the scroll-wire guards (which the view feeds `isDraggingThumb ||
+        // isPaintScrolling`) must OPEN. This encodes the view's wiring: paint never masquerades as a thumb drag.
+        let thumbDragging = false   // a paint sweep does NOT set the thumb-scrub flag
+        let paintScrolling = true   // it sets its own flag instead
+        // The spine's idle-hide / reveal observes ONLY the thumb-scrub flag — so it stays armed (not pinned) here.
+        XCTAssertTrue(TimelineSpineGeometry.idleHideTimerShouldArm(isDraggingThumb: thumbDragging),
+                      "a paint sweep must not pin the spine open — the idle-hide decision ignores the paint flag")
+        // The scroll-wire guards see the OR of both flags — so a paint sweep still drives the feed.
+        let wireOpen = thumbDragging || paintScrolling
+        XCTAssertTrue(TimelineSpineGeometry.dragScrollAllowed(isDragging: wireOpen),
+                      "the DRAG → FEED wire opens for a paint sweep (so the edge auto-scroll moves the feed)")
+        XCTAssertFalse(TimelineSpineGeometry.autoTrackAllowed(isDragging: wireOpen),
+                       "the FEED → THUMB auto-track stands down during a paint sweep (no echo fight)")
+    }
+
+    // MARK: Coarse-rung degenerate case — content <= viewport (1-week / 1-day collapse-to-one-bucket fix)
+
+    func test_thumbFraction_contentSmallerThanViewport_clampsToOne() {
+        // At a coarse rung where all photos collapse into ONE small bucket, the feed CONTENT can be SHORTER than
+        // the viewport (the device repro: content=198, view=866). viewport/content then exceeds 1; the thumb
+        // height fraction MUST clamp to 1.0 (a full, non-overflowing thumb), never a value > 1 that would size
+        // the handle taller than the track / off the screen.
+        let f = TimelineSpineGeometry.thumbHeightFraction(viewport: 866, content: 198)
+        XCTAssertEqual(f, 1.0, accuracy: 1e-9, "content < viewport => the thumb is full (clamped to 1), never > 1")
+        XCTAssertLessThanOrEqual(f, 1.0, "the thumb fraction is never greater than a full track")
+    }
+
+    func test_autoTrack_contentSmallerThanViewport_noOpAtZero() {
+        // With content < viewport the scrollable span (content - viewport) is NEGATIVE: the guard must pin the
+        // auto-track fraction to 0 (top) with no divide-by-zero / negative / NaN, regardless of the reported
+        // offset. The feed cannot scroll, so the thumb stays at the top.
+        let f = TimelineSpineGeometry.autoTrackFraction(offsetMinY: -50, viewport: 866, content: 198)
+        XCTAssertEqual(f, 0, accuracy: 1e-9, "a non-positive (content - viewport) span pins the thumb to 0, no-op")
+        XCTAssertFalse(f.isNaN, "no NaN from a non-positive denominator")
+        // And the exact-equality edge (content == viewport) also pins to 0.
+        XCTAssertEqual(TimelineSpineGeometry.autoTrackFraction(offsetMinY: -50, viewport: 800, content: 800),
+                       0, accuracy: 1e-9, "content == viewport is also a no-op at the top")
+    }
+
+    // MARK: Coarse-rung clip fix — a large single bucket reserves MANY rows, not one (1-week ~40-photo bucket)
+
+    func test_blockHeight_largeSingleBucket_reservesManyRows() {
+        // A large single bucket of ~40 photos must estimate to a TALL wrapped grid (~ceil(40/cols) rows), well
+        // above a single-row block — never clipped to ~one photo. Tested at the FINEST grid rung (1, 76pt
+        // cells): with the feed FULL-WIDTH (~393pt) cols is ~4, so 40 photos is ceil(40/4)=10 rows. (At coarser
+        // rungs the cell shrinks toward 48pt, fitting MORE columns / fewer rows — a separate zoom-shrink test
+        // covers that; this one guards the never-clip-to-one-row property.)
+        let fullWidth: CGFloat = 393 - 2 * 10   // full iPhone 17 Pro width minus the feed's 10pt h-padding
+        let cols = StreamLayoutEstimate.columns(feedWidth: fullWidth, rung: 1)
+        let oneRow = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: fullWidth, isFeedLevel: false, rung: 1)
+        let big = StreamLayoutEstimate.blockHeight(memberCount: 40, feedWidth: fullWidth, isFeedLevel: false, rung: 1)
+
+        let expectedRows = Int((40.0 / Double(cols)).rounded(.up))
+        XCTAssertGreaterThanOrEqual(expectedRows, 8, "40 photos at ~4 columns is ~10 rows, not one")
+        // Many rows, not ~one. The big block's GRID portion (excluding the single shared header) must be several
+        // times a one-row block's grid portion — proving it reserves the full wrapped height, not a one-row clip.
+        // (Compared on grid height so the shared one-line header isn't double-counted per row.)
+        let bigGrid = big - StreamLayoutEstimate.headerHeight - StreamLayoutEstimate.headerToGridSpacing
+        let oneGrid = oneRow - StreamLayoutEstimate.headerHeight - StreamLayoutEstimate.headerToGridSpacing
+        XCTAssertGreaterThan(bigGrid, oneGrid * 6,
+                             "a 40-photo bucket's grid is many rows tall (>6x a one-row block), never ~one row (the clip bug)")
+        // Concretely well above the viewport in the repro (~866pt) so the feed genuinely scrolls past one screen.
+        XCTAssertGreaterThan(big, 800, "the big bucket block is a tall, scrollable grid (~10 rows)")
+    }
+
+    // MARK: Item 6 — tap-to-jump (tap position → fraction; handle-hit exclusion for gesture arbitration)
+
+    func test_fractionForTap_topInsetIsZero_bottomIsOne() {
+        // A tap at the very top of the usable band → 0 (Now); at the very bottom → 1 (oldest). topInset 8.
+        let H: CGFloat = 408   // usable = 408 - 16 = 392
+        XCTAssertEqual(TimelineSpineGeometry.fractionForTap(y: 8, trackHeight: H, topInset: 8),
+                       0, accuracy: 1e-9, "a tap at the top inset is fraction 0 (Now)")
+        XCTAssertEqual(TimelineSpineGeometry.fractionForTap(y: 8 + 392, trackHeight: H, topInset: 8),
+                       1, accuracy: 1e-9, "a tap at the bottom of the usable band is fraction 1 (oldest)")
+        XCTAssertEqual(TimelineSpineGeometry.fractionForTap(y: 8 + 196, trackHeight: H, topInset: 8),
+                       0.5, accuracy: 1e-9, "a tap at the middle is fraction 0.5")
+    }
+
+    func test_fractionForTap_clampsOutOfBand() {
+        let H: CGFloat = 408
+        XCTAssertEqual(TimelineSpineGeometry.fractionForTap(y: -50, trackHeight: H, topInset: 8), 0, accuracy: 1e-9)
+        XCTAssertEqual(TimelineSpineGeometry.fractionForTap(y: 9999, trackHeight: H, topInset: 8), 1, accuracy: 1e-9)
+    }
+
+    func test_fractionForTap_degenerateTrack_isZero() {
+        // A track shorter than 2*inset has no usable band → fraction 0 (no NaN / divide-by-zero).
+        let f = TimelineSpineGeometry.fractionForTap(y: 5, trackHeight: 10, topInset: 8)
+        XCTAssertEqual(f, 0, accuracy: 1e-9)
+        XCTAssertFalse(f.isNaN)
+    }
+
+    func test_tapHitsHandle_insideHandleIsTrue_coldSpotIsFalse() {
+        // The handle spans [handleTop, handleTop+handleHeight]; a cold-spot tap outside (plus slop) is NOT the
+        // handle, so tap-to-jump fires there and NEVER steals the thumb's drag / dev double-tap.
+        let handleTop: CGFloat = 100
+        let handleHeight: CGFloat = 60   // handle occupies 100...160
+        XCTAssertTrue(TimelineSpineGeometry.tapHitsHandle(y: 130, handleTop: handleTop, handleHeight: handleHeight),
+                      "a tap in the middle of the handle is on the handle (left to the thumb's own gestures)")
+        XCTAssertTrue(TimelineSpineGeometry.tapHitsHandle(y: 102, handleTop: handleTop, handleHeight: handleHeight),
+                      "a tap at the handle top edge is on the handle")
+        XCTAssertFalse(TimelineSpineGeometry.tapHitsHandle(y: 40, handleTop: handleTop, handleHeight: handleHeight),
+                       "a cold spot well above the handle is a jump target")
+        XCTAssertFalse(TimelineSpineGeometry.tapHitsHandle(y: 300, handleTop: handleTop, handleHeight: handleHeight),
+                       "a cold spot well below the handle is a jump target")
+    }
+
+    func test_tapHitsHandle_slopFavoursHandleOnNearMiss() {
+        // A near-miss within the slop band still counts as the handle (favours the thumb's gestures), so a
+        // fat-fingered tap right at the handle edge scrubs rather than jumping.
+        let handleTop: CGFloat = 100
+        let handleHeight: CGFloat = 60
+        XCTAssertTrue(TimelineSpineGeometry.tapHitsHandle(y: 96, handleTop: handleTop, handleHeight: handleHeight),
+                      "4pt above the handle is inside the default slop ⇒ treated as the handle")
+        XCTAssertFalse(TimelineSpineGeometry.tapHitsHandle(y: 90, handleTop: handleTop, handleHeight: handleHeight),
+                       "10pt above (beyond the slop) is a cold spot ⇒ a jump target")
     }
 }

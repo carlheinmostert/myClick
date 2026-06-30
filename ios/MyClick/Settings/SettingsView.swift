@@ -325,6 +325,14 @@ struct SettingsView: View {
                 Toggle("Shutter latency", isOn: $settings.showShutterLatency)
                 devCaption("Appends the capture time to the build readout.")
 
+                // Stream grid rebuild (dev-only). Swaps the Stream's render across the WHOLE zoom range from the
+                // legacy eager LazyVStack of big-photo rows to the new UICollectionView-backed recycling grid
+                // (kills the heat/hang). DEFAULT ON — the new grid is now the Stream. Toggle OFF to fall back to
+                // the legacy eager grid (kept as a one-flip safety net). A pure on-device render choice; takes
+                // effect on the next Stream open.
+                Toggle("Stream grid (UICollectionView)", isOn: $settings.streamUseCollectionViewGrid)
+                devCaption("Renders the whole Stream with a UICollectionView-backed recycling grid (continuous zoom, gap clustering, matrix backdrop, re-hosted spine). Default ON — this is the Stream now; toggle off only to fall back to the legacy eager grid. Takes effect when you next open the Stream.")
+
                 // Pause live detection during a burst (wave-suspend-detect — the rapid-fire MEMORY lever).
                 // ON (the default) skips the LIVE PREVIEW overlay detection while a capture burst is being
                 // obscured, freeing its Vision + MobileFaceNet working set for the obscure pass that tips

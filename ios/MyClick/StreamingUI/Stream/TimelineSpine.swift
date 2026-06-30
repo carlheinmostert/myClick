@@ -9,8 +9,8 @@ import SwiftUI
 //      hue (blue) carries it: a never-viewed photo is BLACK; the more you have viewed a photo, the brighter
 //      BLUE it glows. The scale is RELATIVE to the user's own stream (§2.3) — the most-viewed photo maps to
 //      full blue, everything scaled against it (no absolute constant). Zoomed-out rows that cover several
-//      photos project ONE mark = the AVERAGE ViewTime of those photos (§2.4 — averaged, not summed, so the
-//      relative scale stays honest). On the OUTBOUND side, where the question is time-to-expiry not
+//      photos project ONE mark = the MAX (hottest member's) ViewTime of those photos (build 1023 — so a single
+//      heavily-viewed photo glows full red rather than being washed out). On the OUTBOUND side, where the question is time-to-expiry not
 //      attention, the strip keeps its monochrome soonest-to-expire brightness (ViewTime is a receive-side
 //      attention signal). It is a pure projection of the view-model's `visible` set + the on-device-only
 //      `viewTimes` — never a positional region fill — so when the feed reorders each photo's mark travels
@@ -34,13 +34,50 @@ enum TimelineSpineGeometry {
     /// The minimum on-screen thumb fraction — a deeply-zoomed-in feed still leaves a grabbable thumb.
     static let minThumbFraction: CGFloat = 0.06
 
+    /// The minimum rendered handle height in points — a grabbable floor so the thumb is never an unhittable
+    /// sliver no matter how long the feed. The HARD cap below keeps the floor from ever exceeding the track.
+    static let minHandlePts: CGFloat = 28
+
+    // MARK: - The TWO VIEWPORTS (§2.5) — the named model the handle cap reads
+    //
+    // The scrollbar thumb's size is the ratio of two heights, named explicitly so the relationship is
+    // unambiguous and the hard cap below is obviously correct:
+    //   - `bucketViewport` = the TOTAL laid-out content height of the feed at the current zoom (all blocks).
+    //   - `screenViewport` = the SPINE TRACK height — the visible window the thumb travels within.
+    // When `bucketViewport <= screenViewport` everything fits: nothing to scroll, so the thumb is the FULL
+    // track (`thumbFraction == 1.0`) — never more. As the content grows past the screen the fraction shrinks
+    // toward `minThumbFraction`. The rendered handle's height is then HARD-CAPPED to the track so it can
+    // physically never paint taller than its track (the device bug a prior, un-rendered clamp missed).
+
+    /// The viewport-proportional thumb FRACTION of the track (§2.5): `screenViewport / bucketViewport`,
+    /// clamped to `[minThumbFraction, 1]`. `bucketViewport <= screenViewport` (everything fits) ⇒ 1.0 (a FULL
+    /// track, never more). A non-positive `bucketViewport` (not measured yet) yields 1.0 (a full thumb until
+    /// the first layout). Named after the two viewports so the "everything fits => full track" state is
+    /// explicit.
+    static func thumbFraction(screenViewport: CGFloat, bucketViewport: CGFloat) -> CGFloat {
+        guard bucketViewport > 0 else { return 1 }
+        return max(minThumbFraction, min(1, screenViewport / bucketViewport))
+    }
+
     /// The viewport-proportional thumb height as a fraction of the track (§2.5): `viewport / content`,
     /// clamped to `[minThumbFraction, 1]`. 1.0 when everything fits (content <= viewport — a full,
     /// non-scrolling thumb); smaller as the feed grows past the viewport. A non-positive content height
-    /// (not measured yet) yields 1.0 (a full thumb until the first layout).
+    /// (not measured yet) yields 1.0 (a full thumb until the first layout). Thin alias over `thumbFraction`
+    /// (content == bucketViewport, viewport == screenViewport) kept for the existing call sites/tests.
     static func thumbHeightFraction(viewport: CGFloat, content: CGFloat) -> CGFloat {
-        guard content > 0 else { return 1 }
-        return max(minThumbFraction, min(1, viewport / content))
+        thumbFraction(screenViewport: viewport, bucketViewport: content)
+    }
+
+    /// The HARD-CAPPED rendered handle height in POINTS — the value the actual handle View's `.frame(height:)`
+    /// receives, so the thumb can PHYSICALLY never paint taller than its track (the device bug: a prior clamp
+    /// claimed to bound the handle but didn't reach the rendered frame). `min(trackHeight, max(minHandlePts,
+    /// thumbFraction * trackHeight))` — the OUTERMOST `min(trackHeight, …)` is the hard cap, applied AFTER the
+    /// `max(minHandlePts, …)` floor so even a tiny track (track < minHandlePts) yields a handle == track, never
+    /// the floor poking past it. A zero/unmeasured track yields 0 (no NaN, no overflow).
+    static func handleHeight(trackHeight: CGFloat, thumbFraction: CGFloat) -> CGFloat {
+        guard trackHeight > 0 else { return 0 }
+        let f = max(0, min(1, thumbFraction))
+        return min(trackHeight, max(minHandlePts, f * trackHeight))
     }
 
     /// Map a scroll fraction (0 = newest/top, 1 = oldest/bottom) onto an index in a `count`-length feed
@@ -71,6 +108,86 @@ enum TimelineSpineGeometry {
         guard span > 0 else { return 0 }
         return max(0, min(1, -offsetMinY / span))
     }
+
+    /// One mark's vertical placement on the spine (Item 8): its top `y` and its `height`.
+    struct MarkRect: Equatable {
+        let y: CGFloat
+        let height: CGFloat
+    }
+
+    /// Lay out the spine marks so each mark's HEIGHT is proportional to its block's RENDERED on-screen height
+    /// (Item 8, must-fix: a true 1:1 vertical map of the wrapped feed). The marks share the scrollable track
+    /// (`trackHeight - 2*topInset`) split by `weights` — each weight is the block's rendered (or estimated)
+    /// height in points. A wrapped bucket's mark therefore spans the same fraction of the spine the block
+    /// spans of the feed, so marks and blocks stay vertically aligned even when zoomed out.
+    ///
+    /// IMPORTANT (must-fix 3): the weight is NOT the raw photo count. A `LazyVGrid` wraps ~N columns per row,
+    /// so a 14-photo block is ~ceil(14/cols) rows + a header tall, NOT 14× a 1-photo block. Weighting by photo
+    /// count made a tall bucket's mark several times too tall vs its block; weighting by rendered height fixes
+    /// the drift. At the Feed level every block is one photo of equal height ⇒ equal segments (unchanged).
+    /// Returns one `MarkRect` per input, in order, each offset by `topInset`. An empty input yields an empty
+    /// array; a zero/negative track yields zero-height marks at the inset. A non-positive weight is floored to
+    /// a tiny positive so a block never zero-collapses out of existence.
+    static func markLayout(weights: [CGFloat], trackHeight: CGFloat, topInset: CGFloat) -> [MarkRect] {
+        guard !weights.isEmpty else { return [] }
+        let usable = max(0, trackHeight - 2 * topInset)
+        let safe = weights.map { max(0.0001, $0) }
+        let totalWeight = safe.reduce(0, +)
+        guard totalWeight > 0, usable > 0 else {
+            return weights.map { _ in MarkRect(y: topInset, height: 0) }
+        }
+        var out: [MarkRect] = []
+        var cursor = topInset
+        for w in safe {
+            let h = usable * (w / totalWeight)
+            out.append(MarkRect(y: cursor, height: h))
+            cursor += h
+        }
+        return out
+    }
+
+    // MARK: - Auto-hide reveal/hide decision (Item 4 — the temporary left-edge overlay spine)
+    //
+    // The spine is now a TRANSIENT frosted overlay pinned to the leading edge of the FULL-WIDTH feed, not a
+    // fixed HStack column. It SHOWS on scroll, on a left-edge touch, and briefly on Stream open; it HIDES after
+    // a short idle. The visibility timing itself is UI (a SwiftUI timer + animation, device-verified), but the
+    // single boolean DECISION — "should the idle timer be (re)armed, or should we stay pinned visible?" — is a
+    // pure function factored out here so it is unit-testable with no view and no clock.
+
+    /// The reasons the spine's idle-hide timer must NOT run (the spine stays pinned visible). A drag of the
+    /// scrubber thumb is the canonical one: while the finger is down on the thumb the spine must never time
+    /// itself out from under the user. Extend this set (not the call sites) if future interactions must also
+    /// pin the spine open.
+    static func idleHideTimerShouldArm(isDraggingThumb: Bool) -> Bool {
+        !isDraggingThumb
+    }
+
+    /// Whether a fresh user signal (a scroll tick, a left-edge tap/swipe, or the open pulse) should REVEAL the
+    /// spine and (re)start the idle countdown. Always true today — every such signal both shows the spine and
+    /// re-arms the timer — but expressed as a named predicate so the reveal policy lives in one tested place
+    /// rather than scattered across the gesture/scroll closures.
+    static func revealOnSignal() -> Bool { true }
+
+    // MARK: - Tap-to-jump (Item 6 — tap a cold spot on the EXPANDED spine to scroll the feed there)
+
+    /// Map a TAP's y within the spine to a scroll fraction (0 = top/Now, 1 = bottom/oldest), over the SAME
+    /// scrollable track the thumb travels (`trackHeight - 2*topInset`, matching `markLayout`'s usable band).
+    /// Clamped to `[0, 1]`. A non-positive track yields 0 (top). Used by the expanded spine's track-tap to jump
+    /// the feed via the existing `scrollFeed(to:)` path, so it works at every zoom (feed photo anchors AND
+    /// zoomed-out cluster-head anchors).
+    static func fractionForTap(y: CGFloat, trackHeight: CGFloat, topInset: CGFloat) -> CGFloat {
+        let usable = trackHeight - 2 * topInset
+        guard usable > 0 else { return 0 }
+        return max(0, min(1, (y - topInset) / usable))
+    }
+
+    /// Whether a tap at `y` falls on the grabbable THUMB HANDLE rather than a cold spot on the track. The handle
+    /// spans `[handleTop, handleTop + handleHeight]`. A tap on the handle must be left to the thumb's own
+    /// drag-to-scrub / dev double-tap gestures (gesture arbitration — the track-tap excludes the handle's hit
+    /// area so it never steals those). A small `slop` pads the handle so a near-miss still favours the handle.
+    static func tapHitsHandle(y: CGFloat, handleTop: CGFloat, handleHeight: CGFloat, slop: CGFloat = 6) -> Bool {
+        y >= (handleTop - slop) && y <= (handleTop + handleHeight + slop)
+    }
 }
 
 struct TimelineSpine: View {
@@ -86,42 +203,198 @@ struct TimelineSpine: View {
     /// SETS this true on drag, false on end). True only while the finger is down on the thumb.
     @Binding var isDragging: Bool
 
+    /// DEV-ONLY (Item 4): the secret "zero all ViewTime" action, fired by a DOUBLE-TAP on the scrubber thumb.
+    /// The view passes a closure (build-gated to DEBUG at the call site) that resets ViewTime so the heatmap
+    /// can be re-tested from black. `nil` on the production build, where the gesture is NOT even attached —
+    /// the double-tap then does nothing at all (defence in depth alongside the `#if DEBUG` call site).
+    var onSecretReset: (() -> Void)? = nil
+
+    /// The FEED's width in points (must-fix 3) — used only to ESTIMATE a wrapped bucket's column count (and so
+    /// its rendered height) for the first frame BEFORE a block has measured. Once `blockHeights` is populated
+    /// the measured heights win and this is unused. The Stream view passes the feed column's width.
+    var feedWidth: CGFloat = 0
+
+    /// COLLAPSED SLIVER mode (4-refine). When true the spine renders as a slim, always-visible strip: a faint
+    /// COMPRESSED heatmap (the same marks, squeezed into ~`sliverWidth`) plus a small position tick — no
+    /// grabbable thumb, no day ticks, no gestures (those belong to the expanded spine). When false the full
+    /// ~spineWidth spine renders. The Stream view animates the width + opacity between the two.
+    var collapsed: Bool = false
+
+    /// The collapsed-sliver width in points (4-refine tunable). Slim enough to barely occlude the full-width
+    /// photo under it.
+    var sliverWidth: CGFloat = 5
+
+    /// TAP-TO-JUMP (Item 6) — called when the user taps a COLD SPOT on the EXPANDED spine's track (anywhere that
+    /// is NOT the grabbable thumb handle). The argument is the tapped scroll fraction (0 = top/Now, 1 =
+    /// bottom/oldest); the Stream view animates the feed to it via the existing `scrollFeed(to:)` path so it
+    /// works at every zoom. `nil` ⇒ no track-tap attached (e.g. when collapsed, the Stream view passes nil).
+    var onTrackJump: ((CGFloat) -> Void)? = nil
+
     var body: some View {
+        if collapsed { sliverBody } else { expandedBody }
+    }
+
+    // MARK: Collapsed sliver (4-refine) — always-visible compressed heatmap + position tick
+
+    /// The slim always-present sliver: the SAME marks compressed into `sliverWidth`, plus a faint tick at the
+    /// current scroll position. Frosted, barely occluding, no gestures (the Stream view's edge-reveal + scroll
+    /// signals expand it). The heatmap colour/curve is untouched — only the width compresses.
+    private var sliverBody: some View {
         GeometryReader { geo in
             let H = geo.size.height
-            // The marks the Spine projects (§2.4): per-photo at the feed level, one-per-bucket (AVERAGE
-            // ViewTime) when zoomed out. `spinePeak` is the relative-scale peak across exactly these marks.
             let marks = model.spineMarks
             let peak = model.spinePeak
             ZStack(alignment: .top) {
-                StreamingTheme.Palette.panel.opacity(0.4)
-                    .overlay(Rectangle().fill(StreamingTheme.Palette.hairline2).frame(width: 1), alignment: .trailing)
+                StreamingTheme.Palette.panel.opacity(0.35)
 
                 if !marks.isEmpty {
-                    let segH = max(3, (H - 16) / CGFloat(marks.count))
-                    ForEach(Array(marks.enumerated()), id: \.element.id) { (i, m) in
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(markColor(for: m, peak: peak))
-                            .frame(width: 8, height: segH - 1)
-                            .shadow(color: glow(for: m, peak: peak), radius: 4)
-                            .offset(x: 0, y: 8 + CGFloat(i) * segH)
-                            .frame(maxWidth: .infinity)
+                    // AUDIT #2 — the heatmap marks are drawn as a SINGLE `Canvas`, not one rect-view per photo. A
+                    // long feed projected hundreds of `Rectangle` views (one per mark) into the view tree; the
+                    // Canvas folds them into ONE GPU-backed draw pass (no per-photo view churn on each scroll /
+                    // ViewTime repaint). Same compressed-sliver marks: full sliver width, the block's proportional
+                    // height. The colour curve is untouched.
+                    let layout = TimelineSpineGeometry.markLayout(
+                        weights: model.spineMarkWeights(feedWidth: feedWidth), trackHeight: H, topInset: 8)
+                    Canvas { ctx, size in
+                        for (i, m) in marks.enumerated() where i < layout.count {
+                            let rect = CGRect(x: 0, y: layout[i].y,
+                                              width: size.width,
+                                              height: max(1.5, layout[i].height - 1))
+                            ctx.fill(Path(rect), with: .color(markColor(for: m, peak: peak)))
+                        }
                     }
-                    dayTicks(items: marks.map { $0.entry }, H: H)
+                }
+
+                // A small position tick at the current scroll fraction, over the same usable track band the
+                // marks + the expanded thumb use, so the sliver still shows roughly where you are.
+                let usable = max(0, H - 16)
+                Rectangle()
+                    .fill(StreamingTheme.Palette.lit)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 2)
+                    .offset(y: 8 + scrollFraction * usable - 1)
+                    .shadow(color: .white.opacity(0.25), radius: 2)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+        }
+        .accessibilityIdentifier("stream-spine-sliver")
+    }
+
+    // MARK: Expanded spine (Item 4 + Item 6) — full heatmap, day ticks, grabbable thumb, tap-to-jump track
+
+    private var expandedBody: some View {
+        GeometryReader { geo in
+            let H = geo.size.height
+            // The marks the Spine projects (§2.4): per-photo at the feed level, one-per-bucket (MAX / hottest
+            // member's ViewTime) when zoomed out. `spinePeak` is the relative-scale peak across exactly these marks.
+            let marks = model.spineMarks
+            let peak = model.spinePeak
+            // The draggable scrubber's geometry, computed up front so the track-tap can EXCLUDE the handle's hit
+            // area (Item 6 gesture arbitration — a track-tap must not steal the thumb's drag-to-scrub or the dev
+            // double-tap reset). `track`/`handleH`/`travel` mirror the thumb's own layout below exactly.
+            //
+            // TWO-VIEWPORT MODEL + HARD HANDLE CAP (build 1023): `track` is the LIVE on-screen track height (the
+            // screenViewport in spine space). The rendered handle height comes from the SAME pure
+            // `TimelineSpineGeometry.handleHeight(trackHeight:thumbFraction:)` the unit tests cover, so the
+            // handle View below physically can never be taller than its track — `min(track, max(minHandle, frac*
+            // track))`. The prior `max(28, min(track, …))` ordering could poke 28pt past a sub-28pt track; the
+            // outermost `min(track, …)` here forbids that.
+            let track = max(1, H - 16)
+            let handleH = TimelineSpineGeometry.handleHeight(trackHeight: track, thumbFraction: thumbHeightFraction)
+            let travel = max(0, track - handleH)
+            let handleTop = 8 + scrollFraction * travel
+            ZStack(alignment: .top) {
+                StreamingTheme.Palette.panel.opacity(0.4)
+                    .overlay(Rectangle().fill(StreamingTheme.Palette.hairline2).frame(width: 1), alignment: .trailing)
+                    // TAP-TO-JUMP TRACK (Item 6) — a single tap on the spine BACKGROUND (the track) jumps the
+                    // feed to that vertical fraction, but ONLY when the tap misses the thumb handle. The handle
+                    // carries its own DragGesture (scrub) + double-tap (dev reset); this background tap is a
+                    // SEPARATE, lower layer in the ZStack, so the handle (drawn above) naturally wins a tap on
+                    // itself, and the explicit `tapHitsHandle` guard is a second backstop against the slop band.
+                    .contentShape(Rectangle())
+                    .onTapGesture { location in
+                        guard let onTrackJump else { return }
+                        guard !TimelineSpineGeometry.tapHitsHandle(
+                            y: location.y, handleTop: handleTop, handleHeight: handleH) else { return }
+                        let frac = TimelineSpineGeometry.fractionForTap(y: location.y, trackHeight: H, topInset: 8)
+                        onTrackJump(frac)
+                    }
+
+                if !marks.isEmpty {
+                    // ITEM 8 / must-fix 3 — each mark's HEIGHT is proportional to its block's RENDERED height, so
+                    // a taller wrapped bucket block gets a proportionally taller spine mark and the heatmap lines
+                    // up vertically with what's on screen. The weights are MEASURED block heights (with a
+                    // first-frame estimate fallback), NOT raw photo counts — a 14-photo bucket on a 4-column grid
+                    // is ~4 rows tall (≈3.5×), not 14×, so counting photos drifted the marks badly out of
+                    // alignment. At the Feed level every block is one uniform row ⇒ equal weights ⇒ equal marks.
+                    let layout = TimelineSpineGeometry.markLayout(
+                        weights: model.spineMarkWeights(feedWidth: feedWidth), trackHeight: H, topInset: 8)
+                    // AUDIT #2 — the marks (and their glow + the day ticks) are drawn in a SINGLE `Canvas`, not one
+                    // `RoundedRectangle` view per photo. A long feed previously pushed hundreds of mark views (each
+                    // with its own `.shadow` + `.offset` + `.frame`) into the tree, re-evaluated on every scroll and
+                    // every ~1 Hz ViewTime repaint; the Canvas folds them into one GPU draw pass. The marks are
+                    // DECORATIVE (the track-tap-to-jump lives on the background layer below), so the Canvas takes
+                    // no hit-testing — taps fall straight through to the jump handler, exactly as the
+                    // `.allowsHitTesting(false)` per-mark views did. Same 8pt centred rounded marks, same glow,
+                    // same day ticks at the first mark of each day.
+                    Canvas { ctx, size in
+                        let markWidth: CGFloat = 8
+                        let x = (size.width - markWidth) / 2
+                        // GLOW pass first (drawn under the marks) so a strongly-viewed mark haloes the dark UI.
+                        for (i, m) in marks.enumerated() where i < layout.count {
+                            let g = glow(for: m, peak: peak)
+                            guard g != .clear else { continue }
+                            let h = max(2, layout[i].height - 1)
+                            let rect = CGRect(x: x, y: layout[i].y, width: markWidth, height: h)
+                            ctx.drawLayer { layer in
+                                layer.addFilter(.shadow(color: g, radius: 4))
+                                layer.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(g))
+                            }
+                        }
+                        // The mark bodies.
+                        for (i, m) in marks.enumerated() where i < layout.count {
+                            let h = max(2, layout[i].height - 1)
+                            let rect = CGRect(x: x, y: layout[i].y, width: markWidth, height: h)
+                            ctx.fill(Path(roundedRect: rect, cornerRadius: 2),
+                                     with: .color(markColor(for: m, peak: peak)))
+                        }
+                        // DAY TICKS — a "T" at the top of the first mark of Today, a "·" for each later day. Drawn
+                        // in the same Canvas, resolving each glyph to a sized `Text`.
+                        let firstOfDay = firstIndexPerDay(marks.map { $0.entry })
+                        for i in firstOfDay where i < layout.count {
+                            let glyph = StreamViewModel.dayLabel(marks[i].entry.uploadedAt) == "Today" ? "T" : "·"
+                            let text = ctx.resolve(Text(glyph)
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundColor(StreamingTheme.Palette.ink))
+                            // Match the prior day-tick placement exactly: x=16 from the leading edge, y nudged up 4.
+                            let at = CGPoint(x: 16, y: layout[i].y - 4)
+                            ctx.drawLayer { layer in
+                                layer.addFilter(.shadow(color: .black, radius: 3))
+                                layer.draw(text, at: at, anchor: .topLeading)
+                            }
+                        }
+                    }
+                    .allowsHitTesting(false)
                 }
 
                 // The draggable scrubber = the current viewport, as a TRUE scrollbar thumb (§2.5). Its height
                 // is viewport-proportional; dragging it scrolls the feed.
-                let track = max(1, H - 16)
-                let handleH = max(28, min(track, thumbHeightFraction * track))
-                let travel = max(0, track - handleH)
+                //
+                // COARSE-RUNG OVERFLOW GUARD: when all photos collapse into ONE small bucket (1-week / 1-day)
+                // the feed content can be SHORTER than the viewport (the device repro: content=198, view=866).
+                // `thumbHeightFraction` then arrives ALREADY clamped to 1.0 by
+                // `TimelineSpineGeometry.thumbHeightFraction` (`min(1, viewport/content)`), so the handle is at
+                // most a FULL track — never taller. The `min(track, …)` above is a second, independent clamp so a
+                // stale or unclamped fraction can still never size the handle past the track, and the ZStack is
+                // `.clipped()` below so the handle physically cannot paint outside the spine onto the photos.
                 RoundedRectangle(cornerRadius: 7)
                     .fill(Color.white.opacity(isDragging ? 0.18 : 0.10))
                     .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(StreamingTheme.Palette.lit, lineWidth: 1))
                     .overlay(DragGrip(horizontal: true, width: 12))
                     .frame(width: 42, height: handleH)
                     .shadow(color: .white.opacity(0.12), radius: 8)
-                    .offset(y: 8 + scrollFraction * travel)
+                    .offset(y: handleTop)
                     .gesture(
                         DragGesture()
                             .onChanged { v in
@@ -133,8 +406,19 @@ struct TimelineSpine: View {
                             }
                             .onEnded { _ in isDragging = false }
                     )
+                    // DEV-ONLY (Item 4): the secret double-tap reset. A `TapGesture(count: 2)` recognises ONLY
+                    // a discrete double-tap and never a continuous drag, and `.highPriorityGesture` lets it win
+                    // a genuine double-tap without starving the DragGesture above for scrubbing (the
+                    // SwiftUI drag-starvation class — drag stays the dominant continuous gesture; the tap only
+                    // fires on a clean double). Attached ONLY when `onSecretReset` is non-nil, i.e. the DEBUG
+                    // call site — on the production build the gesture is entirely absent.
+                    .modifier(SecretResetGesture(onSecretReset: onSecretReset))
                     .accessibilityIdentifier("stream-spine-scrubber")
             }
+            // OVERFLOW GUARD (coarse-rung fix): clip the spine to its own bounds so the thumb / marks can never
+            // paint outside the spine onto the full-width photos, even in a degenerate geometry. The handle is
+            // already height-clamped to the track above; this is the physical backstop.
+            .clipped()
         }
     }
 
@@ -145,19 +429,22 @@ struct TimelineSpine: View {
     /// brightness (ViewTime is a receive-side attention signal; the outbound strip answers "what expires
     /// next").
     private func markColor(for m: StreamViewModel.SpineMark, peak: Double) -> Color {
-        if model.side == .inbound {
+        // ViewTime is a receive-side attention signal; show the black-to-blue ramp on the inbound feed AND on
+        // the merged `.both` feed (where attention is still the meaningful read). The pure outbound strip alone
+        // gets the soonest-to-expire brightness.
+        if model.side != .outbound {
             return ViewTimeHeatmap.color(value: m.viewTime, peak: peak)
         }
         return outboundBrightness(for: m.entry)
     }
 
-    /// A blue glow under a strongly-viewed inbound mark so attention reads above the dark UI; none on a
-    /// never-viewed (black) mark or on the outbound side.
+    /// A glow under a strongly-viewed inbound mark so attention reads above the dark UI; none on a never-viewed
+    /// (black) mark or on the outbound side. The hue is DERIVED FROM `hotColour` (a lightened red), so a
+    /// strongly-viewed mark glows RED to match the ramp — `ViewTimeHeatmap.glow(value:)` owns that. Pure
+    /// absolute (the photo's own seconds); `peak` is unused for colour now.
     private func glow(for m: StreamViewModel.SpineMark, peak: Double) -> Color {
-        guard model.side == .inbound else { return .clear }
-        let i = ViewTimeHeatmap.intensity(value: m.viewTime, peak: peak)
-        guard i > 0.4 else { return .clear }
-        return Color(red: 0.2, green: 0.5, blue: 1.0).opacity(i * 0.6)
+        guard model.side != .outbound else { return .clear }
+        return ViewTimeHeatmap.glow(value: m.viewTime)
     }
 
     /// Outbound: map remaining-life into brightness (soonest-to-expire = brightest) — unchanged monochrome.
@@ -171,18 +458,9 @@ struct TimelineSpine: View {
         return Color.white.opacity(alpha)
     }
 
-    @ViewBuilder private func dayTicks(items: [StreamEntry], H: CGFloat) -> some View {
-        let segH = max(3, (H - 16) / CGFloat(items.count))
-        let firstOfDay = firstIndexPerDay(items)
-        ForEach(Array(firstOfDay), id: \.self) { i in
-            Text(StreamViewModel.dayLabel(items[i].uploadedAt) == "Today" ? "T" : "·")
-                .font(.system(size: 8.5, weight: .bold))
-                .foregroundStyle(StreamingTheme.Palette.ink)
-                .shadow(color: .black, radius: 3)
-                .offset(x: 16, y: 8 + CGFloat(i) * segH - 4)
-        }
-    }
-
+    /// The first mark index of each distinct day (newest-first), so the Canvas can draw a day tick at the TOP of
+    /// the first mark of every new day — aligned to the same weighted `MarkRect.y` the marks use, so the ticks
+    /// track the variable mark heights when zoomed out (a tall bucket no longer pushes the tick off-position).
     private func firstIndexPerDay(_ items: [StreamEntry]) -> [Int] {
         var out: [Int] = []
         var last: String?
@@ -191,5 +469,24 @@ struct TimelineSpine: View {
             if d != last { out.append(i); last = d }
         }
         return out
+    }
+}
+
+// MARK: - SecretResetGesture (Item 4) — DEV-ONLY double-tap-to-zero-ViewTime on the scrubber thumb
+//
+// Attaches a high-priority double-tap to the thumb ONLY when a reset closure is supplied (the DEBUG call
+// site). When `onSecretReset` is nil — the production build, where `StreamView` passes nil — it attaches
+// NOTHING, so the double-tap has no effect at all (defence in depth on top of the `#if DEBUG` gate). The
+// `count: 2` tap recognises only a discrete double-tap and never a drag, and `.highPriorityGesture` lets it
+// win a clean double-tap without starving the thumb's continuous scrub DragGesture.
+private struct SecretResetGesture: ViewModifier {
+    let onSecretReset: (() -> Void)?
+
+    func body(content: Content) -> some View {
+        if let onSecretReset {
+            content.highPriorityGesture(TapGesture(count: 2).onEnded { onSecretReset() })
+        } else {
+            content
+        }
     }
 }

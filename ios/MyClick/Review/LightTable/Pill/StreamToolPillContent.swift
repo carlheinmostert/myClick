@@ -16,40 +16,111 @@
 
 import SwiftUI
 
-/// The compact Inbound|Outbound segmented control. Two tappable segments; the active one fills white (dark
-/// text). Used on the bar (compact) AND inside the card. `onSelect(true)` = Outbound (your publishes),
-/// `onSelect(false)` = Inbound (what you receive).
-struct StreamDirectionSegment: View {
-    let isOutbound: Bool
-    let width: CGFloat
+/// THE DIRECTION BUTTON (item 5) — ONE tri-state cycling button replacing the old two-segment In|Out. Each tap
+/// advances `Both -> In -> Out -> Both`. The BAR variant shows the single glyph ALONE (icon only — the standing
+/// pattern: toggles go on the bar icon-only); the CARD variant pairs the glyph with the word (Both/In/Out). The
+/// glyphs: Both = arrow.up.arrow.down, In = arrow.down, Out = arrow.up — set by `StreamSide.directionGlyph`.
+struct StreamDirectionButton: View {
+    let glyph: String
+    /// The word to show beside the glyph (card only); nil on the bar (icon-only).
+    var word: String? = nil
     let height: CGFloat
     let glyphRotation: Angle
-    let onSelect: (Bool) -> Void
+    let onCycle: () -> Void
 
     var body: some View {
-        HStack(spacing: 2) {
-            seg(title: "In", active: !isOutbound) { onSelect(false) }
-            seg(title: "Out", active: isOutbound) { onSelect(true) }
-        }
-        .padding(2)
-        .frame(width: width, height: height)
-        .background(
-            Capsule().fill(.white.opacity(0.08))
-                .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
-        )
-    }
-
-    private func seg(title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 11, weight: active ? .semibold : .regular))
-                .foregroundStyle(active ? Color.black : Color.white.opacity(0.85))
-                .rotationEffect(glyphRotation)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Capsule().fill(active ? Color.white : Color.clear))
+        Button(action: onCycle) {
+            HStack(spacing: 7) {
+                Image(systemName: glyph)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white)
+                if let word {
+                    Text(word)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+            }
+            .rotationEffect(glyphRotation)
+            .frame(maxWidth: word == nil ? nil : .infinity)
+            .padding(.horizontal, word == nil ? 0 : 14)
+            .frame(height: height)
+            .frame(minWidth: word == nil ? height : nil)
+            .background(
+                Capsule().fill(.white.opacity(0.12))
+                    .overlay(Capsule().stroke(.white.opacity(0.3), lineWidth: 1))
+            )
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("stream-dir-\(title == "In" ? "in" : "out")")
+        .accessibilityIdentifier("stream-direction")
+        .accessibilityLabel("Direction")
+        .accessibilityValue(word ?? glyph)
+    }
+}
+
+/// THE SELECT TOGGLE (item 5 — the toolbar toggle). OFF: a tap on a photo PEEKS it; ON: a tap MULTI-SELECTS for
+/// batch actions. Standing toggle pattern: the BAR shows it icon-only (a filled checkmark-disc when on); the
+/// CARD pairs the icon with the word "Select". Monochrome: ON reads as a white FILL (no colour-coding).
+struct StreamSelectToggle: View {
+    let on: Bool
+    /// nil on the bar (icon-only); "Select" in the card.
+    var word: String? = nil
+    let height: CGFloat
+    let glyphRotation: Angle
+    let onToggle: (Bool) -> Void
+
+    var body: some View {
+        Button { onToggle(!on) } label: {
+            HStack(spacing: 7) {
+                Image(systemName: on ? "checkmark.circle.fill" : "checkmark.circle")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(on ? Color.black : Color.white.opacity(0.85))
+                if let word {
+                    Text(word)
+                        .font(.system(size: 12, weight: on ? .semibold : .regular))
+                        .foregroundStyle(on ? Color.black : Color.white.opacity(0.85))
+                }
+            }
+            .rotationEffect(glyphRotation)
+            .frame(maxWidth: word == nil ? nil : .infinity)
+            .padding(.horizontal, word == nil ? 0 : 14)
+            .frame(height: height)
+            .frame(minWidth: word == nil ? height : nil)
+            .background(
+                Capsule().fill(on ? Color.white : Color.white.opacity(0.12))
+                    .overlay(Capsule().stroke(.white.opacity(on ? 0 : 0.3), lineWidth: 1))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("stream-select-toggle")
+        .accessibilityLabel("Select")
+        .accessibilityValue(on ? "on" : "off")
+    }
+}
+
+/// THE HEART-FILTER bar SHORTCUT (item 5) — an icon-only version of `StreamHeartFilterToggle` for the bar
+/// (heart outline = show all, heart.fill + white fill = only hearts). The card keeps the worded toggle below.
+struct StreamHeartFilterChip: View {
+    let on: Bool
+    let height: CGFloat
+    let glyphRotation: Angle
+    let onToggle: (Bool) -> Void
+
+    var body: some View {
+        Button { onToggle(!on) } label: {
+            Image(systemName: on ? "heart.fill" : "heart")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(on ? Color.black : Color.white.opacity(0.85))
+                .rotationEffect(glyphRotation)
+                .frame(width: height, height: height)
+                .background(
+                    Circle().fill(on ? Color.white : Color.white.opacity(0.12))
+                        .overlay(Circle().stroke(.white.opacity(on ? 0 : 0.35), lineWidth: 1))
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("stream-heart-filter-chip")
+        .accessibilityLabel("Only hearts")
+        .accessibilityValue(on ? "on" : "off")
     }
 }
 
@@ -83,37 +154,42 @@ struct StreamFilterPills: View {
     }
 }
 
-/// The zoom ladder as a segmented control (Feed / 5-min / 30-min / Day). The active level fills white; tapping a
-/// segment jumps to it. Mirrors the direction segment's monochrome style at full width.
-struct StreamZoomSegment: View {
-    let labels: [String]
-    let index: Int
+/// The HEART display-filter toggle (Heart Slice A) — ONE heart icon, TWO states: an OUTLINE heart (off = show
+/// all) vs a FILLED heart (on = show only hearted). A pure display filter, like the Click pills. Tapping flips
+/// it (the model filters `visible` + persists). Monochrome to match the card's house style (the per-photo heart
+/// carries the dark-red fill; this filter chip is just the on/off state).
+struct StreamHeartFilterToggle: View {
+    let on: Bool
     let glyphRotation: Angle
-    let onSelect: (Int) -> Void
+    let onToggle: (Bool) -> Void
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(Array(labels.enumerated()), id: \.offset) { i, label in
-                let active = i == index
-                Button { onSelect(i) } label: {
-                    Text(label)
-                        .font(.system(size: 11, weight: active ? .semibold : .regular))
-                        .foregroundStyle(active ? Color.black : Color.white.opacity(0.82))
-                        .rotationEffect(glyphRotation)
-                        .frame(maxWidth: .infinity).padding(.vertical, 6)
-                        .background(Capsule().fill(active ? Color.white : Color.clear))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("stream-zoom-\(label)")
+        Button { onToggle(!on) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: on ? "heart.fill" : "heart")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(on ? Color.black : Color.white.opacity(0.82))
+                Text(on ? "Only hearts" : "Show all")
+                    .font(.system(size: 12, weight: on ? .semibold : .regular))
+                    .foregroundStyle(on ? Color.black : Color.white.opacity(0.8))
             }
+            .rotationEffect(glyphRotation)
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(
+                Capsule().fill(on ? Color.white : Color.white.opacity(0.10))
+                    .overlay(Capsule().stroke(.white.opacity(on ? 0 : 0.3), lineWidth: 1))
+            )
         }
-        .padding(3)
-        .background(
-            Capsule().fill(.white.opacity(0.08))
-                .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
-        )
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("stream-heart-filter")
     }
 }
+
+// TRULY-CONTINUOUS ZOOM (2026-06-30): the Stream's zoom card segment was REMOVED. The zoom is a CONTINUOUS size
+// axis driven entirely by the pinch — there is no discrete "level" to display or jump to, so the old
+// `StreamZoomSegment` (Feed / Big … Tiny rungs) is gone along with its `zoomLabels` / `zoomIndex` / `setZoom`
+// wiring. Showing a rounded rung in the card was the visible discrete tell that made the zoom feel stepped; with
+// it gone the card no longer exposes any zoom granularity. The pinch is the only zoom control.
 
 /// A Stream arm-confirm ACTION tile (Download / Retract) — visually identical to the Light Table `ActionTile`
 /// (a chip that inverts + races a countdown ring while armed, with a floating confirm hint), but taking explicit
@@ -191,10 +267,12 @@ struct StreamPillCard: View {
     let armedActionID: String?
     let armProgress: CGFloat
     let reduceMotion: Bool
-    let onSetOutbound: (Bool) -> Void
+    let onCycleDirection: () -> Void
+    let onSetSelectMode: (Bool) -> Void
     let onToggleClick: (String) -> Void
-    let onSetZoom: (Int) -> Void
+    let onSetHeartFilter: (Bool) -> Void
     let onDownloadTap: () -> Void
+    let onBatchDownloadTap: () -> Void
     let onRetractTap: () -> Void
     let onDismiss: () -> Void
 
@@ -222,10 +300,14 @@ struct StreamPillCard: View {
             grabHandle
 
             section("Direction") {
-                StreamDirectionSegment(isOutbound: chrome.isOutbound,
-                                       width: 180, height: 34,
-                                       glyphRotation: glyphRotation,
-                                       onSelect: onSetOutbound)
+                StreamDirectionButton(glyph: chrome.directionGlyph, word: chrome.directionWord,
+                                      height: 34, glyphRotation: glyphRotation,
+                                      onCycle: onCycleDirection)
+            }
+
+            section("Select") {
+                StreamSelectToggle(on: chrome.selectOn, word: "Select", height: 34,
+                                   glyphRotation: glyphRotation, onToggle: onSetSelectMode)
             }
 
             if !chrome.clicks.isEmpty {
@@ -234,35 +316,68 @@ struct StreamPillCard: View {
                 }
             }
 
-            section("Zoom") {
-                StreamZoomSegment(labels: chrome.zoomLabels, index: chrome.zoomIndex,
-                                  glyphRotation: glyphRotation, onSelect: onSetZoom)
+            section("Hearts") {
+                StreamHeartFilterToggle(on: chrome.heartFilterOn, glyphRotation: glyphRotation,
+                                        onToggle: onSetHeartFilter)
             }
 
-            section("Selected photo") {
-                VStack(spacing: 10) {
-                    Text(chrome.selectedLabel ?? "Select a photo")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(chrome.selectedLabel == nil ? 0.4 : 0.7))
-                        .italic(chrome.selectedLabel == nil)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    HStack(spacing: 22) {
-                        StreamActionTile(systemImage: "square.and.arrow.down", label: "Download",
-                                         enabled: chrome.canDownload,
-                                         isArmed: armedActionID == FloatingToolPill.streamDownloadID,
-                                         armProgress: armProgress,
-                                         confirmText: "Tap again to save to Photos",
-                                         glyphRotation: glyphRotation,
-                                         onTap: onDownloadTap)
-                        StreamActionTile(systemImage: "arrow.uturn.backward", label: "Retract",
-                                         enabled: chrome.canRetract,
-                                         isArmed: armedActionID == FloatingToolPill.streamRetractID,
-                                         armProgress: armProgress,
-                                         confirmText: "Tap again to retract",
-                                         glyphRotation: glyphRotation,
-                                         onTap: onRetractTap)
-                        Spacer(minLength: 0)
+            // TRULY-CONTINUOUS ZOOM (2026-06-30): no "Zoom" card section. The zoom is a continuous size axis the
+            // pinch drives directly — there is no discrete level to display or jump to, so the segment was removed.
+
+            // SELECT ON -> the BATCH section (item 5): a Batch Download tile gated on ≥1 picked photo. Develop
+            // is the leak boundary, so it ARM-CONFIRMS with the explicit count ("Save N photos to your
+            // library?") via the SAME StreamActionTile arm + countdown ring as the single-photo Download.
+            // SELECT OFF -> the existing one-photo Selected-photo section (Download / Retract).
+            if chrome.selectOn {
+                section("Selected") {
+                    VStack(spacing: 10) {
+                        Text(chrome.selectionCount == 0
+                             ? "Tap photos to select"
+                             : "\(chrome.selectionCount) selected")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(chrome.selectionCount == 0 ? 0.4 : 0.7))
+                            .italic(chrome.selectionCount == 0)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        HStack(spacing: 22) {
+                            StreamActionTile(systemImage: "square.and.arrow.down.on.square",
+                                             label: "Download",
+                                             enabled: chrome.canBatchDownload,
+                                             isArmed: armedActionID == FloatingToolPill.streamBatchDownloadID,
+                                             armProgress: armProgress,
+                                             confirmText: "Tap again to save \(chrome.selectionCount) photo\(chrome.selectionCount == 1 ? "" : "s") to your library",
+                                             glyphRotation: glyphRotation,
+                                             onTap: onBatchDownloadTap)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+            } else {
+                section("Selected photo") {
+                    VStack(spacing: 10) {
+                        Text(chrome.selectedLabel ?? "Select a photo")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(chrome.selectedLabel == nil ? 0.4 : 0.7))
+                            .italic(chrome.selectedLabel == nil)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        HStack(spacing: 22) {
+                            StreamActionTile(systemImage: "square.and.arrow.down", label: "Download",
+                                             enabled: chrome.canDownload,
+                                             isArmed: armedActionID == FloatingToolPill.streamDownloadID,
+                                             armProgress: armProgress,
+                                             confirmText: "Tap again to save to Photos",
+                                             glyphRotation: glyphRotation,
+                                             onTap: onDownloadTap)
+                            StreamActionTile(systemImage: "arrow.uturn.backward", label: "Retract",
+                                             enabled: chrome.canRetract,
+                                             isArmed: armedActionID == FloatingToolPill.streamRetractID,
+                                             armProgress: armProgress,
+                                             confirmText: "Tap again to retract",
+                                             glyphRotation: glyphRotation,
+                                             onTap: onRetractTap)
+                            Spacer(minLength: 0)
+                        }
                     }
                 }
             }

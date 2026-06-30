@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // MARK: - MockStreamRelayApiClient — the in-memory relay used until the backend RPCs land
 //
@@ -16,6 +17,9 @@ import Foundation
 
 @MainActor
 public final class MockStreamRelayApiClient: StreamRelayApiClient, StreamArrivalSimulating {
+
+    /// Loud diagnostic channel — used for fail-loud contract breaks (e.g. `.both` reaching a per-side fetch).
+    private static let log = Logger(subsystem: "camera.myclick", category: "stream-relay-mock")
 
     // The world.
     private(set) var clicks: [StreamClick]
@@ -77,6 +81,46 @@ public final class MockStreamRelayApiClient: StreamRelayApiClient, StreamArrival
         // "Now" reference; the feed reads relative to it.
         let now = Date()
         func ago(_ minutes: Int) -> Date { now.addingTimeInterval(-Double(minutes) * 60) }
+        #if DEBUG
+        // DEV-ONLY (gap-cluster + crop-relax sim harness): under `-StreamingUIGridAspectSeed` seed VARIED-DENSITY
+        // content so the camera-less simulator can VISUALLY verify gap-based adaptive clustering:
+        //   - a BURST of 15 class3B photos within ~2 minutes (consecutive ~8s gaps) — must collapse into ONE
+        //     tight cluster with a "span · 15 photos" header;
+        //   - then SPARSE photos hours apart — each must flow under day dividers WITHOUT artificial grouping.
+        // The relay returns these timestamps so a reload preserves the spread (the model's render seed alone
+        // would be overwritten by a reload).
+        if ProcessInfo.processInfo.arguments.contains("-StreamingUIGridAspectSeed") {
+            func agoSecs(_ s: Double) -> Date { now.addingTimeInterval(-s) }
+            // 15 class3B photos within ~2 minutes (one burst → one tight cluster), then several sparse photos
+            // hours apart (each its own cluster — they must NOT be forced together).
+            let burst: [(ClickID, Date, Bool)] = (0..<15).map { (class3BID, agoSecs(Double($0) * 8), false) }
+            let sparse: [(ClickID, Date, Bool)] = [
+                (familyID, ago(77), false),       // ~1.3h ago
+                (swimSquadID, ago(222), true),    // ~3.7h ago
+                (class3BID, ago(339), true),      // ~5.7h ago
+                (familyID, ago(1290), true),      // ~21.5h ago (yesterday)
+                (swimSquadID, ago(1740), true),   // ~29h ago
+            ]
+            let clustered = burst + sparse
+            for (i, r) in clustered.enumerated() {
+                let id = UUID()
+                let ttl = ttlDays(for: r.0)
+                blobs[id] = StreamEntry(id: id, clickID: r.0, side: .inbound, uploadedAt: r.1,
+                                        expiresAt: r.1.addingTimeInterval(Double(ttl) * 86400),
+                                        faceCount: 1 + (i % 3), renderSeed: 100 + i, version: 0,
+                                        seen: r.2, downloaded: false)
+            }
+            for (i, r) in [(familyID, 600), (swimSquadID, 1500)].enumerated() {
+                let id = UUID()
+                let ttl = ttlDays(for: r.0)
+                blobs[id] = StreamEntry(id: id, clickID: r.0, side: .outbound, uploadedAt: ago(r.1),
+                                        expiresAt: ago(r.1).addingTimeInterval(Double(ttl) * 86400),
+                                        faceCount: 1 + (i % 2), renderSeed: 200 + i, version: 0,
+                                        seen: true, downloaded: false)
+            }
+            return
+        }
+        #endif
         // (clickID, minutesAgo, seen)
         let raw: [(ClickID, Int, Bool)] = [
             (class3BID, 33, false), (class3BID, 34, false), (class3BID, 36, false), (class3BID, 37, false),
@@ -197,7 +241,16 @@ public final class MockStreamRelayApiClient: StreamRelayApiClient, StreamArrival
 
     /// Aggregate convenience the view-model uses: merge every subscribed Click's page for a side
     /// (now a `StreamRelayApiClient` protocol method — the real client fans `list_stream` the same way).
+    ///
+    /// FAIL LOUD on `.both` (no silent fallbacks): `.both` is a CLIENT display state only — the model fans it
+    /// into two concrete `.inbound` / `.outbound` fetches BEFORE it ever reaches a per-side fetch, so `.both`
+    /// arriving here is a fan-out contract break, not a runtime condition. Log it loudly and throw instead of
+    /// returning an empty (silently wrong) feed.
     public func listAllStreams(side: StreamSide) async throws -> [StreamEntry] {
+        guard side != .both else {
+            Self.log.fault("listAllStreams received .both — must be fanned out upstream; no relay RPC takes .both")
+            throw StreamRelayError.malformedResponse
+        }
         var out: [StreamEntry] = []
         for c in clicks {
             let page = try await listStream(clickID: c.id, side: side, cursor: nil)
