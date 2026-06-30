@@ -42,6 +42,16 @@ struct FocusModeView: View {
     /// lastMagnification) to the state machine each tick — the same pattern the Stream pinch uses.
     @State private var lastMagnification: CGFloat = 1
 
+    /// THE GUARDED GATE (exit side, symmetric with the Stream's entry side). Which world the CURRENT pinch
+    /// started in — sampled ONCE on the first `.onChanged` tick and held for the gesture's life. A gesture that
+    /// began ZOOMED is confined to focus: a pinch-in clamps AT fit and cannot drop back to the Feed; only a
+    /// gesture that began AT fit crosses back out. See `FocusHandoff.exitStartZone`.
+    @State private var pinchStartZone: FocusHandoff.GestureStartZone?
+
+    /// Latches that this gesture already fired the heavy boundary haptic at the clamp, so a confined pinch-in
+    /// held against fit buzzes ONCE, not every tick. Reset on gesture end.
+    @State private var firedBoundaryHaptic = false
+
     /// The swipe-down-to-dismiss progress (0…1). A downward drag while SNAPPED both browses (on a flick) and,
     /// on a slower sustained pull, fades + shrinks the overlay toward dismiss. We keep these separate from pan
     /// (pan only exists when zoomed).
@@ -140,24 +150,49 @@ struct FocusModeView: View {
 
     // MARK: - Gestures
 
-    /// PINCH — drives the continuous Focus zoom axis. A spread zooms the pixels (fit → max); a pinch-IN at fit
-    /// hands back to the Feed (the continuous exit). Mirrors the Stream's incremental-factor pattern.
+    /// PINCH — drives the continuous Focus zoom axis. A spread zooms the pixels (fit → max). The hand-back to the
+    /// Feed is GUARDED (founder choice (a)): a single continuous pinch-in can NOT drop out of Focus. A pinch-in
+    /// that REACHES fit while the gesture STARTED zoomed clamps AT fit (with a heavy boundary haptic, once); only
+    /// a NEW pinch-in that began AT fit crosses back out to the Feed. The zone the gesture started in is sampled
+    /// once on the first tick (`pinchStartZone`) and held for the gesture's life. Routing is the pure
+    /// `FocusHandoff.focusPinch`. Mirrors the Stream's incremental-factor pattern.
     private func pinch(aperture: CGSize) -> some Gesture {
         MagnificationGesture()
             .onChanged { value in
                 let factor = lastMagnification > 0 ? value / lastMagnification : 1
                 lastMagnification = value
 
-                // The continuous hand-back: a pinch-IN while already snapped to fit pops us back to the Feed.
-                if zoomState.wouldExitOnPinchIn(factor: factor) {
+                // Sample the start zone ONCE on the first tick — held for the gesture's life so the gesture
+                // can't grant itself crossing permission after it has already begun against the boundary.
+                let zone = pinchStartZone ?? {
+                    let z = FocusHandoff.exitStartZone(isSnapped: zoomState.isSnapped)
+                    pinchStartZone = z
+                    return z
+                }()
+
+                switch FocusHandoff.focusPinch(factor: factor, isSnapped: zoomState.isSnapped, startZone: zone) {
+                case .exitToFeed:
+                    Haptics.boundaryGate()   // the gate CROSSING — heavy, distinct from the browse/rung tick
                     dismiss()
                     return
+                case .clampAtFit:
+                    // Hard stop: confined to focus, hold AT fit. Buzz the boundary ONCE. `applyPinch` already
+                    // clamps to fitZoom, so a pinch-in here just stays pinned at fit — no exit.
+                    if !firedBoundaryHaptic {
+                        firedBoundaryHaptic = true
+                        Haptics.boundaryGate()
+                    }
+                    zoomState.applyPinch(factor: factor)   // stays clamped at fit
+                    reclampPan(aperture: aperture)
+                case .zoomPhoto:
+                    zoomState.applyPinch(factor: factor)
+                    reclampPan(aperture: aperture)
                 }
-                zoomState.applyPinch(factor: factor)
-                reclampPan(aperture: aperture)
             }
             .onEnded { _ in
                 lastMagnification = 1
+                pinchStartZone = nil
+                firedBoundaryHaptic = false
                 // If a pinch-in left us essentially at fit, snap clean so the gate is unambiguous.
                 if zoomState.isSnapped { withAnimation(.easeOut(duration: 0.15)) { snapClean(aperture: aperture) } }
             }

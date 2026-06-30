@@ -377,4 +377,14 @@ enum Haptics {
     static func navTap() {
         UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
     }
+
+    /// The Feed↔Focus GATE cue (the guarded detent). Fired both when a confined pinch STOPS dead at the
+    /// boundary (the clamp) and when a fresh pinch CROSSES it. Deliberately FIRMER and heavier than the light
+    /// per-rung `tap()` detent tick on the bucket ladder, so a "you hit / crossed the wall" lands distinctly in
+    /// the hand and is never mistaken for a routine rung click. A `.heavy` impact at full intensity reads as a
+    /// solid wall, not a tick. Named so the style is tweakable in one place (the actual stop-feel + weight are
+    /// device-only — verify on glass).
+    static func boundaryGate() {
+        UIImpactFeedbackGenerator(style: .heavy).impactOccurred(intensity: 1.0)
+    }
 }
