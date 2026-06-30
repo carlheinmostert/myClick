@@ -277,10 +277,10 @@ final class StreamGridViewTests: XCTestCase {
         XCTAssertEqual(peeked.ids, [a.id], "the double-tap added no peek")
     }
 
-    /// THE SELECT-MODE GATE on peek: with SELECT ON a single tap is the Select slice's concern (tap=select), so
-    /// the grid must NOT peek or Focus — both routing verbs are suppressed. (The Select slice wires tap=select on
-    /// its own; here we only assert this surface does not steal the tap into peek/Focus.)
-    func test_selectModeOn_singleAndDoubleTap_doNotPeekOrFocus() async throws {
+    /// THE SELECT-MODE GATE on peek/Focus: with SELECT ON a single tap now TOGGLES selection (NOT peek), and a
+    /// double-tap must NOT open Focus (locked UX — a tap there only ever drives the multi-selection). Neither verb
+    /// leaks into peek/Focus.
+    func test_selectModeOn_singleTapSelects_doubleTapDoesNotFocus() async throws {
         let click = UUID()
         let a = entry(UUID(), click: click, at: Date())
         let model = await loadedModel([a])
@@ -288,9 +288,89 @@ final class StreamGridViewTests: XCTestCase {
         let (coordinator, peeked, focused) = makeRoutingCoordinator(model)
 
         coordinator.routeSingleTap(a.id)
+        XCTAssertTrue(model.isSelected(a.id), "select mode ON: a single tap toggles selection")
+        XCTAssertTrue(peeked.ids.isEmpty, "select mode ON: a single tap must NOT peek")
         coordinator.routeDoubleTap(a.id)
-        XCTAssertTrue(peeked.ids.isEmpty, "select mode ON: a single tap must NOT peek (tap=select is the Select slice's job)")
         XCTAssertTrue(focused.ids.isEmpty, "select mode ON: a double-tap must NOT open Focus (locked UX)")
+    }
+
+    /// SELECT MODE re-host: with SELECT ON a single tap on a cell TOGGLES that photo's membership in the
+    /// multi-selection (`model.toggleSelection`) and does NOT peek — the lit border + checkmark (driven off
+    /// `model.isSelected`) flip reactively. A second tap on the same cell toggles it back off. No peek/Focus fires.
+    func test_selectModeOn_singleTap_togglesSelection_noPeek() async throws {
+        let click = UUID()
+        let now = Date()
+        let a = entry(UUID(), click: click, at: now)
+        let b = entry(UUID(), click: click, at: now.addingTimeInterval(-30))
+        let model = await loadedModel([a, b])
+        model.setSelectMode(true)
+        let (coordinator, peeked, focused) = makeRoutingCoordinator(model)
+
+        // First tap on `a` SELECTS it (toggles into the set), no peek.
+        coordinator.routeSingleTap(a.id)
+        XCTAssertTrue(model.isSelected(a.id), "select ON: a single tap selects the tapped photo")
+        XCTAssertTrue(peeked.ids.isEmpty, "select ON: a single tap does NOT peek")
+        XCTAssertTrue(focused.ids.isEmpty, "select ON: a single tap does NOT Focus")
+
+        // Tap a SECOND cell -> it joins the selection too.
+        coordinator.routeSingleTap(b.id)
+        XCTAssertEqual(model.selection, [a.id, b.id], "each select-ON tap toggles that cell into the set")
+
+        // Tap `a` AGAIN -> it toggles back OFF (still no peek).
+        coordinator.routeSingleTap(a.id)
+        XCTAssertFalse(model.isSelected(a.id), "a second tap on a selected cell toggles it back off")
+        XCTAssertEqual(model.selection, [b.id])
+        XCTAssertTrue(peeked.ids.isEmpty, "no select-ON tap ever peeks")
+    }
+
+    // MARK: Drag-to-paint — the start cell sets the sweep polarity
+
+    /// THE PAINT START-CELL POLARITY (drag-to-select re-host): the cell the drag BEGINS on sets the whole sweep's
+    /// mode via `model.paintMode(startedOn:)` — begin on an UNSELECTED cell ⇒ `.selecting`, on an already-SELECTED
+    /// cell ⇒ `.deselecting`. The coordinator's `paintStartMode` is the thin pass the live pan calls, so the SIM
+    /// verifies WHICH polarity a sweep takes from its start cell.
+    func test_paintStartCell_polarity_selectingVsDeselecting() async throws {
+        let click = UUID()
+        let now = Date()
+        let a = entry(UUID(), click: click, at: now)
+        let b = entry(UUID(), click: click, at: now.addingTimeInterval(-30))
+        let model = await loadedModel([a, b])
+        model.setSelectMode(true)
+        let (coordinator, _, _) = makeRoutingCoordinator(model)
+
+        // Begin on UNSELECTED `a` -> the sweep SELECTS.
+        XCTAssertEqual(coordinator.paintStartMode(a.id), .selecting,
+                       "a sweep that begins on an unselected cell SELECTS")
+
+        // Now select `b`; a sweep begun on it DESELECTS.
+        model.toggleSelection(b.id)
+        XCTAssertEqual(coordinator.paintStartMode(b.id), .deselecting,
+                       "a sweep that begins on an already-selected cell DESELECTS")
+
+        // Apply the selecting sweep's polarity across both cells -> both land selected (idempotent per cell).
+        let mode = coordinator.paintStartMode(a.id)
+        model.applyPaint(to: a.id, mode: mode)
+        model.applyPaint(to: b.id, mode: mode)
+        XCTAssertEqual(model.selection, [a.id, b.id], "the selecting sweep adds every crossed cell")
+    }
+
+    // MARK: Batch download — the leak-boundary arm-confirm gates the develop
+
+    /// THE LEAK BOUNDARY (develop is irreversible): the toolbar's batch Download must ARM-CONFIRM before
+    /// `model.batchDownloadSelected()` develops. The pill routes the tile through `ActionGate.tap` keyed by
+    /// `streamBatchDownloadID`, sharing the one-arm state: the FIRST tap ARMS (no develop), the SECOND tap on the
+    /// armed tile FIRES. No single tap may mass-develop. This pins that two-tap contract on the shared gate the
+    /// batch tile drives `model.batchDownloadSelected()` through.
+    func test_batchDownload_requiresArmConfirm_beforeDevelop() {
+        // First tap on the idle (enabled) batch tile -> ARM only, never fire (no develop yet).
+        XCTAssertEqual(ActionGate.tap(isArmed: false, isEnabled: true), .arm,
+                       "the first tap on the batch Download tile ARMS — it does NOT develop")
+        // Second tap on the now-armed tile -> FIRE (the develop runs here, behind the confirm).
+        XCTAssertEqual(ActionGate.tap(isArmed: true, isEnabled: true), .fire,
+                       "a second tap on the armed tile fires the batch develop (the confirmed leak boundary)")
+        // A disabled tile (no photos picked) is inert — no arm, no develop.
+        XCTAssertEqual(ActionGate.tap(isArmed: false, isEnabled: false), .ignore,
+                       "an empty selection leaves the batch tile inert — no develop path without a pick + confirm")
     }
 
     // MARK: Pinch gate — spread past the Feed floor crosses into Focus

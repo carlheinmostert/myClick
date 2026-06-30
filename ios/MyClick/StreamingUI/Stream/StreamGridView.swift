@@ -117,6 +117,22 @@ struct StreamGridView: UIViewRepresentable {
         collectionView.addGestureRecognizer(singleTap)
         context.coordinator.heartTap = singleTap
 
+        // DRAG-TO-PAINT (select-mode multi-select sweep). A `UIPanGestureRecognizer` gated to BEGIN only when
+        // `model.selectMode` (the delegate's `gestureRecognizerShouldBegin`), so OUTSIDE select mode it never
+        // engages and the collection view's own scroll pan owns vertical drags exactly as today. INSIDE select
+        // mode, a drag that begins on a cell paints rather than scrolls: the delegate makes this paint pan and the
+        // scroll pan MUTUALLY EXCLUSIVE (not simultaneous), and because our paint pan's `shouldBegin` fires for a
+        // drag started on a cell it claims the gesture, starving the scroll for that drag — the inverse of the
+        // SwiftUI `.simultaneousGesture` starvation. The pinch stays simultaneous with both (you can still zoom).
+        // Edge AUTO-SCROLL inside the sweep is driven explicitly via `setContentOffset` (the model's own scroll),
+        // reusing `StreamPaintGeometry`'s velocity ramp.
+        let paintPan = UIPanGestureRecognizer(target: context.coordinator,
+                                              action: #selector(Coordinator.handlePaintPan(_:)))
+        paintPan.delegate = context.coordinator
+        paintPan.maximumNumberOfTouches = 1
+        collectionView.addGestureRecognizer(paintPan)
+        context.coordinator.paintPan = paintPan
+
         // First snapshot from the current zoom + visible set, non-animated (nothing to diff on the first mount).
         context.coordinator.rebuildSnapshot(animatingDifferences: false)
         return collectionView
@@ -146,6 +162,13 @@ struct StreamGridView: UIViewRepresentable {
         // snapshot apply's async completion lands — closing the last stale-shape straggler that survived the
         // single post-apply reconfigure (a cell still mid-move-animation when that completion ran).
         context.coordinator.refreshVisibleCellShapesIfZoneChanged()
+    }
+
+    /// Tear down any live paint auto-scroll timer when SwiftUI removes the representable (the Stream surface left,
+    /// or the flag flipped off mid-sweep), so a repeating timer can't outlive the view. The coordinator's
+    /// `endPaintSweep` is idempotent (a no-op if no sweep was running).
+    static func dismantleUIView(_ uiView: UICollectionView, coordinator: Coordinator) {
+        coordinator.endPaintSweep()
     }
 
     // MARK: - Coordinator — owns the diffable data source + the delegate / prefetch / pinch hooks
@@ -688,12 +711,12 @@ struct StreamGridView: UIViewRepresentable {
         weak var heartTap: UITapGestureRecognizer?
 
         /// SINGLE TAP on a cell. SELECT OFF -> PEEK that photo (raise the existing `StreamPeekOverlay` via the
-        /// `onPeek` closure — the SAME overlay the eager grid uses); it does NOT select. SELECT ON -> the tap is
-        /// the Select slice's concern (it wires tap=select), so we DON'T peek/Focus — gated on `!model.selectMode`.
-        /// A tap in a gap (no cell under the point) is ignored. The `require(toFail:)` on the double-tap means this
-        /// only fires once the system has ruled out a second tap, so a double-tap never first flashes a peek.
+        /// `onPeek` closure — the SAME overlay the eager grid uses); it does NOT select. SELECT ON -> TOGGLE that
+        /// photo's membership in the multi-selection (`model.toggleSelection`) — NOT peek; the cell's lit border +
+        /// checkmark (already driven off `model.isSelected`) flips reactively. A tap in a gap (no cell under the
+        /// point) is ignored. The `require(toFail:)` on the double-tap means this only fires once the system has
+        /// ruled out a second tap, so a double-tap never first flashes a peek/select.
         @objc func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
-            guard !model.selectMode else { return }   // select mode: tap=select (the Select slice owns it), never peek
             guard let id = cellID(under: recognizer) else { return }
             routeSingleTap(id)
         }
@@ -708,12 +731,15 @@ struct StreamGridView: UIViewRepresentable {
             routeDoubleTap(id)
         }
 
-        /// PURE single-tap routing (unit-tested): in select mode a single tap is NOT a peek (the Select slice wires
-        /// tap=select), so it is a no-op here; otherwise it PEEKS the id through `onPeek`. Split from the recognizer
-        /// so the gate (select-mode-off) is testable without a live `UITapGestureRecognizer` + hit-test.
+        /// PURE single-tap routing (unit-tested): SELECT ON -> TOGGLE the id in the multi-selection
+        /// (`model.toggleSelection`, NOT peek); SELECT OFF -> PEEK the id through `onPeek`. Split from the recognizer
+        /// so the select-vs-peek branch is testable without a live `UITapGestureRecognizer` + hit-test.
         func routeSingleTap(_ id: BlobID) {
-            guard !model.selectMode else { return }
-            onPeek(id)
+            if model.selectMode {
+                model.toggleSelection(id)
+            } else {
+                onPeek(id)
+            }
         }
 
         /// PURE double-tap routing (unit-tested): suppressed in select mode (locked UX), else falls into Focus on
@@ -732,15 +758,207 @@ struct StreamGridView: UIViewRepresentable {
             return blobID(at: indexPath)
         }
 
+        // MARK: Drag-to-paint (the select-mode multi-select sweep)
+
+        /// The paint pan — held so the delegate (`gestureRecognizerShouldBegin` + the scroll arbitration) can
+        /// identify it. Installed in `makeUIView`; only ever begins while `model.selectMode`.
+        weak var paintPan: UIPanGestureRecognizer?
+
+        /// The polarity of the IN-PROGRESS paint sweep, sampled ONCE from the cell the drag began on (nil ⇒ no
+        /// sweep this gesture). Mirrors `StreamView`'s `paintMode` state. The START cell sets it via
+        /// `model.paintMode(startedOn:)` — begin on UNSELECTED ⇒ `.selecting`, on SELECTED ⇒ `.deselecting`.
+        private var paintMode: StreamViewModel.PaintMode?
+
+        /// The last cell the paint sweep applied to — so we don't re-apply (and re-haptic) the same cell on every
+        /// move tick or every auto-scroll tick. `applyPaint` is idempotent too, but this keeps the haptic to one
+        /// buzz per newly-crossed cell. nil ⇒ no cell painted yet this gesture.
+        private var lastPaintedID: BlobID?
+
+        /// The last finger location (in the collection view's own space) the sweep saw — held so the edge
+        /// auto-scroll can RE-PAINT under a finger that is parked in an edge band while the content scrolls beneath
+        /// it (the DragGesture only fires on MOVE, but auto-scroll must paint the rows that slide under a still
+        /// finger). nil ⇒ no sweep finger down this gesture.
+        private var lastPaintLocation: CGPoint?
+
+        /// The repeating auto-scroll driver, live only while the painting finger sits in a top/bottom edge band.
+        /// Each tick nudges the collection view's `contentOffset` by the live per-tick delta and re-paints the cell
+        /// that arrived under the parked finger. Torn down on gesture end / view disappear.
+        private var autoScrollTimer: Timer?
+
+        /// The signed auto-scroll velocity (POINTS per second) the live timer applies: <0 scrolls toward the
+        /// TOP/newest, >0 toward the BOTTOM/oldest, 0 ⇒ no auto-scroll this frame. Derived each move tick from the
+        /// finger's depth into the edge band via `StreamPaintGeometry`'s ramp (the SAME tunables the eager grid
+        /// uses), then scaled from the fraction-velocity into the collection view's scrollable point range.
+        private var autoScrollVelocity: CGFloat = 0
+
+        /// TEST HOOK — the COUNT of cells the LAST sweep actually painted (a real membership change). Unit tests
+        /// read it to assert the start-cell polarity drives select-vs-deselect across the crossed cells.
+        /// Production never reads it.
+        private(set) var lastPaintedCount: Int = 0
+
+        /// THE PAINT HANDLER. INERT outside select mode (the recognizer never begins there — see
+        /// `gestureRecognizerShouldBegin`). On `.began` it samples the sweep polarity from the START cell via
+        /// `model.paintMode(startedOn:)` and paints it; on each `.changed` it hit-tests the cell under the finger
+        /// (the collection view's OWN `indexPathForItem(at:)` — cleaner than the eager grid's `CellFrameKey`
+        /// preference map), paints it idempotently via `model.applyPaint(to:mode:)`, and updates the edge
+        /// auto-scroll from the finger's depth into a band; on `.ended` it tears the auto-scroll down.
+        @objc func handlePaintPan(_ recognizer: UIPanGestureRecognizer) {
+            guard let cv = collectionView else { return }
+            switch recognizer.state {
+            case .began:
+                let location = recognizer.location(in: cv)
+                lastPaintLocation = location
+                lastPaintedCount = 0
+                guard model.selectMode, let startID = cellID(under: location) else { return }
+                let mode = model.paintMode(startedOn: startID)
+                paintMode = mode
+                if model.applyPaint(to: startID, mode: mode) {
+                    lastPaintedID = startID
+                    lastPaintedCount += 1
+                    Haptics.tap()
+                }
+            case .changed:
+                let location = recognizer.location(in: cv)
+                lastPaintLocation = location
+                if let mode = paintMode, let id = cellID(under: location), id != lastPaintedID {
+                    lastPaintedID = id
+                    if model.applyPaint(to: id, mode: mode) {
+                        lastPaintedCount += 1
+                        Haptics.tap()
+                    }
+                }
+                recomputeAutoScroll(fingerY: location.y)
+            case .ended, .cancelled, .failed:
+                endPaintSweep()
+            default:
+                break
+            }
+        }
+
+        /// PURE start-cell polarity routing (unit-tested): sample the sweep mode from the cell the drag began on.
+        /// Begin on an UNSELECTED cell ⇒ `.selecting`, on an already-SELECTED cell ⇒ `.deselecting`. A thin pass
+        /// through `model.paintMode`, kept here so the start-cell rule is exercised on this surface without a live
+        /// recognizer + hit-test.
+        func paintStartMode(_ id: BlobID) -> StreamViewModel.PaintMode { model.paintMode(startedOn: id) }
+
+        /// The blob id of the cell under a point in the collection view's coordinate space (the paint hit-test),
+        /// or nil for a point in a gap / off any cell. Uses the collection view's OWN `indexPathForItem(at:)` —
+        /// the cleaner hit-test the design calls for (no `CellFrameKey` preference map).
+        private func cellID(under point: CGPoint) -> BlobID? {
+            guard let cv = collectionView, let indexPath = cv.indexPathForItem(at: point) else { return nil }
+            return blobID(at: indexPath)
+        }
+
+        /// End the paint sweep — tear down the auto-scroll timer + clear the sweep state so no paint state survives
+        /// past the gesture (or a view disappear). Idempotent (a no-op if no sweep ran).
+        func endPaintSweep() {
+            stopAutoScroll()
+            paintMode = nil
+            lastPaintedID = nil
+            lastPaintLocation = nil
+        }
+
+        // MARK: Edge auto-scroll — continue the sweep past a screenful
+
+        /// Recompute the edge auto-scroll velocity from the finger's depth into the top/bottom band and start/stop
+        /// the timer. Reuses `StreamPaintGeometry.autoScrollVelocity` (the SAME ramp + tunables the eager grid
+        /// uses) for a signed FRACTION-per-second, then scales it into POINTS-per-second against the collection
+        /// view's scrollable range so the band depth → speed feel matches. Outside both bands the velocity is 0 and
+        /// the timer stops.
+        private func recomputeAutoScroll(fingerY: CGFloat) {
+            guard let cv = collectionView else { stopAutoScroll(); return }
+            let viewport = cv.bounds.height
+            let fraction = StreamPaintGeometry.autoScrollVelocity(
+                fingerY: fingerY, viewportHeight: viewport,
+                edgeZone: StreamView.PaintTuning.edgeZoneHeight,
+                maxPerSecond: StreamView.PaintTuning.autoScrollMaxFractionPerSecond,
+                rampExponent: StreamView.PaintTuning.autoScrollRampExponent)
+            // Map the fraction velocity (per second) onto the scrollable POINT range. The eager grid's fraction
+            // drives a `scrollFraction` 0...1 over the whole content; here the equivalent is the scrollable height
+            // (contentSize - viewport + insets), so an identical fraction yields a proportional point speed.
+            let scrollable = max(0, cv.contentSize.height - viewport
+                                 + cv.adjustedContentInset.top + cv.adjustedContentInset.bottom)
+            autoScrollVelocity = fraction * scrollable
+            if autoScrollVelocity == 0 { stopAutoScroll() } else { startAutoScroll() }
+        }
+
+        /// Start (or keep alive) the repeating auto-scroll timer. Each tick nudges `contentOffset` by the live
+        /// per-tick delta (velocity × tick), clamped to the scrollable range, then re-paints the cell that arrived
+        /// under the parked finger (the sweep must paint rows that slide under a STILL finger).
+        private func startAutoScroll() {
+            guard autoScrollTimer == nil else { return }
+            autoScrollTimer = Timer.scheduledTimer(
+                withTimeInterval: StreamView.PaintTuning.autoScrollTick, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.autoScrollTick() }
+            }
+        }
+
+        /// One auto-scroll tick — advance the offset and re-paint under the parked finger. The `contentOffset` is
+        /// clamped to the scrollable range so we can't over-scroll past either end (the velocity then idles there).
+        private func autoScrollTick() {
+            guard let cv = collectionView, autoScrollVelocity != 0 else { return }
+            let delta = autoScrollVelocity * CGFloat(StreamView.PaintTuning.autoScrollTick)
+            let minY = -cv.adjustedContentInset.top
+            let maxY = max(minY, cv.contentSize.height - cv.bounds.height + cv.adjustedContentInset.bottom)
+            let newY = min(maxY, max(minY, cv.contentOffset.y + delta))
+            guard newY != cv.contentOffset.y else { return }
+            cv.setContentOffset(CGPoint(x: cv.contentOffset.x, y: newY), animated: false)
+            repaintUnderParkedFinger()
+        }
+
+        /// RE-PAINT under a STATIONARY finger after an auto-scroll tick moved the content. The pan only fires on
+        /// MOVE, but auto-scroll's whole point is to reach beyond a screenful with the finger PARKED at the edge.
+        /// As the content scrolls, a new cell slides under the still finger; we re-hit-test the LAST finger
+        /// location (in the collection view's space, which the moved content now maps to a new cell) and paint it.
+        /// `lastPaintedID` guards re-painting the same cell, so a finger dwelling over one cell stays a no-op.
+        private func repaintUnderParkedFinger() {
+            guard model.selectMode, let mode = paintMode, let location = lastPaintLocation else { return }
+            guard let id = cellID(under: location), id != lastPaintedID else { return }
+            lastPaintedID = id
+            if model.applyPaint(to: id, mode: mode) {
+                lastPaintedCount += 1
+                Haptics.tap()
+            }
+        }
+
+        /// Tear down the auto-scroll timer + zero the velocity (the finger left the band, or the sweep ended).
+        private func stopAutoScroll() {
+            autoScrollTimer?.invalidate()
+            autoScrollTimer = nil
+            autoScrollVelocity = 0
+        }
+
         // MARK: UIGestureRecognizerDelegate — let zoom + scroll coexist, keep the heart its own tap
 
         /// Let the pinch run SIMULTANEOUSLY with the collection view's own scroll pan (and any other recognizer),
         /// so zoom + scroll coexist — the eager path's `.simultaneousGesture` posture, now in UIKit. Without this
         /// the scroll pan would win arbitration and STARVE the pinch (the exact starvation the eager path's
         /// `.simultaneousGesture` was added to dodge).
+        ///
+        /// THE ONE EXCEPTION — the PAINT pan vs the SCROLL pan must be MUTUALLY EXCLUSIVE (return false), so in
+        /// select mode a paint drag that began on a cell OWNS that gesture and STARVES the scroll (a paint sweep
+        /// paints rather than scrolls — the locked rule). The paint pan stays simultaneous with the PINCH (you can
+        /// zoom mid-sweep), and outside select mode the paint pan never begins (`gestureRecognizerShouldBegin`), so
+        /// the scroll pan owns vertical drags exactly as today.
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-            true
+            let scrollPan = collectionView?.panGestureRecognizer
+            if let paintPan,
+               (gestureRecognizer === paintPan && other === scrollPan) ||
+               (gestureRecognizer === scrollPan && other === paintPan) {
+                return false   // paint vs scroll: exclusive — a paint sweep starves the scroll (locked rule)
+            }
+            return true
+        }
+
+        /// GATE the PAINT pan to BEGIN only while `model.selectMode` AND the drag began on a cell (not a gap). A
+        /// `false` here lets the gesture fail so the collection view's own scroll pan owns the drag — which is the
+        /// whole flag-OFF / select-OFF behaviour (the paint pan is simply never recognised there). Every OTHER
+        /// recognizer (tap, double-tap, pinch, the scroll pan) returns the default `true`.
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard gestureRecognizer === paintPan else { return true }
+            guard model.selectMode, let cv = collectionView else { return false }
+            return cv.indexPathForItem(at: gestureRecognizer.location(in: cv)) != nil
         }
 
         /// Keep the per-cell HEART its OWN tap. The heart is a SwiftUI `Button` hosted inside the cell's
