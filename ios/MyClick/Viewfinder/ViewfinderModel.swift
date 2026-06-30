@@ -57,9 +57,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
     @Published var shutterFlash: Int = 0
     @Published var lastCaptureMs: Int?
     /// Counter-rotation applied to the chrome GLYPHS so they stay upright when the phone is turned.
-    /// The app UI is LOCKED to portrait (the chrome never rotates as a layout, Apple-Camera style), so
-    /// the system won't rotate the glyphs for us — we drive this angle from the physical device
-    /// orientation instead. Updated on the main thread from `UIDevice.orientationDidChangeNotification`.
+    /// The chrome positions stay STABLE across rotation (Apple-Camera "controls don't jump around" feel) —
+    /// the bottom bar is gravity-bottom in both orientations and the floating chips hold their anchors — so
+    /// we counter-rotate each directional glyph by this angle, driven from the physical device orientation,
+    /// to keep the ICON reading upright in landscape without moving it. Updated on the main thread from
+    /// `UIDevice.orientationDidChangeNotification`. (Text LABELS are left un-rotated by design, build-56.)
     @Published var glyphRotation: Angle = .zero
     /// THE DEVICE-TRUE SCREEN SIZE + SAFE AREA, mirrored here from `ViewfinderView`'s root capture (issue #153
     /// item 22). `ViewfinderView` measures these at its own root (a nested reader at overlay depth reports an
@@ -706,9 +708,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
     // MARK: Device-orientation -> glyph counter-rotation
     //
-    // The UI is locked to portrait, so the chrome layout is frozen (Apple-Camera "controls don't jump
-    // around" feel) and the system never rotates the glyphs. We watch the physical device orientation
-    // and counter-rotate the glyphs ourselves so icons/labels stay upright as the phone is turned.
+    // The chrome KEEPS ITS POSITIONS across rotation (Apple-Camera "controls don't jump around" feel —
+    // the shutter holds a stable gravity-bottom anchor, the floating chips hold theirs). We watch the
+    // physical device orientation and counter-rotate the directional glyphs ourselves so icons stay
+    // upright as the phone is turned, without reflowing the layout. (Text labels are left upright as-is.)
 
     private var orientationObserver: NSObjectProtocol?
 
@@ -716,7 +719,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// change for the landscape sign. TUNABLE: the landscape signs below are starting values — verify in
     /// the simulator and flip the sign here if a glyph rotates the wrong way. `.faceUp`/`.faceDown`/
     /// `.unknown`/`.portraitUpsideDown` return nil so the caller KEEPS the previous angle (no flip-flop
-    /// when the phone is laid flat, and we don't honour upside-down since the UI is portrait-locked).
+    /// when the phone is laid flat, and upside-down is not a supported interface orientation —
+    /// `UISupportedInterfaceOrientations` is Portrait + LandscapeLeft + LandscapeRight, NOT
+    /// PortraitUpsideDown — so there is no upright angle to honour for it). The two landscapes ARE
+    /// honoured: with the landscape-adaptive preview the chrome glyphs counter-rotate here to read upright.
     static func glyphAngle(for orientation: UIDeviceOrientation) -> Angle? {
         switch orientation {
         case .portrait:       return .degrees(0)
