@@ -146,7 +146,12 @@ struct StreamView: View {
             // (`value / lastMagnification`); the model maps it onto the scale and auto-selects the ladder rung.
             // On lift-off the scale settles onto the nearest friendly rung (a gentle animated snap) so the feed
             // never rests between two units. Smooth, not jumpy.
-            .gesture(
+            // SIMULTANEOUS (pinch starvation fix) — attach the two-finger pinch as a `.simultaneousGesture` rather
+            // than a plain `.gesture`. A plain `.gesture` is the lowest-priority modifier, so the feed's inner
+            // `ScrollView` wins gesture arbitration and STARVES the pinch — `applyPinch` never fires. As a
+            // simultaneous gesture the two-finger pinch runs ALONGSIDE the one-finger scroll instead of losing to
+            // it, so zoom and scroll coexist. Spine-thumb drag and pull-to-refresh are unaffected.
+            .simultaneousGesture(
                 MagnificationGesture()
                     .onChanged { value in
                         let factor = lastMagnification > 0 ? value / lastMagnification : 1
