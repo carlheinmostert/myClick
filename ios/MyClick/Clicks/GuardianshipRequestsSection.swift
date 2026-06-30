@@ -79,9 +79,10 @@ struct GuardianshipRequestsSection: View {
             }
         } header: {
             Text("Co-guardian requests")
+                .onFrostedBackdrop(.header)
         } footer: {
             Text("Someone asked to co-guardian one of your children. Accepting shares that one record with them — no second copy is made. Only you can see this, and the server can't read any of it.")
-                .font(.caption)
+                .onFrostedBackdrop()
         }
     }
 
