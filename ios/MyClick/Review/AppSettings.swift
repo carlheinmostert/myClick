@@ -215,8 +215,9 @@ final class AppSettings: ObservableObject {
     #endif
 
     /// Developer-only: swap the Stream's FEED-LEVEL render to the new `UICollectionView`-backed `StreamGridView`
-    /// (Stream grid rebuild, Slice 0). Default OFF — with it off the Stream renders the existing eager grid,
-    /// behaving exactly as the wave ships today. UserDefaults-backed (survives relaunch) and `@Published` so the
+    /// (Stream grid rebuild). Default ON — the Stream renders the new UICollectionView-backed grid; toggle OFF to
+    /// fall back to the legacy eager grid (kept as a one-flip safety net pending device sign-off of the matrix
+    /// backdrop + re-hosted spine). UserDefaults-backed (survives relaunch) and `@Published` so the
     /// Settings toggle binds to it; `StreamView` seeds its own model-side mirror from the SAME stored key so the
     /// render path picks up the flip on the next Stream open. The `didSet` writes through the static helper so
     /// the construction-free reader (`storedStreamUseCollectionViewGrid`) the view seeds from stays in step. A
@@ -239,7 +240,7 @@ final class AppSettings: ObservableObject {
         self.showCameraDiagnostic = defaults.bool(forKey: Self.cameraDiagnosticKey) // absent key -> false
         self.showPeakMemory = defaults.bool(forKey: Self.showPeakMemoryKey) // absent key -> false
         self.showOrientationDiagnostics = defaults.bool(forKey: Self.orientationDiagnosticsKey) // absent key -> false
-        self.streamUseCollectionViewGrid = defaults.bool(forKey: Self.streamUseCollectionViewGridKey) // absent key -> false (eager grid)
+        self.streamUseCollectionViewGrid = (defaults.object(forKey: Self.streamUseCollectionViewGridKey) as? Bool) ?? true // absent key -> true (new UICollectionView grid is the default; toggle OFF for the legacy eager grid)
         // Absent / un-decodable key -> an empty map; `pillRest(for:)` then falls back to the per-surface
         // default, so a first run shows the pill at its sensible resting edge rather than at (0,0).
         if let data = defaults.data(forKey: Self.pillRestsKey),
@@ -454,13 +455,13 @@ final class AppSettings: ObservableObject {
     }
 
     /// The DEV flag that swaps the Stream's FEED-LEVEL render from the existing eager `LazyVStack` of big-photo
-    /// rows to the new `UICollectionView`-backed `StreamGridView` (Stream grid rebuild, Slice 0). Absent ⇒ false
-    /// — the eager path is the default, so a fresh install (and every public build) behaves exactly as the wave
-    /// ships today. Surfaced ONLY in Settings > Developer (`#if MYCLICK_DEVELOPER`); a pure on-device render
+    /// rows to the new `UICollectionView`-backed `StreamGridView` (Stream grid rebuild). Absent ⇒ true
+    /// — the new grid is the default; a fresh install gets the recycling grid across the whole zoom range, and the
+    /// toggle flips back to the legacy eager grid. Surfaced ONLY in Settings > Developer (`#if MYCLICK_DEVELOPER`); a pure on-device render
     /// choice — never a server seam, never a protocol value, no migration. Read construction-free (like the
     /// other Stream display dials) so `StreamView`, which is handed no `AppSettings`, can seed its model mirror.
     static func storedStreamUseCollectionViewGrid(defaults: UserDefaults = .standard) -> Bool {
-        defaults.bool(forKey: streamUseCollectionViewGridKey)
+        (defaults.object(forKey: streamUseCollectionViewGridKey) as? Bool) ?? true
     }
     static func storeStreamUseCollectionViewGrid(_ on: Bool, defaults: UserDefaults = .standard) {
         defaults.set(on, forKey: streamUseCollectionViewGridKey)
