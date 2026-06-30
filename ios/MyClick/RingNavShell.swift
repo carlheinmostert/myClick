@@ -540,7 +540,7 @@ struct RingNavShell: View {
 // no longer mounted.
 //
 // CONTENTS:
-//   - TOP lobe: an SF Symbol for the DESTINATION surface (camera = "camera", stream = "square.stack",
+//   - TOP lobe: an SF Symbol for the DESTINATION surface (camera = "camera", stream = "wave.3.up",
 //     light table = "rectangle.stack"). The icon says WHERE the handle takes you.
 //   - BOTTOM lobe: a notification COUNT, ALWAYS shown (default "0"), muted white when 0, RED NUMERAL when >= 1
 //     (a red numeral only — NOT a red background fill).
@@ -573,7 +573,7 @@ struct PeanutHandle: View {
         var symbol: String {
             switch self {
             case .camera:     return "camera"
-            case .stream:     return "square.stack"
+            case .stream:     return "wave.3.up"
             case .lightTable: return "rectangle.stack"
             }
         }

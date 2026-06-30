@@ -267,7 +267,7 @@ struct ToggleSpec: Equatable {
     /// The Light Table "Manual obscure" toggle (default OFF). ON makes a tap-on-photo drop a manual mask.
     static let manualObscure = ToggleSpec(
         id: "manualObscure",
-        name: "Blur",                    // renamed from "Manual obscure" (AH18) — it's the verb, instantly clear
+        name: "Face blur",               // renamed from "Blur" (#20) — pairs with "Face markers" below
         onGlyph: "hand.draw.fill",
         offGlyph: "hand.draw",
         onMeaning: "Tap a photo to place a blur",   // the transient pop-up shown on toggle (AH17)
@@ -278,7 +278,7 @@ struct ToggleSpec: Equatable {
     /// FOOTPRINT), retiring the card's old `viewfinder` glyph so the HUD and the card finally agree (item 8).
     static let markers = ToggleSpec(
         id: "markers",
-        name: "Face Markers",                 // renamed from "Markers" (item G) — these are the recognised-face boxes
+        name: "Face markers",                 // sentence case (#20) — these are the recognised-face boxes
         onGlyph: "rectangle.dashed",          // ON: footprint shown (the "filled"/active variant for this pair)
         offGlyph: "rectangle.slash",          // OFF: footprint hidden
         onMeaning: "Tap a face to fix who it is",   // the transient pop-up shown on toggle (AH17)

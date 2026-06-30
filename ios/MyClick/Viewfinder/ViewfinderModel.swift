@@ -131,8 +131,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// frame is still on the table, hanging on the drying line, until Develop prints it).
     ///
     /// @MainActor: reads the @MainActor-isolated `LightTableSession.onTableCount` and the @Published
-    /// `processingCount`. The only reader is the SwiftUI viewfinder pill (`reviewCount`), which is on the
-    /// main actor, so the isolation costs nothing at the call site.
+    /// `processingCount`. The readers are on the main actor — the Light Table's own `/ total` and RingNavShell's
+    /// right-edge PeanutHandle count (#12, which replaced the old viewfinder drill-IN handle badge) — so the
+    /// isolation costs nothing at the call site.
     @MainActor var onTableCount: Int { (lightTable?.onTableCount ?? 0) + processingCount }
     /// The burst-memory backpressure gate (rapid-fire capture crash fix). Bounds how many captures may hold
     /// a full-res un-obscured original in the ACTIVE heavy pipeline (detect -> segment -> composite) at once.

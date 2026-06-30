@@ -26,20 +26,20 @@
 //     the mic is card-only so there are no bar toggles, and there is no undo) NO divider is drawn, so the bar
 //     reads cleanly as `[ in-handle ] [ tool button ] [ grip ]`. The nav cluster is on the RIGHT of the divider,
 //     so it never forces a divider on its own.
-//   - NAV CLUSTER (right zone, leading — the drill in/out, this wave): ONE handle plus, on the Light Table, a
-//     depth breadcrumb. On the VIEWFINDER it is the drill-IN handle (the obscured last-shot thumbnail + an
-//     INLINE photo count + a determinate processing ring); a tap opens the Light Table. It only appears when
-//     there is something to review. On the Light Table it is the drill-OUT handle (a depth-reading glyph — a
-//     POWER mark at the strip, where pressing out LEAVES the table; a back chevron deeper in, where it steps
-//     back a rung — plus a four-dot depth breadcrumb): one press steps back a rung (zoom -> fit -> strip ->
-//     camera), a long-press jumps straight to the camera. This replaces the three old scattered back affordances
-//     (the strip power icon, the loupe xmark, the loupe zoom-out) with one consistent button — the gestures
-//     (double-tap, pinch, tap-a-print) stay as the fast path. The breadcrumb stays attached to the out-handle
-//     and rides with it into the right cluster. NAVIGATION is bar-only: the in/out handles are never duplicated
-//     into the card.
+//   - NAV CLUSTER (right zone, leading — the drill-out, this wave): on the LIGHT TABLE, the drill-OUT handle
+//     plus a depth breadcrumb. (The viewfinder drill-IN handle was REMOVED in #12 — the Light Table entry +
+//     count now live solely on RingNavShell's right-edge PeanutHandle, so the viewfinder bar carries no nav
+//     cluster.) The drill-OUT handle is a depth-reading glyph — a POWER mark at the strip, where pressing out
+//     LEAVES the table; a back chevron deeper in, where it steps back a rung — plus a four-dot depth breadcrumb:
+//     one press steps back a rung (zoom -> fit -> strip -> camera), a long-press jumps straight to the camera.
+//     This replaces the three old scattered back affordances (the strip power icon, the loupe xmark, the loupe
+//     zoom-out) with one consistent button — the gestures (double-tap, pinch, tap-a-print) stay as the fast path.
+//     The breadcrumb stays attached to the out-handle and rides with it into the right cluster. NAVIGATION is
+//     bar-only: the out-handle is never duplicated into the card.
 //   - TOOL BUTTON (right zone, trailing): the sliders glyph — a TAP opens the TOOL CARD (the "teacher": the same
-//     labelled toggles WITH descriptions, plus the gated Keep-all / Develop / Shred-all / Undo actions). The bar
-//     is the shortcut; the card is the instructive long form. Not redundancy. A DRAG starting on the tool button
+//     labelled toggles WITH descriptions, plus the gated Shred-all / Undo / Import actions — Keep all + Develop
+//     were removed in #20). The bar is the shortcut; the card is the instructive long form. Not redundancy. A
+//     DRAG starting on the tool button
 //     MOVES the bar (same free-float reposition as the grip, AH24): the shared `dragGesture` rides the button
 //     via `.highPriorityGesture`, so a stationary tap falls through to the open-card action while a finger past
 //     the threshold repositions the bar.
@@ -88,16 +88,6 @@ struct FloatingToolPill: View {
     /// bottom padding so its bottom row lands on the visible bottom. Only the card moves — the bar stays put.
     var cardBottomInset: CGFloat = 0
 
-    /// THE DRILL-IN HANDLE state (viewfinder leading slot, part 2). nil on every Light Table surface (those
-    /// drill OUT, not in). When present the bar's leading slot becomes the Light-Table entry handle — the
-    /// obscured last-introduced thumbnail, an INLINE photo count, and a determinate processing ring — and a tap
-    /// runs `onOpen` (the same warm-up cross-dissolve the old corner reviewPill triggered). On the viewfinder
-    /// the handle is ALWAYS visible (#329): it sets `alwaysVisible`, so the Light Table icon is discoverable
-    /// even with an empty table (the default Light Table glyph, no count), and previews state at a glance once
-    /// photos arrive (count + last-photo thumbnail). A caller that does NOT opt into `alwaysVisible` keeps the
-    /// old behaviour — the slot is empty until there is something to review.
-    var inHandle: InHandle? = nil
-
     /// THE STREAM SURFACE'S CONSOLIDATED CHROME (§15.2 / #494). nil on every camera / Light Table mount — when
     /// nil this pill behaves EXACTLY as before (the toggle/action/nav path below). When NON-nil, the pill renders
     /// the Stream's controls instead — a compact bar (Inbound|Outbound direction + the tool button) plus a
@@ -125,34 +115,6 @@ struct FloatingToolPill: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    /// THE DRILL-IN HANDLE inputs (part 2) — the viewfinder's Light-Table entry, formerly the bottom-right
-    /// corner reviewPill. Carries everything the handle paints + the open action, so the host hands one value.
-    struct InHandle {
-        /// The obscured last-shot thumbnail (NEVER the raw original), or nil until the first capture resolves.
-        let thumbnail: CGImage?
-        /// The SHARED on-table total (persistent pocket + still-processing placeholders) — the inline count.
-        let count: Int
-        /// The done-fraction of the current processing batch (0…1); the determinate ring fills to this.
-        let processingFraction: Double
-        /// Whether a batch is processing right now (drives whether the ring is drawn at all).
-        let isProcessing: Bool
-        /// Open the Light Table (the warm-up cross-dissolve). Run on a tap of the handle.
-        let onOpen: () -> Void
-        /// ALWAYS PAINT the handle, even with an empty table (#329). The Light Table icon is a first-class,
-        /// always-discoverable affordance on the viewfinder: present before any photo exists so the entry point
-        /// (and the import / empty-state CTAs behind it) is always one tap away, and a glance reads the table's
-        /// state at a glance once photos arrive (count + last-photo thumbnail). When true the handle always
-        /// paints — empty it shows the neutral Light Table glyph (the `rectangle.stack` disc, no count badge);
-        /// non-empty it shows the last-introduced obscured thumbnail + the on-table count. Default false
-        /// preserves the old "no stray entry handle when there's nothing to review" behaviour for any caller
-        /// that doesn't opt in (e.g. a future surface that should hide the handle when idle).
-        var alwaysVisible: Bool = false
-        /// The handle paints when it is set ALWAYS-VISIBLE (#329 — the viewfinder case), OR when there is
-        /// SOMETHING to review (a worn thumbnail, an on-table count, or a batch still processing). Otherwise the
-        /// leading slot is empty (no stray entry handle).
-        var hasContent: Bool { alwaysVisible || thumbnail != nil || count > 0 || isProcessing }
-    }
-
     /// THE DRILL-OUT HANDLE inputs (part 3) — the single consistent back button on the Light Table surfaces.
     struct OutHandle {
         /// The current drill depth (drives the four-dot breadcrumb fill).
@@ -175,7 +137,6 @@ struct FloatingToolPill: View {
     private let hPad: CGFloat = 10
     private let dropMargin: CGFloat = 4    // small, so the bar can sit nearly flush to any screen edge (AH3)
     // NAV CLUSTER + UNDO CHIP feel (this wave — first pass, tunable on device).
-    private let inHandleSize: CGFloat = 36   // the viewfinder drill-IN handle (thumbnail disc) — chip-sized
     private let outHandleSize: CGFloat = 34   // the Light Table drill-OUT handle (power at the strip, chevron deeper)
     private let breadcrumbDot: CGFloat = 5    // one depth-breadcrumb dot
     private let breadcrumbGap: CGFloat = 4    // spacing between breadcrumb dots
@@ -205,12 +166,12 @@ struct FloatingToolPill: View {
     /// The CURRENT device orientation, derived purely from the device-true `safeFrame` shape.
     private var orientation: PillOrientation { PillOrientation.from(safeFrame: safeFrame) }
 
-    /// Whether the bar shows a leading NAV cluster right now (part 2 / 3): a viewfinder in-handle WITH content,
-    /// or a Light Table out-handle. Drives the render gate (an otherwise-empty bar may still need to mount for
-    /// the nav) and the bar width math (`barSize`).
-    private var showsInHandle: Bool { (inHandle?.hasContent ?? false) }
+    /// Whether the bar shows a leading NAV cluster right now (part 3): a Light Table out-handle. The viewfinder
+    /// drill-IN handle was removed (#12) — the Light Table entry + count now live solely on RingNavShell's
+    /// right-edge PeanutHandle — so the only nav cluster left is the Light Table's drill-OUT handle. Drives the
+    /// render gate (an otherwise-empty bar may still need to mount for the nav) and the bar width math (`barSize`).
     private var showsOutHandle: Bool { outHandle != nil }
-    private var showsNavCluster: Bool { showsInHandle || showsOutHandle }
+    private var showsNavCluster: Bool { showsOutHandle }
 
     /// The breadcrumb's drawn width (four dots + their gaps), 0 when no out handle (no breadcrumb without it).
     private var breadcrumbWidth: CGFloat {
@@ -219,10 +180,9 @@ struct FloatingToolPill: View {
         return dots * breadcrumbDot + max(0, dots - 1) * breadcrumbGap
     }
 
-    /// The leading NAV cluster's drawn width (part 2 / 3): the in-handle disc, OR the out-handle chevron + its
-    /// depth breadcrumb. 0 when no cluster is shown, so the bar shrinks back to just its toggles + tool button.
+    /// The leading NAV cluster's drawn width (part 3): the out-handle chevron + its depth breadcrumb. 0 when no
+    /// cluster is shown, so the bar shrinks back to just its toggles + tool button.
     private var navClusterWidth: CGFloat {
-        if showsInHandle { return inHandleSize }
         if showsOutHandle { return outHandleSize + barSpacing + breadcrumbWidth }
         return 0
     }
@@ -438,13 +398,12 @@ struct FloatingToolPill: View {
                         .fill(.white.opacity(0.18))
                         .frame(width: 1, height: barHeight * 0.46)
                 }
-                // RIGHT ZONE — NAV CLUSTER (this wave): the viewfinder drill-IN handle OR the Light Table
-                // drill-OUT handle + depth breadcrumb, RIGHT-anchored so it sits next to the tool button. Tap-only
-                // (the drag rides the grip + tool button), so dragging the nav never moves the bar — same
-                // discipline as the toggle chips. The breadcrumb stays attached to the out-handle and rides here.
-                if showsInHandle, let h = inHandle {
-                    InHandleView(handle: h, size: inHandleSize, glyphRotation: glyphRotation)
-                } else if showsOutHandle, let h = outHandle {
+                // RIGHT ZONE — NAV CLUSTER (this wave): the Light Table drill-OUT handle + depth breadcrumb,
+                // RIGHT-anchored so it sits next to the tool button. Tap-only (the drag rides the grip + tool
+                // button), so dragging the nav never moves the bar — same discipline as the toggle chips. The
+                // breadcrumb stays attached to the out-handle and rides here. (The viewfinder drill-IN handle was
+                // removed in #12 — the Light Table entry + count now live on RingNavShell's right-edge handle.)
+                if showsOutHandle, let h = outHandle {
                     OutHandleView(handle: h, size: outHandleSize, dotSize: breadcrumbDot,
                                   dotGap: breadcrumbGap, glyphRotation: glyphRotation)
                 }
@@ -632,82 +591,6 @@ struct FloatingToolPill: View {
         armTask = nil
         armedActionID = nil
         armProgress = 0
-    }
-}
-
-/// THE DRILL-IN HANDLE (part 2) — the viewfinder's Light-Table entry, moved off the old bottom-right corner
-/// reviewPill ONTO the bar's leading slot. A circular obscured-thumbnail disc (NEVER the raw original) with an
-/// INLINE photo count baked into the disc (not the corner-offset badge the old pill wore) and a determinate
-/// processing ring while a batch is in flight. A tap opens the Light Table (the warm-up cross-dissolve). The
-/// thumbnail counter-rotates so the captured scene stays upright in landscape; the ring is a full circle (so
-/// it is orientation-agnostic) and the inline count is text (text never rotates).
-private struct InHandleView: View {
-    let handle: FloatingToolPill.InHandle
-    let size: CGFloat
-    let glyphRotation: Angle
-
-    var body: some View {
-        // NAV cue fired at the press, before the host's pure-routing `onOpen` — drilling IN to the Light Table.
-        Button { Haptics.navTap(); handle.onOpen() } label: {
-            ZStack {
-                // The obscured thumbnail (or a neutral glyph until the first capture resolves), clipped to the
-                // disc. The PICTURE rolls with the phone (counter-rotated); the round frame stays fixed.
-                Group {
-                    if let thumb = handle.thumbnail {
-                        Image(decorative: thumb, scale: 1, orientation: .up)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        // EMPTY LIGHT TABLE (#329) — the default, always-visible Light Table glyph: a stack of
-                        // negatives on a neutral dark disc, so the affordance reads as "the Light Table" before
-                        // any photo exists. No count badge is drawn at 0 (see the `count > 0` gate below).
-                        ZStack {
-                            Color.black.opacity(0.55)
-                            Image(systemName: "rectangle.stack")
-                                .font(.system(size: size * 0.42, weight: .medium))
-                                .foregroundStyle(.white)
-                        }
-                    }
-                }
-                .rotationEffect(glyphRotation)
-                .frame(width: size, height: size)
-                .clipShape(Circle())
-                // A thin white rim so the disc reads against any scene (matches the old pill rim).
-                Circle().stroke(.white.opacity(0.9), lineWidth: 1.5).frame(width: size, height: size)
-
-                // The determinate processing ring — only while a batch is processing. Anchored at the top,
-                // fills clockwise to the done-fraction; monochrome (no colour-code).
-                if handle.isProcessing {
-                    Circle()
-                        .trim(from: 0, to: handle.processingFraction)
-                        .stroke(.white, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
-                        .frame(width: size + 5, height: size + 5)
-                        .rotationEffect(.degrees(-90))
-                        .animation(.easeInOut(duration: 0.25), value: handle.processingFraction)
-                        .transition(.opacity)
-                }
-
-                // THE INLINE COUNT (part 2) — baked into the disc, NOT the corner-offset badge the corner pill
-                // wore. White-on-red via the SHARED CountBadge (#362b): the platform "waiting on you"
-                // convention, the one sanctioned non-monochrome exception (actionable counts only). Pushed
-                // FURTHER SOUTH-WEST (item 4) so it rides mostly OUTSIDE the Light Table glyph instead of
-                // overlapping it — the earlier `.offset(y: size * 0.32)` parked it dead-bottom-centre over the
-                // negatives-stack icon, and `0.36` still grazed it. The bigger leading + downward offset lands
-                // the badge at the bottom-left corner of the disc, clear of the glyph, still inside the pill
-                // bounds. It stays UPRIGHT (OUTSIDE the `glyphRotation` group; build-56 rule: count labels don't
-                // counter-rotate, only glyphs spin), and CountBadge self-guards at <= 0 so it is hidden when
-                // there is nothing waiting.
-                CountBadge(count: handle.count)
-                    .offset(x: -size * 0.5, y: size * 0.5)
-            }
-            .frame(width: size, height: size)
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("toolbar.in.\(handle.count)")
-        .accessibilityLabel("Open Light Table")
-        .accessibilityValue(handle.isProcessing
-            ? "\(handle.count) to review, still processing"
-            : "\(handle.count) to review")
     }
 }
 
