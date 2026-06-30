@@ -552,6 +552,16 @@ final class ViewfinderModel: NSObject, ObservableObject {
         #endif
     }
 
+    /// The on-disk directory backing the encrypted pocket (`.../pocket`). Surfaced so a co-located marker — the
+    /// Mode B import resume checkpoint (ADR-0026) — can live beside the pocket it tracks. A nil only if
+    /// Application Support can't be resolved (never, in practice).
+    private static func pocketDirectory() -> URL? {
+        guard let base = try? FileManager.default.url(for: .applicationSupportDirectory,
+                                                      in: .userDomainMask,
+                                                      appropriateFor: nil, create: true) else { return nil }
+        return base.appendingPathComponent("pocket", isDirectory: true)
+    }
+
     /// Build the encrypted pocket store under Application Support (`.../pocket`), keyed by the
     /// device-bound Keychain store key. Application Support is excluded from the user's document space
     /// and the per-file encryption + non-synchronizable key keep the originals off iCloud and backups.
@@ -1513,7 +1523,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
     }
 
     // MARK: Mode B — import processing (school photo batches)
-    //
+
+    /// The in-flight import's cancellable task (ADR-0026, item #19). The attended foreground batch runs inside
+    /// this task so `cancelImport()` can request finish-current-then-stop, and the importer's own
+    /// `Task.isCancelled` checks observe it. nil when no import is running.
+    private var importTask: Task<ModeBImporter.Result, Never>?
+
+    /// Request the in-flight import stop (ADR-0026): finish-current-then-stop. The importer seals the photo it is
+    /// mid-way through, then bails between images; everything already sealed STAYS (non-destructive). A no-op when
+    /// nothing is importing. The awaiting caller receives a `.cancelled(count:failed:)` result.
+    @MainActor
+    func cancelImport() { importTask?.cancel() }
+
     /// Compose and run the Mode B importer on a picked batch (spec §6). This is the production assembly
     /// point: it wires the SAME collaborators the camera uses — the backend roster resolver (so import
     /// resolves its recognition context identically to a shutter press), the segmentation obscurer, the
@@ -1522,11 +1543,22 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// `buildPipelines` uses for the shutter path — NOT the fast single-pass live `FrameProcessor`),
     /// obscured, sealed into the pocket, and appended to the open Light Table via `appendPersisted`.
     ///
+    /// ATTENDED FOREGROUND BATCH (ADR-0026, item #19): the user watches the Light Table fill, so this owns the
+    /// run-lifetime concerns the camera path doesn't need:
+    ///   - KEEP-AWAKE: `isIdleTimerDisabled` is set for the run and ALWAYS cleared in a `defer`, so a long school
+    ///     batch doesn't dim/lock the screen mid-import, and a thrown/cancelled run never leaves the timer wedged.
+    ///   - DEFINED BACKGROUNDING: the run is wrapped in a `beginBackgroundTask`/`endBackgroundTask` assertion
+    ///     (ALSO ended in the `defer`) so a brief app-switch doesn't suspend the batch the instant it backgrounds;
+    ///     the importer stamps a done-count checkpoint each image, so a forced suspend resumes from the pocket
+    ///     journal (the sealed prints are already on disk) rather than re-importing.
+    ///   - CANCELLABLE: the importer body runs inside `importTask`, which `cancelImport()` cancels.
+    ///
     /// Fail-closed on readiness: if the pocket / Light Table aren't open (no Keychain key, etc.) we
     /// return `.blocked` with a plain reason rather than silently dropping the batch.
     @MainActor
     func importImages(_ images: [CGImage],
-                      onProgress: @escaping @MainActor (_ done: Int, _ total: Int) -> Void = { _, _ in }) async -> ModeBImporter.Result {
+                      onProgress: @escaping @MainActor (_ done: Int, _ total: Int) -> Void = { _, _ in },
+                      onTick: @escaping @MainActor (_ tick: ModeBImporter.ProgressTick) -> Void = { _ in }) async -> ModeBImporter.Result {
         guard let store = pocketStore, let session = lightTable else {
             return .blocked(reason: "The Light Table isn't ready yet.")
         }
@@ -1535,12 +1567,35 @@ final class ViewfinderModel: NSObject, ObservableObject {
         let recognizer = CaptureProcessor(
             detector: TiledFaceDetector(minFaceRatioInTile: Self.currentMinFaceRatio()),
             pipeline: DefaultRecognitionPipeline(threshold: Self.currentThreshold()))
+        // Resume hint co-located with the pocket (ADR-0026): the importer stamps how far the batch got so a
+        // forced suspend can tell an interrupted batch from no import. nil only if Application Support can't
+        // resolve (never, in practice) — the importer then just runs without the hint.
+        let checkpoint = Self.pocketDirectory().map(ImportCheckpointStore.init(directory:))
         let importer = ModeBImporter(context: BackendModeBContextProvider(provider: backendRoster),
                                      recognizer: recognizer,
                                      obscurer: captureObscurer,
                                      store: store,
-                                     session: session)
-        let result = await importer.importImages(images, onProgress: onProgress)
+                                     session: session,
+                                     checkpoint: checkpoint)
+        // KEEP-AWAKE for the run; ALWAYS cleared in the defer (a normal finish, a cancel, OR a throw).
+        UIApplication.shared.isIdleTimerDisabled = true
+        // DEFINED BACKGROUNDING: hold a background-task assertion so a brief app-switch doesn't suspend the batch
+        // the moment it backgrounds; the expiration handler ends it (the OS reclaims time) and the importer's
+        // checkpoint lets the next launch resume from the pocket. Always ended in the defer.
+        var bgTask: UIBackgroundTaskIdentifier = .invalid
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "ModeBImport") { [weak self] in
+            self?.cancelImport()                                   // out of background time — stop cleanly
+            if bgTask != .invalid { UIApplication.shared.endBackgroundTask(bgTask); bgTask = .invalid }
+        }
+        defer {
+            UIApplication.shared.isIdleTimerDisabled = false
+            if bgTask != .invalid { UIApplication.shared.endBackgroundTask(bgTask); bgTask = .invalid }
+            importTask = nil
+        }
+        // Run the batch inside a cancellable task so `cancelImport()` reaches the importer's `Task.isCancelled`.
+        let task = Task { await importer.importImages(images, onProgress: onProgress, onTick: onTick) }
+        importTask = task
+        let result = await task.value
         // Reflect the LAST photo INTRODUCED onto the table on the viewfinder's Light Table icon (#329): a Mode B
         // import "introduces" photos exactly as a capture does, so update `lastThumbnail` from the last
         // successfully sealed render. It is the SAME obscured render written to the pocket — never the raw
