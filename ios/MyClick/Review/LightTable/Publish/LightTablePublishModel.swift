@@ -107,6 +107,15 @@ final class LightTablePublishModel: ObservableObject {
     /// (INV-1). A Click stays here until the user manually disarms it; disarm is sticky too.
     @Published private(set) var armedClicks: Set<UUID> = []
 
+    /// ADR-0028: the PINNED stream ids. Pin governs POSITION + VISIBILITY in the selection — a pinned stream
+    /// HOLDS its slot (it does not reorder as you page between photos) and is always reachable. Distinct from
+    /// `armedClicks` (which governs whether a flick PUBLISHES to it): a stream can be pinned-but-not-armed
+    /// (always visible, not a target) or armed-but-not-pinned (a target that still floats by relevance).
+    /// Apple Photos is pinned BY DEFAULT through this SAME set (not a special-cased slot) and is UNPINNABLE —
+    /// `togglePin` refuses to remove it, so it always holds its position. Seeded with `myPhotosID` so My Photos
+    /// ships pinned with no parallel code path. Keyed by identity, inherited across paging like `armedClicks`.
+    @Published private(set) var pinnedClicks: Set<UUID> = [LightTablePublishModel.myPhotosID]
+
     /// The flowing-river glyphs per band id (a freshly published copy drifting downstream as it uploads).
     @Published private(set) var flowing: [UUID: [LightTableFlowingGlyph]] = [:]
 
@@ -223,31 +232,45 @@ final class LightTablePublishModel: ObservableObject {
 
     // MARK: Current photo + valid bands (ordered: armed, green candidates, rest, My Photos)
 
-    /// The valid destination bands for `frame`, ORDERED per INV-2: armed contributing Clicks first (stable),
-    /// then green candidates (unarmed but with faces) floating up, then the remaining contributing Clicks,
-    /// then the My Photos band. Each band carries its own `armed` / `hasFaces` so the view colours it.
+    /// The valid destination streams for `frame`, ORDERED per ADR-0028: PINNED streams first (they HOLD their
+    /// position, stable in their canonical order — the contributing Clicks in contributing order, then Apple
+    /// Photos last in the pinned group so it stays anchored at the seam), then the UNPINNED streams reordered
+    /// by faces-in-this-photo (green candidates — those whose people appear in this photo — float toward the
+    /// front so the relevant destinations are nearest the thumb), then the remaining unpinned streams. Each
+    /// band carries its own `armed` / `hasFaces` / `pinned` so the selection view draws + colours it.
+    ///
+    /// PIN vs ARM are orthogonal here: the ORDER is governed by pin (pinned hold, unpinned reorder by faces);
+    /// the COLOUR + publish-target is governed by arm + faces (unchanged from INV-2). Apple Photos is just a
+    /// pinned stream (it ships in `pinnedClicks`), so it falls out of this ordering naturally — no special
+    /// append, no parallel branch.
     func validBands(for frame: LightTableFrame?) -> [LightTablePublishBand] {
         guard let frame else { return [myPhotosBand] }
-        // Preserve the contributing order as the stable tiebreak within each group.
         // #480 (corrected, build 892): drop ONLY the FAMILY Click — the SAME signal the Clicks list uses to
-        // hide My Family. A peer/school Click ALWAYS shows, even single-member. My Photos is appended below,
-        // so it always stands.
+        // hide My Family. A peer/school Click ALWAYS shows, even single-member.
         let contributing = frame.contributingClickIDs.filter { !isFamilyClick($0) }
         func band(_ id: UUID) -> LightTablePublishBand {
             LightTablePublishBand(id: id, name: clickName(id), isMyPhotos: false,
                                   armed: armedClicks.contains(id),
-                                  hasFaces: coverage(of: frame, in: id) > 0)
+                                  hasFaces: coverage(of: frame, in: id) > 0,
+                                  pinned: pinnedClicks.contains(id))
         }
-        let bands = contributing.map(band)
-        let armedBands = bands.filter { $0.armed }
-        let greenCandidates = bands.filter { !$0.armed && $0.hasFaces }
-        let rest = bands.filter { !$0.armed && !$0.hasFaces }
-        return armedBands + greenCandidates + rest + [myPhotosBand]
+        let clickBands = contributing.map(band)
+        // PINNED group (stable): pinned contributing Clicks in contributing order, then Apple Photos (always
+        // pinned) anchored at the end of the pinned group.
+        let pinnedClickBands = clickBands.filter { $0.pinned }
+        let pinnedGroup = pinnedClickBands + [myPhotosBand]
+        // UNPINNED group: green candidates (faces present) float up, then the rest. (My Photos is never here —
+        // it is always pinned.)
+        let unpinned = clickBands.filter { !$0.pinned }
+        let greenCandidates = unpinned.filter { $0.hasFaces }
+        let rest = unpinned.filter { !$0.hasFaces }
+        return pinnedGroup + greenCandidates + rest
     }
 
     private var myPhotosBand: LightTablePublishBand {
         LightTablePublishBand(id: myPhotosID, name: "My Photos", isMyPhotos: true,
-                              armed: armedClicks.contains(myPhotosID), hasFaces: false)
+                              armed: armedClicks.contains(myPhotosID), hasFaces: false,
+                              pinned: true)   // ADR-0028: Apple Photos is pinned by default + unpinnable.
     }
 
     func isMyPhotos(_ id: UUID) -> Bool { id == myPhotosID }
@@ -356,6 +379,25 @@ final class LightTablePublishModel: ObservableObject {
     }
 
     func isArmed(_ id: UUID) -> Bool { armedClicks.contains(id) }
+
+    // MARK: Pin (ADR-0028 — position/visibility; orthogonal to arm; Apple Photos pinned + unpinnable)
+
+    /// Toggle a stream's PINNED state. Pinning sticks across photos (like arming): a pinned stream holds its
+    /// slot until the user manually un-pins it. APPLE PHOTOS IS UNPINNABLE — `togglePin(myPhotosID)` is a
+    /// deliberate no-op, so My Photos always holds its position through the SAME pin machinery (a flag that
+    /// forbids un-pinning, not a parallel special case). Only valid streams toggle.
+    func togglePin(_ id: UUID, for frame: LightTableFrame?) {
+        guard id != myPhotosID else { return }   // Apple Photos cannot be un-pinned (it ships pinned).
+        let valid = Set(validBands(for: frame).map(\.id))
+        guard valid.contains(id) else { return }
+        if pinnedClicks.contains(id) { pinnedClicks.remove(id) } else { pinnedClicks.insert(id) }
+    }
+
+    func isPinned(_ id: UUID) -> Bool { pinnedClicks.contains(id) }
+
+    /// Apple Photos is pinned-and-UNPINNABLE; every other stream's pin can be toggled. The selection view reads
+    /// this to suppress the un-pin affordance on the Apple Photos chip (it shows pinned, with no toggle).
+    func isPinUnchangeable(_ id: UUID) -> Bool { id == myPhotosID }
 
     // MARK: The downward flick — Publish to the CURRENT sticky armed set (no re-derive at flick time)
 
@@ -784,10 +826,14 @@ struct LightTablePublishBand: Identifiable, Equatable {
     let id: UUID
     let name: String
     let isMyPhotos: Bool
-    /// Sticky-armed for this photo (INV-1).
+    /// Sticky-armed for this photo (INV-1) — the SOUTH-flick publish target.
     let armed: Bool
-    /// This photo has at least one recognised face for this Click (drives the green-candidate state, INV-2).
+    /// This photo has at least one recognised face for this Click (drives the green-candidate state, INV-2,
+    /// and the faces-in-this-photo reorder of unpinned streams, ADR-0028).
     let hasFaces: Bool
+    /// ADR-0028: pinned holds the stream's position in the selection (orthogonal to `armed`). Apple Photos is
+    /// always pinned. Defaulted false so existing constructors / tests that don't pass it compile unchanged.
+    var pinned: Bool = false
 }
 
 // MARK: - LightTableFlowingGlyph — a published copy drifting across its band as it UPLOADS (the flowing river)
