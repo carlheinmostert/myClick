@@ -450,8 +450,11 @@ struct MyClickApp: App {
                 // THE THREE-SURFACE RING IS NOW THE DEFAULT (Carl, build 951+). RingNavShell makes the camera
                 // (ViewfinderView) its OUTERMOST view and rides the Stream / Light Table as plain `.overlay`
                 // surfaces that slide over it — so the camera still sizes itself and full-bleeds exactly like the
-                // direct mount (the hard-won build-946 recipe; see RingNavShell.swift), and landscape adaptation is
-                // preserved because the viewfinder's own geometry is never constrained. This replaces the bare
+                // direct mount (the hard-won build-946 recipe; see RingNavShell.swift). Landscape works because
+                // the viewfinder's own geometry is never constrained AND the live-preview orientation map is now
+                // landscape-ADAPTIVE: in landscape the preview is handed a true landscape orientation so it fills
+                // the screen upright (it used to be pillarboxed — the orientation map resolved both landscapes to
+                // the portrait value; fixed in CameraSession.orientation(for:position:)). This replaces the bare
                 // `ViewfinderView` mount that the peer-nav revert had restored; the ring graduated from the
                 // `-RingNav` dev gate to the default once it was proven on glass. docs/myclick-streaming.md §15.
                 RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)

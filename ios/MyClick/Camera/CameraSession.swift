@@ -471,18 +471,19 @@ final class CameraSession: NSObject {
     /// The scene read touches `UIApplication`, which is main-thread-only — hop to main if we're not
     /// already there.
     ///
-    /// LANDSCAPE-CAPTURE FIX (issue #167). The app's UI is LOCKED to portrait
-    /// (`UISupportedInterfaceOrientations` in project.yml), so `UIWindowScene.interfaceOrientation`
-    /// is ALWAYS `.portrait` no matter how the phone is physically held — the chrome never rotates.
-    /// Sourcing the capture orientation from the window scene therefore always picked the portrait
-    /// branch of `captureOrientation(for:position:)`, so a photo shot in physical landscape was
-    /// `.right`-rotated into a PORTRAIT frame (saved 90deg-wrong) and the obscure boxes — computed in
-    /// that same wrongly-portrait upright space — followed the wrong axis (the leak Carl's screenshot
-    /// showed). The PHYSICAL device orientation is what we actually want, and the app already watches
-    /// it (for the glyph counter-rotation) precisely because the window scene is frozen. So prefer the
-    /// device orientation here, mapping it to the equivalent interface orientation, and fall back to
-    /// the window scene only when the device orientation is flat/unknown (face-up/-down on a table,
-    /// where there is no meaningful capture orientation and the last good value should stand).
+    /// LANDSCAPE-CAPTURE FIX (issue #167). We SOURCE orientation from the PHYSICAL device, not the window
+    /// scene. `UISupportedInterfaceOrientations` (project.yml) allows Portrait + LandscapeLeft +
+    /// LandscapeRight, so the interface DOES rotate — but the window scene's `interfaceOrientation` can lag
+    /// the physical turn, and the capture path needs the upright axis the instant a frame is taken.
+    /// Sourcing the capture orientation from the window scene risked picking a stale branch of
+    /// `captureOrientation(for:position:)`, so a photo shot mid-rotation could be rotated into the wrong
+    /// frame (saved 90deg-wrong) with the obscure boxes — computed in that same wrong upright space —
+    /// following the wrong axis (the leak Carl's screenshot showed). The PHYSICAL device orientation is
+    /// what we actually want, and the app already watches it (for the glyph counter-rotation). So prefer
+    /// the device orientation here, mapping it to the equivalent interface orientation through the
+    /// device<->interface inversion in `interfaceOrientation(forDevice:)`, and fall back to the window
+    /// scene only when the device orientation is flat/unknown (face-up/-down on a table, where there is no
+    /// meaningful capture orientation and the last good value should stand).
     private func refreshInterfaceOrientation() {
         if Thread.isMainThread {
             let device = UIDevice.current.orientation
@@ -491,8 +492,8 @@ final class CameraSession: NSObject {
                 io = mapped
             } else {
                 // Device orientation is flat/unknown (faceUp/faceDown/unknown) or upside-down (not an
-                // allowed UI orientation). Fall back to the window scene — itself portrait under the
-                // lock, which is the correct neutral default when the phone is laid flat.
+                // allowed UI orientation). Fall back to the window scene — the last settled UI orientation,
+                // the correct neutral default when the phone is laid flat (no meaningful upright).
                 io = UIApplication.shared.connectedScenes
                     .compactMap { $0 as? UIWindowScene }
                     .first?.interfaceOrientation ?? .portrait
@@ -541,8 +542,9 @@ final class CameraSession: NSObject {
     /// exact inverse Apple's own `UIInterfaceOrientation(deviceOrientation:)` used before deprecation.
     ///
     /// Returns nil for orientations that carry no meaningful capture upright (`faceUp`, `faceDown`,
-    /// `unknown`) and for `portraitUpsideDown` (not an allowed UI orientation under the portrait lock),
-    /// so the caller keeps the window-scene fallback rather than honouring an undefined turn.
+    /// `unknown`) and for `portraitUpsideDown` (not in `UISupportedInterfaceOrientations` — Portrait +
+    /// LandscapeLeft + LandscapeRight only), so the caller keeps the window-scene fallback rather than
+    /// honouring an undefined turn.
     static func interfaceOrientation(forDevice device: UIDeviceOrientation) -> UIInterfaceOrientation? {
         switch device {
         case .portrait:       return .portrait
@@ -957,17 +959,28 @@ final class CameraSession: NSObject {
         // PORTRAIT — PROVEN, correct-by-construction (the original hard-coded values). Do not change.
         case .portrait:
             return front ? .leftMirrored : .right
-        // LANDSCAPE — PORTRAIT-LOCKED PREVIEW (device-confirmed). The app's UI is locked to portrait,
-        // and device testing proved the live preview is upright in BOTH physical landscapes when the
-        // orientation is the SAME portrait value (`.right` back / `.leftMirrored` front), NOT a pair of
-        // 180deg-apart landscape values (a build with the two landscapes 180deg apart had exactly one
-        // upright and one upside-down). So both landscape rows resolve to the portrait value here, and
-        // the capture lane is DECOUPLED (`captureOrientation` no longer derives from this) so the SAVED
-        // still can still use landscape-preserving values.
+        // LANDSCAPE — LANDSCAPE-ADAPTIVE PREVIEW (Carl's decision). The UI is NOT locked to portrait:
+        // `UISupportedInterfaceOrientations` allows Portrait + LandscapeLeft + LandscapeRight, so when
+        // the device turns the interface turns with it. The OLD map resolved both landscapes to the
+        // PORTRAIT value (`.right`), which kept the preview frame PORTRAIT-shaped (height > width); in a
+        // wide landscape window `scaledToFit` then pillarboxed it into a narrow centred column with black
+        // bars left/right. To make the live preview FILL the screen UPRIGHT in landscape we must hand
+        // `.oriented(...)` a true LANDSCAPE value (the `.up`/`.down` family — width > height), not a
+        // portrait value (the `.left`/`.right` family). The two physical landscapes are 180deg apart, so
+        // they take opposite values; front-camera values are the horizontal mirror of the rear values
+        // (`.up`<->`.upMirrored`, `.down`<->`.downMirrored`).
+        //
+        // DEVICE-VERIFIED BINARY: the exact landscapeLeft<->landscapeRight assignment below is the one
+        // thing only a real device can confirm. If, on device, EXACTLY ONE physical landscape shows an
+        // UPSIDE-DOWN preview, swap the two return values (landscapeLeft<->landscapeRight). If a landscape
+        // shows a SIDEWAYS / portrait-shaped (pillarboxed) preview again, the value CLASS is wrong — you
+        // need the `.up`/`.down` family here, not `.left`/`.right`. The CAPTURE lane stays DECOUPLED and
+        // landscape-preserving (`captureOrientation` below), so changing the preview here does NOT affect
+        // saved photos.
         case .landscapeLeft:
-            return front ? .leftMirrored : .right
+            return front ? .downMirrored : .down
         case .landscapeRight:
-            return front ? .leftMirrored : .right
+            return front ? .upMirrored : .up
         // Upside-down is not an allowed UI orientation; unknown -> safe portrait fallback.
         case .portraitUpsideDown:
             return front ? .rightMirrored : .left
@@ -981,23 +994,26 @@ final class CameraSession: NSObject {
     /// SAME upright value. Pure, so it is unit-testable next to the preview contract. Connection mirroring is
     /// pinned off, so stripping the mirror here yields a genuinely un-mirrored stored image, never a double-flip.
     ///
-    /// CAPTURE vs PREVIEW — DECOUPLED (portrait-locked orientation fix). The capture lane no longer DERIVES
-    /// from the preview value. It used to (`rotated180(unmirrored(orientation(for:)))` for landscape), but the
-    /// preview now resolves both landscapes to the PORTRAIT value (`.right`, device-confirmed upright), so
-    /// deriving capture from it would 90deg-rotate the saved landscape photo into a portrait-shaped frame.
-    /// Capture is therefore specified with EXPLICIT landscape-PRESERVING values so a landscape photo saves WIDE
-    /// and upright. Capture is NEVER mirrored (a mirrored crop trains the matcher on a flipped face, #287), so
-    /// the front/rear distinction collapses — `front == rear` for every capture orientation.
+    /// CAPTURE vs PREVIEW — DECOUPLED. The capture lane does NOT derive from the preview value, and stays
+    /// decoupled now that the preview is landscape-ADAPTIVE. It once derived from the preview
+    /// (`rotated180(unmirrored(orientation(for:)))` for landscape); keeping it explicit means the preview's
+    /// landscape mapping can change (as it just did — both landscapes now return true landscape `.up`/`.down`
+    /// values instead of the portrait `.right`) WITHOUT silently re-rotating the saved photo. Capture is
+    /// specified with EXPLICIT landscape-PRESERVING values so a landscape photo saves WIDE and upright. Capture
+    /// is NEVER mirrored (a mirrored crop trains the matcher on a flipped face, #287), so the front/rear
+    /// distinction collapses — `front == rear` for every capture orientation.
     ///
     /// PORTRAIT is unchanged (`.right`) — verified correct on device (#287), DO NOT CHANGE. The two landscapes
     /// are landscape-preserving and 180deg apart (`landscapeLeft -> .down`, `landscapeRight -> .up`); their
     /// upright-vs-flipped sense is the one remaining binary Carl confirms on device.
     static func captureOrientation(for interfaceOrientation: UIInterfaceOrientation,
                                    position: AVCaptureDevice.Position) -> CGImagePropertyOrientation {
-        // Portrait keeps the proven, un-mirrored value (`.right`). Landscape is decoupled from the now-`.right`
-        // preview and assigned landscape-preserving values directly. Capture is never mirrored, so `unmirrored`
-        // here only normalises the portrait/upside-down fallback (front and rear already collapse to the same
-        // upright once the selfie mirror is gone).
+        // Portrait keeps the proven, un-mirrored value (`.right`). Landscape is assigned landscape-preserving
+        // values DIRECTLY by the switch below, so it is independent of whatever `orientation(for:)` returns for
+        // landscape (the preview now returns true landscape `.up`/`.down` values, but the switch overrides
+        // landscape here regardless — `base` is only ever consumed by the portrait/upside-down `default`).
+        // Capture is never mirrored, so `unmirrored` here only normalises the portrait/upside-down fallback
+        // (front and rear already collapse to the same upright once the selfie mirror is gone).
         let base = unmirrored(orientation(for: interfaceOrientation, position: position))  // portrait -> .right
         switch interfaceOrientation {
         case .landscapeLeft:  return .down
