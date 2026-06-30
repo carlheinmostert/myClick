@@ -476,7 +476,7 @@ extension ClickMemberRow {
 /// CodingKeys map to the BARE column names the RPC emits (no `p_` prefix), like the other
 /// row types. `member_count` is a count only; a *named* roster is deferred (account-identity
 /// gap, recorded for Carl). `Identifiable` via `clickID` so it drops straight into a `ForEach`.
-struct MyClickRow: Decodable, Sendable, Identifiable {
+struct MyClickRow: Decodable, Sendable, Identifiable, Equatable {
     let clickID: UUID
     /// The Click name as BASE64 CIPHERTEXT (sealed under the Click's group key, migration 0023), or
     /// `nil` for an unconverted legacy Click. A member decrypts it on-device with the held group key;

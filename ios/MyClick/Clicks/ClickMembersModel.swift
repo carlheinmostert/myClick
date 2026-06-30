@@ -161,6 +161,11 @@ final class ClickMembersModel: ObservableObject {
     /// list server-side, so it's harmless to load. Drives the "Wants to be a photographer" section and its
     /// attention badge.
     @Published private(set) var photographerRequests: [PhotographerRequest] = []
+    /// A FAILED load of the photographer-request queue fails loud here (no silent fallback — house rule): an
+    /// admin must never be left looking at a silently-empty queue when the load actually errored, mistaking a
+    /// network/decrypt failure for "no one's asking" and so never approving a real, waiting request. The view
+    /// surfaces this as an inline error row with a Retry; cleared on a successful load.
+    @Published var requestsLoadFailure: String?
     /// True while the VIEWER's OWN "request to be a photographer" write is in flight (the button shows a
     /// spinner + disables). One at a time, mirroring `changingScope`.
     @Published private(set) var requestingRole: Bool = false
@@ -381,9 +386,12 @@ final class ClickMembersModel: ObservableObject {
     }
 
     /// Load the Click's photographer-request queue (admin-gated server-side — a non-admin gets an empty
-    /// list), then decrypt each requester's name on-device so the admin sees WHO is asking. Fail-loud is
-    /// soft here: a failed load just leaves the queue empty (the section hides) rather than blocking the
-    /// whole members surface — the members list owns the hard `.failed` state.
+    /// list), then decrypt each requester's name on-device so the admin sees WHO is asking.
+    ///
+    /// FAIL LOUD (house rule — no silent fallbacks): a failed load surfaces `requestsLoadFailure` (the view
+    /// shows an inline error row + Retry) instead of quietly emptying the queue. Silently emptying it would
+    /// make a network/decrypt failure indistinguishable from "no one's asking", so an admin could leave a real
+    /// photographer request waiting forever, never knowing it existed. A SUCCESSFUL load clears the failure.
     func loadPhotographerRequests() async {
         do {
             let rows = try await api.listPendingPhotographerRequests(clickID: clickID)
@@ -393,8 +401,12 @@ final class ClickMembersModel: ObservableObject {
                 requests.append(PhotographerRequest(accountID: row.accountID, name: name))
             }
             photographerRequests = requests
+            requestsLoadFailure = nil
         } catch {
-            photographerRequests = []
+            // Do NOT discard a last-known-good queue on a transient failure — leave whatever loaded before in
+            // place and say plainly that the refresh failed, so the admin both keeps what we knew AND learns
+            // the latest fetch didn't land.
+            requestsLoadFailure = "Couldn't load who's asking to be a photographer. Tap to try again."
         }
     }
 

@@ -94,10 +94,17 @@ final class ModeBImporter {
     ///
     /// RESUME (ADR-0026): after each sealed photo we stamp a tiny done-count checkpoint next to the pocket, so a
     /// forced suspend that kills the run leaves the sealed photos on disk (the pocket journal IS the durable
-    /// record — `session.load()` brings them back) and the checkpoint records how far the batch got. The in-memory
-    /// `[CGImage]` can't survive a process kill, so resume means "the sealed prints are already on the table" — we
+    /// record — `session.load()` brings them back) and the checkpoint records how far the batch got. The picked
+    /// source can't survive a process kill, so resume means "the sealed prints are already on the table" — we
     /// never re-import them. The checkpoint clears on a clean finish.
-    func importImages(_ images: [CGImage],
+    ///
+    /// LAZY SOURCE (HIGH-2 / #19 OOM fix): `batch` is a `ModeBImportBatch` — a `count` plus a per-index async
+    /// `decode` — NOT a pre-decoded `[CGImage]`. We DECODE one original inside the loop, process it, seal it,
+    /// and let it fall out of scope before pulling the next, so at most ONE full-resolution bitmap is resident
+    /// at a time (a 24-MP photo is ~96 MB decoded; a few hundred at once is gigabytes the A14 floor doesn't
+    /// have). A decode that returns nil fails that one photo closed (an ERROR cell), exactly like a recognise/
+    /// obscure miss — never importing a mis-oriented or unobscured frame.
+    func importImages(_ batch: ModeBImportBatch,
                       onProgress: @MainActor (_ done: Int, _ total: Int) -> Void = { _, _ in },
                       onTick: @MainActor (_ tick: ProgressTick) -> Void = { _ in }) async -> Result {
         let snapshot = await context.currentContext()
@@ -108,7 +115,7 @@ final class ModeBImporter {
             var sealed = 0
             var failed = 0
             lastSealedRender = nil
-            let total = images.count
+            let total = batch.count
             let batchToken = UUID()
             let recognizer = self.recognizer        // captured by value for the detached compute (no main-actor self)
             let obscurer = self.obscurer
@@ -116,8 +123,25 @@ final class ModeBImporter {
             // The checkpoint is best-effort: a write failure must never abort an import (it only loses the
             // resume hint), so all checkpoint I/O is `try?`. Cleared on every exit path below.
             try? checkpoint?.begin(token: batchToken, total: total)
-            for (offset, image) in images.enumerated() {     // incremental: one original at a time (spec §6, §12)
+            for offset in 0..<total {                // incremental: one original at a time (spec §6, §12)
                 let started = Date()
+                // DECODE this one original now (lazy load + decode, orientation baked in). One bitmap resident
+                // at a time — the whole selection is never decoded up front. A nil decode fails this photo
+                // closed below (an ERROR cell), never importing a mis-oriented / unobscured frame.
+                guard let image = await batch.decode(offset) else {
+                    failed += 1
+                    eta.record(Date().timeIntervalSince(started))
+                    let done = offset + 1
+                    onProgress(done, total)
+                    onTick(ProgressTick(done: done, total: total, failed: failed,
+                                        etaSeconds: eta.secondsRemaining(remaining: total - done)))
+                    try? checkpoint?.advance(token: batchToken, done: done)
+                    if Task.isCancelled {
+                        try? checkpoint?.clear()
+                        return .cancelled(count: sealed, failed: failed)
+                    }
+                    continue
+                }
                 // Heavy CPU (recognise + obscure + bridge faces) OFF the main thread. Returns a small value
                 // bundle (render + face records) or nil to fail closed — see `computeSeal`.
                 let sealable = await Task.detached(priority: .userInitiated) {
@@ -154,6 +178,20 @@ final class ModeBImporter {
             try? checkpoint?.clear()                 // clean finish — no resume hint to leave behind
             return .imported(count: sealed, banner: banner)
         }
+    }
+
+    /// Convenience overload for callers that ALREADY hold decoded images in memory (the unit tests, and any
+    /// future in-memory source). Wraps the array in a trivial `ModeBImportBatch` whose `decode` just returns
+    /// the pre-supplied image, then runs the one true loop above. The lazy production path (the pickers) calls
+    /// the batch form directly so it NEVER materialises the whole selection at once (HIGH-2 / #19) — this
+    /// overload is only for inputs that are already fully in memory by construction, so it adds no new pressure.
+    func importImages(_ images: [CGImage],
+                      onProgress: @MainActor (_ done: Int, _ total: Int) -> Void = { _, _ in },
+                      onTick: @MainActor (_ tick: ProgressTick) -> Void = { _ in }) async -> Result {
+        let batch = ModeBImportBatch(count: images.count) { index in
+            images.indices.contains(index) ? images[index] : nil
+        }
+        return await importImages(batch, onProgress: onProgress, onTick: onTick)
     }
 
     /// The result of the off-main heavy step for one image: the OBSCURED render to write + the bridged face

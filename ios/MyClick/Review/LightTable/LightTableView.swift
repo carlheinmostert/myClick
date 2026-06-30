@@ -99,7 +99,7 @@ struct LightTableView: View {
     /// work runs off the main thread and the photos trickle in one-by-one. `onTick(ProgressTick)` is the richer
     /// per-image signal (ADR-0026): same count plus the cumulative FAILED count (for ERROR cells) and a rolling
     /// time estimate, which the filling-grid progress surface consumes.
-    var onImport: (_ images: [CGImage],
+    var onImport: (_ batch: ModeBImportBatch,
                    _ onProgress: @escaping @MainActor (_ done: Int, _ total: Int) -> Void,
                    _ onTick: @escaping @MainActor (_ tick: ModeBImporter.ProgressTick) -> Void) async -> ModeBImporter.Result = { _, _, _ in .blocked(reason: "Import isn't available here.") }
     /// MODE B — request the in-flight import stop (ADR-0026, item #19): finish-current-then-stop. The host wires
@@ -265,7 +265,6 @@ struct LightTableView: View {
     @State private var pageOffset: CGFloat = 0       // paging slide
     @State private var shred: ShredState?            // the cut tear, in flight (hand-driven; release → fly off top)
     @State private var switchingOff = false          // dismiss-without-develop reverse-then-power-off guard (also a pluck flag)
-    @State private var developing = false            // explicit Develop in flight (the OTHER pluck flag; stays on the strip, no dismiss)
 
     /// True only while the FINGER is down on a table drag (set on the first `onChanged` tick, cleared in
     /// `onEnded`). The verdict HINT ("Cut"/"Keep") reads this rather than `drag != 0`, because the committed
@@ -1249,12 +1248,11 @@ struct LightTableView: View {
             // closes the table; long-press goes to the camera), and the undo is the bar's temporary undo chip +
             // the card's gated Undo action. One consistent nav control, no scattered corner discs. The drill-out
             // handle is PURE NAVIGATION now — it routes to `dismissWithoutDevelop()` (via `drillOut(from:)`), which
-            // closes the table WITHOUT developing; develop is its own gated card action. The band is just gone.
+            // closes the table WITHOUT developing; publishing is the per-print flick, not a card action. The band is just gone.
             // The drying line is FURNITURE (issue #153 item 3): always present while the room is lit, not
             // gated on prints existing. When empty it shows the dashed placeholder (the keep-and-hang drop
             // target); a keep hangs a real print and retires the placeholder. It warms in with beat 1 (off
-            // `roomLit`) and on a leave/develop its prints PLUCK away left-to-right (off `switchingOff` for a
-            // dismiss, `developing` for an explicit develop)
+            // `roomLit`) and on a leave its prints PLUCK away left-to-right (off `switchingOff`)
             // before the room dissolves. The kept thumbnails are the matched-geometry destinations for the
             // keep-and-hang fly. Anchored to the pinned surface so its prints stay on-screen. HIDDEN while
             // the loupe is up (issue #153 loupe rebuild) — the washing line is table furniture, not part of
@@ -2134,26 +2132,12 @@ struct LightTableView: View {
         for id in ids { session.cancelShred(id) }
     }
 
-    // TODO(#20): `keepTable()` and the BULK `developTable()` below are NO LONGER WIRED — the card's "Keep all"
-    // and "Develop" buttons were removed (the per-photo flick — `session.saveToMyPhotos` via PublishBandRack —
-    // is the deliberate per-print develop gate; there is intentionally no bulk-publish successor). They are left
-    // in place (with the bulk `developing` flag + its DryingLine pluck choreography) rather than ripped out here,
-    // to keep this UI-label PR small; a follow-up should delete them along with `session.keepAll()` and the
-    // now-internal-only `developing` state. They are unreferenced dead code today (private + uncalled).
-
-    /// THE KEEP-ALL TOOL (item L — pill action). Table-wide version of the per-photo swipe-down keep: move every
-    /// undecided negative onto the drying line in one pass. SAFE + reversible + NOT a leak — nothing leaves the
-    /// device. The develop-to-Photos is the SEPARATE, gated Develop action (`developTable()` -> `session.develop`),
-    /// so this tool never writes anything out; it just empties the strip onto the line. The per-print take-back
-    /// still works on each kept print afterwards. Any pending single shred is flushed first so the two batch
-    /// paths never overlap on one id. Wrapped in `withAnimation` so the strip visibly empties onto the line.
-    private func keepTable() {
-        commitPendingShred()
-        withAnimation(.spring(response: 0.4, dampingFraction: 0.82)) {
-            do { try session.keepAll() }
-            catch { session.lastError = "Couldn't move all your prints to the line. Try again." }
-        }
-    }
+    // NO-BULK-PUBLISH (enforced, #20): the card's "Keep all" and "Develop" buttons are gone for good — the
+    // per-photo downward FLICK (`session.saveToMyPhotos` via PublishBandRack) is the deliberate per-print
+    // develop gate, and there is intentionally NO bulk-publish successor (publishing is the irreversible leak
+    // boundary, so it is never a one-tap whole-table act). The previously-dead `keepTable()` / `developTable()`
+    // shells and the now-orphaned `developing` flag have been DELETED so no future caller can resurrect a
+    // bulk publish path by wiring them back up.
 
     // MARK: - floating tool pill (the 4 Light Table tools + the surface wiring)
 
@@ -2240,25 +2224,24 @@ struct LightTableView: View {
 
     /// The Light Table tools — wired to EXISTING behaviours, presented in the TOOL CARD the pill opens. The
     /// card SPLITS them by kind: the three `.toggle`s (Mic, Manual obscure, Face Markers) fill the card's
-    /// TOGGLES section, the four `.action`s (Keep all, Develop, Shred all, Undo) its ACTIONS section. Every LT
+    /// TOGGLES section, and the remaining `.action`s (Shred all, Undo, Import) its ACTIONS section. Every LT
     /// surface vends all of them; the viewfinder vends only its mic toggle (handled in `ViewfinderView`). The
     /// toggles read LIVE session truth via their `isOn` closures (shared across strip + loupe AND the status HUD),
     /// never a cached bool.
     ///
+    /// NO BULK KEEP-ALL / DEVELOP (#20). There is intentionally no whole-table Keep all or Develop action: keeping
+    /// is the per-photo swipe-down, and PUBLISHING (the irreversible leak boundary) is the deliberate per-print
+    /// downward FLICK (`PublishBandRack` -> `session.saveToMyPhotos`), one considered print at a time — never a
+    /// one-tap bulk publish. The old `keepTable()`/`developTable()` shells were DELETED, not just unwired.
+    ///
     /// THE ACTIONS, by stakes:
-    ///   - KEEP ALL — the SAFE, reversible bulk keep (`keepTable()` -> `session.keepAll`). One tap, no leak;
-    ///     nothing leaves the device, it just hangs every undecided negative on the on-device drying line.
-    ///   - DEVELOP — the IRREVERSIBLE PUBLISH (`developTable()` -> `session.develop`). This is the leak boundary:
-    ///     it writes the hung prints OUT to Apple Photos and can't be taken back. It keeps the two-tap arm-confirm
-    ///     gate (`requiresConfirm: true`, the SAME gate Shred all uses), because crossing the leak boundary must
-    ///     be a deliberate two-step act, never a one-tap slip. Develop used to be a SIDE EFFECT of leaving the
-    ///     table at the power switch; this wave (Carl 2026-06-18) made it an explicit, deliberate action so that
-    ///     navigation (the out handle) never publishes. INERT with nothing hung on the line.
-    ///   - SHRED ALL — the destructive bulk cut (`shredTable()`), also two-tap-gated. It discards the undecided
+    ///   - SHRED ALL — the destructive bulk cut (`shredTable()`), two-tap-gated. It discards the undecided
     ///     negatives only (the kept drying line is sacred and untouched); on-device data-loss, NOT a leak, so its
     ///     copy is about LOSING shots, not leaking them.
     ///   - UNDO — the SAFE, reversible take-back of a pending shred (one tap). A take-back RESTORES; it can never
-    ///     reach a developed print (develop is one-way), so it carries no leak risk.
+    ///     reach a developed print (a publish is one-way), so it carries no leak risk.
+    ///   - IMPORT — pull externally-taken photos onto the table (Mode B). It only ADDS undecided negatives to
+    ///     review; it never publishes, so it is not a leak.
     private func lightTableTools(for surface: PillSurface) -> [PillTool] {
         switch surface {
         case .table, .loupeAtFit, .loupeZoomed:
@@ -2408,22 +2391,19 @@ struct LightTableView: View {
         gestureResetTick &+= 1
     }
 
-    // MARK: leaving the table — DISMISS (pure navigation, NO develop) vs DEVELOP (the gated leak boundary)
+    // MARK: leaving the table — DISMISS (pure navigation, NO develop)
     //
-    // THE LEAK BOUNDARY MOVED (Carl 2026-06-18). Develop-to-Photos (`session.develop` === the store's commit ===
-    // the irreversible publish to Apple Photos) used to fire automatically when you LEFT the table at the power
-    // switch. That conflated lightweight navigation (the back-chevron pops one level) with the heaviest,
-    // irreversible action in the product. The two are now SEPARATE:
+    // THE LEAK BOUNDARY (Carl 2026-06-18, refined #20). Develop-to-Photos (`session.develop` === the store's
+    // commit === the irreversible publish to Apple Photos) used to fire automatically when you LEFT the table at
+    // the power switch. That conflated lightweight navigation (the back-chevron pops one level) with the
+    // heaviest, irreversible action in the product. Leaving the table is now PURE NAVIGATION:
     //   - `dismissWithoutDevelop()` — the warm-down + power-off ONLY. Used by EVERY navigation/out path (the
     //     table-level drill-out, the long-press-out-to-camera). It NEVER calls `session.develop`. The encrypted
     //     pocket persists across the leave: kept (stamped) prints AND undecided negatives stay on disk for next
-    //     time. Leaving the table is now free of the leak.
-    //   - `developTable()` — the deliberate publish, fired ONLY by the gated "Develop" card action (two-tap
-    //     arm-confirm, the same gate Shred all uses, because this is the irreversible leak boundary). It develops
-    //     the hung prints into Photos and clears the line, then STAYS ON THE STRIP (no dismiss) so the user can
-    //     keep working or press out to leave.
-    // The `session.develop` call itself is BYTE-UNCHANGED; only its TRIGGER moved from on-exit to this explicit
-    // gated action — the cryptographic / data-flow contract is identical.
+    //     time. Leaving the table is free of the leak.
+    // The ONLY way to cross the leak boundary is the per-print downward FLICK (`session.saveToMyPhotos` via
+    // PublishBandRack) — one considered print at a time. There is deliberately NO bulk develop path (the old
+    // `developTable()` whole-table publish was deleted, not just unwired, so it can't be resurrected).
 
     /// DISMISS WITHOUT DEVELOPING — the warm-DOWN choreography (the strict reverse of the throw-in), then power
     /// off. This is PURE NAVIGATION: it writes NOTHING to Photos. Used by all out/navigation paths (`drillOut`
@@ -2478,58 +2458,6 @@ struct LightTableView: View {
             let choreography = reduceMotion ? reduceMotionCrossfade : (peelOutSettle + deGlowDuration)
             try? await Task.sleep(for: .seconds(choreography + 0.02))
             onPowerOff()
-        }
-    }
-
-    /// DEVELOP THE TABLE — the deliberate publish-to-Photos, fired ONLY by the gated card action (`developAll`).
-    /// This IS the leak boundary: `session.develop` dries the hung prints into Apple Photos (the store's commit,
-    /// originals shredded) and clears the line; undecided negatives stay. The develop/commit logic is SACRED and
-    /// BYTE-UNCHANGED from the old `switchOff` — only its trigger moved here from on-exit.
-    ///
-    /// STAYS ON THE STRIP. Unlike a dismiss, this does NOT pull the reel off or de-glow the room — the user is
-    /// not leaving. It plays ONLY the drying-line beat: the hung prints PLUCK off the line (the `developing`
-    /// flag drives the SAME DryingLine staggered lift+fade `switchingOff` does) as they leave for Photos, then —
-    /// once `session.develop` has filed them and emptied `keptFrames` — the pluck flag is cleared. With the line
-    /// now empty, the DryingLine settles back to its dashed placeholder, ready for more keeps. The reel
-    /// (`filmIn`) and the room (`roomLit`) never move; the user can keep working or press OUT to leave.
-    ///
-    /// SINGLE-FLIGHT. `developing` guards re-entry (a second confirm while a develop is in flight is ignored).
-    ///
-    /// ON DEVELOP ERROR — the prints settle back onto the line: clear the pluck (`developing = false`) so the
-    /// DryingLine drops them back, and surface a plain-English `lastError`. Nothing left the device on a failure
-    /// (the commit is atomic per the store), so there is no partial-leak to undo — just the visual restore.
-    private func developTable() {
-        guard !developing, !switchingOff else { return }   // single-flight; never while a dismiss is mid-flight
-        commitPendingShred()         // persist a deferred shred before developing (parity with the old switch-off)
-        guard !session.keptFrames.isEmpty else { return }  // nothing hung to develop — inert (also gated by the tile)
-
-        // BEAT 1 (the ONLY beat here) — the hung prints pluck off the line as they leave for Photos. The reel +
-        // the room stay put; we are not leaving the table.
-        if reduceMotion {
-            withAnimation(.easeInOut(duration: reduceMotionCrossfade)) { developing = true }
-        } else {
-            withAnimation(.spring(response: peelOutResponse, dampingFraction: peelOutDamping)) { developing = true }
-        }
-
-        // The commit runs concurrently with the pluck. On success the line is already empty (develop dropped the
-        // stamped frames), so clearing `developing` lets the DryingLine settle to its dashed placeholder. On
-        // error we drop the prints back onto the line and surface the reason.
-        Task { @MainActor in
-            do {
-                try await session.develop(using: saver)
-            } catch {
-                session.lastError = "Couldn't dry your prints into Photos. They're still on the line — try Develop again."
-                withAnimation(reduceMotion ? .easeInOut(duration: reduceMotionCrossfade)
-                                           : .spring(response: throwInResponse, dampingFraction: throwInDamping)) {
-                    developing = false   // the prints drop back onto the line — nothing left the device
-                }
-                return
-            }
-            // Filed to Photos, line emptied. Let the pluck settle, then clear the flag so the now-empty line
-            // returns to its dashed placeholder. We STAY on the strip — no `onPowerOff()`.
-            let settle = reduceMotion ? reduceMotionCrossfade : peelOutSettle
-            try? await Task.sleep(for: .seconds(settle + 0.02))
-            developing = false
         }
     }
 
@@ -3259,15 +3187,16 @@ struct LightTableView: View {
     /// obscured" note when recognition was degraded, else a short "Imported N photos" confirmation. The imported
     /// frames are appended to the open session by the importer itself, so the strip refreshes in place. Called from
     /// the picker's `onPicked` (an empty pick is a no-op — the user cancelled / chose nothing).
-    private func runImport(_ images: [CGImage]) {
+    private func runImport(_ batch: ModeBImportBatch) {
         importSource = nil
-        guard !images.isEmpty else { return }
+        guard !batch.isEmpty else { return }
         // Seed the progress affordance immediately so the spinner + "Importing 1 of M…" shows the instant the
-        // batch starts (before the first off-main image finishes), then advances per image and clears at the end.
-        importProgress = ModeBImporter.ProgressTick(done: 0, total: images.count, failed: 0, etaSeconds: nil)
+        // batch starts (before the first lazily-decoded image finishes), then advances per image and clears at
+        // the end. `batch.count` is known up front (the picked-item count) — only the DECODE is deferred.
+        importProgress = ModeBImporter.ProgressTick(done: 0, total: batch.count, failed: 0, etaSeconds: nil)
         importCancelling = false
         Task {
-            let result = await onImport(images, { _, _ in
+            let result = await onImport(batch, { _, _ in
                 // The legacy count callback is unused here — the richer `onTick` below drives the surface.
             }, { tick in
                 // Fired on the main actor by the importer after each image; drive the count, ETA, and error tally.

@@ -216,13 +216,16 @@ final class LightTableSession: ObservableObject {
         clampIndex()
     }
 
-    /// KEEP ALL (item L): stamp every still-undecided negative onto the drying line in one pass — the bulk form
-    /// of `keep(_:)`, wired to the Light Table card's "Keep all" action. Like a single keep it does NOT develop:
-    /// nothing leaves the device, the encrypted originals stay in the pocket, and the develop-to-Photos happens
-    /// only via the deliberate, gated Develop action (`develop(using:)`). Reversible per-print via the existing
-    /// take-back. Enumerates `negativeFrames` (undecided-only BY CONSTRUCTION — `keptFrames` and the
-    /// mid-undo-window shreds are excluded), so a kept print is never re-stamped and a pending shred is left to
-    /// finish. Fail-loud: a `stamp` throw propagates (matching the per-frame `keep`); the next reload reconciles.
+    /// KEEP ALL: stamp every still-undecided negative onto the drying line in one pass — the bulk form of
+    /// `keep(_:)`. No card action wires this any more (the bulk Keep all / Develop buttons were removed, #20 — a
+    /// keep is the per-photo swipe-down and a publish is the per-print flick); it is retained as the subject of a
+    /// no-leak REGRESSION TEST (`LightTableSessionTests`), which asserts that a bulk keep writes NOTHING to
+    /// Photos. Like a single keep it does NOT develop: nothing leaves the device, the encrypted originals stay in
+    /// the pocket, and the develop-to-Photos happens only via the deliberate per-print flick (`saveToMyPhotos`).
+    /// Reversible per-print via the existing take-back. Enumerates `negativeFrames` (undecided-only BY
+    /// CONSTRUCTION — `keptFrames` and the mid-undo-window shreds are excluded), so a kept print is never
+    /// re-stamped and a pending shred is left to finish. Fail-loud: a `stamp` throw propagates (matching the
+    /// per-frame `keep`); the next reload reconciles.
     func keepAll() throws {
         let ids = negativeFrames.map(\.id)   // undecided-only by construction — the drying line is untouched
         guard !ids.isEmpty else { return }

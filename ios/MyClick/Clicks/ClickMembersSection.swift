@@ -237,6 +237,33 @@ struct ClickMembersSubscreen: View {
                 .cardSurface()
             }
 
+            // FAIL LOUD (no silent fallback): if the photographer-request queue FAILED to load, an admin sees
+            // an explicit error + Retry rather than a silently-empty queue they'd misread as "no one's asking"
+            // — which could leave a real request waiting forever. Admin-only (the queue is admin-gated).
+            if viewerIsAdmin, let failure = model.requestsLoadFailure {
+                Section {
+                    Button {
+                        Task { await model.loadPhotographerRequests() }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image(systemName: "exclamationmark.triangle")
+                            Text(failure)
+                            Spacer(minLength: 0)
+                            Image(systemName: "arrow.clockwise").foregroundStyle(.secondary)
+                        }
+                        .font(.callout)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("members.photographer-requests.load-failed")
+                    .accessibilityHint("Tap to try loading the photographer-request queue again.")
+                } header: {
+                    Text("Wants to be a photographer")
+                        .onFrostedBackdrop(.header)
+                }
+                .cardSurface()
+            }
+
             Section {
                 switch model.state {
                 case .loading:

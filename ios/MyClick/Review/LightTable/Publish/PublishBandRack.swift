@@ -118,45 +118,55 @@ private struct StreamingLine: View {
     private var anyArmed: Bool { !model.armedClicks.isEmpty }
 
     var body: some View {
-        ZStack(alignment: .leading) {
-            // (1) The ambient armed-flow — a Matrix rain edge to edge, ONLY when any stream is armed, BEHIND
-            //     everything (the one "the streams are live" indicator for the whole line).
-            if anyArmed {
-                MatrixFlow()
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-            }
+        // ONE SHARED ANIMATION CLOCK (MED-2). Every animated piece on this line — the ambient Matrix rain, each
+        // in-flight RidingGlyph's beat timing + chase comet, and each ReconstitutingGlyph's teleport reveal —
+        // used to host its OWN `TimelineView(.animation)`. On a multi-arm publish that meant N independent
+        // per-frame drivers (N glyphs × their own clocks, plus the nested comet clocks), each waking the render
+        // loop every frame — the redraw cost multiplied by the number of armed streams. Now a SINGLE
+        // `TimelineView(.animation)` here owns the clock and pushes one `now` value down to all of them as a
+        // plain parameter, so the whole line redraws ONCE per frame regardless of how many uploads are in
+        // flight. The pieces are pure functions of `now` + their own model state, so the visuals are unchanged.
+        TimelineView(.animation) { timeline in
+            let now = timeline.date.timeIntervalSinceReferenceDate
+            ZStack(alignment: .leading) {
+                // (1) The ambient armed-flow — a Matrix rain edge to edge, ONLY when any stream is armed, BEHIND
+                //     everything (the one "the streams are live" indicator for the whole line).
+                if anyArmed {
+                    MatrixFlow(now: now)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
 
-            // (2) The sweeping glyphs — THE SINGLE RENDER SITE for every in-flight upload. Each glyph rides the
-            //     ONE line, spread along it by a stable per-glyph lane offset so N simultaneous uploads sweep on
-            //     parallel tracks (not stacked), each paced by its own real `progress` / phase. While a glyph is
-            //     still `teleporting`, it draws the bottom-up reconstitution at its spread landing point, lock-
-            //     synced to the drain off the SAME teleport clock; it then rides normally once the teleport ends.
-            GeometryReader { ch in
-                let glyphs = allGlyphs
-                ForEach(glyphs, id: \.glyph.id) { item in
-                    // The landing/start point is keyed by the glyph's BAND id (its stable slot among the armed
-                    // targets), NOT the array index — so the channel that pours to a band and the glyph that
-                    // reconstitutes there always agree on the same point on the one line.
-                    let land = landingPoint(for: item.band, size: ch.size)
-                    if item.glyph.teleporting, let teleport = model.teleport {
-                        TimelineView(.animation) { timeline in
-                            let now = timeline.date.timeIntervalSinceReferenceDate
+                // (2) The sweeping glyphs — THE SINGLE RENDER SITE for every in-flight upload. Each glyph rides
+                //     the ONE line, spread along it by a stable per-glyph lane offset so N simultaneous uploads
+                //     sweep on parallel tracks (not stacked), each paced by its own real `progress` / phase.
+                //     While a glyph is still `teleporting`, it draws the bottom-up reconstitution at its spread
+                //     landing point, lock-synced to the drain off the SAME shared clock; it then rides normally
+                //     once the teleport ends.
+                GeometryReader { ch in
+                    let glyphs = allGlyphs
+                    ForEach(glyphs, id: \.glyph.id) { item in
+                        // The landing/start point is keyed by the glyph's BAND id (its stable slot among the
+                        // armed targets), NOT the array index — so the channel that pours to a band and the glyph
+                        // that reconstitutes there always agree on the same point on the one line.
+                        let land = landingPoint(for: item.band, size: ch.size)
+                        if item.glyph.teleporting, let teleport = model.teleport {
                             let p = min(max((now - teleport.startedAt) / teleport.duration, 0), 1)
                             ReconstitutingGlyph(image: thumbnail(item.glyph.frameID), reveal: CGFloat(p),
-                                                side: PublishMetrics.glyph)
+                                                side: PublishMetrics.glyph, now: now)
                                 .position(x: land.x, y: land.y)
+                        } else {
+                            RidingGlyph(image: thumbnail(item.glyph.frameID),
+                                        phase: item.glyph.phase,
+                                        progress: item.glyph.progress,
+                                        isMyPhotos: item.band == model.myPhotosID,
+                                        startX: land.x,
+                                        laneWidth: ch.size.width,
+                                        laneY: land.y,
+                                        side: PublishMetrics.glyph,
+                                        now: now,
+                                        onCatch: { withAnimation { model.retractFlowing(item.glyph, from: item.band) } })
                         }
-                    } else {
-                        RidingGlyph(image: thumbnail(item.glyph.frameID),
-                                    phase: item.glyph.phase,
-                                    progress: item.glyph.progress,
-                                    isMyPhotos: item.band == model.myPhotosID,
-                                    startX: land.x,
-                                    laneWidth: ch.size.width,
-                                    laneY: land.y,
-                                    side: PublishMetrics.glyph,
-                                    onCatch: { withAnimation { model.retractFlowing(item.glyph, from: item.band) } })
                     }
                 }
             }
@@ -393,42 +403,41 @@ private struct ReconstitutingGlyph: View {
     /// 0 = nothing rebuilt yet; 1 = fully formed. Drives the bottom-up clip.
     let reveal: CGFloat
     let side: CGFloat
+    /// The SHARED animation clock from `StreamingLine`'s single `TimelineView` (MED-2) — no per-glyph timeline.
+    let now: TimeInterval
     private static let corner: CGFloat = 6
     private static let cell: CGFloat = 12
     private static let alphabet = Array("01ｱｲｳｴｵｶｷｸﾊﾋﾌ7F3A")
 
     var body: some View {
-        TimelineView(.animation) { timeline in
-            Canvas { ctx, size in
-                let r = max(0, min(1, reveal))
-                let rect = CGRect(x: 0, y: 0, width: size.width, height: size.height)
-                let fillH = size.height * r
-                let frontY = size.height - fillH
-                if let image, fillH > 0.5 {
-                    let revealed = CGRect(x: 0, y: frontY, width: size.width, height: fillH)
-                    ctx.drawLayer { layer in
-                        layer.clip(to: Path(roundedRect: revealed, cornerRadius: Self.corner * min(1, r)))
-                        layer.draw(Image(decorative: image, scale: 1, orientation: .up), in: rect)
-                    }
-                    var scan = Path()
-                    scan.move(to: CGPoint(x: 0, y: frontY))
-                    scan.addLine(to: CGPoint(x: size.width, y: frontY))
-                    ctx.stroke(scan, with: .color(.white.opacity(0.95)), lineWidth: 1.5)
+        Canvas { ctx, size in
+            let r = max(0, min(1, reveal))
+            let rect = CGRect(x: 0, y: 0, width: size.width, height: size.height)
+            let fillH = size.height * r
+            let frontY = size.height - fillH
+            if let image, fillH > 0.5 {
+                let revealed = CGRect(x: 0, y: frontY, width: size.width, height: fillH)
+                ctx.drawLayer { layer in
+                    layer.clip(to: Path(roundedRect: revealed, cornerRadius: Self.corner * min(1, r)))
+                    layer.draw(Image(decorative: image, scale: 1, orientation: .up), in: rect)
                 }
-                let now = timeline.date.timeIntervalSinceReferenceDate
-                let resolved: [GraphicsContext.ResolvedText] = Self.alphabet.map {
-                    ctx.resolve(Text(String($0)).font(.system(size: 10, design: .monospaced)).foregroundColor(.white))
-                }
-                var yy = frontY - Self.cell / 2
-                var k = 0
-                while yy > 0 {
-                    let mut = Int(now * 9) + k * 7
-                    ctx.opacity = 0.3
-                    ctx.draw(resolved[abs(mut) % resolved.count], at: CGPoint(x: size.width / 2, y: yy), anchor: .center)
-                    yy -= Self.cell; k += 1
-                }
-                ctx.opacity = 1
+                var scan = Path()
+                scan.move(to: CGPoint(x: 0, y: frontY))
+                scan.addLine(to: CGPoint(x: size.width, y: frontY))
+                ctx.stroke(scan, with: .color(.white.opacity(0.95)), lineWidth: 1.5)
             }
+            let resolved: [GraphicsContext.ResolvedText] = Self.alphabet.map {
+                ctx.resolve(Text(String($0)).font(.system(size: 10, design: .monospaced)).foregroundColor(.white))
+            }
+            var yy = frontY - Self.cell / 2
+            var k = 0
+            while yy > 0 {
+                let mut = Int(now * 9) + k * 7
+                ctx.opacity = 0.3
+                ctx.draw(resolved[abs(mut) % resolved.count], at: CGPoint(x: size.width / 2, y: yy), anchor: .center)
+                yy -= Self.cell; k += 1
+            }
+            ctx.opacity = 1
         }
         .frame(width: side, height: side)
     }
@@ -441,6 +450,8 @@ private struct ReconstitutingGlyph: View {
 // only mounted when a stream is armed, so there is no off-screen drawing. Glyph strings are pre-resolved per
 // row; only the head index advances per frame (cheap).
 private struct MatrixFlow: View {
+    /// The SHARED animation clock from `StreamingLine`'s single `TimelineView` (MED-2) — no own timeline.
+    let now: TimeInterval
     private static let matrixSpeed: Double = 64
     private static let rows = 6
     private static let tail = 9
@@ -448,34 +459,31 @@ private struct MatrixFlow: View {
     private static let alphabet = Array("01ｱｲｳｴｵｶｷｸﾊﾋﾌ7F3A")
 
     var body: some View {
-        TimelineView(.animation) { timeline in
-            Canvas { ctx, size in
-                let now = timeline.date.timeIntervalSinceReferenceDate
-                let resolved: [GraphicsContext.ResolvedText] = Self.alphabet.map {
-                    ctx.resolve(Text(String($0)).font(.system(size: 11, design: .monospaced)).foregroundColor(.white))
-                }
-                let rowH = size.height / CGFloat(Self.rows)
-                let cols = Int(size.width / Self.cell) + Self.tail + 2
+        Canvas { ctx, size in
+            let resolved: [GraphicsContext.ResolvedText] = Self.alphabet.map {
+                ctx.resolve(Text(String($0)).font(.system(size: 11, design: .monospaced)).foregroundColor(.white))
+            }
+            let rowH = size.height / CGFloat(Self.rows)
+            let cols = Int(size.width / Self.cell) + Self.tail + 2
 
-                for r in 0..<Self.rows {
-                    let speed = Self.matrixSpeed * (0.8 + 0.4 * Double((r * 7) % 5) / 4.0)
-                    let phase = Double(r) * 11.3
-                    let headPx = ((now * speed) + phase * Self.cell).truncatingRemainder(dividingBy: Double(cols) * Double(Self.cell))
-                    let headCol = Int(headPx / Double(Self.cell))
-                    let y = rowH * (CGFloat(r) + 0.5)
+            for r in 0..<Self.rows {
+                let speed = Self.matrixSpeed * (0.8 + 0.4 * Double((r * 7) % 5) / 4.0)
+                let phase = Double(r) * 11.3
+                let headPx = ((now * speed) + phase * Self.cell).truncatingRemainder(dividingBy: Double(cols) * Double(Self.cell))
+                let headCol = Int(headPx / Double(Self.cell))
+                let y = rowH * (CGFloat(r) + 0.5)
 
-                    for k in 0...Self.tail {
-                        let col = headCol - k
-                        if col < 0 { continue }
-                        let x = CGFloat(col) * Self.cell + Self.cell / 2
-                        if x > size.width { continue }
-                        let alpha = max(0, 0.95 - Double(k) * 0.10)
-                        if alpha <= 0 { continue }
-                        let mutate = Int(now * 6) + r * 13 + col * 3
-                        let sym = resolved[abs(mutate) % resolved.count]
-                        ctx.opacity = alpha
-                        ctx.draw(sym, at: CGPoint(x: x, y: y), anchor: .center)
-                    }
+                for k in 0...Self.tail {
+                    let col = headCol - k
+                    if col < 0 { continue }
+                    let x = CGFloat(col) * Self.cell + Self.cell / 2
+                    if x > size.width { continue }
+                    let alpha = max(0, 0.95 - Double(k) * 0.10)
+                    if alpha <= 0 { continue }
+                    let mutate = Int(now * 6) + r * 13 + col * 3
+                    let sym = resolved[abs(mutate) % resolved.count]
+                    ctx.opacity = alpha
+                    ctx.draw(sym, at: CGPoint(x: x, y: y), anchor: .center)
                 }
             }
         }
@@ -575,6 +583,11 @@ private struct RidingGlyph: View {
     /// The glyph's y track on the line (a small per-glyph spread so simultaneous sweeps don't stack).
     let laneY: CGFloat
     let side: CGFloat
+    /// The SHARED animation clock from `StreamingLine`'s single `TimelineView` (MED-2). All N glyphs read this
+    /// ONE clock instead of each hosting its own `TimelineView(.animation)`, so the line redraws once per frame
+    /// no matter how many uploads are in flight. `timeIntervalSinceReferenceDate`, matching the old per-glyph
+    /// `timeline.date.timeIntervalSinceReferenceDate`.
+    let now: TimeInterval
     let onCatch: () -> Void
 
     @State private var grab: CGSize = .zero
@@ -597,18 +610,17 @@ private struct RidingGlyph: View {
     private var chasing: Bool { !isMyPhotos && (phase == .sealing || phase == .chasing) }
 
     var body: some View {
-        TimelineView(.animation) { timeline in
-            let now = timeline.date.timeIntervalSinceReferenceDate
-            let elapsed = max(0, now - phaseEnteredAt)
-            let x = glyphX()
-            let ring = ringFraction(elapsed: elapsed)
-            glyph(ring: ring)
-                .position(x: x, y: laneY)
-                .animation(failed ? nil : .easeInOut(duration: 0.18), value: x)
-        }
-        .frame(width: laneWidth, height: PublishMetrics.lineHeight)
-        .onChange(of: phase) { _, _ in phaseEnteredAt = CFAbsoluteTimeGetCurrent() }
-        .onAppear { phaseEnteredAt = CFAbsoluteTimeGetCurrent() }
+        // Reads the SHARED `now` (MED-2) — no own `TimelineView`. The piece is a pure function of `now`, the
+        // model phase/progress, and `phaseEnteredAt`, so the visuals are identical to the per-glyph clock.
+        let elapsed = max(0, now - phaseEnteredAt)
+        let x = glyphX()
+        let ring = ringFraction(elapsed: elapsed)
+        glyph(ring: ring)
+            .position(x: x, y: laneY)
+            .animation(failed ? nil : .easeInOut(duration: 0.18), value: x)
+            .frame(width: laneWidth, height: PublishMetrics.lineHeight)
+            .onChange(of: phase) { _, _ in phaseEnteredAt = CFAbsoluteTimeGetCurrent() }
+            .onAppear { phaseEnteredAt = CFAbsoluteTimeGetCurrent() }
     }
 
     /// The glyph's x for the current beat: PREP sits at `startX`, TRAVEL sweeps start→end by `progress`, ACK
@@ -681,14 +693,13 @@ private struct RidingGlyph: View {
     }
 
     @ViewBuilder private var chaseComet: some View {
-        TimelineView(.animation) { timeline in
-            let t = timeline.date.timeIntervalSinceReferenceDate
-            let head = (t * Self.cometLapsPerSecond).truncatingRemainder(dividingBy: 1)
-            let tailEnd = head + Self.cometLength
-            ZStack {
-                cometArc(from: head, to: min(tailEnd, 1))
-                if tailEnd > 1 { cometArc(from: 0, to: tailEnd - 1) }
-            }
+        // Driven by the SHARED `now` (MED-2) — no nested per-glyph `TimelineView` (the comet was the second
+        // per-frame clock each chasing glyph used to host).
+        let head = (now * Self.cometLapsPerSecond).truncatingRemainder(dividingBy: 1)
+        let tailEnd = head + Self.cometLength
+        ZStack {
+            cometArc(from: head, to: min(tailEnd, 1))
+            if tailEnd > 1 { cometArc(from: 0, to: tailEnd - 1) }
         }
     }
 

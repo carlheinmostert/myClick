@@ -54,9 +54,37 @@ enum ImageDecoding {
     }
 }
 
-/// Photos picker (camera roll + albums). Returns decoded CGImages.
+/// A LAZY picked batch (HIGH-2 / #19 OOM fix). The pickers return ONE of these instead of a fully-decoded
+/// `[CGImage]`: a known `count` plus a per-index async `decode` that loads + decodes ONE original on demand.
+/// `ModeBImporter` already processes one original at a time (ADR-0026 §6, §12), so it now pulls each image
+/// inside its loop — keeping a single decoded full-resolution bitmap in memory at any moment.
+///
+/// WHY: the old `([CGImage]) -> Void` eagerly decoded the WHOLE selection up front (every picked photo
+/// materialised as a full-res `CGImage` simultaneously), which OOM-kills a 300-photo import on the A14 /
+/// iPhone 12 floor — the exact school use case (#19). A 24-MP photo is ~96 MB of decoded RGBA; a few hundred
+/// at once is multiple gigabytes the device does not have. Yielding lightweight handles (Photos item
+/// providers / file URLs) and decoding lazily caps the resident set at one image.
+///
+/// `decode` is `@Sendable` and `nonisolated`: it does file/Photos I/O + a CPU decode, so the importer can
+/// run it off the main actor. A failed load/decode returns nil — the importer fail-closes that one photo
+/// (an ERROR cell), never importing a mis-oriented or unobscured frame. `count` drives the progress total.
+struct ModeBImportBatch {
+    let count: Int
+    /// Load + decode the image at `index` (0..<count) to an upright full-resolution `CGImage`, or nil to
+    /// fail-close that single photo. Called once per image from inside the importer loop — never all at once.
+    let decode: @Sendable (_ index: Int) async -> CGImage?
+
+    var isEmpty: Bool { count == 0 }
+
+    /// An empty batch (a cancelled / empty pick) — a no-op for the importer.
+    static let empty = ModeBImportBatch(count: 0, decode: { _ in nil })
+}
+
+/// Photos picker (camera roll + albums). Returns a LAZY `ModeBImportBatch` — it captures the picked item
+/// providers and decodes each image on demand inside the importer loop, so the whole selection is NEVER
+/// resident as decoded bitmaps at once (HIGH-2 / #19 OOM fix).
 struct PhotosImportPicker: UIViewControllerRepresentable {
-    let onPicked: ([CGImage]) -> Void
+    let onPicked: (ModeBImportBatch) -> Void
     func makeUIViewController(context: Context) -> PHPickerViewController {
         var config = PHPickerConfiguration(photoLibrary: .shared())
         config.filter = .images
@@ -69,27 +97,30 @@ struct PhotosImportPicker: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(onPicked: onPicked) }
 
     final class Coordinator: NSObject, PHPickerViewControllerDelegate {
-        let onPicked: ([CGImage]) -> Void
-        init(onPicked: @escaping ([CGImage]) -> Void) { self.onPicked = onPicked }
+        let onPicked: (ModeBImportBatch) -> Void
+        init(onPicked: @escaping (ModeBImportBatch) -> Void) { self.onPicked = onPicked }
         func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
             picker.dismiss(animated: true)
+            // Keep only the image-bearing providers — lightweight handles, NOT decoded pixels. `NSItemProvider`
+            // is Sendable; the array is captured into the `@Sendable` decode closure below.
             let providers = results.map(\.itemProvider)
-            Task {
-                var images: [CGImage] = []
-                for p in providers where p.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                    if let data = try? await p.loadImageData(), let cg = ImageDecoding.decode(data) {
-                        images.append(cg)
-                    }
-                }
-                await MainActor.run { self.onPicked(images) }
+                .filter { $0.hasItemConformingToTypeIdentifier(UTType.image.identifier) }
+            // Lazy: load this one provider's bytes, then decode (orientation baked in). One image at a time.
+            let batch = ModeBImportBatch(count: providers.count) { index in
+                guard providers.indices.contains(index) else { return nil }
+                guard let data = try? await providers[index].loadImageData() else { return nil }
+                return ImageDecoding.decode(data)
             }
+            onPicked(batch)
         }
     }
 }
 
-/// Files picker (where a photographer's AirDrop / WeTransfer / SD-card delivery lands).
+/// Files picker (where a photographer's AirDrop / WeTransfer / SD-card delivery lands). Returns a LAZY
+/// `ModeBImportBatch` over the picked file URLs — each image is read + decoded on demand inside the importer
+/// loop, so a large delivery never materialises every decoded bitmap at once (HIGH-2 / #19 OOM fix).
 struct FilesImportPicker: UIViewControllerRepresentable {
-    let onPicked: ([CGImage]) -> Void
+    let onPicked: (ModeBImportBatch) -> Void
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let vc = UIDocumentPickerViewController(forOpeningContentTypes: [.image], asCopy: true)
         vc.allowsMultipleSelection = true
@@ -100,14 +131,17 @@ struct FilesImportPicker: UIViewControllerRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(onPicked: onPicked) }
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onPicked: ([CGImage]) -> Void
-        init(onPicked: @escaping ([CGImage]) -> Void) { self.onPicked = onPicked }
+        let onPicked: (ModeBImportBatch) -> Void
+        init(onPicked: @escaping (ModeBImportBatch) -> Void) { self.onPicked = onPicked }
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            let images = urls.compactMap { url -> CGImage? in
-                guard let data = try? Data(contentsOf: url) else { return nil }
+            // `asCopy: true` gives us app-owned temp copies, so the URLs stay readable for the whole import.
+            // Read + decode each lazily — one image's bytes in memory at a time.
+            let batch = ModeBImportBatch(count: urls.count) { index in
+                guard urls.indices.contains(index) else { return nil }
+                guard let data = try? Data(contentsOf: urls[index]) else { return nil }
                 return ImageDecoding.decode(data)
             }
-            onPicked(images)
+            onPicked(batch)
         }
     }
 }

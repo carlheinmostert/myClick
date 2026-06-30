@@ -1556,11 +1556,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Fail-closed on readiness: if the pocket / Light Table aren't open (no Keychain key, etc.) we
     /// return `.blocked` with a plain reason rather than silently dropping the batch.
     @MainActor
-    func importImages(_ images: [CGImage],
+    func importImages(_ batch: ModeBImportBatch,
                       onProgress: @escaping @MainActor (_ done: Int, _ total: Int) -> Void = { _, _ in },
                       onTick: @escaping @MainActor (_ tick: ModeBImporter.ProgressTick) -> Void = { _ in }) async -> ModeBImporter.Result {
         guard let store = pocketStore, let session = lightTable else {
             return .blocked(reason: "The Light Table isn't ready yet.")
+        }
+        // IMPORT GUARD (review): one import at a time. A second tap while a batch is in flight must not orphan
+        // the first run's cancel handle (which would leave `cancelImport()` unable to stop the original task and
+        // the keep-awake/background assertions wedged). If an import is already running, refuse the new one with
+        // a plain reason rather than starting a second, racing run.
+        guard importTask == nil else {
+            return .blocked(reason: "An import is already running. Let it finish or stop it first.")
         }
         // Still-fidelity recogniser built at the current threshold + small-face floor, exactly as the
         // shutter path's `CapturePipeline` composes its `CaptureProcessor` (see `buildPipelines`).
@@ -1593,7 +1600,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
             importTask = nil
         }
         // Run the batch inside a cancellable task so `cancelImport()` reaches the importer's `Task.isCancelled`.
-        let task = Task { await importer.importImages(images, onProgress: onProgress, onTick: onTick) }
+        let task = Task { await importer.importImages(batch, onProgress: onProgress, onTick: onTick) }
         importTask = task
         let result = await task.value
         // Reflect the LAST photo INTRODUCED onto the table on the viewfinder's Light Table icon (#329): a Mode B
