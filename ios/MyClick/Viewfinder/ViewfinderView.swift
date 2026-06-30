@@ -193,6 +193,28 @@ struct ViewfinderView: View {
         }
     }
 
+    /// A subtle LANDSCAPE-ONLY scrim behind the bottom control cluster (Model B refactor). In landscape the
+    /// preview is now full-bleed, so the flip / shutter / balancer would otherwise float over the live feed
+    /// with no contrast. This draws a gentle gradient hugging the device home-indicator edge — darkest at the
+    /// edge, fading to clear toward the centre — so the controls stay legible (the iPhone-camera convention),
+    /// without the heavy bar the portrait layout never needed. Non-hit-testing, so it never steals a tap.
+    /// PORTRAIT never calls this (its `.bottom` case draws no scrim), so portrait layout is byte-identical.
+    @ViewBuilder private func landscapeControlScrim(edge: PhysicalBottomEdge) -> some View {
+        // The gradient runs across the screen toward the home-indicator edge. ~150pt of fade is enough to seat
+        // the ~56pt cluster column with a comfortable margin; opacity is kept low so it reads as a hint, not a bar.
+        let dark = Color.black.opacity(0.32)
+        let clear = Color.black.opacity(0)
+        LinearGradient(
+            gradient: Gradient(colors: edge == .trailing ? [clear, dark] : [dark, clear]),
+            startPoint: .leading, endPoint: .trailing
+        )
+        .frame(width: 150)
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: edge == .trailing ? .trailing : .leading)
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+
     /// The shutter button — identical internals in both layouts. Factored out so the portrait bottom
     /// bar and the landscape trailing bar share it.
     @ViewBuilder private var shutterButton: some View {
@@ -641,12 +663,14 @@ struct ViewfinderView: View {
             // balancer) is identical in every orientation — only the EDGE it hugs and the cluster AXIS change.
             // The mic control lives ONLY on the tool card now (the pill's Mic toggle, see `viewfinderTools()`),
             // so the trailing slot is a neutral 56x56 balancer that keeps the shutter dead-centre on its edge.
-            // The whole-frame preview (build 52) is unchanged. The glyphs counter-rotate to read upright
-            // regardless of the cluster axis (handled in `flipButton`); the shutter is a circle, so only its
-            // POSITION moves, never a glyph.
+            // The whole-frame preview (build 52) is unchanged. Model B refactor: the UI auto-rotates, so the
+            // glyphs read upright on their own regardless of the cluster axis; the shutter is a circle, so only
+            // its POSITION moves, never a glyph. In landscape the preview is now FULL-BLEED, so a subtle scrim
+            // (`landscapeControlScrim`) sits BEHIND the cluster on the home-indicator edge for legibility
+            // (iPhone-style). Portrait draws NO scrim — its layout is byte-identical to before.
             switch physicalBottomEdge {
             case .bottom:
-                // PORTRAIT — UNCHANGED from build 53: gravity-bottom horizontal cluster.
+                // PORTRAIT — UNCHANGED from build 53: gravity-bottom horizontal cluster. No scrim.
                 VStack {
                     Spacer()
                     bottomControlCluster(vertical: false, reversed: false)
@@ -656,21 +680,28 @@ struct ViewfinderView: View {
             case .trailing:
                 // LANDSCAPE (phone tilted left) — home edge on the screen RIGHT: a vertical cluster hugging the
                 // trailing edge. Reversed so the flip glyph lands on the same physical side of the shutter as in
-                // portrait. Same trailing/bottom insets as portrait, just rotated onto the trailing edge.
-                HStack {
-                    Spacer()
-                    bottomControlCluster(vertical: true, reversed: true)
-                        .padding(.vertical, 28)
-                        .padding(.trailing, 40)
+                // portrait. Same trailing/bottom insets as portrait, just rotated onto the trailing edge. A scrim
+                // on the trailing edge (behind the cluster) keeps the controls legible over the full-bleed feed.
+                ZStack(alignment: .trailing) {
+                    landscapeControlScrim(edge: .trailing)
+                    HStack {
+                        Spacer()
+                        bottomControlCluster(vertical: true, reversed: true)
+                            .padding(.vertical, 28)
+                            .padding(.trailing, 40)
+                    }
                 }
             case .leading:
                 // LANDSCAPE (other landscape) — home edge on the screen LEFT: a vertical cluster hugging the
-                // leading edge. Not reversed, mirroring the trailing case.
-                HStack {
-                    bottomControlCluster(vertical: true, reversed: false)
-                        .padding(.vertical, 28)
-                        .padding(.leading, 40)
-                    Spacer()
+                // leading edge. Not reversed, mirroring the trailing case. Scrim on the leading edge.
+                ZStack(alignment: .leading) {
+                    landscapeControlScrim(edge: .leading)
+                    HStack {
+                        bottomControlCluster(vertical: true, reversed: false)
+                            .padding(.vertical, 28)
+                            .padding(.leading, 40)
+                        Spacer()
+                    }
                 }
             }
             // THE STANDALONE BOTTOM-RIGHT REVIEW PILL IS GONE (this wave, part 2). The Light Table entry point —
