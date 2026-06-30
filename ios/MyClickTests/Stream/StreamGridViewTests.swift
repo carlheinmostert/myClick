@@ -46,6 +46,26 @@ final class StreamGridViewTests: XCTestCase {
         return (coordinator, cv)
     }
 
+    /// A coordinator with CAPTURING peek/Focus closures so the routing tests can assert which verb a tap routed
+    /// to. The closures append the routed id onto the two boxes the test reads.
+    private func makeRoutingCoordinator(_ model: StreamViewModel)
+        -> (StreamGridView.Coordinator, peeked: Box, focused: Box) {
+        let peeked = Box()
+        let focused = Box()
+        let coordinator = StreamGridView.Coordinator(
+            model: model,
+            onPeek: { peeked.ids.append($0) },
+            onFocus: { focused.ids.append($0) })
+        let cv = UICollectionView(frame: CGRect(x: 0, y: 0, width: 390, height: 800),
+                                  collectionViewLayout: UICollectionViewFlowLayout())
+        coordinator.makeDataSource(for: cv)
+        coordinator.apply(model.visible, animatingDifferences: false)
+        return (coordinator, peeked, focused)
+    }
+
+    /// A tiny reference box so a value-typed closure capture can record routed ids the test reads back.
+    private final class Box { var ids: [BlobID] = [] }
+
     // MARK: Snapshot built from model.visible
 
     func test_snapshot_itemsMatchVisibleOrder() async throws {
@@ -230,6 +250,82 @@ final class StreamGridViewTests: XCTestCase {
         coordinator.rebuildSnapshot(animatingDifferences: false)
         XCTAssertEqual(coordinator.lastReconfiguredCount, 0,
                        "a same-zone re-apply (a retract) reconfigures nothing — zone unchanged")
+    }
+
+    // MARK: Tap routing — single tap = peek, double-tap = Focus, both gated on select mode
+
+    /// The CORE routing contract (peek/Focus re-host): with SELECT OFF a single tap on a cell PEEKS that photo
+    /// (raises the existing overlay via `onPeek`) and does NOT Focus, while a double-tap falls into Focus on that
+    /// photo via `onFocus`. The two are independent verbs over the same id.
+    func test_singleTapPeeks_doubleTapFocuses_selectOff() async throws {
+        let click = UUID()
+        let now = Date()
+        let a = entry(UUID(), click: click, at: now)
+        let b = entry(UUID(), click: click, at: now.addingTimeInterval(-30))
+        let model = await loadedModel([a, b])
+        model.setSelectMode(false)
+        let (coordinator, peeked, focused) = makeRoutingCoordinator(model)
+
+        // SINGLE TAP on `a` -> PEEK a, no Focus.
+        coordinator.routeSingleTap(a.id)
+        XCTAssertEqual(peeked.ids, [a.id], "a single tap (select off) peeks the tapped photo")
+        XCTAssertTrue(focused.ids.isEmpty, "a single tap does NOT Focus")
+
+        // DOUBLE-TAP on `b` -> FOCUS b, no extra peek.
+        coordinator.routeDoubleTap(b.id)
+        XCTAssertEqual(focused.ids, [b.id], "a double-tap (select off) falls into Focus on the tapped photo")
+        XCTAssertEqual(peeked.ids, [a.id], "the double-tap added no peek")
+    }
+
+    /// THE SELECT-MODE GATE on peek: with SELECT ON a single tap is the Select slice's concern (tap=select), so
+    /// the grid must NOT peek or Focus — both routing verbs are suppressed. (The Select slice wires tap=select on
+    /// its own; here we only assert this surface does not steal the tap into peek/Focus.)
+    func test_selectModeOn_singleAndDoubleTap_doNotPeekOrFocus() async throws {
+        let click = UUID()
+        let a = entry(UUID(), click: click, at: Date())
+        let model = await loadedModel([a])
+        model.setSelectMode(true)
+        let (coordinator, peeked, focused) = makeRoutingCoordinator(model)
+
+        coordinator.routeSingleTap(a.id)
+        coordinator.routeDoubleTap(a.id)
+        XCTAssertTrue(peeked.ids.isEmpty, "select mode ON: a single tap must NOT peek (tap=select is the Select slice's job)")
+        XCTAssertTrue(focused.ids.isEmpty, "select mode ON: a double-tap must NOT open Focus (locked UX)")
+    }
+
+    // MARK: Pinch gate — spread past the Feed floor crosses into Focus
+
+    /// THE GATE routing (pinch-to-Focus re-host). A spread (`factor > 1`) that has REACHED the Feed floor crosses
+    /// into Focus ONLY when the gesture BEGAN on the floor (`.boundary`); a spread that began up-stream (`.browse`)
+    /// CLAMPS at the floor instead. Select mode forces the `.stream` ramp (never a crossing). This drives the pure
+    /// `routePinch` the live recognizer calls, so the SIM verifies WHICH branch a spread-past-floor takes.
+    func test_pinchGate_spreadPastFloor_crossesToFocus_onlyFromBoundary() async throws {
+        let click = UUID()
+        let model = await loadedModel([entry(UUID(), click: click, at: Date())])
+        model.setSelectMode(false)
+        let (coordinator, _, _) = makeRoutingCoordinator(model)
+
+        // A spread at the floor that BEGAN on the floor -> ENTER Focus (crosses the gate).
+        XCTAssertEqual(
+            coordinator.routePinch(factor: 1.2, isAtFeedFloor: true, startZone: .boundary),
+            .enterFocus, "a spread that began ON the Feed floor crosses into Focus")
+
+        // A spread at the floor that began UP-STREAM -> CLAMP at the floor (the hard stop, confined to browse).
+        XCTAssertEqual(
+            coordinator.routePinch(factor: 1.2, isAtFeedFloor: true, startZone: .browse),
+            .clampAtFeedFloor, "a spread confined to browse clamps at the floor, never enters Focus")
+
+        // A spread that has NOT yet reached the floor is a plain stream zoom (still collapsing buckets).
+        XCTAssertEqual(
+            coordinator.routePinch(factor: 1.2, isAtFeedFloor: false, startZone: .boundary),
+            .stream, "a spread above the floor keeps driving the bucket zoom")
+
+        // SELECT MODE forces `.stream` even on a boundary spread past the floor — the locked column ramp never
+        // crosses into Focus.
+        model.setSelectMode(true)
+        XCTAssertEqual(
+            coordinator.routePinch(factor: 1.2, isAtFeedFloor: true, startZone: .boundary),
+            .stream, "select mode keeps the ramp and never crosses into Focus")
     }
 
     // MARK: Dev flag — default OFF, persists, model mirror seeds from it

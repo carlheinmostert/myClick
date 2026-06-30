@@ -22,9 +22,13 @@ import UIKit
 //      <=1024px bitmap, this is pure frame math + GPU rescale, NO re-decode. On lift-off it settles to the
 //      nearest rung with the wave's easing.
 //
-// STILL OUT (later slices): peek / Focus entry / select / paint / the spine. The pinch CLAMPS at the Feed floor
-// rather than entering Focus (the Feed<->Focus handoff is a later slice). The `onPeek` / `onFocus` closures are
-// plumbed but inert here, ready to light up.
+// PEEK / FOCUS / GATE (this slice): the grid's gestures now drive the SAME model verbs the eager grid uses — a
+// SINGLE TAP (select OFF) peeks via `onPeek` (the existing `StreamPeekOverlay`); a DOUBLE-TAP falls straight into
+// Focus via `onFocus` (a second `UITapGestureRecognizer` with `require(toFail:)` the single tap — clean UIKit
+// arbitration, no `.simultaneousGesture` starvation); and a SPREAD PAST THE FEED FLOOR crosses the guarded gate
+// (`FocusHandoff.streamPinch`) into Focus with the boundary haptic. The per-cell HEART keeps its own tap (the
+// single-tap recognizer yields over a `UIControl`); select mode suppresses peek/Focus (tap=select is the Select
+// slice's job). STILL OUT (later slices): select-paint wiring / the spine.
 //
 // PRIVACY — a pure on-device render surface. It reads the SAME in-memory decrypt supply the eager grid reads
 // (`StreamViewModel`); it never touches the protocol, an RPC, Supabase, or any persistence schema. Raw frames of
@@ -34,10 +38,11 @@ struct StreamGridView: UIViewRepresentable {
     /// to `model.visible` (or the zoom) re-runs `updateUIView`, which re-applies the snapshot + the layout scalar.
     @ObservedObject var model: StreamViewModel
 
-    /// SINGLE-TAP with select mode OFF — PEEK this photo. Plumbed for parity with the eager row; the cell body
-    /// raises it. Slice 1 leaves it a no-op at the call site (`StreamView` passes the real peek for a later slice).
+    /// SINGLE-TAP with select mode OFF — PEEK this photo (raises the existing `StreamPeekOverlay`). Also the
+    /// gate's Focus-crossing target id source. `StreamView` passes its real `enterPeek(on:)`.
     var onPeek: (BlobID) -> Void = { _ in }
-    /// DOUBLE-TAP — fall into Focus Mode on this photo. Same plumbing posture as `onPeek` for Slice 1.
+    /// DOUBLE-TAP (or a spread past the Feed floor) — fall into Focus Mode on this photo (raises the existing
+    /// `FocusModeView`). `StreamView` passes its real `enterFocus(on:)`.
     var onFocus: (BlobID) -> Void = { _ in }
 
     // MARK: Diffable section / item
@@ -88,6 +93,29 @@ struct StreamGridView: UIViewRepresentable {
                                              action: #selector(Coordinator.handlePinch(_:)))
         pinch.delegate = context.coordinator
         collectionView.addGestureRecognizer(pinch)
+
+        // TAP ROUTING (peek / Focus re-host). Two `UITapGestureRecognizer`s, clean UIKit arbitration:
+        //   - DOUBLE-TAP (count: 2) -> Focus directly on the tapped cell (Carl's locked rule).
+        //   - SINGLE-TAP (count: 1) -> PEEK the tapped cell (select OFF), or SELECT it (select ON). It is told to
+        //     `require(toFail:)` the double-tap so a quick second tap resolves to Focus, never a stray peek-then-
+        //     Focus. This replaces SwiftUI's `.simultaneousGesture`, which the scroll/pinch kept STARVING — a
+        //     UIKit recognizer with a `require(toFail:)` ordering arbitrates deterministically here.
+        // The per-cell HEART Button hosts its own SwiftUI tap inside the cell's `UIHostingConfiguration`; the
+        // single-tap recognizer's delegate (`gestureRecognizer(_:shouldReceive:)`) bails over the heart so the
+        // heart keeps consuming its own tap (it must not peek/Focus when you tap the favourite).
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator,
+                                               action: #selector(Coordinator.handleDoubleTap(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        doubleTap.delegate = context.coordinator
+        collectionView.addGestureRecognizer(doubleTap)
+
+        let singleTap = UITapGestureRecognizer(target: context.coordinator,
+                                               action: #selector(Coordinator.handleSingleTap(_:)))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+        singleTap.delegate = context.coordinator
+        collectionView.addGestureRecognizer(singleTap)
+        context.coordinator.heartTap = singleTap
 
         // First snapshot from the current zoom + visible set, non-animated (nothing to diff on the first mount).
         context.coordinator.rebuildSnapshot(animatingDifferences: false)
@@ -509,18 +537,45 @@ struct StreamGridView: UIViewRepresentable {
         /// `applyPinch` receives the same per-tick factor it expects. Reset to 1 on .began / .ended.
         private var lastPinchScale: CGFloat = 1
 
-        /// THE PINCH HANDLER (Slice 1). On every .changed tick: derive the incremental factor, route it through
-        /// the existing gate (`FocusHandoff.streamPinch`) but take ONLY the zoom-ramp branch — the Feed<->Focus
-        /// entry is a LATER slice, so we CLAMP at the Feed floor instead of entering Focus — call
-        /// `model.applyPinch(factor:)`, push the new `model.visibleRungPosition` onto the layout, and
-        /// `invalidateLayout()` so the cells smoothly grow / shrink + reflow columns under the fingers. Because
-        /// each cell hosts ONE cached <=1024px bitmap, this is pure frame math + a GPU rescale — NO re-decode,
-        /// the buttery density transition that kills the thermal bug. On .ended we settle to the nearest rung and
-        /// animate the final `rungPosition` onto it, matching the wave's settle easing.
+        /// The zone this pinch gesture STARTED in — sampled ONCE on `.began` and held for the gesture's life, so a
+        /// gesture can't grant itself crossing permission mid-flight (the guarded gate, founder choice (a)). A
+        /// spread that REACHES the Feed floor only crosses into Focus if it BEGAN on the floor (`.boundary`); a
+        /// spread that began up-stream (`.browse`) clamps at the floor with the boundary haptic. Mirrors the eager
+        /// path's `pinchStartZone`. `nil` between gestures.
+        private var pinchStartZone: FocusHandoff.GestureStartZone?
+
+        /// One-shot latch so the CLAMP boundary haptic fires ONCE per gesture (not every `.changed` tick the spread
+        /// is held against the floor). Mirrors the eager path's `firedBoundaryHaptic`. Reset on `.began` / `.ended`.
+        private var firedBoundaryHaptic = false
+
+        /// TEST HOOK — the LAST pinch-gate outcome `applyZoom` routed to (so a unit test can assert a spread-past-
+        /// floor reached `.enterFocus` and a confined spread reached `.clampAtFeedFloor`, without a live recognizer).
+        /// Production never reads it. `nil` until the first routed tick.
+        private(set) var lastPinchOutcome: FocusHandoff.StreamPinchOutcome?
+
+        /// TEST HOOK — set true the moment the gate's `.enterFocus` branch fired the boundary haptic + invoked
+        /// `onFocus` (the Feed<->Focus crossing). The SIM verifies the gate-haptic PATH is hit by reading this;
+        /// the haptic FEEL itself is device-only. Production never reads it.
+        private(set) var didEnterFocusViaPinch = false
+
+        /// THE PINCH HANDLER. On every .changed tick: derive the incremental factor and route it through the gate
+        /// (`FocusHandoff.streamPinch`). The continuous zoom rides the `.stream` branch — `model.applyPinch`, push
+        /// `model.visibleRungPosition` onto the layout, `invalidateLayout()` so the cells smoothly grow / shrink +
+        /// reflow columns under the fingers (pure frame math + a GPU rescale of the one cached <=1024px bitmap, NO
+        /// re-decode — the transition that kills the thermal bug). A SPREAD-PAST-THE-FEED-FLOOR now crosses the
+        /// GATE into Focus (peek/Focus/gate re-host): a gesture that BEGAN on the floor routes to `.enterFocus`,
+        /// fires the boundary haptic, and raises Focus via `onFocus`; a gesture that began up-stream clamps at the
+        /// floor with the boundary haptic (the hard stop). The start zone is sampled ONCE on `.began`. On .ended we
+        /// settle to the resting rung (no snap — Carl 2026-06-30).
         @objc func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
             switch recognizer.state {
             case .began:
                 lastPinchScale = recognizer.scale
+                // Sample the start zone ONCE — at the floor the gesture sits ON the boundary (may cross into
+                // Focus); above the floor it is a browse gesture (confined, clamps at the floor).
+                let atFloor = model.isFeedLevel && model.zoomScale <= StreamZoomScale.minScale + 0.0001
+                pinchStartZone = FocusHandoff.entryStartZone(isAtFeedFloor: atFloor)
+                firedBoundaryHaptic = false
             case .changed:
                 let raw = recognizer.scale
                 let factor = lastPinchScale > 0 ? raw / lastPinchScale : 1
@@ -528,25 +583,27 @@ struct StreamGridView: UIViewRepresentable {
                 applyZoom(factor: factor)
             case .ended, .cancelled, .failed:
                 lastPinchScale = 1
+                pinchStartZone = nil
+                firedBoundaryHaptic = false
                 settleZoom()
             default:
                 break
             }
         }
 
-        /// Route ONE pinch tick through the zoom gate and apply it. Slice 1 takes only the `.stream` (zoom-ramp)
-        /// branch: `.enterFocus` would cross into Focus (a LATER slice), so at the Feed floor we just DON'T enter
-        /// — the model already clamps to `minScale`, so not entering IS the clamp. (Select-mode keeps the ramp
-        /// too, the eager path's locked UX.) Every applied tick re-syncs the layout scalar + invalidates so the
-        /// cells reflow live.
+        /// Route ONE pinch tick through the zoom gate and apply it. The start zone (sampled once on `.began`,
+        /// `pinchStartZone`) decides whether a spread that reaches the Feed floor CROSSES into Focus
+        /// (`.boundary` — began on the floor) or CLAMPS at it (`.browse` — began up-stream). SELECT MODE forces
+        /// the `.stream` arm: the column-density ramp still works (Carl's locked UX), but a spread never crosses
+        /// into Focus — it just clamps at the floor. Every applied tick re-syncs the layout scalar + invalidates
+        /// so the cells reflow live.
         private func applyZoom(factor: CGFloat) {
             let atFloor = model.isFeedLevel && model.zoomScale <= StreamZoomScale.minScale + 0.0001
-            // Always pass `.browse` as the start zone: it CONFINES the gesture to browse, so a spread that
-            // reaches the Feed floor routes to `.clampAtFeedFloor`, never `.enterFocus` (the Feed<->Focus handoff
-            // is a LATER slice). This is the gate's own way of clamping at the floor — no Focus crossing in Slice 1.
-            let routed: FocusHandoff.StreamPinchOutcome = model.selectMode
-                ? .stream
-                : FocusHandoff.streamPinch(factor: factor, isAtFeedFloor: atFloor, startZone: .browse)
+            // The start zone was sampled on `.began`; default to `.browse` (confined — clamps at the floor) for
+            // any tick that somehow arrives before a `.began` (defensive — never crosses by accident).
+            let zone = pinchStartZone ?? .browse
+            let routed = routePinch(factor: factor, isAtFeedFloor: atFloor, startZone: zone)
+            lastPinchOutcome = routed
             switch routed {
             case .stream:
                 let beforeFeed = model.isFeedLevel
@@ -559,12 +616,45 @@ struct StreamGridView: UIViewRepresentable {
                 if model.isFeedLevel != beforeFeed {
                     rebuildSnapshot(animatingDifferences: false)
                 }
-            case .enterFocus, .clampAtFeedFloor:
-                // Slice 1 clamps at the Feed floor instead of entering Focus (the Feed<->Focus handoff is a
-                // later slice). The model already clamps to minScale, so simply not driving past the floor IS
-                // the clamp — nothing to do.
-                break
+            case .enterFocus:
+                // A spread that BEGAN on the Feed floor crosses the GATE into Focus. The grid pinch has no photo
+                // under the fingers (the pinch is on the whole feed), so Focus opens on the SELECTED photo if
+                // there is one, else the newest visible (top of the feed) — the same target the eager no-arg
+                // `enterFocus()` resolves. The boundary haptic marks the crossing (the rung-detent tick stays OFF,
+                // Carl removed it). The `onFocus` closure raises the existing `FocusModeView` (same overlay the
+                // eager path + the double-tap use). One-shot per gesture — once Focus is up the recognizer's
+                // further ticks no-op (`isFeedLevel` flips false under Focus and the gate falls to `.stream`).
+                enterFocusFromPinch()
+            case .clampAtFeedFloor:
+                // Confined to browse — a spread that began up-stream HOLDS at the Feed floor (the hard stop) and
+                // buzzes the boundary haptic ONCE. The model already clamps to minScale, so not driving past the
+                // floor IS the clamp; we only fire the haptic.
+                if !firedBoundaryHaptic {
+                    firedBoundaryHaptic = true
+                    Haptics.boundaryGate()
+                }
             }
+        }
+
+        /// PURE pinch-gate routing (unit-tested): select mode forces `.stream` (the locked column ramp, never a
+        /// Focus crossing); otherwise the `FocusHandoff.streamPinch` gate decides. Split from `applyZoom` so the
+        /// gate path is testable without a live recognizer.
+        func routePinch(factor: CGFloat, isAtFeedFloor: Bool,
+                        startZone: FocusHandoff.GestureStartZone) -> FocusHandoff.StreamPinchOutcome {
+            model.selectMode
+                ? .stream
+                : FocusHandoff.streamPinch(factor: factor, isAtFeedFloor: isAtFeedFloor, startZone: startZone)
+        }
+
+        /// Cross the GATE into Focus from the pinch — fire the boundary haptic, resolve the grid focus target
+        /// (selected else newest visible), and raise Focus via `onFocus`. Marks `didEnterFocusViaPinch` so the SIM
+        /// can verify the gate-haptic PATH is hit (the haptic feel itself is device-only). A no-op if the feed is
+        /// empty (no target).
+        private func enterFocusFromPinch() {
+            guard let target = model.selectedID ?? model.visible.first?.id else { return }
+            Haptics.boundaryGate()   // the gate CROSSING — heavy, distinct from the (removed) rung-detent tick
+            didEnterFocusViaPinch = true
+            onFocus(target)
         }
 
         /// Lift-off settle — CONTINUOUS ZOOM, NO SNAP (Carl 2026-06-30). The model's `zoomScale` STAYS exactly
@@ -591,7 +681,58 @@ struct StreamGridView: UIViewRepresentable {
             return max(0, width - StreamView.contentHPadding * 2)
         }
 
-        // MARK: UIGestureRecognizerDelegate — let zoom + scroll coexist
+        // MARK: Tap routing (peek / Focus re-host)
+
+        /// The single-tap recognizer — held so the heart-bail delegate can identify it (the double-tap is allowed
+        /// to receive everywhere; only the single tap must yield to the per-cell heart Button).
+        weak var heartTap: UITapGestureRecognizer?
+
+        /// SINGLE TAP on a cell. SELECT OFF -> PEEK that photo (raise the existing `StreamPeekOverlay` via the
+        /// `onPeek` closure — the SAME overlay the eager grid uses); it does NOT select. SELECT ON -> the tap is
+        /// the Select slice's concern (it wires tap=select), so we DON'T peek/Focus — gated on `!model.selectMode`.
+        /// A tap in a gap (no cell under the point) is ignored. The `require(toFail:)` on the double-tap means this
+        /// only fires once the system has ruled out a second tap, so a double-tap never first flashes a peek.
+        @objc func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
+            guard !model.selectMode else { return }   // select mode: tap=select (the Select slice owns it), never peek
+            guard let id = cellID(under: recognizer) else { return }
+            routeSingleTap(id)
+        }
+
+        /// DOUBLE-TAP a cell -> Focus DIRECTLY on it (Carl's locked rule: a grid double-tap falls straight into
+        /// Focus, bypassing peek). Raises the existing `FocusModeView` via the `onFocus` closure. Suppressed in
+        /// select mode (locked UX — a tap there only ever toggles selection, never opens Focus), matching the eager
+        /// grid's `StreamCellTapGesture`, which attaches no count:2 recognizer when select is on.
+        @objc func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
+            guard !model.selectMode else { return }
+            guard let id = cellID(under: recognizer) else { return }
+            routeDoubleTap(id)
+        }
+
+        /// PURE single-tap routing (unit-tested): in select mode a single tap is NOT a peek (the Select slice wires
+        /// tap=select), so it is a no-op here; otherwise it PEEKS the id through `onPeek`. Split from the recognizer
+        /// so the gate (select-mode-off) is testable without a live `UITapGestureRecognizer` + hit-test.
+        func routeSingleTap(_ id: BlobID) {
+            guard !model.selectMode else { return }
+            onPeek(id)
+        }
+
+        /// PURE double-tap routing (unit-tested): suppressed in select mode (locked UX), else falls into Focus on
+        /// the id through `onFocus`. Split from the recognizer so the tap-vs-double-tap routing is testable.
+        func routeDoubleTap(_ id: BlobID) {
+            guard !model.selectMode else { return }
+            onFocus(id)
+        }
+
+        /// The blob id of the cell under a tap recognizer's location, or nil for a tap that landed in a gap /
+        /// off any cell. Maps the hit IndexPath back through the applied snapshot.
+        private func cellID(under recognizer: UITapGestureRecognizer) -> BlobID? {
+            guard let cv = collectionView else { return nil }
+            let point = recognizer.location(in: cv)
+            guard let indexPath = cv.indexPathForItem(at: point) else { return nil }
+            return blobID(at: indexPath)
+        }
+
+        // MARK: UIGestureRecognizerDelegate — let zoom + scroll coexist, keep the heart its own tap
 
         /// Let the pinch run SIMULTANEOUSLY with the collection view's own scroll pan (and any other recognizer),
         /// so zoom + scroll coexist — the eager path's `.simultaneousGesture` posture, now in UIKit. Without this
@@ -600,6 +741,28 @@ struct StreamGridView: UIViewRepresentable {
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
             true
+        }
+
+        /// Keep the per-cell HEART its OWN tap. The heart is a SwiftUI `Button` hosted inside the cell's
+        /// `UIHostingConfiguration`; SwiftUI renders an interactive control under it. When the SINGLE-tap
+        /// recognizer's touch lands on that control (or any descendant of it), we DON'T receive the touch — the
+        /// heart's own tap toggles the favourite without peeking / Focusing the photo, exactly as in the eager row
+        /// (where the heart is its own `Button` that consumes its tap). Only the single-tap recognizer is gated
+        /// here (it is the one that would otherwise peek); the double-tap is left to receive normally — a genuine
+        /// double-tap on the heart is not a gesture the heart claims, so it falls through to Focus harmlessly.
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldReceive touch: UITouch) -> Bool {
+            guard gestureRecognizer === heartTap else { return true }
+            guard let cv = collectionView else { return true }
+            let hit = cv.hitTest(touch.location(in: cv), with: nil)
+            // Walk up from the touched view; a tappable SwiftUI control surfaces as a `UIControl` (the heart
+            // Button). If we are inside one, yield — let the heart own its tap.
+            var view: UIView? = hit
+            while let v = view, v !== cv {
+                if v is UIControl { return false }
+                view = v.superview
+            }
+            return true
         }
     }
 }
