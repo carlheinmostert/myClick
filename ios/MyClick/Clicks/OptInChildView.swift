@@ -103,9 +103,10 @@ struct OptInChildView: View {
                 .labelsHidden()
             } header: {
                 Text("Who")
+                    .onFrostedBackdrop(.header)
             } footer: {
                 Text("One of your people you've enrolled. You stay their steward — this doesn't hand them over.")
-                    .font(.caption)
+                    .onFrostedBackdrop()
             }
             .cardSurface()
 
@@ -119,6 +120,7 @@ struct OptInChildView: View {
                             "New photos will blur them again within seconds. Photos already taken stay where they are — we can't reach into anyone's library.")
             } header: {
                 Text("What this means")
+                    .onFrostedBackdrop(.header)
             }
             .cardSurface()
 
@@ -128,7 +130,7 @@ struct OptInChildView: View {
                 acceptButton
             } footer: {
                 Text("\(selectedName) is recognised in \(model.targetClickName) straight away — there's no waiting on anyone. If you change your mind, you can switch it back off.")
-                    .font(.caption)
+                    .onFrostedBackdrop()
             }
             .cardSurface()
         }

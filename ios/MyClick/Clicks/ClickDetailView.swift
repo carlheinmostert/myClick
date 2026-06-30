@@ -363,9 +363,10 @@ struct ClickDetailView: View {
                 }
             } header: {
                 Text("Danger zone")
+                    .onFrostedBackdrop(.header)
             } footer: {
                 Text("Revocation is forward-only — we can't reach into photos that are already in someone's library.")
-                    .font(.caption)
+                    .onFrostedBackdrop()
             }
             .cardSurface()
         }
@@ -426,9 +427,10 @@ struct ClickDetailView: View {
             }
         } header: {
             Text("Streaming")
+                .onFrostedBackdrop(.header)
         } footer: {
             Text("When streaming is on, developed photos reach this Click's members for the retention window. It's end-to-end encrypted — the relay never sees a face. Retention sets how long a photo stays available, 7 to 90 days.")
-                .font(.caption)
+                .onFrostedBackdrop()
         }
         .cardSurface()
     }

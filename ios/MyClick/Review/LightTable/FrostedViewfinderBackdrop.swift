@@ -15,6 +15,13 @@ import SwiftUI
 ///
 /// PRIVACY: the `frame` is always the already-OBSCURED display frame — never a raw camera buffer. A face
 /// blurred in the centre stays blurred wherever this backdrop paints it.
+///
+/// LEGIBILITY: the `.glassCard` backdrop is a light-blurred, slightly BRIGHTENED continuation of the camera
+/// frame, so text laid straight onto it (section headers, the footer paragraphs floating between the dark
+/// card panels) reads as "white-on-light-blur" — hard to read. Such on-backdrop text uses the shared
+/// `View.onFrostedBackdrop(_:)` treatment (Theme.swift): a true OS `.ultraThinMaterial` chip + OS vibrancy,
+/// so legibility is guaranteed by the OS with no per-frame cost and no colour. Text INSIDE the dark
+/// `CardPlate` panels stays white as-is — it's already legible on the solid grey.
 struct FrostedViewfinderBackdrop: View {
     enum Treatment {
         /// Behind a glass plate / card: light blur, slight brighten, white sheen + edge glow.
