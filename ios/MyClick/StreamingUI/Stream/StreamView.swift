@@ -781,14 +781,9 @@ struct StreamView: View {
             // HEART FILTER (Heart Slice A) — one toggle: off = show all, on = show only effectively-hearted.
             heartFilterOn: model.heartFilterOn,
             setHeartFilter: { on in withAnimation { model.heartFilterOn = on } },
-            // CONTINUOUS SIZE LADDER (continuous zoom, 2026-06-30) — the pill's zoom control is now an honest
-            // SIZE jump ("Feed", "Big" … "Tiny"), NOT the old misleading time-duration labels ("1m" … "1wk").
-            // Grouping is gap-based + decoupled from zoom, so a rung is purely a photo SIZE; tapping a segment
-            // jumps the continuous scale onto that size (a deliberate tap-to-jump, NOT a pinch-release snap — the
-            // pinch never snaps back). The active index is the current visible rung (the pinch drives it live).
-            zoomLabels: (0..<BucketLadder.count).map { BucketLadder.sizeLabel(forRung: $0) },
-            zoomIndex: model.visibleRung,
-            setZoom: { rung in model.setRung(rung) },
+            // TRULY-CONTINUOUS ZOOM (2026-06-30): no zoom control in the pill. The zoom is a continuous size axis
+            // the pinch drives directly; there is no discrete level to display or jump to, so the card's zoom
+            // segment (and its `zoomLabels` / `zoomIndex` / `setZoom` feed) was removed.
             selectedLabel: sel.map { "\(model.clickName($0.clickID)) · \(StreamViewModel.fmt($0.uploadedAt))" },
             canDownload: sel != nil,
             canRetract: sel?.side == .outbound,

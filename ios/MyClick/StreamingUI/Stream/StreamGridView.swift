@@ -572,6 +572,21 @@ struct StreamGridView: UIViewRepresentable {
         /// `applyPinch` receives the same per-tick factor it expects. Reset to 1 on .began / .ended.
         private var lastPinchScale: CGFloat = 1
 
+        /// The grid COLUMN COUNT the layout last reflowed at — the smoothness fix for the truly-continuous zoom
+        /// (2026-06-30). Within a single column count a pinch tick just grows / shrinks the cells continuously (a
+        /// plain `invalidateLayout()`, already smooth). But when a tick CROSSES a column boundary (3-across →
+        /// 4-across, a cell added / removed per row), a bare `invalidateLayout()` SNAPS every cell to its new
+        /// column instantly — the hard step Carl saw. So we detect the crossing (the column count moved) and drive
+        /// that one invalidation INSIDE a short `UIView` animation (`animateColumnReflow`), so the cells GLIDE to
+        /// their new columns instead of jumping. `nil` until the first layout sync; `.began` reseeds it.
+        private var lastReflowColumnCount: Int?
+
+        /// TEST HOOK — counts how many column-boundary crossings were driven through the ANIMATED reflow path (vs a
+        /// plain same-column-count invalidate). A unit test pinches across a boundary and asserts this incremented,
+        /// proving the crossing took the animated branch (the glide), while a within-band tick did not. The
+        /// animation FEEL is device-only; this only proves the PATH. Production never reads it.
+        private(set) var animatedColumnReflowCount: Int = 0
+
         /// The zone this pinch gesture STARTED in — sampled ONCE on `.began` and held for the gesture's life, so a
         /// gesture can't grant itself crossing permission mid-flight (the guarded gate, founder choice (a)). A
         /// spread that REACHES the Feed floor only crosses into Focus if it BEGAN on the floor (`.boundary`); a
@@ -621,6 +636,9 @@ struct StreamGridView: UIViewRepresentable {
                 firedBoundaryHaptic = false
                 crossedToFocusThisGesture = false
                 didEnterFocusViaPinch = false
+                // Seed the column-reflow tracker at the gesture's STARTING column count so the FIRST boundary this
+                // pinch crosses is detected (and animated), not silently absorbed.
+                lastReflowColumnCount = currentColumnCount()
             case .changed:
                 let raw = recognizer.scale
                 let factor = lastPinchScale > 0 ? raw / lastPinchScale : 1
@@ -631,6 +649,7 @@ struct StreamGridView: UIViewRepresentable {
                 pinchStartZone = nil
                 firedBoundaryHaptic = false
                 crossedToFocusThisGesture = false
+                lastReflowColumnCount = nil   // a fresh gesture reseeds from its starting column count on `.began`
                 settleZoom()
             default:
                 break
@@ -655,7 +674,12 @@ struct StreamGridView: UIViewRepresentable {
                 let beforeFeed = model.isFeedLevel
                 model.applyPinch(factor: factor)
                 gridLayout?.rungPosition = model.visibleRungPosition
-                gridLayout?.invalidateLayout()
+                // SMOOTH COLUMN-COUNT TRANSITIONS (truly-continuous zoom, 2026-06-30). Within one column count the
+                // invalidate is a plain reflow (the cells just grow / shrink — already smooth). On the tick that
+                // CROSSES a column boundary, route the invalidation through a short `UIView` animation so the cells
+                // GLIDE to their new columns rather than snapping (the last-mile glide). `reflowLayoutForZoomTick`
+                // picks the animated branch only on a crossing, so a normal tick stays animation-free + cheap.
+                reflowLayoutForZoomTick()
                 // A Feed<->zoomed crossing changes the SECTION shape (one section ⇄ bucket sections), so the
                 // snapshot must rebuild, not just the layout. Mid-gesture so the re-grain happens under the
                 // fingers, animation-free (a diff each tick would stutter the pinch).
@@ -683,6 +707,49 @@ struct StreamGridView: UIViewRepresentable {
                     firedBoundaryHaptic = true
                     Haptics.boundaryGate()
                 }
+            }
+        }
+
+        /// The grid COLUMN COUNT at the current zoom + width — read off the SAME `StreamLayoutEstimate.columns`
+        /// the layout lays out from, so "did the column count cross a boundary?" is answered against the truth the
+        /// reflow will produce. At the Feed floor it is 1 (one big photo per row). Returns 1 for a zero width
+        /// (degenerate, pre-layout) so a crossing is never falsely reported before the view has a size.
+        func currentColumnCount() -> Int {
+            guard let cv = collectionView else { return 1 }
+            let feedWidth = max(0, cv.bounds.width - StreamView.contentHPadding * 2)
+            guard feedWidth > 0 else { return 1 }
+            if model.isFeedLevel { return 1 }
+            return max(1, StreamLayoutEstimate.columns(feedWidth: feedWidth,
+                                                       rungPosition: model.visibleRungPosition))
+        }
+
+        /// Reflow the layout for ONE continuous-zoom tick, animating ONLY a column-count crossing (the smoothness
+        /// fix). Within the same column count the cells merely grow / shrink, so a bare `invalidateLayout()` is
+        /// already smooth and we take it (cheap, no animation overhead per tick). When the column count MOVED since
+        /// the last reflow (3-across ⇄ 4-across — a cell added / removed per row), the bare invalidate would SNAP
+        /// every cell to its new column; instead we drive that one invalidation inside a short `UIView` animation +
+        /// `layoutIfNeeded()` so the realised cells GLIDE to their new frames. The animation is tuned short + ease-
+        /// out so under a continuous pinch successive crossings blend into one fluid reflow rather than reading as
+        /// discrete steps. Updates `lastReflowColumnCount` so the next tick compares against where we just landed.
+        private func reflowLayoutForZoomTick() {
+            guard let layout = gridLayout, let cv = collectionView else { return }
+            let nowColumns = currentColumnCount()
+            let crossed = lastReflowColumnCount.map { $0 != nowColumns } ?? false
+            lastReflowColumnCount = nowColumns
+            guard crossed else {
+                // Same column count — a pure grow / shrink. A plain invalidate is already smooth; no animation.
+                layout.invalidateLayout()
+                return
+            }
+            // A column boundary was crossed this tick — GLIDE the cells to their new columns. Driving the
+            // invalidation + `layoutIfNeeded()` inside a `UIView` animation animates the cell-frame changes the new
+            // attributes produce (UICollectionView animates its realised cells' frame changes when laid out inside
+            // an animation block), so 3-across → 4-across reads as a reflow, not a step.
+            animatedColumnReflowCount += 1
+            UIView.animate(withDuration: 0.22, delay: 0,
+                           options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
+                layout.invalidateLayout()
+                cv.layoutIfNeeded()
             }
         }
 

@@ -1015,10 +1015,11 @@ final class StreamViewModel: ObservableObject {
 
     // MARK: Zoom — the CONTINUOUS scale + the friendly-unit ladder (Item 6)
 
-    /// The visible ladder RUNG for the current continuous scale (0 = Feed). Drives the TIME-GROUPING granularity
-    /// (`clusters()` / `bucketSeconds`), the spine marks, and the area split — the grouping snaps to a whole
-    /// rung (with `round()` hysteresis) so buckets re-grain cleanly. The scale stays continuous; THIS is the
-    /// snapped rung the buckets render at.
+    /// The nearest integer ladder step for the current continuous scale — used ONLY for the two places that must
+    /// land on a whole step: the persisted-default bridge (`StreamZoom.nearestLevel(forRung:)`, so a relaunch
+    /// resumes near the resting size) and the deliberate integer jumps `setRung` / `stepZoom`. NOT a user-visible
+    /// "zoom level" anymore: the size axis is the CONTINUOUS `visibleRungPosition` (truly-continuous zoom,
+    /// 2026-06-30 — the card zoom segment + the discrete size-word readout were removed). Nothing renders off this.
     var visibleRung: Int { StreamZoomScale.visibleRung(forScale: zoomScale) }
 
     /// The CONTINUOUS rung POSITION for the current scale (Item 3 — the single size axis). Unlike `visibleRung`
@@ -1030,18 +1031,15 @@ final class StreamViewModel: ObservableObject {
     /// size and grouping move together off this one value.
     var visibleRungPosition: CGFloat { StreamZoomScale.rungPosition(forScale: zoomScale) }
 
-    /// Seconds per visible time bucket (0 = the Feed/per-photo level). Read off the continuous scale via the
-    /// ladder — the single rendering-time granularity. Replaces the old `zoom.bucketSeconds`.
-    var bucketSeconds: TimeInterval { BucketLadder.seconds(forRung: visibleRung) }
-
-    /// True when the visible granularity is the Feed floor (per-photo) — the view renders the big-photo feed
-    /// rather than wrapped bucket blocks. Replaces the old `zoom == .feed` checks.
-    var isFeedLevel: Bool { visibleRung == 0 }
-
-    /// The honest SIZE label for the current zoom rung ("Feed", "Big" … "Tiny") — continuous zoom (2026-06-30).
-    /// The rung is a photo SIZE now, not a time bucket (grouping is gap-based + decoupled), so this names the size
-    /// truthfully rather than a misleading duration.
-    var zoomLabel: String { BucketLadder.sizeLabel(forRung: visibleRung) }
+    /// True when the continuous size axis is sitting in the Feed-floor zone (1-up big photos) rather than the
+    /// wrapped grid. Keyed DIRECTLY off the CONTINUOUS `visibleRungPosition` (truly-continuous zoom, 2026-06-30) —
+    /// the feed zone is `position < 1` (`StreamLayoutEstimate`'s own boundary: the 1-up feed-approach segment), so
+    /// this is the structural feed-vs-grid selector with NO discrete-rung rounding in the path. The threshold is
+    /// the midpoint of the feed-approach zone (`< 0.5`) so the feed↔grid flip happens cleanly mid-pinch, matching
+    /// the previous `visibleRung == 0` behaviour byte-for-byte (rung 0 ⇔ position rounds to 0 ⇔ position < 0.5)
+    /// while no longer routing through the rounded rung. Drives the section shape (`clusters()` vs `model.visible`)
+    /// and the cell chrome (1-up vs thumb).
+    var isFeedLevel: Bool { visibleRungPosition < 0.5 }
 
     /// LIVE pinch (Item 6) — apply a `MagnificationGesture` factor continuously to the scale. The granularity
     /// auto-follows via `visibleRung`. No animation here: the scale tracks the finger; the feed/spine recompute

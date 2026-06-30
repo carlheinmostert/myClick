@@ -319,25 +319,31 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         }
     }
 
-    // MARK: Continuous zoom — the rung is now a SIZE axis; the label is an honest size, not a duration
+    // MARK: Truly-continuous zoom — no discrete-rung readout; the size axis describes itself by COLUMN COUNT
 
-    func test_zoomLabel_isHonestSize_andVisibleRung_tracksTheScale() async throws {
+    /// The model exposes NO discrete "zoom level" string anymore (the `zoomLabel` size-word + the card zoom segment
+    /// were removed, 2026-06-30) — the only honest readout of a CONTINUOUS size axis is the live column count. At
+    /// the Feed floor it is the photos themselves; zoomed it is "N across". This replaces the old
+    /// `zoomLabel`-tracks-the-rung test (the rung is no longer a user-visible level).
+    func test_zoomReadout_describesTheContinuousSizeByColumnCount_notADiscreteLevel() async throws {
         let click = UUID()
         let cache = try makeCache()
         let api = CountingFakeRelay(entries: [entry(UUID(), click: click, at: Date())])
         let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
         await vm.load()
+        // At the Feed floor the readout is the actual photos, never a level word.
         vm.setRung(0)
-        XCTAssertEqual(vm.zoomLabel, "Feed", "the floor is the actual photos")
-        XCTAssertEqual(vm.visibleRung, 0)
-        // A zoomed rung's label is an honest SIZE word (never a misleading time duration like "1h"). The exact
-        // word depends on where the rung falls on the size ramp; assert it is the size label, not a duration.
-        let midRung = BucketLadder.rungs.firstIndex(of: 3600)!
-        vm.setRung(midRung)
-        XCTAssertEqual(vm.visibleRung, midRung)
-        XCTAssertEqual(vm.zoomLabel, BucketLadder.sizeLabel(forRung: midRung),
-                       "the readout is the honest size word for the rung")
-        XCTAssertFalse(vm.zoomLabel.contains("h"), "never a duration like 1h — that grouping no longer exists")
+        XCTAssertTrue(vm.isFeedLevel, "the floor is the feed zone")
+        XCTAssertEqual(vm.zoomReadout(feedWidth: 372), "Feed — the actual photos")
+        // Zoomed out, the readout is an honest column count ("N across") — a true property of the continuous size,
+        // never a duration ("1h") or a discrete rung level word.
+        let coarse = BucketLadder.count - 1
+        vm.setRung(coarse)
+        XCTAssertFalse(vm.isFeedLevel, "coarsest is the grid zone")
+        let readout = vm.zoomReadout(feedWidth: 372)
+        XCTAssertTrue(readout.hasSuffix("across") || readout == "1 across",
+                      "the zoomed readout is an honest column count, not a level word")
+        XCTAssertFalse(readout.contains("h"), "never a duration like 1h — that grouping no longer exists")
     }
 
     // MARK: Continuous zoom — NO SNAP on release (Carl 2026-06-30 — the photos stay the size your fingers left)

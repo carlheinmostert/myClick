@@ -408,6 +408,61 @@ final class StreamGridViewTests: XCTestCase {
             .stream, "select mode keeps the ramp and never crosses into Focus")
     }
 
+    // MARK: Truly-continuous zoom — the grid column count is a continuous function of the size axis
+
+    /// A coordinator backed by the REAL `StreamGridLayout` at a known width — the geometry the column-count +
+    /// animated-reflow logic reads. The Slice 0/1 routing tests use a flow layout (the layout is irrelevant
+    /// there); the column-transition logic needs the real layout + a real width.
+    private func makeGridLayoutCoordinator(_ model: StreamViewModel, width: CGFloat = 390)
+        -> (StreamGridView.Coordinator, UICollectionView) {
+        let coordinator = StreamGridView.Coordinator(model: model, onPeek: { _ in }, onFocus: { _ in })
+        let cv = UICollectionView(frame: CGRect(x: 0, y: 0, width: width, height: 800),
+                                  collectionViewLayout: StreamGridLayout())
+        coordinator.attach(collectionView: cv)
+        coordinator.makeDataSource(for: cv)
+        return (coordinator, cv)
+    }
+
+    /// The grid column count is a CONTINUOUS function of the size axis (`visibleRungPosition`), not a discrete
+    /// per-rung constant — and it CROSSES integer boundaries as the position sweeps (3-across → 4-across …). Those
+    /// crossings are exactly what the animated reflow glides over; this proves they exist and are read off the
+    /// continuous position, so the truly-continuous zoom still re-flows columns (just smoothly now). At the Feed
+    /// floor it is 1 (one big photo per row).
+    func test_currentColumnCount_isContinuous_andCrossesBoundaries_overTheSizeAxis() async {
+        let click = UUID()
+        let model = await loadedModel((0..<24).map { _ in entry(UUID(), click: click, at: Date()) })
+        // Hold the collection view STRONGLY for the whole test — the coordinator's `collectionView` is weak, so a
+        // discarded cv would deallocate and `currentColumnCount` would read a nil view (always 1 column).
+        let (coordinator, cv) = makeGridLayoutCoordinator(model)
+
+        // Feed floor ⇒ one big photo per row.
+        model.setRung(0)
+        XCTAssertTrue(model.isFeedLevel)
+        XCTAssertEqual(coordinator.currentColumnCount(), 1, "the feed floor is 1-up")
+
+        // Sweep the CONTINUOUS size axis from the finest grid position to the coarsest and collect the distinct
+        // column counts seen. A truly-continuous zoom must pass through SEVERAL distinct counts (the cells shrink,
+        // more fit per row) and end strictly wider than it began — proving the boundaries the reflow animates over.
+        var counts: [Int] = []
+        var pos: CGFloat = 1.0
+        let coarsest = CGFloat(BucketLadder.count - 1)
+        while pos <= coarsest {
+            model.setScaleForSimRungPosition(pos)
+            counts.append(coordinator.currentColumnCount())
+            pos += 0.25
+        }
+        let distinct = Set(counts)
+        XCTAssertGreaterThan(distinct.count, 2, "the column count crosses several boundaries across the size axis")
+        XCTAssertGreaterThan(counts.last ?? 0, counts.first ?? 0,
+                             "coarsening the size shrinks the cells so MORE columns fit (a wider grid)")
+        // Monotone non-decreasing — the count never jumps backward as the cells shrink (a smooth ramp of crossings).
+        for i in 1..<counts.count {
+            XCTAssertGreaterThanOrEqual(counts[i], counts[i - 1],
+                                        "column count is monotone non-decreasing as the size coarsens")
+        }
+        withExtendedLifetime(cv) {}   // keep the cv alive through the whole sweep above
+    }
+
     // MARK: Dev flag — default OFF, persists, model mirror seeds from it
 
     func test_devFlag_defaultsOff() {

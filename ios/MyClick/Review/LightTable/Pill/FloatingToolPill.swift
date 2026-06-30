@@ -329,7 +329,6 @@ struct FloatingToolPill: View {
                     onSetSelectMode: { chrome.setSelectMode($0) },
                     onToggleClick: { chrome.toggleClick($0) },
                     onSetHeartFilter: { chrome.setHeartFilter($0) },
-                    onSetZoom: { chrome.setZoom($0) },
                     onDownloadTap: { handleStreamAction(id: Self.streamDownloadID, enabled: chrome.canDownload, fire: chrome.onDownload) },
                     onBatchDownloadTap: { handleStreamAction(id: Self.streamBatchDownloadID, enabled: chrome.canBatchDownload, fire: chrome.onBatchDownload) },
                     onRetractTap: { handleStreamAction(id: Self.streamRetractID, enabled: chrome.canRetract, fire: chrome.onRetract) },

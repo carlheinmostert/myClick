@@ -459,11 +459,10 @@ struct StreamPillChrome {
     var heartFilterOn: Bool
     var setHeartFilter: (Bool) -> Void
 
-    /// The zoom ladder labels in order (Feed / 5-min / 30-min / Day) and the current index; `setZoom` jumps to an
-    /// index. Labels + index so the pill needs no `StreamZoom` import.
-    var zoomLabels: [String]
-    var zoomIndex: Int
-    var setZoom: (Int) -> Void
+    // TRULY-CONTINUOUS ZOOM (2026-06-30): the zoom ladder labels + index + `setZoom` were REMOVED from the chrome.
+    // The Stream zoom is a continuous size axis driven only by the pinch — there is no discrete level to surface in
+    // the pill, so the card no longer carries a zoom segment (and this struct no longer needs the `StreamZoom`
+    // bridge fields).
 
     /// The selected photo's short label ("<Click> · <time>"), or nil when nothing is selected.
     var selectedLabel: String?

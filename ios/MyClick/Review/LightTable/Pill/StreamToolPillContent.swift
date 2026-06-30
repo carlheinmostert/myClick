@@ -185,37 +185,11 @@ struct StreamHeartFilterToggle: View {
     }
 }
 
-/// The zoom ladder as a segmented control (Feed / 5-min / 30-min / Day). The active level fills white; tapping a
-/// segment jumps to it. Mirrors the direction segment's monochrome style at full width.
-struct StreamZoomSegment: View {
-    let labels: [String]
-    let index: Int
-    let glyphRotation: Angle
-    let onSelect: (Int) -> Void
-
-    var body: some View {
-        HStack(spacing: 2) {
-            ForEach(Array(labels.enumerated()), id: \.offset) { i, label in
-                let active = i == index
-                Button { onSelect(i) } label: {
-                    Text(label)
-                        .font(.system(size: 11, weight: active ? .semibold : .regular))
-                        .foregroundStyle(active ? Color.black : Color.white.opacity(0.82))
-                        .rotationEffect(glyphRotation)
-                        .frame(maxWidth: .infinity).padding(.vertical, 6)
-                        .background(Capsule().fill(active ? Color.white : Color.clear))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("stream-zoom-\(label)")
-            }
-        }
-        .padding(3)
-        .background(
-            Capsule().fill(.white.opacity(0.08))
-                .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
-        )
-    }
-}
+// TRULY-CONTINUOUS ZOOM (2026-06-30): the Stream's zoom card segment was REMOVED. The zoom is a CONTINUOUS size
+// axis driven entirely by the pinch — there is no discrete "level" to display or jump to, so the old
+// `StreamZoomSegment` (Feed / Big … Tiny rungs) is gone along with its `zoomLabels` / `zoomIndex` / `setZoom`
+// wiring. Showing a rounded rung in the card was the visible discrete tell that made the zoom feel stepped; with
+// it gone the card no longer exposes any zoom granularity. The pinch is the only zoom control.
 
 /// A Stream arm-confirm ACTION tile (Download / Retract) — visually identical to the Light Table `ActionTile`
 /// (a chip that inverts + races a countdown ring while armed, with a floating confirm hint), but taking explicit
@@ -297,7 +271,6 @@ struct StreamPillCard: View {
     let onSetSelectMode: (Bool) -> Void
     let onToggleClick: (String) -> Void
     let onSetHeartFilter: (Bool) -> Void
-    let onSetZoom: (Int) -> Void
     let onDownloadTap: () -> Void
     let onBatchDownloadTap: () -> Void
     let onRetractTap: () -> Void
@@ -348,10 +321,8 @@ struct StreamPillCard: View {
                                         onToggle: onSetHeartFilter)
             }
 
-            section("Zoom") {
-                StreamZoomSegment(labels: chrome.zoomLabels, index: chrome.zoomIndex,
-                                  glyphRotation: glyphRotation, onSelect: onSetZoom)
-            }
+            // TRULY-CONTINUOUS ZOOM (2026-06-30): no "Zoom" card section. The zoom is a continuous size axis the
+            // pinch drives directly — there is no discrete level to display or jump to, so the segment was removed.
 
             // SELECT ON -> the BATCH section (item 5): a Batch Download tile gated on ≥1 picked photo. Develop
             // is the leak boundary, so it ARM-CONFIRMS with the explicit count ("Save N photos to your

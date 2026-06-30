@@ -90,15 +90,19 @@ final class StreamWave3Tests: XCTestCase {
 
     func test_spansMultipleDays_detection() {
         let cal = Calendar.current
-        let now = Date()
-        let sameDayLater = cal.date(byAdding: .hour, value: 2, to: now)!
-        let nextDay = cal.date(byAdding: .day, value: 1, to: now)!
+        // Anchor to a FIXED MID-DAY instant (not wall-clock `Date()`): "two hours later" only stays the same
+        // calendar day if the base is far enough from midnight. A `Date()` base run after 22:00 pushed `+2h` past
+        // midnight and flipped the same-day assertion — a wall-clock flake. A noon anchor is always mid-day, so the
+        // +2h stays the same day deterministically at any run time.
+        let noon = cal.date(from: DateComponents(year: 2026, month: 6, day: 23, hour: 12))!
+        let sameDayLater = cal.date(byAdding: .hour, value: 2, to: noon)!   // 2pm same day
+        let nextDay = cal.date(byAdding: .day, value: 1, to: noon)!
 
         XCTAssertFalse(StreamViewModel.spansMultipleDays([], calendar: cal), "empty ⇒ single day")
-        XCTAssertFalse(StreamViewModel.spansMultipleDays([now], calendar: cal), "one date ⇒ single day")
-        XCTAssertFalse(StreamViewModel.spansMultipleDays([now, sameDayLater], calendar: cal),
+        XCTAssertFalse(StreamViewModel.spansMultipleDays([noon], calendar: cal), "one date ⇒ single day")
+        XCTAssertFalse(StreamViewModel.spansMultipleDays([noon, sameDayLater], calendar: cal),
                        "two times on the same calendar day ⇒ single day")
-        XCTAssertTrue(StreamViewModel.spansMultipleDays([now, nextDay], calendar: cal),
+        XCTAssertTrue(StreamViewModel.spansMultipleDays([noon, nextDay], calendar: cal),
                       "dates on different calendar days ⇒ multi-day")
     }
 
