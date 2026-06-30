@@ -73,23 +73,46 @@ final class ViewTimeAccrualTests: XCTestCase {
         XCTAssertNil(out[a], "a negative share contributes nothing")
     }
 
-    // MARK: The three gating conditions (§2.6 — all three must hold; any drop pauses accrual)
+    // MARK: The four gating conditions (§2.6 — all four must hold; any drop pauses accrual)
 
-    func test_gates_eligibleOnlyWhenAllThreeHold() {
-        XCTAssertTrue(ViewTimeGates(streamOnScreen: true, appActive: true, deviceUnlocked: true).eligible)
+    func test_gates_eligibleOnlyWhenAllFourHold() {
+        XCTAssertTrue(ViewTimeGates(streamOnScreen: true, appActive: true,
+                                    deviceUnlocked: true, deviceNotFlat: true).eligible)
     }
 
     func test_gates_anySingleDrop_pausesAccrual() {
-        XCTAssertFalse(ViewTimeGates(streamOnScreen: false, appActive: true, deviceUnlocked: true).eligible,
+        XCTAssertFalse(ViewTimeGates(streamOnScreen: false, appActive: true,
+                                     deviceUnlocked: true, deviceNotFlat: true).eligible,
                        "leaving the Stream pauses accrual")
-        XCTAssertFalse(ViewTimeGates(streamOnScreen: true, appActive: false, deviceUnlocked: true).eligible,
+        XCTAssertFalse(ViewTimeGates(streamOnScreen: true, appActive: false,
+                                     deviceUnlocked: true, deviceNotFlat: true).eligible,
                        "backgrounding the app pauses accrual")
-        XCTAssertFalse(ViewTimeGates(streamOnScreen: true, appActive: true, deviceUnlocked: false).eligible,
+        XCTAssertFalse(ViewTimeGates(streamOnScreen: true, appActive: true,
+                                     deviceUnlocked: false, deviceNotFlat: true).eligible,
                        "locking the device pauses accrual")
+        XCTAssertFalse(ViewTimeGates(streamOnScreen: true, appActive: true,
+                                     deviceUnlocked: true, deviceNotFlat: false).eligible,
+                       "laying the phone flat on a surface pauses accrual")
     }
 
     func test_gates_allDown_notEligible() {
-        XCTAssertFalse(ViewTimeGates(streamOnScreen: false, appActive: false, deviceUnlocked: false).eligible)
+        XCTAssertFalse(ViewTimeGates(streamOnScreen: false, appActive: false,
+                                     deviceUnlocked: false, deviceNotFlat: false).eligible)
+    }
+
+    /// The fourth gate is ANDed in: with the other three up, the flat gate alone toggles eligibility, and it
+    /// defaults permissive (`deviceNotFlat == true`) so a build that never sets it behaves like the old three.
+    func test_gates_flatGate_isAndedIn_andDefaultsPermissive() {
+        // The other three up + not flat → eligible.
+        XCTAssertTrue(ViewTimeGates(streamOnScreen: true, appActive: true,
+                                    deviceUnlocked: true, deviceNotFlat: true).eligible)
+        // Same, but flat → NOT eligible (the flat gate is the only thing that changed).
+        XCTAssertFalse(ViewTimeGates(streamOnScreen: true, appActive: true,
+                                     deviceUnlocked: true, deviceNotFlat: false).eligible,
+                       "flat ANDs out even with the other three up")
+        // Omitting the flat field defaults it permissive (not-flat) → behaves like the legacy three-gate build.
+        XCTAssertTrue(ViewTimeGates(streamOnScreen: true, appActive: true, deviceUnlocked: true).eligible,
+                      "the flat gate defaults permissive so it never spuriously pauses without motion data")
     }
 
     // MARK: Item 7b — split a zoomed-out bucket's dwell across its member photos (blockShare / N)

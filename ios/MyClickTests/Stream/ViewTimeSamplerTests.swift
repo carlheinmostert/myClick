@@ -168,6 +168,73 @@ final class ViewTimeSamplerTests: XCTestCase {
         XCTAssertEqual(published[a] ?? 0, (disk[a] ?? 0) + (sampler.accumulator[a] ?? 0), accuracy: 1e-9)
     }
 
+    // MARK: The flat gate (the fourth gate) — pause ViewTime when the phone lies flat on a surface
+    //
+    // CoreMotion itself is DEVICE-ONLY (the Simulator has no motion hardware), so these tests drive the gate
+    // through the same `setDeviceFlat(_:)` / `isFlat(gravityZ:)` seams the CoreMotion callback uses — exercising
+    // ALL the logic except the OS-supplied gravity vector. `isFlat` is the pure threshold classifier the
+    // callback applies; `setDeviceFlat` is the gate setter the callback drives.
+
+    func test_isFlat_thresholdClassifier() {
+        let (sampler, _) = makeSampler(shares: { [] })
+        // Default threshold is 0.8. abs(gravity.z) > 0.8 ⇒ flat (face-up/face-down on a table).
+        XCTAssertTrue(sampler.isFlat(gravityZ: 1.0), "perfectly face-up (z=+1) is flat")
+        XCTAssertTrue(sampler.isFlat(gravityZ: -1.0), "perfectly face-down (z=-1) is flat")
+        XCTAssertTrue(sampler.isFlat(gravityZ: 0.9), "9/10 of gravity through the screen is flat")
+        // abs(gravity.z) <= 0.8 ⇒ NOT flat (tilted toward a face / held upright).
+        XCTAssertFalse(sampler.isFlat(gravityZ: 0.0), "held perfectly vertical is not flat")
+        XCTAssertFalse(sampler.isFlat(gravityZ: 0.5), "a relaxed hand-held tilt is not flat")
+        XCTAssertFalse(sampler.isFlat(gravityZ: -0.5), "tilt the other way is still not flat")
+        XCTAssertFalse(sampler.isFlat(gravityZ: 0.8), "exactly at the threshold is not flat (strict >)")
+    }
+
+    func test_isFlat_honoursCustomThreshold() {
+        let box = Box()
+        let sampler = ViewTimeSampler(tickInterval: 0.02, flushEvery: 3, flatGravityThreshold: 0.5,
+                                      areaShares: { [] },
+                                      flush: { deltas in box.flushCount += 1; for (k, v) in deltas { box.flushed[k, default: 0] += v } })
+        XCTAssertTrue(sampler.isFlat(gravityZ: 0.6), "above the custom 0.5 threshold is flat")
+        XCTAssertFalse(sampler.isFlat(gravityZ: 0.4), "below the custom 0.5 threshold is not flat")
+    }
+
+    func test_flatGate_pausesAccrual_whenAllOtherGatesUp() async throws {
+        let a = id()
+        let (sampler, box) = makeSampler(flushEvery: 1000, shares: { [ViewTimeAreaShare(blobID: a, share: 1.0)] })
+        // All three legacy gates up; the flat gate defaults permissive (not-flat) ⇒ accruing.
+        sampler.setStreamOnScreen(true); sampler.setAppActive(true); sampler.setDeviceUnlocked(true)
+        try await Task.sleep(nanoseconds: 120_000_000)
+        XCTAssertGreaterThan(total(a, sampler, box), 0, "accrues while held (not flat)")
+        // Lay the phone flat — the fourth gate drops ⇒ pause (and the pause flushes pending).
+        sampler.setDeviceFlat(true)
+        let atPause = total(a, sampler, box)
+        try await Task.sleep(nanoseconds: 140_000_000)   // dead time while flat
+        XCTAssertEqual(total(a, sampler, box), atPause, accuracy: 1e-9,
+                       "no further accrual while the phone lies flat (the fourth gate paused it)")
+    }
+
+    func test_flatGate_resumesAccrual_whenPickedBackUp() async throws {
+        let a = id()
+        let (sampler, box) = makeSampler(flushEvery: 1000, shares: { [ViewTimeAreaShare(blobID: a, share: 1.0)] })
+        sampler.setStreamOnScreen(true); sampler.setAppActive(true); sampler.setDeviceUnlocked(true)
+        sampler.setDeviceFlat(true)   // start flat ⇒ paused
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(total(a, sampler, box), 0, "no accrual while flat from the start")
+        // Pick it back up (tilt toward the face) ⇒ the fourth gate re-opens ⇒ resume.
+        sampler.setDeviceFlat(false)
+        try await Task.sleep(nanoseconds: 140_000_000)
+        sampler.setStreamOnScreen(false)   // pause + flush
+        XCTAssertGreaterThan(total(a, sampler, box), 0, "accrual resumes once the phone is no longer flat")
+    }
+
+    func test_flatGate_aloneDoesNotAccrue_withoutOtherGates() async throws {
+        let a = id()
+        let (sampler, box) = makeSampler(flushEvery: 1000, shares: { [ViewTimeAreaShare(blobID: a, share: 1.0)] })
+        // Not flat, but the Stream is off-screen and the app inactive ⇒ still must not accrue (it's ANDed).
+        sampler.setDeviceFlat(false)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(total(a, sampler, box), 0, "not-flat alone does not accrue — the gate is ANDed with the rest")
+    }
+
     func test_onTick_doesNotFireWhilePaused() async throws {
         let a = id()
         let box = Box()
