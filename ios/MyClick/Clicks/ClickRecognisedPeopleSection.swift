@@ -714,6 +714,9 @@ struct ClickDependentDetailView: View {
         .translucentCardList()
         .navigationTitle(name)
         .navigationBarTitleDisplayMode(.inline)
+        // DONE-TO-ROOT (#4): the deepest Click screen (hub → Click → Recognised people → this dependent) —
+        // the express "Done" pops the whole stack back to the flow root in one tap. Self-hides in a rig.
+        .doneToFlowRoot()
         // ITEM 3 — the inline opt-in landed (the guardian flipped after consenting): reload so the now-
         // recognised dependent reads switch-1 ON, and tell the host to refresh its counts. `didOptIn` only
         // ever goes false→true, so this fires once on success.

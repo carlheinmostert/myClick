@@ -260,6 +260,11 @@ struct RosterListView: View {
         }
         .translucentCardList()
         .navigationTitle("My Family")
+        // DONE-TO-ROOT (#4): when My Family is reached as a drill-through inside the Clicks flow (hub →
+        // Recognised people → "Enrol someone new" → here), the express "Done" pops the whole stack back to
+        // the hub. Self-hides where no flow host installed the action — including the viewfinder's own
+        // People push, where My Family is the shallow root and only its back chevron is wanted.
+        .doneToFlowRoot()
         .onAppear {
             reload()
             // In-app "Enrol someone new" landing (from a Click's Recognised-people screen): arm enrolment
