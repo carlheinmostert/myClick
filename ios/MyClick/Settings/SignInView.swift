@@ -455,3 +455,97 @@ struct SignInView: View {
         }
     }
 }
+
+/// The ROOT-LEVEL sign-in gate (#14) the app overlays over the live, fail-closed viewfinder while
+/// auth restores or while the user is signed out. Distinct from `SignInView`, which is the
+/// reachable Settings screen — this is the app-wide branch on `AuthSessionModel.gate`:
+///
+///   * `.restoring`  — a saved session is being restored on cold launch: a calm "Signing you in"
+///     PROGRESS card with an activity indicator and NO button (read-only). The viewfinder stays
+///     live underneath with everyone blurred, so the privacy posture holds while we wait.
+///   * `.timedOut`   — the restore took too long (or failed loud): a "Sign-in timed out — tap to
+///     retry" card with a single Retry action, never a perpetual spinner.
+///   * `.signedOut`  — no saved session: the full `SignInView` signed-out form (passkey + magic
+///     link), reusing that screen's existing state rendering rather than a parallel one. Its
+///     own `isWorking`/`canSubmit` already make the "Sign in" tap idempotent (a tap while a
+///     request is in flight is disabled, so a double-tap can't fire twice).
+///   * `.dismissed` / `nil` — nothing (the app shows the main scene). The app root only mounts
+///     this gate while `session.isGateUp`, so these cases never actually render here.
+///
+/// Copy is plain founder voice. No new accent — the progress/retry chrome is white-on-dark over
+/// the frosted live frame, matching the card screens.
+struct SignInGateView: View {
+    @ObservedObject var session: AuthSessionModel
+
+    /// The live (already-obscured) camera frame, frosted as the gate's backdrop so the gate reads
+    /// as resting on the camera — exactly as the Light Table and card screens do. Optional: a rig
+    /// or preview without a live store falls back to the component's own black backdrop.
+    var liveFrame: CGImage?
+
+    var body: some View {
+        ZStack {
+            // The frosted live viewfinder underneath: everyone is blurred (recognition hasn't
+            // loaded its roster yet), so fail-closed holds while the gate is up.
+            FrostedViewfinderBackdrop(frame: liveFrame, treatment: .viewfinder)
+
+            switch session.gate {
+            case .restoring:
+                restoringCard
+            case .timedOut:
+                timedOutCard
+            case .signedOut:
+                // Reuse the existing signed-out form — same passkey + magic-link rendering, same
+                // idempotent in-flight handling — embedded in its own NavigationStack so its
+                // `Form` chrome (title, cards) renders standalone over the frost.
+                NavigationStack {
+                    SignInView(session: session)
+                }
+            case .dismissed, .none:
+                // The app root unmounts the gate once dismissed; nothing to draw.
+                EmptyView()
+            }
+        }
+    }
+
+    /// The calm "Signing you in" progress state — read-only, no button (#14). Just the activity
+    /// indicator and a plain line, so a saved-session restore never looks like it stalled or asks
+    /// the user to do anything.
+    @ViewBuilder private var restoringCard: some View {
+        VStack(spacing: 14) {
+            ProgressView()
+                .controlSize(.large)
+                .tint(.white)
+            Text("Signing you in")
+                .font(.headline)
+                .foregroundStyle(.white)
+            Text("Picking up where you left off. Everyone in view stays blurred until we know who's in your Clicks.")
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.7))
+                .multilineTextAlignment(.center)
+        }
+        .padding(28)
+        .frame(maxWidth: 320)
+    }
+
+    /// The loud "timed out — tap to retry" state (#14) — never a perpetual spinner. One plain
+    /// action that re-runs the idempotent restore; `retryRestore()` ignores a stray second tap.
+    @ViewBuilder private var timedOutCard: some View {
+        VStack(spacing: 16) {
+            Text("Sign-in timed out")
+                .font(.headline)
+                .foregroundStyle(.white)
+            Text("We couldn't finish signing you in. Check your connection and try again.")
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.7))
+                .multilineTextAlignment(.center)
+            Button {
+                Task { await session.retryRestore() }
+            } label: {
+                Text("Try again")
+            }
+            .buttonStyle(StableProminentButtonStyle())
+        }
+        .padding(28)
+        .frame(maxWidth: 320)
+    }
+}
