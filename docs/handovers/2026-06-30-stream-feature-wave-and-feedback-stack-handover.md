@@ -35,6 +35,7 @@ All design decisions are LOCKED. Build order: gate (14) folds in first, then 1, 
 5. **Select mode** — a TOGGLE on the action toolbar (`FloatingToolPill`, alongside the heart filter). When ON, a tap **multi-selects** photos (for download + other batch actions) instead of peeking; when OFF, tap peeks. **Batch download = the leak boundary** → require a confirm ("Save N photos to your library?") before developing to Apple Photos (it syncs to iCloud, irreversible, revocation can't reach it). A single deliberate download from a peek stays one-tap.
 11. **(tweak) Matrix backdrop — double the brightness.** Carl: cool but too subtle. Roughly double the opacity ceiling (~0.16 → ~0.32).
 13. **(tweak) Focus browse animation.** Browse works; add a standard slide: current photo exits out the TOP, next slides in from the BOTTOM. Nothing fancy.
+- **(remove) Focus-mode close cross.** Remove the little X / close button at the top of the Focus screen (`FocusModeView`) — Carl doesn't want it. Exit stays via the continuous pinch-in (with the gate) and swipe-down-to-dismiss.
 - **(bug) Heart level shifts in Focus mode.** Carl (unsure if reported before): in Focus mode the heart's level shifts. Verify the exact symptom on device, then make the heart in Focus show the SAME fill/level as in the grid (consistent). Flag for confirmation.
 14. **Focus gate** — already coded on `feat/focus-gate` (above); fold it in. Device-feel verify the wall-stop + the heavy haptic weight.
 
