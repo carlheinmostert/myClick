@@ -153,6 +153,13 @@ struct FocusModeView: View {
                             fillFraction: model.heartFillFraction(focusedID)) {
                     model.toggleFavourite(focusedID)
                 }
+                // KEYED BY THE FOCUSED ID so a BROWSE re-mounts the HeartButton instead of mutating the
+                // persistent instance in place. Without this, browsing from a non-hearted photo to an
+                // already-hearted neighbour flips `filled` false→true on the SAME instance, firing the
+                // celebratory completion pump (haptic + 3-beat spring) on a pure navigation event. Re-mounting
+                // resets the onChange baseline so the rising-edge pump only ever sees a genuine same-photo
+                // transition into full (a dwell-crossing or a manual tap), never a browse.
+                .id(focusedID)
                 .padding(.trailing, 14)
                 .padding(.top, 8)
                 .accessibilityIdentifier("focus-heart")
