@@ -117,6 +117,13 @@ struct StreamGridView: UIViewRepresentable {
         /// it here. Mirrors the snapshot 1:1.
         private var appliedSections: [(section: Section, items: [BlobID])] = []
 
+        /// The (section ids + item ids) FINGERPRINT of the last snapshot we actually applied — the structure a
+        /// diffable apply diffs against. A pure ZOOM tick leaves this unchanged (same sections, same item ids, only
+        /// the layout scalar moved), so `rebuildSnapshot` can skip the contending animated `apply` and just reflow
+        /// the layout. It only differs (and we re-apply) on a real change: an arrival / retract, or a Feed<->zoomed
+        /// crossing that re-grains the sections. Seeded `nil` so the first build always applies.
+        private var appliedFingerprint: [Section: [BlobID]]?
+
         init(model: StreamViewModel, onPeek: @escaping (BlobID) -> Void, onFocus: @escaping (BlobID) -> Void) {
             self.model = model
             self.onPeek = onPeek
@@ -202,14 +209,28 @@ struct StreamGridView: UIViewRepresentable {
             let sections = currentSectionModel()
             appliedSections = sections
 
+            // Keep the layout's section counts + zoom scalar in lock-step with the live model EVERY call (both are
+            // `didSet`-guarded, so they only invalidate when they actually moved). A pure zoom tick reflows the
+            // layout through here even when the diffable apply below is skipped.
+            gridLayout?.sectionItemCounts = sections.map { $0.items.count }
+            gridLayout?.rungPosition = model.visibleRungPosition
+
+            // SKIP the contending apply when the section + item id STRUCTURE is unchanged from the last applied
+            // snapshot. `updateUIView` re-runs on every `@Published zoomScale` publish (the `@ObservedObject` model
+            // mutated by `applyPinch`), so without this guard a PURE zoom tick — same sections, same ids, only the
+            // scale moved — would fire an ANIMATED `apply(animatingDifferences: true)` that contends with the
+            // animation-free `invalidateLayout()` the pinch path drives, re-introducing the per-tick stutter the
+            // pinch path deliberately avoids. A real change (arrival / retract / a Feed<->zoomed re-grain) shifts
+            // the fingerprint and still applies.
+            let fingerprint = Dictionary(sections.map { ($0.section, $0.items) }, uniquingKeysWith: { a, _ in a })
+            if fingerprint == appliedFingerprint { return }
+            appliedFingerprint = fingerprint
+
             var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
             for entry in sections {
                 snapshot.appendSections([entry.section])
                 snapshot.appendItems(entry.items, toSection: entry.section)
             }
-            // Keep the layout's section counts + zoom scalar in lock-step with the snapshot we are applying.
-            gridLayout?.sectionItemCounts = sections.map { $0.items.count }
-            gridLayout?.rungPosition = model.visibleRungPosition
             dataSource.apply(snapshot, animatingDifferences: animatingDifferences)
         }
 
@@ -221,6 +242,9 @@ struct StreamGridView: UIViewRepresentable {
             guard let dataSource else { return }
             let ids = entries.map { $0.id }
             appliedSections = [(.feed, ids)]
+            // Keep the fingerprint in step with this direct apply so a later `rebuildSnapshot` yielding the SAME
+            // single feed section doesn't skip on a stale fingerprint (the two snapshot entry points must agree).
+            appliedFingerprint = [.feed: ids]
             var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
             snapshot.appendSections([.feed])
             snapshot.appendItems(ids, toSection: .feed)
