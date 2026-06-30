@@ -1605,7 +1605,10 @@ private struct BigPhotoRow: View {
 // the heart shows a full solid dark-red regardless of the fill gauge, so the "kept" state always reads clearly.
 // Its OWN `Button`, so a tap toggles the heart WITHOUT selecting/opening the photo (a Button consumes its own
 // tap; the row's `onTapGesture` does not also fire).
-private struct HeartButton: View {
+//
+// SHARED (Stream wave-2): Focus mode reuses this SAME component so the heart's fill/level is a single source of
+// truth — the grid row, the peek, and the Focus overlay all render an identical heart for a given photo.
+struct HeartButton: View {
     /// The EFFECTIVE hearted state — drives the solid-vs-gauge appearance.
     let filled: Bool
     /// The bottom-to-top ViewTime fill fraction (0...1) for the gauge sub-state (not-yet-kept photos).
@@ -1613,6 +1616,14 @@ private struct HeartButton: View {
     let onTap: () -> Void
 
     private let size: CGFloat = 22
+
+    /// THE 100% PUMP (Stream wave-2). A ONE-SHOT celebratory pulse when the heart reaches FULL — 3 quick springy
+    /// beats over ~0.45s scaling ~1.0 → 1.15 → 1.0, with a single LIGHT haptic on the first beat — then it
+    /// settles. It is a COMPLETION signal, not an engagement loop: it fires ONCE on the `false → true` transition
+    /// (whether full was reached by dwell crossing the keep threshold or by a manual tap) and never loops or
+    /// re-fires while the heart STAYS full. `pumpScale` is the live multiplier the glyph rides; the rising-edge
+    /// rule is the pure `StreamHeart.shouldPump`.
+    @State private var pumpScale: CGFloat = 1.0
 
     var body: some View {
         Button(action: onTap) {
@@ -1637,9 +1648,32 @@ private struct HeartButton: View {
             }
             .frame(width: size + 12, height: size + 12)   // a comfortable tap target around the glyph
             .contentShape(Rectangle())
+            .scaleEffect(pumpScale)   // the 100% pump rides this; 1.0 at rest
         }
         .buttonStyle(.plain)
         .accessibilityLabel(filled ? "Hearted" : "Heart")
+        // Fire the one-shot pump on the rising edge into full (false → true). Never on the fall-back-out, never
+        // while it stays full — a completion signal, not a loop.
+        .onChange(of: filled) { wasFilled, isFilled in
+            if StreamHeart.shouldPump(wasFilled: wasFilled, isFilled: isFilled) { pump() }
+        }
+    }
+
+    /// The one-shot celebratory pulse: a light haptic on the FIRST beat, then 3 quick springy beats
+    /// (~1.0 → 1.15 → 1.0 over ~0.45s) and settle. Guarded by the rising-edge `onChange` so it never loops.
+    private func pump() {
+        Haptics.tap()   // a LIGHT impact on the first beat (the completion cue)
+        let beat = 0.15
+        // Beat 1: spring up to the peak.
+        withAnimation(.spring(response: beat, dampingFraction: 0.55)) { pumpScale = 1.15 }
+        // Beat 2: settle back toward rest…
+        DispatchQueue.main.asyncAfter(deadline: .now() + beat) {
+            withAnimation(.spring(response: beat, dampingFraction: 0.6)) { pumpScale = 1.04 }
+            // Beat 3: a small final bob to rest, so the pulse reads as three quick beats then still.
+            DispatchQueue.main.asyncAfter(deadline: .now() + beat) {
+                withAnimation(.spring(response: beat, dampingFraction: 0.75)) { pumpScale = 1.0 }
+            }
+        }
     }
 }
 

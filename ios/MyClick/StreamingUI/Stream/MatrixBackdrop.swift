@@ -127,8 +127,9 @@ struct MatrixBackdrop: View {
     /// pauses the moment the surface leaves the screen.
     var active: Bool
     /// Overall opacity ceiling — kept low so it never competes with the actual photos. The per-cell
-    /// brightness fades further beneath this.
-    var maxOpacity: Double = 0.16
+    /// brightness fades further beneath this. (Doubled from ~0.16 to ~0.32 — the rain read too subtle on
+    /// device, so the ceiling is lifted while the rest of the fade law is unchanged.)
+    var maxOpacity: Double = 0.32
 
     /// The deterministic field, built once (the columns never change; only the clock advances).
     private let columns = MatrixField.columns()

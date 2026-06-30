@@ -38,4 +38,14 @@ enum StreamHeart {
     static func effectiveHearted(favourite: Bool?, viewTimeSeconds: Double) -> Bool {
         favourite ?? (viewTimeSeconds >= StreamSettings.keepThresholdSeconds)
     }
+
+    /// PURE: should the one-shot 100% PUMP fire on this `filled` change? The celebratory pulse (a springy scale
+    /// + a light haptic) is a COMPLETION signal, so it fires ONCE on the transition INTO full and never while it
+    /// stays full or when it drops back out — exactly a rising edge `false → true`. The view feeds it the old +
+    /// new `filled` (effective-hearted) value; whether full was reached by dwell crossing the keep threshold or
+    /// by a manual tap is irrelevant here (both flip `filled` to true). Factored out so the once-only rule is
+    /// unit-tested without a SwiftUI host.
+    static func shouldPump(wasFilled: Bool, isFilled: Bool) -> Bool {
+        isFilled && !wasFilled
+    }
 }

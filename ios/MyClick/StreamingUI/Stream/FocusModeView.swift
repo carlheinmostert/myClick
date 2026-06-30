@@ -7,7 +7,7 @@ import SwiftUI
 // full-bleed single photo with pinch-to-zoom + pan. While the photo is SNAPPED to Level 1 (fit), a vertical
 // swipe BROWSES the stream to the previous/next photo (each new photo opens snapped, so you can keep swiping);
 // once zoomed IN, the same vertical swipe PANS the photo. A continuous pinch-IN at fit hands back to the Feed
-// (exit); a swipe-down-to-dismiss and a close button also exit.
+// (exit); a swipe-down-to-dismiss also exits. (There is no close-cross — exit is gesture-only.)
 //
 // GESTURE OWNERSHIP: this overlay sits ABOVE the Stream's ScrollView, so its gestures are not starved by it.
 // Pinch + drag are combined with `.simultaneousGesture` so neither eats the other (the codebase's repeated
@@ -25,7 +25,7 @@ struct FocusModeView: View {
     /// closing is the `onClose` callback so the parent owns the overlay's presence.
     @Binding var focusedID: BlobID
 
-    /// Dismiss Focus back to the Feed (continuous pinch-in, swipe-down, or the close button).
+    /// Dismiss Focus back to the Feed (continuous pinch-in or swipe-down — there is no close-cross).
     let onClose: () -> Void
 
     // MARK: Live zoom / pan state
@@ -60,6 +60,11 @@ struct FocusModeView: View {
     /// Guards the one-shot per-drag browse so a single long swipe doesn't page multiple photos.
     @State private var browsedThisDrag = false
 
+    /// Which way the last browse moved, so the slide picks its edges (item 4): browsing to the OLDER photo sends
+    /// the current one out the TOP and brings the next in from the BOTTOM; browsing NEWER reverses it. Set on each
+    /// browse BEFORE the id swap so the keyed transition reads the right direction.
+    @State private var lastBrowse: FocusBrowse.BrowseDirection = .older
+
     /// Below this downward pull (points) a release dismisses Focus entirely (swipe-down-to-dismiss).
     private static let dismissReleaseDistance: CGFloat = 140
 
@@ -76,8 +81,16 @@ struct FocusModeView: View {
                 photoLayer(aperture: aperture)
                     .scaleEffect(1.0 - dismissDrag * 0.12)   // a subtle shrink as you pull to dismiss
                     .opacity(1.0 - dismissDrag * 0.35)
+                    // BROWSE SLIDE (item 4) — keyed by the focused id so a browse animates the current photo OUT
+                    // the top and the next IN from the bottom (a standard directional slide; reversed for NEWER).
+                    .id(focusedID)
+                    .transition(slide)
 
-                chrome
+                // The HEART (Stream wave-2 — item 6) — top-right, the SAME single-source-of-truth fill/level the
+                // grid + peek render. Reads `model.effectiveHearted` / `model.heartFillFraction` for the focused
+                // photo, identical to the feed row, so a heart can never read a different level in Focus than in
+                // the grid. Its own Button toggles the favourite without disturbing the Focus gestures.
+                heart
             }
             .contentShape(Rectangle())
             // PINCH owns the continuous zoom axis. `.simultaneousGesture` so the drag (pan/browse/dismiss)
@@ -85,8 +98,8 @@ struct FocusModeView: View {
             .simultaneousGesture(pinch(aperture: aperture))
             // DRAG: branches on the zoom gate — snapped ⇒ browse / dismiss; zoomed ⇒ pan.
             .simultaneousGesture(drag(aperture: aperture))
-            // DOUBLE-TAP toggles fit ⇄ zoom (and re-clamps pan). Higher priority than the single-tap chrome
-            // toggle so a double-tap is never consumed as two single taps.
+            // DOUBLE-TAP toggles fit ⇄ zoom (and re-clamps pan). High priority so a double-tap is recognised
+            // cleanly and never split into two single taps by another gesture.
             .highPriorityGesture(doubleTap(aperture: aperture))
         }
         .accessibilityIdentifier("focus-mode")
@@ -125,23 +138,24 @@ struct FocusModeView: View {
         }
     }
 
-    // MARK: - Chrome (close affordance + a faint hint)
+    // MARK: - Heart (single source of truth with the grid)
 
-    private var chrome: some View {
+    /// The top-right heart — the SAME `HeartButton` the grid row + peek render, fed the SAME model accessors for
+    /// the focused photo (`effectiveHearted` / `heartFillFraction`). Because the level/fill comes from the one
+    /// model seam, the heart in Focus can never read a different level than it does in the grid (item 6). A tap
+    /// toggles the favourite. The close-cross is GONE (item 5): exit is the continuous pinch-in (with the gate)
+    /// and the swipe-down-to-dismiss. Fades with the swipe-down pull like the rest of the overlay's chrome.
+    private var heart: some View {
         VStack {
             HStack {
                 Spacer()
-                Button(action: dismiss) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(StreamingTheme.Palette.lit)
-                        .frame(width: 34, height: 34)
-                        .background(Circle().fill(Color.black.opacity(0.45))
-                            .overlay(Circle().strokeBorder(StreamingTheme.Palette.hairline, lineWidth: 1)))
+                HeartButton(filled: model.effectiveHearted(focusedID),
+                            fillFraction: model.heartFillFraction(focusedID)) {
+                    model.toggleFavourite(focusedID)
                 }
-                .accessibilityIdentifier("focus-close")
                 .padding(.trailing, 14)
                 .padding(.top, 8)
+                .accessibilityIdentifier("focus-heart")
             }
             Spacer()
         }
@@ -263,7 +277,12 @@ struct FocusModeView: View {
         let order = model.visible.map(\.id)
         guard let next = FocusBrowse.neighbour(of: focusedID, in: order, direction: direction) else { return false }
         Haptics.tap()
-        focusedID = next
+        // Record the direction BEFORE the id swap so the keyed `.transition(slide)` reads the right edges, then
+        // animate the swap so the current photo slides out and the next slides in (item 4).
+        lastBrowse = direction
+        withAnimation(.easeInOut(duration: 0.22)) {
+            focusedID = next
+        }
         model.select(next)   // keep the Stream's selection + seen state in step with what you're viewing
         return true
     }
@@ -292,6 +311,20 @@ struct FocusModeView: View {
         zoomState.snapToFit()
         pan = .zero
         panAtDragStart = .zero
+    }
+
+    // MARK: - Browse slide (item 4)
+
+    /// The directional browse slide — mirrors the peek's item-13 asymmetry so the two 1-up surfaces feel
+    /// identical. Browsing to the OLDER photo (finger up) sends the current one out the TOP and brings the next
+    /// in from the BOTTOM; browsing NEWER reverses it. A standard `.move` insertion/removal pair, nothing fancy.
+    private var slide: AnyTransition {
+        switch lastBrowse {
+        case .older:
+            return .asymmetric(insertion: .move(edge: .bottom), removal: .move(edge: .top))
+        case .newer:
+            return .asymmetric(insertion: .move(edge: .top), removal: .move(edge: .bottom))
+        }
     }
 
     // MARK: - Geometry

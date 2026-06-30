@@ -999,13 +999,51 @@ final class StreamViewModel: ObservableObject {
 
     /// The friendly-unit header label for a bucket (Item 6) — the time RANGE the bucket covers at the current
     /// granularity, e.g. "9:05am–9:10am" or "Mon 3 Jun". A single-photo bucket shows just its time.
+    ///
+    /// DAY TOKEN (Stream wave-2): at SUB-DAY zoom the range alone ("8:52am–8:59am") is ambiguous across days
+    /// once the feed spans more than one calendar day. So ONLY when the visible feed spans >1 day do we prefix
+    /// the bucket's day — "Today · …", "Yesterday · …", or a short "Mon 23 · …" once older than yesterday. A
+    /// single-day feed gets NO prefix (the time alone is unambiguous). Day-grain (and coarser) buckets already
+    /// name the day in full, so they never take the prefix.
     func bucketLabel(_ entries: [StreamEntry]) -> String {
         guard let first = entries.first else { return "" }
         let secs = bucketSeconds
         if secs >= 86400 { return Self.dayLabel(first.uploadedAt) }
-        guard let last = entries.last else { return Self.fmt(first.uploadedAt) }
-        if entries.count > 1 { return "\(Self.fmt(first.uploadedAt))–\(Self.fmt(last.uploadedAt))" }
-        return Self.fmt(first.uploadedAt)
+        let range: String = {
+            guard let last = entries.last, entries.count > 1 else { return Self.fmt(first.uploadedAt) }
+            return "\(Self.fmt(first.uploadedAt))–\(Self.fmt(last.uploadedAt))"
+        }()
+        return Self.subDayLabel(range: range, bucketDate: first.uploadedAt, spansMultipleDays: feedSpansMultipleDays)
+    }
+
+    /// Does the visible feed span more than one calendar day? Drives whether a sub-day bucket header is prefixed
+    /// with its day token (a single-day feed is unambiguous, so it isn't). Computed over `visible` upload dates.
+    var feedSpansMultipleDays: Bool { Self.spansMultipleDays(visible.map(\.uploadedAt)) }
+
+    /// PURE: do these dates fall on more than one calendar day (current calendar)? Empty / single ⇒ false.
+    static func spansMultipleDays(_ dates: [Date], calendar: Calendar = .current) -> Bool {
+        guard let first = dates.first else { return false }
+        return dates.contains { !calendar.isDate($0, inSameDayAs: first) }
+    }
+
+    /// PURE: compose a sub-day bucket header. With a single-day feed (`spansMultipleDays == false`) the time
+    /// `range` is returned unchanged. With a multi-day feed it is prefixed with the bucket's day token
+    /// ("Today" / "Yesterday" / short "Mon 23") and a middot separator, e.g. "Yesterday · 8:52am–8:59am".
+    static func subDayLabel(range: String, bucketDate: Date, spansMultipleDays: Bool,
+                            now: Date = Date(), calendar: Calendar = .current) -> String {
+        guard spansMultipleDays else { return range }
+        return "\(dayToken(bucketDate, now: now, calendar: calendar)) · \(range)"
+    }
+
+    /// PURE: the SHORT day token that prefixes a sub-day bucket header on a multi-day feed — "Today",
+    /// "Yesterday", or a short "EEE d" ("Mon 23") once older than yesterday. (Distinct from `dayLabel`'s longer
+    /// "EEE d MMM" used as a day-grain bucket's whole header.)
+    static func dayToken(_ d: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
+        if calendar.isDate(d, inSameDayAs: now) { return "Today" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(d, inSameDayAs: yesterday) { return "Yesterday" }
+        let f = DateFormatter(); f.dateFormat = "EEE d"
+        return f.string(from: d)
     }
 
     // MARK: Actions (Download / Retract) through the relay seam
