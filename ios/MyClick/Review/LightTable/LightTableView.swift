@@ -450,11 +450,19 @@ struct LightTableView: View {
     /// indicator + the peg headroom). Matches the line's own bottom padding + thumb half-height so the overlay
     /// launches from where the pegged print actually hangs. Tunable on device.
     private let takeBackLineInset: CGFloat = 66
-    /// INV-6: how far the whole film strip (and, with it, the shred-laser curtain) is lifted up from its
-    /// safe-area-balanced centre, to clear room at the bottom for the streams dock. The strip and the laser
+    /// INV-6 / ADR-0028: how far the whole film strip (and, with it, the shred-laser curtain) is lifted up from
+    /// its safe-area-balanced centre, to clear room at the bottom for the streams dock. The strip and the laser
     /// curtain share this lift (both derive from the same centred frame), so the cut geometry stays
-    /// self-consistent. First-pass — Carl tunes it on device.
-    private static let stripLiftForStreams: CGFloat = 70
+    /// self-consistent.
+    ///
+    /// ADR-0028 — TRIMMED FROM 70 → 40. The streams dock is now far more compact (ONE consolidated streaming
+    /// line + ONE scrollable chip row + the header, ~130pt) than the old stack of N per-stream lanes, so the
+    /// strip no longer needs the big 70pt upward shove to clear it. A smaller lift re-balances the filmstrip:
+    /// the `beamYLocal` north runway (the midpoint between the plate top and the screen top) shrinks as the strip
+    /// drops back toward centre, trimming the bloated north shred runway while still leaving ample shred travel
+    /// (plate-top to beam) above the strip. Carl tunes the exact value on device (the streams dock height + the
+    /// shred-travel feel are device-only-truth).
+    private static let stripLiftForStreams: CGFloat = 40
     /// The overlay's starting scale — the print is a small pegged thumbnail on the line, growing to a full plate
     /// (1.0) as it rises into the gap. ~0.2 reads as the line thumb's footprint against the plate. Tunable.
     private let takeBackStartScale: CGFloat = 0.2

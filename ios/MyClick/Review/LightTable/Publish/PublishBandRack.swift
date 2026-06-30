@@ -1,284 +1,360 @@
 import SwiftUI
 
-// MARK: - PublishBandRack — the §13 destination BANDS docked along the bottom of the REAL Light Table
+// MARK: - PublishBandRack — ADR-0028 Light Table publish: ONE streaming line + a scrollable stream selection
 //
-// Replaces the old keep/develop drying line. Horizontal bands run along the bottom, one per the CURRENT
-// photo's contributing Clicks (the ADR-0014 provenance set on `LightTableFrame`) + a My Photos band.
-// Arming lives on the bands (tap to arm/disarm — STICKY across photos, INV-1); the downward Publish FLICK
-// lives on the photo above (the host wires it to `LightTablePublishModel.flickPublish`). Each band doubles
-// as a flowing river — a just-published glyph drifts downstream as it UPLOADS (position = real byte
-// progress, INV-4) and departs only on server ack; catching a still-drifting glyph CANCELS the in-flight
-// upload (the fast Retract).
+// REBUILT for ADR-0028 (feedback #18 + the publish model). The old surface was a stack of per-stream LANES —
+// one animated Matrix-rain lane per contributing Click + an Apple Photos lane, each carrying its own upload
+// glyph. The ADR replaces that with two pieces docked along the bottom of the REAL Light Table:
 //
-// FUNCTIONAL COLOUR (INV-2, approved). This rack uses the two sanctioned functional colours on the band
-// LABEL only: RED when a band is armed but this photo has zero faces for it (advisory — it still
-// publishes), GREEN when a band is an unarmed candidate (this photo has faces for it). Everything else is
-// the grey-on-frosted-Material standard. The colour is INSTRUCTIVE, never decorative.
+//   1. ONE consolidated, always-live STREAMING LINE (`StreamingLine`). A single full-width line carries the
+//      upload animation for EVERY in-flight publish. When a photo publishes to N armed streams, N uploads
+//      sweep across that ONE line, each on its OWN (staggered) timer — because real cloud uploads finish at
+//      different moments, the motion tells that truth rather than pretending they finish together. The line is
+//      always live (it is the surface where in-flight uploads are visible), not a thing that appears only on a
+//      publish. It is also the teleport LANDING — the publish drain pours from the strip photo down into this
+//      one line, where each destination glyph reconstitutes, spread along the line so N arrivals don't overlap.
 //
-// LAYOUT (INV-6, build 893 — OPEN LANES). The bands are now full-bleed horizontal LANES: no per-band card,
-// no rounded corners, no inter-band gaps — separated only by a 1px hairline. An ARMED lane gets a very faint
-// white tint and an ambient MATRIX-RAIN animation behind the name (the "it's live" indicator); content + flow
-// run edge to edge. A left-aligned MONOCHROME iOS switch is the arm/disarm affordance (replaces the arm dot).
-// The per-photo upload glyph (border-trace + chase + fail-loud + retract) still rides ON TOP, unchanged. FEEL
-// IS DEVICE-ONLY-TRUTH: speed/density/rows are first-cut constants — Carl tunes them on real glass.
+//   2. A compact, horizontally-scrollable STREAM SELECTION (`StreamSelection`). One chip per the current
+//      photo's valid destination streams (its contributing Clicks + Apple Photos). Two ORTHOGONAL controls per
+//      chip: PIN (position/visibility — a pinned chip holds its slot; unpinned chips reorder by faces-in-this-
+//      photo and overflow off the scroll) and ARM (the separate publish toggle — the monochrome switch). Apple
+//      Photos is pinned by default through the SAME pin mechanism, and is unpinnable.
+//
+// FUNCTIONAL COLOUR (INV-2, approved). The two sanctioned functional colours ride ONLY on the per-chip coverage
+// count: GREEN when this photo has faces for that Click, RED when a chip is armed but this photo has zero faces
+// (advisory — it still publishes). Everything else is the grey-on-frosted-Material standard. Instructive, never
+// decorative.
+//
+// NO BULK PUBLISH (ADR-0028 §2.6, already enforced by #20). There is no "Develop all" / "Publish all" control.
+// The per-photo South flick (down into the armed streams) is the only publish path — the deliberate per-photo
+// review gate. This surface offers no batch affordance, by design.
+//
+// FEEL IS DEVICE-ONLY-TRUTH: line height, sweep stagger, chip width, scroll feel are first-cut constants — Carl
+// tunes them on real glass.
 
 struct PublishBandRack: View {
     @ObservedObject var model: LightTablePublishModel
     /// The frame the rack is armed for (the centred negative / loupe photo). nil → nothing on the table.
     let frame: LightTableFrame?
-    /// Resolves a frame id to a small thumbnail for the flowing glyph (the real obscured pixels). The host
+    /// Resolves a frame id to a small thumbnail for the sweeping glyph (the real obscured pixels). The host
     /// passes the session's thumbnail for the frame; a nil return falls back to a neutral placeholder.
     let thumbnail: (UUID) -> CGImage?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // OPEN LANES: zero spacing, a hairline divider between each. Full-bleed, edge to edge.
-            // Build 902: the "STREAMS" header moved to the BOTTOM of the panel (below the lanes) — so the first
-            // lane starts close to the panel's top edge (the top inset is tightened to match).
-            let bands = model.validBands(for: frame)
-            VStack(spacing: 0) {
-                ForEach(Array(bands.enumerated()), id: \.element.id) { index, band in
-                    if index > 0 {
-                        Rectangle().fill(StreamingTheme.Palette.hairline2).frame(height: 1)
-                    }
-                    PublishBand(
-                        band: band,
-                        isArmedButEmpty: model.isArmedButEmpty(band, frame: frame),
-                        isCandidate: model.isCandidate(band, frame: frame),
-                        pulseTick: model.rejectionPulse,
-                        glyphs: model.flowing[band.id] ?? [],
-                        coverage: coverageCount(band),
-                        // Build 902: the live teleport (start + duration) so the IN-LANE glyph reconstitutes
-                        // bottom-up itself, lock-synced to the drain off the SAME clock — ONE render site, no
-                        // overlay clone, no post-teleport pop-in, no vertical snap. nil when not teleporting.
-                        teleport: model.teleport,
-                        thumbnail: thumbnail,
-                        onArmToggle: {
-                            withAnimation(.easeInOut(duration: 0.12)) { model.toggleArm(band.id, for: frame) }
-                        },
-                        onCatch: { glyph in
-                            withAnimation { model.retractFlowing(glyph, from: band.id) }
-                        }
-                    )
-                }
-            }
-            // BUILD 898/899 — the TELEPORTER is drawn by a ROOT-level overlay (`TeleportRootOverlay` in
-            // LightTableView) so its DRAIN sits over the REAL strip photo and the CHANNEL pours from the strip
-            // down into these lanes. Each lane reports its MIDDLE point via `TeleportGeometryKey` (above) so the
-            // root overlay knows the real landing point. Nothing teleport-specific is drawn inside the rack.
+            // (1) THE ONE STREAMING LINE — always live, full-width, carrying every in-flight upload sweep.
+            StreamingLine(model: model, thumbnail: thumbnail)
 
+            // (2) THE STREAM SELECTION — a compact, horizontally-scrollable row of pin + arm chips.
             if model.isZeroClick(frame) {
-                // Fail-closed: a solo / Normal-Mode shot is un-publishable to a Click by construction.
-                HStack {
+                // Fail-closed: a solo / Normal-Mode shot is un-publishable to a Click by construction. Apple
+                // Photos still stands as the one pinned destination, so the selection is not entirely empty —
+                // but we surface the honest note that no Click can receive this photo.
+                HStack(spacing: 8) {
                     Text("No Click to publish into")
                         .font(StreamingTheme.Fonts.caption(12)).italic()
                         .foregroundStyle(.secondary)
-                    Spacer()
+                    Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 12).frame(height: 34)
+                .padding(.horizontal, 12).frame(height: 30)
                 .accessibilityIdentifier("lt-publish-band-noclick")
             }
 
-            // Build 902: the "STREAMS" header is now the panel's LAST row (below the lanes incl. Apple Photos).
-            // BLACK (Carl) — a LOCAL header, not the shared `SectionLabel` (which hardcodes faint grey + is used
-            // by the StreamingUI demo, left untouched). Same type/tracking; only the colour + position differ.
+            StreamSelection(model: model, frame: frame)
+
+            // The header is the panel's LAST row. BLACK (Carl) — a LOCAL header, not the shared `SectionLabel`
+            // (which hardcodes faint grey + is used by the StreamingUI demo, left untouched).
             HStack {
                 Text("STREAMS").font(StreamingTheme.Fonts.label()).tracking(1)
                     .foregroundStyle(Color.black)
                 Spacer()
-                Text("toggle to arm · flick photo down to publish")
+                Text("toggle to arm · pin to hold · flick photo down to publish")
                     .font(StreamingTheme.Fonts.caption(10)).foregroundStyle(Color.black)
+                    .lineLimit(1).minimumScaleFactor(0.8)
             }
             .padding(.horizontal, 12).padding(.top, 6)
         }
-        // Build 902: TIGHTER TOP inset (the header left the top) so the first lane sits close to the panel's
-        // top edge; the bottom padding stays clear of the home indicator.
         .padding(.top, 3).padding(.bottom, 8)
         .frame(maxWidth: .infinity)
         .background(.ultraThinMaterial)
         .overlay(Rectangle().fill(StreamingTheme.Palette.hairline).frame(height: 1), alignment: .top)
     }
-
-    /// The band's per-photo recognised-face count (the number inside the coverage chip). 0 for My Photos.
-    private func coverageCount(_ band: LightTablePublishBand) -> Int {
-        if band.isMyPhotos { return 0 }
-        guard let frame else { return 0 }
-        return model.coverage(of: frame, in: band.id)
-    }
 }
 
-// MARK: - PublishMetrics — the OPEN-LANE layout (build 893)
+// MARK: - PublishMetrics — the ADR-0028 line + selection layout
 
 private enum PublishMetrics {
-    static let bandHeight: CGFloat = 44      // a touch taller so the matrix rows have room to breathe
+    /// The consolidated streaming line's height. Tall enough for the sweeping glyph + ambient Matrix rain.
+    static let lineHeight: CGFloat = 46
+    /// The sweeping glyph side (matches the teleport reconstitution glyph, 28).
     static let glyph: CGFloat = 28
-    static let labelWidth: CGFloat = 118     // toggle + name + chip column
-    static let lanePadH: CGFloat = 12        // full-bleed content inset
+    /// A selection chip's height + corner.
+    static let chipHeight: CGFloat = 40
+    static let chipCorner: CGFloat = 12
+    /// Horizontal inset for the line content + the scroll row.
+    static let padH: CGFloat = 12
 }
 
-// MARK: - PublishBand — one open LANE (a Click's flowing river, or the Apple Photos lane)
+// MARK: - StreamingLine — the ONE always-live consolidated streaming line (ADR-0028 §2.2)
 //
-// Build 893: full-bleed lane, no card. Left-aligned monochrome toggle arms/disarms; an armed lane runs an
-// ambient MATRIX-RAIN behind a floating name + coverage chip; the per-photo upload glyph rides on top.
-
-private struct PublishBand: View {
-    let band: LightTablePublishBand
-    /// RED state (INV-2): armed but this photo has zero faces for the Click. Advisory — still publishes.
-    let isArmedButEmpty: Bool
-    /// GREEN state (INV-2): an unarmed candidate (this photo has faces for the Click).
-    let isCandidate: Bool
-    let pulseTick: Int
-    let glyphs: [LightTableFlowingGlyph]
-    let coverage: Int
-    /// Build 902: the active teleport (nil when none). A glyph in THIS lane that is still `teleporting` renders
-    /// its bottom-up reconstitution HERE (the single render site), lock-synced to the drain off this teleport's
-    /// clock. The SAME glyph then renders normally (border/chase) once the teleport completes — no handoff move.
-    let teleport: LightTableTeleport?
+// A single full-width line that carries EVERY in-flight publish sweep. It flattens `model.flowing` across all
+// bands and draws each glyph riding the SAME line, each paced by its OWN real progress / timer — so N uploads
+// to N armed streams sweep across this one line on staggered clocks (real uploads finish at different moments).
+// An ambient Matrix rain runs whenever any stream is armed (the "it's live" cue). The line is also the teleport
+// LANDING: it reports its centre — spread along the line per armed target id — via `TeleportGeometryKey`, so
+// the publish drain pours from the strip down into THIS line and the destination glyph reconstitutes here.
+private struct StreamingLine: View {
+    @ObservedObject var model: LightTablePublishModel
     let thumbnail: (UUID) -> CGImage?
-    let onArmToggle: () -> Void
-    let onCatch: (LightTableFlowingGlyph) -> Void
 
-    @State private var pulse: CGFloat = 1
-
-    /// The lane LABEL: the Apple Photos special lane is a single line "Apple Photos" (no subtitle); a Click
-    /// lane shows its decrypted name.
-    private var laneName: String { band.isMyPhotos ? "Apple Photos" : band.name }
-
-    /// The Click NAME is ALWAYS monochrome (build 890): the red/green functional signal moved entirely onto
-    /// the coverage chip, so the name only rides the neutral armed/idle grey ramp — never alert/go.
-    private var labelColour: Color {
-        band.armed ? Color.primary : Color.secondary
+    /// All in-flight glyphs across every band, tagged with their band id (for retract routing) — the single
+    /// pool the one line draws. Order is deterministic-enough (dictionary iteration) for a first cut; the
+    /// horizontal spread keeps simultaneous arrivals from stacking.
+    private var allGlyphs: [(band: UUID, glyph: LightTableFlowingGlyph)] {
+        model.flowing.flatMap { band, glyphs in glyphs.map { (band, $0) } }
     }
 
-    /// The coverage chip carries the ENTIRE red/green signal. Build 895: GREEN means simply "this shot has
-    /// faces for this Click" — armed OR not (decoupled from `isCandidate`, which was unarmed-only and left an
-    /// armed-with-faces band wrongly grey). The rule:
-    ///   - coverage > 0            → GREEN (faces present, regardless of armed state)
-    ///   - coverage == 0 + armed   → RED (advisory: armed but no recognised faces — it still publishes)
-    ///   - coverage == 0 + unarmed → grey (neutral)
-    /// ORDERING is unchanged — it still uses `isCandidate` (unarmed-with-faces float-up); only the COLOUR
-    /// rule changed here. Apple Photos has no chip, so this never colours it.
-    private var chipColour: Color {
-        if coverage > 0 { return StreamingTheme.Palette.go }
-        if band.armed { return StreamingTheme.Palette.alert }
-        return Color.secondary
-    }
+    /// Is ANY stream armed? Drives the ambient "it's live" Matrix rain on the one line.
+    private var anyArmed: Bool { !model.armedClicks.isEmpty }
 
     var body: some View {
         ZStack(alignment: .leading) {
-            // (1) The ambient armed-flow — a Matrix rain edge to edge, ONLY when armed, BEHIND everything.
-            if band.armed {
+            // (1) The ambient armed-flow — a Matrix rain edge to edge, ONLY when any stream is armed, BEHIND
+            //     everything (the one "the streams are live" indicator for the whole line).
+            if anyArmed {
                 MatrixFlow()
                     .allowsHitTesting(false)
                     .transition(.opacity)
             }
 
-            // (2) Name + chip float ON TOP of the stream, left-aligned after the toggle, with a dark glow so
-            //     they stay legible over the moving glyphs.
-            HStack(spacing: 9) {
-                MonochromeToggle(isOn: band.armed, onToggle: onArmToggle)
-                    .accessibilityIdentifier("lt-publish-arm-\(laneName)")
-
-                HStack(spacing: 5) {
-                    Text(laneName)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(labelColour)
-                        .lineLimit(1)
-                    if !band.isMyPhotos {
-                        CoverageChip(count: coverage, colour: chipColour)
-                    }
-                }
-                // The dark glow / shadow that keeps the floating name legible over the Matrix rain.
-                .shadow(color: .black.opacity(0.9), radius: 3, x: 0, y: 0)
-
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, PublishMetrics.lanePadH)
-
-            // (3) The per-photo glyph — THE SINGLE RENDER SITE (build 902). EVERY armed lane draws its own
-            //     glyph here at the lane's TRUE center (x = width/2, y = height/2). While `teleporting`, it draws
-            //     the BOTTOM-UP RECONSTITUTION itself, reading the live teleport `p` (lock-synced to the drain
-            //     off the SAME clock) — so all armed lanes reconstitute SIMULTANEOUSLY, centered, exactly one
-            //     each. The SAME glyph then renders normally (border-trace / chase) at the SAME center once the
-            //     teleport completes — no handoff move, no clone, no vertical snap. The overlay no longer draws
-            //     any reconstitution (that was the second clone).
+            // (2) The sweeping glyphs — THE SINGLE RENDER SITE for every in-flight upload. Each glyph rides the
+            //     ONE line, spread along it by a stable per-glyph lane offset so N simultaneous uploads sweep on
+            //     parallel tracks (not stacked), each paced by its own real `progress` / phase. While a glyph is
+            //     still `teleporting`, it draws the bottom-up reconstitution at its spread landing point, lock-
+            //     synced to the drain off the SAME teleport clock; it then rides normally once the teleport ends.
             GeometryReader { ch in
-                let half = PublishMetrics.glyph / 2
-                let midX = ch.size.width / 2
-                let midY = ch.size.height / 2
-                let endX = max(midX, ch.size.width - PublishMetrics.lanePadH - half)
-                ForEach(glyphs) { g in
-                    if g.teleporting, let teleport {
-                        // Bottom-up reconstitution at the lane center, lock-synced to the drain (live `p`).
+                let glyphs = allGlyphs
+                ForEach(glyphs, id: \.glyph.id) { item in
+                    // The landing/start point is keyed by the glyph's BAND id (its stable slot among the armed
+                    // targets), NOT the array index — so the channel that pours to a band and the glyph that
+                    // reconstitutes there always agree on the same point on the one line.
+                    let land = landingPoint(for: item.band, size: ch.size)
+                    if item.glyph.teleporting, let teleport = model.teleport {
                         TimelineView(.animation) { timeline in
                             let now = timeline.date.timeIntervalSinceReferenceDate
                             let p = min(max((now - teleport.startedAt) / teleport.duration, 0), 1)
-                            ReconstitutingGlyph(image: thumbnail(g.frameID), reveal: CGFloat(p),
+                            ReconstitutingGlyph(image: thumbnail(item.glyph.frameID), reveal: CGFloat(p),
                                                 side: PublishMetrics.glyph)
-                                .position(x: midX, y: midY)
+                                .position(x: land.x, y: land.y)
                         }
                     } else {
-                        // Build 912 — UNIFIED 3-BEAT render for BOTH lanes: PREP ring → TRAVEL-by-POSITION →
-                        // ACK ring. The glyph RIDES DOWN THE CHANNEL during travel (its x = `progress`), instead
-                        // of sitting still while a border fills. The Click STREAM and Apple Photos lanes share
-                        // this visual language; only the PROGRESS SOURCE + TIMING differ:
-                        //   - STREAMS: travel x is driven by the REAL upload `progress` (relay byte %), so the
-                        //     ride takes exactly as long as the real upload. PREP (`.sealing`, variable seal) +
-                        //     ACK (`.chasing`, variable ack) are INDETERMINATE — a lapping chase ring (the beat
-                        //     length is unknown, so it can't be a 0→1 fill).
-                        //   - APPLE PHOTOS: travel x is driven by the SIMULATED `progress` (1/3/1 schedule); PREP
-                        //     + ACK are DETERMINATE rings that fill 0→1 over their fixed 1s beats. Depart gates on
-                        //     the real save (fail-loud) exactly as the model already drives.
-                        RidingGlyph(image: thumbnail(g.frameID),
-                                    phase: g.phase,
-                                    progress: g.progress,
-                                    isMyPhotos: band.isMyPhotos,
+                        RidingGlyph(image: thumbnail(item.glyph.frameID),
+                                    phase: item.glyph.phase,
+                                    progress: item.glyph.progress,
+                                    isMyPhotos: item.band == model.myPhotosID,
+                                    startX: land.x,
                                     laneWidth: ch.size.width,
-                                    laneHeight: ch.size.height,
+                                    laneY: land.y,
                                     side: PublishMetrics.glyph,
-                                    onCatch: { onCatch(g) })
+                                    onCatch: { withAnimation { model.retractFlowing(item.glyph, from: item.band) } })
                     }
                 }
             }
         }
-        .frame(height: PublishMetrics.bandHeight)
+        .frame(height: PublishMetrics.lineHeight)
         .frame(maxWidth: .infinity)
-        // An armed lane gets a very faint white tint; un-armed lanes flat. No card, no rounded corners.
-        .background(band.armed ? Color.white.opacity(0.025) : Color.clear)
-        // Build 900: report this lane's TRUE horizontal CENTER (the lanes are full-bleed edge-to-edge, so the
-        // "middle" is the lane's horizontal centre ≈ screen-width/2) as the teleport landing point, in the
-        // root `teleportSpace`. The channel funnels here, the glyph reconstitutes + rests here, clear of the
-        // name on the left. `f.midX` MUST equal the in-lane glyph's resting x (ch.size.width/2) so the handoff
-        // is pixel-continuous and the glyph is never doubled.
+        // An armed line gets a very faint white tint (the "live" wash); idle line flat.
+        .background(anyArmed ? Color.white.opacity(0.025) : Color.clear)
+        // Report the teleport LANDING geometry: every armed target id maps to a point ON THIS LINE, spread
+        // along it per target so N arrivals reconstitute at distinct points rather than on top of one another.
+        // ADR-0028: the channel pours from the strip down into the ONE line; the drain no longer fans out to
+        // per-stream lane middles (there are none).
         .background {
             GeometryReader { g in
                 let f = g.frame(in: .named(LightTableView.teleportSpace))
-                let mid = CGPoint(x: f.midX, y: f.midY)
-                Color.clear.preference(key: TeleportGeometryKey.self,
-                                       value: TeleportGeometry(laneMiddles: [band.id: mid]))
+                var middles: [UUID: CGPoint] = [:]
+                for id in orderedArmedTargets {
+                    let p = landingPoint(for: id, size: f.size)
+                    middles[id] = CGPoint(x: f.minX + p.x, y: f.minY + p.y)
+                }
+                return Color.clear.preference(key: TeleportGeometryKey.self,
+                                              value: TeleportGeometry(laneMiddles: middles))
             }
         }
         .clipped()
+        .overlay(Rectangle().fill(StreamingTheme.Palette.hairline2).frame(height: 1), alignment: .bottom)
+        .accessibilityIdentifier("lt-streaming-line")
+    }
+
+    /// The armed destination ids in a stable order — the teleport targets the drain converges onto, spread along
+    /// the line (My Photos first if armed, then the armed Clicks in id order). The teleport reads
+    /// `laneMiddles[targetID]`, so reporting a point for every armed id covers whatever `flickPublish` targets.
+    /// This SAME order assigns each band its slot index in `landingPoint`, so the channel target and the glyph
+    /// reconstitution land on the same point.
+    private var orderedArmedTargets: [UUID] {
+        let myPhotos = model.armedClicks.contains(model.myPhotosID) ? [model.myPhotosID] : []
+        let clicks = model.armedClicks.filter { $0 != model.myPhotosID }.sorted { $0.uuidString < $1.uuidString }
+        return myPhotos + clicks
+    }
+
+    /// The landing/start point on the ONE line for a glyph belonging to `band`, keyed by the band's STABLE slot
+    /// among `orderedArmedTargets` (NOT an array index, so the channel and the glyph agree). Slots spread across
+    /// the left portion of the line (so each sweep still has rightward travel room) with a small vertical jitter
+    /// so simultaneous sweeps don't perfectly stack. A glyph whose band isn't armed (a still-departing one) falls
+    /// back to slot 0.
+    private func landingPoint(for band: UUID, size: CGSize) -> CGPoint {
+        let targets = orderedArmedTargets
+        let slot = targets.firstIndex(of: band) ?? 0
+        let count = max(1, targets.count)
+        let frac = count > 1 ? CGFloat(slot) / CGFloat(count - 1) : 0   // 0…1 across the armed slots
+        let usable = max(0, size.width - PublishMetrics.padH * 2 - PublishMetrics.glyph)
+        let x = PublishMetrics.padH + PublishMetrics.glyph / 2 + frac * (usable * 0.35)
+        let mid = size.height / 2
+        let spread: CGFloat = min(10, size.height * 0.18)
+        let y = mid + (frac - 0.5) * spread * 2
+        return CGPoint(x: x, y: y)
+    }
+}
+
+// MARK: - StreamSelection — the compact, horizontally-scrollable pin + arm chip row (ADR-0028 §2.3)
+//
+// One chip per the current photo's valid destination streams, in `validBands` order: pinned streams hold their
+// slots (stable), unpinned streams reorder by faces-in-this-photo and overflow off the scroll. Each chip pairs a
+// PIN affordance (position/visibility — a tap pins/un-pins; Apple Photos shows pinned with no toggle) with the
+// ARM switch (the separate publish toggle). The coverage count carries the red/green functional signal.
+private struct StreamSelection: View {
+    @ObservedObject var model: LightTablePublishModel
+    let frame: LightTableFrame?
+
+    var body: some View {
+        let bands = model.validBands(for: frame)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(bands) { band in
+                    StreamChip(
+                        band: band,
+                        coverage: coverageCount(band),
+                        chipColour: chipColour(band),
+                        pinUnchangeable: model.isPinUnchangeable(band.id),
+                        pulseTick: model.rejectionPulse,
+                        onArmToggle: {
+                            withAnimation(.easeInOut(duration: 0.12)) { model.toggleArm(band.id, for: frame) }
+                        },
+                        onPinToggle: {
+                            withAnimation(.easeInOut(duration: 0.18)) { model.togglePin(band.id, for: frame) }
+                        }
+                    )
+                }
+            }
+            .padding(.horizontal, PublishMetrics.padH)
+            .padding(.vertical, 6)
+            // Animate the reorder (pin/un-pin, candidate float-up) so chips slide rather than snap.
+            .animation(.easeInOut(duration: 0.22), value: bands)
+        }
+        .accessibilityIdentifier("lt-stream-selection")
+    }
+
+    /// The chip's per-photo recognised-face count (the number inside the coverage chip). 0 for Apple Photos.
+    private func coverageCount(_ band: LightTablePublishBand) -> Int {
+        if band.isMyPhotos { return 0 }
+        guard let frame else { return 0 }
+        return model.coverage(of: frame, in: band.id)
+    }
+
+    /// The coverage count carries the ENTIRE red/green signal (Apple Photos has no count, so it's never coloured):
+    ///   - coverage > 0            → GREEN (faces present, regardless of armed state)
+    ///   - coverage == 0 + armed   → RED (advisory: armed but no recognised faces — it still publishes)
+    ///   - coverage == 0 + unarmed → grey (neutral)
+    private func chipColour(_ band: LightTablePublishBand) -> Color {
+        if coverageCount(band) > 0 { return StreamingTheme.Palette.go }
+        if band.armed { return StreamingTheme.Palette.alert }
+        return Color.secondary
+    }
+}
+
+// MARK: - StreamChip — one selection chip: a name + coverage, a PIN affordance, and an ARM switch
+//
+// Compact, fixed-height. The PIN affordance (a small pin glyph, leading) toggles position/visibility; Apple
+// Photos shows it filled + inert (unpinnable). The ARM switch (trailing) is the separate publish toggle. An
+// armed chip gets a faint white wash; a pinned chip carries a brighter pin glyph.
+private struct StreamChip: View {
+    let band: LightTablePublishBand
+    let coverage: Int
+    let chipColour: Color
+    /// True for Apple Photos — the pin glyph shows filled and does not toggle (pinned + unpinnable).
+    let pinUnchangeable: Bool
+    let pulseTick: Int
+    let onArmToggle: () -> Void
+    let onPinToggle: () -> Void
+
+    @State private var pulse: CGFloat = 1
+
+    private var laneName: String { band.isMyPhotos ? "Apple Photos" : band.name }
+
+    /// The name is ALWAYS monochrome (the red/green signal lives on the coverage count). Armed → primary, idle
+    /// → secondary.
+    private var labelColour: Color { band.armed ? Color.primary : Color.secondary }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            // PIN affordance (leading) — position/visibility. Apple Photos shows it filled + inert.
+            Button(action: { if !pinUnchangeable { onPinToggle() } }) {
+                Image(systemName: band.pinned ? "pin.fill" : "pin")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(band.pinned ? Color.primary : Color.secondary)
+                    .rotationEffect(.degrees(band.pinned ? 0 : 32))   // an un-pinned pin tilts; pinned sits upright
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .disabled(pinUnchangeable)
+            .accessibilityLabel(pinUnchangeable ? "Pinned" : (band.pinned ? "Unpin" : "Pin"))
+            .accessibilityIdentifier("lt-stream-pin-\(laneName)")
+
+            HStack(spacing: 5) {
+                Text(laneName)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(labelColour)
+                    .lineLimit(1)
+                if !band.isMyPhotos {
+                    CoverageChip(count: coverage, colour: chipColour)
+                }
+            }
+
+            // ARM switch (trailing) — the separate publish toggle.
+            MonochromeToggle(isOn: band.armed, onToggle: onArmToggle)
+                .accessibilityIdentifier("lt-publish-arm-\(laneName)")
+        }
+        .padding(.horizontal, 11)
+        .frame(height: PublishMetrics.chipHeight)
+        .background(
+            RoundedRectangle(cornerRadius: PublishMetrics.chipCorner, style: .continuous)
+                .fill(band.armed ? Color.white.opacity(0.05) : Color.white.opacity(0.015))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: PublishMetrics.chipCorner, style: .continuous)
+                .stroke(band.pinned ? StreamingTheme.Palette.hairline : StreamingTheme.Palette.hairline2,
+                        lineWidth: 1)
+        )
         .scaleEffect(pulse)
         .contentShape(Rectangle())
-        // Whole-row tap still toggles arming (the toggle is the explicit affordance; the row is a convenience).
+        // A whole-chip tap arms/disarms (the switch is the explicit affordance; the chip body is a convenience).
+        // The pin button consumes its own taps (a plain Button), so this never fires for a pin tap.
         .onTapGesture { onArmToggle() }
-        // The nothing-armed rejection pulses the lanes ONCE. Device-only feel — first pass.
+        // The nothing-armed rejection pulses the chips once. Device-only feel — first pass.
         .onChange(of: pulseTick) { _, _ in
-            withAnimation(.interpolatingSpring(stiffness: 600, damping: 10)) { pulse = 1.03 }
+            withAnimation(.interpolatingSpring(stiffness: 600, damping: 10)) { pulse = 1.04 }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) {
                 withAnimation(.interpolatingSpring(stiffness: 600, damping: 10)) { pulse = 1 }
             }
         }
-        .accessibilityIdentifier("lt-publish-band-\(laneName)")
+        .accessibilityIdentifier("lt-stream-chip-\(laneName)")
     }
 }
 
-// MARK: - MonochromeToggle — the left-aligned iOS-style arm switch, rendered MONOCHROME (never iOS-green)
+// MARK: - MonochromeToggle — the arm switch, rendered MONOCHROME (never iOS-green)
 //
-// Build 893: replaces the ArmDot. A standard iPhone switch shape (rounded track + sliding knob), but the ON
-// track is near-white (the app's `lit`), the OFF track is grey — keeping the rack monochrome. Bound to the
-// lane's armed state; the knob slides + the track crossfades on toggle.
+// A standard iPhone switch shape (rounded track + sliding knob), but the ON track is near-white (the app's
+// `lit`), the OFF track is grey — keeping the surface monochrome. Bound to the chip's armed state.
 private struct MonochromeToggle: View {
     let isOn: Bool
     let onToggle: () -> Void
@@ -300,20 +376,18 @@ private struct MonochromeToggle: View {
         }
         .animation(.easeInOut(duration: 0.16), value: isOn)
         .contentShape(Rectangle())
-        // The switch handles its own tap so it works even where the row gesture is busy.
         .onTapGesture { onToggle() }
         .accessibilityLabel("Arm")
         .accessibilityValue(isOn ? "on" : "off")
     }
 }
 
-// MARK: - ReconstitutingGlyph — the bottom-up teleport reveal of the destination glyph (build 902)
+// MARK: - ReconstitutingGlyph — the bottom-up teleport reveal of a sweeping glyph (lands on the ONE line)
 //
-// THE SINGLE in-lane render of a glyph WHILE it is teleporting in: the destination thumbnail revealed from its
-// BOTTOM up to fraction `reveal` (lock-synced to the photo's drain via the shared teleport `p`), with a bright
-// scan line at the fill front + faint forming-glyphs above it. Sits at the lane center exactly where the same
-// glyph then renders normally (RidingGlyph, build 912) once the teleport completes — its TRAVEL start is the
-// lane middle, so there is NO position jump and NO clone (the overlay no longer draws any reconstitution).
+// The in-line render of a glyph WHILE it is teleporting in: the destination thumbnail revealed from its BOTTOM
+// up to fraction `reveal` (lock-synced to the photo's drain via the shared teleport `p`), with a bright scan
+// line at the fill front + faint forming-glyphs above it. Sits at the glyph's spread landing point on the ONE
+// streaming line, exactly where the same glyph then sweeps normally (RidingGlyph) once the teleport completes.
 private struct ReconstitutingGlyph: View {
     let image: CGImage?
     /// 0 = nothing rebuilt yet; 1 = fully formed. Drives the bottom-up clip.
@@ -330,20 +404,17 @@ private struct ReconstitutingGlyph: View {
                 let rect = CGRect(x: 0, y: 0, width: size.width, height: size.height)
                 let fillH = size.height * r
                 let frontY = size.height - fillH
-                // The revealed (solid) bottom fraction of the real thumbnail, clipped bottom-up.
                 if let image, fillH > 0.5 {
                     let revealed = CGRect(x: 0, y: frontY, width: size.width, height: fillH)
                     ctx.drawLayer { layer in
                         layer.clip(to: Path(roundedRect: revealed, cornerRadius: Self.corner * min(1, r)))
                         layer.draw(Image(decorative: image, scale: 1, orientation: .up), in: rect)
                     }
-                    // Bright scan line at the fill front.
                     var scan = Path()
                     scan.move(to: CGPoint(x: 0, y: frontY))
                     scan.addLine(to: CGPoint(x: size.width, y: frontY))
                     ctx.stroke(scan, with: .color(.white.opacity(0.95)), lineWidth: 1.5)
                 }
-                // Faint forming-glyphs ABOVE the fill front (the part not yet solid).
                 let now = timeline.date.timeIntervalSinceReferenceDate
                 let resolved: [GraphicsContext.ResolvedText] = Self.alphabet.map {
                     ctx.resolve(Text(String($0)).font(.system(size: 10, design: .monospaced)).foregroundColor(.white))
@@ -363,32 +434,23 @@ private struct ReconstitutingGlyph: View {
     }
 }
 
-// MARK: - MatrixFlow — the ambient "it's live" indicator on an ARMED lane (build 893)
+// MARK: - MatrixFlow — the ambient "it's live" indicator on the streaming line when any stream is armed
 //
 // A horizontal "Matrix rain": ~6 rows of monospace katakana/hex glyphs scrolling LEFT→RIGHT across the FULL
-// lane width, monochrome white-on-dark. Each row has a HEAD advancing at `matrixSpeed` pt/s with a trailing
-// tail (the lead glyph brightest, each trailing glyph dimmer). Distinct from the per-photo upload glyph,
-// which rides on top. Drawn in a single SwiftUI `Canvas` driven by the rack's `TimelineView(.animation)`
-// clock — only mounted when the lane is armed, so there is no off-screen drawing (the rack also hides on
-// zoom, INV-5). Glyph strings are pre-resolved per row; only the head index advances per frame (cheap).
+// line width, monochrome white-on-dark. Drawn in a single SwiftUI `Canvas` driven by `TimelineView(.animation)`;
+// only mounted when a stream is armed, so there is no off-screen drawing. Glyph strings are pre-resolved per
+// row; only the head index advances per frame (cheap).
 private struct MatrixFlow: View {
-    /// Head advance speed (points per second). Tunable feel.
     private static let matrixSpeed: Double = 64
-    /// Rows spaced across the lane height. Tunable density.
     private static let rows = 6
-    /// Trailing glyphs behind the head (the comet tail length).
     private static let tail = 9
-    /// Horizontal spacing between glyph cells (points).
     private static let cell: CGFloat = 13
-    /// The glyph alphabet: katakana + digits/hex.
     private static let alphabet = Array("01ｱｲｳｴｵｶｷｸﾊﾋﾌ7F3A")
 
     var body: some View {
         TimelineView(.animation) { timeline in
             Canvas { ctx, size in
                 let now = timeline.date.timeIntervalSinceReferenceDate
-                // Pre-resolve each glyph ONCE per frame at full white; per-cell brightness is applied via
-                // `ctx.opacity` (cheap) rather than re-resolving Text per cell — keeps 60fps.
                 let resolved: [GraphicsContext.ResolvedText] = Self.alphabet.map {
                     ctx.resolve(Text(String($0)).font(.system(size: 11, design: .monospaced)).foregroundColor(.white))
                 }
@@ -396,7 +458,6 @@ private struct MatrixFlow: View {
                 let cols = Int(size.width / Self.cell) + Self.tail + 2
 
                 for r in 0..<Self.rows {
-                    // A per-row phase + speed jitter so the rows don't march in lock-step.
                     let speed = Self.matrixSpeed * (0.8 + 0.4 * Double((r * 7) % 5) / 4.0)
                     let phase = Double(r) * 11.3
                     let headPx = ((now * speed) + phase * Self.cell).truncatingRemainder(dividingBy: Double(cols) * Double(Self.cell))
@@ -408,10 +469,8 @@ private struct MatrixFlow: View {
                         if col < 0 { continue }
                         let x = CGFloat(col) * Self.cell + Self.cell / 2
                         if x > size.width { continue }
-                        // Brightness: lead brightest, each trailing glyph dimmer, floored at 0.
                         let alpha = max(0, 0.95 - Double(k) * 0.10)
                         if alpha <= 0 { continue }
-                        // Occasional mutation: pick the glyph from a slowly-changing index per cell.
                         let mutate = Int(now * 6) + r * 13 + col * 3
                         let sym = resolved[abs(mutate) % resolved.count]
                         ctx.opacity = alpha
@@ -425,25 +484,20 @@ private struct MatrixFlow: View {
 
 // MARK: - CoverageChip — the free-standing "N face" coverage indicator beside the Click name
 //
-// Build 894: NO box — no container, background, or border. NO brackets. Just a big, bold count immediately
-// followed by the app-icon face glyph, standing on their own beside the name. The functional colour rides on
-// the NUMBER + GLYPH themselves (there is no box to carry it): RED armed-but-empty (advisory — still
-// publishes), GREEN unarmed candidate, else neutral secondary. The bigger coloured count+face is the eye-catch
-// next to the normal-size monochrome name.
-
+// NO box, NO brackets — just a bold count immediately followed by the app-icon face glyph, beside the name. The
+// functional colour rides on the NUMBER + GLYPH themselves: GREEN faces-present, RED armed-but-empty (advisory),
+// else neutral secondary.
 private struct CoverageChip: View {
     let count: Int
-    /// RED (armed-but-empty advisory), GREEN (unarmed candidate), else neutral secondary — applied to BOTH
-    /// the count text and the face glyph stroke/fill.
     let colour: Color
 
     var body: some View {
         HStack(spacing: 3) {
             Text("\(count)")
-                .font(.system(size: 17, weight: .bold, design: .rounded))
+                .font(.system(size: 15, weight: .bold, design: .rounded))
                 .foregroundStyle(colour)
             IconFaceGlyph()
-                .frame(width: 16, height: 16)
+                .frame(width: 14, height: 14)
                 .foregroundStyle(colour)
         }
         .accessibilityLabel("\(count) recognised")
@@ -453,9 +507,8 @@ private struct CoverageChip: View {
 // MARK: - IconFaceGlyph — the fingerprint-face-in-shutter mark, lifted from the app icon
 //
 // A small reusable SwiftUI shape recreating the app-icon's face (ios/scripts/generate-app-icon.py): a round
-// opening with two eyes, a straight vertical nose, and a gentle smile arc. Drawn as a single stroked/filled
-// `Shape` in the CURRENT foreground colour so it inherits `.secondary` (grey) on the rack. First cut — Carl
-// reviews live; the geometry mirrors the icon's eye/nose/smile fractions (eyes at ±0.30R/-0.20R, etc.).
+// opening with two eyes, a straight vertical nose, and a gentle smile arc, drawn in the current foreground
+// colour so it inherits the coverage colour.
 struct IconFaceGlyph: View {
     var body: some View {
         GeometryReader { geo in
@@ -463,18 +516,14 @@ struct IconFaceGlyph: View {
             let r = s / 2
             let c = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
             ZStack {
-                // The round opening (the face outline).
                 Circle().stroke(lineWidth: max(0.8, s * 0.07))
-                // Eyes — two dots at ±0.30R horizontally, -0.20R vertically (icon fractions).
                 Circle().frame(width: s * 0.14, height: s * 0.14)
                     .position(x: c.x - 0.30 * r, y: c.y - 0.20 * r)
                 Circle().frame(width: s * 0.14, height: s * 0.14)
                     .position(x: c.x + 0.30 * r, y: c.y - 0.20 * r)
-                // Straight vertical nose.
                 Capsule()
                     .frame(width: max(0.8, s * 0.06), height: s * 0.22)
                     .position(x: c.x, y: c.y + 0.04 * r)
-                // Gentle smile arc.
                 SmileArc()
                     .stroke(lineWidth: max(0.8, s * 0.06))
                     .frame(width: s * 0.40, height: s * 0.22)
@@ -483,7 +532,6 @@ struct IconFaceGlyph: View {
         }
     }
 
-    /// A shallow upward smile (a concave-up arc).
     private struct SmileArc: Shape {
         func path(in rect: CGRect) -> Path {
             var p = Path()
@@ -495,78 +543,57 @@ struct IconFaceGlyph: View {
     }
 }
 
-// MARK: - RidingGlyph — the UNIFIED 3-beat publish glyph for BOTH lanes: PREP ring → TRAVEL-by-POSITION → ACK ring
+// MARK: - RidingGlyph — the UNIFIED 3-beat publish glyph that SWEEPS the ONE line: PREP → TRAVEL → ACK
 //
-// Build 912. BOTH the Click stream lanes AND the Apple Photos lane now share ONE visual language: the published
-// copy RIDES DOWN THE CHANNEL — its x-POSITION moves along the lane as a function of `progress` — bracketed by a
-// prep ring (entering) and an ack ring (confirming). This replaces the old static-centre + border-fills-with-
-// progress render (Carl: "the clickstream animation does not seem to be using the progress upload API to
-// progress down the line. It stays still and fills up its glyph border from it rather than update its POSITION").
+// ADR-0028: the published copy RIDES ALONG the one streaming line — its x-POSITION sweeps from its spread start
+// (`startX`, where it reconstituted) toward the right edge, bracketed by a prep ring (entering) and an ack ring
+// (confirming). Every in-flight upload draws one of these on the SAME line, each on its own clock.
 //
 // THE BEATS (mapped onto the model's existing phases):
-//   1. PREP   (`.sealing`)  — the glyph SITS at the travel START with a prep ring. The ack/seal length differs
-//      per lane (see INDICATOR below).
-//   2. TRAVEL (`.uploading`) — the glyph TRAVELS from `travelStartX` → `travelEndX`, its x interpolated by
-//      `progress` (0 = start of the channel, 1 = end). The border is FULL the whole ride ("data riding down the
-//      line"); POSITION is the progress indicator now, NOT the border fill.
-//   3. ACK    (`.chasing`)  — the glyph RESTS at the travel END with an ack ring, then DEPARTS (`.delivered`
-//      glide-off, continuing in the travel direction off the lane) or FREEZES + error badge on failure.
+//   1. PREP   (`.sealing`)  — the glyph SITS at `startX` with a prep ring.
+//   2. TRAVEL (`.uploading`) — the glyph SWEEPS from `startX` → the line's right edge, x interpolated by
+//      `progress` (0 = start, 1 = edge). The border is FULL the whole ride; POSITION is the progress indicator.
+//   3. ACK    (`.chasing`)  — the glyph RESTS at the right edge with an ack ring, then DEPARTS (`.delivered`
+//      glide-off) or FREEZES + error badge on failure.
 //
-// WHAT DIFFERS PER LANE — only the PROGRESS SOURCE and the PREP/ACK INDICATOR (`isMyPhotos`):
-//   - CLICK STREAMS (`isMyPhotos == false`): travel `progress` is the REAL relay byte % (so the ride takes
-//     exactly as long as the real upload). PREP (seal, variable) + ACK (awaiting server ack, variable) are
-//     INDETERMINATE — a full ring with a lapping CHASE COMET, because the beat length is unknown and can't be a
-//     0→1 fill.
-//   - APPLE PHOTOS (`isMyPhotos == true`): travel `progress` is the SIMULATED 1/3/1 ramp; PREP + ACK are
-//     DETERMINATE rings that TRACE 0→1 over their fixed 1s beats. Depart still gates on the REAL save (fail-loud)
-//     exactly as the model drives.
+// WHAT DIFFERS PER STREAM — only the PROGRESS SOURCE + the PREP/ACK INDICATOR (`isMyPhotos`):
+//   - CLICK STREAMS: travel `progress` is the REAL relay byte % (the ride takes exactly as long as the upload).
+//     PREP + ACK are INDETERMINATE — a lapping chase comet (beat length unknown).
+//   - APPLE PHOTOS: travel `progress` is the SIMULATED 1/3/1 ramp; PREP + ACK are DETERMINATE rings that fill
+//     0→1. Depart still gates on the REAL save (fail-loud).
 //
 // An upward grab cancels the in-flight publish/save (the model decides cancel vs durable Retract).
 private struct RidingGlyph: View {
     let image: CGImage?
     let phase: LightTableFlowingGlyph.Phase
-    /// 0→1 along the channel. Source: the REAL relay byte % for streams, the SIMULATED ramp for Apple Photos.
+    /// 0→1 along the line. Source: the REAL relay byte % for streams, the SIMULATED ramp for Apple Photos.
     let progress: Double
-    /// Selects the PREP/ACK indicator (determinate ring for Apple Photos, indeterminate chase for streams) and
-    /// the determinate ring beat windows. The TRAVEL-by-position visual is identical either way.
     let isMyPhotos: Bool
+    /// The glyph's x at TRAVEL START — its spread landing point on the one line (where it reconstituted).
+    let startX: CGFloat
     let laneWidth: CGFloat
-    let laneHeight: CGFloat
+    /// The glyph's y track on the line (a small per-glyph spread so simultaneous sweeps don't stack).
+    let laneY: CGFloat
     let side: CGFloat
     let onCatch: () -> Void
 
     @State private var grab: CGSize = .zero
-    /// Wall-clock time the CURRENT phase was entered — drives the DETERMINATE (Apple Photos) PREP / ACK ring
-    /// fills (the model doesn't update `progress` during `.sealing` / `.chasing`, so the ring is paced here).
     @State private var phaseEnteredAt: TimeInterval = CFAbsoluteTimeGetCurrent()
 
-    // MARK: Tunable travel path (Carl tunes on glass) — build 912. SHARED by both lanes.
-    /// The glyph's x at TRAVEL START. Default = the lane MIDDLE (where the teleport lands, so travel continues
-    /// seamlessly from the reconstitution). Tunable.
-    private var travelStartX: CGFloat { laneWidth / 2 }
-    /// The glyph's x at TRAVEL END. Default = the RIGHT end of the lane (travel RIGHTWARD down the channel,
-    /// off the right edge — the "sent" direction, matching the WhatsApp two-ticks-off-the-right metaphor).
-    /// Tune this (and `travelStartX`) to retarget the path; e.g. `Self.travelEdgeInset + side/2` for leftward.
+    /// The glyph's x at TRAVEL END — the RIGHT end of the line (sweep rightward, off the right edge — the "sent"
+    /// direction, matching the WhatsApp two-ticks-off-the-right metaphor).
     private var travelEndX: CGFloat { laneWidth - Self.travelEdgeInset - side / 2 }
-    /// Inset of the travel-end (right) edge from the lane's right border (points). Tunable.
     private static let travelEdgeInset: CGFloat = 6
-    /// How far PAST the travel end the delivered glyph glides as it departs (continuing in the travel direction).
     private static let departGlide: CGFloat = 64
 
-    // MARK: Tunable DETERMINATE ring beats (seconds, Apple Photos only) — mirrors of the model's PREP/ACK beats.
-    /// Mirrors `LightTablePublishModel.myPhotosPrepDuration` (1s × publishSlowmo) — the PREP ring fill window.
     private static let prepRingDuration: Double = 1.0 * LightTablePublishModel.publishSlowmo
-    /// Mirrors `LightTablePublishModel.myPhotosAckDuration` (1s × publishSlowmo) — the ACK ring re-trace window.
     private static let ackRingDuration: Double = 1.0 * LightTablePublishModel.publishSlowmo
 
-    // MARK: Indeterminate chase comet (streams only) — the lapping "still working" cue for the seal / ack beats.
     private static let corner: CGFloat = 6
     private static let cometLength: Double = 0.22
     private static let cometLapsPerSecond: Double = 0.85 / LightTablePublishModel.publishSlowmo
 
     private var failed: Bool { phase == .failed }
-    /// The stream lanes show the lapping chase comet during the INDETERMINATE seal (`.sealing`) and ack
-    /// (`.chasing`) beats. Apple Photos never chases (its rings are determinate fills).
     private var chasing: Bool { !isMyPhotos && (phase == .sealing || phase == .chasing) }
 
     var body: some View {
@@ -576,42 +603,30 @@ private struct RidingGlyph: View {
             let x = glyphX()
             let ring = ringFraction(elapsed: elapsed)
             glyph(ring: ring)
-                .position(x: x, y: laneHeight / 2)
+                .position(x: x, y: laneY)
                 .animation(failed ? nil : .easeInOut(duration: 0.18), value: x)
         }
-        .frame(width: laneWidth, height: laneHeight)
-        // Re-stamp the phase-entry clock whenever the model advances the beat, so the determinate PREP / ACK
-        // ring fills restart from 0 at the start of each beat (Apple Photos).
+        .frame(width: laneWidth, height: PublishMetrics.lineHeight)
         .onChange(of: phase) { _, _ in phaseEnteredAt = CFAbsoluteTimeGetCurrent() }
         .onAppear { phaseEnteredAt = CFAbsoluteTimeGetCurrent() }
     }
 
-    /// The glyph's x for the current beat: PREP sits at the start, TRAVEL interpolates start→end by `progress`,
-    /// ACK rests at the end, DELIVERED glides past the end (off the lane), FAILED freezes where it stopped.
+    /// The glyph's x for the current beat: PREP sits at `startX`, TRAVEL sweeps start→end by `progress`, ACK
+    /// rests at the end, DELIVERED glides past the end (off the line), FAILED freezes where it stopped.
     private func glyphX() -> CGFloat {
-        let startX = travelStartX
-        let endXTravel = travelEndX
+        let endX = max(startX, travelEndX)
         switch phase {
         case .sealing:
             return startX
         case .uploading:
-            return startX + (endXTravel - startX) * CGFloat(min(max(progress, 0), 1))
+            return startX + (endX - startX) * CGFloat(min(max(progress, 0), 1))
         case .chasing, .failed:
-            return endXTravel
+            return endX
         case .delivered:
-            // Continue in the travel direction, off the lane (leftward by default).
-            let dir: CGFloat = endXTravel <= startX ? -1 : 1
-            return endXTravel + dir * Self.departGlide
+            return endX + Self.departGlide
         }
     }
 
-    /// The progress-RING fill 0→1 for the current beat (the glyph's own rounded-rect outline, traced clockwise):
-    ///   - TRAVEL (`.uploading`) / DELIVERED: FULL (1) — border complete during + after the ride.
-    ///   - PREP (`.sealing`) / ACK (`.chasing`):
-    ///       · APPLE PHOTOS: DETERMINATE — traces 0→1 over the fixed prep/ack beat (time-driven here).
-    ///       · STREAMS: held FULL — the indeterminate seal/ack length can't be a fill, so the lapping chase
-    ///         comet over a full ring carries the "still working" cue instead.
-    ///   - FAILED: held FULL in the alert colour, frozen.
     private func ringFraction(elapsed: Double) -> Double {
         switch phase {
         case .uploading, .delivered, .failed:
@@ -629,16 +644,12 @@ private struct RidingGlyph: View {
             .clipShape(RoundedRectangle(cornerRadius: Self.corner, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
                 .strokeBorder(StreamingTheme.Palette.hairline, lineWidth: 1))
-            // The progress RING — the glyph's OWN rounded-rect outline. Apple Photos TRACES it 0→1 in the prep/
-            // ack beats; both lanes hold it FULL during travel. Failure tints it the alert colour and freezes it.
             .overlay(
                 RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
                     .trim(from: 0, to: max(0.001, ring))
                     .stroke(failed ? StreamingTheme.Palette.alert : StreamingTheme.Palette.lit,
                             style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
             )
-            // The CHASE comet — streams only, during the indeterminate seal / ack beats: a brighter short
-            // segment laps the full ring (the "still working" cue for a beat whose length is unknown).
             .overlay { if chasing { chaseComet } }
             .overlay(alignment: .topTrailing) {
                 Image(systemName: failed ? "exclamationmark.triangle.fill" : "arrow.uturn.up")
@@ -665,14 +676,10 @@ private struct RidingGlyph: View {
             Image(decorative: image, scale: 1, orientation: .up)
                 .resizable().scaledToFill()
         } else {
-            // A neutral placeholder if the thumbnail isn't resolvable (never the raw original).
             StreamingTheme.Palette.panel2
         }
     }
 
-    /// The looping chase comet (streams only): a brighter short arc of the SAME rounded-rect path that runs
-    /// around the perimeter, position = (now * laps) mod 1, off the rack's `TimelineView(.animation)` clock.
-    /// `trim` can't wrap past 1, so a comet straddling the seam is drawn as two arcs (tail before 1, head from 0).
     @ViewBuilder private var chaseComet: some View {
         TimelineView(.animation) { timeline in
             let t = timeline.date.timeIntervalSinceReferenceDate
@@ -680,12 +687,11 @@ private struct RidingGlyph: View {
             let tailEnd = head + Self.cometLength
             ZStack {
                 cometArc(from: head, to: min(tailEnd, 1))
-                if tailEnd > 1 { cometArc(from: 0, to: tailEnd - 1) }   // wrap across the seam
+                if tailEnd > 1 { cometArc(from: 0, to: tailEnd - 1) }
             }
         }
     }
 
-    /// One bright arc of the glyph's own border path, trimmed `from`...`to`.
     private func cometArc(from: Double, to: Double) -> some View {
         RoundedRectangle(cornerRadius: Self.corner, style: .continuous)
             .trim(from: from, to: to)
@@ -693,7 +699,3 @@ private struct RidingGlyph: View {
                     style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
     }
 }
-
-// (Build 899: the teleporter is now drawn by `TeleportRootOverlay` in LightTableView, at root level, so its
-//  DRAIN operates on the REAL strip photo's captured rect and the CHANNEL pours from the strip into the lanes.
-//  The old rack-local `TeleportOverlay` — which recreated a separate small photo in lane space — is removed.)
