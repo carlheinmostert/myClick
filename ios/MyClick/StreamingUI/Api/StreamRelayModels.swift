@@ -29,9 +29,44 @@ public typealias CaptureID = UUID
 
 /// Which half of the Stream a photo belongs to, from the viewer's seat.
 /// Outbound = photos *you* published; Inbound = photos others published that you receive.
+///
+/// `both` is a CLIENT DISPLAY/FILTER state only (item 5 — the merged feed). It is NEVER sent to the relay:
+/// a per-blob `StreamEntry.side` is always concrete `.inbound` / `.outbound`, and the model fetches the two
+/// directions separately and merges them when the view sits on `.both`. No RPC takes `.both`.
 public enum StreamSide: String, Codable, Hashable, Sendable {
     case inbound
     case outbound
+    case both
+
+    /// The DIRECTION-button tri-state cycle (item 5 — one button replacing the In|Out segment). Each tap
+    /// advances `Both -> In -> Out -> Both`. The default at rest is `.both` (the merged feed). Pure so the cycle
+    /// order + the default are unit-tested with no view.
+    var nextInCycle: StreamSide {
+        switch self {
+        case .both: return .inbound
+        case .inbound: return .outbound
+        case .outbound: return .both
+        }
+    }
+
+    /// The single-glyph SF Symbol the direction button shows for THIS state (bar = icon only):
+    /// Both = up+down, In = down (what you receive), Out = up (what you publish).
+    var directionGlyph: String {
+        switch self {
+        case .both: return "arrow.up.arrow.down"
+        case .inbound: return "arrow.down"
+        case .outbound: return "arrow.up"
+        }
+    }
+
+    /// The short word the card shows beside the glyph (card = with words).
+    var directionWord: String {
+        switch self {
+        case .both: return "Both"
+        case .inbound: return "In"
+        case .outbound: return "Out"
+        }
+    }
 }
 
 /// A member's durable per-Click receive preference (`Membership.receive_scope`, data-model §4.4).

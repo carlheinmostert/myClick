@@ -93,7 +93,7 @@ final class StreamViewModel: ObservableObject {
     /// The raw entries for the current side, newest-first (the relay's delivered set).
     @Published private(set) var entries: [StreamEntry] = []
 
-    @Published var side: StreamSide = .inbound {
+    @Published var side: StreamSide = .both {
         didSet {
             guard oldValue != side else { return }
             AppSettings.storeStreamSide(side)   // Task C — persist the direction across full relaunch
@@ -108,6 +108,29 @@ final class StreamViewModel: ObservableObject {
     /// Clicks whose pills are OFF (a pure display filter — never changes what is received).
     @Published var hiddenClicks: Set<ClickID> = []
     @Published var selectedID: BlobID?
+
+    /// SELECT MODE (item 5 — the toolbar toggle). OFF (default): a single tap on a photo PEEKS it (item 4); ON:
+    /// a single tap MULTI-SELECTS (toggles the photo's membership in `selection`) for batch actions. A pure
+    /// client display/interaction state — never persisted, never a server flow. Turning it OFF clears the
+    /// in-progress multi-selection so a re-entry starts clean.
+    @Published var selectMode: Bool = false {
+        didSet {
+            guard oldValue != selectMode else { return }
+            if !selectMode { selection.removeAll() }
+        }
+    }
+
+    /// The MULTI-SELECTION set (item 5) — the photos picked for a batch action while `selectMode` is on. The
+    /// single-selection `selectedID` (the card's one-photo Download / Retract target, the focus/peek anchor)
+    /// stays the pre-existing path; this is the orthogonal batch set a thumb's selected affordance reads.
+    @Published var selection: Set<BlobID> = []
+
+    /// PEEK (item 4) — the photo currently popped to feed-size over a hazy grid, or nil when not peeking. While
+    /// non-nil ViewTime accrues EXCLUSIVELY to this id (see `currentAreaShares`), and a tap-out clears it back to
+    /// the same zoomed-out grid (the zoom scale is untouched, so it is preserved). A pure on-device display
+    /// state — never persisted, never a server flow.
+    @Published var peekedID: BlobID?
+
     @Published var status: String?
 
     /// In-memory cache of DECRYPTED photos (PROTOCOL.md §11.3): blob id → the opened UIImage, populated when
@@ -277,6 +300,15 @@ final class StreamViewModel: ObservableObject {
     /// layout). The sampler reads this each tick to split the eligible second by area. Plain stored state
     /// (not `@Published` — only the sampler reads it, every tick).
     private var currentAreaShares: [ViewTimeAreaShare] = []
+
+    /// The area shares the sampler ACTUALLY accrues against this tick. While PEEKING (item 4) the whole
+    /// eligible second goes to the peeked photo ALONE — a peek is a deliberate, exclusive look, so it must not
+    /// dilute across whatever grid sits hazy behind it. Outside a peek it is exactly the live layout's
+    /// `currentAreaShares` (byte-identical to before), so nothing about the grid/feed accrual changes.
+    private var effectiveAreaShares: [ViewTimeAreaShare] {
+        if let id = peekedID { return [ViewTimeAreaShare(blobID: id, share: 1.0)] }
+        return currentAreaShares
+    }
 
     // MARK: Favourite / Heart (Heart Slice A — on-device-only display mark)
 
@@ -517,7 +549,7 @@ final class StreamViewModel: ObservableObject {
         // target is the encrypted sidecar, never a server seam.
         if let displayCache {
             self.viewTimeSampler = ViewTimeSampler(
-                areaShares: { [weak self] in self?.currentAreaShares ?? [] },
+                areaShares: { [weak self] in self?.effectiveAreaShares ?? [] },
                 flush: { deltas in
                     // The flush runs on the main actor (the sampler is `@MainActor`); `addViewTime` is too.
                     // PERSIST ONLY — do NOT republish `viewTimes` here. At this point the disk already holds
@@ -550,8 +582,9 @@ final class StreamViewModel: ObservableObject {
     func refresh() async {
         do {
             if clicks.isEmpty { clicks = try await api.subscribedClicks() }
-            // The list pull itself — fail loud if it throws (the deliberate-pull contract).
-            let raw = try await api.listAllStreams(side: side)
+            // The list pull itself — fail loud if it throws (the deliberate-pull contract). `.both` fans into
+            // the two concrete directions (the relay never takes `.both`).
+            let raw = try await fetchDisplayEntries()
             entries = raw
             // Reuse the full reconcile / entitlement / heatmap-refresh path so a manual pull behaves exactly
             // like an automatic reload once the fetch succeeded.
@@ -575,11 +608,27 @@ final class StreamViewModel: ObservableObject {
         await reload()
     }
 
+    /// Fetch the entries for the CURRENT display side. `.both` (item 5 — the merged feed) is a CLIENT display
+    /// state only: it is NEVER passed to the relay (`listAllStreams` only knows `.inbound` / `.outbound`). For
+    /// `.both` we fetch the two concrete directions separately and merge them, newest-first; each entry keeps its
+    /// own concrete `StreamEntry.side` (so per-photo Retract stays outbound-only in the merged view).
+    private func fetchDisplayEntries() async throws -> [StreamEntry] {
+        switch side {
+        case .inbound, .outbound:
+            return try await api.listAllStreams(side: side)
+        case .both:
+            let inbound = try await api.listAllStreams(side: .inbound)
+            let outbound = try await api.listAllStreams(side: .outbound)
+            return (inbound + outbound).sorted { $0.uploadedAt > $1.uploadedAt }
+        }
+    }
+
     func reload() async {
-        let raw = (try? await api.listAllStreams(side: side)) ?? []
+        let raw = (try? await fetchDisplayEntries()) ?? []
         entries = raw
-        if side == .inbound {
-            // Surface the entitlement-gated count-only state when every Click came back gated.
+        if side == .inbound || side == .both {
+            // Surface the entitlement-gated count-only state when every Click came back gated. The merged feed
+            // (`.both`) probes the inbound entitlement too — outbound (your own publishes) is never gated.
             let pages = await gatedProbe()
             entitlementGated = pages.gated
             waitingCount = pages.count
@@ -727,6 +776,62 @@ final class StreamViewModel: ObservableObject {
         Haptics.tap()
     }
 
+    // MARK: Direction cycle (item 5 — the tri-state button)
+
+    /// Advance the direction button one step in its `Both -> In -> Out -> Both` cycle (item 5). Clears the
+    /// single selection (the selected photo may no longer be visible on the new side) and reloads via the
+    /// `side` didSet. Pure cycle order lives on `StreamSide.nextInCycle`.
+    func cycleSide() {
+        side = side.nextInCycle
+        selectedID = nil
+    }
+
+    // MARK: Multi-selection (item 5 — batch select)
+
+    /// Toggle SELECT MODE (item 5 — the toolbar toggle). The `selectMode` didSet clears the multi-selection when
+    /// it turns off.
+    func setSelectMode(_ on: Bool) { selectMode = on }
+
+    /// Toggle one photo's membership in the multi-selection set (item 5). The select-ON single-tap path. Marks
+    /// the photo seen (you looked at it to pick it) with a light haptic, mirroring `select`'s seen behaviour.
+    func toggleSelection(_ id: BlobID) {
+        if selection.contains(id) { selection.remove(id) } else { selection.insert(id); markSeen(id) }
+        Haptics.tap()
+    }
+
+    func isSelected(_ id: BlobID) -> Bool { selection.contains(id) }
+
+    /// Clear the whole multi-selection (after a batch action fires, or on an explicit clear).
+    func clearSelection() { selection.removeAll() }
+
+    // MARK: Peek (item 4)
+
+    /// PEEK a photo (item 4 — the select-OFF single tap). Pops it to feed-size over the hazy grid, decrypts it
+    /// for display, and accrues ViewTime to it EXCLUSIVELY while peeking. Marks it seen + a light nav cue. Does
+    /// NOT touch the multi-selection or the zoom scale (so a tap-out lands back on the same zoomed-out grid).
+    func peek(_ id: BlobID) {
+        peekedID = id
+        selectedID = id          // keep the card's one-photo target + the focus anchor in step with the peek
+        markSeen(id)
+        ensureDecryptedForDisplay(id)
+        Haptics.navTap()
+    }
+
+    /// Tap-out of peek (item 4) — back to the zoomed-out grid at the SAME zoom level (untouched here).
+    func endPeek() { peekedID = nil }
+
+    /// Swap the peeked photo to its neighbour while staying in peek (item 4 — swipe up/down flips through the
+    /// grid). `direction` walks the live `visible` order (newest-first); a nil neighbour (an end) leaves the
+    /// peek where it is. Returns true if it moved.
+    @discardableResult
+    func peekNeighbour(_ direction: FocusBrowse.BrowseDirection) -> Bool {
+        guard let current = peekedID else { return false }
+        let order = visible.map(\.id)
+        guard let next = FocusBrowse.neighbour(of: current, in: order, direction: direction) else { return false }
+        peek(next)
+        return true
+    }
+
     /// Mark a photo seen — the dwell rule (≥50% in viewport for ~400ms) or an open. Idempotent, local.
     func markSeen(_ id: BlobID) {
         readState.markSeen(id)
@@ -844,6 +949,22 @@ final class StreamViewModel: ObservableObject {
     }
 
     // MARK: Actions (Download / Retract) through the relay seam
+
+    /// BATCH DOWNLOAD (item 5) — develop every selected photo to Apple Photos. This is the LEAK BOUNDARY:
+    /// developing to Apple Photos syncs to iCloud and is irreversible / unrevokable, so the toolbar two-tap
+    /// arm-confirms ("Save N photos to your library?") BEFORE calling this (same arm-confirm gate as the
+    /// single-photo Download). Each photo runs the SAME per-photo `download` path (fetch -> decrypt ->
+    /// provenance-stamped Photos write -> mark downloaded), so the per-recipient stamp + the fail-loud posture
+    /// are identical. Clears the multi-selection once the batch is dispatched.
+    func batchDownloadSelected() {
+        let ids = visible.map(\.id).filter { selection.contains($0) }   // stable newest-first order
+        guard !ids.isEmpty else { return }
+        for id in ids { download(id) }
+        clearSelection()
+    }
+
+    /// The count the batch-confirm hint states ("Save N photos…") — the in-selection photos still visible.
+    var batchDownloadCount: Int { visible.reduce(0) { $0 + (selection.contains($1.id) ? 1 : 0) } }
 
     func download(_ id: BlobID) {
         Task {

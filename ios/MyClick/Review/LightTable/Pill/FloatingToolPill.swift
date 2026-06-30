@@ -180,7 +180,6 @@ struct FloatingToolPill: View {
     private let breadcrumbDot: CGFloat = 5    // one depth-breadcrumb dot
     private let breadcrumbGap: CGFloat = 4    // spacing between breadcrumb dots
     private let undoChipSize: CGFloat = 34    // the temporary undo chip (matches a toggle chip)
-    private let streamDirectionWidth: CGFloat = 92  // the compact Inbound|Outbound segment on the Stream bar
 
     // MARK: drag + card state
 
@@ -241,11 +240,16 @@ struct FloatingToolPill: View {
     /// than baking a fixed leading spacer into each optional term — the order of optional segments (and which one
     /// happens to be first) then can't drift the total. The tool button is the one always-present child.
     private var barSize: CGSize {
-        // STREAM bar (additive): a compact capsule — the Inbound|Outbound segment + the tool button + the grip.
-        // Everything else (filters / zoom / Download / Retract) lives in the tap-to-open card, so the bar stays
-        // narrow enough for portrait. Reuses the same grip + tool-button + tuck math as the toggle bar.
+        // STREAM bar (additive): a compact capsule — the three icon-only shortcuts (DIRECTION tri-state, SELECT,
+        // HEART filter) + the tool button + the grip. Everything else (filters / zoom / Download / Retract /
+        // batch) lives in the tap-to-open card, so the bar stays narrow enough for portrait. Reuses the same
+        // grip + tool-button + tuck math as the toggle bar.
         if streamChrome != nil {
-            let capsuleW = hPad + streamDirectionWidth + barSpacing + toolButtonSize + cornerTuck
+            let streamChips: CGFloat = 3                     // direction, select, heart-filter — each chip-sized
+            let chipsW = streamChips * toggleChip
+            // One `barSpacing` between each adjacent child: the 3 chips + the tool button => 4 children.
+            let interChildSpacing = (streamChips + 1 - 1) * barSpacing
+            let capsuleW = hPad + chipsW + interChildSpacing + toolButtonSize + cornerTuck
             return CGSize(width: capsuleW + gripGap + gripReach, height: barHeight)
         }
         let n = CGFloat(toggleTools.count)
@@ -321,11 +325,13 @@ struct FloatingToolPill: View {
                     armedActionID: armedActionID,
                     armProgress: armProgress,
                     reduceMotion: reduceMotion,
-                    onSetOutbound: { chrome.setOutbound($0) },
+                    onCycleDirection: { chrome.cycleDirection() },
+                    onSetSelectMode: { chrome.setSelectMode($0) },
                     onToggleClick: { chrome.toggleClick($0) },
                     onSetHeartFilter: { chrome.setHeartFilter($0) },
                     onSetZoom: { chrome.setZoom($0) },
                     onDownloadTap: { handleStreamAction(id: Self.streamDownloadID, enabled: chrome.canDownload, fire: chrome.onDownload) },
+                    onBatchDownloadTap: { handleStreamAction(id: Self.streamBatchDownloadID, enabled: chrome.canBatchDownload, fire: chrome.onBatchDownload) },
                     onRetractTap: { handleStreamAction(id: Self.streamRetractID, enabled: chrome.canRetract, fire: chrome.onRetract) },
                     onDismiss: { closeCard() }
                 )
@@ -335,6 +341,7 @@ struct FloatingToolPill: View {
     }
 
     static let streamDownloadID = "stream.download"
+    static let streamBatchDownloadID = "stream.batchDownload"
     static let streamRetractID = "stream.retract"
 
     /// The Stream bar capsule — the Inbound|Outbound segment + the tool button, the grip outside. Mirrors
@@ -344,12 +351,24 @@ struct FloatingToolPill: View {
         HStack(spacing: gripGap) {
             HStack(spacing: barSpacing) {
                 if let chrome = streamChrome {
-                    StreamDirectionSegment(isOutbound: chrome.isOutbound,
-                                           width: streamDirectionWidth,
-                                           height: toggleChip,
-                                           glyphRotation: glyphRotation) { wantsOutbound in
+                    // DIRECTION (item 5) — the tri-state button, icon only on the bar. One tap cycles
+                    // Both -> In -> Out -> Both.
+                    StreamDirectionButton(glyph: chrome.directionGlyph, height: toggleChip,
+                                          glyphRotation: glyphRotation) {
                         Haptics.tap()
-                        chrome.setOutbound(wantsOutbound)
+                        chrome.cycleDirection()
+                    }
+                    // SELECT (item 5) — the toolbar toggle, icon only on the bar.
+                    StreamSelectToggle(on: chrome.selectOn, height: toggleChip,
+                                       glyphRotation: glyphRotation) { wantsOn in
+                        Haptics.tap()
+                        chrome.setSelectMode(wantsOn)
+                    }
+                    // HEART FILTER shortcut (item 5) — icon only on the bar; the worded toggle stays in the card.
+                    StreamHeartFilterChip(on: chrome.heartFilterOn, height: toggleChip,
+                                          glyphRotation: glyphRotation) { wantsOn in
+                        Haptics.tap()
+                        chrome.setHeartFilter(wantsOn)
                     }
                 }
                 toolButton

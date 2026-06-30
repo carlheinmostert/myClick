@@ -69,6 +69,12 @@ struct StreamView: View {
     /// The overlay owns its own pinch/pan/browse gestures (it sits above the ScrollView, so it is not starved).
     @State private var focusedID: BlobID?
 
+    /// PEEK MODE (item 4) — the photo currently popped to feed-size over the hazy grid, or nil. A single tap on
+    /// a thumb (with SELECT off) raises it; a tap-out drops it. The model holds the authoritative `peekedID`
+    /// (for exclusive ViewTime accrual); this `@State` mirror lets the overlay animate in/out. Double-tap or a
+    /// pinch-into-peek hands UP to Focus (which floats above Peek).
+    @State private var peekedID: BlobID?
+
     // MARK: - Sliver ⇄ expanding spine overlay (Item 4 + 4-refine)
     //
     // The spine is no longer a fixed HStack column — the feed is FULL-WIDTH and the spine renders as a
@@ -160,6 +166,9 @@ struct StreamView: View {
             // to type-check this expression in reasonable time" (the Item-4 overlays + onAppear growth pushed it
             // over). Smaller, separately-typed sub-views keep the build fast and robust.
             streamContent(gridContentWidth: gridContentWidth)
+            // PEEK overlay (item 4) — the tapped photo popped to feed-size over a frosted grid. BELOW the pill
+            // and Focus so the pill stays reachable and a double-tap/pinch can hand UP to Focus over the peek.
+            .overlay { peekOverlay }
             .overlay { pillOverlay }
             // FOCUS MODE overlay — the full-screen single-photo viewer, floated above EVERYTHING (feed, spine,
             // pill) so its own pinch/pan/browse gestures are not starved by the feed's ScrollView. Present only
@@ -299,6 +308,36 @@ struct StreamView: View {
         withAnimation(.easeOut(duration: 0.18)) { focusedID = id }
     }
 
+    /// PEEK a photo (item 4 — the select-OFF single tap). Pops it to feed-size over the hazy grid via the model
+    /// (which also accrues ViewTime to it exclusively + decrypts it). A gentle fade raises the overlay.
+    private func enterPeek(on id: BlobID) {
+        model.peek(id)
+        withAnimation(.easeOut(duration: 0.18)) { peekedID = id }
+    }
+
+    /// The PEEK overlay (item 4) — present only while a photo is peeked AND not focused (Focus floats above
+    /// Peek). The model owns the `peekedID`; this mirrors it into a local `@State` so SwiftUI animates the
+    /// overlay in/out. Tap-out / double-tap / pinch are wired inside `StreamPeekOverlay`.
+    @ViewBuilder
+    private var peekOverlay: some View {
+        if let id = peekedID, focusedID == nil {
+            StreamPeekOverlay(
+                model: model,
+                peekedID: id,
+                onDismiss: { model.endPeek(); withAnimation(.easeOut(duration: 0.16)) { peekedID = nil } },
+                onFocus: { fid in
+                    // Double-tap / pinch-into-peek hands UP to Focus mode. Close the peek (the overlay) first,
+                    // then raise Focus on the same photo.
+                    model.endPeek()
+                    peekedID = nil
+                    enterFocus(on: fid)
+                }
+            )
+            .transition(.opacity)
+            .ignoresSafeArea()
+        }
+    }
+
     /// The Focus overlay — present only while a photo is focused. A `Binding` into `focusedID` lets the viewer
     /// swap the displayed photo IN PLACE as you browse; `onClose` clears it (back to the Feed). The pinch the
     /// handoff used to enter is reset on close so the Stream doesn't immediately re-trigger.
@@ -417,11 +456,17 @@ struct StreamView: View {
         let clicks = model.clicks
         let sel = model.selectedEntry()
         return StreamPillChrome(
-            isOutbound: model.side == .outbound,
-            setOutbound: { wantsOutbound in
-                model.side = wantsOutbound ? .outbound : .inbound
-                model.selectedID = nil
-            },
+            // DIRECTION (item 5) — the tri-state button (Both / In / Out). The glyph + word come straight off
+            // the enum; a tap cycles `Both -> In -> Out -> Both` via the model.
+            directionGlyph: model.side.directionGlyph,
+            directionWord: model.side.directionWord,
+            cycleDirection: { withAnimation { model.cycleSide() } },
+            // SELECT (item 5) — the toolbar toggle. OFF: tap peeks; ON: tap multi-selects.
+            selectOn: model.selectMode,
+            setSelectMode: { on in withAnimation { model.setSelectMode(on) } },
+            selectionCount: model.batchDownloadCount,
+            canBatchDownload: model.batchDownloadCount > 0,
+            onBatchDownload: { model.batchDownloadSelected() },
             clicks: clicks.map { c in
                 StreamPillChrome.ClickChip(id: c.id.uuidString, name: c.name, on: !model.isHidden(c.id))
             },
@@ -900,7 +945,8 @@ struct StreamView: View {
             // `.id(p.id)` makes the row a `scrollTo` anchor for the Spine thumb drag (Slice A). A
             // geometry overlay reports its visible-area share for the ViewTime sampler (Slice B / Item 7b — a
             // Feed row is a one-member block).
-            BigPhotoRow(entry: p, index: i, model: model, onFocus: { enterFocus(on: $0) })
+            BigPhotoRow(entry: p, index: i, model: model, onFocus: { enterFocus(on: $0) },
+                        onPeek: { enterPeek(on: $0) })
                 .id(p.id)
                 .background(blockAreaReporter(members: [p.id]))
         }
@@ -954,7 +1000,8 @@ struct StreamView: View {
             // auto-track (Item 5) stay correct. The spine mark for this bucket spans the block's full vertical
             // extent (Item 8) — driven by `memberCount` in `spineMarks`.
             ClusterBlock(entries: cluster.entries, bucketLabel: model.bucketLabel(cluster.entries),
-                         feedWidth: gridContentWidth, model: model, onFocus: { enterFocus(on: $0) })
+                         feedWidth: gridContentWidth, model: model, onFocus: { enterFocus(on: $0) },
+                         onPeek: { enterPeek(on: $0) })
                 // ITEM 2 (clip fix) — RESERVE a DETERMINISTIC MINIMUM height so the enclosing LazyVStack reserves
                 // sane space for OFF-SCREEN blocks (the lazy parent can't measure a nested LazyVGrid it hasn't
                 // built, so without this the scrollable content was too short and the OLDEST buckets at the
@@ -1088,9 +1135,17 @@ private struct BigPhotoRow: View {
     /// This row's index in the visible feed — drives `prefetchAround` (Part b — prefetch the look-ahead).
     let index: Int
     @ObservedObject var model: StreamViewModel
-    /// DOUBLE-TAP a feed photo to fall into Focus Mode (the full-screen single-photo viewer). Single tap still
-    /// selects; the double-tap is registered at HIGHER priority so it is never consumed as two selects.
+    /// DOUBLE-TAP a feed photo to fall into Focus Mode (the full-screen single-photo viewer). A SINGLE tap
+    /// PEEKS (select OFF) or MULTI-SELECTS (select ON); the double-tap is registered at HIGHER priority so it is
+    /// never consumed as two single taps.
     var onFocus: (BlobID) -> Void = { _ in }
+    /// SINGLE-TAP with select mode OFF (item 4) — PEEK this photo (the view raises the peek overlay).
+    var onPeek: (BlobID) -> Void = { _ in }
+
+    /// Whether this row shows the LIT border: select mode ⇒ the multi-selection set, else the single-selection.
+    private var lit: Bool {
+        model.selectMode ? model.isSelected(entry.id) : (entry.id == model.selectedID)
+    }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -1108,13 +1163,25 @@ private struct BigPhotoRow: View {
                 .aspectRatio(4.0 / 3.0, contentMode: .fit)
                 .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(entry.id == model.selectedID ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2,
-                                  lineWidth: entry.id == model.selectedID ? 2 : 1))
+                    .strokeBorder(lit ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2,
+                                  lineWidth: lit ? 2 : 1))
 
             if entry.side == .outbound {
                 Text("YOURS").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.black)
                     .padding(.horizontal, 5).padding(.vertical, 1)
                     .background(Capsule().fill(StreamingTheme.Palette.lit)).padding(8)
+            }
+
+            // SELECTED AFFORDANCE (item 5) — a filled checkmark disc, top-leading, while select mode is on and
+            // this photo is picked. Monochrome (white fill, dark glyph). Offset below the YOURS pill so the two
+            // never collide on an outbound photo.
+            if model.selectMode && model.isSelected(entry.id) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(Color.black, Color.white)
+                    .padding(8)
+                    .padding(.top, entry.side == .outbound ? 22 : 0)
+                    .accessibilityIdentifier("stream-photo-checked-\(entry.id.uuidString.prefix(4))")
             }
 
             // HEART (Heart Slice A) — TOP-RIGHT corner (founder-explicit), clear of the bottom labels + the
@@ -1130,7 +1197,10 @@ private struct BigPhotoRow: View {
             .frame(maxWidth: .infinity, alignment: .topTrailing)
             .accessibilityIdentifier("stream-heart-\(entry.id.uuidString.prefix(4))")
 
-            if !model.readState.isSeen(entry.id) && model.side == .inbound {
+            // The unseen dot is an INBOUND cue (you don't track "seen" on your own publishes). Keyed off the
+            // per-entry side so it stays correct in the merged `.both` feed (inbound photos keep their dot,
+            // outbound photos never show one), not the view-wide `model.side`.
+            if !model.readState.isSeen(entry.id) && entry.side == .inbound {
                 Circle().fill(Color.white).frame(width: 8, height: 8)
                     .shadow(color: .white.opacity(0.7), radius: 4)
                     .padding(.top, 42).padding(.trailing, 13)   // BELOW the top-right heart, never overlapping
@@ -1169,9 +1239,10 @@ private struct BigPhotoRow: View {
         }
         .contentShape(Rectangle())
         // DOUBLE-TAP first (count: 2 BEFORE count: 1) so it wins arbitration — a double-tap falls into Focus
-        // Mode; a single tap still selects. SwiftUI resolves the higher-count tap when both are present.
+        // Mode. SINGLE tap: select-ON ⇒ multi-select (item 5); select-OFF ⇒ PEEK (item 4). SwiftUI resolves the
+        // higher-count tap when both are present.
         .onTapGesture(count: 2) { onFocus(entry.id) }
-        .onTapGesture { model.select(entry.id) }
+        .onTapGesture { model.selectMode ? model.toggleSelection(entry.id) : onPeek(entry.id) }
         .onAppear {
             // Decrypt this photo for DISPLAY (lazy, on-appear) so the row shows the real image instead of the
             // "Encrypted" placeholder. No save — that's the gated Download action. Then prefetch the
@@ -1261,6 +1332,8 @@ private struct ClusterBlock: View {
     @ObservedObject var model: StreamViewModel
     /// DOUBLE-TAP a thumbnail in a zoomed-out bucket to fall straight into Focus Mode on that photo.
     var onFocus: (BlobID) -> Void = { _ in }
+    /// SINGLE-TAP a thumbnail with select mode OFF (item 4) — PEEK it (the view raises the peek overlay).
+    var onPeek: (BlobID) -> Void = { _ in }
 
     /// The grid cell size — rides the CONTINUOUS pinch position (Item 3 — the single size axis), NOT the snapped
     /// rung, so the photos grow / shrink SMOOTHLY across the whole pinch with no per-rung cliff: ~76pt at the
@@ -1331,16 +1404,149 @@ private struct ClusterBlock: View {
                 .frame(width: cell, height: cell)
                 .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .strokeBorder(p.id == model.selectedID ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2,
-                                  lineWidth: p.id == model.selectedID ? 2 : 1))
-            if !model.readState.isSeen(p.id) && model.side == .inbound {
+                    // SELECT ON: the multi-selection set drives a LIT border (item 5); else the single-selection
+                    // border, unchanged. Monochrome (a white-fill checkmark + lit stroke, no colour-code).
+                    .strokeBorder(thumbLit(p.id) ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2,
+                                  lineWidth: thumbLit(p.id) ? 2 : 1))
+            // Per-entry side (not `model.side`) so the merged `.both` feed dots inbound thumbs only.
+            if !model.readState.isSeen(p.id) && p.side == .inbound {
                 Circle().fill(Color.white).frame(width: 5, height: 5)
                     .shadow(color: .white.opacity(0.7), radius: 3).padding(3)
             }
+            // SELECTED AFFORDANCE (item 5) — a filled checkmark disc in the corner while select mode is on and
+            // this photo is picked. Monochrome (white fill, dark glyph).
+            if model.selectMode && model.isSelected(p.id) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(Color.black, Color.white)
+                    .padding(4)
+                    .accessibilityIdentifier("stream-thumb-checked-\(p.id.uuidString.prefix(4))")
+            }
         }
         .contentShape(Rectangle())
-        // DOUBLE-TAP (count: 2 first) falls into Focus Mode on this photo; single tap selects.
+        // DOUBLE-TAP (count: 2 first) falls into Focus Mode on this photo. SINGLE tap: select-ON ⇒ multi-select
+        // (item 5); select-OFF ⇒ PEEK (item 4). The double-tap stays the Focus path either way.
         .onTapGesture(count: 2) { onFocus(p.id) }
-        .onTapGesture { model.select(p.id) }
+        .onTapGesture { model.selectMode ? model.toggleSelection(p.id) : onPeek(p.id) }
+    }
+
+    /// Whether this thumb shows the LIT border: the multi-selection set in select mode, else the single-selection.
+    private func thumbLit(_ id: BlobID) -> Bool {
+        model.selectMode ? model.isSelected(id) : (id == model.selectedID)
+    }
+}
+
+// MARK: - StreamPeekOverlay (item 4) — the tapped photo popped to feed-size over a frosted grid
+//
+// A single tap on a thumb (with SELECT off) raises this: the photo pops to FEED-SIZE (1-up) above the grid, the
+// grid behind goes hazy (`.ultraThinMaterial`). It is NOT Focus — there is no zoom/pan here; it is the
+// quick-look. A vertical SWIPE flips through the grid photos STAYING in peek, reusing the item-13 slide (the
+// current photo exits the TOP, the next slides in from the BOTTOM, and vice-versa). The peeked photo keeps its
+// HEART (the favourite tap works) and accrues ViewTime EXCLUSIVELY (the model wires the sampler to `peekedID`).
+// A tap on the hazy backdrop dismisses back to the same zoomed-out grid (the zoom level is untouched). A
+// DOUBLE-TAP or a PINCH hands UP to Focus mode.
+private struct StreamPeekOverlay: View {
+    @ObservedObject var model: StreamViewModel
+    /// The id the overlay was raised on (the presence anchor). The LIVE displayed id is `model.peekedID` — a
+    /// browse flips it in place, and the overlay re-keys off it so the slide animates. Falls back to this anchor
+    /// if the model somehow cleared mid-frame (defensive; the parent unmounts on a nil model `peekedID`).
+    let peekedID: BlobID
+    let onDismiss: () -> Void
+    let onFocus: (BlobID) -> Void
+
+    /// The currently-displayed peek id — the model's live value, anchored to the raise id as a fallback.
+    private var liveID: BlobID { model.peekedID ?? peekedID }
+
+    /// Which way the last browse moved, so the slide picks its edges (item-13 asymmetry): browsing to the OLDER
+    /// photo (finger up) sends the current one out the TOP and brings the next in from the BOTTOM; browsing
+    /// NEWER reverses it. Re-set on each browse before the id swap so the transition reads the right direction.
+    @State private var lastBrowse: FocusBrowse.BrowseDirection = .older
+    /// Guards the one-shot per-drag browse so one long swipe doesn't page several photos.
+    @State private var browsedThisDrag = false
+
+    var body: some View {
+        ZStack {
+            // The HAZY backdrop — a frosted blur over the grid. A tap here dismisses the peek.
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { onDismiss() }
+                .accessibilityIdentifier("stream-peek-backdrop")
+
+            // The 1-up photo, sized to the feed width with the standard 4:3 frame. Keyed by the LIVE id with an
+            // ASYMMETRIC slide so a browse animates current-out-top / next-in-bottom (item-13).
+            peekPhoto
+                .id(liveID)
+                .transition(slide)
+                .padding(.horizontal, 16)
+        }
+        // PINCH-into-peek hands UP to Focus (item 4: tap = peek, double-tap/pinch = focus). Any spread enters.
+        .simultaneousGesture(
+            MagnificationGesture()
+                .onChanged { value in if value > 1.04 { onFocus(liveID) } }
+        )
+        // VERTICAL SWIPE flips through the grid, staying in peek. Reuses the FocusBrowse gate + neighbour walk.
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 12)
+                .onChanged { value in
+                    guard !browsedThisDrag else { return }
+                    let dy = value.translation.height
+                    if case .browse(let dir) = FocusBrowse.action(isSnapped: true, verticalTranslation: dy) {
+                        lastBrowse = dir
+                        // Animate the id swap so the keyed `.transition(slide)` runs (current out, next in). The
+                        // model's `peekNeighbour` flips `peekedID`; wrapping it in `withAnimation` drives the
+                        // keyed transition off that change.
+                        withAnimation(.easeInOut(duration: 0.22)) {
+                            if model.peekNeighbour(dir) { browsedThisDrag = true }
+                        }
+                    }
+                }
+                .onEnded { _ in browsedThisDrag = false }
+        )
+        .accessibilityIdentifier("stream-peek")
+    }
+
+    /// The 1-up peeked photo: the decrypted image (or the encrypted placeholder), the heart (favourite works),
+    /// and the source-Click + live ViewTime labels — the same readouts the feed row carries, in a tap-to-focus
+    /// surface. A DOUBLE-TAP hands up to Focus (higher priority than the backdrop's single-tap dismiss).
+    private var peekPhoto: some View {
+        let id = liveID
+        return ZStack(alignment: .topTrailing) {
+            Group {
+                if let img = model.decryptedImage(id) {
+                    Image(uiImage: img).resizable().scaledToFill()
+                } else {
+                    EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(id))
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .aspectRatio(4.0 / 3.0, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(StreamingTheme.Palette.hairline2, lineWidth: 1))
+
+            // HEART (favourite works while peeking) — its own Button, so a tap toggles WITHOUT dismissing.
+            HeartButton(filled: model.effectiveHearted(id),
+                        fillFraction: model.heartFillFraction(id)) {
+                model.toggleFavourite(id)
+            }
+            .padding(12)
+            .accessibilityIdentifier("stream-peek-heart")
+        }
+        .contentShape(Rectangle())
+        // DOUBLE-TAP -> Focus (count: 2 wins arbitration over the single-tap backdrop dismiss underneath).
+        .onTapGesture(count: 2) { onFocus(id) }
+    }
+
+    /// The item-13 asymmetric slide: on a browse to OLDER the current photo exits the TOP and the next enters
+    /// from the BOTTOM; browsing NEWER mirrors it. A `.move` insertion/removal pair gives the up/down flip.
+    private var slide: AnyTransition {
+        switch lastBrowse {
+        case .older:
+            return .asymmetric(insertion: .move(edge: .bottom), removal: .move(edge: .top))
+        case .newer:
+            return .asymmetric(insertion: .move(edge: .top), removal: .move(edge: .bottom))
+        }
     }
 }

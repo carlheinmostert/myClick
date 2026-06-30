@@ -392,11 +392,12 @@ final class AppSettings: ObservableObject {
     private static let streamHiddenClicksKey = "stream.hiddenClicks"
     private static let streamHeartFilterKey = "stream.heartFilter"
 
-    /// The persisted Stream direction (`StreamSide.rawValue` String). Absent / unrecognised -> `.inbound`
-    /// (the model's default — the receive view a member lands on).
+    /// The persisted Stream direction (`StreamSide.rawValue` String). Absent / unrecognised -> `.both`
+    /// (item 5 — the merged inbound+outbound feed is the default the direction button rests on). `.both` is a
+    /// client display state only; it round-trips through here exactly like the two concrete directions.
     static func storedStreamSide(defaults: UserDefaults = .standard) -> StreamSide {
         guard let raw = defaults.string(forKey: streamSideKey), let s = StreamSide(rawValue: raw) else {
-            return .inbound
+            return .both
         }
         return s
     }

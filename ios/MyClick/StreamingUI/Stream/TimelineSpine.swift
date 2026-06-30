@@ -390,7 +390,10 @@ struct TimelineSpine: View {
     /// brightness (ViewTime is a receive-side attention signal; the outbound strip answers "what expires
     /// next").
     private func markColor(for m: StreamViewModel.SpineMark, peak: Double) -> Color {
-        if model.side == .inbound {
+        // ViewTime is a receive-side attention signal; show the black-to-blue ramp on the inbound feed AND on
+        // the merged `.both` feed (where attention is still the meaningful read). The pure outbound strip alone
+        // gets the soonest-to-expire brightness.
+        if model.side != .outbound {
             return ViewTimeHeatmap.color(value: m.viewTime, peak: peak)
         }
         return outboundBrightness(for: m.entry)
@@ -401,7 +404,7 @@ struct TimelineSpine: View {
     /// strongly-viewed mark glows RED to match the ramp — `ViewTimeHeatmap.glow(value:)` owns that. Pure
     /// absolute (the photo's own seconds); `peak` is unused for colour now.
     private func glow(for m: StreamViewModel.SpineMark, peak: Double) -> Color {
-        guard model.side == .inbound else { return .clear }
+        guard model.side != .outbound else { return .clear }
         return ViewTimeHeatmap.glow(value: m.viewTime)
     }
 
