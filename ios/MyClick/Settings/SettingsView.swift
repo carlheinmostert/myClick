@@ -128,27 +128,6 @@ struct SettingsView: View {
             }
             .cardSurface()
 
-            // Appearance (ships in every build — a real end-user setting). The dark-glass cards across the
-            // app float over the frosted camera; this lets the user choose how see-through they are.
-            Section {
-                // Card transparency. The slider reads as TRANSPARENCY (0% = the solid shipped look, 100%
-                // = fully see-through), while the stored value is the card's OPACITY — so the binding maps
-                // between the two: transparency = 1 - opacity. The slider's range is the full inverse of
-                // the opacity range, so at 100% the glass plate is gone and only the content floats over
-                // the backdrop.
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Card transparency: \(Int((cardTransparency * 100).rounded()))%")
-                    Slider(value: cardTransparencyBinding,
-                           in: cardTransparencySliderRange)
-                        .accessibilityLabel("Card transparency")
-                }
-            } header: {
-                Text("Appearance")
-            } footer: {
-                Text("The cards across the app are frosted glass floating over the camera. Slide right to make them more see-through, left for a more solid look. At 100% the glass disappears entirely and only the text floats over the camera.")
-            }
-            .cardSurface()
-
             // Developer tooling. The whole section is compiled out of the public App Store build via the
             // MYCLICK_DEVELOPER flag, so end users never see capture internals (ADR-0004).
             #if MYCLICK_DEVELOPER
@@ -365,7 +344,7 @@ struct SettingsView: View {
                 // to decide whether a frame fills a slot. Unlike the match threshold, this is read LIVE on
                 // the camera queue every frame, so dragging it takes effect immediately without re-arming.
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Capture threshold: \(settings.captureThreshold, format: .number.precision(.fractionLength(2)))")
+                    Text("Recognition confidence: \(settings.captureThreshold, format: .number.precision(.fractionLength(2)))")
                     Slider(value: $settings.captureThreshold, in: 0.0...1.0, step: 0.01)
                     Button("Reset to default (0.50)") {
                         settings.captureThreshold = AppSettings.captureThresholdDefault
@@ -453,35 +432,6 @@ struct SettingsView: View {
             importRoster(result)
         }
         #endif
-    }
-
-    // MARK: - Card transparency (Appearance section) — transparency UI over an opacity setting
-
-    /// The current card TRANSPARENCY (0...1) the slider shows, derived from the stored OPACITY
-    /// (`transparency = 1 - opacity`). 0 = the solid shipped look; higher = more see-through.
-    private var cardTransparency: Double { 1 - settings.cardOpacity }
-
-    /// The slider's range, expressed as TRANSPARENCY — the inverse of the full opacity range, so the
-    /// slider spans the whole range. (opacity 0.0...1.0 -> transparency 0...1.0; at 100% the glass plate
-    /// is fully transparent.)
-    private var cardTransparencySliderRange: ClosedRange<Double> {
-        (1 - AppSettings.cardOpacityRange.upperBound)...(1 - AppSettings.cardOpacityRange.lowerBound)
-    }
-
-    /// A `Binding` that lets the slider work in TRANSPARENCY while persisting the underlying OPACITY:
-    /// reading maps opacity -> transparency, writing maps transparency -> opacity (and clamps to the
-    /// full 0.0...1.0 opacity range, so a stray value can never escape valid opacity). Writing the
-    /// `@Published` `cardOpacity` fires its `didSet` writer and re-pushes the `cardSurfaceOpacity`
-    /// environment value, so every card surface updates live.
-    private var cardTransparencyBinding: Binding<Double> {
-        Binding(
-            get: { 1 - settings.cardOpacity },
-            set: { newTransparency in
-                let opacity = 1 - newTransparency
-                settings.cardOpacity = min(max(opacity, AppSettings.cardOpacityRange.lowerBound),
-                                           AppSettings.cardOpacityRange.upperBound)
-            }
-        )
     }
 
     #if MYCLICK_DEVELOPER
