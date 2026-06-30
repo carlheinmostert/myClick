@@ -94,14 +94,27 @@ final class CameraOrientationPipelineTests: XCTestCase {
         XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .down)
     }
 
-    func test_pipeline_capture_held_front_equalsRear_inEveryHeldOrientation() {
-        // The #287 contract through the full chain: nothing STORED is ever mirrored, so the composed capture
-        // orientation is identical for front and rear in every physically-held orientation.
-        for device in [UIDeviceOrientation.portrait, .landscapeLeft, .landscapeRight] {
+    func test_pipeline_capture_held_front_equalsRear_inPortrait() {
+        // The #287 contract through the full chain in PORTRAIT: nothing STORED is ever mirrored, so the composed
+        // capture orientation is identical for front and rear when held portrait. In LANDSCAPE the front is a
+        // half-turn of rear (TrueDepth mounted 180deg from the rear sensor) — the selfie-landscape fix —
+        // asserted next; both stay un-mirrored throughout.
+        let io = resolvedInterface(forDevice: .portrait)
+        XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .front),
+                       CameraSession.captureOrientation(for: io, position: .back),
+                       "stored portrait capture must be un-mirrored (front == rear)")
+    }
+
+    func test_pipeline_capture_held_front_isHalfTurnOfRear_inLandscape() {
+        // The selfie-landscape fix through the full device->upright chain: the composed front capture is exactly
+        // rotated180 of the composed rear capture in both held landscapes (TrueDepth sensor sits a half-turn
+        // from the rear sensor). Both values stay un-mirrored (#287) — front != rear is the whole fix.
+        for device in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
             let io = resolvedInterface(forDevice: device)
-            XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .front),
-                           CameraSession.captureOrientation(for: io, position: .back),
-                           "stored capture must be un-mirrored (front == rear) for device \(device.rawValue)")
+            let rear = CameraSession.captureOrientation(for: io, position: .back)
+            let front = CameraSession.captureOrientation(for: io, position: .front)
+            XCTAssertEqual(front, CameraSession.rotated180(rear),
+                           "stored front capture must be a half-turn of rear in landscape for device \(device.rawValue)")
         }
     }
 
