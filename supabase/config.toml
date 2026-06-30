@@ -49,3 +49,13 @@ verify_jwt = true
 # credential, so the owner can abort from any device, even signed out. JWT is NOT required.
 [functions.passkey-recovery-cancel]
 verify_jwt = false
+
+# --- Live Notifications Flavor A: stream-blob publish poke (ADR-0030, PROTOCOL.md §12) -----
+
+# stream-poke is invoked ONLY by the _notify_stream_blob_published DB trigger (migration 0058),
+# which sends the SERVICE-ROLE bearer. It is NOT a user-session function, so platform JWT
+# verification is OFF; the function does its OWN service-role-bearer check before any work. NOT
+# DEPLOYED by the introducing PR — it requires APNs auth-key secrets + the trigger's DB-setting
+# URL/key to be provisioned first.
+[functions.stream-poke]
+verify_jwt = false

@@ -9,6 +9,12 @@ options:
 packages:
   RecognitionKit:
     path: RecognitionKit
+  # NotificationCryptoKit — the extension-safe crypto bridge for Live Notifications Flavor A
+  # (ADR-0030). A minimal local package (KeyWrap unwrap + BlobCrypto open + NotifCache reader/
+  # writer + the NotificationKey accessor) linked by BOTH the app and the Notification Service
+  # Extension, so a cold push can assemble an obscured thumbnail without the Enclave identity key.
+  NotificationCryptoKit:
+    path: NotificationCryptoKit
   # Slice 2 (2d) — the iOS gateway to the backend RPC door. supabase-swift gives
   # the Supabase client (auth + PostgREST .rpc(...)) the Backend layer wraps.
   Supabase:
@@ -96,6 +102,11 @@ targets:
           - CFBundleURLName: camera.myclick.ios
             CFBundleURLSchemes:
               - myclick
+        # Remote-notification background mode (Live Notifications Flavor A, ADR-0030). Lets the OS
+        # deliver the content-free APNs poke to the app + wake the Notification Service Extension so it
+        # can decrypt + attach the obscured thumbnail.
+        UIBackgroundModes:
+          - remote-notification
     # Associated Domains entitlement for passkeys (ADR-0017, passkey design spec §4) and
     # universal links for Click invites. `webcredentials:myclick.camera` binds the app's
     # passkeys to the relying-party domain `myclick.camera` — the FOREVER RP id; it must
@@ -112,6 +123,19 @@ targets:
         com.apple.developer.associated-domains:
           - webcredentials:myclick.camera
           - applinks:myclick.camera
+        # Live Notifications Flavor A (ADR-0030). aps-environment selects the APNs gateway: `development`
+        # is the SANDBOX, correct for dev / dev-device / TestFlight-against-sandbox builds. The App Store
+        # Release build must use `production` — a per-config entitlements split is a FOLLOW-UP (it does
+        # not affect a simulator compile, only signing/delivery). See the PR's NOT-VERIFIED section.
+        aps-environment: development
+        # The App Group shared by the app + the Notification Service Extension — the wrapped-group-key
+        # cache (NotifCache) lives in this container. Must match NotifIdentifiers.appGroup.
+        com.apple.security.application-groups:
+          - group.camera.myclick.ios
+        # The shared keychain access group the notification keypair lives in, so BOTH the app (to wrap)
+        # and the extension (to unwrap) can reach it. Must match NotifIdentifiers.keychainAccessGroup.
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)camera.myclick.shared
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios
@@ -146,8 +170,14 @@ targets:
     dependencies:
       - package: RecognitionKit
         product: RecognitionKit
+      - package: NotificationCryptoKit
+        product: NotificationCryptoKit
       - package: Supabase
         product: Supabase
+      # Embed the Notification Service Extension into the app so a content-free poke can be turned into
+      # an obscured thumbnail on the device (Live Notifications Flavor A, ADR-0030).
+      - target: NotificationServiceExtension
+        embed: true
 
   MyClickTests:
     type: bundle.unit-test
@@ -175,6 +205,61 @@ targets:
       # SupabaseClient), so the test target must also link the Supabase product.
       - package: Supabase
         product: Supabase
+
+  # ---------------------------------------------------------------------------
+  # NotificationServiceExtension — Live Notifications Flavor A (ADR-0030).
+  #
+  # A UNNotificationServiceExtension that turns a content-free APNs poke into a lock-screen
+  # notification carrying an on-device-decrypted, obscured thumbnail. It links ONLY
+  # NotificationCryptoKit (the extension-safe bridge) — never CryptoCore / the Supabase client /
+  # RecognitionKit. It shares the App Group + keychain access group with the app so it can read the
+  # wrapped-group-key cache and the notification keypair's private half.
+  # ---------------------------------------------------------------------------
+  NotificationServiceExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: NotificationServiceExtension
+    # Share the app's build-number xcconfig so the extension's CFBundleVersion stays in LOCKSTEP with
+    # the app (App Store requires an embedded extension's CFBundleVersion == the host app's).
+    configFiles:
+      Debug: MyClick/BuildNumber.xcconfig
+      Release: MyClick/BuildNumber.xcconfig
+    info:
+      path: NotificationServiceExtension/Info.plist
+      properties:
+        CFBundleDisplayName: "myClick Notifications"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    entitlements:
+      path: NotificationServiceExtension/NotificationServiceExtension.entitlements
+      properties:
+        # Same App Group + keychain group as the app, so the extension reads the wrapped-group-key
+        # cache and the notification keypair's private half. Must match NotifIdentifiers.
+        com.apple.security.application-groups:
+          - group.camera.myclick.ios
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)camera.myclick.shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.NotificationService
+        MARKETING_VERSION: "0.1"
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
+        # Let the build-number pre-build script's xcconfig drive CFBundleVersion here too (lockstep).
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+      configs:
+        # The extension follows the app's per-config bundle id: the Debug app is `.dev`, so its embedded
+        # extension is `.dev.NotificationService`; Release is `.NotificationService`. An embedded
+        # extension's bundle id MUST be prefixed by its host app's id.
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.dev.NotificationService
+        Release:
+          PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.NotificationService
+    dependencies:
+      - package: NotificationCryptoKit
+        product: NotificationCryptoKit
 
 schemes:
   MyClick:

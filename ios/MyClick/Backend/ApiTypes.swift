@@ -791,6 +791,22 @@ struct PutGroupKeyVaultWrapParams: Encodable, Sendable {
     }
 }
 
+/// Params for `upsert_push_token` (0058, Live Notifications Flavor A / ADR-0030). Registers this
+/// device's APNs token so the `stream-poke` edge function can deliver content-free pokes. `platform`
+/// is `ios`; `env` is `sandbox` (dev / TestFlight builds against the APNs sandbox) or `prod`. The
+/// token is the hex-encoded APNs device token. Idempotent upsert on (account, token) server-side.
+struct UpsertPushTokenParams: Encodable, Sendable {
+    var deviceToken: String
+    var platform: String
+    var env: String
+
+    enum CodingKeys: String, CodingKey {
+        case deviceToken = "p_device_token"
+        case platform = "p_platform"
+        case env = "p_env"
+    }
+}
+
 /// One row of `fetch_my_group_key_vault_wraps` (0054, ADR-0019 Option B). The caller's own
 /// group-key vault wrap for one version, opaque base64 — the iCloud-escrowed vault key unseals it.
 struct GroupKeyVaultWrapRow: Decodable, Sendable {

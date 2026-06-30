@@ -1,9 +1,15 @@
 import SwiftUI
 import RecognitionKit
 import UserNotifications
+import UIKit
 
 @main
 struct MyClickApp: App {
+    /// The UIKit app delegate that receives the APNs device-token callbacks (Live Notifications
+    /// Flavor A, ADR-0030). It hex-encodes the token and uploads it via `upsert_push_token`; a
+    /// registration failure is logged and swallowed (push is a convenience layer). SwiftUI owns its
+    /// lifecycle via the adaptor.
+    @UIApplicationDelegateAdaptor(PushRegistrationDelegate.self) private var pushDelegate
     /// The single owner of the device's local roster (Phase 1 of the central RosterAuthority). Constructed
     /// ONCE at the app root and injected over the whole nav stack as `.environmentObject(roster)`. Its
     /// owned `RosterStore` is handed to `ViewfinderModel` (below), so recognition reads the IDENTICAL store
@@ -195,6 +201,12 @@ struct MyClickApp: App {
                         // run before this completed (landing fail-closed); this catches it up. Fail-closed —
                         // never reads the local plaintext roster.
                         await viewfinder.refreshRoster()
+                        // Live Notifications Flavor A (ADR-0030): now that the account is provisioned and the
+                        // crypto is bootstrapped, (a) register for remote notifications + upload the APNs
+                        // token, and (b) rebuild the wrapped-group-key cache the Notification Service
+                        // Extension reads on a cold push. Both are fail-soft — push is a convenience layer.
+                        registerForRemoteNotifications()
+                        await NotifKeyCacheRefresher().refresh()
                         // Server-blind member name (migration 0027 / design §7 item 3): now that the
                         // account is provisioned and the crypto is bootstrapped, reconcile the account's
                         // stored display name into every Click it is now an ACTIVE member of. This is the
@@ -508,6 +520,29 @@ struct MyClickApp: App {
         #else
         nil
         #endif
+    }
+
+    /// Request notification authorization (alert + sound + badge) and register with APNs for remote
+    /// notifications (Live Notifications Flavor A, ADR-0030). The OS calls back into
+    /// `PushRegistrationDelegate` with the device token, which uploads it via `upsert_push_token`.
+    ///
+    /// This BROADENS the previous badge-only authorization to also cover lock-screen ALERTS (the
+    /// content-free poke renders as an alert with an on-device-decrypted obscured thumbnail). If the
+    /// user declines, `registerForRemoteNotifications` still completes but no alerts show — fail-soft,
+    /// never load-bearing. Granting is idempotent; the OS won't re-prompt once a choice is made.
+    @MainActor
+    private func registerForRemoteNotifications() {
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { _, error in
+            if let error {
+                AuthDiagnostics.log.notice("notification authorization request failed: \(error.localizedDescription, privacy: .public)")
+            }
+            // Register regardless of the alert grant — a token is still useful for badge/silent paths,
+            // and the OS gates what actually displays. Must hop to the main actor for UIApplication.
+            Task { @MainActor in
+                UIApplication.shared.registerForRemoteNotifications()
+            }
+        }
     }
 
     /// Recompute and write the app-icon badge (#362a). The total is the social owed count (admits +

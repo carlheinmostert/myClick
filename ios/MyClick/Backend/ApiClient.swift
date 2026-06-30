@@ -322,6 +322,16 @@ final class ApiClient {
                 groupKeyVersionID: groupKeyVersionID, wrappedGroupKeyBase64: wrappedGroupKey))
     }
 
+    /// Register (or refresh) this device's APNs push token (migration 0058, Live Notifications Flavor A
+    /// / ADR-0030). Idempotent upsert on (account, token) server-side; the `stream-poke` edge function
+    /// reads these to deliver content-free pokes. `platform` is `ios`; `env` is `sandbox` (Debug /
+    /// TestFlight) or `prod` (App Store). A `void` RPC.
+    func upsertPushToken(deviceToken: String, platform: String = "ios", env: String) async throws {
+        try await callVoid(
+            "upsert_push_token",
+            params: UpsertPushTokenParams(deviceToken: deviceToken, platform: platform, env: env))
+    }
+
     /// Read back the caller's own group-key vault wraps for a Click, all versions (migration 0054,
     /// ADR-0019 Option B recovery). Member-gated. Opaque base64 — the recovered vault key unseals
     /// each on-device. A table-returning RPC.
