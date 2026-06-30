@@ -626,6 +626,17 @@ final class StreamViewModel: ObservableObject {
     func reload() async {
         let raw = (try? await fetchDisplayEntries()) ?? []
         entries = raw
+        // PEEK INVALIDATION (single-source-of-truth) — a receiver learns of a remote retract / expiry / re-blur
+        // by the peeked blob vanishing from the freshly-listed live set. A peek is always raised on a photo in
+        // the currently-shown `visible` (a select-OFF tap on a thumb), so the just-replaced `entries` IS the
+        // authoritative live set for it. If the peeked id is no longer present, nil the peek: otherwise the
+        // overlay (driven off `model.peekedID`) would sit over a vanished photo and the ViewTime sampler would
+        // keep funnelling the whole eligible second to a dead id (effectiveAreaShares returns [share 1.0] for
+        // it). The view observes `model.peekedID`, so nilling it here unmounts the overlay and accrual falls
+        // back to the live layout.
+        if let peeked = peekedID, !entries.contains(where: { $0.id == peeked }) {
+            peekedID = nil
+        }
         if side == .inbound || side == .both {
             // Surface the entitlement-gated count-only state when every Click came back gated. The merged feed
             // (`.both`) probes the inbound entitlement too — outbound (your own publishes) is never gated.
@@ -1037,6 +1048,10 @@ final class StreamViewModel: ObservableObject {
                 try await api.retractStreamBlob(blobID: id, expectedVersion: entry.version)
                 entries.removeAll { $0.id == id }
                 if selectedID == id { selectedID = nil }
+                // Drop the peek too if THIS is the peeked photo — same single-source-of-truth invalidation as
+                // reload(): the view observes `model.peekedID`, so nilling it unmounts the peek overlay rather
+                // than leaving it over a just-retracted blob (and stops ViewTime accruing to a dead id).
+                if peekedID == id { peekedID = nil }
                 readState.purgeSeen(id)
                 decryptedImages.removeValue(forKey: id)
                 // Crypto-shred the on-disk cache copy of a retracted blob — LOUD, never `try?` (must-fix 2:

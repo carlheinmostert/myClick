@@ -278,6 +278,20 @@ struct StreamView: View {
                 // Pause/resume the backdrop with the app's active state (it only animates while foregrounded).
                 backdropActive = phase == .active
             }
+            // PEEK SINGLE-SOURCE-OF-TRUTH — the model owns the authoritative `peekedID` (the value the overlay
+            // displays + the ViewTime sampler accrues to). The local `@State peekedID` mirror only gates the
+            // overlay's mount/animation. When the model drops the peek on its OWN — a reload/retract that finds
+            // the peeked blob gone from the live set (remote retract / expiry / re-blur) — the view must follow,
+            // or the overlay sits over a vanished photo. Observe the model and re-sync the mirror: when the
+            // model nils it, animate the overlay out; when it changes id (a browse), keep the mirror in step.
+            .onChange(of: model.peekedID) { _, newValue in
+                guard peekedID != newValue else { return }
+                if newValue == nil {
+                    withAnimation(.easeOut(duration: 0.16)) { peekedID = nil }
+                } else {
+                    peekedID = newValue
+                }
+            }
             // Device LOCK / UNLOCK — protected data becomes unavailable on lock, available on unlock. These
             // fire even while the Stream stays mounted (a lock while looking), so accrual pauses on lock.
             .onReceive(NotificationCenter.default.publisher(
