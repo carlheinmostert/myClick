@@ -39,16 +39,19 @@ final class CameraOrientationTests: XCTestCase {
         XCTAssertEqual(CameraSession.orientation(for: .landscapeLeft, position: .back), .down)
     }
 
-    func test_landscapeLeft_front_isDownMirrored() {
-        XCTAssertEqual(CameraSession.orientation(for: .landscapeLeft, position: .front), .downMirrored)
+    func test_landscapeLeft_front_isUpMirrored() {
+        // Front-landscape fix: the front returns were 180deg off. landscapeLeft front -> .upMirrored
+        // (mirror of the device-confirmed front CAPTURE); the rear value is unchanged.
+        XCTAssertEqual(CameraSession.orientation(for: .landscapeLeft, position: .front), .upMirrored)
     }
 
     func test_landscapeRight_back_isUp() {
         XCTAssertEqual(CameraSession.orientation(for: .landscapeRight, position: .back), .up)
     }
 
-    func test_landscapeRight_front_isUpMirrored() {
-        XCTAssertEqual(CameraSession.orientation(for: .landscapeRight, position: .front), .upMirrored)
+    func test_landscapeRight_front_isDownMirrored() {
+        // Front-landscape fix: landscapeRight front -> .downMirrored (mirror of the front CAPTURE).
+        XCTAssertEqual(CameraSession.orientation(for: .landscapeRight, position: .front), .downMirrored)
     }
 
     // MARK: Capture orientation — TRUE (un-mirrored), issue #287. Front == rear: the mirror is stripped.
@@ -273,24 +276,20 @@ final class CameraOrientationTests: XCTestCase {
                        "front preview un-mirrored must equal front capture in portrait")
     }
 
-    func test_preview_front_isMirroredCounterpartOfRearCapture_inLandscape() {
-        // LANDSCAPE-ADAPTIVE (front lane): in LANDSCAPE the front PREVIEW is a MIRRORED landscape value
-        // (`.upMirrored`/`.downMirrored`, the selfie mirror kept for preview, #287). The PREVIEW lane is
-        // UNCHANGED by the selfie-landscape capture fix — it is fed the same upright as the REAR feed, just
-        // mirrored — so stripping that mirror lands on the REAR capture value. The FRONT CAPTURE value is a
-        // half-turn away from the rear (TrueDepth mounted 180deg from the rear sensor), so front preview
-        // un-mirrored is NOT the front capture value any more; it is rotated180 of it. Pin both relationships.
+    func test_preview_front_isMirroredCounterpartOfFrontCapture_inLandscape() {
+        // LANDSCAPE-ADAPTIVE (front lane), front-landscape fix: the front PREVIEW is a MIRRORED landscape value
+        // (`.upMirrored`/`.downMirrored`, the selfie mirror kept for preview, #287). The front-landscape preview
+        // returns were 180deg off (selfie preview upside-down in landscape); the fix makes the preview the pure
+        // horizontal MIRROR of the device-confirmed FRONT capture — exactly the same relationship that already
+        // holds in portrait. So stripping the mirror lands on the FRONT capture value, NOT the rear value.
         for device in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
             let io = CameraSession.interfaceOrientation(forDevice: device)!
             let preview = CameraSession.orientation(for: io, position: .front)
             XCTAssertTrue(preview == .upMirrored || preview == .downMirrored,
                           "front preview must be a mirrored landscape value in landscape for device \(device.rawValue)")
             XCTAssertEqual(CameraSession.unmirrored(preview),
-                           CameraSession.captureOrientation(for: io, position: .back),
-                           "front preview un-mirrored must equal REAR capture in landscape for device \(device.rawValue)")
-            XCTAssertEqual(CameraSession.unmirrored(preview),
-                           CameraSession.rotated180(CameraSession.captureOrientation(for: io, position: .front)),
-                           "front preview un-mirrored must be a half-turn of front capture in landscape for device \(device.rawValue)")
+                           CameraSession.captureOrientation(for: io, position: .front),
+                           "front preview un-mirrored must equal FRONT capture in landscape for device \(device.rawValue)")
         }
     }
 
