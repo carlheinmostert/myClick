@@ -85,9 +85,10 @@ struct ClickMembersRow: View {
             pluralName: "Members",
             count: count,
             description: "The people with an account in this Click, and what each can do. A member isn't the same as someone recognised here.",
-            // The pending-members count surfaces as the attention badge — a member waiting to be let in is
-            // an action the admin owes. They approve it inside the Members subscreen.
-            attentionCount: viewerIsAdmin ? pendingModel.count : 0
+            // The attention badge counts what the admin owes inside Members: members waiting to be let in
+            // PLUS members waiting to be approved as photographers (ADR-0025). Both are approved inside the
+            // Members subscreen.
+            attentionCount: viewerIsAdmin ? (pendingModel.count + model.photographerRequestCount) : 0
         ) {
             ClickMembersSubscreen(
                 clickID: clickID, category: category, viewerIsAdmin: viewerIsAdmin, clickName: clickName,
@@ -97,6 +98,9 @@ struct ClickMembersRow: View {
         .task { await model.load() }
         // Load the admit queue too (admin-only — a non-admin gets an empty list), so the badge is live.
         .task { if viewerIsAdmin { await pendingModel.load() } }
+        // Load the photographer-request queue too (admin-only — a non-admin gets an empty list), so the
+        // members badge also counts members waiting to be approved as photographers (ADR-0025).
+        .task { if viewerIsAdmin { await model.loadPhotographerRequests() } }
     }
 }
 
@@ -214,6 +218,25 @@ struct ClickMembersSubscreen: View {
                 .cardSurface()
             }
 
+            // WANTS TO BE A PHOTOGRAPHER — the photographer-request queue (ADR-0025). Admin-only, shown
+            // only when someone's actually asking. The photographer role is request-and-approve: a member
+            // asks to take photos under this Click, and an admin approves or declines here. Each row is
+            // Approve / Decline.
+            if viewerIsAdmin, !model.photographerRequests.isEmpty {
+                Section {
+                    ForEach(model.photographerRequests) { request in
+                        photographerRequestRow(request)
+                    }
+                } header: {
+                    Text("Wants to be a photographer")
+                        .onFrostedBackdrop(.header)
+                } footer: {
+                    Text("Approving lets them take photos under this Click — their camera recognises this Click's people. It's their choice to ask, and yours to approve.")
+                        .onFrostedBackdrop()
+                }
+                .cardSurface()
+            }
+
             Section {
                 switch model.state {
                 case .loading:
@@ -239,6 +262,8 @@ struct ClickMembersSubscreen: View {
         .task { await model.load() }
         // Keep the admit queue live in the subscreen too (admin-only — a non-admin gets an empty list).
         .task { if viewerIsAdmin { await pendingModel.load() } }
+        // Keep the photographer-request queue live too (admin-only — a non-admin gets an empty list).
+        .task { if viewerIsAdmin { await model.loadPhotographerRequests() } }
         // A failed admit / reject fails loud (no silent fallback): the member stays pending and we say so.
         .alert("Couldn't do that",
                isPresented: Binding(get: { pendingModel.admitFailure != nil },
@@ -263,6 +288,24 @@ struct ClickMembersSubscreen: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(model.scopeFailure ?? "")
+        }
+        // A failed "request to be a photographer" fails loud; the viewer's own row reverts (the model did
+        // that already) and we say so.
+        .alert("Couldn't do that",
+               isPresented: Binding(get: { model.requestFailure != nil },
+                                    set: { if !$0 { model.requestFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.requestFailure ?? "")
+        }
+        // A failed approve/decline of a photographer request fails loud; the request stays in the queue so
+        // the admin can retry.
+        .alert("Couldn't do that",
+               isPresented: Binding(get: { model.decisionFailure != nil },
+                                    set: { if !$0 { model.decisionFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.decisionFailure ?? "")
         }
         // REVOKE INVITE confirm — honest about the one-sided effect: it stops NEW joins, it does not
         // remove anyone already in (revocation is forward-only).
@@ -313,6 +356,13 @@ struct ClickMembersSubscreen: View {
                 .font(.callout)
                 .buttonStyle(.bordered)
                 .disabled(model.changing != nil)
+            }
+
+            // PHOTOGRAPHER ROLE — request-and-approve (ADR-0025). On the viewer's OWN row, when they're not
+            // already a photographer: ask to become one (an admin then approves it in the queue above). A
+            // request never grants the role itself — so once asked, the row shows a plain "waiting" note.
+            if member.isSelf && !member.canCapture {
+                photographerRequestAffordance(member)
             }
 
             // RECEIVE SCOPE (migration 0052). The viewer's OWN row gets an editable segmented picker —
@@ -371,6 +421,66 @@ struct ClickMembersSubscreen: View {
         case .mine: return "My family"
         case .all:  return "Everything"
         }
+    }
+
+    /// The viewer's OWN photographer-role affordance (ADR-0025). When they haven't asked yet, a plain text
+    /// button to request it; once asked, a quiet "waiting for an admin" note (a request never grants the
+    /// role — only an admin's approval does). A declined request shows the button again so they can re-ask.
+    /// Plain "photographer" language; the blue action accent for the request button.
+    @ViewBuilder private func photographerRequestAffordance(_ member: ClickMembersModel.Member) -> some View {
+        switch member.captureRequestState {
+        case .requested:
+            HStack(spacing: 6) {
+                if model.requestingRole { ProgressView() }
+                Text("Asked to be a photographer — waiting for an admin")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.top, 2)
+        case .none, .declined, .approved:
+            // `.approved` shouldn't reach here (an approved member has canCapture = true, so the affordance
+            // is hidden), but if it ever does we still offer the button rather than render nothing.
+            Button("Request to be a photographer") {
+                Task { await model.requestPhotographerRole() }
+            }
+            .font(.callout)
+            .buttonStyle(.borderless)
+            .disabled(model.requestingRole)
+            .padding(.top, 2)
+        }
+    }
+
+    /// One member asking to be a photographer, in the admin's approve/decline queue (ADR-0025): their name
+    /// (decrypted on-device, fail-closed to the id-stub), and **Decline** / **Approve**. While a decision
+    /// is in flight every request row's buttons disable (one at a time). Plain text buttons — Approve in
+    /// the blue action accent, Decline in destructive red — matching the pending-member row.
+    @ViewBuilder private func photographerRequestRow(_ request: ClickMembersModel.PhotographerRequest) -> some View {
+        let isDecidingThis = model.decidingRequest == request.accountID
+        let busy = model.decidingRequest != nil
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(request.displayName).font(.body).foregroundStyle(.primary)
+                Text("Wants to take photos here").font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 24) {
+                Spacer()
+                if isDecidingThis {
+                    ProgressView()
+                } else {
+                    Button("Decline", role: .destructive) {
+                        Task { await model.declineRequest(request.accountID) }
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(busy)
+                    Button("Approve") {
+                        Task { await model.approveRequest(request.accountID) }
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(busy)
+                }
+            }
+        }
+        .padding(.vertical, 2)
     }
 
     /// The member's rights as short text tags, in a stable order. "Enrolled" is out of scope for now.
