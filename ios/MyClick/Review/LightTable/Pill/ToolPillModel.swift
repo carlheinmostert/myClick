@@ -438,6 +438,12 @@ struct StreamPillChrome {
     /// Toggle one Click's display filter by id.
     var toggleClick: (String) -> Void
 
+    /// The HEART display FILTER (Heart Slice A): false = show all, true = show only effectively-hearted photos.
+    /// `setHeartFilter` flips it (the model filters `visible` + persists). A pure display filter, like the Click
+    /// pills.
+    var heartFilterOn: Bool
+    var setHeartFilter: (Bool) -> Void
+
     /// The zoom ladder labels in order (Feed / 5-min / 30-min / Day) and the current index; `setZoom` jumps to an
     /// index. Labels + index so the pill needs no `StreamZoom` import.
     var zoomLabels: [String]

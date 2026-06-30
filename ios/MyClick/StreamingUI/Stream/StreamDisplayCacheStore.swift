@@ -192,6 +192,41 @@ final class StreamDisplayCacheStore {
         try journal.upsert(record)
     }
 
+    // MARK: Favourite / Heart (Heart Slice A — on-device-only display mark, mirrors ViewTime)
+
+    /// Read the persisted per-photo FAVOURITE tri-state for `blobID`: `nil` = no explicit choice (auto), `true`
+    /// = explicitly hearted, `false` = explicitly un-hearted. `nil` on a cache miss / absent field too. NEVER
+    /// shreds and NEVER mutates recency — a pure metadata read, the SAME posture as `viewTime`. ON-DEVICE ONLY:
+    /// it only decodes the already-encrypted sidecar; nothing crosses a server boundary, no receipts, never
+    /// synced.
+    func favourite(_ blobID: BlobID) -> Bool? {
+        (try? journal.loadOne(blobID))?.favourite ?? nil
+    }
+
+    /// Every cached entry's `(blobID, favourite)` where an EXPLICIT choice exists — the heart filter's source of
+    /// truth. Entries with no explicit choice (`favourite == nil`) are absent (the caller treats them as auto).
+    /// ON-DEVICE ONLY.
+    func favourites() -> [BlobID: Bool] {
+        var out: [BlobID: Bool] = [:]
+        for record in (try? loadRecords()) ?? [] {
+            if let fav = record.favourite { out[record.blobID] = fav }
+        }
+        return out
+    }
+
+    /// SET the explicit favourite state for `blobID` — `true` (hearted), `false` (un-hearted), or `nil` (clear
+    /// the explicit choice, back to auto). Re-seals the SAME sidecar in place via the journal (no shred, no
+    /// display-byte change, no version/expiry/recency change) — byte-identical except this field, exactly the
+    /// `addViewTime` re-seal posture. A blob with no cached sidecar yet is SKIPPED (the heart rides the
+    /// display-cache record's lifecycle, like ViewTime, and is crypto-shredded WITH it). ON-DEVICE ONLY: never a
+    /// server write, never synced, never a receipt. Fail-loud on a true I/O/crypto error.
+    func setFavourite(_ blobID: BlobID, _ favourite: Bool?) throws {
+        guard var record = try journal.loadOne(blobID) else { return }
+        guard record.favourite != favourite else { return }
+        record.favourite = favourite
+        try journal.upsert(record)
+    }
+
     // MARK: Write
 
     /// Cache a downsampled display JPEG for `blobID`. Blob FIRST, sidecar LAST (the sidecar is the commit
@@ -415,6 +450,14 @@ struct DisplayCacheRecord: Codable, Equatable {
     /// lifecycle and is crypto-shredded WITH the record on retract / expiry / eviction (deleting the
     /// sidecar drops it). Default 0 so an older sidecar written before this field decodes as never-viewed.
     var viewTime: Double = 0
+    /// FAVOURITE / HEART (Heart Slice A) — the on-device-only per-photo heart TRI-STATE: `nil` = no explicit
+    /// choice (auto: the effective heart falls back to "ViewTime >= keep threshold"), `true` = explicitly
+    /// hearted, `false` = explicitly un-hearted (overrides an auto-full). Same privacy posture as `viewTime`:
+    /// it rides INSIDE the already-encrypted sidecar, is server-invisible BY CONSTRUCTION, is NEVER synced (no
+    /// RPC, no upload, no receipt — "X hearted your photo" is forbidden, exactly as seen/viewTime), is NEVER
+    /// written into a developed photo's EXIF/XMP, shares this record's lifecycle and is crypto-shredded WITH
+    /// the record. Default `nil` so an older sidecar written before this field decodes as "no explicit choice".
+    var favourite: Bool? = nil
 }
 
 // MARK: - DisplayCacheJournal — one sealed sidecar per cached entry (modelled on PocketJournal / ADR-0008)
