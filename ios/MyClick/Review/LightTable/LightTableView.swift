@@ -96,8 +96,16 @@ struct LightTableView: View {
     ///
     /// `onProgress(done, total)` fires on the main actor after each image is processed (`done` counts 1...N over
     /// `total`), so the table can show an honest "Importing N of M…" affordance while the heavy recognise+obscure
-    /// work runs off the main thread and the photos trickle in one-by-one.
-    var onImport: (_ images: [CGImage], _ onProgress: @escaping @MainActor (_ done: Int, _ total: Int) -> Void) async -> ModeBImporter.Result = { _, _ in .blocked(reason: "Import isn't available here.") }
+    /// work runs off the main thread and the photos trickle in one-by-one. `onTick(ProgressTick)` is the richer
+    /// per-image signal (ADR-0026): same count plus the cumulative FAILED count (for ERROR cells) and a rolling
+    /// time estimate, which the filling-grid progress surface consumes.
+    var onImport: (_ images: [CGImage],
+                   _ onProgress: @escaping @MainActor (_ done: Int, _ total: Int) -> Void,
+                   _ onTick: @escaping @MainActor (_ tick: ModeBImporter.ProgressTick) -> Void) async -> ModeBImporter.Result = { _, _, _ in .blocked(reason: "Import isn't available here.") }
+    /// MODE B — request the in-flight import stop (ADR-0026, item #19): finish-current-then-stop. The host wires
+    /// this to `ViewfinderModel.cancelImport()`; the Cancel control on the progress surface calls it. A no-op for
+    /// non-host callers (previews / rigs).
+    var onCancelImport: () -> Void = {}
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -223,11 +231,16 @@ struct LightTableView: View {
     /// A blocking reason from the gate (off-premises / no capture Click / signed out / table not ready), shown in
     /// an alert. nil at rest.
     @State private var importBlockedReason: String?
-    /// Live import progress `(done, total)` while a batch is being recognised + obscured off the main thread,
-    /// or nil at rest. Drives the "Importing N of M…" affordance (a spinner + count); set as each image is
-    /// processed and cleared when the import finishes. The photos themselves trickle onto the strip in place
-    /// as they're sealed (the importer appends each one on the main actor), so this is purely the count cue.
-    @State private var importProgress: (done: Int, total: Int)?
+    /// Live import progress while a batch is being recognised + obscured off the main thread, or nil at rest.
+    /// Drives the attended-import progress surface (ADR-0026, item #19): a count, a Cancel control, a rolling
+    /// "about N min left" estimate, and the cumulative FAILED count so failures read as ERROR cells. Set as each
+    /// image is processed and cleared when the import finishes. The photos themselves trickle onto the strip in
+    /// place as they're sealed (the importer appends each one on the main actor) — the grid IS the canonical
+    /// progress; this surface is the count/cancel/ETA chrome over it.
+    @State private var importProgress: ModeBImporter.ProgressTick?
+    /// True once the user has tapped Cancel on an in-flight import (ADR-0026): finish-current-then-stop is in
+    /// motion, so the label switches to "Stopping…" and the Cancel control disables. Cleared when the run ends.
+    @State private var importCancelling = false
 
     /// The two import sources, `Identifiable` so it keys the `.sheet(item:)`.
     private enum ImportSource: String, Identifiable {
@@ -1120,7 +1133,7 @@ struct LightTableView: View {
                 // MODE B — while a batch imports, the "Importing N of M…" spinner; otherwise the post-import banner.
                 // They share the top slot and never co-exist (the banner only shows after progress clears).
                 if let progress = importProgress {
-                    importProgressView(done: progress.done, total: progress.total)
+                    importProgressView(progress)
                 } else if let banner = importBanner {
                     importBannerView(banner)
                 }
@@ -1645,35 +1658,87 @@ struct LightTableView: View {
         .transition(.move(edge: .top).combined(with: .opacity))
     }
 
-    /// MODE B — the in-flight import affordance: a spinner + "Importing N of M…" while a batch is recognised +
-    /// obscured off the main thread. Same frosted chrome as the import banner so the table's notices read as one
-    /// surface, but with a `ProgressView` spinner and NO auto-clear (it clears when the import finishes). Drives
-    /// `importProgress` (nil at rest). Monochrome / single-accent — a white spinner + grey (frosted-surface) label,
-    /// no colour-coding.
-    private func importProgressView(done: Int, total: Int) -> some View {
+    /// MODE B — the in-flight ATTENDED import affordance (ADR-0026, item #19). The Light Table's filling grid is
+    /// the canonical progress surface — each photo lands as its obscured thumbnail the instant it is sealed — so
+    /// this overlay is the count/cancel/ETA chrome over it: a spinner + "Importing N of M…", a rolling "about N
+    /// min left", a count of any ERROR cells (failed photos, never a silent skip), and a Cancel control that
+    /// finishes the current photo then stops. Same frosted chrome as the import banner so the table's notices read
+    /// as one surface; NO auto-clear (it clears when the import finishes). Monochrome / single-accent — a white
+    /// spinner + grey labels, no colour-coding.
+    private func importProgressView(_ progress: ModeBImporter.ProgressTick) -> some View {
         VStack {
-            HStack(spacing: 10) {
-                ProgressView()
-                    .progressViewStyle(.circular)
-                    .tint(.white)
-                // Until the first image finishes (the gate / roster-resolve phase, done == 0) show a neutral
-                // "Preparing…"; switch to the honest "Importing N of M…" once underway. Avoids flashing a bogus
-                // "Importing 1 of N…" during a resolve that ends up blocked.
-                Text(done == 0 ? "Preparing…" : "Importing \(done) of \(total)…")
-                    .font(.subheadline.weight(.medium))
-                    // Grey, not white: frosted `.ultraThinMaterial` surface — grey-on-frosted / white-on-solid.
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
+            VStack(spacing: 8) {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(.white)
+                    // Until the first image finishes (the gate / roster-resolve phase, done == 0) show a neutral
+                    // "Preparing…"; switch to the honest "Importing N of M…" once underway. While a cancel is in
+                    // motion, "Stopping…" — the current photo finishes, then the run stops.
+                    Text(importCancelling ? "Stopping…"
+                         : progress.done == 0 ? "Preparing…"
+                         : "Importing \(progress.done) of \(progress.total)…")
+                        .font(.subheadline.weight(.medium))
+                        // Grey, not white: frosted `.ultraThinMaterial` surface — grey-on-frosted / white-on-solid.
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                // The rolling time estimate + any error-cell tally, shown only once they are meaningful. The ETA
+                // degrades gracefully — absent for the first one or two images / high variance (the importer
+                // returns nil then), so we simply don't draw the line rather than show a bogus number.
+                if let detail = importDetailLine(progress) {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                // CANCEL — finish-current-then-stop. Disables itself the instant it is tapped (the run is already
+                // winding down) so it can't be double-fired.
+                Button {
+                    Haptics.tap()
+                    importCancelling = true
+                    onCancelImport()
+                } label: {
+                    Text("Cancel")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 16).padding(.vertical, 6)
+                        .overlay(Capsule().stroke(.secondary.opacity(0.9), lineWidth: 1.5))
+                }
+                .buttonStyle(.plain)
+                .disabled(importCancelling)
+                .opacity(importCancelling ? 0.5 : 1)
+                .accessibilityIdentifier("lighttable.import.cancel")
             }
             .padding(.horizontal, 18).padding(.vertical, 12)
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .padding(.horizontal, 24)
             .padding(.top, 60)
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("lighttable.import.progress")
             Spacer()
         }
         .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    /// The secondary progress line under the count: the rolling time estimate and/or the error-cell tally, joined
+    /// with a middle dot. Returns nil when neither is meaningful yet (no honest ETA AND no failures), so the
+    /// progress card stays compact early on. The ETA is rounded UP to whole minutes above a minute, else seconds,
+    /// so "about 3 min left" reads plainly rather than as a false-precision countdown.
+    private func importDetailLine(_ progress: ModeBImporter.ProgressTick) -> String? {
+        var parts: [String] = []
+        if let eta = progress.etaSeconds, eta.isFinite, eta >= 1 {
+            if eta >= 60 {
+                let mins = Int((eta / 60).rounded(.up))
+                parts.append("about \(mins) min left")
+            } else {
+                parts.append("about \(Int(eta.rounded(.up)))s left")
+            }
+        }
+        if progress.failed > 0 {
+            parts.append("\(progress.failed) couldn't be processed")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "  ·  ")
     }
 
     // MARK: the plate (static at rest; render hidden while its own strips shred)
@@ -3199,19 +3264,29 @@ struct LightTableView: View {
         guard !images.isEmpty else { return }
         // Seed the progress affordance immediately so the spinner + "Importing 1 of M…" shows the instant the
         // batch starts (before the first off-main image finishes), then advances per image and clears at the end.
-        importProgress = (done: 0, total: images.count)
+        importProgress = ModeBImporter.ProgressTick(done: 0, total: images.count, failed: 0, etaSeconds: nil)
+        importCancelling = false
         Task {
-            let result = await onImport(images) { done, total in
-                // Fired on the main actor by the importer after each image; drive the count cue.
-                importProgress = (done: done, total: total)
-            }
+            let result = await onImport(images, { _, _ in
+                // The legacy count callback is unused here — the richer `onTick` below drives the surface.
+            }, { tick in
+                // Fired on the main actor by the importer after each image; drive the count, ETA, and error tally.
+                importProgress = tick
+            })
             // The batch is done — drop the spinner, then surface the honest result (no silent failure).
             importProgress = nil
+            importCancelling = false
             switch result {
             case .blocked(let reason):
                 importBlockedReason = reason
             case .imported(let count, let banner):
                 importBanner = banner ?? "Imported \(count) photo\(count == 1 ? "" : "s")."
+            case .cancelled(let count, let failed):
+                // A cancel is not an error — say plainly what was kept (everything sealed stays). Mention the
+                // error cells if any, so a partial batch reads honestly.
+                var note = "Stopped — kept \(count) photo\(count == 1 ? "" : "s")."
+                if failed > 0 { note += " \(failed) couldn't be processed." }
+                importBanner = note
             }
         }
     }

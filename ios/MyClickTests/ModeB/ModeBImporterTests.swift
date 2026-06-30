@@ -129,6 +129,56 @@ final class ModeBImporterTests: XCTestCase {
         XCTAssertEqual(records[0].clickRefs, [a.clickID])
     }
 
+    func test_cancel_finishesCurrentThenStops_keepsWhatWasSealed() async throws {
+        // ADR-0026 (item #19): cancel is finish-current-then-stop. Cancelling the surrounding task before the run
+        // starts still seals the FIRST image (the in-flight photo finishes), then bails — and everything sealed
+        // STAYS (non-destructive). Result is `.cancelled` with the kept count.
+        let (importer, s, session) = try makeImporter(.ready(contributing: []),
+                                                      roster: [EnrolledPerson(id: UUID(), name: "Sam", captures: [])])
+        let task = Task { await importer.importImages([img(), img(), img()]) }
+        task.cancel()
+        let result = await task.value
+        guard case let .cancelled(count, failed) = result else { return XCTFail("expected cancelled") }
+        XCTAssertEqual(count, 1)                 // the in-flight photo finished
+        XCTAssertEqual(failed, 0)
+        XCTAssertEqual(try s.loadAll().count, 1) // and it STAYS sealed in the pocket (non-destructive)
+        XCTAssertEqual(session.negativeFrames.count, 1)
+    }
+
+    func test_tick_reportsFailedCount_andEventuallyAnETA() async throws {
+        // The richer tick carries the cumulative FAILED count (for ERROR cells) and a rolling ETA once it has
+        // enough samples. A failing obscurer fails every photo closed, so `failed` climbs 1,2,3,4.
+        let s = try store()
+        let session = LightTableSession(store: s)
+        let snap = BackendRosterProvider.RosterSnapshot(roster: [EnrolledPerson(id: UUID(), name: "Sam", captures: [])],
+                                                        outcome: .ready(contributing: []))
+        let importer = ModeBImporter(context: FixedContext(snap: snap),
+                                     recognizer: OneFaceRecognizer(), obscurer: FailingObscurer(),
+                                     store: s, session: session)
+        var ticks: [ModeBImporter.ProgressTick] = []
+        _ = await importer.importImages([img(), img(), img(), img()], onProgress: { _, _ in }) { tick in
+            ticks.append(tick)
+        }
+        XCTAssertEqual(ticks.map(\.failed), [1, 2, 3, 4])         // every failure counted, none silently skipped
+        XCTAssertEqual(ticks.last?.done, 4)
+        // The first tick has too few samples to project an honest time (nil); a later one, with the final image
+        // done, has no remaining work so its ETA is also nil — the count is what matters for the failed-cell test.
+        XCTAssertNil(ticks.first?.etaSeconds)
+    }
+
+    func test_rollingETA_degradesEarly_thenProjects() {
+        var eta = RollingETA()
+        XCTAssertNil(eta.secondsRemaining(remaining: 10))   // no samples
+        eta.record(0.5)
+        XCTAssertNil(eta.secondsRemaining(remaining: 10))   // one sample — still too noisy
+        eta.record(0.5)
+        // Two steady samples -> an honest projection (~0.5s x remaining).
+        let est = eta.secondsRemaining(remaining: 10)
+        XCTAssertNotNil(est)
+        XCTAssertEqual(est ?? 0, 5.0, accuracy: 0.001)
+        XCTAssertNil(eta.secondsRemaining(remaining: 0))    // nothing left -> nil
+    }
+
     func test_renderFailure_failsClosed_sealsNothing() async throws {
         let s = try store()
         let session = LightTableSession(store: s)
