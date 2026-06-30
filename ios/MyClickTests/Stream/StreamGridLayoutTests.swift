@@ -104,10 +104,12 @@ final class StreamGridLayoutTests: XCTestCase {
         XCTAssertGreaterThan(second?.frame.minY ?? 0, first?.frame.minY ?? 0, "rows stack downward")
     }
 
-    /// Zoomed (rungPosition >= 1) the cell EDGE + the COLUMN count come straight from `StreamLayoutEstimate` off
-    /// the same `rungPosition` the spine reads — so a laid-out thumb is exactly `cellSize(forRungPosition:...)`
-    /// square and the row wraps at `columns(...)`. This is the 1:1 spine ⇄ grid contract (desyncing reintroduces
-    /// the clip bugs).
+    /// JUSTIFIED near-square grid (build-1060+): the >=3-column zone packs `K = round(continuousColumns)` columns
+    /// whose WIDTH row-fills the content (a justified grid, no right gutter) and whose HEIGHT is the continuous
+    /// `cellSize` size ramp the spine reads. The thumbs are near-square (width within ~10% of height), the row
+    /// wraps at `K`, the rightmost cell flushes to the content edge, and nothing overflows. (This replaces the old
+    /// `edge == cellSize` square assertion: see the report — a continuous column count with EXACT-square cells is
+    /// geometrically impossible without overlap, so the square zone is the overlap-free justified approximation.)
     func test_layout_gridZone_cellSizeAndColumnsMatchEstimate() {
         let pos: CGFloat = 3   // a mid-ladder rung (5m) — a real contact-sheet grid
         let count = 12
@@ -116,41 +118,52 @@ final class StreamGridLayoutTests: XCTestCase {
 
         XCTAssertFalse(layout.isFeedZone, "rungPosition 3 is the zoomed grid zone")
         let feedWidth = width - StreamView.contentHPadding * 2
-        let expectedEdge = StreamLayoutEstimate.cellSize(forRungPosition: pos, feedWidth: feedWidth)
-        let expectedCols = StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: pos)
+        let spacing = StreamLayoutEstimate.cellSpacing
+        // The grid packs `K = round(continuousColumns)` columns (the midpoint-flip column count).
+        let c = StreamLayoutEstimate.continuousColumns(feedWidth: feedWidth, rungPosition: pos)
+        let k = max(3, Int(c.rounded()))
+        let expectedW = (feedWidth - CGFloat(k - 1) * spacing) / CGFloat(k)
+        let expectedH = StreamLayoutEstimate.cellSize(forRungPosition: pos, feedWidth: feedWidth)
 
-        // Every thumb is the estimate's square edge.
         let a0 = layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))
-        XCTAssertEqual(a0?.frame.width ?? 0, expectedEdge, accuracy: 0.5, "thumb edge == estimate cell size")
-        XCTAssertEqual(a0?.frame.height ?? 0, expectedEdge, accuracy: 0.5, "thumb is square")
+        XCTAssertEqual(a0?.frame.width ?? 0, expectedW, accuracy: 0.5, "cell width row-fills across K columns")
+        XCTAssertEqual(a0?.frame.height ?? 0, expectedH, accuracy: 0.5, "cell height is the continuous size ramp")
+        // Near-square: width within 10% of height (the justified band's aspect tolerance).
+        let aspect = (a0?.frame.width ?? 1) / (a0?.frame.height ?? 1)
+        XCTAssertGreaterThan(aspect, 0.9, "thumb is near-square (not too tall)")
+        XCTAssertLessThan(aspect, 1.1, "thumb is near-square (not too wide)")
 
-        // The row wraps at `columns`: item `expectedCols` is on the next ROW (same x as item 0, greater y).
-        if count > expectedCols {
-            let firstOfNextRow = layout.layoutAttributesForItem(at: IndexPath(item: expectedCols, section: 0))
+        // The row wraps at `K`: item `K` is on the next ROW (same x as item 0, greater y).
+        if count > k {
+            let firstOfNextRow = layout.layoutAttributesForItem(at: IndexPath(item: k, section: 0))
             XCTAssertEqual(firstOfNextRow?.frame.minX ?? -1, a0?.frame.minX ?? -2, accuracy: 0.5,
                            "the wrap lands the first cell of row 2 back at column 0's x")
             XCTAssertGreaterThan(firstOfNextRow?.frame.minY ?? 0, a0?.frame.minY ?? 0,
                                  "the wrap pushes row 2 below row 1")
-            // The last cell of row 1 (item cols-1) shares row 1's y with item 0.
-            let lastOfFirstRow = layout.layoutAttributesForItem(at: IndexPath(item: expectedCols - 1, section: 0))
+            // The last cell of row 1 (item K-1) shares row 1's y with item 0 AND flushes to the content edge.
+            let lastOfFirstRow = layout.layoutAttributesForItem(at: IndexPath(item: k - 1, section: 0))
             XCTAssertEqual(lastOfFirstRow?.frame.minY ?? -1, a0?.frame.minY ?? -2, accuracy: 0.5,
                            "the last cell of row 1 is still on row 1")
+            XCTAssertEqual(lastOfFirstRow?.frame.maxX ?? 0, StreamView.contentHPadding + feedWidth, accuracy: 0.5,
+                           "the rightmost cell flushes to the content edge (justified, no gutter, no overflow)")
         }
     }
 
     /// Coarsening the rung SHRINKS the thumb and fits MORE columns — the monotonic ramp the estimate defines,
-    /// observed through the laid-out frames (the buttery density transition the pinch rides).
+    /// observed through the laid-out frames (the buttery density transition the pinch rides). The cell HEIGHT is
+    /// the continuous `cellSize` size ramp (the perceived size, byte-identical to the ramp endpoints 76 / 48); the
+    /// WIDTH row-fills the justified grid, so the height is the right axis to read the size ramp off.
     func test_layout_coarserRung_shrinksCellAndAddsColumns() {
         let width: CGFloat = 390
         let feedWidth = width - StreamView.contentHPadding * 2
 
-        func edge(at pos: CGFloat) -> CGFloat {
+        func cellHeight(at pos: CGFloat) -> CGFloat {
             let layout = preparedLayout(rungPosition: pos, sectionCounts: [20], width: width)
-            return layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))?.frame.width ?? 0
+            return layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))?.frame.height ?? 0
         }
 
-        let fine = edge(at: 1)                                     // ~76pt
-        let coarse = edge(at: CGFloat(BucketLadder.count - 1))     // ~48pt floor
+        let fine = cellHeight(at: 1)                                     // ~76pt (the ramp's fine end)
+        let coarse = cellHeight(at: CGFloat(BucketLadder.count - 1))     // ~48pt floor
         XCTAssertGreaterThan(fine, coarse, "a coarser rung shrinks the thumb")
         XCTAssertEqual(fine, StreamLayoutEstimate.cell, accuracy: 0.5)
         XCTAssertEqual(coarse, StreamLayoutEstimate.minCell, accuracy: 0.5)
@@ -370,9 +383,10 @@ final class StreamGridLayoutTests: XCTestCase {
         }
     }
 
-    /// THE >=3-column SQUARE grid is UNCHANGED by the aspect provider: even with portrait/landscape aspects
-    /// recorded, every thumb stays a uniform 1:1 square at >=3 columns (the threshold: relax ONLY at <=2). This
-    /// pins the shipped contact-sheet behaviour.
+    /// THE >=3-column grid IGNORES the aspect provider: even with portrait/landscape aspects recorded, every thumb
+    /// stays a UNIFORM near-square tile at >=3 columns (the threshold: relax to true-aspect masonry ONLY at <=2).
+    /// The cells are the justified width × the size-ramp height, identical for every item regardless of its
+    /// recorded aspect — pinning that the square zone never consults the aspect provider.
     func test_3UpOrTighter_staysUniformSquare_ignoringAspect() {
         let width: CGFloat = 390
         let feedWidth = width - StreamView.contentHPadding * 2
@@ -380,14 +394,18 @@ final class StreamGridLayoutTests: XCTestCase {
         let pos = CGFloat(BucketLadder.count - 1)
         XCTAssertGreaterThanOrEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: pos), 3,
                                     "the coarsest rung is a >=3-column grid")
-        let expectedEdge = StreamLayoutEstimate.cellSize(forRungPosition: pos, feedWidth: feedWidth)
+        let spacing = StreamLayoutEstimate.cellSpacing
+        let k = max(3, Int(StreamLayoutEstimate.continuousColumns(feedWidth: feedWidth, rungPosition: pos).rounded()))
+        let expectedW = (feedWidth - CGFloat(k - 1) * spacing) / CGFloat(k)
+        let expectedH = StreamLayoutEstimate.cellSize(forRungPosition: pos, feedWidth: feedWidth)
         let layout = preparedAspectLayout(rungPosition: pos, count: 6, feedZone: false,
                                           aspects: [0: 0.5, 1: 1.8, 2: 0.6], width: width)
         for item in 0..<6 {
             let a = layout.layoutAttributesForItem(at: IndexPath(item: item, section: 0))
-            XCTAssertEqual(a?.frame.width ?? 0, expectedEdge, accuracy: 0.5, "thumb \(item) stays square edge")
-            XCTAssertEqual(a?.frame.height ?? 0, expectedEdge, accuracy: 0.5,
-                           "thumb \(item) stays a 1:1 square at >=3 columns despite a recorded aspect")
+            XCTAssertEqual(a?.frame.width ?? 0, expectedW, accuracy: 0.5,
+                           "thumb \(item) stays the uniform justified width despite a recorded aspect")
+            XCTAssertEqual(a?.frame.height ?? 0, expectedH, accuracy: 0.5,
+                           "thumb \(item) stays the uniform ramp height at >=3 columns despite a recorded aspect")
         }
     }
 

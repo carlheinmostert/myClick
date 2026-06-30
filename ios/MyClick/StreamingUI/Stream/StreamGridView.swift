@@ -572,20 +572,16 @@ struct StreamGridView: UIViewRepresentable {
         /// `applyPinch` receives the same per-tick factor it expects. Reset to 1 on .began / .ended.
         private var lastPinchScale: CGFloat = 1
 
-        /// The grid COLUMN COUNT the layout last reflowed at — the smoothness fix for the truly-continuous zoom
-        /// (2026-06-30). Within a single column count a pinch tick just grows / shrinks the cells continuously (a
-        /// plain `invalidateLayout()`, already smooth). But when a tick CROSSES a column boundary (3-across →
-        /// 4-across, a cell added / removed per row), a bare `invalidateLayout()` SNAPS every cell to its new
-        /// column instantly — the hard step Carl saw. So we detect the crossing (the column count moved) and drive
-        /// that one invalidation INSIDE a short `UIView` animation (`animateColumnReflow`), so the cells GLIDE to
-        /// their new columns instead of jumping. `nil` until the first layout sync; `.began` reseeds it.
-        private var lastReflowColumnCount: Int?
-
-        /// TEST HOOK — counts how many column-boundary crossings were driven through the ANIMATED reflow path (vs a
-        /// plain same-column-count invalidate). A unit test pinches across a boundary and asserts this incremented,
-        /// proving the crossing took the animated branch (the glide), while a within-band tick did not. The
-        /// animation FEEL is device-only; this only proves the PATH. Production never reads it.
-        private(set) var animatedColumnReflowCount: Int = 0
+        /// FOCAL-POINT ANCHOR (build-1060+ continuous-column zoom). As the columns re-wrap under a pinch the photo
+        /// under the user's fingers must NOT drift. On `.began` we capture the item nearest the pinch centroid and
+        /// its on-screen Y (its `frame.midY - contentOffset.y`); on every tick after the layout re-computes we set
+        /// `contentOffset.y` so that the SAME item's new `frame.midY` lands back at that on-screen Y (clamped to
+        /// the valid content bounds). This pins the focal cell in place across a column crossing — the classic
+        /// re-wrap drift trap. `nil` between gestures (no anchoring outside a live pinch).
+        private var focalAnchorIndexPath: IndexPath?
+        /// The on-screen Y (in the collection view's bounds space) the focal anchor cell's `midY` must hold for the
+        /// life of the gesture — sampled once from the pinch centroid on `.began`. `nil` between gestures.
+        private var focalAnchorScreenY: CGFloat?
 
         /// The zone this pinch gesture STARTED in — sampled ONCE on `.began` and held for the gesture's life, so a
         /// gesture can't grant itself crossing permission mid-flight (the guarded gate, founder choice (a)). A
@@ -636,9 +632,10 @@ struct StreamGridView: UIViewRepresentable {
                 firedBoundaryHaptic = false
                 crossedToFocusThisGesture = false
                 didEnterFocusViaPinch = false
-                // Seed the column-reflow tracker at the gesture's STARTING column count so the FIRST boundary this
-                // pinch crosses is detected (and animated), not silently absorbed.
-                lastReflowColumnCount = currentColumnCount()
+                // Capture the FOCAL ANCHOR — the cell under the pinch centroid + its on-screen Y — so the columns
+                // can re-wrap under the fingers without the focal photo drifting (set every tick after the layout
+                // re-computes, in `applyFocalAnchor`).
+                captureFocalAnchor(recognizer: recognizer)
             case .changed:
                 let raw = recognizer.scale
                 let factor = lastPinchScale > 0 ? raw / lastPinchScale : 1
@@ -649,7 +646,8 @@ struct StreamGridView: UIViewRepresentable {
                 pinchStartZone = nil
                 firedBoundaryHaptic = false
                 crossedToFocusThisGesture = false
-                lastReflowColumnCount = nil   // a fresh gesture reseeds from its starting column count on `.began`
+                focalAnchorIndexPath = nil    // no anchoring outside a live pinch — a fresh gesture re-captures
+                focalAnchorScreenY = nil
                 settleZoom()
             default:
                 break
@@ -674,11 +672,11 @@ struct StreamGridView: UIViewRepresentable {
                 let beforeFeed = model.isFeedLevel
                 model.applyPinch(factor: factor)
                 gridLayout?.rungPosition = model.visibleRungPosition
-                // SMOOTH COLUMN-COUNT TRANSITIONS (truly-continuous zoom, 2026-06-30). Within one column count the
-                // invalidate is a plain reflow (the cells just grow / shrink — already smooth). On the tick that
-                // CROSSES a column boundary, route the invalidation through a short `UIView` animation so the cells
-                // GLIDE to their new columns rather than snapping (the last-mile glide). `reflowLayoutForZoomTick`
-                // picks the animated branch only on a crossing, so a normal tick stays animation-free + cheap.
+                // CONTINUOUS COLUMN-COUNT REFLOW (build-1060+). The >=3-column grid sizes cells off the continuous
+                // `cellSize` ramp + a `round(continuousColumns)` justified column count, so a bare `invalidateLayout()`
+                // IS the smooth reflow — the cells shrink/grow continuously and the column count flips at the
+                // midpoint. The reflow then re-pins the focal anchor so the photo under the fingers doesn't drift as
+                // the columns re-pack.
                 reflowLayoutForZoomTick()
                 // A Feed<->zoomed crossing changes the SECTION shape (one section ⇄ bucket sections), so the
                 // snapshot must rebuild, not just the layout. Mid-gesture so the re-grain happens under the
@@ -723,34 +721,58 @@ struct StreamGridView: UIViewRepresentable {
                                                        rungPosition: model.visibleRungPosition))
         }
 
-        /// Reflow the layout for ONE continuous-zoom tick, animating ONLY a column-count crossing (the smoothness
-        /// fix). Within the same column count the cells merely grow / shrink, so a bare `invalidateLayout()` is
-        /// already smooth and we take it (cheap, no animation overhead per tick). When the column count MOVED since
-        /// the last reflow (3-across ⇄ 4-across — a cell added / removed per row), the bare invalidate would SNAP
-        /// every cell to its new column; instead we drive that one invalidation inside a short `UIView` animation +
-        /// `layoutIfNeeded()` so the realised cells GLIDE to their new frames. The animation is tuned short + ease-
-        /// out so under a continuous pinch successive crossings blend into one fluid reflow rather than reading as
-        /// discrete steps. Updates `lastReflowColumnCount` so the next tick compares against where we just landed.
+        /// Reflow the layout for ONE continuous-zoom tick. The >=3-column grid sizes its cells off the continuous
+        /// `cellSize` ramp + a `round(continuousColumns)` justified column count, so a bare `invalidateLayout()` IS
+        /// the smooth reflow — the cells shrink/grow continuously and the column count flips at the perceptually-best
+        /// midpoint. (The prior build-1060 attempt wrapped a column crossing in a 0.22s `UIView.animate`; that was
+        /// clobbered by the per-tick invalidate and is gone.) We then FORCE the layout to recompute (`layoutIfNeeded`)
+        /// and re-pin the focal anchor so the photo under the fingers doesn't drift as the columns re-pack — the
+        /// `layoutIfNeeded` is required because `invalidateLayout` recomputes lazily, so without it the anchor would
+        /// read STALE pre-invalidate frames and over/under-correct the offset.
         private func reflowLayoutForZoomTick() {
             guard let layout = gridLayout, let cv = collectionView else { return }
-            let nowColumns = currentColumnCount()
-            let crossed = lastReflowColumnCount.map { $0 != nowColumns } ?? false
-            lastReflowColumnCount = nowColumns
-            guard crossed else {
-                // Same column count — a pure grow / shrink. A plain invalidate is already smooth; no animation.
-                layout.invalidateLayout()
+            layout.invalidateLayout()
+            cv.layoutIfNeeded()   // force `prepare()` so the focal anchor reads the FRESH frames, not stale ones
+            applyFocalAnchor()
+        }
+
+        /// Capture the FOCAL ANCHOR at the START of a pinch — the cell nearest the pinch centroid and the on-screen
+        /// Y its `midY` currently sits at. Held for the gesture so every reflow tick can pin that cell in place
+        /// (`applyFocalAnchor`). A centroid that lands in a gap (no cell) clears the anchor, so we simply don't
+        /// anchor that gesture (the reflow still runs, just without the pin). Only meaningful in the grid zone — at
+        /// the Feed floor the column count is 1 and there is nothing to re-wrap.
+        private func captureFocalAnchor(recognizer: UIPinchGestureRecognizer) {
+            guard let cv = collectionView else { focalAnchorIndexPath = nil; focalAnchorScreenY = nil; return }
+            let centroid = recognizer.location(in: cv)   // the two-touch centroid in the cv's content space
+            guard let indexPath = cv.indexPathForItem(at: centroid),
+                  let attrs = cv.collectionViewLayout.layoutAttributesForItem(at: indexPath) else {
+                focalAnchorIndexPath = nil
+                focalAnchorScreenY = nil
                 return
             }
-            // A column boundary was crossed this tick — GLIDE the cells to their new columns. Driving the
-            // invalidation + `layoutIfNeeded()` inside a `UIView` animation animates the cell-frame changes the new
-            // attributes produce (UICollectionView animates its realised cells' frame changes when laid out inside
-            // an animation block), so 3-across → 4-across reads as a reflow, not a step.
-            animatedColumnReflowCount += 1
-            UIView.animate(withDuration: 0.22, delay: 0,
-                           options: [.curveEaseOut, .beginFromCurrentState, .allowUserInteraction]) {
-                layout.invalidateLayout()
-                cv.layoutIfNeeded()
-            }
+            focalAnchorIndexPath = indexPath
+            // On-screen Y = the cell's content-space midY minus the current scroll offset. Holding this constant
+            // across the gesture is what keeps the focal photo under the fingers as the columns re-wrap.
+            focalAnchorScreenY = attrs.frame.midY - cv.contentOffset.y
+        }
+
+        /// Re-pin the focal anchor after a reflow: set `contentOffset.y` so the anchor cell's NEW `frame.midY`
+        /// lands back at the on-screen Y captured on `.began`, clamped to the valid content bounds. A no-op when no
+        /// anchor is held (no live pinch, or the centroid was in a gap) or the anchor cell no longer has an
+        /// attribute (it left the laid-out set). The IndexPath is stable in-zone (a pure pinch doesn't re-grain the
+        /// gap-based sections), so the same cell is re-found every tick.
+        private func applyFocalAnchor() {
+            guard let cv = collectionView,
+                  let indexPath = focalAnchorIndexPath,
+                  let screenY = focalAnchorScreenY,
+                  let attrs = cv.collectionViewLayout.layoutAttributesForItem(at: indexPath) else { return }
+            let targetOffsetY = attrs.frame.midY - screenY
+            // Clamp into the scrollable range so re-pinning can never over-scroll past either end.
+            let minY = -cv.adjustedContentInset.top
+            let maxY = max(minY, cv.contentSize.height - cv.bounds.height + cv.adjustedContentInset.bottom)
+            let clamped = min(maxY, max(minY, targetOffsetY))
+            guard abs(clamped - cv.contentOffset.y) > 0.01 else { return }
+            cv.setContentOffset(CGPoint(x: cv.contentOffset.x, y: clamped), animated: false)
         }
 
         /// PURE pinch-gate routing (unit-tested): select mode forces `.stream` (the locked column ramp, never a

@@ -106,10 +106,30 @@ enum StreamLayoutEstimate {
     /// Feed floor (so at the very bottom the column count is exactly 1 = Feed). A non-positive width falls back
     /// to 1 column (degenerate, but never a divide-by-zero or 0 columns).
     static func columns(feedWidth: CGFloat, rungPosition pos: CGFloat) -> Int {
-        guard feedWidth > 0 else { return 1 }
+        // The integer column count is the FLOOR of the continuous column count (below) — kept defined as that
+        // floor so the spine + every other reader of `columns(...)` stays byte-identical 1:1 with the
+        // un-floored value the interpolated square layout rides.
+        max(1, Int(continuousColumns(feedWidth: feedWidth, rungPosition: pos).rounded(.down)))
+    }
+
+    /// The UN-FLOORED column count — the smooth fractional number of columns the eager grid WOULD fit across
+    /// `feedWidth` at a continuous `rungPosition`, before the floor that the integer `columns(...)` applies. This
+    /// drives the square grid zone's column-count selection (the build-1060+ smoothness fix): the >=3-column
+    /// justified layout packs `round(continuousColumns)` columns, so the column count flips at the perceptually-best
+    /// MIDPOINT (`c = K.5`, natural hysteresis) instead of at the hard floor the shipped grid used — and the
+    /// fractional value also keeps the spine's per-mark height estimate and the focal-anchor target continuous as
+    /// the count approaches a boundary.
+    ///
+    /// IDENTICAL DENOMINATOR TO `columns(...)`: `(feedWidth + cellSpacing) / (cellSize(forRungPosition:feedWidth:)
+    /// + cellSpacing)`, so `columns(...) == floor(continuousColumns(...))` exactly (the integer version is defined
+    /// as that floor — the spine + every other reader of `columns(...)` is byte-identical to before). Clamped
+    /// `>= 1.0` so the Feed-floor / degenerate end is never below one column. A non-positive `feedWidth`
+    /// (pre-layout) returns `1.0` (one column, never a divide-by-zero).
+    static func continuousColumns(feedWidth: CGFloat, rungPosition pos: CGFloat) -> Double {
+        guard feedWidth > 0 else { return 1.0 }
         let c = cellSize(forRungPosition: pos, feedWidth: feedWidth)
-        let n = Int(((feedWidth + cellSpacing) / (c + cellSpacing)).rounded(.down))
-        return max(1, n)
+        let raw = Double((feedWidth + cellSpacing) / (c + cellSpacing))
+        return max(1.0, raw)
     }
 
     /// The DISCRETE column wrapper — evaluated at an integer rung position. Kept so the discrete callers + the

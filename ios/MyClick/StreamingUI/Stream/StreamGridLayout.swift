@@ -213,35 +213,77 @@ final class StreamGridLayout: UICollectionViewLayout {
     ///
     /// THE 2-UP THRESHOLD (Carl-approved, true-aspect crop-relax): the column count comes STRAIGHT from
     /// `StreamLayoutEstimate.columns(...)` off `rungPosition` (the spine's source of truth, unchanged). When that
-    /// is >=3 (3-up and tighter) every thumb is a UNIFORM 1:1 SQUARE — the exact shipped behaviour, byte-for-byte
-    /// (`prepareSquareGridZone`). When it is <=2 (the 2-up zone) the crop RELAXES: a 2-COLUMN MASONRY where each
-    /// cell is `colWidth x (colWidth / aspect)` — the photo's real shape — placed into the currently SHORTER
-    /// column so the two columns grow independently with no overlap (`prepareMasonryGridZone`). A photo whose
-    /// aspect is not yet known falls back to 1:1 and relayouts on its first decrypt.
+    /// is >=3 (3-up and tighter) every thumb is a UNIFORM 1:1 SQUARE laid out as a CONTINUOUS COLUMN-COUNT BLEND
+    /// (`prepareInterpolatedSquareZone`) so the column count no longer steps under a pinch. When it is <=2 (the
+    /// 2-up zone) the crop RELAXES: a 2-COLUMN MASONRY where each cell is `colWidth x (colWidth / aspect)` — the
+    /// photo's real shape — placed into the currently SHORTER column so the two columns grow independently with no
+    /// overlap (`prepareMasonryGridZone`), UNCHANGED. A photo whose aspect is not yet known falls back to 1:1 and
+    /// relayouts on its first decrypt.
     private func prepareGridZone(itemCounts: [Int], feedWidth: CGFloat, hInset: CGFloat, width: CGFloat) {
         let columns = max(1, StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: rungPosition))
         if columns <= 2 {
+            // <=2 columns: the 2-up masonry / 1-up true-aspect path — UNCHANGED, the 2/3 column step intact.
             prepareMasonryGridZone(itemCounts: itemCounts, columns: columns,
                                    feedWidth: feedWidth, hInset: hInset, width: width)
         } else {
-            prepareSquareGridZone(itemCounts: itemCounts, columns: columns,
-                                  feedWidth: feedWidth, hInset: hInset, width: width)
+            // >=3 columns: the SQUARE zone, now laid out as a CONTINUOUS BLEND between the N-column and
+            // (N+1)-column row-filling arrangements (build-1060+ smoothness fix). The column count no longer
+            // STEPS as you pinch — it morphs. The integer `columns` here is `floor(continuousColumns)` == N.
+            prepareInterpolatedSquareZone(itemCounts: itemCounts, feedWidth: feedWidth,
+                                          hInset: hInset, width: width)
         }
     }
 
-    /// The >=3-column SQUARE grid — the shipped uniform-1:1 contact sheet, UNCHANGED. The cell edge comes
-    /// STRAIGHT from `StreamLayoutEstimate` off `rungPosition`, so as the pinch coarsens the cells shrink and
-    /// MORE columns fit, with the spine's per-mark height estimate matching this block 1:1. Header height is the
-    /// estimate's too. (This is the prior `prepareGridZone` body verbatim — the flag-OFF + >=3-up path stays the
-    /// wave's exact geometry.)
-    private func prepareSquareGridZone(itemCounts: [Int], columns: Int, feedWidth: CGFloat,
-                                       hInset: CGFloat, width: CGFloat) {
+    /// The >=3-column near-square JUSTIFIED grid with a CONTINUOUS-WIDTH column ramp (build-1060+ smoothness fix).
+    ///
+    /// WHAT IT FIXES (and the deviation from the first design — see the report): the cell SIZE was already
+    /// continuous under a pinch, but the COLUMN COUNT stepped — at a `floor()` threshold the grid snapped
+    /// 3-across → 4-across and every cell jumped column. The first attempt at a fix LERPED each cell between a
+    /// row-filling N-column grid and an (N+1)-column grid; that produced a genuinely continuous column count but
+    /// OVERLAPPING cells mid-blend (an item that changes ROW between the two arrangements takes a straight-line
+    /// path THROUGH occupied cells). Overlapping opaque tiles is a load-bearing NO in this layout (the overlap-bug
+    /// history + the no-overlap tests), and it was sim-confirmed visibly broken. A continuous column count with
+    /// uniform fixed cells is, in fact, geometrically impossible without either overlap or off-screen overflow.
+    ///
+    /// SO THIS SHIPS THE BEST OVERLAP-FREE realisation: a JUSTIFIED grid whose column count is `round(c)` (the
+    /// nearest integer to the continuous `continuousColumns`, so the count flips at the MIDPOINT `c = K.5` with
+    /// natural hysteresis, not at a hard floor) and whose cells ROW-FILL the content width:
+    ///   - `K = round(c)`, cell WIDTH `cellW = (feedWidth - (K-1)*spacing) / K` — the cells exactly fill the row
+    ///     (a clean justified grid, no ragged right gutter the shipped left-packed ramp grid left);
+    ///   - cell HEIGHT = `StreamLayoutEstimate.cellSize(forRungPosition:feedWidth:)` — the SAME continuous size
+    ///     ramp the spine reads, so the cell SIZE stays continuous across a column change (it does NOT pop). The
+    ///     width steps a little at the `K` boundary but the height (and the perceived size) glides; the resulting
+    ///     aspect stays within ~0.9–1.1 of square through the band, so the contact-sheet reads as square thumbs.
+    ///   - item `i` at `col = i % K`, `row = i / K`, left-to-right, top-to-bottom.
+    /// This is overlap-free + overflow-free BY CONSTRUCTION (a plain integer grid each frame), the column count
+    /// changes at the perceptually-best midpoint, and the cell size is continuous. The residual is that the column
+    /// COUNT still changes discretely at `K.5` (a re-pack of the justified rows) rather than morphing sub-cell —
+    /// that discrete re-pack is geometrically unavoidable without overlap. The FOCAL ANCHOR (in the Coordinator)
+    /// pivots that re-pack around the photo under the fingers so it does not read as a global snap.
+    ///
+    /// CONTINUOUS SCROLL EXTENT: the section grid height uses the SAME continuous height ramp + `round(c)` columns,
+    /// so `collectionViewContentSize` moves smoothly with the pinch (the focal anchor's target stays continuous).
+    ///
+    /// SCOPE: ONLY the >=3-column zone. The <=2-column masonry path and the 2/3 column step are untouched.
+    private func prepareInterpolatedSquareZone(itemCounts: [Int], feedWidth: CGFloat,
+                                               hInset: CGFloat, width: CGFloat) {
         let topInset: CGFloat = 10
-        let cellEdge = StreamLayoutEstimate.cellSize(forRungPosition: rungPosition, feedWidth: feedWidth)
         let spacing = StreamLayoutEstimate.cellSpacing
         let headerH = StreamLayoutEstimate.headerHeight
         let headerGap = StreamLayoutEstimate.headerToGridSpacing
         let sectionGap: CGFloat = 12   // matches the eager LazyVStack's inter-block spacing
+
+        // The continuous column count → the nearest integer column count (midpoint flip at `c = K.5`), clamped to
+        // the >=3 square zone. `K` is what this grid actually packs; `continuousColumns` only decides WHEN it flips.
+        let c = StreamLayoutEstimate.continuousColumns(feedWidth: feedWidth, rungPosition: rungPosition)
+        let k = max(3, Int(c.rounded()))
+        // Cell WIDTH row-fills the content width across `k` columns (justified, no right gutter). Cell HEIGHT is the
+        // SAME continuous size ramp the spine reads, so the size stays continuous across a column change (only the
+        // width steps a little at the boundary; the perceived size — the height — glides). Near-square through the band.
+        let cellW = (feedWidth - CGFloat(k - 1) * spacing) / CGFloat(k)
+        let cellH = StreamLayoutEstimate.cellSize(forRungPosition: rungPosition, feedWidth: feedWidth)
+        let colStride = cellW + spacing
+        let rowStride = cellH + spacing
 
         var y = topInset
         for (section, rawCount) in itemCounts.enumerated() {
@@ -252,25 +294,24 @@ final class StreamGridLayout: UICollectionViewLayout {
                 forSupplementaryViewOfKind: Self.headerKind, with: headerPath)
             header.frame = CGRect(x: hInset, y: y, width: feedWidth, height: headerH)
             headerAttributes[section] = header
-            y += headerH + headerGap
+            let gridTop = y + headerH + headerGap
 
-            // The wrapped grid: `ceil(count / columns)` rows of `cellEdge` square thumbs, `spacing` apart. The
-            // SAME wrap `StreamLayoutEstimate.blockHeight` assumes, so the block measures exactly its estimate.
+            // A plain integer `k`-column grid: row-filling cells, left-to-right, top-to-bottom. No two frames can
+            // overlap and none can exceed the content width (BY CONSTRUCTION) — the no-overlap / no-overflow invariant.
             for item in 0..<count {
-                let row = item / columns
-                let col = item % columns
-                let x = hInset + CGFloat(col) * (cellEdge + spacing)
-                let cellY = y + CGFloat(row) * (cellEdge + spacing)
+                let row = item / k
+                let col = item % k
+                let x = hInset + CGFloat(col) * colStride
+                let cellY = gridTop + CGFloat(row) * rowStride
                 let indexPath = IndexPath(item: item, section: section)
                 let attrs = UICollectionViewLayoutAttributes(forCellWith: indexPath)
-                attrs.frame = CGRect(x: x, y: cellY, width: cellEdge, height: cellEdge)
+                attrs.frame = CGRect(x: x, y: cellY, width: cellW, height: cellH)
                 itemAttributes[indexPath] = attrs
             }
-            let rows = count > 0 ? Int((Double(count) / Double(columns)).rounded(.up)) : 0
-            let gridHeight = rows > 0
-                ? CGFloat(rows) * cellEdge + CGFloat(rows - 1) * spacing
-                : 0
-            y += gridHeight
+
+            let rows = count > 0 ? Int((Double(count) / Double(k)).rounded(.up)) : 0
+            let gridHeight = rows > 0 ? CGFloat(rows) * cellH + CGFloat(rows - 1) * spacing : 0
+            y = gridTop + max(0, gridHeight)
             y += sectionGap
         }
         if !itemCounts.isEmpty { y -= sectionGap }   // no trailing gap after the last section
