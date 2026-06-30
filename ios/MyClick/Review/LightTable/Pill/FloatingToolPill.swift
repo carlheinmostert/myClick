@@ -103,6 +103,13 @@ struct FloatingToolPill: View {
     /// LONG press runs `onToCamera` (straight to the camera from any depth). The `depth` lights the breadcrumb.
     var outHandle: OutHandle? = nil
 
+    /// THE LOUPE'S DISCRETE ZOOM LEVEL (#17) — the rung the photo rests on (fit · medium · max). NON-nil ONLY on
+    /// the loupe surfaces (`.loupeAtFit` / `.loupeZoomed`); nil everywhere else (table / viewfinder / stream),
+    /// where there is no photo zoom. When present the bar draws a SINGLE-ACTIVE three-segment indicator beside
+    /// the out-handle — exactly ONE segment lit — distinct from the multi-fill nav-depth breadcrumb. This is what
+    /// replaces the old "two lit on open" read: the indicator marks one of three zoom rungs, never a depth gauge.
+    var loupeLevel: LoupeZoomLevel? = nil
+
     /// Whether a temporary UNDO chip is shown on the bar right now (part 4) — true while a just-shredded batch
     /// can be taken back, false the instant there is nothing to undo. (Undo covers SHREDS only — develop is the
     /// one-way leak boundary and is never undoable.) The chip wears a dashed ring (the transient member of the
@@ -140,6 +147,9 @@ struct FloatingToolPill: View {
     private let outHandleSize: CGFloat = 34   // the Light Table drill-OUT handle (power at the strip, chevron deeper)
     private let breadcrumbDot: CGFloat = 5    // one depth-breadcrumb dot
     private let breadcrumbGap: CGFloat = 4    // spacing between breadcrumb dots
+    private let zoomSegW: CGFloat = 9         // one zoom-level segment (a short bar; #17 single-active indicator)
+    private let zoomSegH: CGFloat = 3         // a zoom segment's thickness
+    private let zoomSegGap: CGFloat = 3       // spacing between the three zoom segments
     private let undoChipSize: CGFloat = 34    // the temporary undo chip (matches a toggle chip)
 
     // MARK: drag + card state
@@ -179,11 +189,25 @@ struct FloatingToolPill: View {
         return dots * breadcrumbDot + max(0, dots - 1) * breadcrumbGap
     }
 
-    /// The leading NAV cluster's drawn width (part 3): the out-handle chevron + its depth breadcrumb. 0 when no
-    /// cluster is shown, so the bar shrinks back to just its toggles + tool button.
+    /// Whether the SINGLE-ACTIVE zoom indicator (#17) shows right now — only when a loupe level is present (the
+    /// loupe surfaces) AND the out-handle is mounted (the indicator rides the same nav cluster).
+    private var showsZoomIndicator: Bool { showsOutHandle && loupeLevel != nil }
+
+    /// The zoom indicator's drawn width (three segments + their gaps), 0 when it is not shown.
+    private var zoomIndicatorWidth: CGFloat {
+        guard showsZoomIndicator else { return 0 }
+        let segs = CGFloat(LoupeZoomLevel.allCases.count)
+        return segs * zoomSegW + max(0, segs - 1) * zoomSegGap
+    }
+
+    /// The leading NAV cluster's drawn width (part 3): the out-handle chevron + its depth breadcrumb, plus the
+    /// loupe zoom indicator when shown (#17). 0 when no cluster is shown, so the bar shrinks back to just its
+    /// toggles + tool button.
     private var navClusterWidth: CGFloat {
-        if showsOutHandle { return outHandleSize + barSpacing + breadcrumbWidth }
-        return 0
+        guard showsOutHandle else { return 0 }
+        var w = outHandleSize + barSpacing + breadcrumbWidth
+        if showsZoomIndicator { w += barSpacing + zoomIndicatorWidth }
+        return w
     }
 
     /// Whether the bar's LEFT zone (left of the divider) has any content right now: the bar toggle chips OR the
@@ -424,7 +448,12 @@ struct FloatingToolPill: View {
                 // removed in #12 — the Light Table entry + count now live on RingNavShell's right-edge handle.)
                 if showsOutHandle, let h = outHandle {
                     OutHandleView(handle: h, size: outHandleSize, dotSize: breadcrumbDot,
-                                  dotGap: breadcrumbGap, glyphRotation: glyphRotation)
+                                  dotGap: breadcrumbGap, glyphRotation: glyphRotation,
+                                  // The single-active zoom indicator (#17) rides the cluster only on the loupe
+                                  // surfaces, where a level is present; nil elsewhere draws nothing.
+                                  zoomLevel: showsZoomIndicator ? loupeLevel : nil,
+                                  zoomSegSize: CGSize(width: zoomSegW, height: zoomSegH),
+                                  zoomSegGap: zoomSegGap, barSpacing: barSpacing)
                 }
                 toolButton
             }
@@ -635,6 +664,13 @@ private struct OutHandleView: View {
     let dotSize: CGFloat
     let dotGap: CGFloat
     let glyphRotation: Angle
+    /// The loupe's discrete zoom level (#17), or nil to draw no zoom indicator (table / viewfinder / stream).
+    var zoomLevel: LoupeZoomLevel? = nil
+    /// One zoom segment's size + the gap between the three, and the spacing that separates the indicator from
+    /// the depth breadcrumb. Passed in so the indicator matches the bar's width math exactly.
+    var zoomSegSize: CGSize = .zero
+    var zoomSegGap: CGFloat = 0
+    var barSpacing: CGFloat = 0
 
     /// Set true when a LONG-press fires, so the button's tap action (which fires on the SAME touch's release)
     /// is suppressed — a held-then-released touch is ONE gesture (go to camera), never both. Reset on the next
@@ -706,6 +742,24 @@ private struct OutHandleView: View {
             .accessibilityElement()
             .accessibilityLabel("Depth")
             .accessibilityValue("\(handle.depth.rawValue + 1) of \(PillNavDepth.allCases.count)")
+
+            // THE SINGLE-ACTIVE ZOOM INDICATOR (#17) — three short segments (fit · medium · max) with EXACTLY
+            // ONE lit (the active rung). This REPLACES the "two lit on open" read: it is NOT a depth gauge (which
+            // fills up to the current rung) — it marks one of three discrete zoom levels and nothing else. Shown
+            // only on the loupe surfaces (a level is present). Counter-rotated upright; passive chrome.
+            if let level = zoomLevel {
+                HStack(spacing: zoomSegGap) {
+                    ForEach(LoupeZoomLevel.allCases, id: \.rawValue) { l in
+                        Capsule()
+                            .fill(.white.opacity(l == level ? 0.95 : 0.28))
+                            .frame(width: zoomSegSize.width, height: zoomSegSize.height)
+                    }
+                }
+                .rotationEffect(glyphRotation)
+                .accessibilityElement()
+                .accessibilityLabel("Zoom")
+                .accessibilityValue("\(level.rawValue + 1) of \(LoupeZoomLevel.allCases.count)")
+            }
         }
     }
 }

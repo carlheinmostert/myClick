@@ -532,26 +532,29 @@ struct RingNavShell: View {
 
 // MARK: - PeanutHandle — the edge handle (replaces EdgeHandle for this prototype)
 //
-// SHAPE (founder's pick, replacing the peanut): a vertical HALF-ROUNDED TAB — a rounded rectangle W = 2R wide by
-// H = 3.2R tall, rounded (radius `cornerRadius` = 14pt) ONLY on the VISIBLE (inner) corners; the screen-edge
-// corners stay square so the tab sits flush against the edge. A thin hairline stroke, filled with translucent
-// neutral chrome that reads over the live camera (monochrome, matching CameraStreamShell's EdgeHandle: ~black
-// 0.34 fill + white 0.28 hairline, white glyph). The legacy `PeanutShape` (below) is retained for comparison but
-// no longer mounted.
+// SHAPE (founder's pick, replacing the peanut): a vertical HALF-ROUNDED TAB. WIDENED ~50% (#15) to W = 3R
+// (≈60pt) by H = 4.8R (≈96pt) so it fits a THREE-DIGIT notification count AND a slightly bigger destination
+// icon. Rounded (radius `cornerRadius` = 21pt, scaled with the widen) ONLY on the VISIBLE (inner) corners; the
+// screen-edge corners stay square so the tab sits flush against the edge. A thin hairline stroke, filled with
+// translucent neutral chrome that reads over the live camera (monochrome, matching CameraStreamShell's
+// EdgeHandle: ~black 0.34 fill + white 0.28 hairline, white glyph). The legacy `PeanutShape` (below) is
+// retained for comparison but no longer mounted.
 //
 // CONTENTS:
 //   - TOP lobe: an SF Symbol for the DESTINATION surface (camera = "camera", stream = "wave.3.up",
-//     light table = "rectangle.stack"). The icon says WHERE the handle takes you.
+//     light table = "rectangle.stack"), at 18pt (#15 — enlarged with the wider tab). The icon says WHERE the
+//     handle takes you.
 //   - BOTTOM lobe: a notification COUNT, ALWAYS shown (default "0"), muted white when 0, RED NUMERAL when >= 1
-//     (a red numeral only — NOT a red background fill).
+//     (a red numeral only — NOT a red background fill). Up to three digits show as-is; beyond 999 it caps to
+//     "999+" (`countText`) so the numeral never overflows the visible reveal.
 //
 // REVEAL: the handle sits 45% OFF the screen edge — so 55% of its width is visible at rest (the founder's
-// tuned reveal). The icon + number are OPTICALLY positioned within that VISIBLE slice: each is placed
-// 0.275·W IN FROM THE VISIBLE (inner) edge, with NO further horizontal nudge (contentNudgeX = 0) — so the
-// content sits 2pt CLOSER to the screen edge than the previous +2-toward-visible tuning (founder nudge). The
-// glyph still rides −2pt up / the count +2pt down. No dynamic glide/recentre — static at 45% off. Both
-// orientations: anchored via `.overlay(alignment:)` against the safe area; the icon/number do NOT
-// counter-rotate.
+// tuned reveal). With the widened W = 3R that visible slice is ~33pt, wide enough for a 3-digit numeral at the
+// 15pt count size (~9pt/digit, "999" ≈ 27pt). The icon + number are OPTICALLY positioned within that VISIBLE
+// slice: each is placed 0.275·W IN FROM THE VISIBLE (inner) edge, with NO further horizontal nudge
+// (contentNudgeX = 0). The glyph still rides −2pt up / the count +2pt down. No dynamic glide/recentre — static
+// at 45% off. Both orientations: anchored via `.overlay(alignment:)` against the safe area; the icon/number do
+// NOT counter-rotate.
 //
 // LEFT/RIGHT SYMMETRY (founder-reported fix): a leading (left) handle and a trailing (right) handle are exact
 // MIRROR IMAGES — identical 45%-off reveal magnitude, identical 0.275·W content inset measured from the
@@ -595,17 +598,26 @@ struct PeanutHandle: View {
     // sits at R = 0.3125·H and the bottom at 2.2R = 0.6875·H — so the smoothed Shape geometry is UNCHANGED and
     // the tuned values below map straight onto it.
 
-    /// Lobe radius. Everything else scales off this. R = 20 gives the handle W = 2R ≈ 40pt (size 100%).
+    /// Lobe radius. The vertical lobe geometry scales off this. R = 20.
     static let R: CGFloat = 20
-    /// Vertical centre-to-centre distance between the two lobes, as a multiple of R (gives H = 3.2·R and the
-    /// 0.3125·H / 0.6875·H lobe centres).
+    /// WIDTH multiple of R (#15 — widen the tab ~50%). Was 2·R (≈40pt); now 3·R (≈60pt) so a THREE-DIGIT count
+    /// fits within the visible reveal and the destination icon can grow. The visible slice at rest is
+    /// `(1 - offEdgeFraction)·W` = 0.55·60 ≈ 33pt — wide enough for a 3-digit numeral (see `countPointSize`).
+    static let widthFactor: CGFloat = 3
+    /// HEIGHT multiple of R (#15). Was 3.2·R (≈64pt, = 2·R + lobeGapFactor·R); now 4.8·R (≈96pt), the same ~50%
+    /// taller. The two lobe centres stay at 0.3125·H / 0.6875·H, so the glyph + count placement is unchanged in
+    /// PROPORTION — only the absolute size grew.
+    static let heightFactor: CGFloat = 4.8
+    /// Vertical centre-to-centre distance between the two lobes, as a multiple of R. Retained for the legacy
+    /// `PeanutShape` (which still builds H = 2·R + lobeGapFactor·R); the live tab now sizes off `heightFactor`.
     static let lobeGapFactor: CGFloat = 1.2
     /// Waist fillet (concave smoothing) radius, as a multiple of R. ~0.5·R is a soft pinch, not a cusp.
     /// (Retained for the legacy `PeanutShape`; the live handle is now the half-rounded tab below.)
     static let waistFilletFactor: CGFloat = 0.5
     /// Corner radius of the half-rounded TAB (founder's pick, replacing the peanut). Only the VISIBLE (inner)
-    /// corners are rounded; the screen-edge corners stay square so the tab sits flush to the edge.
-    static let cornerRadius: CGFloat = 14
+    /// corners are rounded; the screen-edge corners stay square so the tab sits flush to the edge. Scaled with
+    /// the ~50% widen (#15: was 14pt) so the rounding stays proportional to the bigger tab.
+    static let cornerRadius: CGFloat = 21
     /// Fill + hairline chrome (monochrome, matched to EdgeHandle).
     static let fillOpacity: Double = 0.34
     static let hairlineOpacity: Double = 0.28
@@ -624,14 +636,19 @@ struct PeanutHandle: View {
     static let contentNudgeX: CGFloat = 0
     static let glyphNudgeY: CGFloat = -2
     static let countNudgeY: CGFloat = 2
-    /// Glyph + count point sizes (founder's tuning), fixed in points (not R-scaled) so 13pt stays 13pt.
-    static let glyphPointSize: CGFloat = 13
-    static let countPointSize: CGFloat = 13
+    /// Glyph + count point sizes, fixed in points. Grown with the ~50% wider tab (#15): the destination icon is
+    /// "slightly bigger" (18pt, was 13pt), and the count is sized so a THREE-DIGIT numeral ("999") fits within
+    /// the ~33pt visible reveal — 15pt bold monospaced digits are ~9pt each, so "999" ≈ 27pt < 33pt. Beyond three
+    /// digits the value is capped to "999+" (`countText`), which is intentionally a touch tighter (the rare 1000+
+    /// case), the "+" overhanging toward the off-screen edge.
+    static let glyphPointSize: CGFloat = 18
+    static let countPointSize: CGFloat = 15
 
     private var R: CGFloat { Self.R }
-    /// Full peanut width (W = one lobe diameter = 2R) and height (H = two lobes + the gap = 3.2R).
-    private var shapeWidth: CGFloat { R * 2 }
-    private var shapeHeight: CGFloat { R * 2 + R * Self.lobeGapFactor }
+    /// Full tab width (W = widthFactor·R ≈ 60pt, #15) and height (H = heightFactor·R ≈ 96pt). The legacy lobe
+    /// arithmetic (2R + gap) is retained inside `PeanutShape`; the live half-rounded tab sizes off the factors.
+    private var shapeWidth: CGFloat { R * Self.widthFactor }
+    private var shapeHeight: CGFloat { R * Self.heightFactor }
 
     // MARK: Mirror helpers — every left/right value is a magnitude × a mirrored sign, so the two edges match.
 
@@ -660,6 +677,14 @@ struct PeanutHandle: View {
     private var glyphY: CGFloat { shapeHeight * 0.3125 + Self.glyphNudgeY }
     /// Count Y = 0.6875·H (bottom third) + 2pt down.
     private var countY: CGFloat { shapeHeight * 0.6875 + Self.countNudgeY }
+
+    /// The count STRING shown in the bottom lobe (#15). Up to three digits render as-is (0…999); beyond three
+    /// digits the value caps to "999+" so the numeral never overflows the widened tab's visible reveal. Negative
+    /// counts (never expected) clamp to 0.
+    private var countText: String {
+        let n = max(0, count)
+        return n > 999 ? "999+" : "\(n)"
+    }
 
     /// The half-rounded TAB outline: only the VISIBLE (inner) corners are rounded; the screen-edge corners stay
     /// square so the tab tucks flush against the edge. Leading handle pushes off the LEFT, so its visible edge is
@@ -696,9 +721,11 @@ struct PeanutHandle: View {
                     .font(.system(size: Self.glyphPointSize, weight: .semibold))
                     .foregroundStyle(Color.white.opacity(0.92))
                     .position(x: contentX, y: glyphY)
-                Text("\(count)")
+                Text(countText)
                     .font(.system(size: Self.countPointSize, weight: .bold))
                     .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize()
                     // RED numeral only when there's something to see; muted white at zero. No red background.
                     .foregroundStyle(count >= 1 ? Color.red : Color.white.opacity(0.55))
                     .position(x: contentX, y: countY)
