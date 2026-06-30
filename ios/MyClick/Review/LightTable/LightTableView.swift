@@ -2048,6 +2048,13 @@ struct LightTableView: View {
         for id in ids { session.cancelShred(id) }
     }
 
+    // TODO(#20): `keepTable()` and the BULK `developTable()` below are NO LONGER WIRED — the card's "Keep all"
+    // and "Develop" buttons were removed (the per-photo flick — `session.saveToMyPhotos` via PublishBandRack —
+    // is the deliberate per-print develop gate; there is intentionally no bulk-publish successor). They are left
+    // in place (with the bulk `developing` flag + its DryingLine pluck choreography) rather than ripped out here,
+    // to keep this UI-label PR small; a follow-up should delete them along with `session.keepAll()` and the
+    // now-internal-only `developing` state. They are unreferenced dead code today (private + uncalled).
+
     /// THE KEEP-ALL TOOL (item L — pill action). Table-wide version of the per-photo swipe-down keep: move every
     /// undecided negative onto the drying line in one pass. SAFE + reversible + NOT a leak — nothing leaves the
     /// device. The develop-to-Photos is the SEPARATE, gated Develop action (`developTable()` -> `session.develop`),
@@ -2191,32 +2198,12 @@ struct LightTableView: View {
                 PillTool.toggle(spec: .markers,
                                 isOn: { session.showMarkers },
                                 activate: { session.showMarkers.toggle() }),
-                // KEEP ALL (item L) — the bulk swipe-down keep: move every undecided negative onto the drying
-                // line (the washing-line icon, item M). SAFE + reversible (`requiresConfirm: false` -> one tap,
-                // soft haptic), and NOT a leak: nothing leaves the device — it just hangs the prints on the
-                // on-device line. The develop-to-Photos is the SEPARATE, gated Develop action below; this button
-                // never writes out. INERT with no undecided negatives left to keep.
-                PillTool(id: "keep", glyph: "tray.and.arrow.down", label: "Keep all", kind: .action,
-                         cardIcon: .keepAll,
-                         requiresConfirm: false,
-                         isEnabled: { !session.negativeFrames.isEmpty },
-                         activate: { keepTable() }),
-                // DEVELOP (the leak boundary, Carl 2026-06-18) — the deliberate publish-to-Photos. It develops the
-                // prints hung on the drying line OUT to Apple Photos (`developTable()` -> `session.develop`) and
-                // clears the line, then STAYS ON THE STRIP (no dismiss). This is the irreversible leak boundary —
-                // once a print is in Photos we can't reach back in — so it keeps the two-tap arm-confirm gate
-                // (`requiresConfirm: true`, the SAME gate Shred all uses). Its confirm cue names HOW MANY and
-                // WHERE ("Tap again to develop all 3 to Photos") because crossing the leak boundary must state the
-                // stakes. The custom glyph (a pegged print released down into the developing tray) is the
-                // darkroom-true read of the publish. INERT with nothing hung on the line to develop.
-                PillTool(id: "develop", glyph: "square.and.arrow.down", label: "Develop", kind: .action,
-                         cardIcon: .developAll,
-                         requiresConfirm: true,
-                         isEnabled: { !session.keptFrames.isEmpty },
-                         confirmCuePrefix: "Tap again to develop all ",
-                         confirmCueSuffix: " to Photos — this can't be taken back",
-                         confirmCueCount: { session.keptFrames.count },
-                         activate: { developTable() }),
+                // KEEP ALL + DEVELOP were REMOVED (#20). There is intentionally NO bulk-publish successor: the
+                // per-photo downward FLICK is the deliberate review gate — each print is developed one at a time,
+                // by hand, so crossing the leak boundary is always a single, considered act. (Develop-to-Photos
+                // still exists as that per-print flick — `PublishBandRack` -> `session.saveToMyPhotos(_:using:)`,
+                // a SEPARATE path from the old bulk `developTable()`; only the card's bulk buttons are gone.)
+                // Shred all / Undo / Import remain below — none of them publish.
                 // SHRED ALL (item N, renamed from "Delete all") — table-wide cut of the UNDECIDED negatives only
                 // (the drying line is sacred). On-device data-loss, NOT a leak, so its copy is about losing shots.
                 // Keeps the two-tap arm-confirm gate (destructive). The laser-shred icon is item N. INERT with no
