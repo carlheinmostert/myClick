@@ -820,7 +820,8 @@ struct StreamView: View {
                 // column estimate, so spine marks and blocks stay 1:1.
                 .frame(minHeight: StreamLayoutEstimate.blockHeight(memberCount: cluster.entries.count,
                                                                    feedWidth: gridContentWidth,
-                                                                   isFeedLevel: false),
+                                                                   isFeedLevel: false,
+                                                                   rung: model.visibleRung),
                        alignment: .top)
                 // SCRUB-TO-SCROLL ANCHOR + STALE-VIEW FIX (build 1023). The block carries a `scrollTo` anchor
                 // AND its SwiftUI identity as one COMPOSITE id (`clusterScrollID` = key + head + count). It must
@@ -1035,20 +1036,22 @@ private struct ClusterBlock: View {
     let entries: [StreamEntry]
     let bucketLabel: String
     /// The grid content width (the feed column minus its h-padding) — drives the EAGER column count so the
-    /// chunked rows match `StreamLayoutEstimate.columns(feedWidth:)` exactly (spine ⇄ block lock-step).
+    /// chunked rows match `StreamLayoutEstimate.columns(feedWidth:rung:)` exactly (spine ⇄ block lock-step).
     let feedWidth: CGFloat
     @ObservedObject var model: StreamViewModel
 
-    /// The grid cell size — kept in lock-step with `StreamLayoutEstimate.cell` / `.cellSpacing`. ~76pt gives
-    /// ~4 across a phone column and reads as a contact sheet.
-    private let cell: CGFloat = 76
-    private let cellSpacing: CGFloat = 5
+    /// The grid cell size — SCALES with the visible zoom rung (zoom-shrink): ~76pt at the finest non-Feed rung,
+    /// interpolating DOWN to the ~48pt floor at the coarsest rung so more thumbs fit per page as you zoom out.
+    /// Read from `StreamLayoutEstimate.cellSize(forRung:)` — the SINGLE source of truth shared with the spine's
+    /// height estimate, so the rendered grid and the spine marks agree 1:1 (desyncing reintroduces clip bugs).
+    private var cell: CGFloat { StreamLayoutEstimate.cellSize(forRung: model.visibleRung) }
+    private let cellSpacing: CGFloat = StreamLayoutEstimate.cellSpacing
 
     /// The EAGER column count: `floor((width + spacing)/(cell + spacing))`, floored at 1. IDENTICAL to
-    /// `StreamLayoutEstimate.columns(feedWidth:)` so the spine's mark-height estimate and the rendered grid
-    /// agree 1:1 on columns → rows → height.
+    /// `StreamLayoutEstimate.columns(feedWidth:rung:)` so the spine's mark-height estimate and the rendered grid
+    /// agree 1:1 on columns → rows → height — at EVERY zoom rung (the cell shrinks, more columns fit).
     private var cols: Int {
-        max(1, Int(((feedWidth + cellSpacing) / (cell + cellSpacing)).rounded(.down)))
+        StreamLayoutEstimate.columns(feedWidth: feedWidth, rung: model.visibleRung)
     }
 
     /// The entries chunked into rows of `cols` — the eager grid's rows. Every photo is in exactly one row, so
