@@ -214,6 +214,17 @@ final class AppSettings: ObservableObject {
     }
     #endif
 
+    /// Developer-only: swap the Stream's FEED-LEVEL render to the new `UICollectionView`-backed `StreamGridView`
+    /// (Stream grid rebuild, Slice 0). Default OFF — with it off the Stream renders the existing eager grid,
+    /// behaving exactly as the wave ships today. UserDefaults-backed (survives relaunch) and `@Published` so the
+    /// Settings toggle binds to it; `StreamView` seeds its own model-side mirror from the SAME stored key so the
+    /// render path picks up the flip on the next Stream open. The `didSet` writes through the static helper so
+    /// the construction-free reader (`storedStreamUseCollectionViewGrid`) the view seeds from stays in step. A
+    /// pure on-device render choice — never a server seam, never a protocol value.
+    @Published var streamUseCollectionViewGrid: Bool {
+        didSet { Self.storeStreamUseCollectionViewGrid(streamUseCollectionViewGrid) }
+    }
+
     /// Whether the microphone is claimed. Defaults to FALSE (muted): the camera then uses a polite
     /// mixing audio session so other apps' audio (music, YouTube, podcasts) keeps playing while the
     /// camera is open. The viewfinder mic toggle drives this; ViewfinderView applies it to the camera.
@@ -228,6 +239,7 @@ final class AppSettings: ObservableObject {
         self.showCameraDiagnostic = defaults.bool(forKey: Self.cameraDiagnosticKey) // absent key -> false
         self.showPeakMemory = defaults.bool(forKey: Self.showPeakMemoryKey) // absent key -> false
         self.showOrientationDiagnostics = defaults.bool(forKey: Self.orientationDiagnosticsKey) // absent key -> false
+        self.streamUseCollectionViewGrid = defaults.bool(forKey: Self.streamUseCollectionViewGridKey) // absent key -> false (eager grid)
         // Absent / un-decodable key -> an empty map; `pillRest(for:)` then falls back to the per-surface
         // default, so a first run shows the pill at its sensible resting edge rather than at (0,0).
         if let data = defaults.data(forKey: Self.pillRestsKey),
@@ -391,6 +403,7 @@ final class AppSettings: ObservableObject {
     private static let streamZoomKey = "stream.zoom"
     private static let streamHiddenClicksKey = "stream.hiddenClicks"
     private static let streamHeartFilterKey = "stream.heartFilter"
+    private static let streamUseCollectionViewGridKey = "stream.useCollectionViewGrid"
 
     /// The persisted Stream direction (`StreamSide.rawValue` String). Absent / unrecognised -> `.both`
     /// (item 5 — the merged inbound+outbound feed is the default the direction button rests on). `.both` is a
@@ -438,6 +451,19 @@ final class AppSettings: ObservableObject {
     }
     static func storeStreamHeartFilter(_ on: Bool, defaults: UserDefaults = .standard) {
         defaults.set(on, forKey: streamHeartFilterKey)
+    }
+
+    /// The DEV flag that swaps the Stream's FEED-LEVEL render from the existing eager `LazyVStack` of big-photo
+    /// rows to the new `UICollectionView`-backed `StreamGridView` (Stream grid rebuild, Slice 0). Absent ⇒ false
+    /// — the eager path is the default, so a fresh install (and every public build) behaves exactly as the wave
+    /// ships today. Surfaced ONLY in Settings > Developer (`#if MYCLICK_DEVELOPER`); a pure on-device render
+    /// choice — never a server seam, never a protocol value, no migration. Read construction-free (like the
+    /// other Stream display dials) so `StreamView`, which is handed no `AppSettings`, can seed its model mirror.
+    static func storedStreamUseCollectionViewGrid(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: streamUseCollectionViewGridKey)
+    }
+    static func storeStreamUseCollectionViewGrid(_ on: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: streamUseCollectionViewGridKey)
     }
 
     // MARK: - Home (family) Click — the self-enrolment target + first-Click idempotency stamp

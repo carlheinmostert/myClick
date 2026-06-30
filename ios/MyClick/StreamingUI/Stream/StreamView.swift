@@ -367,6 +367,12 @@ struct StreamView: View {
                 model.setStreamOnScreen(true)
                 model.setAppActive(scenePhase == .active)
                 model.setDeviceUnlocked(UIApplication.shared.isProtectedDataAvailable)
+                // DEV GRID (Slice 0) — re-seed the model's render-path mirror from the persisted flag on every
+                // Stream open. The model is hoisted (it survives surface switches), so a flip of the Settings
+                // toggle while away from the Stream wouldn't otherwise reach the live mirror; reading it here
+                // means the next Stream open picks up the change. A no-op when unchanged (the `@Published` only
+                // notifies on a real value change). Default OFF, so this is inert on the wave's stock path.
+                model.useCollectionViewGrid = AppSettings.storedStreamUseCollectionViewGrid()
                 // The live backdrop animates only while the Stream is on-screen AND the app is active — same
                 // gating as ViewTime accrual, so the rain never runs off-screen or in the background.
                 backdropActive = scenePhase == .active
@@ -426,6 +432,18 @@ struct StreamView: View {
     /// floor into Focus before the buckets have fully collapsed.
     private var isAtFeedFloor: Bool {
         model.isFeedLevel && model.zoomScale <= StreamZoomScale.minScale + 0.0001
+    }
+
+    /// Whether to render the NEW `UICollectionView`-backed feed (Stream grid rebuild, Slice 0) in place of the
+    /// eager `LazyVStack` feed. ON only when the dev flag is set AND we are at the FEED level — the zoomed buckets
+    /// keep the old eager grid until Slice 1. Default false (the flag defaults OFF), so the wave's behaviour is
+    /// untouched out of the box. Reads the model's `@Published` mirror so a flip + Stream re-open re-renders the
+    /// correct path. NOT entitlement/heart-empty gated here — those branches live inside the eager feed's content;
+    /// the grid only ever stands in for the normal feed-level photo list, and `model.visible` is empty in those
+    /// states anyway (an empty snapshot), so the eager feed's gates still show via the flag-OFF path / zoomed path.
+    private var useGridFeed: Bool {
+        model.useCollectionViewGrid && model.isFeedLevel
+            && !model.entitlementGated && !model.heartFilterEmpty
     }
 
     /// Fall INTO a photo from the Feed. The continuous pinch-handoff has no photo under the fingers (the pinch
@@ -638,19 +656,38 @@ struct StreamView: View {
             // the auto-hiding LEFT-EDGE timeline spine (a transient overlay on the feed's leading edge), and the
             // ONE floating pill (the overlay further below). No top app bar, no bottom action bar — all chrome
             // moved into the pill.
-            feed
-                .padding(.top, 8)
-                // THE AUTO-HIDING SPINE OVERLAY — pinned to the feed's LEADING edge, ON TOP of the leftmost
-                // ~spineWidth points of the full-width photos. A frosted (`.ultraThinMaterial`) backdrop lets the
-                // photo show through under it. It fades + slides in from the left when revealed and out after
-                // `idleHideDelay` idle. The photos never change width — this is purely a transient layer.
-                .overlay(alignment: .leading) { spineOverlay(gridContentWidth: gridContentWidth) }
-                // THE LEFT-EDGE REVEAL AFFORDANCE — a thin (`edgeRevealWidth`) transparent strip on the very
-                // leading edge that reveals the spine on a tap or a swipe-right. Only present while the spine is
-                // HIDDEN (so once it is up, the spine's own thumb/marks own the gestures). A horizontal-only drag
-                // + a tap so a vertical scroll passes straight through to the feed (the SwiftUI
-                // gesture-starvation class — device-verified).
-                .overlay(alignment: .leading) { edgeRevealAffordance }
+            //
+            // DEV GRID (Stream grid rebuild, Slice 0). When the dev flag is ON *and* we are at the FEED level, the
+            // FEED-LEVEL render swaps to the `UICollectionView`-backed `StreamGridView` (cell recycling proof).
+            // The eager feed + the auto-hiding spine / edge-reveal overlays stay EXACTLY as today on the flag-OFF
+            // path AND on the zoomed path (Slice 1 brings the grid to the zoomed levels). The spine is
+            // grid-coupled (its scrub wires drive the eager `ScrollView`), so under the new grid it is deliberately
+            // NOT mounted yet — it stays inert rather than driving a scroll surface it no longer owns (a later
+            // slice re-wires it). With the flag OFF this is byte-for-byte the wave's behaviour.
+            if useGridFeed {
+                StreamGridView(model: model,
+                               // PEEK / FOCUS are wired in a later slice (the grid's own tap routing). For Slice 0
+                               // the closures exist so the representable's shape is final, but the call sites pass
+                               // the SAME handlers the eager rows use so the wiring is ready to light up.
+                               onPeek: { enterPeek(on: $0) },
+                               onFocus: { enterFocus(on: $0) })
+                    .padding(.top, 8)
+                    .accessibilityIdentifier("stream-collectionview-grid")
+            } else {
+                feed
+                    .padding(.top, 8)
+                    // THE AUTO-HIDING SPINE OVERLAY — pinned to the feed's LEADING edge, ON TOP of the leftmost
+                    // ~spineWidth points of the full-width photos. A frosted (`.ultraThinMaterial`) backdrop lets
+                    // the photo show through under it. It fades + slides in from the left when revealed and out
+                    // after `idleHideDelay` idle. The photos never change width — this is purely a transient layer.
+                    .overlay(alignment: .leading) { spineOverlay(gridContentWidth: gridContentWidth) }
+                    // THE LEFT-EDGE REVEAL AFFORDANCE — a thin (`edgeRevealWidth`) transparent strip on the very
+                    // leading edge that reveals the spine on a tap or a swipe-right. Only present while the spine is
+                    // HIDDEN (so once it is up, the spine's own thumb/marks own the gestures). A horizontal-only
+                    // drag + a tap so a vertical scroll passes straight through to the feed (the SwiftUI
+                    // gesture-starvation class — device-verified).
+                    .overlay(alignment: .leading) { edgeRevealAffordance }
+            }
 
             if let status = model.status {
                 StatusBanner(text: status, bottomInset: 72, accessibilityID: "stream-status")

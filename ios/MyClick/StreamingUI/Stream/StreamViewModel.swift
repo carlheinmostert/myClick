@@ -329,6 +329,15 @@ final class StreamViewModel: ObservableObject {
         didSet { AppSettings.storeStreamHeartFilter(heartFilterOn) }
     }
 
+    /// The DEV flag (Stream grid rebuild, Slice 0) that swaps the FEED-LEVEL render from the existing eager
+    /// `LazyVStack` of big-photo rows to the new `UICollectionView`-backed `StreamGridView`. Mirrored onto the
+    /// model (seeded at init from `AppSettings.storedStreamUseCollectionViewGrid`) so the view — which observes
+    /// the model — re-renders the correct feed path when the toggle is flipped in Settings and the Stream is
+    /// re-opened (the hoisted model survives surface switches, so the model mirror is the reactive read point).
+    /// DEFAULT FALSE — the eager path is unchanged with it off. The ZOOMED path stays the old eager grid for now
+    /// (Slice 1 adds it). A pure on-device render choice — never a server / protocol value.
+    @Published var useCollectionViewGrid: Bool = AppSettings.storedStreamUseCollectionViewGrid()
+
     /// Refresh `favourites` from the on-disk sidecars (the explicit-choice subset). Called on reload and after
     /// a heart toggle so the heart + the filter reflect the persisted state.
     func refreshFavourites() {
