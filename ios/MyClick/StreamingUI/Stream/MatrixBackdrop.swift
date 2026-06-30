@@ -117,6 +117,35 @@ struct MatrixField {
 
 // MARK: The view — a single Canvas, clocked only while active
 
+/// Which ink family the rain falls in. The Stream's near-black ground and the full-screen Focus scrim are
+/// both DARK surfaces, so the rain there is LIGHT (the white `lit` head + grey `inkFaint` tail — the original
+/// grid look). The PEEK popup floats a LIGHT frosted `.ultraThinMaterial` over the grid, so light rain would
+/// wash out; there the rain is DARK (near-black glyphs) so it reads as digital rain THROUGH the sanded glass.
+/// Same component, same fall law, same opacity ceiling — only the head/tail colours swap, so we never
+/// duplicate the rain (framework-first: parameterise, don't fork).
+enum MatrixInk {
+    /// White head, grey tail — for dark surfaces (the grid ground, the Focus full-screen scrim).
+    case light
+    /// Near-black head + tail — for the light frosted peek backdrop, so the rain reads as dark glyphs.
+    case dark
+
+    /// The head ink (the brightest leading cell).
+    var head: Color {
+        switch self {
+        case .light: return StreamingTheme.Palette.lit          // white @ 0.95
+        case .dark:  return Color.black
+        }
+    }
+
+    /// The trailing-cell ink (the fading comet tail).
+    var tail: Color {
+        switch self {
+        case .light: return StreamingTheme.Palette.inkFaint     // neutral grey
+        case .dark:  return Color.black.opacity(0.8)
+        }
+    }
+}
+
 /// The subtle falling-glyph backdrop. Renders the whole field in ONE `Canvas` pass (cheap — no per-glyph
 /// SwiftUI views), driven by a single shared `TimelineView(.animation)` clock — exactly the shared-clock
 /// pattern PublishView's flowing bands use. The clock (and thus every redraw) is mounted ONLY while
@@ -126,6 +155,9 @@ struct MatrixBackdrop: View {
     /// Whether the rain should animate. Tie this to the Stream's on-screen + scene-active lifecycle so it
     /// pauses the moment the surface leaves the screen.
     var active: Bool
+    /// The ink family. `.light` (default) is the grid/Focus look (white head, grey tail on a dark ground);
+    /// `.dark` is the peek look (near-black glyphs that read through the light frosted Material).
+    var ink: MatrixInk = .light
     /// Overall opacity ceiling — kept low so it never competes with the actual photos. The per-cell
     /// brightness fades further beneath this. (Doubled from ~0.16 to ~0.32 — the rain read too subtle on
     /// device, so the ceiling is lifted while the rest of the fade law is unchanged.)
@@ -176,9 +208,10 @@ struct MatrixBackdrop: View {
                     if y < -cellPitch || y > size.height + cellPitch { continue }
                     let rowIndex = (col.index &* 7 &+ behind)   // stable per (column, cell)
                     let glyph = MatrixGlyphs.glyph(col.glyphRows[((behind % col.glyphRows.count) + col.glyphRows.count) % col.glyphRows.count] &+ rowIndex)
-                    // The head uses the brighter `lit` ink; the tail uses the faint streaming ink — same
-                    // monochrome family as the rest of the surface, just dimmed by `maxOpacity * b`.
-                    let baseColor = behind == 0 ? StreamingTheme.Palette.lit : StreamingTheme.Palette.inkFaint
+                    // The head uses the brighter head ink; the tail uses the faint trailing ink — both come
+                    // from the selected `ink` family (light for dark surfaces, dark for the frosted peek),
+                    // just dimmed by `maxOpacity * b`.
+                    let baseColor = behind == 0 ? ink.head : ink.tail
                     let resolved = context.resolve(
                         Text(glyph).font(font)
                             .foregroundColor(baseColor.opacity(maxOpacity * b))

@@ -28,6 +28,12 @@ struct FocusModeView: View {
     /// Dismiss Focus back to the Feed (continuous pinch-in or swipe-down — there is no close-cross).
     let onClose: () -> Void
 
+    /// Drives the Matrix rain behind the full-screen photo — tied to the SAME on-screen/scene-active liveness
+    /// gate the feed's backdrop uses (Focus can only exist while the Stream is on-screen), so the rain pauses
+    /// the instant the Stream leaves the screen or the app backgrounds. Defaults false so a static frame
+    /// renders if a caller forgets to wire it.
+    var active: Bool = false
+
     // MARK: Live zoom / pan state
 
     /// The pure zoom state machine (fit ⇄ zoomed). The single source of truth for the browse-vs-pan gate.
@@ -77,6 +83,14 @@ struct FocusModeView: View {
                 Color.black
                     .opacity(1.0 - dismissDrag * 0.6)
                     .ignoresSafeArea()
+
+                // THE LIVE MATRIX RAIN behind the full-screen photo — the SAME component and LIGHT ink the grid
+                // backdrop uses (white head, grey tail), so Focus reads as the same live surface, just one rung
+                // deeper. It falls against the black scrim and shows in the letterbox margins around the photo;
+                // the photo sits ABOVE it and covers its own rect. It pauses with `active` (the Stream's
+                // on-screen/scene-active gate) so it never animates off-screen — no fork, no leaked clock.
+                MatrixBackdrop(active: active, ink: .light)
+                    .opacity(1.0 - dismissDrag)
 
                 photoLayer(aperture: aperture)
                     .scaleEffect(1.0 - dismissDrag * 0.12)   // a subtle shrink as you pull to dismiss

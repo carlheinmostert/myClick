@@ -615,7 +615,8 @@ struct StreamView: View {
                     model.endPeek()
                     peekedID = nil
                     enterFocus(on: fid)
-                }
+                },
+                active: backdropActive
             )
             .transition(.opacity)
             .ignoresSafeArea()
@@ -634,7 +635,8 @@ struct StreamView: View {
                 onClose: {
                     lastMagnification = 1
                     withAnimation(.easeOut(duration: 0.18)) { focusedID = nil }
-                }
+                },
+                active: backdropActive
             )
             .transition(.opacity)
             .ignoresSafeArea()
@@ -1923,6 +1925,11 @@ private struct StreamPeekOverlay: View {
     let peekedID: BlobID
     let onDismiss: () -> Void
     let onFocus: (BlobID) -> Void
+    /// Drives the Matrix rain behind the frosted backdrop — tied to the SAME on-screen/scene-active liveness
+    /// gate the feed's backdrop uses, so the rain pauses the instant the Stream leaves the screen or the app
+    /// backgrounds (the peek can only exist while the Stream is on-screen). Defaults false so a static frame
+    /// renders if a caller forgets to wire it.
+    var active: Bool = false
 
     /// The currently-displayed peek id — the model's live value, anchored to the raise id as a fallback.
     private var liveID: BlobID { model.peekedID ?? peekedID }
@@ -1940,13 +1947,22 @@ private struct StreamPeekOverlay: View {
 
     var body: some View {
         ZStack {
-            // The HAZY backdrop — a frosted blur over the grid. A tap here dismisses the peek.
+            // The HAZY backdrop — a frosted "sanded-up" blur over the grid. A tap here dismisses the peek. It
+            // sits at the BOTTOM so it obscures the live grid behind the popup; the dark rain layers just ABOVE
+            // it so the glyphs read crisply ON the frosted glass rather than being smeared by its blur.
             Rectangle()
                 .fill(.ultraThinMaterial)
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture { onDismiss() }
                 .accessibilityIdentifier("stream-peek-backdrop")
+
+            // The DARK Matrix rain, ON the frosted glass (above the material, below the photo) so it reads as
+            // crisp digital rain falling through the sanded-up backdrop. DARK glyphs (near-black) are used
+            // because the frosted layer is LIGHT — light rain would wash out. Same component as the feed/Focus
+            // rain (no fork — only the ink swaps); `allowsHitTesting(false)` lets a tap fall through to the
+            // material's dismiss. It pauses with `active` like every other surface, so no clock runs off-screen.
+            MatrixBackdrop(active: active, ink: .dark, maxOpacity: 0.5)
 
             // The 1-up photo, sized to the feed width with the standard 4:3 frame. Keyed by the LIVE id with an
             // ASYMMETRIC slide so a browse animates current-out-top / next-in-bottom (item-13).
