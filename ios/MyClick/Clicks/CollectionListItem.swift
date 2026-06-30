@@ -132,6 +132,11 @@ struct CollectionSubscreen<Content: View>: View {
         .translucentCardList()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        // DONE-TO-ROOT (#4): every Click sub-collection (Members, Recognised people, Places) drills in
+        // through this one scaffold and so sits two+ levels deep — inherit the express "Done" that pops the
+        // whole stack back to the flow root here, so each subscreen gets it without hand-rolling a toolbar.
+        // Self-hiding when no flow host installed the action (a rig / preview).
+        .doneToFlowRoot()
     }
 }
 

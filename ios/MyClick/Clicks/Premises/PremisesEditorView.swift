@@ -89,6 +89,14 @@ struct PremisesEditorView: View {
     private let location: PremisesLocationProviding
     @StateObject private var search = AddressSearchModel()
 
+    /// #5 — AUTO-FOCUS ON CREATE. True only when this editor was opened on a FRESHLY-MINTED place (the
+    /// mint-with-default path), so the app-bar name field auto-focuses + selects-all "New place" + pops the
+    /// keyboard ONCE on first appear. False when re-opening an existing place (tapping a row) — focusing and
+    /// selecting an existing name would be jarring and risk an accidental rename.
+    private let autoFocusName: Bool
+    /// One-shot latch so the create-transition auto-focus fires exactly once (never on a re-render / appear).
+    @State private var didAutoFocusName = false
+
     /// The live map state (vertices + camera + selection + edited-flag) lives in a reference-type model
     /// so a vertex drop publishes ONLY to the map canvas, never re-rendering this parent body or
     /// remounting the `Map` (Bug 1 — the after-drop re-render). `@StateObject` gives it a STABLE identity
@@ -117,6 +125,12 @@ struct PremisesEditorView: View {
     /// action deserves a tap of friction).
     @State private var confirmDelete = false
 
+    /// #7 — a pending "Place boundary here" awaiting confirmation. Dropping a FRESH default boundary at the
+    /// current map centre throws away whatever shape is there, so when the admin has already CUSTOMISED the
+    /// polygon (`editor.polygonEdited`) we confirm-replace first; an untouched starter relocates with no
+    /// friction. Relocation is ALWAYS explicit (this button), never a side effect of searching/panning.
+    @State private var confirmReplaceBoundary = false
+
     /// Debounces the existing-event end-time commit (#427 / item 15): scrubbing the "Ends" DatePicker
     /// fires many `endAt` changes, but we only want ONE `extend_event` once the admin settles. Each
     /// change cancels the previous pending commit and schedules a fresh one a beat later.
@@ -139,12 +153,14 @@ struct PremisesEditorView: View {
          startAt: Date = Date(),
          endAt: Date = Date().addingTimeInterval(3600),
          notifyCopy: String? = nil,
+         autoFocusName: Bool = false,
          location: PremisesLocationProviding = PremisesLocationProvider()) {
         self.model = model
         self.premisesID = premisesID
         self.kind = kind
         self.clickName = clickName
         self.location = location
+        self.autoFocusName = autoFocusName
         _editedLabel = State(initialValue: label)
         _committedLabel = State(initialValue: label)
         let verts = seededVertices
@@ -183,7 +199,6 @@ struct PremisesEditorView: View {
 
     var body: some View {
         List {
-            labelSection
             searchSection
             mapSection
             // #438 — UNIFIED place/event: a place is one thing the admin makes PERMANENT (always on) or
@@ -195,8 +210,37 @@ struct PremisesEditorView: View {
             dangerZone
         }
         .translucentCardList()
-        .navigationTitle("Edit place")
         .navigationBarTitleDisplayMode(.inline)
+        // #6 — INLINE-EDIT THE PLACE NAME IN THE APP-BAR TITLE (the canonical model is ClickDetailView).
+        // The premises name IS the editable title, with the app's standard inline-edit affordance (a dashed
+        // underline, no Save button — it auto-commits when focus leaves, house rule). This REPLACES the old
+        // body "Name" Section + the static "Edit place" navigationTitle: the app bar shows the editable
+        // entity name, for create AND edit.
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 2) {
+                    TextField("Name", text: $editedLabel)
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                        .fixedSize()
+                        .focused($labelFocused)
+                        .submitLabel(.done)
+                        .onSubmit { commitLabel() }
+                        .measuresInlineNameWidth()
+                    DashedUnderline().frame(width: labelUnderlineWidth)
+                }
+                .onPreferenceChange(InlineNameWidthKey.self) { labelUnderlineWidth = max($0, 24) }
+                .onChange(of: labelFocused) { _, focused in
+                    if !focused { commitLabel() }
+                }
+                // #5 — on a freshly-minted place only, focus + select-all "New place" + pop the keyboard
+                // once, so the admin types a real name straight over the default. Never when re-opening.
+                .autoFocusSelectAllOnCreate(autoFocusName, focus: $labelFocused, didRun: $didAutoFocusName)
+            }
+        }
+        // DONE-TO-ROOT (#4): the place editor sits three deep (hub → Click → Places → here) — the express
+        // "Done" pops the whole stack back to the flow root. Self-hides in a rig (no host).
+        .doneToFlowRoot()
         .onAppear { location.requestWhenInUse() }
         .onDisappear { location.stopUpdating() }
         // Item 12: the provider isn't observable, so poll a handful of times after open for a late fix.
@@ -220,6 +264,15 @@ struct PremisesEditorView: View {
         } message: {
             Text(deleteConfirmMessage)
         }
+        // #7 — PLACE-BOUNDARY-HERE replace confirmation: only when the admin has already customised the
+        // shape (dropping a fresh default would throw that work away). An untouched starter skips this.
+        .confirmationDialog("Replace the boundary?",
+                            isPresented: $confirmReplaceBoundary, titleVisibility: .visible) {
+            Button("Replace it here", role: .destructive) { placeBoundaryAtMapCentre() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This drops a fresh default boundary at the centre of the map and discards the shape you've drawn. You can reshape it from there.")
+        }
         // A failed auto-commit fails loud (no silent fallback): the model surfaces it here.
         .alert("Couldn't save that change",
                isPresented: Binding(get: { model.mutationFailure != nil },
@@ -240,33 +293,11 @@ struct PremisesEditorView: View {
         }
     }
 
-    // MARK: - Label (inline dashed-underline rename, no Save — mirrors ClickDetailView)
-
-    @ViewBuilder private var labelSection: some View {
-        Section("Name") {
-            VStack(alignment: .leading, spacing: 4) {
-                // `.fixedSize()` renders the field at its intrinsic TEXT width (left-aligned, starting at
-                // the row's leading edge); `.measuresInlineNameWidth()` publishes it so the dash below
-                // HUGS the name (item 3) instead of a fixed 200pt that overshot a short premises name.
-                TextField("Name", text: $editedLabel)
-                    .font(.title3)
-                    .fixedSize()
-                    .focused($labelFocused)
-                    .submitLabel(.done)
-                    .onSubmit { commitLabel() }
-                    .measuresInlineNameWidth()
-                DashedUnderline().frame(width: labelUnderlineWidth)
-            }
-            .contentShape(Rectangle())
-            .onTapGesture { labelFocused = true }
-            // Track the rendered name width so the dash hugs it; floor it so the dash never vanishes.
-            .onPreferenceChange(InlineNameWidthKey.self) { labelUnderlineWidth = max($0, 24) }
-        }
-        .onChange(of: labelFocused) { _, focused in
-            if !focused { commitLabel() }
-        }
-        .cardSurface()
-    }
+    // MARK: - Label (#6 — inline dashed-underline rename in the APP BAR, no Save; mirrors ClickDetailView)
+    //
+    // The name field moved OUT of the body and INTO the app-bar `ToolbarItem(.principal)` above (item #6) —
+    // exactly as ClickDetailView does. The body no longer carries a "Name" Section; only the commit logic
+    // below remains, now driven by the toolbar field's submit / focus-loss.
 
     private func commitLabel() {
         let trimmed = editedLabel.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -347,8 +378,8 @@ struct PremisesEditorView: View {
                     .frame(height: 320)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
                 // Item 17 + reset-zoom (item 18): expand to full screen, and re-frame the polygon. Both
-                // are plain monochrome controls under the map. Reset-zoom is sim-verifiable; full-screen
-                // layout is sim-verifiable; the in-canvas drag feel is device-truth.
+                // are plain monochrome controls under the map. The in-canvas drag feel is device-truth;
+                // full-screen layout and the recenter / place-here actions are sim-verifiable.
                 HStack(spacing: 12) {
                     Button {
                         showFullScreenMap = true
@@ -359,20 +390,42 @@ struct PremisesEditorView: View {
                     }
                     .buttonStyle(.bordered)
 
+                    // #7 — RECENTER ON BOUNDARY: snap the camera back to frame the polygon. After
+                    // searching/panning the map away, this brings the shape back into view (the snap-back
+                    // half of the "bring the boundary here" fix). Same geometry as the old "Reset zoom",
+                    // renamed so its job — re-finding the boundary — reads plainly.
                     Button {
                         resetZoomToPolygon()
                     } label: {
-                        Label("Reset zoom", systemImage: "scope")
+                        Label("Recenter on boundary", systemImage: "scope")
                             .font(.callout)
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                 }
+
+                // #7 — PLACE BOUNDARY HERE: drop a FRESH default boundary at the current map centre, so after
+                // searching/panning to a new area the admin can BRING the shape there to fine-tune (the bug
+                // was that there was no way to). Relocation is EXPLICIT (this button) — never a side effect of
+                // searching. When the polygon has already been customised we confirm-replace first (it throws
+                // the current shape away); an untouched starter relocates with no friction.
+                Button {
+                    if editor.polygonEdited {
+                        confirmReplaceBoundary = true
+                    } else {
+                        placeBoundaryAtMapCentre()
+                    }
+                } label: {
+                    Label("Place boundary here", systemImage: "mappin.and.ellipse")
+                        .font(.callout)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
             }
         } header: {
             Text("The place")
         } footer: {
-            Text("Drag a corner to move it; drag a + on an edge to add a corner; drag the centre dot to move the whole shape. Tap a corner to delete it. Tap Full screen for room, or Reset zoom to re-centre on the shape. Recognition fires only inside this shape.")
+            Text("Drag a corner to move it; drag a + on an edge to add a corner; drag the centre dot to move the whole shape. Tap a corner to delete it. Searched somewhere new? Tap Place boundary here to drop a fresh shape at the map centre, or Recenter on boundary to find the one you've got. Recognition fires only inside this shape.")
                 .font(.caption)
         }
         .cardSurface()
@@ -410,6 +463,29 @@ struct PremisesEditorView: View {
             center: CLLocationCoordinate2D(latitude: box.centre.latitude,
                                            longitude: box.centre.longitude),
             span: MKCoordinateSpan(latitudeDelta: box.spanLatitude, longitudeDelta: box.spanLongitude))
+    }
+
+    // MARK: - Place boundary here (#7 — bring a fresh shape to the searched-to area)
+
+    /// #7 — drop a FRESH default boundary at the current map CENTRE, so after the admin searches/pans to a
+    /// new area they can bring the shape there to fine-tune. This is the EXPLICIT relocation the bug was
+    /// missing (searching only moved the camera, never the shape). The current centre is the live camera's
+    /// region centre, else the last live fix, else the neutral opening centre — never nil, so the button
+    /// always does something. A fresh ~150m starter rectangle replaces the working vertices, the edited flag
+    /// is set (so the late-fix recentre never stomps it), the change auto-commits through the model, and the
+    /// camera frames the new shape. A customised shape routes through the replace-confirm first (the caller).
+    private func placeBoundaryAtMapCentre() {
+        let centreCoord = editor.camera.region?.center
+        let centre = centreCoord.map { GeoCoordinate(longitude: $0.longitude, latitude: $0.latitude) }
+            ?? location.currentCoordinate
+            ?? Self.neutralCentre
+        editor.vertices = PremisesGeometry.vertices(of: PremisesGeometry.starterPolygon(around: centre, metres: 150))
+        editor.selectedCorner = nil
+        editor.polygonEdited = true   // an explicit relocation is an edit — never let the late-fix recentre undo it
+        Haptics.tap()
+        commitPolygon()
+        // Frame the camera on the freshly-placed shape so it sits ready to fine-tune.
+        resetZoomToPolygon()
     }
 
     /// Fix 2 + Bug A: when the full-screen editor opens, frame the camera TIGHT on the polygon (it

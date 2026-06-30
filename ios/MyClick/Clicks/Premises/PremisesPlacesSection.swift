@@ -88,14 +88,18 @@ struct PlacesSubpageView: View {
         let polygon: GeoJSONPolygon
         let startAt: Date?
         let endAt: Date?
+        /// #5 — true when this open is a FRESHLY-MINTED place (the mint-with-default path), so the editor
+        /// auto-focuses + selects-all the default name. False for tapping an existing row (re-open / edit).
+        let justMinted: Bool
 
-        init(_ row: PremisesRow) {
+        init(_ row: PremisesRow, justMinted: Bool = false) {
             self.id = row.premisesID
             self.kind = row.kind
             self.label = row.label
             self.polygon = row.polygon
             self.startAt = row.startAt
             self.endAt = row.endAt
+            self.justMinted = justMinted
         }
 
         // Identity is the stable premises id — `navigationDestination(item:)` keys the pushed editor on
@@ -202,6 +206,7 @@ struct PlacesSubpageView: View {
                 seededVertices: PremisesGeometry.vertices(of: selection.polygon),
                 startAt: selection.startAt ?? Date(),
                 endAt: selection.endAt ?? Date().addingTimeInterval(3600),
+                autoFocusName: selection.justMinted,   // #5 — focus + select-all the default name on a fresh mint
                 location: location)
                 .id(selection.id)
         }
@@ -306,7 +311,7 @@ struct PlacesSubpageView: View {
             // model already surfaced it; there's no new row, so we just don't navigate.
             if model.mutationFailure == nil,
                let new = model.rows.first(where: { !before.contains($0.premisesID) }) {
-                editing = EditingPremises(new)
+                editing = EditingPremises(new, justMinted: true)   // #5 — auto-focus the default name on open
             }
         }
     }
