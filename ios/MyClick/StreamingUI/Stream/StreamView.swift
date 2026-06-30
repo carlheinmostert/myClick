@@ -274,6 +274,12 @@ struct StreamView: View {
                     .onChanged { value in
                         let factor = lastMagnification > 0 ? value / lastMagnification : 1
                         lastMagnification = value
+                        // GRID PATH (Stream grid rebuild, Slice 1) — when the `UICollectionView` grid is mounted it
+                        // owns the pinch via its OWN `UIPinchGestureRecognizer`; this SwiftUI gesture must NOT also
+                        // drive the model or the two double-apply the zoom. Bail the instant the grid is the
+                        // surface. (Flag OFF ⇒ `useGridFeed` is false ⇒ this guard is inert and the wave's pinch
+                        // path below is byte-for-byte unchanged.)
+                        guard !useGridFeed else { return }
                         // Already in Focus? The overlay owns the pinch; ignore here.
                         guard focusedID == nil else { return }
                         // PEEKING? The peek overlay (a descendant in this simultaneous-gesture tree) owns the
@@ -318,6 +324,9 @@ struct StreamView: View {
                         lastMagnification = 1
                         pinchStartZone = nil
                         firedBoundaryHaptic = false
+                        // GRID PATH (Slice 1) — the grid's own recognizer settles its zoom on lift-off; this
+                        // SwiftUI gesture must not also settle (it never drove the model when the grid was up).
+                        guard !useGridFeed else { return }
                         // Only settle the feed's zoom when this outer gesture actually drove it — never while
                         // Focus or Peek owns the pinch (settling here would snap the hazy grid's rung behind a
                         // live peek, the same "exit preserves zoom" violation the onChanged guard prevents).
@@ -434,16 +443,16 @@ struct StreamView: View {
         model.isFeedLevel && model.zoomScale <= StreamZoomScale.minScale + 0.0001
     }
 
-    /// Whether to render the NEW `UICollectionView`-backed feed (Stream grid rebuild, Slice 0) in place of the
-    /// eager `LazyVStack` feed. ON only when the dev flag is set AND we are at the FEED level — the zoomed buckets
-    /// keep the old eager grid until Slice 1. Default false (the flag defaults OFF), so the wave's behaviour is
-    /// untouched out of the box. Reads the model's `@Published` mirror so a flip + Stream re-open re-renders the
-    /// correct path. NOT entitlement/heart-empty gated here — those branches live inside the eager feed's content;
-    /// the grid only ever stands in for the normal feed-level photo list, and `model.visible` is empty in those
-    /// states anyway (an empty snapshot), so the eager feed's gates still show via the flag-OFF path / zoomed path.
+    /// Whether to render the NEW `UICollectionView`-backed grid (Stream grid rebuild) in place of the eager
+    /// `LazyVStack` feed. Slice 1: ON across the WHOLE zoom range when the dev flag is set — the grid's own custom
+    /// layout + pinch now handle Feed AND the zoomed bucket sections, so it no longer drops back to the eager grid
+    /// above Feed (the Slice 0 `&& model.isFeedLevel` clause is gone). Default false (the flag defaults OFF), so
+    /// the wave's behaviour is untouched out of the box. Reads the model's `@Published` mirror so a flip + Stream
+    /// re-open re-renders the correct path. Still NOT entitlement/heart-empty gated here — those branches live
+    /// inside the eager feed's content, and `model.visible` is empty in those states anyway (an empty snapshot),
+    /// so the eager feed's gates still show via the flag-OFF path.
     private var useGridFeed: Bool {
-        model.useCollectionViewGrid && model.isFeedLevel
-            && !model.entitlementGated && !model.heartFilterEmpty
+        model.useCollectionViewGrid && !model.entitlementGated && !model.heartFilterEmpty
     }
 
     /// Fall INTO a photo from the Feed. The continuous pinch-handoff has no photo under the fingers (the pinch

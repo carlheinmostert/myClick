@@ -1,58 +1,67 @@
 import SwiftUI
 import UIKit
 
-// MARK: - StreamGridView — the UICollectionView-backed FEED grid (Stream grid rebuild, Slice 0)
+// MARK: - StreamGridView — the UICollectionView-backed Stream grid (Stream grid rebuild, Slices 0 + 1)
 //
-// The first slice of the Stream grid rebuild: a `UIViewRepresentable` hosting a `UICollectionView` that
-// REPLACES ONLY the FEED-LEVEL render of the Stream, behind a DEV flag (`StreamViewModel.useCollectionViewGrid`,
-// default OFF). With the flag off the Stream behaves exactly as the wave ships today; with it on, `StreamView`
-// mounts THIS in place of the eager `LazyVStack` of `BigPhotoRow`s — the ZOOMED path stays the old eager grid
-// for now (Slice 1 adds it).
+// A `UIViewRepresentable` hosting a `UICollectionView` that REPLACES the Stream's render, behind a DEV flag
+// (`StreamViewModel.useCollectionViewGrid`, default OFF). With the flag OFF the Stream behaves EXACTLY as the
+// wave ships today (peek / select / drag / spine / heart all unchanged — `StreamView` mounts the eager
+// `LazyVStack`). With it ON, `StreamView` mounts THIS for the WHOLE zoom range (Slice 1).
 //
-// GOAL of Slice 0 — prove three things, nothing more:
-//   1. Cell RECYCLING works (the `UICollectionView` reuses cells as you scroll).
-//   2. Our E2EE image supply feeds RECYCLED cells (each cell hosts the SAME SwiftUI body the eager row used —
-//      `model.decryptedImage(id)` else the `EncryptedScenePlaceholder` — observing `model`, so the
-//      placeholder → image swap stays REACTIVE inside a recycled cell).
-//   3. The swap is FLICKER-FREE on reuse.
-// We do NOT wire zoom / peek / select / paint / spine here — those are later slices. The `onPeek` / `onFocus`
-// closures are plumbed but simple (the cell body's own taps are inert for now beyond raising them); they exist
-// so Slice 1+ can drive Focus/Peek without re-threading the representable.
+// SLICE 0 proved: cell RECYCLING + our E2EE image supply feeding recycled cells + a FLICKER-FREE swap, at the
+// Feed level only. SLICE 1 (this) adds the rest of the zoom range — the slice that KILLS THE THERMAL BUG:
+//   1. A custom `StreamGridLayout` driven by ONE scalar (`model.visibleRungPosition`) that reads the SAME
+//      `StreamLayoutEstimate` functions the Timeline Spine reads, so layout + spine stay 1:1.
+//   2. SECTIONS / RE-GRAIN: zoomed in (rung > Feed) the feed re-grains into bucket sections keyed by the
+//      `BucketScrollID` composite (the build-1023 stale-identity fix, reused as the Hashable Section id); at the
+//      Feed floor it is one section over `model.visible`. A rung crossing rebuilds the snapshot and
+//      `apply(animatingDifferences:)` — a clean diff, not a teardown.
+//   3. INTERACTIVE PINCH-ZOOM: a `UIPinchGestureRecognizer` on the collection view (simultaneous with the scroll
+//      pan) drives `model.applyPinch` every tick, sets the layout's `rungPosition`, and `invalidateLayout()`s —
+//      cells smoothly grow / shrink and reflow columns under the fingers. Because the image is one cached
+//      <=1024px bitmap, this is pure frame math + GPU rescale, NO re-decode. On lift-off it settles to the
+//      nearest rung with the wave's easing.
 //
-// DATA FLOW — a `UICollectionViewDiffableDataSource<Section, Item>` where for Slice 0 there is a SINGLE feed
-// section and `Item == BlobID` (`StreamEntry.id`, already `Hashable`). `updateUIView` rebuilds the snapshot from
-// `model.visible` and re-applies it with `animatingDifferences`, so diffable handles insert / remove / MOVE (the
-// anchor-preserving arrivals the spec calls out) for free — no manual index bookkeeping.
+// STILL OUT (later slices): peek / Focus entry / select / paint / the spine. The pinch CLAMPS at the Feed floor
+// rather than entering Focus (the Feed<->Focus handoff is a later slice). The `onPeek` / `onFocus` closures are
+// plumbed but inert here, ready to light up.
 //
 // PRIVACY — a pure on-device render surface. It reads the SAME in-memory decrypt supply the eager grid reads
 // (`StreamViewModel`); it never touches the protocol, an RPC, Supabase, or any persistence schema. Raw frames of
 // unconsented faces still never persist — this view only ever shows what the model already decrypted for display.
 struct StreamGridView: UIViewRepresentable {
     /// The Stream's single, hoisted model (the SAME one the eager grid observes). `@ObservedObject` so a change
-    /// to `model.visible` re-runs `updateUIView`, which re-applies the snapshot.
+    /// to `model.visible` (or the zoom) re-runs `updateUIView`, which re-applies the snapshot + the layout scalar.
     @ObservedObject var model: StreamViewModel
 
     /// SINGLE-TAP with select mode OFF — PEEK this photo. Plumbed for parity with the eager row; the cell body
-    /// raises it. Slice 0 leaves it a no-op at the call site (`StreamView` passes the real peek in a later slice).
+    /// raises it. Slice 1 leaves it a no-op at the call site (`StreamView` passes the real peek for a later slice).
     var onPeek: (BlobID) -> Void = { _ in }
-    /// DOUBLE-TAP — fall into Focus Mode on this photo. Same plumbing posture as `onPeek` for Slice 0.
+    /// DOUBLE-TAP — fall into Focus Mode on this photo. Same plumbing posture as `onPeek` for Slice 1.
     var onFocus: (BlobID) -> Void = { _ in }
 
     // MARK: Diffable section / item
 
-    /// The single feed section (Slice 0). A later slice may add day-divider sections; one is enough to prove
-    /// recycling.
-    enum Section: Hashable { case feed }
+    /// A diffable SECTION. `.feed` is the single Feed-floor section (1-up big photos); `.bucket` is one zoomed
+    /// bucket, keyed by the `BucketScrollID` COMPOSITE (key + head + count) — the SAME id the eager grid uses
+    /// for a bucket block's SwiftUI identity (the build-1023 stale-identity fix). Reusing it means a bucket whose
+    /// membership or granularity changes is a DIFFERENT section, so a rung crossing diffs cleanly (no stale block
+    /// carried forward). Newest bucket first, matching `model.clusters()`.
+    enum Section: Hashable {
+        case feed
+        case bucket(BucketScrollID)
+    }
 
-    /// The diffable item is the blob id itself (`BlobID == UUID`, already `Hashable`) — the stable identity a
-    /// `StreamEntry` carries. Mapping IndexPath ⇄ BlobID is the snapshot's job, so the cell only needs the id to
-    /// look its entry + image up on the model.
+    /// The diffable item is the blob id itself (`BlobID == UUID`, already `Hashable`) — globally unique across
+    /// the whole feed, so it stays a valid item id whether the feed is one section or many bucket sections (a
+    /// photo never appears in two buckets). Mapping IndexPath ⇄ BlobID is the snapshot's job.
     typealias Item = BlobID
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model, onPeek: onPeek, onFocus: onFocus) }
 
     func makeUIView(context: Context) -> UICollectionView {
-        let layout = Self.makeLayout()
+        let layout = StreamGridLayout()
+        layout.rungPosition = model.visibleRungPosition
         let collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
         collectionView.backgroundColor = .clear
         collectionView.alwaysBounceVertical = true
@@ -64,62 +73,57 @@ struct StreamGridView: UIViewRepresentable {
         collectionView.delegate = context.coordinator
         collectionView.prefetchDataSource = context.coordinator
         collectionView.isPrefetchingEnabled = true
+        context.coordinator.attach(collectionView: collectionView)
         context.coordinator.makeDataSource(for: collectionView)
-        // First snapshot from the current visible set, non-animated (nothing to diff against on the first mount).
-        context.coordinator.apply(model.visible, animatingDifferences: false)
+
+        // INTERACTIVE PINCH-ZOOM (Slice 1) — a `UIPinchGestureRecognizer` on the collection view. The
+        // coordinator is its delegate so it can run SIMULTANEOUSLY with the scroll pan (zoom + scroll coexist,
+        // as the eager path's `.simultaneousGesture` does). The whole continuous zoom rides this recognizer.
+        let pinch = UIPinchGestureRecognizer(target: context.coordinator,
+                                             action: #selector(Coordinator.handlePinch(_:)))
+        pinch.delegate = context.coordinator
+        collectionView.addGestureRecognizer(pinch)
+
+        // First snapshot from the current zoom + visible set, non-animated (nothing to diff on the first mount).
+        context.coordinator.rebuildSnapshot(animatingDifferences: false)
         return collectionView
     }
 
     func updateUIView(_ uiView: UICollectionView, context: Context) {
         // Keep the coordinator's closures + model reference current (a SwiftUI re-init can hand fresh closures),
-        // then re-apply the snapshot from the live visible set. Diffable computes the insert / remove / move set,
-        // so a new arrival animates in WITHOUT the viewport jumping (the anchor-preserving behaviour the spec
-        // wants comes for free from the diff).
+        // then re-apply the snapshot from the live zoom + visible set. Diffable computes the insert / remove /
+        // move set, so a new arrival (or a rung crossing driven elsewhere — the pill +/- ) animates in WITHOUT a
+        // teardown. The layout's `rungPosition` is also re-synced here so a model-driven zoom (not from this
+        // view's own pinch) re-flows the cells.
         context.coordinator.update(model: model, onPeek: onPeek, onFocus: onFocus)
-        context.coordinator.apply(model.visible, animatingDifferences: true)
+        context.coordinator.syncLayoutRungPosition()
+        context.coordinator.rebuildSnapshot(animatingDifferences: true)
     }
 
-    // MARK: Layout — a single full-width column of big 4:3 photos (Feed level)
-    //
-    // The Feed level is 1-up: one full-width photo per row at the same 4:3 frame the eager `BigPhotoRow` uses.
-    // An estimated item height lets the compositional layout self-size each cell to its hosted SwiftUI body
-    // (the image's intrinsic 4:3 height for the column width), so a portrait/landscape width change just re-flows.
-    private static func makeLayout() -> UICollectionViewCompositionalLayout {
-        let item = NSCollectionLayoutItem(layoutSize: NSCollectionLayoutSize(
-            widthDimension: .fractionalWidth(1.0),
-            heightDimension: .estimated(280)))
-        let group = NSCollectionLayoutGroup.vertical(
-            layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0),
-                                               heightDimension: .estimated(280)),
-            subitems: [item])
-        let section = NSCollectionLayoutSection(group: group)
-        section.interGroupSpacing = 12
-        section.contentInsets = NSDirectionalEdgeInsets(
-            top: 10, leading: StreamView.contentHPadding, bottom: 80, trailing: StreamView.contentHPadding)
-        return UICollectionViewCompositionalLayout(section: section)
-    }
+    // MARK: - Coordinator — owns the diffable data source + the delegate / prefetch / pinch hooks
 
-    // MARK: - Coordinator — owns the diffable data source + the delegate / prefetch hooks
-
-    final class Coordinator: NSObject, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching {
+    final class Coordinator: NSObject, UICollectionViewDelegate, UICollectionViewDataSourcePrefetching,
+                             UIGestureRecognizerDelegate {
         private(set) var model: StreamViewModel
         private var onPeek: (BlobID) -> Void
         private var onFocus: (BlobID) -> Void
         private var dataSource: UICollectionViewDiffableDataSource<Section, Item>?
+        private weak var collectionView: UICollectionView?
 
-        /// The feed item order from the LAST `apply` — the Coordinator's own copy of the snapshot ordering.
-        /// `apply(_:animatingDifferences:)` commits to the data source asynchronously (the diff is computed off a
-        /// layout pass), so reading `dataSource.snapshot().itemIdentifiers(inSection:)` right after an apply can
-        /// still return the PREVIOUS committed snapshot. The `willDisplay` / prefetch hooks map an IndexPath to an
-        /// id against the order the data source is rendering, which is the order we last applied — so we keep that
-        /// here and map against it, immediate and apply-synchronous. Mirrors the snapshot 1:1 (single feed section).
-        private var appliedItems: [BlobID] = []
+        /// The applied SECTIONS in order — each a (`Section`, ordered blob ids) pair, the Coordinator's own copy
+        /// of the snapshot. `apply(_:animatingDifferences:)` commits asynchronously (the diff is computed off a
+        /// layout pass), so reading the data source's snapshot right after an apply can still return the PREVIOUS
+        /// one; the `willDisplay` / prefetch hooks map an IndexPath against the order we LAST applied, so we keep
+        /// it here. Mirrors the snapshot 1:1.
+        private var appliedSections: [(section: Section, items: [BlobID])] = []
 
         init(model: StreamViewModel, onPeek: @escaping (BlobID) -> Void, onFocus: @escaping (BlobID) -> Void) {
             self.model = model
             self.onPeek = onPeek
             self.onFocus = onFocus
         }
+
+        func attach(collectionView: UICollectionView) { self.collectionView = collectionView }
 
         /// Refresh the model reference + the closures from the latest `updateUIView` so a SwiftUI re-init that
         /// handed new values doesn't strand the cells on stale ones. Cheap; called every update tick.
@@ -129,50 +133,125 @@ struct StreamGridView: UIViewRepresentable {
             self.onFocus = onFocus
         }
 
-        // MARK: Data source
+        /// Our custom layout (the only kind this view installs). nil-guarded so a future swap to the measured
+        /// flow-pair fallback (the design's note) just changes what `collectionViewLayout` is.
+        private var gridLayout: StreamGridLayout? { collectionView?.collectionViewLayout as? StreamGridLayout }
+
+        /// Push the model's current continuous zoom onto the layout's single scalar. The layout's own `didSet`
+        /// invalidates only when it actually changed, so this is cheap to call every update tick.
+        func syncLayoutRungPosition() {
+            gridLayout?.rungPosition = model.visibleRungPosition
+        }
+
+        // MARK: Data source + cell / header registration
 
         func makeDataSource(for collectionView: UICollectionView) {
-            // One cell registration hosting the ported SwiftUI body via `UIHostingConfiguration`. The body
-            // observes `model` (an `ObservableObject`), so the placeholder → image swap re-renders REACTIVELY
-            // inside a recycled cell — identical to the eager row, now in a reused `UICollectionViewCell`.
-            let registration = UICollectionView.CellRegistration<UICollectionViewCell, Item> {
-                [weak self] cell, _, id in
+            // ONE cell registration hosting the ported SwiftUI body via `UIHostingConfiguration`. `isFeed` is
+            // threaded from the layout's zone so the SAME body renders the 1-up Feed photo (big chrome) AND the
+            // zoomed thumb (tighter corner, no big labels) — the body observes `model`, so the placeholder →
+            // image swap re-renders REACTIVELY inside a recycled cell, identical to the eager row.
+            let cellReg = UICollectionView.CellRegistration<UICollectionViewCell, Item> {
+                [weak self] cell, indexPath, id in
                 guard let self, let entry = self.entry(for: id) else {
                     cell.contentConfiguration = nil
                     return
                 }
+                let isFeed = self.gridLayout?.isFeedZone ?? true
                 cell.backgroundColor = .clear
                 cell.contentConfiguration = UIHostingConfiguration {
-                    StreamGridCellBody(entry: entry, model: self.model, isFeed: true)
+                    StreamGridCellBody(entry: entry, model: self.model, isFeed: isFeed)
                 }
-                // The hosted body draws its own rounded photo + chrome to the cell edges; strip the default
-                // hosting-configuration margins so the cell is edge-to-edge (the section insets do the gutters).
                 .margins(.all, 0)
             }
+
+            // The bucket-section HEADER — a one-line label hosting the SAME `model.bucketLabel(...)`/dayLabel text
+            // the eager grid's `ClusterBlock` shows. SEAM NOTE: the logical-window label fix is a SEPARATE
+            // stacked item; here we just render WHATEVER the model returns for the bucket's entries — no label
+            // logic of our own — so when that fix lands the model changes and this header follows for free.
+            let headerReg = UICollectionView.SupplementaryRegistration<UICollectionViewCell>(
+                elementKind: StreamGridLayout.headerKind) { [weak self] header, _, indexPath in
+                guard let self else { header.contentConfiguration = nil; return }
+                let entries = self.sectionEntries(at: indexPath.section)
+                header.backgroundColor = .clear
+                header.contentConfiguration = UIHostingConfiguration {
+                    StreamGridBucketHeader(text: self.model.bucketLabel(entries))
+                }
+                .margins(.all, 0)
+            }
+
             let source = UICollectionViewDiffableDataSource<Section, Item>(collectionView: collectionView) {
                 collectionView, indexPath, id in
-                collectionView.dequeueConfiguredReusableCell(using: registration, for: indexPath, item: id)
+                collectionView.dequeueConfiguredReusableCell(using: cellReg, for: indexPath, item: id)
+            }
+            source.supplementaryViewProvider = { collectionView, kind, indexPath in
+                guard kind == StreamGridLayout.headerKind else { return nil }
+                return collectionView.dequeueConfiguredReusableSupplementary(using: headerReg, for: indexPath)
             }
             dataSource = source
         }
 
-        /// Build a single-feed-section snapshot from `model.visible` and apply it. Diffable diffs against the
-        /// current snapshot, so an insert / remove / move animates the minimum change (the anchor-preserving
-        /// arrivals come for free). `animatingDifferences` is false on the first mount (nothing to diff).
-        func apply(_ entries: [StreamEntry], animatingDifferences: Bool) {
+        // MARK: Snapshot build — feed (one section) vs zoomed (bucket sections)
+
+        /// Build the snapshot for the CURRENT zoom and apply it. At the Feed floor (`isFeedLevel`) it is a single
+        /// `.feed` section over `model.visible`; zoomed it is one `.bucket(BucketScrollID)` section per
+        /// `model.clusters()` group (newest-first), with the composite key as the Section id. Also refreshes the
+        /// layout's `sectionItemCounts` (the per-section member counts it wraps the grids from) and the
+        /// `rungPosition`, so the layout and the snapshot are always rebuilt together off the same model state.
+        func rebuildSnapshot(animatingDifferences: Bool) {
             guard let dataSource else { return }
-            let ids = entries.map { $0.id }
-            appliedItems = ids   // the Coordinator's own copy — see `appliedItems` (apply commits async).
+            let sections = currentSectionModel()
+            appliedSections = sections
+
             var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
-            snapshot.appendSections([.feed])
-            snapshot.appendItems(ids, toSection: .feed)
+            for entry in sections {
+                snapshot.appendSections([entry.section])
+                snapshot.appendItems(entry.items, toSection: entry.section)
+            }
+            // Keep the layout's section counts + zoom scalar in lock-step with the snapshot we are applying.
+            gridLayout?.sectionItemCounts = sections.map { $0.items.count }
+            gridLayout?.rungPosition = model.visibleRungPosition
             dataSource.apply(snapshot, animatingDifferences: animatingDifferences)
         }
 
-        /// The feed items in order, as last applied — the SAME source of truth the IndexPath ⇄ BlobID mapping
-        /// (and its tests) read from, not a re-derived `model.visible` that could have moved on between an apply
-        /// and a scroll callback, and not the data source's possibly-not-yet-committed snapshot.
-        func currentItems() -> [BlobID] { appliedItems }
+        /// FEED-section apply over an EXPLICIT entry array — the Slice 0 entry point, kept so the Slice 0 tests
+        /// (which drive a single feed section from a passed-in, possibly-shrunk array) still exercise the snapshot
+        /// + the IndexPath ⇄ BlobID mapping. Production now always goes through `rebuildSnapshot` (zoom-aware);
+        /// this is the narrow single-section path the tests assert against.
+        func apply(_ entries: [StreamEntry], animatingDifferences: Bool) {
+            guard let dataSource else { return }
+            let ids = entries.map { $0.id }
+            appliedSections = [(.feed, ids)]
+            var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
+            snapshot.appendSections([.feed])
+            snapshot.appendItems(ids, toSection: .feed)
+            gridLayout?.sectionItemCounts = [ids.count]
+            dataSource.apply(snapshot, animatingDifferences: animatingDifferences)
+        }
+
+        /// The (section, ordered ids) model for the current zoom — the SINGLE place the feed-vs-bucket section
+        /// shape is decided. Pure; also unit-tested. At the Feed floor a single `.feed` section over
+        /// `model.visible`; zoomed, one `.bucket` section per `model.clusters()` group, keyed by the same
+        /// `BucketScrollID` composite the eager grid uses (key + head + count).
+        func currentSectionModel() -> [(section: Section, items: [BlobID])] {
+            if model.isFeedLevel {
+                return [(.feed, model.visible.map { $0.id })]
+            }
+            return model.clusters().map { cluster in
+                let ids = cluster.entries.map { $0.id }
+                let head = cluster.entries.first?.id ?? BlobID(uuid: (0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0))
+                let scrollID = BucketScrollID(key: cluster.key, head: head, count: cluster.entries.count)
+                return (.bucket(scrollID), ids)
+            }
+        }
+
+        /// The sections in order, as last applied — the SAME source of truth the IndexPath ⇄ BlobID mapping (and
+        /// its tests) read from, not a re-derived model state that could have moved on between an apply and a
+        /// scroll callback, and not the data source's possibly-not-yet-committed snapshot.
+        func currentSections() -> [(section: Section, items: [BlobID])] { appliedSections }
+
+        /// The flat feed item order across all applied sections — kept for the Slice 0 tests + the feed-level
+        /// callers that reason about the whole visible list.
+        func currentItems() -> [BlobID] { appliedSections.flatMap { $0.items } }
 
         /// The `StreamEntry` for a blob id, resolved off the live visible set. nil if the id has left the feed
         /// (a retract / expiry between an apply and a cell build) — the cell then renders empty rather than crash.
@@ -180,11 +259,20 @@ struct StreamGridView: UIViewRepresentable {
             model.visible.first { $0.id == id }
         }
 
-        /// Map an `IndexPath` to its blob id via the applied snapshot (Slice 0 — the single feed section). The
-        /// pure inverse of `apply`'s ordering; used by `willDisplay` + prefetch. nil for an out-of-range path
-        /// (a stale callback after a shrink).
+        /// The entries of the bucket section at `section`, in order — what the header label is built from. Empty
+        /// for the Feed section (no headers there) or an out-of-range index (a stale supplementary callback).
+        private func sectionEntries(at section: Int) -> [StreamEntry] {
+            guard appliedSections.indices.contains(section) else { return [] }
+            let ids = appliedSections[section].items
+            let lookup = Dictionary(model.visible.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            return ids.compactMap { lookup[$0] }
+        }
+
+        /// Map an `IndexPath` to its blob id via the applied snapshot (the inverse of the section build). nil for
+        /// an out-of-range path (a stale callback after a shrink); used by `willDisplay` + prefetch.
         func blobID(at indexPath: IndexPath) -> BlobID? {
-            let items = currentItems()
+            guard appliedSections.indices.contains(indexPath.section) else { return nil }
+            let items = appliedSections[indexPath.section].items
             guard items.indices.contains(indexPath.item) else { return nil }
             return items[indexPath.item]
         }
@@ -202,25 +290,150 @@ struct StreamGridView: UIViewRepresentable {
 
         // MARK: Prefetch — warm the look-ahead window
 
-        /// Warm the look-ahead the moment the collection view predicts these rows are coming, at `.utility` so it
-        /// never contends with the visible rows' `.userInitiated` decrypts. We map each prefetch IndexPath to its
+        /// Warm the look-ahead the moment the collection view predicts these cells are coming, at `.utility` so it
+        /// never contends with the visible cells' `.userInitiated` decrypts. We map each prefetch IndexPath to its
         /// blob id and warm it directly; the model's own `prefetchAround` (index-keyed look-ahead) is also nudged
-        /// from the first path so the window matches the eager grid's behaviour.
+        /// from the first FLAT index so the window matches the eager grid's behaviour.
         func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
             for indexPath in indexPaths {
                 guard let id = blobID(at: indexPath) else { continue }
                 model.ensureDecryptedForDisplay(id, priority: .utility)
             }
-            if let first = indexPaths.map(\.item).min() {
+            if let first = indexPaths.compactMap({ flatIndex(of: $0) }).min() {
                 model.prefetchAround(index: first)
             }
         }
 
-        /// No-op on cancel: the model's `DecryptLimiter` cancels a suspended acquire when the row leaves, so there
-        /// is nothing extra to tear down here.
+        /// No-op on cancel: the model's `DecryptLimiter` cancels a suspended acquire when the cell leaves, so
+        /// there is nothing extra to tear down here.
         func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
             // Intentionally empty — see the DecryptLimiter note above.
         }
+
+        /// The FLAT index of an IndexPath across the applied sections — the index `model.prefetchAround` reasons
+        /// in (it is index-keyed over the whole visible list, not per-section). nil for a stale out-of-range path.
+        private func flatIndex(of indexPath: IndexPath) -> Int? {
+            guard appliedSections.indices.contains(indexPath.section) else { return nil }
+            var base = 0
+            for s in 0..<indexPath.section { base += appliedSections[s].items.count }
+            let flat = base + indexPath.item
+            return flat
+        }
+
+        // MARK: Interactive pinch-zoom (Slice 1 — the crux)
+
+        /// The cumulative `recognizer.scale` from the LAST tick — we derive the INCREMENTAL factor as
+        /// `scale / lastScale` exactly as the eager path's `value / lastMagnification` does, so the model's
+        /// `applyPinch` receives the same per-tick factor it expects. Reset to 1 on .began / .ended.
+        private var lastPinchScale: CGFloat = 1
+
+        /// THE PINCH HANDLER (Slice 1). On every .changed tick: derive the incremental factor, route it through
+        /// the existing gate (`FocusHandoff.streamPinch`) but take ONLY the zoom-ramp branch — the Feed<->Focus
+        /// entry is a LATER slice, so we CLAMP at the Feed floor instead of entering Focus — call
+        /// `model.applyPinch(factor:)`, push the new `model.visibleRungPosition` onto the layout, and
+        /// `invalidateLayout()` so the cells smoothly grow / shrink + reflow columns under the fingers. Because
+        /// each cell hosts ONE cached <=1024px bitmap, this is pure frame math + a GPU rescale — NO re-decode,
+        /// the buttery density transition that kills the thermal bug. On .ended we settle to the nearest rung and
+        /// animate the final `rungPosition` onto it, matching the wave's settle easing.
+        @objc func handlePinch(_ recognizer: UIPinchGestureRecognizer) {
+            switch recognizer.state {
+            case .began:
+                lastPinchScale = recognizer.scale
+            case .changed:
+                let raw = recognizer.scale
+                let factor = lastPinchScale > 0 ? raw / lastPinchScale : 1
+                lastPinchScale = raw
+                applyZoom(factor: factor)
+            case .ended, .cancelled, .failed:
+                lastPinchScale = 1
+                settleZoom()
+            default:
+                break
+            }
+        }
+
+        /// Route ONE pinch tick through the zoom gate and apply it. Slice 1 takes only the `.stream` (zoom-ramp)
+        /// branch: `.enterFocus` would cross into Focus (a LATER slice), so at the Feed floor we just DON'T enter
+        /// — the model already clamps to `minScale`, so not entering IS the clamp. (Select-mode keeps the ramp
+        /// too, the eager path's locked UX.) Every applied tick re-syncs the layout scalar + invalidates so the
+        /// cells reflow live.
+        private func applyZoom(factor: CGFloat) {
+            let atFloor = model.isFeedLevel && model.zoomScale <= StreamZoomScale.minScale + 0.0001
+            // Always pass `.browse` as the start zone: it CONFINES the gesture to browse, so a spread that
+            // reaches the Feed floor routes to `.clampAtFeedFloor`, never `.enterFocus` (the Feed<->Focus handoff
+            // is a LATER slice). This is the gate's own way of clamping at the floor — no Focus crossing in Slice 1.
+            let routed: FocusHandoff.StreamPinchOutcome = model.selectMode
+                ? .stream
+                : FocusHandoff.streamPinch(factor: factor, isAtFeedFloor: atFloor, startZone: .browse)
+            switch routed {
+            case .stream:
+                let beforeFeed = model.isFeedLevel
+                model.applyPinch(factor: factor)
+                gridLayout?.rungPosition = model.visibleRungPosition
+                gridLayout?.invalidateLayout()
+                // A Feed<->zoomed crossing changes the SECTION shape (one section ⇄ bucket sections), so the
+                // snapshot must rebuild, not just the layout. Mid-gesture so the re-grain happens under the
+                // fingers, animation-free (a diff each tick would stutter the pinch).
+                if model.isFeedLevel != beforeFeed {
+                    rebuildSnapshot(animatingDifferences: false)
+                }
+            case .enterFocus, .clampAtFeedFloor:
+                // Slice 1 clamps at the Feed floor instead of entering Focus (the Feed<->Focus handoff is a
+                // later slice). The model already clamps to minScale, so simply not driving past the floor IS
+                // the clamp — nothing to do.
+                break
+            }
+        }
+
+        /// Lift-off settle — snap the model's scale onto the nearest friendly rung, then animate the layout's
+        /// `rungPosition` onto the snapped value with the wave's settle easing (UIView spring-free easeInOut,
+        /// matching `settleZoomToNearestRung`'s 0.18s). A whole-rung crossing also rebuilds the section snapshot
+        /// (now animated) so the buckets re-grain cleanly onto the resting granularity.
+        private func settleZoom() {
+            let beforeFeed = model.isFeedLevel
+            model.settleZoomToNearestRung()
+            if model.isFeedLevel != beforeFeed {
+                rebuildSnapshot(animatingDifferences: true)
+            }
+            gridLayout?.sectionItemCounts = appliedSections.map { $0.items.count }
+            let target = model.visibleRungPosition
+            UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseInOut]) { [weak self] in
+                self?.gridLayout?.rungPosition = target
+                self?.gridLayout?.invalidateLayout()
+                self?.collectionView?.layoutIfNeeded()
+            }
+        }
+
+        // MARK: UIGestureRecognizerDelegate — let zoom + scroll coexist
+
+        /// Let the pinch run SIMULTANEOUSLY with the collection view's own scroll pan (and any other recognizer),
+        /// so zoom + scroll coexist — the eager path's `.simultaneousGesture` posture, now in UIKit. Without this
+        /// the scroll pan would win arbitration and STARVE the pinch (the exact starvation the eager path's
+        /// `.simultaneousGesture` was added to dodge).
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
+        }
+    }
+}
+
+// MARK: - StreamGridBucketHeader — the zoomed bucket-section header (one-line label)
+//
+// The supplementary view each bucket section hosts. It renders WHATEVER the model returns for the bucket's
+// label — `model.bucketLabel(entries)` (the time RANGE / day token) — with NO label logic of its own. SEAM
+// NOTE: the logical-window label fix is a SEPARATE stacked item; when it lands the model's `bucketLabel` changes
+// and this header follows for free, no change here.
+struct StreamGridBucketHeader: View {
+    let text: String
+    var body: some View {
+        HStack {
+            Text(text)
+                .font(.system(size: 10.5, weight: .semibold)).tracking(0.3)
+                .foregroundStyle(StreamingTheme.Palette.inkFaint)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityIdentifier("stream-grid-bucket-header")
     }
 }
 
@@ -234,15 +447,15 @@ struct StreamGridView: UIViewRepresentable {
 //
 // REACTIVITY — it holds `@ObservedObject var model`, so `model.decryptedImage(id)` flipping from nil to a real
 // image (when the on-appear decrypt lands) re-renders THIS body, swapping the placeholder for the photo with no
-// flicker, inside a reused cell — the whole point of Slice 0.
+// flicker, inside a reused cell.
 //
-// `isFeed` is true for the Feed level (the only level this view renders in Slice 0). It is threaded now so a
-// later slice can reuse the same body for zoomed-out thumbs (smaller corner radius, no big labels) without a
-// second cell body.
+// `isFeed` is the layout's zone: true for the Feed level (1-up big photo, full chrome); false for a zoomed-out
+// thumb (a tighter corner radius, and the big bottom labels suppressed — a contact-sheet thumb, not a captioned
+// row). Threaded from the layout so the SAME body serves the whole zoom range without a second cell type.
 struct StreamGridCellBody: View {
     let entry: StreamEntry
     @ObservedObject var model: StreamViewModel
-    /// Feed level (1-up big photo) vs a zoomed-out thumb. Slice 0 only ever passes `true`.
+    /// Feed level (1-up big photo) vs a zoomed-out thumb. Drives the corner radius + whether the big labels show.
     var isFeed: Bool = true
 
     /// Whether this cell shows the LIT border: select mode ⇒ the multi-selection set, else the single-selection.
@@ -251,6 +464,10 @@ struct StreamGridCellBody: View {
         model.selectMode ? model.isSelected(entry.id) : (entry.id == model.selectedID)
     }
 
+    /// The corner radius — the big 14pt round for the Feed photo, a tighter 6pt for a zoomed thumb (a
+    /// contact-sheet feel). The eager `ClusterBlock` thumbs use the same tighter round.
+    private var cornerRadius: CGFloat { isFeed ? 14 : 6 }
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             Group {
@@ -258,82 +475,91 @@ struct StreamGridCellBody: View {
                     // REAL decrypted photo (PROTOCOL.md §11.3) — rendered once a display-decrypt landed on device.
                     Image(uiImage: img).resizable().scaledToFill()
                 } else if model.bytesEncrypted {
-                    EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(entry.id))
+                    EncryptedScenePlaceholder(big: isFeed, loading: model.displayDecrypting.contains(entry.id))
                 } else {
-                    ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
+                    ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: isFeed)
                 }
             }
-                .frame(maxWidth: .infinity)
-                .aspectRatio(4.0 / 3.0, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .aspectRatio(isFeed ? (4.0 / 3.0) : 1, contentMode: isFeed ? .fit : .fill)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(lit ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2,
                                   lineWidth: lit ? 2 : 1))
 
             if entry.side == .outbound {
                 Text("YOURS").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.black)
                     .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(Capsule().fill(StreamingTheme.Palette.lit)).padding(8)
+                    .background(Capsule().fill(StreamingTheme.Palette.lit)).padding(isFeed ? 8 : 4)
             }
 
             // SELECTED AFFORDANCE — a filled checkmark disc while select mode is on and this photo is picked.
-            // Offset below the YOURS pill so the two never collide on an outbound photo. (Inert in Slice 0 beyond
+            // Offset below the YOURS pill so the two never collide on an outbound photo. (Inert in Slice 1 beyond
             // mirroring the model's selection — the select gestures aren't wired to this surface yet.)
             if model.selectMode && model.isSelected(entry.id) {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 22, weight: .bold))
+                    .font(.system(size: isFeed ? 22 : 16, weight: .bold))
                     .foregroundStyle(Color.black, Color.white)
-                    .padding(8)
-                    .padding(.top, entry.side == .outbound ? 22 : 0)
+                    .padding(isFeed ? 8 : 4)
+                    .padding(.top, entry.side == .outbound ? (isFeed ? 22 : 16) : 0)
                     .accessibilityIdentifier("stream-photo-checked-\(entry.id.uuidString.prefix(4))")
             }
 
             // HEART (Heart Slice A) — TOP-RIGHT, clear of the bottom labels. The SHARED `HeartButton`, which is
             // its own `Button` and so CONSUMES ITS OWN TAP — a tap toggles the heart without selecting/opening the
-            // photo, exactly as in the eager row. The heart works in Slice 0 because it is self-contained.
-            HeartButton(filled: model.effectiveHearted(entry.id),
-                        fillFraction: model.heartFillFraction(entry.id)) {
-                model.toggleFavourite(entry.id)
+            // photo, exactly as in the eager row. The heart works because it is self-contained. Suppressed on a
+            // zoomed THUMB (too small for a tappable heart — the contact-sheet thumb is browse-only at that size).
+            if isFeed {
+                HeartButton(filled: model.effectiveHearted(entry.id),
+                            fillFraction: model.heartFillFraction(entry.id)) {
+                    model.toggleFavourite(entry.id)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .topTrailing)
+                .accessibilityIdentifier("stream-heart-\(entry.id.uuidString.prefix(4))")
             }
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .topTrailing)
-            .accessibilityIdentifier("stream-heart-\(entry.id.uuidString.prefix(4))")
 
             // The unseen dot is an INBOUND cue (you don't track "seen" on your own publishes). Keyed off the
             // per-entry side so it stays correct in the merged `.both` feed.
             if !model.readState.isSeen(entry.id) && entry.side == .inbound {
                 Circle().fill(Color.white).frame(width: 8, height: 8)
                     .shadow(color: .white.opacity(0.7), radius: 4)
-                    .padding(.top, 42).padding(.trailing, 13)   // BELOW the top-right heart, never overlapping
+                    .padding(.top, isFeed ? 42 : 6).padding(.trailing, isFeed ? 13 : 6)
                     .frame(maxWidth: .infinity, alignment: .topTrailing)
             }
 
-            VStack {
-                Spacer()
-                HStack {
-                    Text(model.clickName(entry.clickID)).font(.system(size: 10))
-                        .padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(Capsule().fill(Color.black.opacity(0.4))
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
-                    // LIVE VIEWTIME READOUT — the photo's current ViewTime in seconds (persisted + live
-                    // accumulator, the same number the Spine heatmap uses). ON-DEVICE ONLY (ADR-0022 §3).
-                    Text(model.viewTimeLabel(entry.id)).font(.system(size: 10))
-                        .monospacedDigit()
-                        .padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(Capsule().fill(Color.black.opacity(0.4))
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
-                        .accessibilityIdentifier("stream-viewtime-\(entry.id.uuidString.prefix(4))")
-                    if model.readState.isDownloaded(entry.id) {
-                        Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
-                            .foregroundStyle(.white)
-                    }
+            // The captioned bottom labels are a FEED-level affordance — a zoomed thumb is a bare contact-sheet
+            // tile (the section header names the time bucket, so a per-thumb timestamp would be noise + too small
+            // to read). Shown only at the Feed level.
+            if isFeed {
+                VStack {
                     Spacer()
-                    Text("\(StreamViewModel.fmt(entry.uploadedAt)) · \(StreamViewModel.dayLabel(entry.uploadedAt))")
-                        .font(.system(size: 10))
+                    HStack {
+                        Text(model.clickName(entry.clickID)).font(.system(size: 10))
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.black.opacity(0.4))
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
+                        // LIVE VIEWTIME READOUT — the photo's current ViewTime in seconds (persisted + live
+                        // accumulator, the same number the Spine heatmap uses). ON-DEVICE ONLY (ADR-0022 §3).
+                        Text(model.viewTimeLabel(entry.id)).font(.system(size: 10))
+                            .monospacedDigit()
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.black.opacity(0.4))
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
+                            .accessibilityIdentifier("stream-viewtime-\(entry.id.uuidString.prefix(4))")
+                        if model.readState.isDownloaded(entry.id) {
+                            Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
+                                .foregroundStyle(.white)
+                        }
+                        Spacer()
+                        Text("\(StreamViewModel.fmt(entry.uploadedAt)) · \(StreamViewModel.dayLabel(entry.uploadedAt))")
+                            .font(.system(size: 10))
+                    }
+                    .foregroundStyle(Color.white.opacity(0.9))
+                    .padding(7)
+                    .background(LinearGradient(colors: [.black.opacity(0.5), .clear],
+                                               startPoint: .bottom, endPoint: .top))
                 }
-                .foregroundStyle(Color.white.opacity(0.9))
-                .padding(7)
-                .background(LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .bottom, endPoint: .top))
             }
         }
         .contentShape(Rectangle())
