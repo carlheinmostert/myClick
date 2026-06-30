@@ -26,7 +26,7 @@
 -- 0024 / 0052 drop+recreate idiom). EVERY existing column + the member-scoping/gate is preserved
 -- VERBATIM from 0052; the two new counts are subqueries over the optin table on the same click row.
 --
--- NUMBERING: next free after 0058_photographer_role_request_and_approve.sql (this branch's tail).
+-- NUMBERING: next free after 0058_capture_request_and_approve.sql (this branch's tail).
 --
 -- Conventions (0006 §7.1, mirrored from 0024 / 0028 / 0052): SECURITY DEFINER, pinned empty
 -- search_path with schema-qualified identifiers, EXECUTE authenticated-only (revoked from public

@@ -1,4 +1,4 @@
--- 0058_photographer_role_request_and_approve.sql
+-- 0058_capture_request_and_approve.sql
 --
 -- THE PHOTOGRAPHER ROLE IS REQUEST-AND-APPROVE, NEVER AUTO-GRANTED ON ADMISSION.
 -- Implements docs/data-model.md §6.1 / §7.4 — see docs/adr/0025-photographer-role-request-and-approve.md.
@@ -19,8 +19,8 @@
 -- no consent step. ADR-0025 separates the two ideas again, this time correctly:
 --   * ADMISSION grants MEMBERSHIP ONLY (state -> active). can_capture starts FALSE for ALL
 --     categories. Being let into a Click does not make you a photographer.
---   * The PHOTOGRAPHER ROLE is requested by the member (request_photographer_role) and granted by
---     an admin (approve_photographer_role), or turned down (decline_photographer_role). Only an
+--   * The PHOTOGRAPHER ROLE is requested by the member (request_capture) and granted by
+--     an admin (approve_capture), or turned down (decline_capture). Only an
 --     admin's approval flips can_capture = true — a request alone never does.
 --
 -- THE ONE EXCEPTION, UNCHANGED: create_click keeps the CREATOR at can_capture = true. The creator
@@ -102,7 +102,7 @@ comment on column public.membership.capture_request_state is
 -- Based on the LATEST admit_member (migration 0026). The change vs 0026: admission NO LONGER sets
 -- can_capture by category. A freshly-admitted member is a MEMBER, not a photographer, in EVERY
 -- category — peer, family and school alike. The photographer role is acquired afterwards via
--- request_photographer_role + approve_photographer_role (below). Everything else — the is_admin
+-- request_capture + approve_capture (below). Everything else — the is_admin
 -- gate, the idempotent pending->active state stamp, the no-crypto-in-SQL contract (the admin device
 -- distributes the group key) — is identical to 0026/0017.
 --
@@ -126,8 +126,8 @@ begin
     -- Idempotent: a non-pending member (already active / left / removed / absent) matches no rows
     -- and is a silent no-op. Admission flips pending -> active; the admin device then distributes
     -- the group key. can_capture is NOT set here (ADR-0025): being admitted grants MEMBERSHIP ONLY,
-    -- in EVERY category — the photographer role is request-and-approve (request_photographer_role +
-    -- approve_photographer_role), never auto-granted on admission. The deferred billing licence
+    -- in EVERY category — the photographer role is request-and-approve (request_capture +
+    -- approve_capture), never auto-granted on admission. The deferred billing licence
     -- (migration 0007 / ADR-0012) is untouched and not consulted.
     update public.membership
        set state = 'active'
@@ -138,10 +138,10 @@ end;
 $$;
 
 comment on function public.admit_member(uuid, uuid) is
-    'data-model.md §7.4 / PROTOCOL.md §6.2 / ADR-0025 — admits a pending member (state pending->active; is_admin-gated; idempotent no-op for a non-pending member). Grants MEMBERSHIP ONLY: can_capture is NOT set (stays false in EVERY category) — the photographer role is request-and-approve (request_photographer_role + approve_photographer_role), never auto-granted on admission. The deferred billing licence (migration 0007 / ADR-0012) is untouched. The group-key distribution is the admin device''s job (GroupKeyService + distribute_group_key); this RPC only flips state.';
+    'data-model.md §7.4 / PROTOCOL.md §6.2 / ADR-0025 — admits a pending member (state pending->active; is_admin-gated; idempotent no-op for a non-pending member). Grants MEMBERSHIP ONLY: can_capture is NOT set (stays false in EVERY category) — the photographer role is request-and-approve (request_capture + approve_capture), never auto-granted on admission. The deferred billing licence (migration 0007 / ADR-0012) is untouched. The group-key distribution is the admin device''s job (GroupKeyService + distribute_group_key); this RPC only flips state.';
 
 -- ===========================================================================
--- 3. request_photographer_role(click_id) — the MEMBER asks to be a photographer. [self]
+-- 3. request_capture(click_id) — the MEMBER asks to be a photographer. [self]
 -- ===========================================================================
 --
 -- The member side of the two-sided grant. The caller must be an ACTIVE member of the Click (you
@@ -152,7 +152,7 @@ comment on function public.admit_member(uuid, uuid) is
 --   * already 'approved'   -> no-op (already a photographer; nothing to ask for).
 --   * 'none' or 'declined' -> -> 'requested' (a declined member may ask again).
 -- Does NOT consult the billing licence — decoupled from billing (ADR-0025 / ADR-0012).
-create or replace function public.request_photographer_role(p_click_id uuid)
+create or replace function public.request_capture(p_click_id uuid)
 returns void
 language plpgsql
 security definer
@@ -162,10 +162,10 @@ declare
     v_account_id uuid := auth.uid();
 begin
     if v_account_id is null then
-        raise exception 'request_photographer_role: no authenticated principal';
+        raise exception 'request_capture: no authenticated principal';
     end if;
     if not public.is_member(p_click_id) then
-        raise exception 'request_photographer_role: caller is not an active member of %', p_click_id;
+        raise exception 'request_capture: caller is not an active member of %', p_click_id;
     end if;
 
     -- State-stamped: move to 'requested' only from a non-pending, non-approved state. An
@@ -180,11 +180,11 @@ begin
 end;
 $$;
 
-comment on function public.request_photographer_role(uuid) is
-    'data-model.md §7.4 / ADR-0025 — the MEMBER asks to become a photographer in a Click (capture_request_state -> requested). Self-scoped (caller is the subject, via auth.uid()); is_member-gated. Does NOT flip can_capture — only an admin''s approve_photographer_role does. Idempotent + state-stamped (no-op when already requested/approved; a declined member may re-request). Decoupled from the deferred billing licence (migration 0007 / ADR-0012), which is untouched.';
+comment on function public.request_capture(uuid) is
+    'data-model.md §7.4 / ADR-0025 — the MEMBER asks to become a photographer in a Click (capture_request_state -> requested). Self-scoped (caller is the subject, via auth.uid()); is_member-gated. Does NOT flip can_capture — only an admin''s approve_capture does. Idempotent + state-stamped (no-op when already requested/approved; a declined member may re-request). Decoupled from the deferred billing licence (migration 0007 / ADR-0012), which is untouched.';
 
 -- ===========================================================================
--- 4. approve_photographer_role(click_id, account_id) — an ADMIN grants the role. [is_admin]
+-- 4. approve_capture(click_id, account_id) — an ADMIN grants the role. [is_admin]
 -- ===========================================================================
 --
 -- The admin side of the two-sided grant. Admin-gated. Flips the TARGET member's can_capture = true
@@ -197,7 +197,7 @@ comment on function public.request_photographer_role(uuid) is
 -- Does NOT consult or require a billing licence (ADR-0025 / ADR-0012): granting the photographer
 -- ROLE is free and decoupled from the deferred shutter-licence overlay. No crypto in SQL — the role
 -- is a membership attribute; recognition keying is unaffected.
-create or replace function public.approve_photographer_role(
+create or replace function public.approve_capture(
     p_click_id   uuid,
     p_account_id uuid
 )
@@ -208,7 +208,7 @@ set search_path = ''
 as $$
 begin
     if not public.is_admin(p_click_id) then
-        raise exception 'approve_photographer_role: caller is not an admin of %', p_click_id;
+        raise exception 'approve_capture: caller is not an admin of %', p_click_id;
     end if;
 
     -- Grant only on an OUTSTANDING request from an ACTIVE member. Idempotent: an already-approved
@@ -224,21 +224,21 @@ begin
 end;
 $$;
 
-comment on function public.approve_photographer_role(uuid, uuid) is
+comment on function public.approve_capture(uuid, uuid) is
     'data-model.md §7.4 / ADR-0025 — an ADMIN grants the photographer role to a member who requested it: flips can_capture = true and stamps capture_request_state -> approved. is_admin-gated; grants ONLY on an outstanding ''requested'' from an active member (never conjures the role onto someone who did not ask). Idempotent no-op otherwise. Does NOT consult the deferred billing licence (migration 0007 / ADR-0012), which is untouched. No crypto in SQL.';
 
 -- ===========================================================================
--- 5. decline_photographer_role(click_id, account_id) — an ADMIN turns a request down. [is_admin]
+-- 5. decline_capture(click_id, account_id) — an ADMIN turns a request down. [is_admin]
 -- ===========================================================================
 --
 -- The decline path. Admin-gated. Stamps the target's capture_request_state -> 'declined' WITHOUT
 -- granting can_capture (it leaves can_capture exactly as it was — for a member who only ever
--- requested, that is false). The member may request again later (request_photographer_role moves a
+-- requested, that is false). The member may request again later (request_capture moves a
 -- 'declined' row back to 'requested'). Acts only on an outstanding 'requested'; idempotent no-op
 -- otherwise. Deliberately does NOT revoke an existing photographer's can_capture — declining a
 -- *request* is not the same as removing the role from someone who already holds it (role removal,
 -- if added later, is a separate, named act — ADR-0025 §Reversibility).
-create or replace function public.decline_photographer_role(
+create or replace function public.decline_capture(
     p_click_id   uuid,
     p_account_id uuid
 )
@@ -249,7 +249,7 @@ set search_path = ''
 as $$
 begin
     if not public.is_admin(p_click_id) then
-        raise exception 'decline_photographer_role: caller is not an admin of %', p_click_id;
+        raise exception 'decline_capture: caller is not an admin of %', p_click_id;
     end if;
 
     -- Turn down an OUTSTANDING request only. can_capture is NOT touched (a requester's stays false;
@@ -264,11 +264,11 @@ begin
 end;
 $$;
 
-comment on function public.decline_photographer_role(uuid, uuid) is
+comment on function public.decline_capture(uuid, uuid) is
     'data-model.md §7.4 / ADR-0025 — an ADMIN turns down a photographer request: stamps capture_request_state -> declined WITHOUT granting can_capture (and without revoking an existing grant). is_admin-gated; acts only on an outstanding ''requested''; idempotent no-op otherwise. The member may request again later. Decoupled from the deferred billing licence (migration 0007 / ADR-0012).';
 
 -- ===========================================================================
--- 6. list_pending_photographer_requests(click_id) — the ADMIN's approve queue. [is_admin]
+-- 6. list_pending_capture_requests(click_id) — the ADMIN's approve queue. [is_admin]
 -- ===========================================================================
 --
 -- Lists each ACTIVE member of a Click with an OUTSTANDING photographer request
@@ -277,7 +277,7 @@ comment on function public.decline_photographer_role(uuid, uuid) is
 -- EMPTY result (the queue is invisible to non-admins), not an error. Returns the member's
 -- account_id + their member-name ciphertext (base64, sealed under the Click group key; the admin is
 -- a co-member and decrypts it on-device, migration 0027), so the admin sees WHO is asking.
-create or replace function public.list_pending_photographer_requests(p_click_id uuid)
+create or replace function public.list_pending_capture_requests(p_click_id uuid)
 returns table (
     account_id              uuid,
     member_name_ciphertext  text,     -- base64 of the sealed member name, or NULL if not set
@@ -302,7 +302,7 @@ as $$
     order by m.created_at;
 $$;
 
-comment on function public.list_pending_photographer_requests(uuid) is
+comment on function public.list_pending_capture_requests(uuid) is
     'data-model.md §7.4 / ADR-0025 — lists a Click''s ACTIVE members with an OUTSTANDING photographer request (capture_request_state = requested) for the admin approve/decline queue, with the member name as BASE64 CIPHERTEXT (sealed under the group key, migration 0027; decrypted client-side by the admin co-member) + member_name_version. is_admin-gated inside the query: a non-admin gets an empty result.';
 
 -- ===========================================================================
@@ -359,17 +359,17 @@ comment on function public.list_click_members(uuid) is
 revoke execute on function public.admit_member(uuid, uuid)                               from public, anon;
 grant  execute on function public.admit_member(uuid, uuid)                                to authenticated;
 
-revoke execute on function public.request_photographer_role(uuid)                        from public, anon;
-grant  execute on function public.request_photographer_role(uuid)                         to authenticated;
+revoke execute on function public.request_capture(uuid)                        from public, anon;
+grant  execute on function public.request_capture(uuid)                         to authenticated;
 
-revoke execute on function public.approve_photographer_role(uuid, uuid)                  from public, anon;
-grant  execute on function public.approve_photographer_role(uuid, uuid)                   to authenticated;
+revoke execute on function public.approve_capture(uuid, uuid)                  from public, anon;
+grant  execute on function public.approve_capture(uuid, uuid)                   to authenticated;
 
-revoke execute on function public.decline_photographer_role(uuid, uuid)                  from public, anon;
-grant  execute on function public.decline_photographer_role(uuid, uuid)                   to authenticated;
+revoke execute on function public.decline_capture(uuid, uuid)                  from public, anon;
+grant  execute on function public.decline_capture(uuid, uuid)                   to authenticated;
 
-revoke execute on function public.list_pending_photographer_requests(uuid)               from public, anon;
-grant  execute on function public.list_pending_photographer_requests(uuid)                to authenticated;
+revoke execute on function public.list_pending_capture_requests(uuid)               from public, anon;
+grant  execute on function public.list_pending_capture_requests(uuid)                to authenticated;
 
 revoke execute on function public.list_click_members(uuid)                               from public, anon;
 grant  execute on function public.list_click_members(uuid)                                to authenticated;

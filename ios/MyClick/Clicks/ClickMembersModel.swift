@@ -19,22 +19,22 @@ protocol ClickMembersApi: Sendable {
     /// and member-gated server-side; the RPC rejects `all` for an ordinary member of a school Click. The
     /// member-list surface uses it to change the viewer's own receive preference inline.
     func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws
-    /// The VIEWER asks to become a photographer in this Click (`request_photographer_role`, migration
+    /// The VIEWER asks to become a photographer in this Click (`request_capture`, migration
     /// 0058 / ADR-0025). Self-scoped + member-gated server-side; stamps the request `requested`. Does NOT
     /// flip `can_capture` — only an admin's approval does. The member-list surface offers it on the
     /// viewer's own row when they're not already a photographer.
-    func requestPhotographerRole(clickID: UUID) async throws
-    /// An ADMIN grants the photographer role to a member who requested it (`approve_photographer_role`,
+    func requestCapture(clickID: UUID) async throws
+    /// An ADMIN grants the photographer role to a member who requested it (`approve_capture`,
     /// migration 0058 / ADR-0025). Admin-gated server-side; flips `can_capture = true`. The approve queue
     /// uses it.
-    func approvePhotographerRole(clickID: UUID, accountID: UUID) async throws
-    /// An ADMIN turns a photographer request down (`decline_photographer_role`, migration 0058 /
+    func approveCapture(clickID: UUID, accountID: UUID) async throws
+    /// An ADMIN turns a photographer request down (`decline_capture`, migration 0058 /
     /// ADR-0025). Admin-gated server-side; does NOT grant `can_capture`. The approve queue uses it.
-    func declinePhotographerRole(clickID: UUID, accountID: UUID) async throws
+    func declineCapture(clickID: UUID, accountID: UUID) async throws
     /// List the members with an OUTSTANDING photographer request, for the admin's approve/decline queue
-    /// (`list_pending_photographer_requests`, migration 0058 / ADR-0025). Admin-gated inside the query —
+    /// (`list_pending_capture_requests`, migration 0058 / ADR-0025). Admin-gated inside the query —
     /// a non-admin gets an empty list. Each row carries the member name ciphertext (decrypted on-device).
-    func listPendingPhotographerRequests(clickID: UUID) async throws -> [PhotographerRequestRow]
+    func listPendingCaptureRequests(clickID: UUID) async throws -> [CaptureRequestRow]
 }
 
 extension ApiClient: ClickMembersApi {}
@@ -142,7 +142,7 @@ final class ClickMembersModel: ObservableObject {
     /// One member asking to be a photographer, as the admin approve/decline queue renders it (migration
     /// 0058 / ADR-0025): the account + their resolved (or fail-closed placeholder) name. `Identifiable`
     /// via `accountID` so it drops into a `ForEach`.
-    struct PhotographerRequest: Identifiable, Equatable {
+    struct CaptureRequest: Identifiable, Equatable {
         let accountID: UUID
         /// The decrypted requester name, or `nil` (fail-closed) — the row shows the id-stub placeholder.
         let name: String?
@@ -160,7 +160,7 @@ final class ClickMembersModel: ObservableObject {
     /// admin's decision (migration 0058 / ADR-0025). Admin-only data; a non-admin viewer gets an empty
     /// list server-side, so it's harmless to load. Drives the "Wants to be a photographer" section and its
     /// attention badge.
-    @Published private(set) var photographerRequests: [PhotographerRequest] = []
+    @Published private(set) var captureRequests: [CaptureRequest] = []
     /// A FAILED load of the photographer-request queue fails loud here (no silent fallback — house rule): an
     /// admin must never be left looking at a silently-empty queue when the load actually errored, mistaking a
     /// network/decrypt failure for "no one's asking" and so never approving a real, waiting request. The view
@@ -195,7 +195,7 @@ final class ClickMembersModel: ObservableObject {
     /// Decrypt one photographer-request row's name ciphertext on-device (also sealed under the Click
     /// group key, migration 0058/0027 — the admin is a co-member), or `nil` (fail-closed). Default wires
     /// `CryptoCore.openMemberName`. Injectable so a test resolves a seeded name without crypto.
-    private let decryptRequestName: (PhotographerRequestRow) async -> String?
+    private let decryptRequestName: (CaptureRequestRow) async -> String?
 
     init(clickID: UUID,
          selfAccountID: UUID?,
@@ -203,7 +203,7 @@ final class ClickMembersModel: ObservableObject {
          api: ClickMembersApi = Backend.api,
          rotator: GroupKeyRotating = Backend.crypto,
          decryptName: ((ClickMemberRow) async -> String?)? = nil,
-         decryptRequestName: ((PhotographerRequestRow) async -> String?)? = nil) {
+         decryptRequestName: ((CaptureRequestRow) async -> String?)? = nil) {
         self.clickID = clickID
         self.selfAccountID = selfAccountID
         self.viewerIsAdmin = viewerIsAdmin
@@ -353,12 +353,12 @@ final class ClickMembersModel: ObservableObject {
 
     // MARK: - Photographer role request-and-approve (migration 0058 / ADR-0025)
 
-    /// The VIEWER asks to become a photographer in this Click (`request_photographer_role`). Self-scoped:
+    /// The VIEWER asks to become a photographer in this Click (`request_capture`). Self-scoped:
     /// it targets the viewer's own membership. Does NOT flip `can_capture` — only an admin's approval
     /// does — so on success we move the viewer's own row to `requested` (the "waiting for an admin" note),
     /// not to photographer. Optimistic local flip + fail-loud revert, mirroring `setReceiveScope`. One at
     /// a time.
-    func requestPhotographerRole() async {
+    func requestCapture() async {
         guard let selfAccountID else { return }            // no self row → nothing to request
         guard requestingRole == false else { return }      // one request at a time
         guard case .loaded(var members) = state,
@@ -372,7 +372,7 @@ final class ClickMembersModel: ObservableObject {
         members[idx].captureRequestState = .requested
         state = .loaded(members)
         do {
-            try await api.requestPhotographerRole(clickID: clickID)
+            try await api.requestCapture(clickID: clickID)
             Haptics.tap()
         } catch {
             // Revert and say so (never a silent fallback).
@@ -392,15 +392,15 @@ final class ClickMembersModel: ObservableObject {
     /// shows an inline error row + Retry) instead of quietly emptying the queue. Silently emptying it would
     /// make a network/decrypt failure indistinguishable from "no one's asking", so an admin could leave a real
     /// photographer request waiting forever, never knowing it existed. A SUCCESSFUL load clears the failure.
-    func loadPhotographerRequests() async {
+    func loadCaptureRequests() async {
         do {
-            let rows = try await api.listPendingPhotographerRequests(clickID: clickID)
-            var requests: [PhotographerRequest] = []
+            let rows = try await api.listPendingCaptureRequests(clickID: clickID)
+            var requests: [CaptureRequest] = []
             for row in rows {
                 let name = await decryptRequestName(row)
-                requests.append(PhotographerRequest(accountID: row.accountID, name: name))
+                requests.append(CaptureRequest(accountID: row.accountID, name: name))
             }
-            photographerRequests = requests
+            captureRequests = requests
             requestsLoadFailure = nil
         } catch {
             // Do NOT discard a last-known-good queue on a transient failure — leave whatever loaded before in
@@ -412,9 +412,9 @@ final class ClickMembersModel: ObservableObject {
 
     /// How many members are waiting to be approved as photographers — drives the section's attention
     /// badge. `0` for a non-admin (the queue loads empty).
-    var photographerRequestCount: Int { photographerRequests.count }
+    var captureRequestCount: Int { captureRequests.count }
 
-    /// An ADMIN approves a member's photographer request (`approve_photographer_role`): flips their
+    /// An ADMIN approves a member's photographer request (`approve_capture`): flips their
     /// `can_capture` on and drops them from the queue. One at a time; fail-loud — a failed approve leaves
     /// the request in the queue and surfaces a message. On success we also reflect the new photographer
     /// flag in the active-members list if the member is loaded there.
@@ -424,8 +424,8 @@ final class ClickMembersModel: ObservableObject {
         decidingRequest = accountID
         defer { decidingRequest = nil }
         do {
-            try await api.approvePhotographerRole(clickID: clickID, accountID: accountID)
-            photographerRequests.removeAll { $0.accountID == accountID }
+            try await api.approveCapture(clickID: clickID, accountID: accountID)
+            captureRequests.removeAll { $0.accountID == accountID }
             // Reflect the granted role in the active-members list so the "Photographer" tag appears.
             if case .loaded(var members) = state,
                let idx = members.firstIndex(where: { $0.accountID == accountID }) {
@@ -439,7 +439,7 @@ final class ClickMembersModel: ObservableObject {
         }
     }
 
-    /// An ADMIN turns a member's photographer request down (`decline_photographer_role`): drops them from
+    /// An ADMIN turns a member's photographer request down (`decline_capture`): drops them from
     /// the queue WITHOUT granting `can_capture`. One at a time; fail-loud. The member may ask again later.
     func declineRequest(_ accountID: UUID) async {
         guard viewerIsAdmin else { return }                // non-admins have no governance affordance
@@ -447,8 +447,8 @@ final class ClickMembersModel: ObservableObject {
         decidingRequest = accountID
         defer { decidingRequest = nil }
         do {
-            try await api.declinePhotographerRole(clickID: clickID, accountID: accountID)
-            photographerRequests.removeAll { $0.accountID == accountID }
+            try await api.declineCapture(clickID: clickID, accountID: accountID)
+            captureRequests.removeAll { $0.accountID == accountID }
             // Reflect the decline in the active-members list (the row's own "waiting" note clears).
             if case .loaded(var members) = state,
                let idx = members.firstIndex(where: { $0.accountID == accountID }) {
