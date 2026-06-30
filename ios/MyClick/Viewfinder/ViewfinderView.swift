@@ -566,7 +566,13 @@ struct ViewfinderView: View {
                                 model.deviceSafeArea = proxy.safeAreaInsets; model.deviceScreenSize = proxy.size
                             }
                             .onChange(of: proxy.safeAreaInsets) { _, new in deviceSafeArea = new; model.deviceSafeArea = new }
-                            .onChange(of: proxy.size) { _, new in deviceScreenSize = new; model.deviceScreenSize = new }
+                            .onChange(of: proxy.size) { _, new in
+                                deviceScreenSize = new; model.deviceScreenSize = new
+                                // proxy.size changes exactly when the UI rotates (even with the phone held flat,
+                                // where the accelerometer reads faceUp/faceDown), so this is the reliable hook
+                                // that keeps the chrome glyphs + shutter anchor upright on every real rotation.
+                                model.refreshGlyphRotation()
+                            }
                     }
                     .ignoresSafeArea()
                 )
