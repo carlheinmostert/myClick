@@ -804,6 +804,10 @@ final class StreamViewModel: ObservableObject {
         // `side` didSet kicks would catch a now-absent peek anyway, but nil it eagerly so the overlay drops at the
         // tap, not a reload tick later.
         peekedID = nil
+        // COHERENCE (same reason): also clear the MULTI-SELECTION set. Its members may not be on the new side, so
+        // a populated selection you can no longer see is incoherent — matching the eager drop-peek / clear-
+        // selectedID above. The `selectMode` toggle stays on; only the picked set resets.
+        selection.removeAll()
     }
 
     // MARK: Multi-selection (item 5 — batch select)

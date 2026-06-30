@@ -84,9 +84,10 @@ struct StreamView: View {
     // sweep. In peek/normal mode this gesture is inert (it only paints when `model.selectMode`), so the existing
     // scroll / peek-swipe behaviour is unchanged.
 
-    /// Live map of every rendered grid/feed cell's frame in the `streamFeed` named coordinate space, collected via
-    /// `CellFrameKey`. The paint drag hit-tests the finger location against THIS to find the cell under the finger
-    /// on each tick. Empty until the first layout pass; a missing cell (off-screen / mid-scroll) simply isn't hit.
+    /// Live map of every rendered grid/feed cell's frame in the `.global` coordinate space, collected via
+    /// `CellFrameKey`. The paint drag hit-tests the finger location (also read in `.global`) against THIS to find
+    /// the cell under the finger on each tick. Empty until the first layout pass; a missing cell (off-screen /
+    /// mid-scroll) simply isn't hit.
     @State private var cellFrames: [BlobID: CGRect] = [:]
 
     /// The polarity of the IN-PROGRESS paint sweep, sampled ONCE from the cell the drag began on (nil ⇒ no sweep
@@ -104,8 +105,16 @@ struct StreamView: View {
     /// paint the newly-arrived cell. Nil ⇒ no sweep finger down this gesture.
     @State private var lastPaintLocation: CGPoint?
 
+    /// PAINT-OWNS-THE-SCROLL-WIRE flag — held true for the LIFE of a paint sweep so the DRAG → FEED `scrollFraction`
+    /// wire stays open (the edge auto-scroll can move the feed) and the FEED → THUMB auto-track stands down (no echo
+    /// fight). DELIBERATELY SEPARATE from `isDraggingThumb`: that flag is the thumb-scrub signal the spine overlay
+    /// observes to REVEAL/expand itself + pin open + suppress its idle-hide. Routing the paint wire through its OWN
+    /// flag keeps a paint sweep from spuriously revealing the spine, while still holding the scroll wire open. The
+    /// DRAG → FEED + auto-track guards accept EITHER flag; only the spine-reveal / idle-hide read `isDraggingThumb`.
+    @State private var isPaintScrolling = false
+
     /// The repeating auto-scroll driver, live only while the painting finger is parked in an edge zone. Each tick
-    /// nudges `scrollFraction` (with `isDraggingThumb` held true so the existing DRAG → FEED wire scrolls the
+    /// nudges `scrollFraction` (with `isPaintScrolling` held true so the existing DRAG → FEED wire scrolls the
     /// feed) toward the top/bottom so the sweep can run past a screenful. Nil when the finger is in the dead zone.
     @State private var autoScrollTimer: Timer?
     /// The signed auto-scroll velocity the live timer is applying (>0 scrolls toward the OLDEST/bottom, <0 toward
@@ -321,14 +330,14 @@ struct StreamView: View {
             // the feed's own scroll. A tiny `minimumDistance` makes it engage the instant the finger moves. The
             // whole gesture is INERT unless `model.selectMode` — in peek/normal mode the body just bails on the
             // first tick, so the existing scroll / peek-swipe behaviour is untouched. The frame map it hit-tests
-            // against is collected by `CellFrameKey` in the `streamFeed` space (the same space the location reads).
+            // against is collected by `CellFrameKey` in the `.global` space (the same space the location reads).
             .simultaneousGesture(
                 DragGesture(minimumDistance: PaintTuning.minimumDistance, coordinateSpace: .global)
                     .onChanged { value in handlePaintDrag(at: value.location) }
                     .onEnded { _ in endPaintDrag() }
             )
             // CELL FRAMES → the paint hit-test map. Every rendered grid/feed cell reports its frame in the
-            // `streamFeed` space via `CellFrameKey`; we fold the array of (id, rect) pairs into the lookup the
+            // `.global` space via `CellFrameKey`; we fold the array of (id, rect) pairs into the lookup the
             // paint sweep tests the finger location against. Cheap — it only re-fires when a cell's frame moves
             // (a scroll or a zoom-rung relayout), and the reduce keeps the LAST frame reported for each id.
             .onPreferenceChange(CellFrameKey.self) { pairs in
@@ -373,8 +382,8 @@ struct StreamView: View {
                 // Same discipline for the PAINT auto-scroll timer: a programmatic surface switch (the hoisted model
                 // survives without a re-mount, see header) can drop this view mid-sweep — with the finger parked in
                 // an edge band and no `.onEnded` delivered — leaving the repeating timer firing into a torn-down
-                // view and `isDraggingThumb` stuck true (which pins the spine open + suppresses the feed→thumb
-                // auto-track). Mirror `endPaintDrag`'s teardown so no paint state survives the disappear.
+                // view and `isPaintScrolling` stuck true (which suppresses the feed→thumb auto-track). Mirror
+                // `endPaintDrag`'s teardown so no paint state survives the disappear (it no-ops if no sweep ran).
                 endPaintDrag()
             }
             .onChange(of: scenePhase) { _, phase in
@@ -464,8 +473,10 @@ struct StreamView: View {
             let mode = model.paintMode(startedOn: startID)
             paintMode = mode
             // While painting, OWN the scroll wire (the DRAG → FEED guard) so the edge auto-scroll can move the
-            // feed; the feed→thumb auto-track is suppressed for the gesture's life (it resumes on end).
-            isDraggingThumb = true
+            // feed; the feed→thumb auto-track is suppressed for the gesture's life (it resumes on end). This uses
+            // the paint-specific `isPaintScrolling` flag — NOT `isDraggingThumb` — so the sweep never spuriously
+            // reveals/expands the spine (the spine observes only `isDraggingThumb`).
+            isPaintScrolling = true
             if model.applyPaint(to: startID, mode: mode) { lastPaintedID = startID; Haptics.tap() }
             else { lastPaintedID = startID }
             updateAutoScroll(for: location)
@@ -482,15 +493,20 @@ struct StreamView: View {
     }
 
     /// End the paint sweep (`.onEnded`) — tear down the auto-scroll timer, release the scroll wire, and clear the
-    /// per-gesture state so the next sweep re-samples its own start cell.
+    /// per-gesture state so the next sweep re-samples its own start cell. NO-OP when no sweep is in flight: this
+    /// runs on ANY feed drag-end (the simultaneous gesture fires even with select mode OFF) and from `.onDisappear`,
+    /// so it must not touch the scroll wire unless a paint sweep actually owned it — otherwise a plain feed drag
+    /// would clobber the (separate) `isPaintScrolling` flag (and, before the split, the thumb-scrub flag).
     private func endPaintDrag() {
+        guard isPaintScrolling || paintMode != nil || autoScrollTimer != nil else { return }
         stopAutoScroll()
         paintMode = nil
         lastPaintedID = nil
         lastPaintLocation = nil
-        // Release the DRAG → FEED ownership so the feed→thumb auto-track resumes (a no-op if a thumb-drag is
-        // genuinely in flight — these never overlap, paint owns one finger on the grid, the thumb the spine).
-        isDraggingThumb = false
+        // Release the paint scroll-wire ownership so the feed→thumb auto-track resumes. Uses the paint-specific
+        // flag, never `isDraggingThumb`, so ending a sweep can't disturb a genuine thumb-scrub (the two are
+        // separate signals — paint owns one finger on the grid, the thumb owns the spine).
+        isPaintScrolling = false
     }
 
     /// RE-PAINT under a STATIONARY finger after the edge auto-scroll moves the feed. The paint sweep is driven by
@@ -507,7 +523,7 @@ struct StreamView: View {
         if model.applyPaint(to: id, mode: mode) { Haptics.tap() }
     }
 
-    /// Hit-test the cell under a finger location (in the `streamFeed` space). Returns the id of the cell whose
+    /// Hit-test the cell under a finger location (in the `.global` space). Returns the id of the cell whose
     /// inset frame contains the point, or nil in a gap / off any cell. The inset (`hitTestInset`) keeps a finger
     /// grazing the gutter between thumbs from painting both.
     private func paintCell(at location: CGPoint) -> BlobID? {
@@ -537,7 +553,7 @@ struct StreamView: View {
 
     /// Start (or keep alive) the repeating auto-scroll timer. Each tick nudges `scrollFraction` by the live
     /// per-tick delta (velocity × tick); the existing DRAG → FEED `.onChange(of: scrollFraction)` wire (which we
-    /// hold open via `isDraggingThumb`) animates the feed to the new fraction. Clamped to 0...1.
+    /// hold open via `isPaintScrolling`) animates the feed to the new fraction. Clamped to 0...1.
     private func startAutoScroll() {
         guard autoScrollTimer == nil else { return }
         autoScrollTimer = Timer.scheduledTimer(withTimeInterval: PaintTuning.autoScrollTick, repeats: true) { _ in
@@ -958,11 +974,14 @@ struct StreamView: View {
                     ViewTimeBlockShare(members: $0.members, share: $0.share, height: $0.height)
                 })
             }
-            // DRAG → FEED (the dead-wire fix). A `scrollFraction` change DURING a thumb drag scrolls the feed to
-            // the matching anchor. Guarded by `isDraggingThumb` so the programmatic scroll's own offset echo
-            // cannot re-enter and fight the drag.
+            // DRAG → FEED (the dead-wire fix). A `scrollFraction` change DURING a thumb drag OR a paint sweep
+            // scrolls the feed to the matching anchor. Guarded so the programmatic scroll's own offset echo cannot
+            // re-enter and fight the drag. EITHER flag opens the wire: `isDraggingThumb` (the thumb scrub) or
+            // `isPaintScrolling` (the paint edge auto-scroll) — the latter holds the wire open WITHOUT revealing
+            // the spine.
             .onChange(of: scrollFraction) { _, frac in
-                guard TimelineSpineGeometry.dragScrollAllowed(isDragging: isDraggingThumb) else { return }
+                guard TimelineSpineGeometry.dragScrollAllowed(isDragging: isDraggingThumb || isPaintScrolling)
+                else { return }
                 scrollFeed(to: frac, proxy: proxy)
             }
             // TAP-TO-JUMP → FEED (Item 6). A tap on the expanded spine's cold track bumps `jumpToken`; here the
@@ -1032,12 +1051,16 @@ struct StreamView: View {
         // This is the EXISTING per-scroll signal the brief points at (`onScrollGeometryChange` / the fallback
         // preference), so the spine reveals on every real scroll. We reveal only when the offset genuinely moved
         // (past the auto-track deadband) so a layout-only settle pass doesn't fight the open pulse. A thumb drag
-        // keeps it visible via the overlay's own `isDraggingThumb` onChange, so we don't double-reveal here.
+        // keeps it visible via the overlay's own `isDraggingThumb` onChange, so we don't double-reveal here. A
+        // PAINT edge auto-scroll also moves the offset, but it must NOT reveal the spine — suppress it via
+        // `isPaintScrolling` so a paint sweep never expands the spine through this scroll path either.
         if abs(offsetMinY - lastRevealOffset) > 0.5 {
             lastRevealOffset = offsetMinY
-            if !isDraggingThumb { expandSpine() }
+            if !isDraggingThumb && !isPaintScrolling { expandSpine() }
         }
-        guard TimelineSpineGeometry.autoTrackAllowed(isDragging: isDraggingThumb) else { return }
+        // Stand the auto-track DOWN during a thumb drag OR a paint sweep — both drive `scrollFraction`
+        // programmatically, so the resulting offset echo must not write it back and fight them.
+        guard TimelineSpineGeometry.autoTrackAllowed(isDragging: isDraggingThumb || isPaintScrolling) else { return }
         if abs(f - scrollFraction) > 0.002 { scrollFraction = f }
     }
 
@@ -1377,7 +1400,7 @@ private struct BlockAreaShareKey: PreferenceKey {
 
 // MARK: - Paint multi-select plumbing (cell-frame map + auto-scroll ramp)
 
-/// One rendered cell's id + frame (in the `streamFeed` space), the unit the paint sweep's hit-test map is built
+/// One rendered cell's id + frame (in the `.global` space), the unit the paint sweep's hit-test map is built
 /// from. `Equatable` so SwiftUI only re-fires the collector when a frame actually moves (a scroll / zoom relayout).
 struct CellFrame: Equatable {
     let id: BlobID
@@ -1394,7 +1417,7 @@ private struct CellFrameKey: PreferenceKey {
 }
 
 private extension View {
-    /// Report this cell's frame (in the `streamFeed` space) into `CellFrameKey`, so the paint sweep can hit-test
+    /// Report this cell's frame (in the `.global` space) into `CellFrameKey`, so the paint sweep can hit-test
     /// the finger against it. A transparent background `GeometryReader` — no layout impact.
     func reportsCellFrame(_ id: BlobID) -> some View {
         background(
@@ -1544,15 +1567,18 @@ private struct BigPhotoRow: View {
             }
         }
         .contentShape(Rectangle())
-        // PAINT HIT-TEST FRAME — report this feed photo's frame (in `streamFeed` space) so the drag-to-select
+        // PAINT HIT-TEST FRAME — report this feed photo's frame (in `.global` space) so the drag-to-select
         // sweep can paint it when the finger crosses it (the big-photo Feed level is paintable too).
         .reportsCellFrame(entry.id)
-        // DOUBLE-TAP first (count: 2 BEFORE count: 1) so it wins arbitration — a double-tap falls into Focus
-        // Mode, EXCEPT while select mode is on (locked UX: select mode never enters Focus/peek — a tap only ever
-        // toggles selection). SINGLE tap: select-ON ⇒ multi-select (item 5); select-OFF ⇒ PEEK (item 4). SwiftUI
-        // resolves the higher-count tap when both are present.
-        .onTapGesture(count: 2) { if !model.selectMode { onFocus(entry.id) } }
-        .onTapGesture { model.selectMode ? model.toggleSelection(entry.id) : onPeek(entry.id) }
+        // TAP ARBITRATION. SELECT MODE ON: double-tap-to-Focus is suppressed (locked UX — a tap only ever toggles
+        // selection), so we attach ONLY the single-tap; with no count:2 sibling to arbitrate against, SwiftUI
+        // fires it IMMEDIATELY (no double-tap-detection delay) so selecting feels instant. SELECT MODE OFF: attach
+        // the count:2 (Focus) BEFORE count:1 (Peek) pair so the double-tap wins arbitration — SwiftUI resolves the
+        // higher-count tap when both are present (the single tap is then deliberately delayed to disambiguate).
+        .modifier(StreamCellTapGesture(
+            selectMode: model.selectMode,
+            onSingleTap: { model.selectMode ? model.toggleSelection(entry.id) : onPeek(entry.id) },
+            onDoubleTap: { onFocus(entry.id) }))
         .onAppear {
             // Decrypt this photo for DISPLAY (lazy, on-appear) so the row shows the real image instead of the
             // "Encrypted" placeholder. No save — that's the gated Download action. Then prefetch the
@@ -1734,19 +1760,50 @@ private struct ClusterBlock: View {
             }
         }
         .contentShape(Rectangle())
-        // PAINT HIT-TEST FRAME — report this thumb's frame (in `streamFeed` space) so the drag-to-select sweep
+        // PAINT HIT-TEST FRAME — report this thumb's frame (in `.global` space) so the drag-to-select sweep
         // can find the cell under the finger. No layout impact (a transparent background reader).
         .reportsCellFrame(p.id)
-        // DOUBLE-TAP (count: 2 first) falls into Focus Mode on this photo, EXCEPT while select mode is on (locked
-        // UX: select mode never enters Focus/peek). SINGLE tap: select-ON ⇒ multi-select (item 5); select-OFF ⇒
-        // PEEK (item 4).
-        .onTapGesture(count: 2) { if !model.selectMode { onFocus(p.id) } }
-        .onTapGesture { model.selectMode ? model.toggleSelection(p.id) : onPeek(p.id) }
+        // TAP ARBITRATION (see `StreamCellTapGesture`). SELECT MODE ON: only the single-tap is attached, so it
+        // fires IMMEDIATELY (no double-tap-detection delay) — selecting feels instant. SELECT MODE OFF: count:2
+        // (Focus) before count:1 (Peek) so the double-tap wins arbitration.
+        .modifier(StreamCellTapGesture(
+            selectMode: model.selectMode,
+            onSingleTap: { model.selectMode ? model.toggleSelection(p.id) : onPeek(p.id) },
+            onDoubleTap: { onFocus(p.id) }))
     }
 
     /// Whether this thumb shows the LIT border: the multi-selection set in select mode, else the single-selection.
     private func thumbLit(_ id: BlobID) -> Bool {
         model.selectMode ? model.isSelected(id) : (id == model.selectedID)
+    }
+}
+
+// MARK: - StreamCellTapGesture — the select-aware tap arbitration for a Stream cell (instant select tap)
+//
+// A photo cell wants two tap behaviours that arbitrate differently depending on select mode:
+//   - SELECT MODE OFF: a single tap PEEKS, a double tap falls into FOCUS. Both are present, so SwiftUI must
+//     wait out the double-tap window before firing the single tap (the unavoidable disambiguation delay) — that
+//     is correct here, peek-vs-focus genuinely needs it.
+//   - SELECT MODE ON: double-tap-to-Focus is suppressed (locked UX — a tap only ever toggles selection). So we
+//     attach ONLY the single-tap. With no count:2 sibling to arbitrate against, SwiftUI fires it IMMEDIATELY,
+//     and selecting feels instant — no phantom double-tap delay on every pick.
+// Factored into one modifier so both cell views (the Feed big-photo row + the zoomed-out thumb) share the exact
+// same select-aware arbitration.
+private struct StreamCellTapGesture: ViewModifier {
+    let selectMode: Bool
+    let onSingleTap: () -> Void
+    let onDoubleTap: () -> Void
+
+    func body(content: Content) -> some View {
+        if selectMode {
+            // SELECT ON: single tap only ⇒ fires immediately (instant select).
+            content.onTapGesture { onSingleTap() }
+        } else {
+            // SELECT OFF: count:2 (Focus) BEFORE count:1 (Peek) so the double-tap wins arbitration.
+            content
+                .onTapGesture(count: 2) { onDoubleTap() }
+                .onTapGesture { onSingleTap() }
+        }
     }
 }
 

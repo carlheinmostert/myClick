@@ -328,6 +328,25 @@ final class TimelineSpineGeometryTests: XCTestCase {
                       "any user signal reveals the spine and restarts the idle countdown")
     }
 
+    func test_paintScroll_doesNotPinSpine_butStillOpensScrollWire() {
+        // SPINE-POP fix: a paint sweep's edge auto-scroll holds the DRAG → FEED scroll wire open via the
+        // SEPARATE `isPaintScrolling` flag — NOT `isDraggingThumb`. So the spine's idle-hide decision (which reads
+        // ONLY the thumb-scrub flag) must stay ARMED during a paint sweep (the spine is not pinned open and never
+        // reveals from a paint), while the scroll-wire guards (which the view feeds `isDraggingThumb ||
+        // isPaintScrolling`) must OPEN. This encodes the view's wiring: paint never masquerades as a thumb drag.
+        let thumbDragging = false   // a paint sweep does NOT set the thumb-scrub flag
+        let paintScrolling = true   // it sets its own flag instead
+        // The spine's idle-hide / reveal observes ONLY the thumb-scrub flag — so it stays armed (not pinned) here.
+        XCTAssertTrue(TimelineSpineGeometry.idleHideTimerShouldArm(isDraggingThumb: thumbDragging),
+                      "a paint sweep must not pin the spine open — the idle-hide decision ignores the paint flag")
+        // The scroll-wire guards see the OR of both flags — so a paint sweep still drives the feed.
+        let wireOpen = thumbDragging || paintScrolling
+        XCTAssertTrue(TimelineSpineGeometry.dragScrollAllowed(isDragging: wireOpen),
+                      "the DRAG → FEED wire opens for a paint sweep (so the edge auto-scroll moves the feed)")
+        XCTAssertFalse(TimelineSpineGeometry.autoTrackAllowed(isDragging: wireOpen),
+                       "the FEED → THUMB auto-track stands down during a paint sweep (no echo fight)")
+    }
+
     // MARK: Coarse-rung degenerate case — content <= viewport (1-week / 1-day collapse-to-one-bucket fix)
 
     func test_thumbFraction_contentSmallerThanViewport_clampsToOne() {

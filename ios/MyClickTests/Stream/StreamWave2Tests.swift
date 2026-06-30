@@ -116,6 +116,29 @@ final class StreamWave2Tests: XCTestCase {
         XCTAssertNil(vm.selectedID, "cycling the direction clears the single selection")
     }
 
+    func test_cycleSide_clearsMultiSelectionSet() async throws {
+        // A direction change clears the MULTI-SELECTION set too (you can't see what you picked after switching
+        // direction) — matching the eager drop-peek / clear-selectedID behaviour. Select mode stays ON; only the
+        // picked set resets.
+        let click = UUID()
+        let now = Date()
+        let inb = UUID(), outb = UUID()
+        let api = CountingFakeRelay(entries: [
+            entry(inb, click: click, side: .inbound, at: now),
+            entry(outb, click: click, side: .outbound, at: now),
+        ])
+        AppSettings.storeStreamSide(.both)
+        let vm = StreamViewModel(api: api, readState: ReadStateStore())
+        await vm.load()
+        vm.setSelectMode(true)
+        vm.toggleSelection(inb)
+        vm.toggleSelection(outb)
+        XCTAssertEqual(vm.selection, [inb, outb], "two photos are picked before the side change")
+        vm.cycleSide()
+        XCTAssertTrue(vm.selection.isEmpty, "cycling the direction clears the multi-selection set")
+        XCTAssertTrue(vm.selectMode, "select mode stays ON across a direction change — only the picked set resets")
+    }
+
     // MARK: - SELECT mode — tap multi-selects (on) vs peeks (off)
 
     func test_selectMode_toggleSelectionBuildsSet() {
