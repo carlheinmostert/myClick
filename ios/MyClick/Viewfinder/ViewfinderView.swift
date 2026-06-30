@@ -134,6 +134,64 @@ struct ViewfinderView: View {
     /// to `.zero` so non-host callers fall back to the nested reader (the sim path).
     @State private var deviceScreenSize: CGSize = .zero
 
+    /// Which physical screen edge is the device's PHYSICAL-BOTTOM (home-indicator) edge right now — the edge
+    /// the shutter is glued to (Carl, iPhone convention: the shutter ALWAYS rides the physical-bottom edge and
+    /// never reflows to follow the screen's new bottom in landscape). Derived from the SAME device-orientation
+    /// signal the glyphs use (`model.glyphRotation`): portrait keeps the screen bottom; +90deg (device tilted
+    /// left, `UIDeviceOrientation.landscapeLeft`) puts the home edge on the screen RIGHT; -90deg (the other
+    /// landscape) on the screen LEFT. Flat/unknown keeps the last-good angle, so this never flip-flops.
+    private enum PhysicalBottomEdge { case bottom, leading, trailing }
+
+    private var physicalBottomEdge: PhysicalBottomEdge {
+        // Compare against the published glyph angle. glyphAngle(for:) emits exactly 0 / +90 / -90 degrees and
+        // holds the previous value when flat, so an exact match on the rounded degrees is robust.
+        switch model.glyphRotation.degrees.rounded() {
+        case 90:   return .trailing   // device landscapeLeft  -> home edge on the RIGHT  (phone tilted left)
+        case -90:  return .leading    // device landscapeRight -> home edge on the LEFT
+        default:   return .bottom     // portrait (and any flat/unknown fallback) -> screen bottom, unchanged
+        }
+    }
+
+    /// The bottom control CLUSTER — flip, shutter, and a neutral balancer in one line — laid out so the shutter
+    /// stays centred on the physical-bottom edge. The SAME three controls in the SAME order in every
+    /// orientation; only the AXIS changes (horizontal when the home edge is the screen bottom, vertical when it
+    /// has ridden to a side). Pulled out of `body` so the three edge anchorings (portrait bottom / landscape
+    /// leading / landscape trailing) share one definition and the shutter can never drift off-centre.
+    ///
+    /// In a VERTICAL (landscape) cluster the first element sits at the TOP of the column. To keep "flip on one
+    /// physical side of the shutter, balancer on the other" reading in the same rotational sense as portrait, the
+    /// column order is reversed for the trailing edge so the flip glyph lands on the matching physical side of
+    /// the shutter. The glyphs themselves counter-rotate via `model.glyphRotation` (handled inside `flipButton`),
+    /// so they read upright regardless of the cluster axis. A NEUTRAL 56x56 balancer fills the slot opposite
+    /// `flipButton` so the shutter stays dead-centre on its edge (the mic control now lives on the tool card).
+    @ViewBuilder private func bottomControlCluster(vertical: Bool, reversed: Bool) -> some View {
+        if vertical {
+            VStack {
+                if reversed {
+                    Color.clear.frame(width: 56, height: 56)
+                    Spacer()
+                    shutterButton
+                    Spacer()
+                    flipButton
+                } else {
+                    flipButton
+                    Spacer()
+                    shutterButton
+                    Spacer()
+                    Color.clear.frame(width: 56, height: 56)
+                }
+            }
+        } else {
+            HStack {
+                flipButton
+                Spacer()
+                shutterButton
+                Spacer()
+                Color.clear.frame(width: 56, height: 56)
+            }
+        }
+    }
+
     /// The shutter button — identical internals in both layouts. Factored out so the portrait bottom
     /// bar and the landscape trailing bar share it.
     @ViewBuilder private var shutterButton: some View {
@@ -270,7 +328,15 @@ struct ViewfinderView: View {
             HStack(spacing: 6) {
                 Image(systemName: "person.line.dotted.person")
                     .font(.system(size: 15, weight: .medium))
+                    // Counter-rotate the GLYPH so the contributing-Clicks icon reads upright in landscape,
+                    // consuming the SAME device-driven angle the flip glyph and nav chips use (build-56 rule).
+                    // Rotate BEFORE the fixed frame (issue #134 pattern): `person.line.dotted.person` is wider
+                    // than tall, so a 90deg turn would otherwise grow the HStack and shove the count; pinning a
+                    // square frame around the rotated glyph keeps the capsule width and the count fixed across
+                    // orientations. The easing matches the other glyphs so the whole cluster turns as one.
                     .rotationEffect(model.glyphRotation)
+                    .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
+                    .frame(width: 18, height: 18)
                 Text("\(p.count)")
                     .font(.system(size: 15, weight: .semibold))
                     .monospacedDigit()
@@ -531,28 +597,46 @@ struct ViewfinderView: View {
                 // Fail-closed: show nothing recognisable until a processed (safe) frame exists.
                 ProgressView().tint(.white)
             }
-            // Controls live in ONE fixed bottom bar in BOTH orientations (build 53). The interface
-            // rotates with the device, so the bar stays at the gravity-bottom and the glyphs stay
-            // upright on their own; the shutter no longer "flies" to the trailing edge the way the
-            // build-49 landscape reflow made it (Carl: the moving shutter was disconcerting — mirror
-            // Apple's "the controls don't jump around" feel). The whole-frame preview (build 52) is
-            // unchanged.
-            VStack {
-                Spacer()
-                HStack {
-                    flipButton
+            // THE SHUTTER IS GLUED TO THE DEVICE'S PHYSICAL-BOTTOM EDGE (Carl, iPhone convention). In portrait
+            // that is the screen bottom; in landscape it RIDES to the side that was the portrait-bottom — the
+            // screen RIGHT when the phone is tilted left, the screen LEFT in the other landscape — and it does
+            // NOT reflow to follow the screen's new bottom. The earlier build-53 rule pinned the cluster to the
+            // gravity-bottom in BOTH orientations, which in landscape sat it along the long bottom edge instead
+            // of the physical-bottom side; that is what this re-anchor corrects. The cluster (flip + shutter +
+            // balancer) is identical in every orientation — only the EDGE it hugs and the cluster AXIS change.
+            // The mic control lives ONLY on the tool card now (the pill's Mic toggle, see `viewfinderTools()`),
+            // so the trailing slot is a neutral 56x56 balancer that keeps the shutter dead-centre on its edge.
+            // The whole-frame preview (build 52) is unchanged. The glyphs counter-rotate to read upright
+            // regardless of the cluster axis (handled in `flipButton`); the shutter is a circle, so only its
+            // POSITION moves, never a glyph.
+            switch physicalBottomEdge {
+            case .bottom:
+                // PORTRAIT — UNCHANGED from build 53: gravity-bottom horizontal cluster.
+                VStack {
                     Spacer()
-                    shutterButton
-                    Spacer()
-                    // A NEUTRAL BALANCER in the trailing slot so the shutter stays centred. The mic control
-                    // used to live here (the audio-mute branch put it in this slot); it now lives ONLY on the
-                    // tool card (the pill's Mic toggle — see `viewfinderTools()`), so this slot is empty again.
-                    // The status HUD strip (`CameraStatusStrip`) still shows the mic state always-on. Same
-                    // 56x56 footprint as the flip button keeps the shutter dead-centre.
-                    Color.clear.frame(width: 56, height: 56)
+                    bottomControlCluster(vertical: false, reversed: false)
+                        .padding(.horizontal, 28)
+                        .padding(.bottom, 40)
                 }
-                .padding(.horizontal, 28)
-                .padding(.bottom, 40)
+            case .trailing:
+                // LANDSCAPE (phone tilted left) — home edge on the screen RIGHT: a vertical cluster hugging the
+                // trailing edge. Reversed so the flip glyph lands on the same physical side of the shutter as in
+                // portrait. Same trailing/bottom insets as portrait, just rotated onto the trailing edge.
+                HStack {
+                    Spacer()
+                    bottomControlCluster(vertical: true, reversed: true)
+                        .padding(.vertical, 28)
+                        .padding(.trailing, 40)
+                }
+            case .leading:
+                // LANDSCAPE (other landscape) — home edge on the screen LEFT: a vertical cluster hugging the
+                // leading edge. Not reversed, mirroring the trailing case.
+                HStack {
+                    bottomControlCluster(vertical: true, reversed: false)
+                        .padding(.vertical, 28)
+                        .padding(.leading, 40)
+                    Spacer()
+                }
             }
             // THE STANDALONE BOTTOM-RIGHT REVIEW PILL IS GONE. The Light Table entry point now lives on
             // RingNavShell's right-edge PeanutHandle (always visible, #329) — NOT on the floating tool bar. The
