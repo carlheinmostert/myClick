@@ -200,6 +200,10 @@ private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unche
     func setAdmin(clickID: UUID, accountID: UUID, isAdmin: Bool) async throws {}
     func removeMember(clickID: UUID, accountID: UUID) async throws {}
     func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws {}
+    func requestPhotographerRole(clickID: UUID) async throws {}
+    func approvePhotographerRole(clickID: UUID, accountID: UUID) async throws {}
+    func declinePhotographerRole(clickID: UUID, accountID: UUID) async throws {}
+    func listPendingPhotographerRequests(clickID: UUID) async throws -> [PhotographerRequestRow] { [] }
 
     func listClickRecognisedPeople(clickID: UUID) async throws -> [RecognisedPersonRow] {
         [RecognisedPersonRow(personID: UUID(uuidString: "DDDDDDDD-0000-0000-0000-0000000000D1")!,
