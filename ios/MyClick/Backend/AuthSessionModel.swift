@@ -37,6 +37,52 @@ final class AuthSessionModel: ObservableObject {
     /// sign-out so it can never bleed across accounts.
     @Published private(set) var provisioning: ProvisioningState = .idle
 
+    /// The ROOT-LEVEL sign-in gate state (#14). Distinct from `provisioning`, which is the
+    /// fine-grained Slice-0/Slice-1 readout the Settings screen shows. The gate is the coarse,
+    /// app-wide "can the user touch the app yet?" verdict the app root branches on:
+    ///
+    ///   * `.restoring`  — a saved session is being restored on cold launch; show the calm
+    ///     "Signing you in" progress (no button, read-only) over the live, fail-closed viewfinder.
+    ///   * `.timedOut`   — the restore took too long (`restoreTimeout`); fail LOUD to a
+    ///     "tap to retry" state rather than spin forever.
+    ///   * `.signedOut`  — no saved session; show the active "Sign in" prompt.
+    ///   * `.dismissed`  — provisioned/clickReady (or a mid-app sign-in from Settings); the gate
+    ///     is gone and the main scene is live. Once dismissed it STAYS dismissed for the app's
+    ///     lifetime, so a later sign-in from Settings never re-raises the app-level gate.
+    ///
+    /// `nil` until `beginLaunchGate()` runs, so the very first frame doesn't flash a gate before
+    /// we know whether a saved session exists.
+    @Published private(set) var gate: GateState?
+
+    /// The coarse, app-root sign-in gate (#14). See `gate` for the meaning of each case.
+    enum GateState: Equatable {
+        /// A saved session is being restored on cold launch — read-only progress, no button.
+        case restoring
+        /// The restore exceeded `restoreTimeout` — fail loud to a tap-to-retry state.
+        case timedOut
+        /// No saved session — show the active "Sign in" prompt.
+        case signedOut
+        /// Provisioned (or signed in mid-app) — the gate is gone and stays gone.
+        case dismissed
+    }
+
+    /// How long a cold-launch restore may run before the gate fails loud to `.timedOut`
+    /// (#14 — never a perpetual spinner). 20s is generous for a cold launch + key bootstrap +
+    /// the `create_account` round-trip on a slow network, while still bounded.
+    private static let restoreTimeout: Duration = .seconds(20)
+
+    /// True iff the app-level gate is currently up (restoring, timed out, or signed out). The app
+    /// root reads this to decide whether to overlay the gate; `false` once dismissed.
+    var isGateUp: Bool {
+        guard let gate else { return false }
+        return gate != .dismissed
+    }
+
+    /// The watchdog backing the `.restoring` → `.timedOut` flip, held so a successful provision
+    /// (or a retry) can cancel the previous timer rather than letting a stale one fire. One-shot
+    /// per restore attempt.
+    private var restoreWatchdog: Task<Void, Never>?
+
     /// The lifecycle of the account-provisioning + first-Click steps (Slice 0 + Slice 1),
     /// surfaced in the UI as a single progressing status row.
     enum ProvisioningState: Equatable {
@@ -127,6 +173,81 @@ final class AuthSessionModel: ObservableObject {
         if accountID == nil { provisioning = .idle }
     }
 
+    // MARK: - Root sign-in gate (#14)
+
+    /// Open the app-level sign-in gate on COLD LAUNCH, before the launch provision runs.
+    ///
+    /// This reads the LOCALLY-stored session (no network) to decide the gate's opening state:
+    ///   * a saved session exists  → `.restoring` (calm progress, no button) + arm the timeout;
+    ///   * no saved session        → `.signedOut` (active "Sign in" prompt).
+    ///
+    /// Idempotent and one-shot: if the gate has ALREADY been dismissed (e.g. a mid-app sign-in
+    /// from Settings flipped it before this ran, or the app was already past the gate), it does
+    /// nothing — the gate never re-raises over a running app. Call this from the app root's launch
+    /// `.task` BEFORE `refreshAndProvision()`.
+    func beginLaunchGate() async {
+        // Already past the gate — never re-raise it (mid-app Settings sign-in path, #14).
+        if gate == .dismissed { return }
+
+        let hasSavedSession = await auth.currentSession() != nil
+        if hasSavedSession {
+            enterRestoring()
+        } else {
+            gate = .signedOut
+        }
+    }
+
+    /// Enter (or re-enter, on retry) the `.restoring` progress state and arm the watchdog that
+    /// fails loud to `.timedOut` if the restore doesn't complete within `restoreTimeout`. The
+    /// previous watchdog (if any) is cancelled first so only one timer is ever live.
+    private func enterRestoring() {
+        restoreWatchdog?.cancel()
+        gate = .restoring
+        restoreWatchdog = Task { [weak self] in
+            try? await Task.sleep(for: Self.restoreTimeout)
+            guard !Task.isCancelled else { return }
+            await self?.restoreTimedOut()
+        }
+    }
+
+    /// The watchdog fired: the restore is still in flight after `restoreTimeout`. Fail LOUD to the
+    /// tap-to-retry state — but only while we're still genuinely restoring (a race where provision
+    /// just finished must not stomp the dismissed gate).
+    private func restoreTimedOut() {
+        guard gate == .restoring else { return }
+        gate = .timedOut
+        AuthDiagnostics.log.error("sign-in gate: restore timed out after \(Self.restoreTimeout.components.seconds, privacy: .public)s")
+    }
+
+    /// Dismiss the app-level gate for good and cancel any pending restore watchdog. Called when
+    /// provisioning succeeds (launch restore or a mid-app sign-in). Idempotent.
+    private func dismissGate() {
+        restoreWatchdog?.cancel()
+        restoreWatchdog = nil
+        gate = .dismissed
+    }
+
+    /// Retry a timed-out (or failed) cold-launch restore (#14 — "tap to retry"). Re-enters the
+    /// `.restoring` progress + re-arms the timeout, then re-runs the idempotent provision. A retry
+    /// is itself idempotent: while `.restoring` the gate shows progress and no button, so a stray
+    /// second tap can't start a parallel flow. Fail-soft: a thrown provision error is logged and
+    /// the watchdog still governs the spinner, so it can never hang.
+    func retryRestore() async {
+        // Only meaningful from the loud failure state; ignore taps in any other gate state so a
+        // double-fire (or a tap mid-restore) can't kick off a second flow.
+        guard gate == .timedOut else { return }
+        enterRestoring()
+        do {
+            try await refreshAndProvision()
+        } catch {
+            // A thrown provision error is already published to `provisioning` and logged privately
+            // by `refreshAndProvision`, whose catch also flips the still-`.restoring` gate straight
+            // back to `.timedOut` — so a failing retry surfaces the tap-to-retry state again at
+            // once rather than spinning out the watchdog. This log is just the gate-context trace.
+            AuthDiagnostics.log.error("sign-in gate: retry provision failed: \(error.localizedDescription, privacy: .private)")
+        }
+    }
+
     /// Re-read the session and, if signed in, provision the backend account (Slice 0).
     ///
     /// Call this from every sign-in success seam — password sign-in, sign-up that returns a
@@ -152,6 +273,14 @@ final class AuthSessionModel: ObservableObject {
         do {
             _ = try await provisioner.ensureProvisioned(accountID: accountID, authRef: authRef)
             provisioning = .provisioned
+            // Root sign-in gate (#14): the account row exists and the identity key is published —
+            // enough to let the user into the app. Dismiss the app-level gate HERE (not at
+            // `.clickReady`) so a slow or failing first-Click step (Slice 1) can't keep the gate up;
+            // the calmer Slice-1 readout still shows in Settings. Dismiss is idempotent and one-shot,
+            // and `dismissGate()` cancels the restore watchdog. This is also the seam that handles a
+            // mid-app sign-in from Settings: if the gate was never raised (already `.dismissed`),
+            // this is a harmless no-op, so a Settings sign-in never flashes the app-level gate.
+            dismissGate()
             // Slice 1: give the account its first family Click + group-key v1 held by self.
             // Idempotent (skips if already stamped) and fail-loud — chained right after
             // provisioning so the identity key is bootstrapped and published first.
@@ -188,6 +317,15 @@ final class AuthSessionModel: ObservableObject {
             // internal field names, or SQL. `AuthDiagnostics` logs the full technical error
             // privately for diagnosis and returns the public-facing line.
             provisioning = .failed(AuthDiagnostics.userFacingMessage(for: error, context: .provisioning))
+            // Root sign-in gate (#14): if a cold-launch RESTORE fails (e.g. offline at launch),
+            // surface the loud tap-to-retry state IMMEDIATELY rather than spinning out the full
+            // 20s watchdog. Only while still `.restoring` — a failure on a mid-app sign-in (gate
+            // already dismissed) or after the gate has moved on must not re-raise it.
+            if gate == .restoring {
+                restoreWatchdog?.cancel()
+                restoreWatchdog = nil
+                gate = .timedOut
+            }
             throw error
         }
     }
