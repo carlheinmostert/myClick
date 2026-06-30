@@ -83,6 +83,37 @@ struct StreamFilterPills: View {
     }
 }
 
+/// The HEART display-filter toggle (Heart Slice A) — ONE heart icon, TWO states: an OUTLINE heart (off = show
+/// all) vs a FILLED heart (on = show only hearted). A pure display filter, like the Click pills. Tapping flips
+/// it (the model filters `visible` + persists). Monochrome to match the card's house style (the per-photo heart
+/// carries the dark-red fill; this filter chip is just the on/off state).
+struct StreamHeartFilterToggle: View {
+    let on: Bool
+    let glyphRotation: Angle
+    let onToggle: (Bool) -> Void
+
+    var body: some View {
+        Button { onToggle(!on) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: on ? "heart.fill" : "heart")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(on ? Color.black : Color.white.opacity(0.82))
+                Text(on ? "Only hearts" : "Show all")
+                    .font(.system(size: 12, weight: on ? .semibold : .regular))
+                    .foregroundStyle(on ? Color.black : Color.white.opacity(0.8))
+            }
+            .rotationEffect(glyphRotation)
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(
+                Capsule().fill(on ? Color.white : Color.white.opacity(0.10))
+                    .overlay(Capsule().stroke(.white.opacity(on ? 0 : 0.3), lineWidth: 1))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("stream-heart-filter")
+    }
+}
+
 /// The zoom ladder as a segmented control (Feed / 5-min / 30-min / Day). The active level fills white; tapping a
 /// segment jumps to it. Mirrors the direction segment's monochrome style at full width.
 struct StreamZoomSegment: View {
@@ -193,6 +224,7 @@ struct StreamPillCard: View {
     let reduceMotion: Bool
     let onSetOutbound: (Bool) -> Void
     let onToggleClick: (String) -> Void
+    let onSetHeartFilter: (Bool) -> Void
     let onSetZoom: (Int) -> Void
     let onDownloadTap: () -> Void
     let onRetractTap: () -> Void
@@ -232,6 +264,11 @@ struct StreamPillCard: View {
                 section("Show Clicks") {
                     StreamFilterPills(clicks: chrome.clicks, onToggle: onToggleClick)
                 }
+            }
+
+            section("Hearts") {
+                StreamHeartFilterToggle(on: chrome.heartFilterOn, glyphRotation: glyphRotation,
+                                        onToggle: onSetHeartFilter)
             }
 
             section("Zoom") {

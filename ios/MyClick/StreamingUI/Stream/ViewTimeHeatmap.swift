@@ -32,8 +32,11 @@ enum ViewTimeHeatmap {
     /// The single HOT colour the ramp climbs toward (black → hotColour). RED, per the off-device tuner.
     static let hotColour = (r: 1.0, g: 0.0, b: 0.0)
     /// The seconds at which a photo reads NEAR-MAX brightness on its own (absolute anchor). `tau` is derived so
-    /// `intensity(fullyHotSeconds) ≈ 0.9`. The headline human dial.
-    static let fullyHotSeconds: Double = 29
+    /// `intensity(fullyHotSeconds) ≈ 0.9`. The headline human dial — UNIFIED with the heart's keep threshold
+    /// (Heart Slice A): "fully hot" == "heart full" == the keep threshold is ONE number,
+    /// `StreamSettings.keepThresholdSeconds`. Tuning that single setting moves both the heatmap saturation point
+    /// and the heart-full point together. (Was a local `29`; now the shared 30-default dial.)
+    static var fullyHotSeconds: Double { StreamSettings.keepThresholdSeconds }
     /// The ramp shaping exponent. Steepens the low end so brief glances stay dark (high contrast) and a real
     /// dwell lights up.
     static let gamma: Double = 2.45

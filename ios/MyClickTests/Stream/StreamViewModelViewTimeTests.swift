@@ -15,6 +15,7 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         AppSettings.storeStreamSide(.inbound)
         AppSettings.storeStreamHiddenClicks([])
         AppSettings.storeStreamZoom(.feed)
+        AppSettings.storeStreamHeartFilter(false)
     }
     override func tearDownWithError() throws { try? FileManager.default.removeItem(at: dir) }
 
@@ -111,6 +112,116 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         vm.refreshViewTimes()
         XCTAssertEqual(vm.viewTimeSeconds(a), 0, "disk ViewTime is zeroed — a refresh does not resurrect it")
         XCTAssertEqual(cache.viewTime(a), 0, "the on-disk sidecar is zeroed in place (not shredded)")
+    }
+
+    // MARK: Heart Slice A — toggle/persist + the heart FILTER showing only effectively-hearted
+
+    func test_toggleFavourite_persistsAndFlipsEffectiveHearted() async throws {
+        let click = UUID()
+        let id = UUID()
+        let cache = try makeCache()
+        try cache.store(blobID: id, displayJPEG: bytes(0x71), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        let api = CountingFakeRelay(entries: [entry(id, click: click, at: Date())])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        XCTAssertNil(vm.favourite(id), "no explicit choice yet")
+        XCTAssertFalse(vm.effectiveHearted(id), "0 ViewTime + no choice ⇒ not hearted")
+
+        vm.toggleFavourite(id)
+        XCTAssertEqual(vm.favourite(id), true, "a tap on a non-hearted photo hearts it")
+        XCTAssertTrue(vm.effectiveHearted(id))
+        XCTAssertEqual(cache.favourite(id), true, "the heart is persisted to the encrypted sidecar")
+
+        vm.toggleFavourite(id)
+        XCTAssertEqual(vm.favourite(id), false, "a second tap un-hearts it (explicit false)")
+        XCTAssertFalse(vm.effectiveHearted(id))
+    }
+
+    func test_toggleFavourite_unheartsAnAutoFullPhoto() async throws {
+        // A photo at/above the keep threshold is auto-hearted (favourite nil). A tap must EXPLICITLY un-heart it.
+        let click = UUID()
+        let id = UUID()
+        let cache = try makeCache()
+        try cache.store(blobID: id, displayJPEG: bytes(0x72), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        try cache.addViewTime(id, delta: StreamSettings.keepThresholdSeconds + 5)   // auto-full
+        let api = CountingFakeRelay(entries: [entry(id, click: click, at: Date())])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        XCTAssertNil(vm.favourite(id), "no explicit choice")
+        XCTAssertTrue(vm.effectiveHearted(id), "auto-full ⇒ effectively hearted")
+
+        vm.toggleFavourite(id)
+        XCTAssertEqual(vm.favourite(id), false, "tapping an auto-full photo sets an explicit un-heart")
+        XCTAssertFalse(vm.effectiveHearted(id), "the explicit false overrides the auto-full")
+    }
+
+    func test_heartFillFraction_clampsOverTheKeepThreshold() async throws {
+        let click = UUID()
+        let none = UUID(), half = UUID(), brim = UUID(), over = UUID()
+        let cache = try makeCache()
+        for id in [none, half, brim, over] {
+            try cache.store(blobID: id, displayJPEG: bytes(0x75), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        let keep = StreamSettings.keepThresholdSeconds
+        try cache.addViewTime(half, delta: keep / 2)
+        try cache.addViewTime(brim, delta: keep)
+        try cache.addViewTime(over, delta: keep * 3)   // clamps to 1
+        let api = CountingFakeRelay(entries: [entry(none, click: click, at: Date()),
+                                              entry(half, click: click, at: Date()),
+                                              entry(brim, click: click, at: Date()),
+                                              entry(over, click: click, at: Date())])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        XCTAssertEqual(vm.heartFillFraction(none), 0, accuracy: 1e-9, "0 ViewTime ⇒ empty")
+        XCTAssertEqual(vm.heartFillFraction(half), 0.5, accuracy: 1e-9, "half the threshold ⇒ half-full")
+        XCTAssertEqual(vm.heartFillFraction(brim), 1, accuracy: 1e-9, "at the threshold ⇒ brimming")
+        XCTAssertEqual(vm.heartFillFraction(over), 1, accuracy: 1e-9, "over the threshold ⇒ clamped to 1, not >1")
+    }
+
+    func test_heartFilter_showsOnlyEffectivelyHearted() async throws {
+        let click = UUID()
+        let manual = UUID(), autoFull = UUID(), plain = UUID()
+        let cache = try makeCache()
+        for id in [manual, autoFull, plain] {
+            try cache.store(blobID: id, displayJPEG: bytes(0x73), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        try cache.setFavourite(manual, true)                                  // manual heart
+        try cache.addViewTime(autoFull, delta: StreamSettings.keepThresholdSeconds + 1)   // auto-full
+        // `plain` stays unviewed + no choice ⇒ not hearted.
+        let now = Date()
+        let api = CountingFakeRelay(entries: [
+            entry(manual, click: click, at: now),
+            entry(autoFull, click: click, at: now.addingTimeInterval(-1)),
+            entry(plain, click: click, at: now.addingTimeInterval(-2))
+        ])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        // Filter OFF ⇒ all three visible.
+        XCTAssertFalse(vm.heartFilterOn)
+        XCTAssertEqual(Set(vm.visible.map { $0.id }), [manual, autoFull, plain])
+
+        // Filter ON ⇒ only the manual + the auto-full (effectively hearted); `plain` is hidden.
+        vm.heartFilterOn = true
+        XCTAssertEqual(Set(vm.visible.map { $0.id }), [manual, autoFull], "only effectively-hearted photos show")
+        XCTAssertFalse(vm.heartFilterEmpty, "there ARE hearts, so not the empty state")
+        XCTAssertTrue(AppSettings.storedStreamHeartFilter(), "the filter state is persisted")
+    }
+
+    func test_heartFilter_emptyStateWhenNoHearts() async throws {
+        let click = UUID()
+        let a = UUID(), b = UUID()
+        let cache = try makeCache()
+        for id in [a, b] {
+            try cache.store(blobID: id, displayJPEG: bytes(0x74), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        }
+        // Nothing hearted, nothing auto-full.
+        let api = CountingFakeRelay(entries: [entry(a, click: click, at: Date()), entry(b, click: click, at: Date())])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        vm.heartFilterOn = true
+        XCTAssertTrue(vm.visible.isEmpty, "no hearts ⇒ the filtered feed is empty")
+        XCTAssertTrue(vm.heartFilterEmpty, "the honest empty state shows instead of a blank feed")
     }
 
     // MARK: Slice D — zoom-aware spineMarks + bucket MAX colouring (build 1023)

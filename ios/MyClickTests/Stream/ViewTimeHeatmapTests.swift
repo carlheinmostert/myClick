@@ -6,7 +6,8 @@ import SwiftUI
 /// + the average-SECONDS-per-bucket aggregation. The tuner's locked model: a photo's colour depends ONLY on
 /// its own seconds (no relative `value/peak` re-normalisation). Pure math + colour, no SwiftUI view needed.
 ///
-/// Tuner values (locked): hotColour = RED, fullyHotSeconds = 29 (tau ≈ 12.59), gamma = 2.45, floor = 0.23.
+/// Tuner values: hotColour = RED, fullyHotSeconds = StreamSettings.keepThresholdSeconds (unified with the heart
+/// keep threshold, Heart Slice A; default 30, tau ≈ 13.03), gamma = 2.45, floor = 0.23.
 /// Model:
 ///   intensity(s) = (s<=0) ? 0 : 1 - exp(-s/tau)
 ///   lift(s)      = floor + (1-floor)*pow(intensity, gamma)   // 0 for s<=0
@@ -29,12 +30,25 @@ final class ViewTimeHeatmapTests: XCTestCase {
     }
 
     func test_intensity_matchesTunerFormula() {
-        // 1 - exp(-s/tau), tau = 29/2.303.
-        let tau = 29.0 / 2.303
+        // 1 - exp(-s/tau), tau = fullyHotSeconds/2.303. `fullyHotSeconds` is now UNIFIED with the heart keep
+        // threshold (Heart Slice A) — derive tau from the live constant so the assertion tracks the dial.
+        let tau = StreamSettings.keepThresholdSeconds / 2.303
         for s in [2.0, 5.0, 20.0, 29.0, 60.0] {
             XCTAssertEqual(ViewTimeHeatmap.intensity(value: s), 1 - exp(-s / tau), accuracy: 1e-9,
                            "intensity matches the absolute saturating formula (s=\(s))")
         }
+    }
+
+    func test_fullyHotSeconds_isUnifiedWithKeepThreshold() {
+        // Heart Slice A — "fully hot" == "heart full" == the keep threshold is ONE number.
+        XCTAssertEqual(ViewTimeHeatmap.fullyHotSeconds, StreamSettings.keepThresholdSeconds,
+                       "the heatmap saturation point reads the unified keep-threshold dial")
+    }
+
+    func test_intensityAtFullyHotSeconds_isNearNinetyPercent() {
+        // tau is derived so intensity(fullyHotSeconds) ≈ 1 - exp(-2.303) ≈ 0.9 at WHATEVER the dial is set to.
+        let i = ViewTimeHeatmap.intensity(value: ViewTimeHeatmap.fullyHotSeconds)
+        XCTAssertEqual(i, 0.9, accuracy: 0.01, "the fully-hot anchor reads ~0.9 intensity at the dial")
     }
 
     func test_intensity_clampsTowardOne() {
@@ -71,10 +85,11 @@ final class ViewTimeHeatmapTests: XCTestCase {
         XCTAssertEqual(l, 0.67, accuracy: 0.03, "a 20s dwell reads mid red (~0.67)")
     }
 
-    func test_lift_twentyNineSeconds_brightRed() {
-        // ~29s (fullyHotSeconds): intensity ~0.900, shaped ~0.773, lift ~0.82 — bright red.
-        let l = ViewTimeHeatmap.lift(value: 29)
-        XCTAssertEqual(l, 0.82, accuracy: 0.03, "a full ~29s dwell reads bright red (~0.82)")
+    func test_lift_atFullyHotSeconds_brightRed() {
+        // At fullyHotSeconds (the unified keep threshold, Heart Slice A): intensity ~0.900, shaped ~0.773,
+        // lift ~0.82 — bright red. Read the dial so the anchor tracks it (was pinned at 29; now 30).
+        let l = ViewTimeHeatmap.lift(value: ViewTimeHeatmap.fullyHotSeconds)
+        XCTAssertEqual(l, 0.82, accuracy: 0.03, "a full dwell at the keep threshold reads bright red (~0.82)")
     }
 
     func test_gamma_keepsLowSecondsDark_highContrast() {

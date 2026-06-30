@@ -299,6 +299,9 @@ struct StreamView: View {
                     withAnimation { model.toggleHidden(c.id) }
                 }
             },
+            // HEART FILTER (Heart Slice A) — one toggle: off = show all, on = show only effectively-hearted.
+            heartFilterOn: model.heartFilterOn,
+            setHeartFilter: { on in withAnimation { model.heartFilterOn = on } },
             // CONTINUOUS LADDER (Item 6) — the pill's zoom control is a granularity readout + jump onto the
             // friendly-unit ladder rungs ("Feed", "1m", … "1wk"). Tapping a segment snaps the continuous scale
             // onto that rung; the active index is the current visible rung (which the pinch drives live).
@@ -566,6 +569,10 @@ struct StreamView: View {
         LazyVStack(alignment: .leading, spacing: 12) {
             if model.entitlementGated {
                 entitlementGate
+            } else if model.heartFilterEmpty {
+                // HONEST EMPTY STATE (Heart Slice A) — the heart filter is on but nothing is hearted yet. Never
+                // a blank feed.
+                heartFilterEmptyState
             } else if model.isFeedLevel {
                 feedLevel
             } else {
@@ -731,6 +738,21 @@ struct StreamView: View {
         }
         .frame(maxWidth: .infinity).padding(.vertical, 60)
         .accessibilityIdentifier("stream-entitlement-gate")
+    }
+
+    /// HONEST EMPTY STATE (Heart Slice A) — shown when the heart filter is on but nothing is hearted yet, so the
+    /// feed is never just blank.
+    private var heartFilterEmptyState: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "heart").font(.system(size: 26)).foregroundStyle(StreamingTheme.Palette.inkDim)
+            Text("No hearts yet")
+                .font(.system(size: 16, weight: .semibold)).foregroundStyle(StreamingTheme.Palette.ink)
+            Text("Tap the heart on a photo, or let one fill as you look — then it shows up here.")
+                .font(StreamingTheme.Fonts.caption(12)).foregroundStyle(StreamingTheme.Palette.inkFaint)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity).padding(.vertical, 60)
+        .accessibilityIdentifier("stream-heart-filter-empty")
     }
 
     @ViewBuilder private var feedLevel: some View {
@@ -954,15 +976,30 @@ private struct BigPhotoRow: View {
                     .strokeBorder(entry.id == model.selectedID ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2,
                                   lineWidth: entry.id == model.selectedID ? 2 : 1))
 
-            if !model.readState.isSeen(entry.id) && model.side == .inbound {
-                Circle().fill(Color.white).frame(width: 8, height: 8)
-                    .shadow(color: .white.opacity(0.7), radius: 4).padding(8)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-            }
             if entry.side == .outbound {
                 Text("YOURS").font(.system(size: 8.5, weight: .bold)).foregroundStyle(.black)
                     .padding(.horizontal, 5).padding(.vertical, 1)
                     .background(Capsule().fill(StreamingTheme.Palette.lit)).padding(8)
+            }
+
+            // HEART (Heart Slice A) — TOP-RIGHT corner (founder-explicit), clear of the bottom labels + the
+            // bottom-right timestamp. A light/white outline with a subtle shadow so it reads on any photo, and a
+            // DARK-RED ViewTime fill rising bottom-to-top, brimming at the keep threshold. Its OWN Button +
+            // stop-propagation, so a tap toggles the heart WITHOUT selecting/opening the photo (the row's
+            // tap-gesture does not also fire — a Button consumes its own tap).
+            HeartButton(filled: model.effectiveHearted(entry.id),
+                        fillFraction: model.heartFillFraction(entry.id)) {
+                model.toggleFavourite(entry.id)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .topTrailing)
+            .accessibilityIdentifier("stream-heart-\(entry.id.uuidString.prefix(4))")
+
+            if !model.readState.isSeen(entry.id) && model.side == .inbound {
+                Circle().fill(Color.white).frame(width: 8, height: 8)
+                    .shadow(color: .white.opacity(0.7), radius: 4)
+                    .padding(.top, 42).padding(.trailing, 13)   // BELOW the top-right heart, never overlapping
+                    .frame(maxWidth: .infinity, alignment: .topTrailing)
             }
 
             VStack {
@@ -1012,6 +1049,52 @@ private struct BigPhotoRow: View {
             }
         }
         .accessibilityIdentifier("stream-photo-\(entry.id.uuidString.prefix(4))")
+    }
+}
+
+// MARK: - HeartButton (Heart Slice A) — the per-photo heart with a dark-red ViewTime fill
+//
+// A light/white heart OUTLINE with a subtle shadow so it reads on any photo, plus a DARK-RED fill that rises
+// bottom-to-top as the photo's ViewTime accrues (clipped to the heart shape), brimming at the keep threshold.
+// `filled` is the EFFECTIVE hearted state (manual choice wins; an auto-full counts) — when effectively hearted
+// the heart shows a full solid dark-red regardless of the fill gauge, so the "kept" state always reads clearly.
+// Its OWN `Button`, so a tap toggles the heart WITHOUT selecting/opening the photo (a Button consumes its own
+// tap; the row's `onTapGesture` does not also fire).
+private struct HeartButton: View {
+    /// The EFFECTIVE hearted state — drives the solid-vs-gauge appearance.
+    let filled: Bool
+    /// The bottom-to-top ViewTime fill fraction (0...1) for the gauge sub-state (not-yet-kept photos).
+    let fillFraction: Double
+    let onTap: () -> Void
+
+    private let size: CGFloat = 22
+
+    var body: some View {
+        Button(action: onTap) {
+            ZStack {
+                // The DARK-RED fill, clipped to the heart shape, rising bottom-to-top. When effectively hearted
+                // the heart is FULL solid dark-red; otherwise it fills to the ViewTime gauge fraction.
+                GeometryReader { g in
+                    let frac = filled ? 1.0 : max(0, min(1, fillFraction))
+                    StreamHeart.fillColour
+                        .frame(height: g.size.height * frac)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                }
+                .mask(Image(systemName: "heart.fill").resizable().scaledToFit().frame(width: size, height: size))
+                .frame(width: size, height: size)
+
+                // The light/white OUTLINE on top, with a subtle shadow for legibility on any photo.
+                Image(systemName: "heart")
+                    .resizable().scaledToFit()
+                    .frame(width: size, height: size)
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.55), radius: 3, x: 0, y: 1)
+            }
+            .frame(width: size + 12, height: size + 12)   // a comfortable tap target around the glyph
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(filled ? "Hearted" : "Heart")
     }
 }
 

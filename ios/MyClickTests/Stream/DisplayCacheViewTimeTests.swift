@@ -181,4 +181,105 @@ final class DisplayCacheViewTimeTests: XCTestCase {
         let store = try makeStore()
         XCTAssertEqual(store.viewTime(id), 0, "a sidecar predating the viewTime field decodes as 0")
     }
+
+    // MARK: Heart Slice A — the `favourite: Bool?` tri-state on DisplayCacheRecord (set / persist / shred)
+
+    func test_freshlyCachedRecord_hasNilFavourite() throws {
+        let store = try makeStore()
+        let id = UUID()
+        try store.store(blobID: id, displayJPEG: bytes(0x21), expiresAt: nil, version: 0)
+        XCTAssertNil(store.favourite(id), "a newly cached photo has NO explicit favourite choice (nil = auto)")
+    }
+
+    func test_setFavourite_triState_setsTrueFalseNil() throws {
+        let store = try makeStore()
+        let id = UUID()
+        try store.store(blobID: id, displayJPEG: bytes(0x22), expiresAt: nil, version: 0)
+        try store.setFavourite(id, true)
+        XCTAssertEqual(store.favourite(id), true, "explicitly hearted")
+        try store.setFavourite(id, false)
+        XCTAssertEqual(store.favourite(id), false, "explicitly un-hearted (overrides an auto-full)")
+        try store.setFavourite(id, nil)
+        XCTAssertNil(store.favourite(id), "cleared back to auto (nil)")
+    }
+
+    func test_setFavourite_uncachedPhotoIsSkipped() throws {
+        let store = try makeStore()
+        // No sidecar — the heart rides the record's lifecycle, so there's nothing to attach to (no throw).
+        XCTAssertNoThrow(try store.setFavourite(UUID(), true))
+        XCTAssertNil(store.favourite(UUID()))
+    }
+
+    func test_favourites_returnsOnlyExplicitChoices() throws {
+        let store = try makeStore()
+        let a = UUID(), b = UUID(), c = UUID()
+        try store.store(blobID: a, displayJPEG: bytes(0x2A), expiresAt: nil, version: 0)
+        try store.store(blobID: b, displayJPEG: bytes(0x2B), expiresAt: nil, version: 0)
+        try store.store(blobID: c, displayJPEG: bytes(0x2C), expiresAt: nil, version: 0)
+        try store.setFavourite(a, true)
+        try store.setFavourite(b, false)
+        // c keeps nil (no explicit choice).
+        let favs = store.favourites()
+        XCTAssertEqual(favs[a], true)
+        XCTAssertEqual(favs[b], false)
+        XCTAssertNil(favs[c], "a photo with no explicit choice is absent from the favourites map")
+        XCTAssertEqual(favs.count, 2, "only the two explicit choices are present")
+    }
+
+    func test_favourite_survivesAcrossStoreInstances() throws {
+        let id = UUID()
+        do {
+            let store = try makeStore()
+            try store.store(blobID: id, displayJPEG: bytes(0x24), expiresAt: nil, version: 0)
+            try store.setFavourite(id, true)
+        }
+        let reopened = try makeStore()
+        XCTAssertEqual(reopened.favourite(id), true, "the heart is durable on disk")
+    }
+
+    func test_setFavourite_doesNotChangeDisplayBytesOrViewTimeOrVersion() throws {
+        let store = try makeStore()
+        let id = UUID()
+        let payload = bytes(0x66, 128)
+        try store.store(blobID: id, displayJPEG: payload, expiresAt: nil, version: 9)
+        try store.addViewTime(id, delta: 4)
+        try store.setFavourite(id, true)
+        XCTAssertEqual(try store.read(id), payload, "the heart re-seal leaves the display bytes byte-identical")
+        XCTAssertEqual(store.viewTime(id), 4, "the heart re-seal leaves ViewTime intact")
+        XCTAssertTrue(store.has(id, version: 9), "the heart re-seal leaves the version fingerprint intact")
+    }
+
+    func test_shred_dropsFavouriteWithTheRecord() throws {
+        let store = try makeStore()
+        let id = UUID()
+        try store.store(blobID: id, displayJPEG: bytes(0x26), expiresAt: nil, version: 0)
+        try store.setFavourite(id, true)
+        try store.shred(id)
+        XCTAssertNil(store.favourite(id), "a shredded photo's heart is gone (crypto-shredded with the record)")
+        XCTAssertNil(store.favourites()[id], "the shredded photo is absent from the favourites map")
+    }
+
+    func test_oldSidecarWithoutFavourite_decodesAsNil() throws {
+        // A sidecar predating the `favourite` field decodes as nil (no explicit choice), not a decode failure.
+        let id = UUID()
+        let storeKey = try key.storeKey()
+        let legacy: [String: Any] = [
+            "blobID": id.uuidString,
+            "wrappedContentKey": Data([0x00]).base64EncodedString(),
+            "displayBlob": "\(id).display.enc",
+            "cachedAt": 0,
+            "expiresAt": Date().addingTimeInterval(3600).timeIntervalSinceReferenceDate,
+            "lastReadAt": 0,
+            "version": 3,
+            "viewTime": 5.0
+            // NOTE: no "favourite" key.
+        ]
+        let plaintext = try JSONSerialization.data(withJSONObject: legacy)
+        let sealed = try BlobCrypto.seal(plaintext, with: storeKey)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try sealed.write(to: metaURL(id))
+        let store = try makeStore()
+        XCTAssertNil(store.favourite(id), "a sidecar predating the favourite field decodes as nil (auto)")
+        XCTAssertEqual(store.viewTime(id), 5, "the pre-existing viewTime still decodes")
+    }
 }

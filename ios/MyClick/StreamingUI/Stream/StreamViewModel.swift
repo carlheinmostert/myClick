@@ -278,6 +278,61 @@ final class StreamViewModel: ObservableObject {
     /// (not `@Published` — only the sampler reads it, every tick).
     private var currentAreaShares: [ViewTimeAreaShare] = []
 
+    // MARK: Favourite / Heart (Heart Slice A — on-device-only display mark)
+
+    /// The per-photo explicit FAVOURITE tri-state, keyed by id, for the photos that carry an EXPLICIT choice
+    /// (`true`/`false`). Absent ⇒ no explicit choice (auto). Read from the on-device display-cache sidecars;
+    /// `@Published` so the heart + the heart filter re-derive when a heart is toggled. ON-DEVICE ONLY — never
+    /// leaves the device, never syncs, no receipts (same posture as `viewTimes`).
+    @Published private(set) var favourites: [BlobID: Bool] = [:]
+
+    /// The HEART display FILTER (Heart Slice A): when on, `visible` shows ONLY effectively-hearted photos. A
+    /// pure display filter — it never changes what is received. Persisted in `AppSettings` like the other
+    /// display filters. ON-DEVICE ONLY.
+    @Published var heartFilterOn = false {
+        didSet { AppSettings.storeStreamHeartFilter(heartFilterOn) }
+    }
+
+    /// Refresh `favourites` from the on-disk sidecars (the explicit-choice subset). Called on reload and after
+    /// a heart toggle so the heart + the filter reflect the persisted state.
+    func refreshFavourites() {
+        guard let displayCache else { return }
+        favourites = displayCache.favourites()
+    }
+
+    /// One photo's explicit favourite tri-state: `true` (hearted), `false` (un-hearted), `nil` (no choice/auto).
+    func favourite(_ id: BlobID) -> Bool? { favourites[id] }
+
+    /// The EFFECTIVE hearted state for a photo (Heart Slice A): a manual choice wins; absent an explicit choice,
+    /// a full auto-fill (ViewTime >= the keep threshold) counts as hearted. Pure logic in `StreamHeart`.
+    func effectiveHearted(_ id: BlobID) -> Bool {
+        StreamHeart.effectiveHearted(favourite: favourites[id], viewTimeSeconds: viewTimeSeconds(id))
+    }
+
+    /// The heart's bottom-to-top dark-red fill fraction (0...1) for a photo — a linear progress-to-kept gauge
+    /// over the unified keep threshold. Drives the per-photo heart fill. ON-DEVICE ONLY.
+    func heartFillFraction(_ id: BlobID) -> Double {
+        StreamHeart.fillFraction(viewTimeSeconds: viewTimeSeconds(id))
+    }
+
+    /// TOGGLE the heart for a photo (Heart Slice A). It sets an EXPLICIT choice that is the OPPOSITE of the
+    /// current EFFECTIVE state — so a tap always flips what the user sees: tapping an (auto-full or manual)
+    /// hearted photo sets `favourite=false`; tapping a non-hearted one sets `favourite=true`. Persists to the
+    /// encrypted sidecar (re-seal in place) and republishes `favourites`. ON-DEVICE ONLY — never a server write,
+    /// never synced, never a receipt. Fail-loud (a status flash) on a persist error.
+    func toggleFavourite(_ id: BlobID) {
+        guard let displayCache else { return }
+        let next = !effectiveHearted(id)
+        do {
+            try displayCache.setFavourite(id, next)
+            refreshFavourites()
+            Haptics.tap()
+        } catch {
+            flash("Couldn't save the heart")
+            Haptics.cutTear()
+        }
+    }
+
     /// Refresh `viewTimes` from the on-disk sidecars merged with the live in-memory accumulator. Called on
     /// reload and after a flush so the heatmap reflects both persisted and freshly-accrued attention.
     func refreshViewTimes() {
@@ -445,6 +500,9 @@ final class StreamViewModel: ObservableObject {
         // relaunch resumes near the saved granularity without persisting a raw float.
         self.zoomScale = StreamZoomScale.scale(forRung: AppSettings.storedStreamZoom().ladderRung)
         self.hiddenClicks = AppSettings.storedStreamHiddenClicks()
+        // Heart Slice A — seed the persisted heart FILTER before the publisher could fire (set the backing
+        // stored property directly so the `didSet` doesn't re-write the value it just read, mirroring `side`).
+        self.heartFilterOn = AppSettings.storedStreamHeartFilter()
         // Re-derive the heatmap whenever a read flag flips.
         readState.objectWillChangePublisher
             .sink { [weak self] in self?.objectWillChange.send() }
@@ -576,6 +634,9 @@ final class StreamViewModel: ObservableObject {
         // the persisted per-photo seconds (plus any live, not-yet-flushed accumulator) so the Spine's
         // black-to-blue attention map reflects the latest attention. ON-DEVICE ONLY.
         refreshViewTimes()
+        // Refresh the on-device heart state too (Heart Slice A) — the explicit-favourite tri-state from the
+        // SAME encrypted sidecars, so the per-photo heart + the heart filter reflect the persisted choices.
+        refreshFavourites()
     }
 
     /// FULL-FEED WARMING (Stream-speed): decrypt + cache EVERY listed entry (bounded by the limiter, at
@@ -625,7 +686,19 @@ final class StreamViewModel: ObservableObject {
     var visible: [StreamEntry] {
         entries
             .filter { !hiddenClicks.contains($0.clickID) }
+            // HEART FILTER (Heart Slice A) — when on, show ONLY effectively-hearted photos (manual heart wins;
+            // absent a choice, an auto-full ViewTime counts). Composes with the Click pills above + the side
+            // toggle. A pure display filter; never changes what is received.
+            .filter { !heartFilterOn || effectiveHearted($0.id) }
             .sorted { $0.uploadedAt > $1.uploadedAt }
+    }
+
+    /// Whether the heart filter is ON but NOTHING is effectively hearted — drives the honest empty state ("No
+    /// hearts yet") instead of a blank feed. Computed against the Click-filtered (non-heart-filtered) set so it
+    /// answers "are there zero hearts in what you'd otherwise see".
+    var heartFilterEmpty: Bool {
+        guard heartFilterOn else { return false }
+        return !entries.contains { !hiddenClicks.contains($0.clickID) && effectiveHearted($0.id) }
     }
 
     var unseenVisibleCount: Int { visible.filter { !readState.isSeen($0.id) }.count }

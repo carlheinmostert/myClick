@@ -390,6 +390,7 @@ final class AppSettings: ObservableObject {
     private static let streamSideKey = "stream.side"
     private static let streamZoomKey = "stream.zoom"
     private static let streamHiddenClicksKey = "stream.hiddenClicks"
+    private static let streamHeartFilterKey = "stream.heartFilter"
 
     /// The persisted Stream direction (`StreamSide.rawValue` String). Absent / unrecognised -> `.inbound`
     /// (the model's default — the receive view a member lands on).
@@ -427,6 +428,15 @@ final class AppSettings: ObservableObject {
     static func storeStreamHiddenClicks(_ clicks: Set<ClickID>, defaults: UserDefaults = .standard) {
         let raw = clicks.map { $0.uuidString }
         defaults.set(try? JSONEncoder().encode(raw), forKey: streamHiddenClicksKey)
+    }
+
+    /// The persisted Stream HEART display-filter state (Heart Slice A). Absent -> false (show all — the model's
+    /// default). A pure on-device display filter, like the hidden-Click pills; never synced.
+    static func storedStreamHeartFilter(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: streamHeartFilterKey)
+    }
+    static func storeStreamHeartFilter(_ on: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: streamHeartFilterKey)
     }
 
     // MARK: - Home (family) Click — the self-enrolment target + first-Click idempotency stamp
