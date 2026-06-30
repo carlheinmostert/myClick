@@ -7,7 +7,7 @@ import UIKit
 /// We exercise the two pure, load-bearing pieces of `StreamGridView.Coordinator` away from the device:
 ///   - the SNAPSHOT built from `model.visible` (single feed section, items == the visible blob ids, in order);
 ///   - the IndexPath ⇄ BlobID mapping the `willDisplay`/prefetch hooks depend on.
-/// Plus the dev FLAG's persistence + the model mirror seeding (default OFF — the wave's behaviour).
+/// Plus the dev FLAG's persistence + the model mirror seeding (default ON — the wave's behaviour).
 ///
 /// These are render-path-only assertions: no protocol, no RPC, no Supabase. The model is built over the
 /// in-test `CountingFakeRelay` (defined in `StreamViewModelCacheTests`).
@@ -463,12 +463,13 @@ final class StreamGridViewTests: XCTestCase {
         withExtendedLifetime(cv) {}   // keep the cv alive through the whole sweep above
     }
 
-    // MARK: Dev flag — default OFF, persists, model mirror seeds from it
+    // MARK: Dev flag — default ON, persists, model mirror seeds from it
 
-    func test_devFlag_defaultsOff() {
-        // A fresh key reads false — the eager grid is the default (the wave's stock behaviour).
+    func test_devFlag_defaultsOn() {
+        // A fresh key (absent) reads true — the new UICollectionView grid is the default (the wave's stock
+        // behaviour after the flip); the legacy eager grid is kept only as a one-flip fallback.
         let suite = UserDefaults(suiteName: "grid-flag-\(UUID().uuidString)")!
-        XCTAssertFalse(AppSettings.storedStreamUseCollectionViewGrid(defaults: suite))
+        XCTAssertTrue(AppSettings.storedStreamUseCollectionViewGrid(defaults: suite))
     }
 
     func test_devFlag_persistsAndModelMirrorSeeds() {
@@ -483,7 +484,8 @@ final class StreamGridViewTests: XCTestCase {
         let onModel = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
         XCTAssertTrue(onModel.useCollectionViewGrid)
 
-        // Restore the default so the global UserDefaults isn't left dirty for other tests.
+        // Leave the flag explicitly OFF so the global UserDefaults isn't left dirty for other tests (setUp
+        // also re-establishes this before each test; this just avoids leaking the ON state out of this one).
         AppSettings.storeStreamUseCollectionViewGrid(false)
     }
 }
