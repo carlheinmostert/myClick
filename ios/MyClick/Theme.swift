@@ -57,19 +57,18 @@ extension View {
     /// light-blurred, slightly BRIGHTENED continuation of the live camera frame, so plain white-or-grey text
     /// laid straight onto it reads as "white-on-light-blur" — hard to read (Carl, device test).
     ///
-    /// The fix is the SAME one the Light Table already uses for its on-frost notices (`errorBanner`,
-    /// `importBanner`): give the text a true OS **material** chip and let **OS vibrancy** carry the contrast.
-    /// `.ultraThinMaterial` is a genuine system material — it adapts its own opacity/blur to whatever it sits
-    /// over, so legibility is guaranteed by the OS with NO per-frame CPU cost on our side (the backdrop
-    /// repaints every camera frame; a static material chip has nothing to recompute). The foreground is a
-    /// vibrancy hierarchy style (`.secondary`), which the OS renders as a contrast-correct blend against the
-    /// material, never a hardcoded colour — so this honours the house rule: legibility via material + weight +
-    /// vibrancy, NEVER colour. A slightly heavier weight adds OS-driven contrast without changing hue.
+    /// F8 (streaming-publish wave, Carl): the treatment is plain grey text (`.secondary`) laid directly on the
+    /// frosted backdrop — NO material chip. The earlier `.ultraThinMaterial` pill read as a hard box around the
+    /// copy and, in light mode, washed the grey text out entirely, so it is gone. OS **vibrancy** still carries
+    /// the contrast: `.secondary` is a hierarchy style the OS renders as a contrast-correct blend against the
+    /// backdrop, never a hardcoded colour — so this still honours the house rule: legibility via weight +
+    /// vibrancy, NEVER colour. There is nothing to recompute per frame. A slightly heavier weight adds OS-driven
+    /// contrast without changing hue.
     ///
     /// Two roles share the one treatment so headers and paragraphs stay visually distinct while both leaning
-    /// on the same material/vibrancy machinery:
-    ///   - `.header` — the small UPPERCASE section label ("Your People", "Danger zone"). Compact chip.
-    ///   - `.body` — the footer/paragraph copy (the honest-limit lines). A roomier chip, caption text.
+    /// on the same vibrancy machinery:
+    ///   - `.header` — the small UPPERCASE section label ("Your People", "Danger zone"). Header weight.
+    ///   - `.body` — the footer/paragraph copy (the honest-limit lines). Caption text.
     ///
     /// Text inside the dark `CardPlate` panels (the row content) stays exactly as it is — white-on-grey is
     /// already legible there; this modifier is ONLY for the text that sits on the transparent backdrop.
@@ -78,35 +77,34 @@ extension View {
     }
 }
 
-/// Which kind of on-backdrop text this is — picks the chip's metrics and the text treatment, while both
-/// roles lean on the SAME `.ultraThinMaterial` + vibrancy legibility machinery (see `onFrostedBackdrop`).
+/// Which kind of on-backdrop text this is — picks the text treatment, while both roles lean on the SAME
+/// vibrancy legibility machinery (see `onFrostedBackdrop`).
 enum FrostedBackdropTextRole {
-    /// A section HEADER — the small uppercase label that floats above a card. Compact chip, header weight.
+    /// A section HEADER — the small uppercase label that floats above a card. Header weight.
     case header
-    /// A footer / paragraph BODY line — the honest-limit copy between cards. Roomier chip, caption weight.
+    /// A footer / paragraph BODY line — the honest-limit copy between cards. Caption weight.
     case body
 }
 
-/// Backs `onFrostedBackdrop(_:)`. Wraps the text in a true `.ultraThinMaterial` chip and leans on OS
-/// vibrancy (`.secondary`) for the contrast, so the OS guarantees legibility over the ever-repainting frosted
-/// backdrop with no per-frame work and no colour. The two roles differ only in chip metrics + text weight.
+/// Backs `onFrostedBackdrop(_:)`. Renders the text as plain grey (`.secondary`) directly on the frosted
+/// backdrop — no chip. It leans on OS vibrancy for the contrast, so the OS carries legibility over the
+/// ever-repainting frosted backdrop with no per-frame work and no colour. The two roles differ only in text
+/// weight (F8 dropped the old `.ultraThinMaterial` chip that read as a box and washed out in light mode).
 private struct FrostedBackdropTextModifier: ViewModifier {
     let role: FrostedBackdropTextRole
 
     func body(content: Content) -> some View {
         content
-            // Vibrancy carries the contrast — a hierarchy style the OS blends correctly against the material,
-            // never a fixed colour (house rule: material + weight + vibrancy, never colour).
+            // Vibrancy carries the contrast — a hierarchy style the OS blends correctly against the backdrop,
+            // never a fixed colour (house rule: weight + vibrancy, never colour).
             .foregroundStyle(.secondary)
             // A slightly heavier weight is OS-driven extra contrast without touching hue. Header reads as a
             // label; body stays caption-sized so the paragraph copy doesn't shout.
             .font(role == .header ? .footnote.weight(.semibold) : .caption)
-            .padding(.horizontal, role == .header ? 10 : 12)
-            .padding(.vertical, role == .header ? 5 : 8)
-            // The genuine OS material — it adapts to whatever it sits over, so the chip stays readable on a
-            // bright OR dark stretch of the blurred camera continuation. A static chip = zero per-frame cost.
-            .background(.ultraThinMaterial,
-                        in: RoundedRectangle(cornerRadius: role == .header ? 8 : 12, style: .continuous))
+        // F8: the frosted `.ultraThinMaterial` chip + its padding are GONE (all ~35 call sites, Carl). The chip
+        // read as a boxy pill and, in light mode, washed the grey text out. The text now sits directly on the
+        // frosted-camera backdrop as plain grey (`.secondary`) — the vibrancy still carries legibility, and the
+        // per-frame cost was already zero. Call sites are untouched; only this shared modifier changed.
     }
 }
 

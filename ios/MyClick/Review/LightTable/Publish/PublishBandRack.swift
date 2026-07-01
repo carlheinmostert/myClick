@@ -42,43 +42,77 @@ struct PublishBandRack: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            // (1) THE ONE STREAMING LINE — always live, full-width, carrying every in-flight upload sweep.
+            // (1) THE ONE STREAMING LINE — always live, full-width, carrying every in-flight upload sweep. Stays
+            // OUTSIDE the scroll below so its teleport-landing geometry (`TeleportGeometryKey`) is measured
+            // against a stable, unscrolled position — the drain must always pour into the same point.
             StreamingLine(model: model, thumbnail: thumbnail)
 
-            // (2) THE STREAM SELECTION — a compact, horizontally-scrollable row of pin + arm chips.
-            if model.isZeroClick(frame) {
-                // Fail-closed: a solo / Normal-Mode shot is un-publishable to a Click by construction. Apple
-                // Photos still stands as the one pinned destination, so the selection is not entirely empty —
-                // but we surface the honest note that no Click can receive this photo.
-                HStack(spacing: 8) {
-                    Text("No Click to publish into")
-                        .font(StreamingTheme.Fonts.caption(12)).italic()
-                        .foregroundStyle(.secondary)
-                    Spacer(minLength: 0)
+            // (2) THE SELECTION + HEADER REGION. F5: wrapped in a vertical `ScrollView` bounded to
+            // `selectionMaxHeight` so a TALL destination configuration (the no-Click note + a long chip row +
+            // the header) SCROLLS inside the rack rather than clipping off the docked bottom band. The rack no
+            // longer grows unbounded upward and no longer clips its own destinations. On the common short case
+            // the content is shorter than the bound, so the ScrollView is inert (no visible scroll).
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 0) {
+                    // Fail-closed: a solo / Normal-Mode shot is un-publishable to a Click by construction. Apple
+                    // Photos still stands as the one pinned destination, so the selection is not entirely empty —
+                    // but we surface the honest note that no Click can receive this photo.
+                    if model.isZeroClick(frame) {
+                        HStack(spacing: 8) {
+                            Text("No Click to publish into")
+                                .font(StreamingTheme.Fonts.caption(12)).italic()
+                                .foregroundStyle(StreamingTheme.Palette.inkDim)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12).frame(height: 30)
+                        .accessibilityIdentifier("lt-publish-band-noclick")
+                    }
+
+                    // The STREAM SELECTION — a compact, horizontally-scrollable row of pin + arm chips.
+                    StreamSelection(model: model, frame: frame)
+
+                    // The header is the panel's LAST row. F18: DARK-FROST rack, so the header + helper flip from
+                    // black to palette ink (`ink` / `inkDim`) — on the dark ground black would vanish. A LOCAL
+                    // header, not the shared `SectionLabel` (which hardcodes faint grey + is used by the
+                    // StreamingUI demo, left untouched).
+                    HStack {
+                        Text("STREAMS").font(StreamingTheme.Fonts.label()).tracking(1)
+                            .foregroundStyle(StreamingTheme.Palette.ink)
+                        Spacer()
+                        Text("toggle to arm · pin to hold · flick photo down to publish")
+                            .font(StreamingTheme.Fonts.caption(10))
+                            .foregroundStyle(StreamingTheme.Palette.inkDim)
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                    .padding(.horizontal, 12).padding(.top, 6)
                 }
-                .padding(.horizontal, 12).frame(height: 30)
-                .accessibilityIdentifier("lt-publish-band-noclick")
             }
-
-            StreamSelection(model: model, frame: frame)
-
-            // The header is the panel's LAST row. BLACK (Carl) — a LOCAL header, not the shared `SectionLabel`
-            // (which hardcodes faint grey + is used by the StreamingUI demo, left untouched).
-            HStack {
-                Text("STREAMS").font(StreamingTheme.Fonts.label()).tracking(1)
-                    .foregroundStyle(Color.black)
-                Spacer()
-                Text("toggle to arm · pin to hold · flick photo down to publish")
-                    .font(StreamingTheme.Fonts.caption(10)).foregroundStyle(Color.black)
-                    .lineLimit(1).minimumScaleFactor(0.8)
-            }
-            .padding(.horizontal, 12).padding(.top, 6)
+            .frame(maxHeight: Self.selectionMaxHeight)
         }
         .padding(.top, 3).padding(.bottom, 8)
         .frame(maxWidth: .infinity)
-        .background(.ultraThinMaterial)
+        // F18: the streaming section is DARK FROST — a near-opaque near-black ground (`Palette.bg`) with only
+        // the TOP corners rounded (the threshold edge into the room) and the top hairline kept as that edge —
+        // so the WHITE streaming animation (Matrix rain + sweeping glyphs) pops off it instead of washing out
+        // over the light `.ultraThinMaterial` it used to sit on. The dark ground FORCES the F8 grey-on-frost
+        // treatment here: the header/helper/no-Click text and the chip labels are all pushed to palette INK so
+        // nothing disappears in light mode. The functional green/red coverage colours already read fine on dark.
+        .background(
+            StreamingTheme.Palette.bg.opacity(0.92),
+            in: UnevenRoundedRectangle(topLeadingRadius: 16, bottomLeadingRadius: 0,
+                                       bottomTrailingRadius: 0, topTrailingRadius: 16, style: .continuous)
+        )
         .overlay(Rectangle().fill(StreamingTheme.Palette.hairline).frame(height: 1), alignment: .top)
+        // The whole rack renders as if in dark mode, so any residual system-styled text (`.secondary`,
+        // `Color.primary` on the chips) resolves to its LIGHT-on-dark variant regardless of the device's
+        // light/dark setting — belt-and-suspenders for F18 so nothing washes out in light mode.
+        .environment(\.colorScheme, .dark)
     }
+
+    /// F5: the selection + header region can grow (the no-Click note + a long destination chip row + the
+    /// header). Bound it so it scrolls inside the docked rack rather than clipping. Generous enough that the
+    /// common short case never scrolls; Carl tunes on device (dock height is device-only-truth).
+    private static let selectionMaxHeight: CGFloat = 132
 }
 
 // MARK: - PublishMetrics — the ADR-0028 line + selection layout
