@@ -92,6 +92,16 @@
           "badge": "prototype"
         },
         {
+          "file": "docs/light-table-layout-spec.md",
+          "title": "Light Table layout spec",
+          "desc": "The locked Light Table layout ratios  five vertical bands, B1 = b1 to close the dead gap, and the Streams UI split (header + two equal halves). Locked 2026-07-01."
+        },
+        {
+          "file": "docs/mockups/light-table-layout-spec.html",
+          "title": "Light Table layout spec  diagram",
+          "desc": "The annotated layout diagram accompanying the Light Table layout spec."
+        },
+        {
           "file": "docs/mockups/streaming-lighttable-publish.html",
           "title": "Streaming — Light Table publish surface",
           "desc": "Clickable visual wireframe of the finalized myClick Streaming PUBLISH surface (2026-06-24). Loupe-centric: one large photo you page sideways through your last continuous 24 hours (strip + pixel-peek zoom levels), where photos PERSIST — a downward flick sends a copy out but the glyph rides out the rolling 24-hour window then auto-cleans, and only Shred removes one early. Destinations are horizontal DESTINATION BANDS (Variant A) along the bottom — the photo's contributing Clicks plus a My Photos / Download band, contextual (no band where there's no recognition context); arming lives on the bands (most-coverage Click pre-armed, a tie arms nothing, My Photos off by default) and one downward flick dispatches to all armed bands at once; the bands double as the live outbound-stream preview, and Retract pulls a glyph back out (the safe direction). Gesture grammar: up = Shred, downward flick = dispatch, sideways = page the day, tap-in = loupe; at full zoom a drag pans and you send via the on-screen Action toolbar (FloatingToolPill). App palette (monochrome / film-neutral darkroom; the one red is Shred-only; armed = bright white outline, never colour). NOT production SwiftUI, NOT a Library diagram.",
