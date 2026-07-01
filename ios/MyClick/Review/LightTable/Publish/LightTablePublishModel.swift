@@ -439,6 +439,23 @@ final class LightTablePublishModel: ObservableObject {
         let firstTime: Set<UUID> = Set(validClickTargets.filter { !confirmedClicks.contains($0) })
         confirmedClicks.formUnion(firstTime)
 
+        // [PublishDebugLog] ENTRY — which Clicks are armed-and-valid for this flick, the photo's face
+        // count, and per-Click coverage. Tests H4 (first-publish bootstrap) + H3 (roster shape) by
+        // showing the armed set + per-Click coverage at dispatch time.
+        PublishDebugLog.event("flickPublish.entry", hypothesisId: "H4/H3",
+                              captureID: frame.id,
+                              payload: [
+                                "armedClickIDs": validClickTargets.map { $0.uuidString },
+                                "savesToPhotos": savesToPhotos,
+                                "faceCount": frame.faces.count,
+                                "perClickCoverage": Dictionary(uniqueKeysWithValues:
+                                    frame.contributingClickIDs.map { ($0.uuidString, coverage(of: frame, in: $0)) }),
+                                "perClickSubjectIDs": Dictionary(uniqueKeysWithValues:
+                                    frame.contributingClickIDs.map { ($0.uuidString, subjectIDs(of: frame, in: $0).map { $0.uuidString }) }),
+                                "contributingClickIDs": frame.contributingClickIDs.map { $0.uuidString },
+                                "firstTimeClickIDs": firstTime.map { $0.uuidString }
+                              ])
+
         // Build 901: seed the delivery tally for THIS frame — one outstanding count per armed destination
         // (each Click stream + My Photos if armed). The frame is CONSUMED (removed from the table) only when
         // ALL of these are really delivered; any failure/cancel keeps it. A fresh flick replaces any prior
@@ -605,6 +622,15 @@ final class LightTablePublishModel: ObservableObject {
     /// freezes the glyph in place. The glyph holds the spawning `Task` so a catch can cancel the upload.
     private func startPublish(frame: LightTableFrame, into clickID: UUID, batch: UUID, firstTime: Bool) {
         let glyphID = UUID()   // a local render handle until the server mints the real BlobID
+        // [PublishDebugLog] PER-CLICK DISPATCH — the relay call is about to start for this Click.
+        PublishDebugLog.event("startPublish.dispatch", hypothesisId: "H4",
+                              clickID: clickID, clickName: clickName(clickID), captureID: frame.id,
+                              payload: [
+                                "firstTime": firstTime,
+                                "batchID": batch.uuidString,
+                                "subjectIDsForThisClick": subjectIDs(of: frame, in: clickID).map { $0.uuidString },
+                                "coverageForThisClick": coverage(of: frame, in: clickID)
+                              ])
         // Spawn IMMEDIATELY on the flick in `.sealing` (build 897): the off-main seal runs while the glyph
         // chases the comet, so it is never static during sealing. The first real onProgress byte flips it to
         // `.uploading` (the determinate fill). This is why the seal is off the main actor — so this animates.
@@ -626,6 +652,10 @@ final class LightTablePublishModel: ObservableObject {
                         Task { @MainActor in self?.setProgress(glyphID, in: clickID, to: p) }
                     })
                 // Departed = server confirmed receipt. Settle the ring full, hold the final beat, then exit.
+                PublishDebugLog.event("startPublish.acked", hypothesisId: "H2",
+                                      clickID: clickID, clickName: self.clickName(clickID),
+                                      captureID: frame.id,
+                                      payload: ["blobID": blob.id.uuidString, "version": blob.version])
                 self.setProgress(glyphID, in: clickID, to: 1)
                 self.markDelivered(glyphID, in: clickID, blob: blob)
                 self.announceDelivered(into: clickID, firstTime: firstTime)
@@ -637,10 +667,24 @@ final class LightTablePublishModel: ObservableObject {
                 // The user caught it mid-upload — the glyph render is already removed by the catch handler.
                 // Nothing reached the server (cooperative cancellation aborted the URLSession task). NOT
                 // delivered → keep the photo (build 901: a cancel counts as a failed destination).
+                PublishDebugLog.failure("startPublish.cancelled", hypothesisId: "H5",
+                                        clickID: clickID, clickName: self.clickName(clickID),
+                                        errorDescription: "CancellationError",
+                                        payload: ["captureID": frame.id.uuidString])
                 self.resolveDelivery(frameID: frame.id, success: false)
             } catch {
                 // FAIL LOUD — freeze the glyph where the bytes stopped; it does NOT slide off (that would
                 // falsely read as delivered). Ring + position stay frozen; explicit caption + rejection cue.
+                // [PublishDebugLog] FAILURE REASON — the EXACT error type + the mapped StreamRelayError,
+                // so H5 (reason discarded) is refuted/confirmed with cited evidence. The flash caption
+                // auto-clears in 2.4s; this log is the durable record of WHY the red icon appeared.
+                PublishDebugLog.failure("startPublish.failed", hypothesisId: "H5",
+                                        clickID: clickID, clickName: self.clickName(clickID),
+                                        errorDescription: String(describing: error),
+                                        payload: [
+                                            "mappedRelayError": String(describing: self.describe(error)),
+                                            "captureID": frame.id.uuidString
+                                        ])
                 self.markFailed(glyphID, in: clickID)
                 self.flash("Publish to \(self.clickName(clickID)) failed — \(self.describe(error))")
                 Haptics.cutTear()

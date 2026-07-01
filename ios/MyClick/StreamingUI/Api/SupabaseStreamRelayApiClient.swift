@@ -200,6 +200,16 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     public func publishStreamBlob(capture: StreamCapture, into click: ClickID, publishBatchID: UUID,
                                   onProgress: (@Sendable (Double) -> Void)?) async throws -> PublishedBlob {
         guard capture.contributingClickIDs.contains(click) else { throw StreamRelayError.nothingToPublish }
+        // [PublishDebugLog] ENTRY to the relay path — the contributing Clicks + the subject ids for THIS
+        // Click + whether the real byte path will run. Tests H3 (subjects empty?) + H1 (crypto ready?).
+        PublishDebugLog.event("publishStreamBlob.entry", hypothesisId: "H1/H3",
+                              clickID: click, captureID: capture.id,
+                              payload: [
+                                "contributingClickIDs": capture.contributingClickIDs.map { $0.uuidString },
+                                "subjectIDsForClick": capture.subjectPersonIDs(in: click).map { $0.uuidString },
+                                "realCryptoReady": realCryptoReady(for: capture.id) != nil,
+                                "publishBatchID": publishBatchID.uuidString
+                              ])
         // The subjects FOR THE CLICK BEING PUBLISHED INTO — the recognised, sharing-on (kept-clear) people of
         // this capture in `click` (per-Click because distribution is per-Click). These become the relay's
         // `p_subject_person_ids`, which the `receive_scope='mine'` gate (`_stream_blob_deliverable_to`) reads to
@@ -223,7 +233,14 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         } else {
             // FALLBACK (no real photo source supplied): metadata-only stub. The `expected_*` arg still
             // needs the current group-key version; without one we fail loud (never publish wrong-keyed).
-            guard let gkv = await currentGroupKeyVersionID(click) else {
+            let gkvFallback = await currentGroupKeyVersionID(click)
+            PublishDebugLog.event("publishStreamBlob.stubPath", hypothesisId: "H1",
+                                  clickID: click, captureID: capture.id,
+                                  payload: ["gkvResolver": gkvFallback?.uuidString ?? "nil"])
+            guard let gkv = gkvFallback else {
+                PublishDebugLog.failure("publishStreamBlob.stubNoKey", hypothesisId: "H1",
+                                        clickID: click, captureID: capture.id,
+                                        errorDescription: "groupKeyUnavailable: currentGroupKeyVersionID resolver returned nil (stub path)")
                 throw StreamRelayError.groupKeyUnavailable
             }
             Self.log.notice("publishStreamBlob: crypto deps absent for capture \(capture.id, privacy: .public) — METADATA-ONLY STUB (no bytes uploaded)")
@@ -246,7 +263,29 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             subjectPersonIDs: subjects,
             publishBatchID: publishBatchID
         )
-        let newID: UUID = try await rpcReturning("publish_stream_blob", params, mapping: publishErrorMap)
+        // [PublishDebugLog] PUBLISH RPC — H2. The `publish_stream_blob` RPC is the second server gate
+        // (after authorize_stream_upload). Log the request shape (no secrets — version id is opaque,
+        // subjects are person ids) + the outcome, so the exact failure point + the mapped error are
+        // captured durably (the flash caption auto-clears in 2.4s — H5).
+        PublishDebugLog.event("publishStreamBlob.rpcCall", hypothesisId: "H2",
+                              clickID: click, captureID: capture.id,
+                              payload: [
+                                "expectedGroupKeyVersionID": bytes.groupKeyVersionID.uuidString,
+                                "subjectCount": subjects.count,
+                                "storagePathPrefix": String(bytes.storagePath.prefix(20))
+                              ])
+        let newID: UUID
+        do {
+            newID = try await rpcReturning("publish_stream_blob", params, mapping: publishErrorMap)
+        } catch {
+            PublishDebugLog.failure("publishStreamBlob.rpcError", hypothesisId: "H2",
+                                    clickID: click, captureID: capture.id,
+                                    errorDescription: String(describing: error),
+                                    payload: ["mappedVia": "publishErrorMap"])
+            throw error
+        }
+        PublishDebugLog.event("publishStreamBlob.rpcOk", hypothesisId: "H2",
+                              clickID: click, captureID: capture.id, payload: ["blobID": newID.uuidString])
         let now = Date()
         let expires = now.addingTimeInterval(Double(ttlDays(for: click)) * 86400)
         return PublishedBlob(id: newID, clickID: click, captureID: capture.id,
@@ -275,7 +314,19 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
         // (a) ENCLAVE STEP — on the main path. Recover the Click's current group key; this is the only step
         //     that may touch the Secure Enclave / keychain (CryptoCore owns that). Fail loud if we hold none.
+        let heldBefore = (try? await crypto.heldGroupKeyVersion(forClick: click)) ?? nil
+        // [PublishDebugLog] GROUP KEY LOAD — H1. Logs whether the device holds a group key for this Click
+        // (versionID + generation), or nil (the prime H1 signal). No key bytes — only the version id +
+        // generation number, which are opaque server-assigned ids.
+        PublishDebugLog.event("sealAndUpload.groupKeyLoad", hypothesisId: "H1",
+                              clickID: click,
+                              payload: [
+                                "heldVersionID": heldBefore?.versionID.uuidString ?? "nil",
+                                "heldGeneration": heldBefore?.version ?? -1
+                              ])
         guard let gkv = try await crypto.heldGroupKeyVersion(forClick: click) else {
+            PublishDebugLog.failure("sealAndUpload.groupKeyUnavailable", hypothesisId: "H1",
+                                    clickID: click, errorDescription: "groupKeyUnavailable: heldGroupKeyVersion returned nil")
             throw StreamRelayError.groupKeyUnavailable   // hold no group key — not a rotation; fail loud
         }
         let groupKey = gkv.key.symmetricKey
@@ -283,6 +334,11 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
         // (b) The FRESH per-Click distribution read (async; not CPU-heavy) — on the main path.
         let distribute = await distributeByPerson(click)
+        // [PublishDebugLog] DISTRIBUTE READ — H3. The per-Click sharing-ON map size + whether the read
+        // returned empty (fail-closed empty on error vs. genuinely no opted-in people yet).
+        PublishDebugLog.event("sealAndUpload.distributeRead", hypothesisId: "H3",
+                              clickID: click,
+                              payload: ["distributeCount": distribute.count])
 
         // (c) HEAVY CPU — OFF the main actor. Decrypt the reviewed pocket copy, build the per-Click shared
         //     copy (blur sharing-off subjects + JPEG re-encode), serialise the sidecar, and run the bulk
@@ -586,18 +642,30 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     /// The bucket is private; the device uploads the ciphertext directly via `uploadToSignedURL`. Maps a 403
     /// (not member / not can_capture / streaming off) onto a loud relay error.
     private func requestUploadSlot(clickID: ClickID) async throws -> UploadSlot {
+        // [PublishDebugLog] UPLOAD SLOT — H2. The edge fn `authorize_stream_upload` gate is the first
+        // server-side check on the publish path. A 403 here = can_capture/membership/streaming-off
+        // denied — the asymmetric-Click prime suspect. Log BEFORE the call + the outcome.
+        PublishDebugLog.event("requestUploadSlot.call", hypothesisId: "H2", clickID: clickID)
         do {
             let resp: StreamUploadResponse = try await client.functions.invoke(
                 "stream-blob-url",
                 options: FunctionInvokeOptions(
                     method: .post,
                     body: StreamUploadRequest(path: "upload", click_id: clickID.uuidString)))
+            PublishDebugLog.event("requestUploadSlot.ok", hypothesisId: "H2",
+                                  clickID: clickID, payload: ["storagePath": resp.storagePath])
             return UploadSlot(storagePath: resp.storagePath, token: resp.token)
         } catch let FunctionsError.httpError(code, _) {
+            PublishDebugLog.failure("requestUploadSlot.httpError", hypothesisId: "H2",
+                                    clickID: clickID, errorDescription: "HTTP \(code)")
             switch code {
             case 401, 403: throw StreamRelayError.notAMember
             default: throw StreamRelayError.staleGroupKeyVersion
             }
+        } catch {
+            PublishDebugLog.failure("requestUploadSlot.error", hypothesisId: "H2",
+                                    clickID: clickID, errorDescription: String(describing: error))
+            throw StreamRelayError.notLive
         }
     }
 
