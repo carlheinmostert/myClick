@@ -406,6 +406,14 @@ final class LightTablePublishModel: ObservableObject {
 
     func isPinned(_ id: UUID) -> Bool { pinnedClicks.contains(id) }
 
+    /// Build 1115: resolves a band id (a Click id, or the My Photos pseudo-id) to its display name — used by
+    /// the rack to title the tap-on-red-icon failure popup. My Photos resolves to "My Photos"; a Click id
+    /// resolves through the host `clickName` closure (the SAME source the bands + provenance report use, so
+    /// the popup title agrees with the chip label). Public so `PublishBandRack` can read it from `model`.
+    func name(for bandID: UUID) -> String {
+        bandID == myPhotosID ? "My Photos" : clickName(bandID)
+    }
+
     /// Apple Photos is pinned-and-UNPINNABLE; every other stream's pin can be toggled. The selection view reads
     /// this to suppress the un-pin affordance on the Apple Photos chip (it shows pinned, with no toggle).
     func isPinUnchangeable(_ id: UUID) -> Bool { id == myPhotosID }
@@ -591,8 +599,9 @@ final class LightTablePublishModel: ObservableObject {
                 self.depart(glyphID, in: band)
             } else {
                 // FAIL LOUD: the save did not write — freeze the glyph + error badge, never depart.
-                self.markFailed(glyphID, in: band)
-                self.flash("Couldn't save to My Photos — nothing was written.")
+                // The red-icon tap popup is the single durable failure surface (build 1116): no transient
+                // `flash(...)` banner here, to avoid double-signalling the same failure.
+                self.markFailed(glyphID, in: band, reason: "the save didn't write anything to Apple Photos")
                 Haptics.cutTear()
                 self.resolveDelivery(frameID: frame.id, success: false)   // build 901 — keep the photo
             }
@@ -640,9 +649,12 @@ final class LightTablePublishModel: ObservableObject {
                 self.resolveDelivery(frameID: frame.id, success: false)
             } catch {
                 // FAIL LOUD — freeze the glyph where the bytes stopped; it does NOT slide off (that would
-                // falsely read as delivered). Ring + position stay frozen; explicit caption + rejection cue.
-                self.markFailed(glyphID, in: clickID)
-                self.flash("Publish to \(self.clickName(clickID)) failed — \(self.describe(error))")
+                // falsely read as delivered). Ring + position stay frozen; the rejection haptic fires.
+                // The red-icon tap popup is the single durable failure surface (build 1116): no transient
+                // `flash(...)` banner here — the reason lives on the glyph via `markFailed` and the popup
+                // reads it, so the failure isn't double-signalled.
+                let reason = self.describe(error)
+                self.markFailed(glyphID, in: clickID, reason: reason)
                 Haptics.cutTear()
                 self.resolveDelivery(frameID: frame.id, success: false)   // build 901 — keep the photo
             }
@@ -749,9 +761,10 @@ final class LightTablePublishModel: ObservableObject {
         flowing[band] = glyphs
     }
 
-    private func markFailed(_ glyphID: UUID, in band: UUID) {
+    private func markFailed(_ glyphID: UUID, in band: UUID, reason: String) {
         guard var glyphs = flowing[band], let i = glyphs.firstIndex(where: { $0.id == glyphID }) else { return }
         glyphs[i].phase = .failed
+        glyphs[i].failureReason = reason
         glyphs[i].task = nil
         flowing[band] = glyphs
     }
@@ -879,6 +892,14 @@ struct LightTableFlowingGlyph: Identifiable, Equatable {
     /// up the live 897 phase (sealing/uploading/chasing/…) in place. The relay/seal Task started at the flick,
     /// so by teleport's end the live phase is already correct — the teleport never restarts the seal.
     var teleporting: Bool = false
+    /// Build 1115: the honest, plain-English reason a `.failed` glyph froze. Set by `markFailed` from the
+    /// publish path's failure (a stream relay error → `describe(error)`; a My Photos save failure → a fixed
+    /// "nothing was written" line). Carried on the glyph so the rack's tap-on-red-icon popup can surface WHAT
+    /// failed, not just THAT it failed. Build 1116: the popup is now the SINGLE durable failure surface — the
+    /// transient `flash(...)` banner no longer fires for the failed case (avoid double-signalling the same
+    /// failure). The frozen glyph stays until caught/retracted, so this is the durable source the popup reads.
+    /// nil unless `.failed`.
+    var failureReason: String? = nil
     /// The in-flight upload task (present only while `.uploading`) so a catch can abort the upload. Excluded
     /// from `Equatable` (a `Task` isn't `Equatable`; identity + phase + progress define UI equality).
     var task: Task<Void, Never>? = nil
@@ -886,7 +907,7 @@ struct LightTableFlowingGlyph: Identifiable, Equatable {
     static func == (lhs: LightTableFlowingGlyph, rhs: LightTableFlowingGlyph) -> Bool {
         lhs.id == rhs.id && lhs.frameID == rhs.frameID && lhs.progress == rhs.progress
             && lhs.phase == rhs.phase && lhs.blobID == rhs.blobID && lhs.version == rhs.version
-            && lhs.teleporting == rhs.teleporting
+            && lhs.teleporting == rhs.teleporting && lhs.failureReason == rhs.failureReason
     }
 }
 

@@ -215,6 +215,8 @@ private struct StreamingLine: View {
                                         phase: item.glyph.phase,
                                         progress: item.glyph.progress,
                                         isMyPhotos: item.band == model.myPhotosID,
+                                        laneName: model.name(for: item.band),
+                                        failureReason: item.glyph.failureReason,
                                         startX: land.x,
                                         laneWidth: ch.size.width,
                                         laneY: land.y,
@@ -659,6 +661,12 @@ private struct RidingGlyph: View {
     /// 0→1 along the line. Source: the REAL relay byte % for streams, the SIMULATED ramp for Apple Photos.
     let progress: Double
     let isMyPhotos: Bool
+    /// Build 1115: the destination's display name (the Click name, or "My Photos") — titles the tap-on-red-icon
+    /// failure popup so the user knows WHICH delivery failed, not just that one did.
+    let laneName: String
+    /// Build 1115: the honest plain-English reason a `.failed` glyph froze (plumbed from the publish path's
+    /// `describe(error)` / the My Photos save failure line). Read by the failure popup. nil unless `.failed`.
+    let failureReason: String?
     /// The glyph's x at TRAVEL START — its spread landing point on the one line (where it reconstituted).
     let startX: CGFloat
     let laneWidth: CGFloat
@@ -677,6 +685,9 @@ private struct RidingGlyph: View {
 
     @State private var grab: CGSize = .zero
     @State private var phaseEnteredAt: TimeInterval = CFAbsoluteTimeGetCurrent()
+    /// Build 1115: drives the failure popup. Tapping the red badge on a frozen glyph sets this; the `.alert`
+    /// below reads it. Preserved across `TimelineView` re-renders by the glyph's stable ForEach identity.
+    @State private var showFailure = false
 
     /// The glyph's x at TRAVEL END — the RIGHT end of the line (sweep rightward, off the right edge — the "sent"
     /// direction, matching the WhatsApp two-ticks-off-the-right metaphor).
@@ -706,6 +717,18 @@ private struct RidingGlyph: View {
             .frame(width: laneWidth, height: lineHeight)
             .onChange(of: phase) { _, _ in phaseEnteredAt = CFAbsoluteTimeGetCurrent() }
             .onAppear { phaseEnteredAt = CFAbsoluteTimeGetCurrent() }
+            // Build 1115 — the tap-on-red-icon failure popup. The frozen glyph carries the honest reason its
+            // upload/save stopped; tapping the red badge surfaces it instead of doing nothing. Matches the
+            // Light Table's existing `.alert(item:)` pattern (stripCorrectionNote / importBlockedReason): a
+            // plain alert, an honest message, an OK to dismiss. NOT an entity-creation popup (CLAUDE.md only
+            // forbids popups for entity creation — error popups are appropriate). The drag-to-catch gesture
+            // still composes (tap recognises before a drag commits).
+            .alert("Couldn't deliver to \(laneName)",
+                   isPresented: $showFailure) {
+                Button("OK") { showFailure = false }
+            } message: {
+                Text(failureReason ?? "the delivery didn't finish")
+            }
     }
 
     /// The glyph's x for the current beat: PREP sits at `startX`, TRAVEL sweeps start→end by `progress`, ACK
@@ -749,11 +772,29 @@ private struct RidingGlyph: View {
             )
             .overlay { if chasing { chaseComet } }
             .overlay(alignment: .topTrailing) {
-                Image(systemName: failed ? "exclamationmark.triangle.fill" : "arrow.uturn.up")
-                    .font(.system(size: 7, weight: .bold))
-                    .foregroundStyle(failed ? StreamingTheme.Palette.alert : Color.white)
-                    .padding(2).background(Circle().fill(Color.black.opacity(0.5)))
-                    .padding(1)
+                if failed {
+                    // Build 1115: the red delivery-failure badge is TAPPABLE — it surfaces the failure popup
+                    // (the `showFailure` alert on the glyph). Enlarged hit area (24×24) so the tap is reachable
+                    // on glass; the visible mark stays the small triangle-in-circle. A tap here composes with
+                    // the upward-drag catch (tap recognises first; a drag that crosses the threshold still
+                    // catches).
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(StreamingTheme.Palette.alert)
+                        .padding(3)
+                        .background(Circle().fill(Color.black.opacity(0.6)))
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                        .onTapGesture { showFailure = true }
+                        .accessibilityLabel("Delivery failed — tap for details")
+                        .accessibilityAddTraits(.isButton)
+                } else {
+                    Image(systemName: "arrow.uturn.up")
+                        .font(.system(size: 7, weight: .bold))
+                        .foregroundStyle(Color.white)
+                        .padding(2).background(Circle().fill(Color.black.opacity(0.5)))
+                        .padding(1)
+                }
             }
             .offset(grab)
             .gesture(
@@ -795,3 +836,49 @@ private struct RidingGlyph: View {
                     style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
     }
 }
+
+#if DEBUG
+// MARK: - Previews — exercise the failed-glyph popup in isolation (build 1115)
+//
+// A real publish failure needs a live relay error; these previews stand up the `RidingGlyph` in its `.failed`
+// phase directly so the tap-on-red-icon → alert popup can be verified in the canvas without driving a real
+// upload. The two variants cover a Click-stream failure (a relay error reason) and a My Photos save failure.
+private struct RidingGlyphPreviewHarness: View {
+    let isMyPhotos: Bool
+    let laneName: String
+    let failureReason: String
+
+    var body: some View {
+        ZStack {
+            StreamingTheme.Palette.bg.opacity(0.92).ignoresSafeArea()
+            RidingGlyph(image: nil,
+                        phase: .failed,
+                        progress: 0.62,
+                        isMyPhotos: isMyPhotos,
+                        laneName: laneName,
+                        failureReason: failureReason,
+                        startX: 40,
+                        laneWidth: 360,
+                        laneY: 60,
+                        lineHeight: 120,
+                        side: PublishMetrics.glyph,
+                        now: 0,
+                        onCatch: {})
+        }
+        .frame(width: 360, height: 120)
+        .environment(\.colorScheme, .dark)
+    }
+}
+
+#Preview("Failed glyph — Click stream") {
+    RidingGlyphPreviewHarness(isMyPhotos: false,
+                              laneName: "New school Click",
+                              failureReason: "group key out of date — re-sync")
+}
+
+#Preview("Failed glyph — My Photos") {
+    RidingGlyphPreviewHarness(isMyPhotos: true,
+                              laneName: "My Photos",
+                              failureReason: "the save didn't write anything to Apple Photos")
+}
+#endif
