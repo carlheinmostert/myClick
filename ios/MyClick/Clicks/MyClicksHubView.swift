@@ -152,9 +152,19 @@ struct MyClicksHubView: View {
             // here, the whole pushed stack sees the real closures: "Done" clears the path back to the hub in
             // one tap (distinct from the system back chevron's one hop), and the enrol link arms enrolment and
             // replaces the path with `[.family]`.
-            .popToFlowRootAction { path.removeAll() }
+            // DONE-TO-ROOT (F6): the closure clears BOTH the path-based destinations AND the
+            // isPresented-based create sheet. CreateClickView is pushed via `showCreate`
+            // (`.navigationDestination(isPresented:)`), NOT via `path`, so `path.removeAll()`
+            // alone is a no-op when the user is inside the create flow (path is empty there) and
+            // "Done" in the pushed ClickDetailView would leave the stack nested. Clearing
+            // `showCreate` dismisses CreateClickView AND the ClickDetailView it pushed, landing
+            // back at the hub root in one tap. The `enrolNewDependentAction` clears it for the
+            // same reason — a "Enrol someone new" tap fired from a just-created Click's detail
+            // must pop the create sheet before pushing the family route.
+            .popToFlowRootAction { path.removeAll(); showCreate = false }
             .enrolNewDependentAction {
                 familyAutoEnrol = true
+                showCreate = false
                 path = [.family]
             }
             // The frosted backdrop reads the injected `LiveFrameStore` (NOT `model.displayImage`) so the hub
@@ -180,7 +190,15 @@ struct MyClicksHubView: View {
                 }
             }
             .navigationDestination(isPresented: $showCreate) {
-                CreateClickView(onCreated: { Task { await reload() } })
+                // LT-3 part 1: on a successful create, refresh the LIVE recognition union
+                // (`ViewfinderModel.refreshRoster()`) so the new Click enters the contributing set
+                // for NEW captures taken immediately after — without a camera-open / scene-active /
+                // restart. `refreshRoster()` also reloads `ClickNameCache.shared` (the cold-start
+                // self-heal), so the Light Table stream chip / RingNav host see the new Click's name
+                // at once too. Matches the `RosterListView` onChange pattern below. The by-design
+                // half of LT-3 (existing photos' frozen `contributingClickIDs` per ADR-0014) is
+                // untouched — this only affects captures taken AFTER the create.
+                CreateClickView(onCreated: { Task { await model.refreshRoster(); await reload() } })
             }
             // Programmatic row navigation (so per-row controls keep their taps, see `HubRoute`). Path-based
             // so the "Enrol someone new" link can replace a deep stack with `path = [.family]` (see `path`).
