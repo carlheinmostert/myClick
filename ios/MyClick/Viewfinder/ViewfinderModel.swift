@@ -271,9 +271,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// derived form the transient capsule reads; this is the richer value the soft-gate CARD is built
     /// from (`nudge(for:)`), so a DURABLE outcome (signed out / empty roster / no active Click) can
     /// show an honest card with one founder-voice line and one CTA, while the TRANSIENT outcome stays
-    /// the thin auto-fading banner. Set on the main thread by `refreshRoster()`; defaults to `.signedOut`
-    /// (the cold pre-sign-in state) so the card is honest from launch until the first decrypt lands.
-    @Published private(set) var rosterOutcome: BackendRosterProvider.RosterOutcome = .signedOut
+    /// the thin auto-fading banner. Set on the main thread by `refreshRoster()`; defaults to `.pending`
+    /// (#F12 — the NEUTRAL pre-verdict state, mapping to `NudgeState.none`) so NO signed-out card flashes
+    /// on the viewfinder's second surface in the sub-frame gap while the app-level gate is still coming
+    /// down. `refreshRoster()` replaces it with the real verdict (including `.signedOut`) once it lands.
+    @Published private(set) var rosterOutcome: BackendRosterProvider.RosterOutcome = .pending
     /// The Clicks contributing to recognition RIGHT NOW — the data behind the viewfinder
     /// contributing-Clicks chip (recognition-union spec §7.1). Derived from the `.ready(contributing:)`
     /// outcome on every `refreshRoster()`; empty when recognition is degraded (any non-ready outcome).
@@ -1036,6 +1038,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
     static func banner(for outcome: BackendRosterProvider.RosterOutcome) -> String? {
         switch outcome {
         case .ready:          return nil
+        case .pending:        return nil   // #F12 neutral pre-verdict — no banner until a real verdict lands.
         case .signedOut:      return "Sign in to recognise your Clicks — everyone's blurred until then."
         case .noCaptureClick: return "You're not in a Click you can shoot under yet — everyone's blurred."
         case .outOfPremises:  return "Your Clicks only recognise at their places — everyone's blurred here."
@@ -1125,6 +1128,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
     static func nudge(for outcome: BackendRosterProvider.RosterOutcome) -> NudgeState {
         switch outcome {
         case .ready:
+            return .none
+        case .pending:
+            // #F12: the NEUTRAL pre-verdict state (no roster fetch has produced a verdict yet). Show
+            // NOTHING — exactly like `.ready` — so no signed-out card flashes on this second surface in
+            // the sub-frame gap while the app-level gate is still coming down. The real verdict (including
+            // `.signedOut`) replaces it the moment `refreshRoster()` lands.
             return .none
         case .signedOut:
             return NudgeState(

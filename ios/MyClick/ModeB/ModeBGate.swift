@@ -33,6 +33,12 @@ enum ModeBGate {
             return .blocked(reason: "You don't have a Click you can capture under, so there's nothing to recognise against.")
         case .signedOut:
             return .blocked(reason: "Sign in to process photos.")
+        case .pending:
+            // #F12 NEUTRAL pre-verdict: no roster fetch has produced a verdict yet. Mode B resolves a
+            // fresh snapshot at import time, so this should not occur here — but rather than silently
+            // proceeding on an unknown state (which could import an all-blurred batch), fail closed and
+            // block with a plain reason. A real verdict lands on the next resolve.
+            return .blocked(reason: "myClick is still getting ready — try again in a moment.")
         }
     }
 }
