@@ -43,12 +43,18 @@ private struct AutoFocusSelectAllOnCreate: ViewModifier {
         content.onAppear {
             guard shouldFocus, !didRun else { return }
             didRun = true
-            // Raise focus first (pops the keyboard + makes the backing UITextField first responder), then
-            // ask UIKit to select-all the focused field a beat later so the cursor doesn't just land at the
-            // end. The short hop lets SwiftUI install the first responder before the select-all action runs.
-            focus.wrappedValue = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                selectAllInFirstResponder()
+            // DEFER the focus raise (F6). When the name field lives in a nav-bar toolbar (an inline-editable
+            // name hosted in `ToolbarItem(.principal)`, the house pattern), the toolbar's backing UITextField
+            // is NOT yet in the responder chain at `.onAppear` — it mounts a beat AFTER the body appears. A
+            // synchronous `focus.wrappedValue = true` here therefore targets a field that can't accept first
+            // responder yet, and the raise is silently dropped (no keyboard, no select-all). Raising it on the
+            // next runloop turns, once the toolbar field is installed, makes it land. Then select-all a
+            // further beat later, once THIS field is first responder.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                focus.wrappedValue = true
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    selectAllInFirstResponder()
+                }
             }
         }
     }

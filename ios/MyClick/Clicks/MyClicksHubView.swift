@@ -143,6 +143,20 @@ struct MyClicksHubView: View {
                     path.append(.family)
                 })
             .equatable()
+            // DONE-TO-ROOT (#4) + in-app enrol route (F6): install BOTH environment actions on the stack's
+            // ROOT CONTENT, INSIDE the NavigationStack — NOT on the stack itself. A `.navigationDestination`
+            // destination inherits the environment from the stack's ROOT content, not from modifiers wrapping
+            // the NavigationStack from the outside; installed outside, every pushed screen (a Click, its
+            // Members/Recognised-people/Places subscreens, a place editor, My Family, enrolment) read the
+            // inert default, so their "Done" never appeared and the "Enrol someone new" link no-oped. Placed
+            // here, the whole pushed stack sees the real closures: "Done" clears the path back to the hub in
+            // one tap (distinct from the system back chevron's one hop), and the enrol link arms enrolment and
+            // replaces the path with `[.family]`.
+            .popToFlowRootAction { path.removeAll() }
+            .enrolNewDependentAction {
+                familyAutoEnrol = true
+                path = [.family]
+            }
             // The frosted backdrop reads the injected `LiveFrameStore` (NOT `model.displayImage`) so the hub
             // body no longer touches the per-frame published frame — that's what lets the `.equatable()` child
             // above skip its body on a frame tick. The store is re-injected onto this sheet by ViewfinderView,
@@ -194,21 +208,11 @@ struct MyClicksHubView: View {
                 }
             }
         }
-        // IN-APP "Enrol someone new" route (Recognised-people screen). A Click's Recognised-people subscreen
-        // can't enrol itself (enrolment needs the camera pipeline, which only My Family holds), so its link
-        // calls this action: arm enrolment, then REPLACE the whole path with `[.family]` — clearing the deep
-        // stack (hub → ClickDetail → Recognised people) AND pushing My Family in one assignment, so it lands
-        // reliably wherever the link fires from. My Family on appear opens the enrol flow (responsibility gate
-        // and all). Installed on the hub's NavigationStack so it's available to everything pushed from it.
-        .enrolNewDependentAction {
-            familyAutoEnrol = true
-            path = [.family]
-        }
-        // DONE-TO-ROOT (#4): this hub IS the flow root for everything Clicks/enrolment/roster. Install the
-        // pop-to-root closure so every screen pushed below (a Click, its Members/Recognised-people/Places
-        // subscreens, a place editor, a dependent's page, My Family, enrolment) can offer an express "Done"
-        // that clears the whole path back here in one tap — distinct from the system back chevron's one hop.
-        .popToFlowRootAction { path.removeAll() }
+        // NOTE (F6): the `.popToFlowRootAction` + `.enrolNewDependentAction` that used to sit HERE (wrapping
+        // the NavigationStack) are now installed on the stack's ROOT CONTENT above (`HubRowList`), because a
+        // `.navigationDestination` destination does NOT inherit an environment set on the stack from the
+        // outside — only from the root content inside it. That's what makes the pushed screens' "Done" and
+        // the "Enrol someone new" link work.
         // Reset the armed flag whenever the path no longer ends at the family enrol push, so a later plain
         // family-row tap (which pushes `.family` with the flag already cleared to false) never inherits it.
         .onChange(of: path) { _, newPath in
@@ -286,6 +290,13 @@ private struct HubRowList: View, Equatable {
             // The Clicks list itself is part of what we render — compare it so a reload that swaps the array
             // (same model object) still repaints even if the observed-object tick were ever coalesced away.
             && lhs.clicks.clicks == rhs.clicks.clicks
+            // F9: the ASYNC-resolved names are what the rows actually DISPLAY, and they land in a SECOND
+            // publish (`resolveNames()`) that fires AFTER `clicks` is already set — so at that point
+            // `clicks.clicks` is equal on both sides and, without this line, `==` returns true and the
+            // `.equatable()` wrapper SWALLOWS the repaint, leaving every row's name blank. Comparing the
+            // resolved-name map makes the name arrival a real difference, so the rows repaint once the
+            // on-device decrypt fills them in. (Names decrypt fine; this is purely a display-refresh gate.)
+            && lhs.clicks.resolvedNames == rhs.clicks.resolvedNames
     }
 
     // MARK: - Derived groupings (value snapshots → plain computed locals, no per-frame stream)
