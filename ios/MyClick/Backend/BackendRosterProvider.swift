@@ -474,6 +474,13 @@ struct BackendRosterProvider {
         /// At least one person was reconstructed — recognition is live. `contributing` is the set of
         /// Clicks that actually contributed at least one person, driving the viewfinder chip (§7.1).
         case ready(contributing: [ClickRef])
+        /// The NEUTRAL pre-verdict state (#F12): a roster fetch has not produced a verdict yet — the
+        /// cold pre-sign-in / mid-restore gap before the first decrypt lands. Distinct from `.signedOut`
+        /// (an actual "no account" verdict): `.pending` says "we don't know yet," so the viewfinder's
+        /// soft-gate surface shows NOTHING (maps to `NudgeState.none`) rather than flashing a signed-out
+        /// card in the sub-frame gap while the app-level gate is still coming down. Still fail-closed for
+        /// recognition (an empty roster = everyone obscured); it only suppresses the second-surface card.
+        case pending
         /// No signed-in account — nothing to decrypt. (The app provisions a Click on sign-in.)
         case signedOut
         /// Signed in, but no Click I can capture under (no `can_capture` + `active` membership) —

@@ -971,7 +971,11 @@ struct ViewfinderView: View {
         // (the durable outcomes) and hidden during the Light Table review. The transient banner above and
         // this card are mutually exclusive by construction (a given outcome maps to exactly one style).
         .overlay(alignment: .bottom) {
-            if !model.showReview, nudge.style == .card {
+            // #F12: also gated by `!session.isGateUp` so the soft-gate card never flashes on this second
+            // surface while the app-level sign-in gate is still up (restoring / signed out). The gate is
+            // the honest surface during restore; this card belongs to the live, gate-down viewfinder.
+            // `session` is an @EnvironmentObject, so a `gate` change re-renders this and clears the card.
+            if !model.showReview, !session.isGateUp, nudge.style == .card {
                 softGateCard(nudge)
             }
         }
