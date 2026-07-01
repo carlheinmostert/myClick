@@ -36,22 +36,54 @@ struct PublishBandRack: View {
     @ObservedObject var model: LightTablePublishModel
     /// The frame the rack is armed for (the centred negative / loupe photo). nil → nothing on the table.
     let frame: LightTableFrame?
+    /// The height of the STREAMS UI band this rack fills (spec: light-table-layout-spec.md — ~38% of the glass).
+    /// The rack splits it into a top HEADER (`headerShare`) plus two EQUAL halves below (streams animation / Click
+    /// polls). The host gives it explicitly so the rack sizes to its band, not to its content.
+    let bandHeight: CGFloat
     /// Resolves a frame id to a small thumbnail for the sweeping glyph (the real obscured pixels). The host
     /// passes the session's thumbnail for the frame; a nil return falls back to a neutral placeholder.
     let thumbnail: (UUID) -> CGImage?
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // (1) THE ONE STREAMING LINE — always live, full-width, carrying every in-flight upload sweep. Stays
-            // OUTSIDE the scroll below so its teleport-landing geometry (`TeleportGeometryKey`) is measured
-            // against a stable, unscrolled position — the drain must always pour into the same point.
-            StreamingLine(model: model, thumbnail: thumbnail)
+    /// The header's share of the band — the STREAMS label + caption, pinned to the TOP. The remaining
+    /// `1 - headerShare` splits into two equal halves (animation / polls).
+    private static let headerShare: CGFloat = 0.16
 
-            // (2) THE SELECTION + HEADER REGION. F5: wrapped in a vertical `ScrollView` bounded to
-            // `selectionMaxHeight` so a TALL destination configuration (the no-Click note + a long chip row +
-            // the header) SCROLLS inside the rack rather than clipping off the docked bottom band. The rack no
-            // longer grows unbounded upward and no longer clips its own destinations. On the common short case
-            // the content is shorter than the bound, so the ScrollView is inert (no visible scroll).
+    var body: some View {
+        // The band splits into a top header + two equal halves. Guard against a pathologically short band
+        // (a zero/negative half just collapses that region rather than inverting the layout — fail visibly-empty).
+        let headerH = max(0, bandHeight * Self.headerShare)
+        let halfH = max(0, (bandHeight - headerH) / 2)
+        VStack(alignment: .leading, spacing: 0) {
+            // (0) THE HEADER — now the panel's FIRST row, pinned to the TOP of the band (spec: it used to sit at
+            // the bottom). F18: DARK-FROST rack, so the header + helper are palette ink (`ink` / `inkDim`) — on the
+            // dark ground black would vanish. A LOCAL header, not the shared `SectionLabel` (which hardcodes faint
+            // grey + is used by the StreamingUI demo, left untouched).
+            HStack {
+                Text("STREAMS").font(StreamingTheme.Fonts.label()).tracking(1)
+                    .foregroundStyle(StreamingTheme.Palette.ink)
+                Spacer()
+                Text("toggle to arm · pin to hold · flick photo down to publish")
+                    .font(StreamingTheme.Fonts.caption(10))
+                    .foregroundStyle(StreamingTheme.Palette.inkDim)
+                    .lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .padding(.horizontal, 12)
+            .frame(height: headerH, alignment: .center)
+            .accessibilityIdentifier("lt-publish-band-header")
+
+            // (1) THE STREAMS ANIMATION — its own equal half. The ONE always-live streaming line (Matrix
+            // waterfall + any in-flight upload sweeps). SPEC: it must be PRESENT even when idle (the ambient rain
+            // now runs quietly with nothing armed, brighter when a stream is armed), so this half is never blank.
+            // Stays OUTSIDE any scroll so its teleport-landing geometry (`TeleportGeometryKey`) is measured against
+            // a stable, unscrolled position — the drain must always pour into the same point.
+            StreamingLine(model: model, thumbnail: thumbnail)
+                .frame(height: halfH)
+                .clipped()
+                .accessibilityIdentifier("lt-publish-animation-half")
+
+            // (2) THE CLICK POLLS — the other equal half: the pinned Click / Apple Photos destination toggles.
+            // Bounded to the half and vertically scrollable so a long destination list (the no-Click note + many
+            // chips) scrolls inside its half rather than pushing the animation half or clipping off the band.
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 0) {
                     // Fail-closed: a solo / Normal-Mode shot is un-publishable to a Click by construction. Apple
@@ -70,27 +102,13 @@ struct PublishBandRack: View {
 
                     // The STREAM SELECTION — a compact, horizontally-scrollable row of pin + arm chips.
                     StreamSelection(model: model, frame: frame)
-
-                    // The header is the panel's LAST row. F18: DARK-FROST rack, so the header + helper flip from
-                    // black to palette ink (`ink` / `inkDim`) — on the dark ground black would vanish. A LOCAL
-                    // header, not the shared `SectionLabel` (which hardcodes faint grey + is used by the
-                    // StreamingUI demo, left untouched).
-                    HStack {
-                        Text("STREAMS").font(StreamingTheme.Fonts.label()).tracking(1)
-                            .foregroundStyle(StreamingTheme.Palette.ink)
-                        Spacer()
-                        Text("toggle to arm · pin to hold · flick photo down to publish")
-                            .font(StreamingTheme.Fonts.caption(10))
-                            .foregroundStyle(StreamingTheme.Palette.inkDim)
-                            .lineLimit(1).minimumScaleFactor(0.8)
-                    }
-                    .padding(.horizontal, 12).padding(.top, 6)
                 }
             }
-            .frame(maxHeight: Self.selectionMaxHeight)
+            .frame(height: halfH, alignment: .top)
+            .accessibilityIdentifier("lt-publish-polls-half")
         }
         .padding(.top, 3).padding(.bottom, 8)
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // F18: the streaming section is DARK FROST — a near-opaque near-black ground (`Palette.bg`) with only
         // the TOP corners rounded (the threshold edge into the room) and the top hairline kept as that edge —
         // so the WHITE streaming animation (Matrix rain + sweeping glyphs) pops off it instead of washing out
@@ -108,18 +126,14 @@ struct PublishBandRack: View {
         // light/dark setting — belt-and-suspenders for F18 so nothing washes out in light mode.
         .environment(\.colorScheme, .dark)
     }
-
-    /// F5: the selection + header region can grow (the no-Click note + a long destination chip row + the
-    /// header). Bound it so it scrolls inside the docked rack rather than clipping. Generous enough that the
-    /// common short case never scrolls; Carl tunes on device (dock height is device-only-truth).
-    private static let selectionMaxHeight: CGFloat = 132
 }
 
 // MARK: - PublishMetrics — the ADR-0028 line + selection layout
 
 private enum PublishMetrics {
-    /// The consolidated streaming line's height. Tall enough for the sweeping glyph + ambient Matrix rain.
-    static let lineHeight: CGFloat = 46
+    // The streaming line no longer has a fixed height — it FILLS the animation half of the Streams band (spec:
+    // light-table-layout-spec.md), sizing to the parent-provided `halfH` via its GeometryReader. The glyph track
+    // + Matrix rain adapt to the actual height, so there is no `lineHeight` constant any more.
     /// The sweeping glyph side (matches the teleport reconstitution glyph, 28).
     static let glyph: CGFloat = 28
     /// A selection chip's height + corner.
@@ -140,6 +154,10 @@ private enum PublishMetrics {
 private struct StreamingLine: View {
     @ObservedObject var model: LightTablePublishModel
     let thumbnail: (UUID) -> CGImage?
+
+    /// The ambient Matrix rain's opacity when NO stream is armed (idle). Kept low so the always-on animation
+    /// reads as a quiet "the surface is live" texture, not a loud armed state; it lifts to full when armed.
+    private static let idleRainOpacity: Double = 0.28
 
     /// All in-flight glyphs across every band, tagged with their band id (for retract routing) — the single
     /// pool the one line draws. Order is deterministic-enough (dictionary iteration) for a first cut; the
@@ -163,13 +181,14 @@ private struct StreamingLine: View {
         TimelineView(.animation) { timeline in
             let now = timeline.date.timeIntervalSinceReferenceDate
             ZStack(alignment: .leading) {
-                // (1) The ambient armed-flow — a Matrix rain edge to edge, ONLY when any stream is armed, BEHIND
-                //     everything (the one "the streams are live" indicator for the whole line).
-                if anyArmed {
-                    MatrixFlow(now: now)
-                        .allowsHitTesting(false)
-                        .transition(.opacity)
-                }
+                // (1) The ambient Matrix rain edge to edge, BEHIND everything. SPEC: the streams animation must be
+                //     PRESENT even when idle, so this runs ALWAYS — quietly when nothing is armed, and brighter
+                //     (the "the streams are live" cue) once any stream is armed. Its own opacity carries the idle
+                //     vs armed difference; the animation half is therefore never blank.
+                MatrixFlow(now: now)
+                    .opacity(anyArmed ? 1 : Self.idleRainOpacity)
+                    .animation(.easeInOut(duration: 0.3), value: anyArmed)
+                    .allowsHitTesting(false)
 
                 // (2) The sweeping glyphs — THE SINGLE RENDER SITE for every in-flight upload. Each glyph rides
                 //     the ONE line, spread along it by a stable per-glyph lane offset so N simultaneous uploads
@@ -197,6 +216,7 @@ private struct StreamingLine: View {
                                         startX: land.x,
                                         laneWidth: ch.size.width,
                                         laneY: land.y,
+                                        lineHeight: ch.size.height,
                                         side: PublishMetrics.glyph,
                                         now: now,
                                         onCatch: { withAnimation { model.retractFlowing(item.glyph, from: item.band) } })
@@ -205,8 +225,11 @@ private struct StreamingLine: View {
                 }
             }
         }
-        .frame(height: PublishMetrics.lineHeight)
-        .frame(maxWidth: .infinity)
+        // SPEC: the streaming line FILLS its half of the Streams band (`.frame(height: halfH)` on the parent) so
+        // the animation half is never a thin strip in dead space. It was formerly pinned to a fixed 46pt line —
+        // now the Matrix rain + glyph track size to the actual half via the GeometryReader above (glyph `laneY`
+        // + the passed `lineHeight` derive from `ch.size`, so sweeps ride the taller line correctly).
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         // An armed line gets a very faint white tint (the "live" wash); idle line flat.
         .background(anyArmed ? Color.white.opacity(0.025) : Color.clear)
         // Report the teleport LANDING geometry: every armed target id maps to a point ON THIS LINE, spread
@@ -616,6 +639,9 @@ private struct RidingGlyph: View {
     let laneWidth: CGFloat
     /// The glyph's y track on the line (a small per-glyph spread so simultaneous sweeps don't stack).
     let laneY: CGFloat
+    /// The ACTUAL streaming-line height (the animation half of the Streams band). The glyph frames itself to this
+    /// so its `.position(y: laneY)` lands correctly now that the line fills its half rather than a fixed 46pt.
+    let lineHeight: CGFloat
     let side: CGFloat
     /// The SHARED animation clock from `StreamingLine`'s single `TimelineView` (MED-2). All N glyphs read this
     /// ONE clock instead of each hosting its own `TimelineView(.animation)`, so the line redraws once per frame
@@ -652,7 +678,7 @@ private struct RidingGlyph: View {
         glyph(ring: ring)
             .position(x: x, y: laneY)
             .animation(failed ? nil : .easeInOut(duration: 0.18), value: x)
-            .frame(width: laneWidth, height: PublishMetrics.lineHeight)
+            .frame(width: laneWidth, height: lineHeight)
             .onChange(of: phase) { _, _ in phaseEnteredAt = CFAbsoluteTimeGetCurrent() }
             .onAppear { phaseEnteredAt = CFAbsoluteTimeGetCurrent() }
     }
