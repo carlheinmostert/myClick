@@ -46,7 +46,8 @@ import os
 // The two ADJACENT transitions (Camera<->Stream, Camera<->Light Table) use the narrow `crossDragStrip`
 // finger-tracking cross-drag (`.highPriorityGesture`): the incoming surface tracks the finger (`dragTranslation`)
 // sliding over the camera; release commits or settles back. The WRAP (Stream<->Light Table — the two ends of the
-// line) is taken via the handle only, as a direct animated jump (a clean slide). The shell is `.ignoresSafeArea()`
+// line) cross-drags the ACTIVE surface off in the drag direction and commits to the animated `wrap` jump (F14 —
+// was handle-only; now every edge has the same 60pt drag-handle affordance). The shell is `.ignoresSafeArea()`
 // so the overlay reader's `proxy.size` is the true glass, exactly the orientation fix CameraStreamShell carries.
 //
 // EACH surface carries a `PeanutHandle` on BOTH its ring-edges, each wearing its DESTINATION's icon + a
@@ -60,10 +61,14 @@ import os
 // are none). No seeded mock content.
 //
 // GESTURE RULES (critical):
-//   - Camera + Stream ring-edges allow BOTH the peanut handle AND the edge cross-drag (`crossDragStrip`).
-//   - The LIGHT TABLE allows the handle ONLY — NO edge cross-drag — because the Light Table's own filmstrip
-//     pages photos with a horizontal swipe, which a horizontal edge-pan would collide with. On the Light Table
-//     the handle tap is the sole way to change surface.
+//   - ALL three surfaces (Camera, Stream, Light Table) carry BOTH the peanut handle AND the edge cross-drag
+//     (`crossDragStrip`) on BOTH edges (F14). The two ADJACENT transitions (Camera<->Stream, Camera<->Light
+//     Table) cross-drag the neighbouring surface in/out; the two WRAP transitions (Stream<->Light Table) drag
+//     the active surface off and commit to the animated `wrap` jump (no neighbouring surface to slide in).
+//   - The Light Table's filmstrip pages photos with a horizontal swipe on the centred plate; the 32pt
+//     `crossDragStrip` is `highPriorityGesture` and owns the very edge, so an edge-swipe crosses surfaces
+//     while an interior swipe still pages the reel. (Device-verify the boundary — sim swipes can't surface the
+//     gesture-priority interaction that only shows on real touch hardware.)
 //
 // DEV-GATED: mounted ONLY under `-RingNav` (see MyClickApp.rootView) or via Settings > Developer > "Ring nav
 // (prototype)". The default/production camera path is byte-unchanged.
@@ -421,9 +426,16 @@ struct RingNavShell: View {
     /// AND the (clipped) overlay surfaces — so the camera's own handles are reachable over the full-bleed preview,
     /// and no handle is ever clipped. Only ONE surface's pair is hit-testable at a time (the others are
     /// `opacity 0` + `allowsHitTesting(false)` via the `visible:` flag), so the inactive handles never steal
-    /// touches. Gesture rules (UNCHANGED): Camera + Stream edges allow BOTH the peanut handle AND the edge
-    /// cross-drag (`edgeWithDrag`); the Light Table is handle-ONLY (`handleOnly`) because its filmstrip pages
-    /// horizontally and an edge-pan would collide.
+    /// touches.
+    //
+    // F14 — ALL three surfaces now carry BOTH the peanut handle AND the edge cross-drag (`edgeWithDrag`) on
+    // BOTH edges. The two ADJACENT transitions (Camera<->Stream, Camera<->Light Table) cross-drag the
+    // neighbouring surface in/out as before. The two WRAP transitions (Stream<->Light Table, the ends of the
+    // line) cross-drag the ACTIVE surface off in the drag direction (the camera root shows through mid-drag,
+    // covered by `cameraFreeze`) and commit to the animated `wrap` jump — so the WRAP edges get the same
+    // 60pt drag-handle affordance as the adjacent edges, even though there is no neighbouring surface to
+    // slide in during the drag. The handle's icon is universal: every handle pointing at a given destination
+    // renders that destination's glyph (`destinationGlyph`), so the affordance reads the same on every surface.
     @ViewBuilder
     private var edgeAffordances: some View {
         ZStack {
@@ -463,33 +475,46 @@ struct RingNavShell: View {
                 visible: surface == .stream,
                 commit: { shouldCross in shouldCross ? cross(to: .camera) : settleBack() }
             )
-            // LEFT edge -> Light Table (the WRAP — handle ONLY, a direct animated jump).
-            handleOnly(
-                PeanutHandle(edge: .leading, destination: .lightTable,
-                             count: lightTableReviewCount,
-                             label: "Wrap to the Light Table",
-                             identifier: "ring-handle-stream-to-lighttable") { wrap(to: .lightTable) },
+            // LEFT edge -> Light Table (the WRAP — cross-drag + handle). Dragging RIGHT tracks the Stream off
+            // to the right (the camera root + `cameraFreeze` show through mid-drag); release commits to the
+            // animated `wrap` jump, which slides the Light Table in from its off-right park.
+            edgeWithDrag(
+                edge: .leading,
+                handle: PeanutHandle(edge: .leading, destination: .lightTable,
+                                     count: lightTableReviewCount,
+                                     label: "Wrap to the Light Table",
+                                     identifier: "ring-handle-stream-to-lighttable") { wrap(to: .lightTable) },
                 alignment: .leading,
-                visible: surface == .stream
+                visible: surface == .stream,
+                commit: { shouldCross in shouldCross ? wrap(to: .lightTable) : settleBack() }
             )
 
-            // ── LIGHT TABLE surface (handle-ONLY both edges — the filmstrip owns horizontal swipes) ──────────
-            // LEFT edge -> Camera.
-            handleOnly(
-                PeanutHandle(edge: .leading, destination: .camera, count: 0,
-                             label: "Back to the camera",
-                             identifier: "ring-handle-lighttable-to-camera") { cross(to: .camera) },
+            // ── LIGHT TABLE surface ─────────────────────────────────────────────────────────────────────────
+            // LEFT edge -> Camera (cross-drag + handle): drag RIGHT slides the Light Table off to the right,
+            // revealing the camera. The filmstrip's own horizontal paging gesture sits on the centred plate
+            // (centre of the screen); the 32pt edge strip's `highPriorityGesture` owns the very edge, so an
+            // edge- swipe crosses surfaces while an interior swipe still pages the reel.
+            edgeWithDrag(
+                edge: .leading,
+                handle: PeanutHandle(edge: .leading, destination: .camera, count: 0,
+                                     label: "Back to the camera",
+                                     identifier: "ring-handle-lighttable-to-camera") { cross(to: .camera) },
                 alignment: .leading,
-                visible: surface == .lightTable
+                visible: surface == .lightTable,
+                commit: { shouldCross in shouldCross ? cross(to: .camera) : settleBack() }
             )
-            // RIGHT edge -> Stream (the WRAP).
-            handleOnly(
-                PeanutHandle(edge: .trailing, destination: .stream,
-                             count: inboundUnseenCount,
-                             label: "Wrap to the Stream",
-                             identifier: "ring-handle-lighttable-to-stream") { wrap(to: .stream) },
+            // RIGHT edge -> Stream (the WRAP — cross-drag + handle). Dragging LEFT tracks the Light Table off
+            // to the left (camera root + `cameraFreeze` show through mid-drag); release commits to the animated
+            // `wrap` jump, which slides the Stream in from its off-left park.
+            edgeWithDrag(
+                edge: .trailing,
+                handle: PeanutHandle(edge: .trailing, destination: .stream,
+                                     count: inboundUnseenCount,
+                                     label: "Wrap to the Stream",
+                                     identifier: "ring-handle-lighttable-to-stream") { wrap(to: .stream) },
                 alignment: .trailing,
-                visible: surface == .lightTable
+                visible: surface == .lightTable,
+                commit: { shouldCross in shouldCross ? wrap(to: .stream) : settleBack() }
             )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -497,9 +522,11 @@ struct RingNavShell: View {
 
     // MARK: - Edge composition helpers
 
-    /// A live edge STRIP carrying both the cross-drag AND the peanut handle (Camera + Stream edges). A full-height
-    /// clear strip owns the horizontal cross-drag; the handle rides its centre as the affordance + tap target.
-    /// Pinned to its screen edge via `alignment` and mounted/hit-testable only when its surface is in view.
+    /// A live edge STRIP carrying both the cross-drag AND the peanut handle — mounted on ALL three surfaces,
+    /// both edges (F14). A full-height clear strip owns the horizontal cross-drag; the handle rides its centre
+    /// as the affordance + tap target. Pinned to its screen edge via `alignment` and mounted/hit-testable only
+    /// when its surface is in view. The `commit` closure receives `true` when the drag passed the commit
+    /// threshold (the caller routes it to `cross`/`wrap` as appropriate for that edge).
     @ViewBuilder
     private func edgeWithDrag(edge: PeanutHandle.Edge,
                               handle: PeanutHandle,
@@ -517,7 +544,9 @@ struct RingNavShell: View {
             .allowsHitTesting(visible)
     }
 
-    /// A handle-ONLY edge (Light Table edges + the two wrap edges): the peanut handle alone, NO cross-drag strip.
+    /// A handle-ONLY edge (retained for any edge that wants the peanut handle with NO cross-drag — currently
+    /// unused after F14 wired every edge to `edgeWithDrag`, but kept so a future edge can opt out of the drag
+    /// without re-implementing the pin/visible/hit-test plumbing). The peanut handle alone, NO cross-drag strip.
     /// Pinned to its screen edge via `alignment` and mounted/hit-testable only when its surface is in view.
     @ViewBuilder
     private func handleOnly(_ handle: PeanutHandle, alignment: Alignment, visible: Bool) -> some View {
