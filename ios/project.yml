@@ -64,6 +64,18 @@ targets:
     info:
       path: MyClick/Info.plist
       properties:
+        # CFBundleVersion / CFBundleShortVersionString are deliberately NOT
+        # hardcoded literals — they reference the xcconfig-backed build settings
+        # so the bundle's machine-readable version tracks the git commit count
+        # (CURRENT_PROJECT_VERSION, stamped by scripts/generate-build-info.sh
+        # into MyClick/BuildNumber.xcconfig) and the marketing version
+        # (MARKETING_VERSION, set below in target settings). Xcode performs the
+        # $(...) substitution at build time when GENERATE_INFOPLIST_FILE = NO.
+        # Without these entries xcodegen emits hardcoded "1" / "1.0" defaults
+        # and TestFlight / App Store Connect build numbering stays frozen at 1
+        # regardless of the commit count (issue: CFBundleVersion hardcoded).
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
