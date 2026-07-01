@@ -82,9 +82,10 @@ struct PublishBandRack: View {
                 .accessibilityIdentifier("lt-publish-animation-half")
 
             // (2) THE CLICK POLLS — the other equal half: pinned Click / Apple Photos destination toggles (spec:
-            // light-table-layout-spec.md — 50% of the space below the header). Chips fill up to THREE ROWS per
-            // column from the top; additional columns scroll horizontally. Two or three destinations should fit
-            // without scrolling on a normal phone width.
+            // light-table-layout-spec.md — 50% of the space below the header). Chips wrap ROW-MAJOR: they fill
+            // left-to-right, then wrap to a new row; additional rows scroll VERTICALLY within this half (the
+            // band-height contract is preserved — the rack still pins to `bandHeight`, the half stays `halfH`).
+            // Two or three destinations should fit on a single row without scrolling on a normal phone width.
             let noClickNoteH: CGFloat = model.isZeroClick(frame) ? 30 : 0
             VStack(alignment: .leading, spacing: 0) {
                 // Fail-closed: a solo / Normal-Mode shot is un-publishable to a Click by construction. Apple
@@ -284,63 +285,54 @@ private struct StreamingLine: View {
     }
 }
 
-// MARK: - StreamSelection — the compact, horizontally-scrollable pin + arm chip row (ADR-0028 §2.3)
+// MARK: - StreamSelection — the compact, row-major-wrapping pin + arm chip grid (ADR-0028 §2.3)
 //
 // One chip per the current photo's valid destination streams, in `validBands` order: pinned streams hold their
-// slots (stable), unpinned streams reorder by faces-in-this-photo and overflow off the scroll. Each chip pairs a
-// PIN affordance (position/visibility — a tap pins/un-pins; Apple Photos shows pinned with no toggle) with the
-// ARM switch (the separate publish toggle). The coverage count carries the red/green functional signal.
+// slots (stable), unpinned streams reorder by faces-in-this-photo. Each chip pairs a PIN affordance
+// (position/visibility — a tap pins/un-pins; Apple Photos shows pinned with no toggle) with the ARM switch (the
+// separate publish toggle). The coverage count carries the red/green functional signal.
+//
+// LAYOUT (LT-2b): chips wrap ROW-MAJOR — left-to-right across the row, then onto a new row when the next chip
+// won't fit. The grid lives inside a VERTICAL ScrollView, so a large number of destinations adds rows that scroll
+// within the fixed polls half (the band-height contract is preserved: the rack still pins to `bandHeight` and the
+// half stays `halfH`). This replaces the earlier column-major packing (three rows per column, horizontal scroll
+// for more columns).
 private struct StreamSelection: View {
     @ObservedObject var model: LightTablePublishModel
     let frame: LightTableFrame?
-    /// The click-polls half height minus any no-Click note — chips size to fill up to three rows in this box.
+    /// The click-polls half height minus any no-Click note — chips wrap row-major and scroll vertically within it.
     let availableHeight: CGFloat
 
-    /// Max rows per column before spilling into the next horizontally-scrollable column.
-    private static let maxRowsPerColumn = 3
-    private static let columnSpacing: CGFloat = 8
+    /// Minimum chip width for the adaptive grid — as many chips as fit (each >= this) pack per row, then wrap.
+    /// Two-to-three chips fit a normal phone width; further destinations wrap to new rows that scroll vertically.
+    private static let minChipWidth: CGFloat = 150
     private static let rowSpacing: CGFloat = 6
     private static let padV: CGFloat = 6
 
     private var bands: [LightTablePublishBand] { model.validBands(for: frame) }
 
-    /// Column-major packing: fill each column top-to-bottom (up to three rows), then the next column.
-    private var columns: [[LightTablePublishBand]] {
-        guard !bands.isEmpty else { return [] }
-        return stride(from: 0, to: bands.count, by: Self.maxRowsPerColumn).map { start in
-            Array(bands[start..<min(start + Self.maxRowsPerColumn, bands.count)])
-        }
-    }
-
-    /// Row height sized so three rows always fill the poll half (fewer chips stack at the top in taller rows).
-    private var chipHeight: CGFloat {
-        let usable = max(0, availableHeight - Self.padV * 2)
-        let spacing = Self.rowSpacing * CGFloat(Self.maxRowsPerColumn - 1)
-        return max(32, (usable - spacing) / CGFloat(Self.maxRowsPerColumn))
-    }
-
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: Self.columnSpacing) {
-                ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
-                    VStack(alignment: .leading, spacing: Self.rowSpacing) {
-                        ForEach(column) { band in
-                            StreamChip(
-                                band: band,
-                                coverage: coverageCount(band),
-                                chipColour: chipColour(band),
-                                chipHeight: chipHeight,
-                                pinUnchangeable: model.isPinUnchangeable(band.id),
-                                pulseTick: model.rejectionPulse,
-                                onArmToggle: {
-                                    withAnimation(.easeInOut(duration: 0.12)) { model.toggleArm(band.id, for: frame) }
-                                },
-                                onPinToggle: {
-                                    withAnimation(.easeInOut(duration: 0.18)) { model.togglePin(band.id, for: frame) }
-                                }
-                            )
+        ScrollView(.vertical, showsIndicators: false) {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: Self.minChipWidth), spacing: Self.rowSpacing)],
+                alignment: .leading,
+                spacing: Self.rowSpacing
+            ) {
+                ForEach(bands) { band in
+                    StreamChip(
+                        band: band,
+                        coverage: coverageCount(band),
+                        chipColour: chipColour(band),
+                        chipHeight: PublishMetrics.chipHeight,
+                        pinUnchangeable: model.isPinUnchangeable(band.id),
+                        pulseTick: model.rejectionPulse,
+                        onArmToggle: {
+                            withAnimation(.easeInOut(duration: 0.12)) { model.toggleArm(band.id, for: frame) }
+                        },
+                        onPinToggle: {
+                            withAnimation(.easeInOut(duration: 0.18)) { model.togglePin(band.id, for: frame) }
                         }
-                    }
+                    )
                 }
             }
             .padding(.horizontal, PublishMetrics.padH)
@@ -378,7 +370,8 @@ private struct StreamChip: View {
     let band: LightTablePublishBand
     let coverage: Int
     let chipColour: Color
-    /// Sized to fill up to three rows in the poll half (passed from `StreamSelection`).
+    /// Fixed chip height — row-major wrap uses the standard `PublishMetrics.chipHeight`; extra rows scroll
+    /// vertically inside the polls half rather than each chip stretching to fill it.
     var chipHeight: CGFloat = PublishMetrics.chipHeight
     /// True for Apple Photos — the pin glyph shows filled and does not toggle (pinned + unpinnable).
     let pinUnchangeable: Bool
