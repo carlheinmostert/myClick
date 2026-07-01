@@ -606,7 +606,7 @@ struct ClickDependentDetailView: View {
     @State private var recogniseConsent = [false, false, false, false]
     /// The STREAMING consent checkboxes — the same gated pattern for switch 2. The streaming toggle arms
     /// (for the first turn-on) only once all are `true`. One bool per statement in `streamingConfirmations`.
-    @State private var streamingConsent = [false, false]
+    @State private var streamingConsent = [false, false, false, false]
 
     private var isSchool: Bool { category == .school }
     private var recognised: Bool { model.isRecognisedHere(personID) }
@@ -664,7 +664,7 @@ struct ClickDependentDetailView: View {
                     confirmations: showsStreamingChecklist ? streamingConfirmations : nil,
                     consent: $streamingConsent,
                     consentIdentifierPrefix: "streaming-consent",
-                    toggleLabel: "Appear in streamed photos",
+                    toggleLabel: "Stream",
                     isOn: switch2Binding,
                     toggleEnabled: switch2Enabled,
                     titleActive: recognised,
@@ -827,13 +827,17 @@ struct ClickDependentDetailView: View {
         ]
     }
 
-    /// The STREAMING consent statements — honest about what "appear in the streamed photos" means: every
-    /// member of this Click sees the clear photo, and switching it back off is forward-only (it can't reach
-    /// copies already streamed out). Category-neutralised to "this Click".
+    /// The STREAMING consent statements (F10) — the four Carl signed off, honest about what streaming means:
+    /// the clear photo reaches everyone in this Click for the retention window, it stays end-to-end encrypted
+    /// (the relay never sees a face), switching off is forward-only (it can't pull back copies already
+    /// streamed out), and it never touches the guardian's own saved photos. The person's name + the Click
+    /// name are substituted in.
     private var streamingConfirmations: [String] {
         [
-            "\(name) will be clear in the streamed photos — shared with everyone in \(clickName).",
-            "You can switch this back off later, but it's forward-only — it can't reach copies already streamed out."
+            "\(name)'s clear photos reach everyone in \(clickName) for the retention window.",
+            "It's end-to-end encrypted — the relay that carries the photos never sees a face.",
+            "Switching this off is forward-only — it can't pull back copies already streamed out.",
+            "You stay \(name)'s steward, and this never touches your own saved photos."
         ]
     }
 
