@@ -98,7 +98,7 @@ final class ClicksListModel: ObservableObject {
         F9bDebug.log("hub.ClicksListModel.load.done", hypothesisId: "H1",
                      payload: ["clicksCount": clicks.count,
                                "resolvedCount": cache.resolvedNames.count,
-                               "names": cache.resolvedNames.map { (F9bDebug.short($0.key), $0.value) }],
+                               "names": cache.resolvedNames.map { ["id": F9bDebug.short($0.key), "name": $0.value] }],
                      dedupeKey: "hub.ClicksListModel.load.done")
     }
 

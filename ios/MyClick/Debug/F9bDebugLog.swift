@@ -41,7 +41,11 @@ enum F9bDebug {
             "event": event,
         ]
         if !payload.isEmpty { line["payload"] = payload }
-        guard let data = try? JSONSerialization.data(withJSONObject: line) else { return }
+        // JSONSerialization throws NSInvalidArgumentException (an ObjC exception) for non-serializable
+        // Swift values (e.g. tuples -> __SwiftValue). Swift's `try?` does NOT catch NSException, so a
+        // bad payload terminates the app. isValidJSONObject pre-checks and lets us drop the line instead.
+        guard JSONSerialization.isValidJSONObject(line),
+              let data = try? JSONSerialization.data(withJSONObject: line) else { return }
         var req = URLRequest(url: endpoint)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")

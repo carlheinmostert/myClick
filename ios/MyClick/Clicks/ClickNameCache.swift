@@ -134,7 +134,7 @@ final class ClickNameCache: ObservableObject {
             F9bDebug.resetDedupe()
             F9bDebug.log("cache.load.done", hypothesisId: "H1/H5",
                          payload: ["resolvedCount": resolvedNames.count,
-                                   "resolved": resolvedNames.map { (F9bDebug.short($0.key), $0.value) }],
+                                   "resolved": resolvedNames.map { ["id": F9bDebug.short($0.key), "name": $0.value] }],
                          dedupeKey: "cache.load.done")
         } catch {
             // Fail-soft: keep last-good rows + names so the surfaces don't blank on a blip. The
