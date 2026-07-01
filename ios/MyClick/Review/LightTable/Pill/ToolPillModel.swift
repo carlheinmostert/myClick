@@ -84,37 +84,43 @@ enum LoupeZoomLevel: Int, CaseIterable {
 /// (AssistiveTouch-style: a snapped pill auto-dims to a ghost clinging to its edge).
 enum PillEdge: String, Codable { case leading, trailing, top, bottom }
 
-/// THE DRILL DEPTH — the four-step ladder the bar's nav cluster expresses: camera (the viewfinder) ·
-/// table (the Light Table strip) · photo (the loupe at fit) · zoom (the loupe zoomed in). The bar shows a
-/// four-dot BREADCRUMB with the current depth FILLED, plus a single OUT handle that steps one rung back. A
-/// pure derivation from `PillSurface` so the bar and a test agree on which dot is lit and how deep we are.
+/// THE DRILL DEPTH — the three-step ladder the bar's nav cluster expresses: table (the Light Table strip) ·
+/// photo (the loupe at fit) · zoom (the loupe zoomed in). The bar shows a three-dot BREADCRUMB with the current
+/// depth FILLED, plus a single OUT handle that steps one rung back. A pure derivation from `PillSurface` so the
+/// bar and a test agree on which dot is lit and how deep we are.
+///
+/// The old `camera` rung was DROPPED (F15): the Light Table is a swipe surface now, not a drill-in from the
+/// camera, so the viewfinder is no longer a rung on this ladder — entering the strip reads as 1-of-3, not 2-of-4.
 enum PillNavDepth: Int, CaseIterable {
-    case camera = 0   // the viewfinder — the surface every drill-out eventually returns to
-    case table = 1    // the Light Table strip
-    case photo = 2    // the loupe at fit (one photo, full-screen)
-    case zoom = 3     // the loupe zoomed in past fit
+    case table = 0    // the Light Table strip — the shallowest rung
+    case photo = 1    // the loupe at fit (one photo, full-screen)
+    case zoom = 2     // the loupe zoomed in past fit
 
     /// The depth a given pill surface sits at. The breadcrumb fills every dot UP TO AND INCLUDING this one
-    /// (a depth gauge, not a single marker), so a glance reads "I am two rungs in". Pure + testable.
+    /// (a depth gauge, not a single marker), so a glance reads "I am one rung in". Pure + testable. The
+    /// viewfinder and Stream surfaces carry no drill-ladder nav (no out handle is mounted there), so they map to
+    /// the shallowest rung as an unused placeholder.
     static func from(surface: PillSurface) -> PillNavDepth {
         switch surface {
-        case .viewfinder:  return .camera
+        case .viewfinder:  return .table   // no drill-ladder nav on the viewfinder; depth is unused
         case .table:       return .table
         case .loupeAtFit:  return .photo
         case .loupeZoomed: return .zoom
-        case .stream:      return .camera   // the Stream pill carries no drill-ladder nav; depth is unused
+        case .stream:      return .table   // the Stream pill carries no drill-ladder nav; depth is unused
         }
     }
 }
 
-/// THE OUT-HANDLE ROUTING — what a single press of the bar's drill-OUT handle does on each surface. ONE
-/// consistent button replaces the three old scattered back affordances (the strip power icon, the loupe
-/// xmark, the loupe zoom-out): each surface steps back exactly one rung. A pure decision so the host wires
-/// the closure for the returned case and a test pins the per-surface routing. The VIEWFINDER has no out
-/// handle (its leading slot hosts the drill-IN handle instead), so it maps to `.none`.
+/// THE OUT-HANDLE ROUTING — what a single press of the bar's drill-OUT handle does on each surface. It steps
+/// back exactly one rung WITHIN the loupe. A pure decision so the host wires the closure for the returned case
+/// and a test pins the per-surface routing.
+///
+/// The STRIP (`.table`) no longer carries an out handle (F16): the old power (drill-out) button was removed
+/// outright — the left/right surface tabs are now the way in and out of the Light Table, so leaving the strip is
+/// a tab, not a bar button. The out handle survives only at the loupe rungs, where it steps back one rung. The
+/// VIEWFINDER never had one (its leading slot hosted the drill-IN handle, itself removed earlier).
 enum PillOutRoute: Equatable {
-    case none           // viewfinder — no out handle here (the in handle occupies the slot)
-    case closeTable     // strip -> close the Light Table back to the camera (`onPowerOff`)
+    case none           // viewfinder / strip — no out handle here (leave the table via the surface tabs)
     case loupeToStrip   // loupe at fit -> close the loupe back to the strip (`inspecting = nil`)
     case loupeZoomToFit // loupe zoomed -> animate the photo back to fit (stay in the loupe)
 
@@ -123,14 +129,14 @@ enum PillOutRoute: Equatable {
     static func single(for surface: PillSurface) -> PillOutRoute {
         switch surface {
         case .viewfinder:  return .none
-        case .table:       return .closeTable
+        case .table:       return .none     // F16: the strip's power out handle was removed; tabs are the way out
         case .loupeAtFit:  return .loupeToStrip
         case .loupeZoomed: return .loupeZoomToFit
         case .stream:      return .none     // the Stream pill carries no drill-out handle
         }
     }
 
-    /// Whether this surface shows an OUT handle at all (everything but the viewfinder).
+    /// Whether this surface shows an OUT handle at all — only the loupe rungs now (F16 removed the strip's).
     static func showsOutHandle(for surface: PillSurface) -> Bool {
         single(for: surface) != .none
     }
