@@ -43,16 +43,27 @@ private struct AutoFocusSelectAllOnCreate: ViewModifier {
         content.onAppear {
             guard shouldFocus, !didRun else { return }
             didRun = true
-            // DEFER the focus raise (F6). When the name field lives in a nav-bar toolbar (an inline-editable
-            // name hosted in `ToolbarItem(.principal)`, the house pattern), the toolbar's backing UITextField
-            // is NOT yet in the responder chain at `.onAppear` — it mounts a beat AFTER the body appears. A
-            // synchronous `focus.wrappedValue = true` here therefore targets a field that can't accept first
-            // responder yet, and the raise is silently dropped (no keyboard, no select-all). Raising it on the
-            // next runloop turns, once the toolbar field is installed, makes it land. Then select-all a
-            // further beat later, once THIS field is first responder.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                focus.wrappedValue = true
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+            // DEFER + RETRY (F6). When the name field lives in a nav-bar toolbar (an inline-editable
+            // name hosted in `ToolbarItem(.principal)`, the house pattern), the toolbar's backing
+            // UITextField is NOT yet in the responder chain at `.onAppear` — it mounts a beat AFTER
+            // the body appears, and the exact timing varies (push animation ~0.35s, cold-start
+            // load, device speed). A single fixed delay can miss the window and the raise is
+            // silently dropped (no keyboard, no select-all). Retry the focus raise on a short
+            // cadence over a bounded window so the raise lands as soon as the field mounts; once
+            // focus reads back true, select-all a further beat later. Bounded so a field that never
+            // mounts (a rig without a toolbar) gives up cleanly without spinning.
+            Task { @MainActor in
+                let deadline = Date().addingTimeInterval(1.2)
+                while Date() < deadline {
+                    focus.wrappedValue = true
+                    // Give the runloop + the field a beat to accept first responder.
+                    try? await Task.sleep(nanoseconds: 80_000_000)  // 0.08s
+                    if focus.wrappedValue { break }
+                }
+                if focus.wrappedValue {
+                    // Select-all a beat after the field is first responder so the whole default
+                    // name is selected and a single keystroke replaces it wholesale.
+                    try? await Task.sleep(nanoseconds: 60_000_000)  // 0.06s
                     selectAllInFirstResponder()
                 }
             }
