@@ -247,34 +247,23 @@ final class LightTablePublishModel: ObservableObject {
         guard let frame else { return [myPhotosBand] }
         // #480 (corrected, build 892): drop ONLY the FAMILY Click — the SAME signal the Clicks list uses to
         // hide My Family. A peer/school Click ALWAYS shows, even single-member.
-        let contributing = frame.contributingClickIDs.filter { !isFamilyClick($0) }
-        // F9b debug: log the frame's frozen contributing set vs the cache's current membership, so the
-        // device log DIRECTLY tests H3 (a contributing Click not in the user's `list_my_clicks`).
-        let cacheRows = ClickNameCache.shared.rows.map(\.clickID)
-        let notInMembership = contributing.filter { !cacheRows.contains($0) }
-        if !notInMembership.isEmpty {
-            F9bDebug.log("validBands.contributingNotInMembership", hypothesisId: "H3",
-                         payload: ["frame": F9bDebug.short(frame.id),
-                                   "contributing": contributing.map(F9bDebug.short),
-                                   "cacheMembership": cacheRows.map(F9bDebug.short),
-                                   "notInMembership": notInMembership.map(F9bDebug.short)],
-                         dedupeKey: "validBands.notInMembership:\(F9bDebug.short(frame.id))")
-        }
+        // F9b drop-the-band (build 1115, H3 accepted): a photo's frozen `contributingClickIDs`
+        // (ADR-0014, set at capture) can include a Click the user has since left or been removed
+        // from. That Click is NOT in current membership (`ClickNameCache.shared.rows`, sourced from
+        // `list_my_clicks`), so its name can't resolve and the band would fall back to a raw 8-char
+        // UUID prefix. Fail-closed: DROP the band for that Click — the photo still develops to
+        // Apple Photos and to the Clicks the user still belongs to. The long-term proper fix is
+        // ADR 0032's tombstone store (a left Click's name should still resolve for historical
+        // context); this is the short-term honest handling — no silent fallback, no raw-id chip.
+        let membershipIDs = Set(ClickNameCache.shared.rows.map(\.clickID))
+        let contributing = frame.contributingClickIDs
+            .filter { !isFamilyClick($0) }
+            .filter { membershipIDs.contains($0) }
         func band(_ id: UUID) -> LightTablePublishBand {
-            let name = clickName(id)
-            // Flag a raw-prefix fallback (the bug surface). 8-char uppercase UUID prefix is the chip
-            // fallback signature; detect it so the log ties a visible "F14BDCBC" to its id + frame.
-            if name.count == 8 && name == F9bDebug.short(id) {
-                F9bDebug.log("validBands.band.rawPrefix", hypothesisId: "H2/H3",
-                             payload: ["frame": F9bDebug.short(frame.id),
-                                       "id": F9bDebug.short(id),
-                                       "name": name],
-                             dedupeKey: "validBands.rawPrefix:\(F9bDebug.short(frame.id)):\(F9bDebug.short(id))")
-            }
-            return LightTablePublishBand(id: id, name: name, isMyPhotos: false,
-                                         armed: armedClicks.contains(id),
-                                         hasFaces: coverage(of: frame, in: id) > 0,
-                                         pinned: pinnedClicks.contains(id))
+            LightTablePublishBand(id: id, name: clickName(id), isMyPhotos: false,
+                                  armed: armedClicks.contains(id),
+                                  hasFaces: coverage(of: frame, in: id) > 0,
+                                  pinned: pinnedClicks.contains(id))
         }
         let clickBands = contributing.map(band)
         // PINNED group (stable): pinned contributing Clicks in contributing order, then Apple Photos (always

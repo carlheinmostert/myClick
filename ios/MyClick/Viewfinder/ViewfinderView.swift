@@ -822,19 +822,8 @@ struct ViewfinderView: View {
                                            // fallback for the brief window before the cache's first load
                                            // lands; the context's id-prefix is the residual nil fallback.
                                            liveClickName: { id in
-                                               let cacheHit = ClickNameCache.shared.displayName(forClick: id)
-                                               let unionHit = model.contributingClicks.first(where: { $0.clickID == id })?.name
-                                               let fellToPrefix = cacheHit == nil && unionHit == nil
-                                               if fellToPrefix {
-                                                   F9bDebug.log("chip.resolve.fellToPrefix",
-                                                                hypothesisId: "H2/H3/H4",
-                                                                payload: ["callSite": "ViewfinderView",
-                                                                          "asked": F9bDebug.short(id),
-                                                                          "cacheHit": false,
-                                                                          "unionHit": false],
-                                                                dedupeKey: "chip.fellToPrefix:VVF:\(F9bDebug.short(id))")
-                                               }
-                                               return cacheHit ?? unionHit
+                                               ClickNameCache.shared.displayName(forClick: id)
+                                               ?? model.contributingClicks.first(where: { $0.clickID == id })?.name
                                            },
                                            // #480 LIVE family filter (corrected, build 892): hide ONLY the
                                            // family Click from publish destinations — the SAME signal the

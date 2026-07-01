@@ -95,11 +95,6 @@ final class ClicksListModel: ObservableObject {
         clicks = cache.rows
         errorMessage = cache.lastLoadFailed ? "Couldn't refresh your Clicks. Pull to try again." : nil
         hasLoaded = true
-        F9bDebug.log("hub.ClicksListModel.load.done", hypothesisId: "H1",
-                     payload: ["clicksCount": clicks.count,
-                               "resolvedCount": cache.resolvedNames.count,
-                               "names": cache.resolvedNames.map { ["id": F9bDebug.short($0.key), "name": $0.value] }],
-                     dedupeKey: "hub.ClicksListModel.load.done")
     }
 
     /// The fixed local display name for the account's family Click — "My Family" is plumbing copy, not
