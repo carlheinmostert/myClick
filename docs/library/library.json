@@ -662,6 +662,11 @@
           "title": "Handover — Device-feedback build wave (2026-07-01)",
           "desc": "Fresh-session build handover for the 2026-07-01 device-feedback wave — first action is to trigger the .dev build with F5/F6/F7/F8/F9/F10/F11/F12/F14/F15/F16/F18/F19 + C (landscape) on one integration branch, install to iPhone CHM, and hand back a numbered test list; per-fix file:line implementation details, branch strategy, and what Carl still owes (F17 A/B/C, W9).",
           "badge": "live"
+        },
+        {
+          "file": "docs/handovers/2026-07-01-light-table-layout-wave-handover.md",
+          "title": "Handover - Light Table layout wave + device-feedback build (2026-07-01)",
+          "desc": "Session handover: the F5-F19 device-feedback build (1102), the #557 Release build-blocker, the locked Light Table layout spec, and the layout shipped to device as build 1104."
         }
       ]
     }
