@@ -82,32 +82,40 @@ struct PublishBandRack: View {
                 .accessibilityIdentifier("lt-publish-animation-half")
 
             // (2) THE CLICK POLLS — the other equal half: the pinned Click / Apple Photos destination toggles.
-            // Bounded to the half and vertically scrollable so a long destination list (the no-Click note + many
-            // chips) scrolls inside its half rather than pushing the animation half or clipping off the band.
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 0) {
-                    // Fail-closed: a solo / Normal-Mode shot is un-publishable to a Click by construction. Apple
-                    // Photos still stands as the one pinned destination, so the selection is not entirely empty —
-                    // but we surface the honest note that no Click can receive this photo.
-                    if model.isZeroClick(frame) {
-                        HStack(spacing: 8) {
-                            Text("No Click to publish into")
-                                .font(StreamingTheme.Fonts.caption(12)).italic()
-                                .foregroundStyle(StreamingTheme.Palette.inkDim)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.horizontal, 12).frame(height: 30)
-                        .accessibilityIdentifier("lt-publish-band-noclick")
+            // SPEC: this half must FILL (no dead gap at the bottom of the screen — Carl's build-1102 flag). The
+            // chip row (+ the optional no-Click note) is shorter than the half, so a top-anchored block left the
+            // void below it. CENTRING the content in the half instead makes the half read as filled — equal
+            // breathing room above and below the chips — while the half's own `.frame(height: halfH)` keeps the two
+            // halves exactly equal. The chips' own overflow is HORIZONTAL (`StreamSelection` scrolls sideways); a
+            // single chip row can't overflow the half vertically, so the old vertical `ScrollView` (which forced a
+            // top anchor and could never centre) is gone.
+            VStack(alignment: .leading, spacing: 0) {
+                // Fail-closed: a solo / Normal-Mode shot is un-publishable to a Click by construction. Apple
+                // Photos still stands as the one pinned destination, so the selection is not entirely empty —
+                // but we surface the honest note that no Click can receive this photo.
+                if model.isZeroClick(frame) {
+                    HStack(spacing: 8) {
+                        Text("No Click to publish into")
+                            .font(StreamingTheme.Fonts.caption(12)).italic()
+                            .foregroundStyle(StreamingTheme.Palette.inkDim)
+                        Spacer(minLength: 0)
                     }
-
-                    // The STREAM SELECTION — a compact, horizontally-scrollable row of pin + arm chips.
-                    StreamSelection(model: model, frame: frame)
+                    .padding(.horizontal, 12).frame(height: 30)
+                    .accessibilityIdentifier("lt-publish-band-noclick")
                 }
+
+                // The STREAM SELECTION — a compact, horizontally-scrollable row of pin + arm chips.
+                StreamSelection(model: model, frame: frame)
             }
-            .frame(height: halfH, alignment: .top)
+            // Centre the chip content in the half so the half FILLS (no dead gap below it); the fixed half height
+            // keeps the two halves equal.
+            .frame(maxWidth: .infinity, minHeight: halfH, maxHeight: halfH, alignment: .center)
             .accessibilityIdentifier("lt-publish-polls-half")
         }
-        .padding(.top, 3).padding(.bottom, 8)
+        // No outer top/bottom padding: the header + two halves already sum to EXACTLY `bandHeight`, so any extra
+        // vertical padding here overflowed the band and clipped at the bottom (the ~11pt build-1102 overflow). The
+        // header carries its own horizontal inset; the halves fill edge-to-edge. `maxHeight: .infinity` lets the
+        // rack take its whole band exactly.
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         // F18: the streaming section is DARK FROST — a near-opaque near-black ground (`Palette.bg`) with only
         // the TOP corners rounded (the threshold edge into the room) and the top hairline kept as that edge —

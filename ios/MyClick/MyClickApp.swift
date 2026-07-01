@@ -98,6 +98,20 @@ struct MyClickApp: App {
             }))
     }
 
+    /// True when a DEBUG rig / probe launch arg is present (any `-…Rig` / `-…Repro` / probe flag). Used to suppress
+    /// the sign-in gate over a self-contained test surface. Always false in release (rigs are `#if DEBUG` only and
+    /// production is never launched with these args), so the gate is untouched for real users.
+    static var debugRigActive: Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.arguments.contains { arg in
+            arg.hasSuffix("Rig") || arg.hasSuffix("Repro") || arg.hasSuffix("Probe")
+                || arg == "-LoupeDiagnostic" || arg == "-LTBandDiag"
+        }
+        #else
+        return false
+        #endif
+    }
+
     var body: some Scene {
         WindowGroup {
             rootView
@@ -110,7 +124,11 @@ struct MyClickApp: App {
                 // re-raises it (the gate is already dismissed by then). The overlay observes the
                 // live-frame store so its frosted backdrop tracks the camera while it's up.
                 .overlay {
-                    if session.isGateUp {
+                    // A DEBUG-only rig / probe (the `-…Rig` / `-…Repro` / probe launch args) mounts a self-contained
+                    // test surface as `rootView` and must NOT sit behind the sign-in gate (rigs render camera-less on
+                    // the sim with no auth). Suppress the gate whenever such a launch arg is present; production has
+                    // no rig args, so the gate is unchanged for real users.
+                    if session.isGateUp && !Self.debugRigActive {
                         SignInGateOverlay(session: session, liveFrameStore: viewfinder.liveFrameStore)
                             .transition(.opacity)
                     }

@@ -961,12 +961,13 @@ struct LightTableView: View {
         // is EXACTLY the screen and the left-anchored chrome stays on-screen. (The simulator computed the
         // width differently and hid this; the device exposed it. `maxWidth: .infinity` was not enough.)
         GeometryReader { geo in
-            // The reference full-glass height + the five bands the surface lays out into (spec:
+            // The reference full-glass height the five vertical bands are shares of (spec:
             // light-table-layout-spec.md). `refH` prefers the device-true `deviceScreenSize` the host threaded in
             // (the nested reader here reports a safe-area-reduced height on device), so the bands are computed
-            // against the same honest glass the loupe trusts.
+            // against the same honest glass the loupe trusts. The strip lift + laser curtain read `refH` via
+            // `stripLift(for:)`; the Streams rack derives its band from the strip's rendered bottom + `refH`
+            // directly (see `PublishBandRackMount`), so no whole-band `LightTableBands` value is materialised here.
             let refH = referenceScreenHeight(geoHeight: geo.size.height)
-            let bands = bands(for: refH)
             // The strip's centre nudge — half the safe-area asymmetry (the Dynamic Island top inset is larger
             // than the bottom), so the film roll is balanced on the actual glass. Shared by the strip, the
             // hint, AND the laser curtain so they all sit in the SAME centred local frame the cut geometry
@@ -1346,10 +1347,11 @@ struct LightTableView: View {
                 // to publish. The old `DryingLine` is retired; its implementation file stays for reference.
                 //
                 // BAND LAYOUT: the rack no longer docks to the screen BOTTOM (which left the dead gap below the
-                // strip). It is pulled UP into the Streams band — its TOP at `bands.streamsTop` (the b1 gap below
-                // the strip, b1 == B1) and it occupies the band's full `streamsHeight` (~38% of the glass). The
-                // rack splits that height internally into a top header + two equal halves (streams animation /
-                // Click polls), so it is given the band height explicitly rather than sizing to its content.
+                // strip). It sits in the Streams band — its TOP at the b1 gap below the strip's RENDERED bottom
+                // (b1 == B1) and its height filling DOWN to the true glass bottom, so the band lands on ~38% of the
+                // glass AS RENDERED (verified on sim under `-LTBandDiag`). `PublishBandRackMount` measures the
+                // overlay's global top to compute that fill; the rack then splits its band into a top header (16%)
+                // plus two equal halves (streams animation / Click polls), given the band height explicitly.
                 //
                 // INV-5 (build 896 — the REAL fix). Streams live ONLY in the STRIP. Gated purely on
                 // `inspecting == nil`: opening the loupe (the double-tap) IS the level-1 zoom — the EDITING
@@ -1358,16 +1360,48 @@ struct LightTableView: View {
                 // with it every per-lane Matrix `Canvas`/`TimelineView` — no lingering animation/CPU), and on
                 // close it returns. Warmed in with the room (off `roomLit`) exactly as the line was.
                 if inspecting == nil, let publishModel = publishHost.model {
-                    PublishBandRack(model: publishModel,
-                                    frame: current,
-                                    bandHeight: bands.streamsHeight,
-                                    thumbnail: { session.thumbnail(of: $0) })
-                        .frame(width: geo.size.width, height: bands.streamsHeight, alignment: .top)
-                        // Pull the band UP so its TOP sits at the b1 gap below the strip (b1 == B1). The overlay is
-                        // top-aligned, so a positive y offset drops the band down from the surface top to its slot.
-                        .offset(y: bands.streamsTop)
-                        .opacity(roomLit ? 1 : 0)
-                        .accessibilityIdentifier("lt-publish-band-rack")
+                    // RENDERED-BAND FIX (spec: light-table-layout-spec.md). The old mount offset the rack by
+                    // `bands.streamsTop` — a FULL-GLASS screen-y — from this overlay's origin. But this overlay is
+                    // safe-area-RESPECTING (the host mounts the table with no `.ignoresSafeArea()`), so its origin
+                    // is the CONTENT-RECT top (below the Dynamic Island), not the true glass top. Offsetting a
+                    // full-glass y from a content-rect origin double-counts the top inset, pushing the rack DOWN and
+                    // running its full-glass 38% height past the content-rect bottom, where it clipped — the ~35%
+                    // squeeze + the dead gap Carl saw. The abstract band math was right; the mapping to the real
+                    // (inset-shrunk) box was the miss.
+                    //
+                    // THE ROBUST FIX anchors the rack to the strip's ACTUAL rendered bottom in this overlay's box,
+                    // then fills DOWN to the true glass bottom measured in GLOBAL space (not via the unreliable
+                    // threaded bottom inset, which the sim reports as zero — the device-vs-sim divergence issue #153
+                    // documents). Two device-true anchors, both reliable on sim AND device:
+                    //   • `refH` (`deviceScreenSize.height`) is the FULL glass height — the spec's basis, honest on
+                    //     both. The true glass bottom in GLOBAL screen-y is therefore exactly `refH`.
+                    //   • `boxMinY` is THIS overlay's measured global top (the content-rect origin, below the Dynamic
+                    //     Island). Measured, so it is right on both sim and device regardless of what the threaded
+                    //     insets report.
+                    // The strip is centred in the overlay box (`geo.size.height`) and shifted by `centreOffset`, so
+                    // its rendered bottom in box-local y is `boxH/2 + centreOffset + plateHeight/2`. b1 (== B1) is
+                    // the spec 2% of the full glass, so the two gaps stay equal and match the strip↔DI gap above.
+                    // The rack height runs from that b1 point down to the true glass bottom:
+                    //   height = (glass bottom global) − (rack top global) = refH − (boxMinY + streamsTopLocal).
+                    // Reaching the true glass bottom (into the bottom safe inset, via `.ignoresSafeArea(.bottom)`)
+                    // is what recovers the last few percent so the RENDERED Streams band lands on ~38% — the strip
+                    // is a fixed 444pt (51% of glass) but a larger share of the inset-shrunk box, so a rack that
+                    // stopped at the content-rect bottom rendered short (the ~35% squeeze). It also lets the panel
+                    // background reach the bottom glass edge cleanly (spec) rather than stopping at the inset.
+                    let boxH = geo.size.height
+                    let stripRenderedBottom = boxH / 2 + centreOffset + plateSize.height / 2
+                    let gapPx = refH * LightTableBands.gapShare              // b1 == B1, a share of the full glass
+                    let streamsTopLocal = stripRenderedBottom + gapPx
+                    PublishBandRackMount(model: publishModel,
+                                         frame: current,
+                                         refH: refH,
+                                         boxH: boxH,
+                                         streamsTopLocal: streamsTopLocal,
+                                         gapPx: gapPx,
+                                         plateHeight: plateSize.height,
+                                         roomLit: roomLit,
+                                         width: geo.size.width,
+                                         thumbnail: { session.thumbnail(of: $0) })
                 }
             }
             // BUILD 899 — the ROOT-level teleport overlay. The DRAIN now operates on the REAL strip photo (its
@@ -3742,4 +3776,125 @@ struct TeleportRootOverlay: View {
         }
         .ignoresSafeArea()
     }
+}
+
+// MARK: - PublishBandRackMount — measures the overlay's global top, then fills the Streams band to the glass bottom
+//
+// The rack must fill from the strip's rendered bottom (+ b1) down to the TRUE glass bottom. The true glass bottom
+// in global screen-y is exactly `refH` (the full glass height, `deviceScreenSize`), so the rack's height is
+// `refH − (boxMinY + streamsTopLocal)` where `boxMinY` is this overlay's measured global top. Measuring `boxMinY`
+// (rather than trusting a threaded bottom inset the sim reports as zero) is what makes the fill correct on BOTH the
+// sim and the device — the device-vs-sim safe-area divergence issue #153 documents. The `.ignoresSafeArea(.bottom)`
+// lets the panel background draw into the bottom safe inset so it reaches the glass edge cleanly (spec).
+private struct PublishBandRackMount: View {
+    @ObservedObject var model: LightTablePublishModel
+    let frame: LightTableFrame?
+    let refH: CGFloat
+    let boxH: CGFloat
+    let streamsTopLocal: CGFloat
+    let gapPx: CGFloat
+    let plateHeight: CGFloat
+    let roomLit: Bool
+    let width: CGFloat
+    let thumbnail: (UUID) -> CGImage?
+
+    var body: some View {
+        // Fill the host `.overlay(alignment: .top)` region (the whole overlay box) with a top-leading GeometryReader
+        // so `probe.frame(in: .global).minY` reports this overlay's GLOBAL top (the content-rect origin, below the
+        // Dynamic Island). The rack is then placed at that origin + `streamsTopLocal` and sized to reach the true
+        // glass bottom (`refH` in global-y). Top-leading so the rack's own `.frame(width:)` starts at the left edge
+        // (not screen-centre — the reason we don't lean on the host overlay's centring for a full-width child).
+        GeometryReader { probe in
+            let boxMinY = probe.frame(in: .global).minY
+            // Rack top in GLOBAL-y = boxMinY + streamsTopLocal; glass bottom = refH; so its height fills to the edge:
+            let rackHeight = max(0, refH - (boxMinY + streamsTopLocal))
+            PublishBandRack(model: model,
+                            frame: frame,
+                            bandHeight: rackHeight,
+                            thumbnail: thumbnail)
+                .frame(width: width, height: rackHeight, alignment: .top)
+                // Drop the rack from the overlay's content-rect top down to the b1 point below the strip.
+                .offset(y: streamsTopLocal)
+                // Let the panel background reach the true glass bottom (the height already spans into the bottom
+                // safe inset), so there is no dead strip of glass below the rack.
+                .ignoresSafeArea(.container, edges: .bottom)
+                .opacity(roomLit ? 1 : 0)
+                .accessibilityIdentifier("lt-publish-band-rack")
+                // RENDERED-BAND DIAGNOSTIC (`-LTBandDiag`, DEBUG + launch-arg only). Dump the ACTUAL rendered band
+                // heights + their % of the full glass, so the render is verified against the spec rather than
+                // trusting the abstract math (the whole point of this pass).
+                .modifier(LTBandDiagnostic(refH: refH, boxH: boxH, boxMinY: boxMinY,
+                                           streamsTopLocal: streamsTopLocal, gapPx: gapPx,
+                                           rackHeight: rackHeight, plateHeight: plateHeight))
+        }
+        // Fill the host overlay region so the GeometryReader measures the whole box, and pin to the top-leading so
+        // the rack's left edge sits at the glass left edge.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+// MARK: - LTBandDiagnostic — the RENDERED-band verification probe (spec: light-table-layout-spec.md)
+//
+// The prior band pass verified only the ABSTRACT math (bands off the full glass) and never confirmed the RENDERED
+// result, so a safe-area mapping bug shipped: the Streams band rendered ~35% (spec 38%), the internal halves were
+// unequal, and a dead gap sat at the bottom. This probe closes that gap. Under `-LTBandDiag` (DEBUG + launch-arg,
+// dormant in every normal run) it dumps the ACTUAL rendered band heights (derived from the SAME measured global
+// geometry the layout uses) and each band's % of the FULL GLASS, so the render can be read against the spec.
+//
+// It writes NUMBERS ONLY (band heights + percentages) — never any image content — and prints once per distinct
+// geometry (deduped on a rounded signature) so it doesn't spam the render loop.
+private struct LTBandDiagnostic: ViewModifier {
+    let refH: CGFloat            // the full-glass reference height the spec percentages are shares of
+    let boxH: CGFloat            // the overlay's content-rect (safe-area-reduced) height
+    let boxMinY: CGFloat         // the overlay's measured global top (content-rect origin, below the DI)
+    let streamsTopLocal: CGFloat // the rack top in box-local y (strip bottom + b1)
+    let gapPx: CGFloat           // B1 == b1, a share of the full glass
+    let rackHeight: CGFloat      // the rack's actual rendered height
+    let plateHeight: CGFloat
+
+    func body(content: Content) -> some View {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-LTBandDiag") {
+            content.onAppear { dump() }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+
+    #if DEBUG
+    /// Print the rendered band breakdown once per rounded geometry signature (dedupe the per-frame churn). All
+    /// values are expressed in GLOBAL screen-y against the full glass (`refH`) — the spec's basis.
+    private func dump() {
+        guard refH > 0 else { return }
+        let sig = "\(Int(refH))-\(Int(boxMinY))-\(Int(streamsTopLocal))-\(Int(rackHeight))"
+        if LTBandDiagnostic.lastSignature == sig { return }
+        LTBandDiagnostic.lastSignature = sig
+
+        // Reconstruct each band in GLOBAL screen-y (glass top = 0, glass bottom = refH):
+        let rackTopGlobal = boxMinY + streamsTopLocal                 // Streams UI top edge
+        let stripBottomGlobal = rackTopGlobal - gapPx                 // strip bottom = rack top − b1
+        let stripTopGlobal = stripBottomGlobal - plateHeight          // strip top edge
+        let b1AboveGlobal = stripTopGlobal                            // No Man's Land + B1 span (glass top → strip top)
+        let noMansLand = max(0, b1AboveGlobal - gapPx)               // No Man's Land = (glass top → strip top) − B1
+        let b1Below = rackTopGlobal - stripBottomGlobal              // strip bottom → rack top (== gapPx by construction)
+        func pct(_ v: CGFloat) -> String { String(format: "%.1f%%", Double(v / refH) * 100) }
+
+        print("""
+        [LTBandDiag] === RENDERED bands (share of full glass \(Int(refH))pt; overlay box \(Int(boxH))pt at global-y \(Int(boxMinY))) ===
+        [LTBandDiag] No Man's Land: \(Int(noMansLand))pt  \(pct(noMansLand))   (spec 7%)
+        [LTBandDiag] B1 (gap above): \(Int(gapPx))pt  \(pct(gapPx))   (spec 2%)
+        [LTBandDiag] Film strip:    \(Int(plateHeight))pt  \(pct(plateHeight))   (spec 51%)
+        [LTBandDiag] b1 (gap below): \(Int(b1Below))pt  \(pct(b1Below))   (spec 2%, must == B1)
+        [LTBandDiag] Streams UI:    \(Int(rackHeight))pt  \(pct(rackHeight))   (spec 38%)
+        [LTBandDiag] strip top global=\(Int(stripTopGlobal)) bottom=\(Int(stripBottomGlobal)); rack top global=\(Int(rackTopGlobal)) bottom=\(Int(rackTopGlobal + rackHeight)) (glass \(Int(refH)))
+        [LTBandDiag] --- Streams internals (header 16% of band, then two EQUAL halves) ---
+        [LTBandDiag] header: \(Int(rackHeight * 0.16))pt  |  each half: \(Int((rackHeight - rackHeight * 0.16) / 2))pt
+        """)
+    }
+    /// Dedupe key so the dump prints once per distinct rounded geometry, not every render tick.
+    nonisolated(unsafe) private static var lastSignature: String = ""
+    #endif
 }
