@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - FocusModeView — the full-screen single-photo viewer that lives OVER the Stream
 //
@@ -159,6 +160,18 @@ struct FocusModeView: View {
     /// model seam, the heart in Focus can never read a different level than it does in the grid (item 6). A tap
     /// toggles the favourite. The close-cross is GONE (item 5): exit is the continuous pinch-in (with the gate)
     /// and the swipe-down-to-dismiss. Fades with the swipe-down pull like the rest of the overlay's chrome.
+    /// The device's TOP safe-area inset (notch / Dynamic Island / status bar). Read from the key window
+    /// because the Focus overlay is presented `.ignoresSafeArea()` (full-bleed photo + matrix), so the
+    /// inner GeometryReader reports a zero inset — the heart would otherwise sit UNDER the status-bar chrome.
+    /// Adapts to both orientations automatically (landscape reports a smaller top inset).
+    private var focusTopSafeInset: CGFloat {
+        UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows)
+            .first(where: \.isKeyWindow)?
+            .safeAreaInsets.top ?? 0
+    }
+
     private var heart: some View {
         VStack {
             HStack {
@@ -175,7 +188,7 @@ struct FocusModeView: View {
                 // transition into full (a dwell-crossing or a manual tap), never a browse.
                 .id(focusedID)
                 .padding(.trailing, 14)
-                .padding(.top, 8)
+                .padding(.top, focusTopSafeInset + 8)   // clear the notch / status bar (F1) — full-bleed overlay zeroes the GeometryReader inset
                 .accessibilityIdentifier("focus-heart")
             }
             Spacer()
