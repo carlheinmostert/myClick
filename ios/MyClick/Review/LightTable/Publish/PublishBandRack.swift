@@ -81,14 +81,11 @@ struct PublishBandRack: View {
                 .clipped()
                 .accessibilityIdentifier("lt-publish-animation-half")
 
-            // (2) THE CLICK POLLS — the other equal half: the pinned Click / Apple Photos destination toggles.
-            // SPEC: this half must FILL (no dead gap at the bottom of the screen — Carl's build-1102 flag). The
-            // chip row (+ the optional no-Click note) is shorter than the half, so a top-anchored block left the
-            // void below it. CENTRING the content in the half instead makes the half read as filled — equal
-            // breathing room above and below the chips — while the half's own `.frame(height: halfH)` keeps the two
-            // halves exactly equal. The chips' own overflow is HORIZONTAL (`StreamSelection` scrolls sideways); a
-            // single chip row can't overflow the half vertically, so the old vertical `ScrollView` (which forced a
-            // top anchor and could never centre) is gone.
+            // (2) THE CLICK POLLS — the other equal half: pinned Click / Apple Photos destination toggles (spec:
+            // light-table-layout-spec.md — 50% of the space below the header). Chips fill up to THREE ROWS per
+            // column from the top; additional columns scroll horizontally. Two or three destinations should fit
+            // without scrolling on a normal phone width.
+            let noClickNoteH: CGFloat = model.isZeroClick(frame) ? 30 : 0
             VStack(alignment: .leading, spacing: 0) {
                 // Fail-closed: a solo / Normal-Mode shot is un-publishable to a Click by construction. Apple
                 // Photos still stands as the one pinned destination, so the selection is not entirely empty —
@@ -100,23 +97,19 @@ struct PublishBandRack: View {
                             .foregroundStyle(StreamingTheme.Palette.inkDim)
                         Spacer(minLength: 0)
                     }
-                    .padding(.horizontal, 12).frame(height: 30)
+                    .padding(.horizontal, 12).frame(height: noClickNoteH)
                     .accessibilityIdentifier("lt-publish-band-noclick")
                 }
 
-                // The STREAM SELECTION — a compact, horizontally-scrollable row of pin + arm chips.
-                StreamSelection(model: model, frame: frame)
+                StreamSelection(model: model, frame: frame, availableHeight: halfH - noClickNoteH)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
-            // Centre the chip content in the half so the half FILLS (no dead gap below it); the fixed half height
-            // keeps the two halves equal.
-            .frame(maxWidth: .infinity, minHeight: halfH, maxHeight: halfH, alignment: .center)
+            .frame(height: halfH, alignment: .top)
             .accessibilityIdentifier("lt-publish-polls-half")
         }
-        // No outer top/bottom padding: the header + two halves already sum to EXACTLY `bandHeight`, so any extra
-        // vertical padding here overflowed the band and clipped at the bottom (the ~11pt build-1102 overflow). The
-        // header carries its own horizontal inset; the halves fill edge-to-edge. `maxHeight: .infinity` lets the
-        // rack take its whole band exactly.
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // Pin the rack to EXACTLY `bandHeight` — header + two equal halves sum to that value; anything else lets
+        // the animation half grow at the polls' expense (the unequal-halves bug Carl saw on build 1104).
+        .frame(maxWidth: .infinity, minHeight: bandHeight, maxHeight: bandHeight, alignment: .top)
         // F18: the streaming section is DARK FROST — a near-opaque near-black ground (`Palette.bg`) with only
         // the TOP corners rounded (the threshold edge into the room) and the top hairline kept as that edge —
         // so the WHITE streaming animation (Matrix rain + sweeping glyphs) pops off it instead of washing out
@@ -300,32 +293,61 @@ private struct StreamingLine: View {
 private struct StreamSelection: View {
     @ObservedObject var model: LightTablePublishModel
     let frame: LightTableFrame?
+    /// The click-polls half height minus any no-Click note — chips size to fill up to three rows in this box.
+    let availableHeight: CGFloat
+
+    /// Max rows per column before spilling into the next horizontally-scrollable column.
+    private static let maxRowsPerColumn = 3
+    private static let columnSpacing: CGFloat = 8
+    private static let rowSpacing: CGFloat = 6
+    private static let padV: CGFloat = 6
+
+    private var bands: [LightTablePublishBand] { model.validBands(for: frame) }
+
+    /// Column-major packing: fill each column top-to-bottom (up to three rows), then the next column.
+    private var columns: [[LightTablePublishBand]] {
+        guard !bands.isEmpty else { return [] }
+        return stride(from: 0, to: bands.count, by: Self.maxRowsPerColumn).map { start in
+            Array(bands[start..<min(start + Self.maxRowsPerColumn, bands.count)])
+        }
+    }
+
+    /// Row height sized so three rows always fill the poll half (fewer chips stack at the top in taller rows).
+    private var chipHeight: CGFloat {
+        let usable = max(0, availableHeight - Self.padV * 2)
+        let spacing = Self.rowSpacing * CGFloat(Self.maxRowsPerColumn - 1)
+        return max(32, (usable - spacing) / CGFloat(Self.maxRowsPerColumn))
+    }
 
     var body: some View {
-        let bands = model.validBands(for: frame)
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(bands) { band in
-                    StreamChip(
-                        band: band,
-                        coverage: coverageCount(band),
-                        chipColour: chipColour(band),
-                        pinUnchangeable: model.isPinUnchangeable(band.id),
-                        pulseTick: model.rejectionPulse,
-                        onArmToggle: {
-                            withAnimation(.easeInOut(duration: 0.12)) { model.toggleArm(band.id, for: frame) }
-                        },
-                        onPinToggle: {
-                            withAnimation(.easeInOut(duration: 0.18)) { model.togglePin(band.id, for: frame) }
+            HStack(alignment: .top, spacing: Self.columnSpacing) {
+                ForEach(Array(columns.enumerated()), id: \.offset) { _, column in
+                    VStack(alignment: .leading, spacing: Self.rowSpacing) {
+                        ForEach(column) { band in
+                            StreamChip(
+                                band: band,
+                                coverage: coverageCount(band),
+                                chipColour: chipColour(band),
+                                chipHeight: chipHeight,
+                                pinUnchangeable: model.isPinUnchangeable(band.id),
+                                pulseTick: model.rejectionPulse,
+                                onArmToggle: {
+                                    withAnimation(.easeInOut(duration: 0.12)) { model.toggleArm(band.id, for: frame) }
+                                },
+                                onPinToggle: {
+                                    withAnimation(.easeInOut(duration: 0.18)) { model.togglePin(band.id, for: frame) }
+                                }
+                            )
                         }
-                    )
+                    }
                 }
             }
             .padding(.horizontal, PublishMetrics.padH)
-            .padding(.vertical, 6)
-            // Animate the reorder (pin/un-pin, candidate float-up) so chips slide rather than snap.
-            .animation(.easeInOut(duration: 0.22), value: bands)
+            .padding(.vertical, Self.padV)
+            .animation(.easeInOut(duration: 0.22), value: bands.map(\.id))
         }
+        .frame(height: availableHeight, alignment: .top)
         .accessibilityIdentifier("lt-stream-selection")
     }
 
@@ -356,6 +378,8 @@ private struct StreamChip: View {
     let band: LightTablePublishBand
     let coverage: Int
     let chipColour: Color
+    /// Sized to fill up to three rows in the poll half (passed from `StreamSelection`).
+    var chipHeight: CGFloat = PublishMetrics.chipHeight
     /// True for Apple Photos — the pin glyph shows filled and does not toggle (pinned + unpinnable).
     let pinUnchangeable: Bool
     let pulseTick: Int
@@ -400,7 +424,7 @@ private struct StreamChip: View {
                 .accessibilityIdentifier("lt-publish-arm-\(laneName)")
         }
         .padding(.horizontal, 11)
-        .frame(height: PublishMetrics.chipHeight)
+        .frame(height: chipHeight)
         .background(
             RoundedRectangle(cornerRadius: PublishMetrics.chipCorner, style: .continuous)
                 .fill(band.armed ? Color.white.opacity(0.05) : Color.white.opacity(0.015))
