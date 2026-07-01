@@ -83,11 +83,6 @@ struct LightTableInspectEditor: View {
     /// nil so non-host callers (previews, repro harnesses, tests) are unchanged; when present the loupe writes
     /// `zoom` into it on every change.
     var loupeZoomBinding: Binding<CGFloat>? = nil
-    /// Mirrors the loupe's current DISCRETE zoom LEVEL (#17) UP to the host so the bar can draw a SINGLE-ACTIVE
-    /// three-segment indicator (fit · medium · max) with exactly one lit. Distinct from `loupeZoomBinding`
-    /// (the continuous scale, which drives the `.loupeAtFit`/`.loupeZoomed` surface flip): this carries which of
-    /// the three rungs the photo is resting on. Optional + nil for non-host callers, which never read it.
-    var loupeLevelBinding: Binding<LoupeZoomLevel>? = nil
     /// THE ZOOM-TO-FIT COMMAND (this wave, part 3). The host bumps this monotonic tick to ask the loupe to
     /// animate the photo back to fit WITHOUT exiting — the `.loupeZoomed` drill-out route, driven from the bar's
     /// out-handle now that the in-loupe zoom-out reset button is gone. The loupe observes it via `.onChange` and
@@ -187,7 +182,8 @@ struct LightTableInspectEditor: View {
 
     /// THE CURRENT DISCRETE ZOOM LEVEL (#17) — the rung the photo is RESTING on (fit · medium · max). The live
     /// `zoom` may travel continuously DURING a pinch for feel, but on release it snaps to this rung's scale.
-    /// Mirrored up to the host via `loupeLevelBinding` so the bar's single-active indicator lights exactly one.
+    /// Drives the loupe's own snap/double-tap behaviour; the bar's depth gauge reads `PillNavDepth` (F15), not
+    /// this, so it is no longer mirrored up to the host.
     @State private var zoomLevel: LoupeZoomLevel = .fit
 
     // MARK: frame scale + slide state (the WHOLE-frame transforms — entry/exit/dismiss/slide)
@@ -422,10 +418,9 @@ struct LightTableInspectEditor: View {
             // Set after `seed()` (which resets to fit) so the entry grow swells the frame in WHILE the photo
             // rests at the medium rung. Centred (pan zero) — the user pinches/double-taps/pans from there.
             applyDefaultOpenZoom()
-            // Seed the host's loupe-zoom mirror so its pill surface + the single-active level indicator are
-            // correct from the first frame. Subsequent zoom changes flow through `.onChange(of: zoom)` below.
+            // Seed the host's loupe-zoom mirror so its pill surface is correct from the first frame. Subsequent
+            // zoom changes flow through `.onChange(of: zoom)` below.
             loupeZoomBinding?.wrappedValue = zoom
-            loupeLevelBinding?.wrappedValue = zoomLevel
         }
         // Mirror the live photo zoom UP to the host so its floating-tool-pill surface flips between
         // `.loupeAtFit` and `.loupeZoomed`. A no-op for non-host callers (binding nil).
@@ -1379,10 +1374,9 @@ struct LightTableInspectEditor: View {
 
     /// Animate the PHOTO zoom back to fit (the `fit` rung of the discrete ladder — reached by a double-tap that
     /// wraps, by the bar's zoom-to-fit out-handle, or by a pinch that settles to fit). Clears the pan and records
-    /// the `fit` level so the single-active indicator (#17) lights the fit segment whatever path brought us here.
+    /// the `fit` level so the loupe's own snap state stays consistent whatever path brought us here.
     private func animateToFit() {
         zoomLevel = .fit
-        loupeLevelBinding?.wrappedValue = .fit
         if reduceMotion {
             zoom = fitZoom; committedZoom = fitZoom; pan = .zero; committedPan = .zero
             pinchAnchor = .center
@@ -1417,14 +1411,13 @@ struct LightTableInspectEditor: View {
     }
 
     /// SNAP to a DISCRETE zoom LEVEL (#17) — the single entry point for the three-rung ladder (fit · medium ·
-    /// max). It records the rung (`zoomLevel`, mirrored up to the host's indicator), then animates the photo to
-    /// that rung's scale: `.fit` routes through the existing `animateToFit()` (clears the pan, drops the surface
-    /// back to `.loupeAtFit`); medium/max ease to the rung's scale anchored on `anchor` (the pinch centroid or
-    /// the tap), so the zoom grows around where the finger is. Reduce Motion is honoured by the callees, which
-    /// land instantly. `committedZoom` is updated so a following pinch resumes from this rung, not from 1.
+    /// max). It records the rung (`zoomLevel`), then animates the photo to that rung's scale: `.fit` routes
+    /// through the existing `animateToFit()` (clears the pan, drops the surface back to `.loupeAtFit`);
+    /// medium/max ease to the rung's scale anchored on `anchor` (the pinch centroid or the tap), so the zoom
+    /// grows around where the finger is. Reduce Motion is honoured by the callees, which land instantly.
+    /// `committedZoom` is updated so a following pinch resumes from this rung, not from 1.
     private func snapToLevel(_ level: LoupeZoomLevel, anchor: UnitPoint, aperture: CGSize) {
         zoomLevel = level
-        loupeLevelBinding?.wrappedValue = level
         if level == .fit {
             animateToFit()
             return
@@ -1750,10 +1743,9 @@ struct LightTableInspectEditor: View {
         // outline on a seeded auto-selection and only retract on a real view-only failure.
         decryptFailed = false
         zoom = fitZoom; committedZoom = fitZoom; pan = .zero; committedPan = .zero; pinchAnchor = .center
-        // A paged frame opens at fit (the slide gesture needs fit) — keep the discrete level + the host's
-        // indicator in step (#17). The initial open then bumps it to `defaultOpenLevel` in `onAppear`.
+        // A paged frame opens at fit (the slide gesture needs fit) — keep the discrete level in step (#17). The
+        // initial open then bumps it to `defaultOpenLevel` in `onAppear`.
         zoomLevel = .fit
-        loupeLevelBinding?.wrappedValue = .fit
         editFaces = frame.faces.map(FaceBridge.face)
         // AH16 — if the loupe was opened to edit a just-placed strip mask, select it now (once editFaces exist)
         // so its dashed outline + handles show on open. A plain double-tap open has `initialSelection == nil`.

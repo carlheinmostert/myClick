@@ -238,11 +238,6 @@ struct LightTableView: View {
     /// the floating-tool-pill surface can switch between `.loupeAtFit` and `.loupeZoomed` (each with its own
     /// persisted rest). 1 (fit) at rest; only meaningful while `inspecting != nil`.
     @State private var loupeZoom: CGFloat = 1
-    /// The loupe's current DISCRETE zoom LEVEL (#17), mirrored UP from `LightTableInspectEditor` via its
-    /// `loupeLevelBinding`. Drives the bar's SINGLE-ACTIVE three-segment indicator (fit · medium · max) — exactly
-    /// one lit. `.fit` at rest; only meaningful while `inspecting != nil`. Distinct from `loupeZoom` (the
-    /// continuous scale that flips `.loupeAtFit`/`.loupeZoomed`); this names which of the three rungs is active.
-    @State private var loupeLevel: LoupeZoomLevel = .fit
     /// A monotonic COMMAND tick the bar's drill-OUT handle bumps to ask the loupe to animate the photo back to
     /// fit WITHOUT exiting (part 3 — the `.loupeZoomed` single-press route). The loupe observes it via
     /// `zoomToFitTrigger` and runs its existing `animateToFit()` zoom path. A tick (not a bool) so repeated
@@ -1483,10 +1478,12 @@ struct LightTableView: View {
                     // strip since F16 removed its power out handle; the surface tabs are the way out now).
                     // Single-press steps back one rung within the loupe; long-press goes straight to the camera.
                     outHandle: outHandleState(for: currentPillSurface),
-                    // THE SINGLE-ACTIVE ZOOM INDICATOR (#17) — three segments, one lit, ONLY on the loupe
-                    // surfaces (a level is meaningful only while inspecting). nil on the strip so the indicator
-                    // is absent there. `loupeLevel` is mirrored up live from the loupe's discrete zoom rung.
-                    loupeLevel: inspecting != nil ? loupeLevel : nil,
+                    // THE THREE-DOT DEPTH BREADCRUMB (F15 — restored) — reads `PillNavDepth` (the drill ladder),
+                    // NOT `LoupeZoomLevel` (the loupe's internal zoom rung). Mounts on ALL three Light Table
+                    // surfaces: `.table` (L1, the strip + streams) standalone, `.loupeAtFit` (L2, double-tap to
+                    // fit fullscreen) and `.loupeZoomed` (L3, pinch beyond fullscreen) beside the out-handle.
+                    // Every dot up to and including the current depth is filled (a depth gauge).
+                    depth: PillNavDepth.from(surface: currentPillSurface),
                     // THE TEMPORARY UNDO (part 4) — a dashed-ring chip on the bar while a shred can be taken back,
                     // gone the instant there's nothing to undo. Backed by the SAME undo state as the card's Undo
                     // action, so the bar chip and the card action clear together.
@@ -2048,9 +2045,6 @@ struct LightTableView: View {
                                 // Mirror the loupe's live zoom UP so the floating tool pill's surface flips
                                 // between `.loupeAtFit` and `.loupeZoomed` (each its own persisted rest).
                                 loupeZoomBinding: $loupeZoom,
-                                // Mirror the loupe's DISCRETE level UP (#17) so the bar's single-active
-                                // three-segment indicator lights exactly one of fit · medium · max.
-                                loupeLevelBinding: $loupeLevel,
                                 // The bar's drill-OUT handle bumps this to ask the loupe to zoom back to fit
                                 // (the `.loupeZoomed` single-press route) without exiting (part 3).
                                 zoomToFitTrigger: loupeZoomToFitTick,
@@ -2132,9 +2126,9 @@ struct LightTableView: View {
         // Reset the mirrored loupe zoom to fit on close, so the floating-tool-pill surface settles back to its
         // resting (table) posture rather than holding a stale `.loupeZoomed` value (the loupe is unmounted now,
         // so its `.onChange(of: zoom)` can no longer drive the mirror down). The strip rack no longer reads
-        // this (it gates purely on `inspecting == nil`), so this is now only the pill-surface reset.
+        // this (it gates purely on `inspecting == nil`), so this is now only the pill-surface reset. The depth
+        // breadcrumb is derived purely from `currentPillSurface`, so it follows this reset for free.
         loupeZoom = 1
-        loupeLevel = .fit   // (#17) reset the discrete level too, so a reopen's indicator starts clean
     }
 
     /// AH34a — run the strip's "Who is this?" identify for the menu-selected face + member, then surface the SAME
