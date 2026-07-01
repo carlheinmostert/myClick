@@ -387,8 +387,19 @@ struct RingNavShell: View {
                                    // contributing Click no longer in the live union still shows its real
                                    // name, not a raw id prefix. Live-union kept as a cold-start fallback.
                                    liveClickName: { id in
-                                       ClickNameCache.shared.displayName(forClick: id)
-                                       ?? model.contributingClicks.first(where: { $0.clickID == id })?.name
+                                       let cacheHit = ClickNameCache.shared.displayName(forClick: id)
+                                       let unionHit = model.contributingClicks.first(where: { $0.clickID == id })?.name
+                                       let fellToPrefix = cacheHit == nil && unionHit == nil
+                                       if fellToPrefix {
+                                           F9bDebug.log("chip.resolve.fellToPrefix",
+                                                        hypothesisId: "H2/H3/H4",
+                                                        payload: ["callSite": "RingNavShell",
+                                                                  "asked": F9bDebug.short(id),
+                                                                  "cacheHit": false,
+                                                                  "unionHit": false],
+                                                        dedupeKey: "chip.fellToPrefix:RingNav:\(F9bDebug.short(id))")
+                                       }
+                                       return cacheHit ?? unionHit
                                    },
                                    liveFamilyClick: { id in model.familyClickIDs.contains(id) },
                                    pocket: model.pocketStore),

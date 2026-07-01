@@ -121,15 +121,28 @@ final class ClickNameCache: ObservableObject {
     /// refresh, which delegates the fetch here so the Hub and the cache share ONE read), and on
     /// Click creation / rename (the live-update path).
     func load() async {
+        F9bDebug.log("cache.load.start", hypothesisId: "H1/H4/H5",
+                     payload: ["source": "shared", "caller": String(describing: type(of: self))])
         do {
             rows = try await api.listMyClicks()
+            F9bDebug.log("cache.load.rowsFetched", hypothesisId: "H1/H3/H4",
+                         payload: ["count": rows.count,
+                                   "ids": rows.map { F9bDebug.short($0.clickID) }],
+                         dedupeKey: "cache.load.rowsFetched")
             await resolveNames()
             lastLoadFailed = false
+            F9bDebug.resetDedupe()
+            F9bDebug.log("cache.load.done", hypothesisId: "H1/H5",
+                         payload: ["resolvedCount": resolvedNames.count,
+                                   "resolved": resolvedNames.map { (F9bDebug.short($0.key), $0.value) }],
+                         dedupeKey: "cache.load.done")
         } catch {
             // Fail-soft: keep last-good rows + names so the surfaces don't blank on a blip. The
             // caller surfaces its own error if it cares (ClicksListModel sets its errorMessage from
             // `lastLoadFailed`); the cache itself never shows UI.
             lastLoadFailed = true
+            F9bDebug.log("cache.load.failed", hypothesisId: "H1",
+                         payload: ["error": String(describing: error)])
         }
     }
 
@@ -175,11 +188,22 @@ final class ClickNameCache: ObservableObject {
     /// union still resolves to its name here, because the cache holds ALL the account's Clicks, not
     /// just the live union.
     func displayName(forClick clickID: UUID) -> String? {
-        if let resolved = resolvedNames[clickID] { return resolved }
+        let resolved = resolvedNames[clickID]
+        if let resolved { return resolved }
         if let row = rows.first(where: { $0.clickID == clickID }), row.state == .pending {
             if let stashed = pendingClickName(clickID) { return stashed }
             return Self.idStubPlaceholder(forClick: clickID)
         }
+        // The failure path the F9b bug is about: id is NOT in resolvedNames and NOT a pending row.
+        // Log it (deduped per id) so the device log shows exactly which id the Light Table asked for
+        // and got nil — distinguishing H3 (id not in `rows` at all) from H5 (decrypt not done).
+        let inRows = rows.contains { $0.clickID == clickID }
+        F9bDebug.log("cache.displayName.nil", hypothesisId: inRows ? "H5" : "H3",
+                     payload: ["asked": F9bDebug.short(clickID),
+                               "inRows": inRows,
+                               "rowsCount": rows.count,
+                               "resolvedCount": resolvedNames.count],
+                     dedupeKey: "cache.displayName.nil:\(F9bDebug.short(clickID))")
         return nil
     }
 
