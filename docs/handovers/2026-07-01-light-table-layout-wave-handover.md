@@ -1,86 +1,133 @@
-# Handover — Light Table layout wave + device-feedback build (2026-07-01)
+# Handover — Light Table layout wave (2026-07-01)
 
-*This session picked up from the two earlier 2026-07-01 handovers (the overnight merge wave and the device-feedback build wave). It triggered the device-feedback build (F5-F19 + landscape C, build 1102), confirmed a Release/TestFlight build-blocker (issue #557), locked the Light Table layout spec into the Library, then implemented that layout and shipped it to Carl's phone as build 1104. Nothing was merged to staging or main beyond documents; the code sits on unmerged branches awaiting Carl's device verification.*
+*Build line: `feat/light-table-layout-ratios`. Supersedes the F5 `stripLiftForStreams` approach for vertical layout — see [light-table-layout-spec.md](../light-table-layout-spec.md).*
 
 ## Table of contents
 
-1. [TL;DR](#tldr)
-2. [Device-feedback build wave (F5-F19 + C)](#device-feedback-build-wave-f5-f19--c)
-3. [Build-blocker: issue #557 (RingNavShell in Release)](#build-blocker-issue-557-ringnavshell-in-release)
-4. [Light Table layout: spec locked + implemented](#light-table-layout-spec-locked--implemented)
-5. [What is on Carl's phone](#what-is-on-carls-phone)
-6. [Branches and where things live](#branches-and-where-things-live)
-7. [Open items and next steps](#open-items-and-next-steps)
-8. [Gotchas learned this session](#gotchas-learned-this-session)
-9. [References](#references)
+- [Context](#context)
+- [Consolidated issue list](#consolidated-issue-list)
+- [Device-verify results (build 1115, 2026-07-01 evening)](#device-verify-results-build-1115-2026-07-01-evening)
+- [New items raised this session](#new-items-raised-this-session)
+- [Architecture decision — ADR 0032](#architecture-decision--adr-0032)
+- [Owed by Carl](#owed-by-carl)
+- [Branch + next steps](#branch--next-steps)
 
-## TL;DR
+## Context
 
-- The device-feedback build wave shipped as build 1102 on the branch `integ/feedback-build-2` (thirteen fixes F5-F19 plus the landscape fix C). Unmerged; held for Carl's device verification.
-- A real Release/TestFlight build-blocker was confirmed and filed as issue #557: the default camera UI `RingNavShell` is fenced to `#if DEBUG` but referenced unconditionally, so a Release build fails to compile. It is masked because all recent testing is the Debug `.dev` build. Must be fixed before the next TestFlight.
-- The Light Table layout was locked into a spec doc in the Library, then implemented and shipped to Carl's phone as build 1104 on `feat/light-table-layout-ratios`. Unmerged.
+Device-feedback build **1104** carried the overnight merge wave (A+B+C) plus the locked five-band layout (7/2/51/2/38, B1=b1) and the Streams UI internal split (header 16% + two equal halves). Carl device-tested build 1104 against the layout mockup; the outer bands read correctly but the **Streams UI internals** did not — animation and click polls were not landing 50/50, and click polls were a single clipped horizontal row.
 
-## Device-feedback build wave (F5-F19 + C)
+**Fix landed same day (still build 1104 commit count, uncommitted on branch):** `PublishBandRack` pinned to exact `bandHeight`; click polls use a **column-major grid** (up to 3 rows per column, horizontal scroll for additional columns). Carl confirmed the fix on device; **4+ destination horizontal scroll** not yet exercised.
 
-Triggered from `docs/handovers/2026-07-01-device-feedback-build-handover.md`. A workflow implemented the ready fixes on one integration branch, built the `.dev` flavor, and installed it to Carl's iPhone CHM as build 1102.
+### Build progression (2026-07-01)
 
-- In the build: F5 (publish gap/clip), F6 (Done-to-root + auto-focus on create/enrol), F7 (remove debug HUD), F8 (frosted text grey, no chip, global), F9 (hub names render), F10 (streaming opt-in checklist + "Stream" label), F11 (matrix-waterfall Stream glyph), F12 (no signed-out card flash), F14 (wider camera-side handles), F15 (three depth dots not four), F16 (remove the power/off button), F18 (dark-frost streaming section), F19 (portrait-lock Stream + Light Table), plus C (landscape camera fix).
-- Excluded: F17 (Mode B import posture, awaiting Carl's A/B/C decision) and W9 (photographer request/approve, needs a second device). F13 was dropped. F1 (full-screen heart safe-area) was already merged.
-- Structure: `integ/feedback-build-2` was built by rebasing the landscape fix onto `origin/staging`, then merging seven file-disjoint fix-group branches. Compiled first try, all merges clean.
+- **Build 1112** (branch tip `be3e2065`) — LT-2 committed (`1a41f6c1`) + 5 in-wave fixes merged clean: F9/F9b (`f8e89c2e`, shared `ClickNameCache`), F6 + LT-3 part 1 (`7f6eac9c`), F15 (`6154d0bb`), F10 (`d690afb1`). 1972 unit tests pass. Installed on Carl's iPhone 17 Pro (OS 26.5.1).
+- **Build 1113** (`129a208e`) — F9b debug instrumentation. **Crashed on launch** ("signing you in" → close): `F9bDebugLog` passed Swift tuples to `JSONSerialization`, which throws an uncatchable `NSException`.
+- **Build 1114** (`d4cccfc3`) — crash fix (tuples → `[[String:String]]` dicts + `isValidJSONObject` guard). F9b debug logs flowing. Confirmed F9b still failing on device — "F14BDCBC" raw-id chip on the first photo only; other photos resolve correctly. **Root cause H3 confirmed (behavioural + indirect log):** the photo's frozen `contributingClickIDs` (ADR-0014) includes a Click Carl has since left; `ClickNameCache` only loads current membership (`list_my_clicks`), so the id doesn't resolve → raw 8-char prefix fallback. Cache-side logs showed F14BDCBC absent from all 5-id `rowsFetched` payloads. Chip-path logs missing (instrumentation was on camera/ring-nav surfaces, not the Light Table chip path) — H3 accepted on behavioural + indirect evidence.
+- **Build 1115** (`063a6166`) — F9b **drop-the-band fix**: `LightTablePublishModel.validBands` now filters `frame.contributingClickIDs` to current-membership ids; a left Click's band simply doesn't render (fail-closed, no raw-id fallback). F9b instrumentation removed cleanly. 1972 tests pass. **Carl device-verified: F9b PASS, F15 PASS.** F6 FAIL, LT-3 FAIL, F10 almost (label needs hyphen).
+- **Build 1116** — publish-failure debug instrumentation (separate worktree `debug/school-click-publish-failure`, off the F9b fix tip). **Publish failure RESOLVED via data fix (streaming enabled on the Click) — see #11.** Instrumentation can be cleaned up later. **Note: 1116 does NOT carry the F9b drop-the-band fix or the red-icon popup** — branched before those landed.
 
-Status: unmerged. Held for device verification. The eventual merge to staging also carries the three staging migrations (0058, 0059, 0060) named in the original device-feedback build handover.
+### Branches / worktrees in play
 
-## Build-blocker: issue #557 (RingNavShell in Release)
+| Branch | Worktree | Tip | Contents |
+|---|---|---|---|
+| `feat/light-table-layout-ratios` | `lt-layout-code` | `063a6166` | The main wave branch — LT-2 + F9/F9b/F6/LT-3/F10/F15 + F9b drop-the-band. Build 1115. |
+| `feat/track5-f11b` | `myclick-track5-f11b` | `ff7ea8c6` | F11b animated matrix glyph. Not yet merged to layout branch. |
+| `feat/track6-f14` | `myclick-track6-f14` | `e94778c5` | F14 peanut handles all surfaces. Not yet merged. |
+| `feat/red-icon-error-popup` | `myclick-feat-red-icon-popup` | `4947623d` | Red-icon tap → error popup (off `063a6166`). Merge to layout branch dispatched. |
+| `debug/school-click-publish-failure` | `myclick-debug-school-publish` | (build 1116) | Publish-path instrumentation for the school-Click failure investigation. **RESOLVED — root cause found (data fix); instrumentation can be cleaned up later.** Not merged. |
+| `fix/cfbundleversion-tracks-current-project-version` | `myclick-fix-cfbundleversion` | `b564390c` | `CFBundleVersion` reads `$(CURRENT_PROJECT_VERSION)`. Off `staging`. Not yet merged to staging. |
+| `docs/adr-click-store` | `myclick-adr-click-store` | `ce6cd1cf` | ADR 0032 (Accepted 2026-07-01). Off `main`. Not yet merged. |
 
-Investigated on request and confirmed by running a Release compile.
+## Consolidated issue list
 
-- `ios/MyClick/RingNavShell.swift` is entirely inside `#if DEBUG` (opens line 1, closes line 804; no `#else`), but `ios/MyClick/MyClickApp.swift:457` references `RingNavShell(...)` unconditionally in `mainScene`.
-- Release strips `DEBUG` (Release sets `SWIFT_ACTIVE_COMPILATION_CONDITIONS = MYCLICK_DEVELOPER`, no `DEBUG`), so `fastlane beta` (Release off main) fails: "cannot find 'RingNavShell' in scope".
-- Masked because all recent verification is the Debug `.dev` build. Introduced 2026-06-27 (commit 8cab069d, "ring is the default mount").
-- Fix options: (A) quick unblock, change the fence to `#if MYCLICK_DEVELOPER` (set in both Debug and Release); (B) proper long-term, un-fence `RingNavShell` entirely and fence only genuinely dev-only pieces. Recommend A now to unblock TestFlight, track B.
+| ID | Issue | Net effect | Build | Device status |
+|---|---|---|---|---|
+| **C** | Landscape camera Model B | Shutter anchored to physical bottom; preview upright both landscapes | 1104 | **Pass** — Carl 2026-07-01 |
+| **F1** | Full-screen Heart safe-area | Heart clears Dynamic Island inset | merged PR #556 | **Pass** — Carl re-confirmed 2026-07-01 |
+| **F5** | Publish dead gap (old lift) | **Superseded** by five-band layout spec | 1104 | Superseded — see LT-1 |
+| **F6** | Create/enrol Done-to-root + auto-focus | Done should pop hub to root; create/enrol name auto-focuses | 1115 | **FAIL on device (2026-07-01 evening)** — auto-focus still not landing (#4 fail); **Done button is nowhere to be seen** (#5 fail). The fix (`7f6eac9c`: clear `showCreate` in env closures + bounded retry focus loop) did not resolve it on device. **Root cause confirmed by runtime logs this session:** Done button `isAvailable:false` + auto-focus `focusedAfterRaise:false`. **Fix not yet dispatched.** Sim passed (75 tests) but the create flow needs a signed-in account, so sim coverage was incomplete. |
+| **F7** | Auto-track debug HUD | Removed from Stream | 1104 | **Pass** — Carl 2026-07-01 |
+| **F8** | Frosted-backdrop text global grey | No chip, `.secondary` text | 1104 | **Pass** — Carl 2026-07-01 |
+| **F9** | Hub blank names | Equatable + decrypt timing; no hub retry on cold-start | 1112 | **Pass — Carl device-verified 2026-07-01**. Shared `ClickNameCache` resolver; reloads on `refreshRoster()` (cold-start self-heal) + Click create/rename. |
+| **F9b** | Light Table stream chip raw ID | Band names lookup live union only, not frame IDs | 1115 | **Pass — Carl device-verified 2026-07-01 evening** (drop-the-band). Root cause was H3: a photo's frozen `contributingClickIDs` included a Click Carl had left; cache only loads current membership. Fix `063a6166`: `validBands` filters to current-membership ids — left Click's band doesn't render. Long-term proper fix is ADR 0032 (tombstones for the provenance report). |
+| **F10** | Streaming opt-in checklist + label | Recognition must not auto-enable streaming; checklist expanded on recognize opt-in; label "Opt-in" not "Stream" | 1115 | **Almost (2026-07-01 evening)** — the consent/reset logic works; **label needs to be "Opt-in" (hyphenated), not "Opt in"**. Fix `d690afb1` used `"Opt in"`. One-line text fix needed. Server-side stale-`distribute` filed as [#559](https://github.com/carlheinmostert/myClick/issues/559). |
+| **F11** | Matrix-waterfall Stream glyph | Custom monochrome matrix icon on Stream tab | 1104 | **Pass** — Carl 2026-07-01 |
+| **F11b** | Animated matrix Stream glyph | Nav glyph: white matrix strokes stream downward, recycle from top | `ff7ea8c6` | **Fix implemented, NOT in any device build** — branch `feat/track5-f11b`. Awaiting merge + device verify (in-context render on real ring + battery/off-screen CPU). |
+| **F12** | Signed-out card flash on restore | Gate suppresses soft-gate card | 1104 | **Pass** — Carl 2026-07-01 |
+| **F13** | Light Table icon | Dropped — keep stacked photos icon | — | Dropped |
+| **F14** | Peanut handles all surfaces | 60pt handles on Camera, Light Table, AND Streaming (both edges) | `e94778c5` | **Fix implemented, NOT in any device build** — branch `feat/track6-f14`. Awaiting merge + device verify (60pt handle on all surfaces + WRAP-mid-drag camera reveal + LT edge-drag vs filmstrip paging gesture priority). |
+| **F15** | 3 depth dots + level semantics | L1=strip+streams; L2=double-tap fit; L3=pinch beyond; PillNavDepth breadcrumb | 1115 | **Pass — Carl device-verified 2026-07-01 evening**. Rewired `LoupeZoomLevel`→`PillNavDepth`; `DepthBreadcrumbView` fills dots up to current depth. |
+| **F16** | Remove ⏻ off button | Surface tabs are in/out | 1104 | **Pass** — Carl 2026-07-01 |
+| **F17** | Mode B import posture | Design-as-specced (ADR-0026) — Carl chose **B** | — | **Decided 2026-07-01** — B. ADR-0026 Accepted. Implementation is an engineering todo (Mode B batch lifecycle), not part of this wave. |
+| **F18** | Dark frost streaming section | Dark rack + palette ink text | 1104 | **Pass** — Carl 2026-07-01 |
+| **F19** | Portrait-lock Stream + Light Table | `OrientationGate` + AppDelegate | 1104 | **Pass** — Carl 2026-07-01 |
+| **LT-1** | Five-band layout 7/2/51/2/38 | B1=b1 closes dead gap; Streams UI ~38% | 1104 | **Pass** — Carl compared to mockup |
+| **LT-2** | Streams UI 50/50 + click polls grid | Equal animation/polls halves; up to 3 rows/column | 1104+fix | **Pass + committed** `1a41f6c1` |
+| **LT-2b** | Click polls wrap (4+ destinations) | Left-to-right, then wrap to new lines | — | **Spec decided 2026-07-01: row-major wrap** (left-to-right, then wrap to new lines) — supersedes the column-major build in LT-2. Still **blocked on LT-3** (can't verify on device until LT-3 fix lands). ALSO requires capturing NEW photos after the Clicks exist (ADR-0014 frozen provenance). |
+| **LT-3** | New Clicks missing from Light Table Streaming Clicks picker | New Clicks appear in Hub but not in Light Table Streaming section; restart doesn't help | 1115 | **FAIL on device (2026-07-01 evening)** — the part-1 fix (`7f6eac9c`: `CreateClickView(onCreated:)` calls `refreshRoster()` then `reload()`) did NOT work on device; new Clicks still don't appear in the picker without restart. **Root cause confirmed by runtime logs this session:** `refreshRoster.unionResult` excludes the new Click + `onCreated` fires twice. **Fix not yet dispatched.** Part 2 (frozen provenance / ADR-0014) remains by-design. [#558](https://github.com/carlheinmostert/myClick/issues/558) |
+| **W9** | Photographer request/approve | Needs second account | — | **Blocked** — multi-device, Carl later |
 
-Status: filed as issue #557 (on the project board, Stage = Triage, bare). Decision needed from Carl before any TestFlight promotion.
+Feedback-wave items passed with no action (prior session): W4, W5, W7, W8, W11, W12, W13, W20.
 
-## Light Table layout: spec locked + implemented
+## Device-verify results (build 1115, 2026-07-01 evening)
 
-Carl iterated on the Light Table layout via mockups, then locked it.
+| # | Item | Issue | Result |
+|---|---|---|---|
+| 1 | Cold-start Hub shows Click names | F9 | ✅ Pass |
+| 2 | F14BDCBC band no longer renders (drop-the-band) | F9b | ✅ Pass |
+| 3 | Same chip in RingNav-hosted context | F9b | ✅ Pass (covered by #2) |
+| 4 | Create/enrol name field auto-focuses + selects-all | F6 | ❌ Fail — root cause logged (auto-focus `focusedAfterRaise:false`); fix pending dispatch |
+| 5 | Done pops Hub to root | F6 | ❌ Fail — **Done button is nowhere to be seen**; root cause logged (`isAvailable:false`); fix pending dispatch |
+| 6 | New Clicks in Streaming picker without restart | LT-3 | ❌ Fail — root cause logged (`refreshRoster.unionResult` excludes new Click + `onCreated` fires twice); fix pending dispatch |
+| 7 | Opt-in→out→re-recognise: no auto-enable, label "Opt-in" | F10 | ⚠️ Almost — label must be **"Opt-in"** (hyphenated), not "Opt in" |
+| 8 | Depth dots L1/L2/L3 + breadcrumb | F15 | ✅ Pass |
+| 9 | Click polls grid 3 rows/column | LT-2b | ❌ Blocked on LT-3 — spec decided (row-major wrap, supersedes column-major); needs new photos (ADR-0014) |
+| 10 | 4+ destinations horizontal scroll | LT-2b | ❌ Blocked on LT-3 (spec decided: row-major wrap) |
+| 11 | Publish to "New school Click" succeeds | NEW | ✅ Pass — resolved by enabling streaming on the Click (data fix). Root cause: `streaming_enabled=false` with `can_capture=true`; client mapped the 403 to a misleading "not a member". Phase 2 code fixes (error mapping + band filtering) dispatched. |
+| 12 | Tap red delivery-fail icon → error popup | NEW | ⏳ Feature implemented (`4947623d`), merge to layout branch dispatched; not yet in a device build |
 
-- The spec: five vertical bands as shares of screen height. No Man's Land 7 percent (top to just below the Dynamic Island), B1 2 percent (laser table to film strip top), film strip 51 percent (height preserved), b1 2 percent (equal to B1), Streams UI 38 percent (the rest). The governing rule is B1 = b1, which pulls the Streams UI up and closes the dead gap. Inside the Streams UI: header 16 percent (status text pinned to the top), then the streams animation and the click polls as two equal 50 percent halves of the space below the header. The laser table sits below the Dynamic Island; the tool pill floats and is excluded from the band math.
-- Locked into the Library as `docs/light-table-layout-spec.md` plus the diagram `docs/mockups/light-table-layout-spec.html`, under the Product and UX group (main commit 5e58b2e2).
-- Implemented on `feat/light-table-layout-ratios` (off `integ/feedback-build-2`). The first build's ratios drifted (the Streams panel rendered short and its internal split was off) because the band math was verified only in the abstract, and the simulator reports zero safe-area insets. The fix reworked the layout to anchor on measured geometry plus full glass height (honest on both device and simulator), and this time the rendered bands were measured on the simulator: 7.0 / 2.0 / 50.8 / 2.0 / 38.2 percent, header 16 percent, two equal 140pt halves, panel to the bottom glass edge with no dead gap. Shipped as build 1104.
+## New items raised this session
 
-Status: unmerged on `feat/light-table-layout-ratios` (@ b5794a14, build 1104). Awaiting Carl's device verification of the ratios.
+- **Publish to "New school Click" — RESOLVED (data fix)** — root cause: `streaming_enabled=false` with `can_capture=true` on the Click; the publish RPC returned 403, which the client mapped to a misleading "not a member" error. Fix: enabled streaming on the Click (data fix). Phase 2 code fixes (proper 403 error mapping + band filtering so a non-streaming Click doesn't render as a publish target) dispatched on the layout branch. Build 1116 instrumentation can be cleaned up later.
+- **Red-icon tap → error popup** — implemented on `feat/red-icon-error-popup` (`4947623d`). Surfaces the actual failure reason (e.g. "group key out of date — re-sync") via a standard `.alert` matching the Light Table's existing pattern. The failure reason was previously discarded (only a boolean `.failed` flag); now plumbed through `LightTableFlowingGlyph.failureReason`. **Carl decided 2026-07-01:** drop the transient banner for the failed case — the popup is the durable surface. Merge to layout branch dispatched.
+- **#559 — server-side stale `distribute`** — filed. `opt_out_person` (migration 0007) doesn't clear `optin.distribute`; `opt_in_person` revive preserves stale `distribute=true`. The F10 client fix masks it for re-recognition; the server row stays stale for `LightTablePublishModel.swift:92` `distributeByClick` + future admin reports. Future sprint — data-flow contract change requiring PROTOCOL.md/ADR + migration.
+- **#558 — LT-3** — filed; covered in-wave by the LT-3 part-1 fix attempt (which failed on device).
+- **CFBundleVersion project-config fix** — `fix/cfbundleversion-tracks-current-project-version` (`b564390c`), off `staging`. `project.yml` `info.properties` now sets `CFBundleVersion: $(CURRENT_PROJECT_VERSION)` + `CFBundleShortVersionString: $(MARKETING_VERSION)`. Built bundle reads `623` (was `1`). 1082 tests pass. **Not yet merged to staging.** Pre-existing repo-hygiene issue flagged: `BuildInfo.swift` + `BuildNumber.xcconfig` are git-tracked despite "do not commit" headers — filed as an issue.
 
-## What is on Carl's phone
+## Architecture decision — ADR 0032
 
-Build 1104 (`.dev` flavor, bundle `camera.myclick.ios.dev`, installs alongside prod) on iPhone CHM (iPhone 17 Pro). It carries the corrected Light Table layout on top of the device-feedback build wave.
+**ADR 0032 — An eager, offline-first, single-source-of-truth client Click store** (Accepted 2026-07-01, on `docs/adr-click-store`, tip `ce6cd1cf`, off `main`). Carl's architectural direction, confirmed by the F9b H3 root cause: replace the five lazy per-surface Click loaders + `ClickNameCache` with one eager, offline-first store loaded once at session restore, kept current by **Supabase realtime push + foreground-event reconcile (never a timer — stated explicitly §2.2)**, with tombstones for left Clicks so historical photos + the provenance report still resolve.
 
-## Branches and where things live
+**Carl's two resolved decisions (2026-07-01):**
+1. **Tombstone retention** — shreds ONLY when a photo is **retention-removed** (not on "develop" — "developed" no longer means anything as a state; the repo already retired "develop" as a verb per `EncryptedPocketStore.swift:267`). The ADR specifies a retained Click-ref index + `PHPhotoLibrary` change observer to detect Apple-Photos removal (the repo has no post-switch-off Apple-Photos tracking today).
+2. **Stale-indicator UX** — a **per-surface dot** (not banner / toast / none).
 
-- `integ/feedback-build-2` @ 70cbb4cb (build 1102): the F5-F19 wave + landscape C, off staging. Unmerged.
-- `feat/light-table-layout-ratios` @ b5794a14 (build 1104): the Light Table layout, off `integ/feedback-build-2`. Unmerged. This is what is on the phone.
-- `main`: the Light Table layout spec + diagram (5e58b2e2); issue #557 filed.
-- Merge chain when ready: `feat/light-table-layout-ratios` rides on `integ/feedback-build-2`, which merges to `staging` (bringing C + F5-F19). Nothing goes to main or prod without Carl.
+**§2.6 added (Carl's principle):** publish picker (action surface) = current-active-Clicks-only, drop-the-band for left Clicks — applies identically to Mode A Light Table streaming section AND Mode B import publish picker. Provenance report (audit surface) = all contributing Clicks with tombstones. The store exposes two views: `currentActiveClicks(forPhoto:)` + `allContributingClicks(forPhoto:)`. Edge case (c) — user still a member but lost `can_capture` — flagged open in §6 #3 for implementation.
 
-## Open items and next steps
+**Accepted 2026-07-01.** Status flip committed separately. The 200-Click A14 cold-start decrypt cost still needs benchmarking before ship (§2.4).
 
-1. Carl verifies build 1104's Light Table ratios on device (Streams panel ~38 percent, header 16 percent, two equal filled halves, no bottom gap, equal gaps around the strip).
-2. Merge the layout down: `feat/light-table-layout-ratios` then `integ/feedback-build-2` to staging (with the three staging migrations 0058-0060), once device-verified.
-3. Decide the #557 fix (A quick vs B proper) before any TestFlight promotion.
-4. Device-verify the rest of the F5-F19 wave (build 1102) and the landscape fix C.
-5. F17 (Mode B import) still owes Carl's A/B/C decision; W9 needs a second device.
+## Owed by Carl
 
-## Gotchas learned this session
+- **F6 deeper investigation input** — root cause logged this session (Done button `isAvailable:false` + auto-focus `focusedAfterRaise:false`); fix pending dispatch.
+- **LT-3 investigation input** — root cause logged this session (`refreshRoster.unionResult` excludes the new Click + `onCreated` fires twice); fix pending dispatch.
+- **LT-2b spec decision** — **Decided 2026-07-01: row-major wrap** (left-to-right, then wrap to new lines). The LT-2 layout spec doc updates with the code (triggering-feature-owns-its-spec rule).
+- **F10 label fix** — confirm "Opt-in" (hyphenated) is the final string; one-line text change.
+- **ADR 0032** — **Accepted 2026-07-01** (status flip committed separately).
+- **Red-icon popup double-signal** — **Decided 2026-07-01:** drop the transient banner for the failed case; popup is the durable surface. Merge to layout branch dispatched.
+- **CFBundleVersion merge** — Carl lifting the staging required check on `fix/cfbundleversion-tracks-current-project-version` (`b564390c`); re-push pending.
+- **F17** — decided (B); implementation is an engineering todo outside this wave.
+- **Repo-hygiene** — `BuildInfo.swift` + `BuildNumber.xcconfig` git-tracked despite "do not commit" headers. Issue filed.
 
-- `timeout` is not installed on macOS by default; wrapping a device check in `timeout ...` silently no-ops (the command is not found and the real command never runs). Use the tool directly.
-- Device-versus-simulator safe-area divergence (tracked as issue #153): the simulator harness reports zero safe-area insets, so layout math that adds `deviceSafeArea` renders short on the simulator and only looks right on device. Anchor layout on measured global geometry plus full glass height so it is honest on both platforms, and verify the rendered heights on the simulator, not just the math.
-- Build-number stamp timing: the build number is the git commit count stamped at build time. Building before committing stamps the base count; commit the change first so the number bumps.
-- SourceKit diagnostics in a worktree ("No such module 'UIKit'", "Cannot find type X in scope") are false positives from indexing without the iOS SDK; the real xcodebuild compiles cleanly.
-- The CoreDevice id `6674E9EC-...` (used by `devicectl`) also resolves as the `xcodebuild -destination 'id=...'` when the device is available; earlier "destination not found" errors were the device being offline, not a wrong id.
+## Branch + next steps
 
-## References
-
-- Prior handovers: `docs/handovers/2026-07-01-overnight-merge-wave-handover.md`, `docs/handovers/2026-07-01-device-feedback-build-handover.md`
-- Spec: `docs/light-table-layout-spec.md` (+ diagram `docs/mockups/light-table-layout-spec.html`)
-- Issue: #557 (RingNavShell Release build-blocker)
-- Branches: `integ/feedback-build-2` (1102), `feat/light-table-layout-ratios` (1104)
+- **Main wave branch:** `feat/light-table-layout-ratios` (`lt-layout-code` worktree, tip `063a6166`, build 1115). Carries LT-2 + F9/F9b(drop-the-band)/F6/F10/F15 + LT-3 part-1. **F6 and LT-3 fixes FAILED on device — root causes logged this session; fixes pending dispatch next session.**
+- **Unmerged feature branches (awaiting merge to layout branch + device build):** `feat/track5-f11b` (`ff7ea8c6`), `feat/track6-f14` (`e94778c5`), `feat/red-icon-error-popup` (`4947623d`, merge dispatched).
+- **Debug branch (resolved):** `debug/school-click-publish-failure` (build 1116, instrumented). **Publish failure RESOLVED via data fix (streaming enabled on the Click).** Instrumentation can be cleaned up later — no longer the active investigation.
+- **Unmerged doc/config branches:** `docs/adr-click-store` (`ce6cd1cf`, ADR 0032 Accepted 2026-07-01, off `main`); `fix/cfbundleversion-tracks-current-project-version` (`b564390c`, off `staging`).
+- **Next session priorities:**
+  1. F6 fix — dispatch the fix for Done button `isAvailable:false` + auto-focus `focusedAfterRaise:false` (root cause logged).
+  2. LT-3 fix — dispatch the fix for `refreshRoster.unionResult` excluding the new Click + `onCreated` firing twice (root cause logged).
+  3. F10 label one-line fix ("Opt in" → "Opt-in").
+  4. Merge F11b + F14 + red-icon popup + LT-2b row-major + Phase 2 publish-failure fixes (403 error mapping + band filtering) → combined device build.
+  5. Implement the eager Click store (ADR 0032, Accepted) on its own branch off `staging` — replaces `ClickNameCache` + per-surface loaders; benchmark the 200-Click A14 cold-start decrypt cost (§2.4) before ship.
+- **Spec home:** [docs/light-table-layout-spec.md](../light-table-layout-spec.md) + [mockup](../mockups/light-table-layout-spec.html).
