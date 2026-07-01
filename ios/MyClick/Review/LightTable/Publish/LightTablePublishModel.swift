@@ -256,9 +256,17 @@ final class LightTablePublishModel: ObservableObject {
         // ADR 0032's tombstone store (a left Click's name should still resolve for historical
         // context); this is the short-term honest handling — no silent fallback, no raw-id chip.
         let membershipIDs = Set(ClickNameCache.shared.rows.map(\.clickID))
+        // Phase-2 publish-failure fix: a Click with `streaming_enabled = false` is NOT a valid publish
+        // destination — the relay's `authorize_stream_upload` refuses it (403). Drop it here so a
+        // non-streaming Click never appears as an armable band in the first place (the band-filtering
+        // half of the fix; the error-mapping half lives in `describe(_:for:)`). Fail-closed: a Click
+        // absent from the cache (cold-start, not yet loaded) is treated as streaming-DISABLED so it
+        // never arms into a publish that would 403 — it repopulates as streaming once the cache loads.
+        let streamingIDs = Set(ClickNameCache.shared.rows.filter(\.streamingEnabled).map(\.clickID))
         let contributing = frame.contributingClickIDs
             .filter { !isFamilyClick($0) }
             .filter { membershipIDs.contains($0) }
+            .filter { streamingIDs.contains($0) }
         func band(_ id: UUID) -> LightTablePublishBand {
             LightTablePublishBand(id: id, name: clickName(id), isMyPhotos: false,
                                   armed: armedClicks.contains(id),
@@ -653,7 +661,7 @@ final class LightTablePublishModel: ObservableObject {
                 // The red-icon tap popup is the single durable failure surface (build 1116): no transient
                 // `flash(...)` banner here — the reason lives on the glyph via `markFailed` and the popup
                 // reads it, so the failure isn't double-signalled.
-                let reason = self.describe(error)
+                let reason = self.describe(error, for: clickID)
                 self.markFailed(glyphID, in: clickID, reason: reason)
                 Haptics.cutTear()
                 self.resolveDelivery(frameID: frame.id, success: false)   // build 901 — keep the photo
@@ -823,11 +831,25 @@ final class LightTablePublishModel: ObservableObject {
 
     // MARK: Helpers
 
-    private func describe(_ error: Error) -> String {
+    /// Map a publish-path error to the honest, plain-English string the red-icon popup shows. The
+    /// `forClick` id disambiguates a generic `.forbidden` (a 403 from `authorize_stream_upload`, which
+    /// returns a single boolean and does NOT distinguish `can_capture=false` from `streaming_enabled=false`)
+    /// using `ClickNameCache`'s per-Click `streamingEnabled` / `canCapture`: streaming-off names the
+    /// real cause; can_capture=false names "not a capture-authorized member"; otherwise a honest generic
+    /// "not allowed". The long-term fix is a server-side error-code distinction + protocol note.
+    private func describe(_ error: Error, for clickID: UUID? = nil) -> String {
         switch error {
         case StreamRelayError.staleGroupKeyVersion: return "group key out of date — re-sync"
         case StreamRelayError.groupKeyUnavailable:  return "couldn't get this Click's key"
         case StreamRelayError.notAMember:           return "not a member"
+        case StreamRelayError.streamingDisabled:    return "streaming is off for this Click"
+        case StreamRelayError.forbidden:
+            // Best-effort client-side disambiguation of the server's single-boolean 403.
+            if let id = clickID, let row = ClickNameCache.shared.rows.first(where: { $0.clickID == id }) {
+                if !row.streamingEnabled { return "streaming is off for this Click" }
+                if !row.canCapture { return "not a capture-authorized member of this Click" }
+            }
+            return "not allowed to publish here"
         case StreamRelayError.nothingToPublish:     return "nothing to publish"
         case StreamRelayError.cannotDecrypt:        return "couldn't seal this photo"
         default:                                    return "upload didn't finish"
