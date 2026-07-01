@@ -259,6 +259,22 @@ final class LightTablePublishModel: ObservableObject {
         let contributing = frame.contributingClickIDs
             .filter { !isFamilyClick($0) }
             .filter { membershipIDs.contains($0) }
+        // #region agent log
+        // LT3-H3 + LT3-H4 + LT3-H5: log the picker's data sources at band-build time. H3: is the
+        // picker rebuilt from the CURRENT ClickNameCache.rows on every call (so a reload reaches
+        // it), or from a cached snapshot? H4: the divergence — frame.contributingClickIDs (FROZEN
+        // per ADR-0014, set at capture) vs ClickNameCache.rows (LIVE membership). A new Click can
+        // ONLY appear here if a NEW capture included it in contributingClickIDs. H5: if the new
+        // Click id is in neither source here, the band can't appear — confirms the picker reads
+        // sources that weren't refreshed.
+        F6LT3DebugLog.event("validBands.build", hypothesisId: "LT3-H3/LT3-H4/LT3-H5",
+                            clickID: F6LT3DebugLog.lastCreatedClickID,
+                            payload: ["frameContributingCount": frame.contributingClickIDs.count,
+                                      "membershipRowsCount": membershipIDs.count,
+                                      "bandsAfterFilterCount": contributing.count,
+                                      "newClickInFrameContributing": frame.contributingClickIDs.contains(F6LT3DebugLog.lastCreatedClickID ?? UUID()),
+                                      "newClickInMembership": membershipIDs.contains(F6LT3DebugLog.lastCreatedClickID ?? UUID())])
+        // #endregion
         func band(_ id: UUID) -> LightTablePublishBand {
             LightTablePublishBand(id: id, name: clickName(id), isMyPhotos: false,
                                   armed: armedClicks.contains(id),

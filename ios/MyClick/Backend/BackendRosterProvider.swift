@@ -747,6 +747,18 @@ struct BackendRosterProvider {
         //     a Click they can capture under, so this is normally a clean decrypt.
         var perClick: [RosterUnion.ClickContribution] = []
         var clickNameByID: [UUID: String] = [:]
+        // LT-3 fix (device, build 1116): the set of applicable Clicks whose roster decrypt SUCCEEDED this
+        // pass (threw nothing). The snapshot's `contributing` payload is built from this set, NOT from
+        // `merged.contributingClickIDs` (which `RosterUnion.merge` populates only for Clicks with ≥1
+        // recognized person) and NOT from the whole `scope.applicable` (which would include Clicks whose
+        // decrypt THREW and contributed nothing recognizable). A freshly-created Click decrypts cleanly
+        // but yields zero people, so the merge dropped it — the LT-3 device log showed
+        // `refreshRoster.unionResult.newClickInUnion:false` despite `newClickInMembership:true` +
+        // `newClickInCache:true`, which cascaded into the Light Table picker dropping the band. Tracking
+        // the decrypt-OK set here includes the 0-people new Click (ADR-0014: the recognition context is
+        // the applicable `can_capture` Clicks that framed the shot) while keeping a genuinely failed
+        // decrypt out of the chip (the survivor-stands contract `test_union_oneClickFails_…` encodes).
+        var decryptedOKClickIDs: Set<UUID> = []
         var anyDecryptFailed = false
         var anyDecryptSucceeded = false
         // FAIL-LOUD (#457): the running union of every Click's undecryptable persons. Reconciled against
@@ -768,6 +780,7 @@ struct BackendRosterProvider {
             do {
                 let decrypted = try await crypto.decryptRoster(clickID: click.clickID)
                 anyDecryptSucceeded = true
+                decryptedOKClickIDs.insert(click.clickID)
                 undecryptableUnion.formUnion(decrypted.undecryptablePersonIDs)
                 // ADR-0019 Option D (#495): a Click with opted-in rows we hold NO group key for is
                 // orphaned this device — flag it for the loud banner. INDEPENDENT of recognition: the
@@ -849,9 +862,29 @@ struct BackendRosterProvider {
                                   clickPlacements: placements(Set(merged.contributingClickIDs), orphanedClickIDs))
         }
 
-        let contributing = merged.contributingClickIDs.map { clickID in
-            ClickRef(clickID: clickID, name: clickNameByID[clickID] ?? Self.neutralChipName)
-        }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        // LT-3 fix (device, build 1116): the snapshot's `contributing` payload is the RECOGNITION CONTEXT —
+        // the applicable `can_capture` Clicks that framed the shot (ADR-0014: "the full set of opaque Click
+        // UUIDs that contributed the recognition context") — restricted to the Clicks whose roster decrypt
+        // SUCCEEDED this pass. It is NOT `merged.contributingClickIDs` (which `RosterUnion.merge` populates
+        // only for Clicks with ≥1 recognized person): a freshly-created Click decrypts cleanly but yields
+        // zero people, so the merge dropped it — the device log showed
+        // `refreshRoster.unionResult.newClickInUnion:false` with `contributingCount:4` despite
+        // `newClickInMembership:true` + `newClickInCache:true`. That exclusion cascaded from here into
+        // `ViewfinderModel.contributingClicks` (the viewfinder chip) AND `reviewQueue.contributingClickIDs`
+        // (the provenance stamp frozen onto every captured `LightTableFrame`), so the new Click never
+        // appeared as a Publish band in the Light Table Streaming picker (`validBands.build` reported
+        // `newClickInMembership:true` but `newClickInFrameContributing:false`). Building `contributing`
+        // from `decryptedOKClickIDs` makes the 0-people new Click appear in the chip AND the frame stamp
+        // AND the picker, while keeping a genuinely failed decrypt out (the survivor-stands contract).
+        // The hub's Here/Elsewhere PLACEMENTS below still use `merged.contributingClickIDs`: the
+        // `.recognisingHere` (has people + at premises) vs `.hereNoRoster` (applicable + at premises, no
+        // people) distinction is people-based and must stay on the merge, so a 0-people new Click reads
+        // `.hereNoRoster`, not a false `.recognisingHere`.
+        let contributing = scope.applicable
+            .filter { decryptedOKClickIDs.contains($0.clickID) }
+            .map { click in
+                ClickRef(clickID: click.clickID, name: clickNameByID[click.clickID] ?? Self.neutralChipName)
+            }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         // COLD-START SELF-HEAL: recognition is live (`.ready`), but if SOME applicable Click still failed to
         // decrypt this pass (`anyDecryptFailed`), a peer Click dropped out of the union — almost always its
         // group key hadn't finished downloading/unwrapping yet on a cold start. Carry the shortfall so the
