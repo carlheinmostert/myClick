@@ -1241,12 +1241,12 @@ struct LightTableView: View {
                 }
             }
             // THE TOP CONTROL BAND IS GONE (this wave, parts 3 + 4). The standalone power switch (top-leading)
-            // and the undo disc (top-trailing) used to live in a single top `.safeAreaInset` band. Both have
-            // moved ONTO the floating tool bar: the power switch is now the bar's drill-OUT handle (single-press
-            // closes the table; long-press goes to the camera), and the undo is the bar's temporary undo chip +
-            // the card's gated Undo action. One consistent nav control, no scattered corner discs. The drill-out
-            // handle is PURE NAVIGATION now — it routes to `dismissWithoutDevelop()` (via `drillOut(from:)`), which
-            // closes the table WITHOUT developing; publishing is the per-print flick, not a card action. The band is just gone.
+            // and the undo disc (top-trailing) used to live in a single top `.safeAreaInset` band. The undo moved
+            // ONTO the floating tool bar (its temporary undo chip + the card's gated Undo action). The power
+            // switch first became the bar's drill-OUT handle, but F16 removed even that: leaving the Light Table
+            // is the RingNavShell left/right surface tabs' job now, so the strip carries no leave control on the
+            // bar. Leaving is still PURE NAVIGATION — it routes to `dismissWithoutDevelop()`, which closes the
+            // table WITHOUT developing; publishing is the per-print flick, not a card action. The band is just gone.
             // The drying line is FURNITURE (issue #153 item 3): always present while the room is lit, not
             // gated on prints existing. When empty it shows the dashed placeholder (the keep-and-hang drop
             // target); a keep hangs a real print and retires the placeholder. It warms in with beat 1 (off
@@ -1354,9 +1354,9 @@ struct LightTableView: View {
                     // Lift the tool card's content up by the pill frame's vertical overhang (AH15) so its bottom
                     // row sits on the VISIBLE bottom, not below it — the bar stays put; only the card moves.
                     cardBottomInset: pillVerticalOverhang(geo: geo),
-                    // THE DRILL-OUT HANDLE + DEPTH BREADCRUMB (part 3) — the single back control replacing the
-                    // old power icon / loupe xmark / loupe zoom-out. Single-press steps back one rung; long-press
-                    // goes straight to the camera. The breadcrumb lights the current depth.
+                    // THE DRILL-OUT HANDLE (part 3) — the single back control on the loupe surfaces (nil on the
+                    // strip since F16 removed its power out handle; the surface tabs are the way out now).
+                    // Single-press steps back one rung within the loupe; long-press goes straight to the camera.
                     outHandle: outHandleState(for: currentPillSurface),
                     // THE SINGLE-ACTIVE ZOOM INDICATOR (#17) — three segments, one lit, ONLY on the loupe
                     // surfaces (a level is meaningful only while inspecting). nil on the strip so the indicator
@@ -2147,10 +2147,14 @@ struct LightTableView: View {
 
     /// THE DRILL-OUT HANDLE state for the bar (part 3). Built from the current surface: the depth lights the
     /// breadcrumb, the single-press steps back one rung via the pure `PillOutRoute` routing, and the long-press
-    /// goes straight to the camera from any depth. This is the SINGLE consistent back control that replaces the
-    /// three old scattered affordances (the strip power icon, the loupe xmark, the loupe zoom-out).
-    private func outHandleState(for surface: PillSurface) -> FloatingToolPill.OutHandle {
-        FloatingToolPill.OutHandle(
+    /// goes straight to the camera from any depth. This is the single consistent back control at the loupe rungs.
+    ///
+    /// Returns nil at the STRIP (F16): the old power out handle was removed outright — the left/right surface tabs
+    /// are now the way in and out of the Light Table, so the strip mounts no nav cluster at all. `PillOutRoute`
+    /// is the single source of truth for which surfaces carry an out handle, so we gate on it here.
+    private func outHandleState(for surface: PillSurface) -> FloatingToolPill.OutHandle? {
+        guard PillOutRoute.showsOutHandle(for: surface) else { return nil }
+        return FloatingToolPill.OutHandle(
             depth: PillNavDepth.from(surface: surface),
             onSingle: { drillOut(from: surface) },
             onToCamera: { drillOutToCamera() })
@@ -2158,27 +2162,16 @@ struct LightTableView: View {
 
     /// SINGLE-press drill-out: step back exactly one rung from `surface` (part 3). The pure `PillOutRoute`
     /// decides which transition; the host runs the matching effect:
-    ///   - `.closeTable`     -> `dismissWithoutDevelop()` (the Light Table closes back to the camera — warm-down +
-    ///                          power-off, NO develop. See the leak-boundary note below.)
     ///   - `.loupeToStrip`   -> close the loupe back to the strip (`closeInspect()`, the loupe's own close path).
     ///   - `.loupeZoomToFit` -> animate the loupe photo back to fit (bump the command tick; the loupe stays open).
-    /// `.none` (viewfinder) never reaches here — the viewfinder shows the drill-IN handle, not the out handle.
-    ///
-    /// THE OUT HANDLE IS PURE NAVIGATION — IT NEVER DEVELOPS (Carl 2026-06-18, the leak-boundary fix). Earlier the
-    /// `table` route ran `switchOff()`, which folded `session.develop` (the irreversible publish to Apple Photos)
-    /// into leaving the table — so a casual back-chevron press silently crossed the leak boundary as a side effect
-    /// of navigating. That conflated lightweight navigation with the heaviest, irreversible action in the product.
-    /// Now the `table` route runs `dismissWithoutDevelop()`: the SAME warm-down choreography + `onPowerOff()`, but
-    /// with NO `session.develop`. The encrypted pocket persists — kept (stamped) prints and undecided negatives
-    /// both stay on disk for next time. Develop now happens ONLY via the deliberate, two-tap-gated Develop card
-    /// action (`developTable()`). "Close the table back to the camera" is preserved; the develop side effect is
-    /// gone. The loupe routes are unchanged (they were always pure navigation).
+    /// `.none` (viewfinder and, since F16, the strip) never reaches here — those surfaces mount no out handle.
+    /// Leaving the table entirely is now the left/right surface tabs' job (F16 removed the strip's power button);
+    /// the deliberate publish still lives ONLY behind the gated Develop card action (`developTable()`). The loupe
+    /// routes are pure navigation and never develop.
     private func drillOut(from surface: PillSurface) {
         switch PillOutRoute.single(for: surface) {
         case .none:
             break
-        case .closeTable:
-            dismissWithoutDevelop()   // PURE NAVIGATION: warm-down + onPowerOff(), NO develop — the pocket persists
         case .loupeToStrip:
             closeInspect()
         case .loupeZoomToFit:
