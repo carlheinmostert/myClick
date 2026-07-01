@@ -434,7 +434,8 @@ struct RingNavShell: View {
                 handle: PeanutHandle(edge: .leading, destination: .stream,
                                      count: inboundUnseenCount,
                                      label: "Open the Stream",
-                                     identifier: "ring-handle-camera-to-stream") { cross(to: .stream) },
+                                     identifier: "ring-handle-camera-to-stream",
+                                     active: surface == .camera) { cross(to: .stream) },
                 alignment: .leading,
                 visible: surface == .camera,
                 commit: { shouldCross in shouldCross ? cross(to: .stream) : settleBack() }
@@ -487,7 +488,8 @@ struct RingNavShell: View {
                 PeanutHandle(edge: .trailing, destination: .stream,
                              count: inboundUnseenCount,
                              label: "Wrap to the Stream",
-                             identifier: "ring-handle-lighttable-to-stream") { wrap(to: .stream) },
+                             identifier: "ring-handle-lighttable-to-stream",
+                             active: surface == .lightTable) { wrap(to: .stream) },
                 alignment: .trailing,
                 visible: surface == .lightTable
             )
@@ -632,6 +634,13 @@ struct PeanutHandle: View {
     let label: String
     let identifier: String
     let onTap: () -> Void
+    /// Whether the Stream destination's matrix-waterfall glyph should ANIMATE (#F11b). Only meaningful for
+    /// `.stream` handles (the SF-Symbol destinations ignore it). Tie this to the handle's on-screen `visible`
+    /// flag at the call site so the `TimelineView(.animation)` clock only runs while the handle is actually
+    /// shown — when the surface changes and the handle goes opacity-0, this flips false and the clock tears
+    /// down, so the animated nav glyph never burns CPU off-screen. Defaults true so non-stream call sites and
+    /// existing test harnesses keep compiling unchanged.
+    var active: Bool = true
 
     // MARK: Tunable geometry (Carl tunes on glass)
     //
@@ -754,7 +763,7 @@ struct PeanutHandle: View {
     @ViewBuilder
     private var destinationGlyph: some View {
         if destination == .stream {
-            StreamMatrixGlyph()
+            StreamMatrixGlyph(active: active)
                 .frame(width: Self.glyphPointSize, height: Self.glyphPointSize)
         } else if let symbol = destination.symbol {
             Image(systemName: symbol)
@@ -812,45 +821,89 @@ struct PeanutHandle: View {
     }
 }
 
-// MARK: - StreamMatrixGlyph — the Stream destination's matrix-waterfall glyph (#F11)
+// MARK: - StreamMatrixGlyph — the Stream destination's animated matrix-waterfall glyph (#F11 / #F11b)
 //
 // A bare, monochrome matrix-waterfall mark that stands in for the Stream in the handle's top lobe, replacing
 // the old `wave.3.up` SF Symbol. It echoes the Stream surface's own falling-glyph identity (`MatrixBackdrop`):
 // a few vertical columns of stacked glyph-strokes, each with a BRIGHT head fading down into a dim tail. It
 // uses the SAME light ink as the backdrop — a white head fading to grey (`StreamingTheme.Palette.lit` /
-// `.inkFaint`), NEVER green (single-accent per the app monochrome rule). It is a STATIC glyph (no clock) — a
-// nav icon, not the animated backdrop — drawn in ONE `Canvas` pass so it costs a single draw wherever a
-// handle mounts. At nav size it is deliberately THINNED to ~3 columns so the waterfall reads clearly in the
-// ~18pt lobe box rather than turning to mush. The glyph fills whatever square frame it is given.
+// `.inkFaint`), NEVER green (single-accent per the app monochrome rule). At nav size it is deliberately
+// THINNED to ~3 columns so the waterfall reads clearly in the ~18pt lobe box rather than turning to mush.
+//
+// #F11b — ANIMATED. The glyph is now a LIVE, miniature reference to the Stream's `MatrixBackdrop`: when
+// `active` is true the head of each column streams DOWNWARD and recycles from the top, the same fall law
+// `MatrixColumn` uses (head progress = (t/period + phase) mod 1, trailing cells fading behind it). The
+// clock is a single shared `TimelineView(.animation)`, mounted ONLY while `active` is true — when the
+// handle is off-screen (`visible` false) the caller flips `active` false and the whole `TimelineView` tears
+// down, so the animated nav glyph never animates off-screen and never tanks the battery. When inactive a
+// single STATIC frame is drawn (one draw, then nothing) so the layer still occupies its space at zero
+// per-frame cost. The glyph fills whatever square frame it is given.
 private struct StreamMatrixGlyph: View {
+    /// Whether the waterfall animates. Tie to the handle's `visible` flag at the call site so the
+    /// `TimelineView(.animation)` clock only runs while the handle is on-screen. Matches `MatrixBackdrop`'s
+    /// `active` discipline — when false, a single static frame is drawn (one draw, no clock, no battery).
+    var active: Bool = true
+
     /// Number of vertical columns. Thinned to 3 at nav size so the falling-glyph shape stays legible in the
     /// small lobe box (the full `MatrixBackdrop` uses ~14 across a whole screen).
     private let columnCount = 3
     /// Glyph-strokes stacked per column (head + tail). 4 reads as a short comet at this size.
     private let cellsPerColumn = 4
 
+    // Per-column fall params — deterministic, in the same spirit as `MatrixField`'s seeded columns but tiny
+    // and inline (3 columns don't justify the full splitmix field). Periods 2.4–3.8s are SNAPPIER than the
+    // backdrop's 4–10s because this is an 18pt nav mark — a fall has to be visible without staring — but
+    // still calm enough not to distract. Phases stagger so the three columns don't fall in lockstep.
+    private static let periods: [Double] = [3.1, 2.4, 3.8]
+    private static let phases:  [Double] = [0.0, 0.33, 0.18]
+
     var body: some View {
+        Group {
+            if active {
+                TimelineView(.animation) { timeline in
+                    canvas(now: timeline.date.timeIntervalSinceReferenceDate)
+                }
+            } else {
+                // A still frame at t = 0 — present but frozen; one draw, then nothing.
+                canvas(now: 0)
+            }
+        }
+        .drawingGroup()             // composite off the main render tree (GPU, cheap) — same trick as MatrixBackdrop
+        .allowsHitTesting(false)    // purely decorative — never intercepts the handle's tap
+        .accessibilityHidden(true)
+    }
+
+    private func canvas(now: Double) -> some View {
         Canvas { context, size in
             guard size.width > 0, size.height > 0 else { return }
-            // Columns spread evenly across the width; each cell is one dash stacked down its column, so the
-            // whole mark reads as vertical rain. The head (top cell) is the bright ink; each cell below fades
-            // toward the faint tail ink, mirroring MatrixBackdrop's head->tail comet.
             let columnPitch = size.width / CGFloat(columnCount)
             let cellPitch = size.height / CGFloat(cellsPerColumn)
             // A short vertical dash per cell — a glyph-STROKE, not a character, so it stays crisp when tiny.
             let dashWidth = max(1, size.width * 0.12)
             let dashHeight = cellPitch * 0.62
+            // The head travels one full height + a cell's worth of lead so cells enter/exit cleanly and the
+            // wrap (modulo) recycles a cell leaving the bottom back to the top — a continuous downward stream.
+            let travel = size.height + cellPitch
             for c in 0..<columnCount {
-                // Stagger each column's head so the columns don't fall in lockstep (the same staggered look
-                // MatrixBackdrop derives from its per-column phase — here a fixed, deterministic stagger).
-                let headOffset = CGFloat((c % 2)) * cellPitch * 0.5
+                let period = Self.periods[c % Self.periods.count]
+                let phase = Self.phases[c % Self.phases.count]
+                // Same fall law as MatrixColumn.headProgress: fractional part of (t/period + phase) in [0, 1).
+                let cycles = now / period + phase
+                let headProgress = cycles - cycles.rounded(.down)
+                let headY = CGFloat(headProgress) * travel
                 let cx = columnPitch * (CGFloat(c) + 0.5)
                 for cell in 0..<cellsPerColumn {
-                    // Head (cell 0) is brightest; each lower cell fades linearly toward the tail.
+                    // Each trailing cell sits one cellPitch BEHIND the head; the whole column wraps modulo
+                    // travel so a cell leaving the bottom re-enters the top — the comet recycles continuously.
+                    let raw = headY - CGFloat(cell) * cellPitch
+                    let y = (raw.truncatingRemainder(dividingBy: travel) + travel)
+                        .truncatingRemainder(dividingBy: travel) - cellPitch / 2
+                    // Head (cell 0) is brightest; each trailing cell fades linearly toward the tail — the same
+                    // comet fade as MatrixBackdrop, just on strokes instead of characters.
                     let fade = 1.0 - Double(cell) / Double(cellsPerColumn)
                     let ink = cell == 0 ? StreamingTheme.Palette.lit : StreamingTheme.Palette.inkFaint
-                    let y = headOffset + cellPitch * (CGFloat(cell) + 0.5)
-                    if y > size.height { continue }
+                    // Skip cells just outside the visible band so edges stay clean during the wrap.
+                    if y < -dashHeight || y > size.height + dashHeight { continue }
                     let rect = CGRect(x: cx - dashWidth / 2, y: y - dashHeight / 2,
                                       width: dashWidth, height: dashHeight)
                     context.fill(Path(roundedRect: rect, cornerRadius: dashWidth / 2),
@@ -858,7 +911,6 @@ private struct StreamMatrixGlyph: View {
                 }
             }
         }
-        .accessibilityHidden(true)
     }
 }
 
@@ -942,5 +994,62 @@ private struct PeanutShape: Shape {
         return p
     }
 }
+
+// MARK: - StreamGlyphRig — camera-less sim harness for the animated Stream matrix glyph (#F11b)
+//
+// A DEBUG-only rig that mounts the (file-private) `StreamMatrixGlyph` and a full `.stream` `PeanutHandle` on a
+// dark camera-like ground, so the animated nav glyph can be screenshotted + frame-grabbed on the camera-less
+// sim without a signed-in account (the real ring sits behind the sign-in gate). Gated by `-StreamGlyphRig`,
+// consistent with the repo's other `-…Rig` harnesses. Also exposes an `active` toggle so the on→off clock
+// teardown (the off-screen CPU guard) can be eyeballed: flip it off and the rain freezes instantly.
+#if DEBUG
+struct StreamGlyphRig: View {
+    static var isActive: Bool { ProcessInfo.processInfo.arguments.contains("-StreamGlyphRig") }
+
+    @State private var active = true
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            VStack(spacing: 24) {
+                Text("Stream matrix glyph — #F11b")
+                    .font(.system(size: 15, weight: .semibold, design: .default))
+                    .foregroundStyle(Color.white.opacity(0.7))
+
+                // The glyph at its true nav size (18pt), on the dark ground it reads against in the handle.
+                StreamMatrixGlyph(active: active)
+                    .frame(width: PeanutHandle.glyphPointSize, height: PeanutHandle.glyphPointSize)
+                    .background(Color.black.opacity(0.5))
+                    .border(Color.white.opacity(0.15), width: 0.5)
+
+                // A 3× scaled-up copy so the streaming strokes are easy to see in a screenshot.
+                StreamMatrixGlyph(active: active)
+                    .frame(width: 72, height: 72)
+                    .background(Color.black.opacity(0.5))
+                    .border(Color.white.opacity(0.15), width: 0.5)
+
+                // The full handle, exactly as the ring mounts it for a `.stream` destination.
+                PeanutHandle(edge: .leading, destination: .stream,
+                             count: 3,
+                             label: "Open the Stream",
+                             identifier: "stream-glyph-rig-handle",
+                             active: active) { }
+                    .frame(width: 200, height: 140)
+
+                Toggle("active (clock runs)", isOn: $active)
+                    .tint(.white)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.white.opacity(0.8))
+                    .frame(width: 240)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.white.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+        }
+    }
+}
+#endif
 
 #endif
