@@ -270,6 +270,36 @@ struct RingNavShell: View {
                     .clipped()
                 }
             }
+            // ORIENTATION GATE (#F19). The CAMERA rotates to landscape (a photographer turns the phone for a
+            // wide shot — the landscape "Model C" fix anchors the shutter to the physical orientation); the
+            // Stream and Light Table are vertical reading/review surfaces and are PORTRAIT-LOCKED. On every
+            // surface change we set the shared `OrientationGate.mask` accordingly, then ask UIKit to re-query
+            // the AppDelegate's `supportedInterfaceOrientationsFor` (a per-frame PULL — it won't repaint on its
+            // own). This is separate from `model.physicalOrientation`, the shutter-anchor signal: the mask
+            // decides whether landscape is even PERMITTED for this surface; `physicalOrientation` reacts to the
+            // device within what's allowed. Seeded on appear so a remount re-syncs to the current surface.
+            .onAppear { applyOrientationGate(for: surface) }
+            .onChange(of: surface) { _, newSurface in applyOrientationGate(for: newSurface) }
+    }
+
+    /// Set the shared orientation mask for the active surface (camera = landscape-allowed, everything else =
+    /// portrait-locked) and prompt UIKit to re-read it. Reuses the foreground-active window-scene idiom from
+    /// `ViewfinderModel.refreshPhysicalOrientation()`. When a locked surface comes up while the device is held
+    /// in landscape, `requestGeometryUpdate(.iOS(interfaceOrientations:))` firmly snaps the chrome upright;
+    /// `setNeedsUpdateOfSupportedInterfaceOrientations()` alone would only take effect on the next rotation.
+    private func applyOrientationGate(for surface: Surface) {
+        OrientationGate.shared.mask = (surface == .camera) ? .allButUpsideDown : .portrait
+
+        guard let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive }) else { return }
+
+        scene.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        // Firmer snap: when a portrait-locked surface opens while the phone is physically landscape, force the
+        // interface back to portrait now (a no-op when the camera surface allows the current orientation).
+        if surface != .camera {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
+        }
     }
 
     /// The horizontal offset (points) for an OVERLAY surface, given the current `surface` and the off-screen
@@ -542,9 +572,12 @@ struct RingNavShell: View {
 // retained for comparison but no longer mounted.
 //
 // CONTENTS:
-//   - TOP lobe: an SF Symbol for the DESTINATION surface (camera = "camera", stream = "wave.3.up",
-//     light table = "rectangle.stack"), at 18pt (#15 — enlarged with the wider tab). The icon says WHERE the
-//     handle takes you.
+//   - TOP lobe: a DESTINATION glyph (camera = SF "camera", light table = SF "rectangle.stack"), at 18pt
+//     (#15 — enlarged with the wider tab). The STREAM destination is special-cased (#F11): instead of an SF
+//     Symbol it draws a bare monochrome MATRIX-WATERFALL glyph (`StreamMatrixGlyph`) — vertical columns of
+//     glyph-strokes with a bright head fading to a tail, in the SAME light ink as `MatrixBackdrop` (white
+//     head / grey tail, never green; single-accent per the app monochrome rule), thinned to ~3 columns at
+//     nav size so it reads as the Stream's falling-glyph identity. The icon says WHERE the handle takes you.
 //   - BOTTOM lobe: a notification COUNT, ALWAYS shown (default "0"), muted white when 0, RED NUMERAL when >= 1
 //     (a red numeral only — NOT a red background fill). Up to three digits show as-is; beyond 999 it caps to
 //     "999+" (`countText`) so the numeral never overflows the visible reveal.
@@ -574,10 +607,13 @@ struct PeanutHandle: View {
     /// The ring destinations a handle can point to (drives the TOP-lobe glyph).
     enum Destination {
         case camera, stream, lightTable
-        var symbol: String {
+        /// The SF Symbol name for the destinations that use one. `.stream` returns nil — it renders the
+        /// custom `StreamMatrixGlyph` (the matrix-waterfall) instead of an SF Symbol (#F11), so this is only
+        /// asked for `.camera` / `.lightTable`.
+        var symbol: String? {
             switch self {
             case .camera:     return "camera"
-            case .stream:     return "wave.3.up"
+            case .stream:     return nil
             case .lightTable: return "rectangle.stack"
             }
         }
@@ -705,6 +741,22 @@ struct PeanutHandle: View {
         }
     }
 
+    /// The TOP-lobe destination glyph. `.camera` / `.lightTable` render their SF Symbol at `glyphPointSize`;
+    /// `.stream` renders the bespoke `StreamMatrixGlyph` matrix-waterfall (#F11), sized into the SAME glyph
+    /// box so it sits in the lobe exactly where an SF Symbol would. Both edges are mirror images because the
+    /// glyph is positioned via the shared `contentX` above, not by anything inside this view.
+    @ViewBuilder
+    private var destinationGlyph: some View {
+        if destination == .stream {
+            StreamMatrixGlyph()
+                .frame(width: Self.glyphPointSize, height: Self.glyphPointSize)
+        } else if let symbol = destination.symbol {
+            Image(systemName: symbol)
+                .font(.system(size: Self.glyphPointSize, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.92))
+        }
+    }
+
     var body: some View {
         Button(action: onTap) {
             ZStack(alignment: .topLeading) {
@@ -717,10 +769,10 @@ struct PeanutHandle: View {
                     .frame(width: shapeWidth, height: shapeHeight)
 
                 // Glyph + count placed ABSOLUTELY in the shape's local frame, each `contentX` in from the
-                // visible edge — so a left handle and a right handle are exact mirror images.
-                Image(systemName: destination.symbol)
-                    .font(.system(size: Self.glyphPointSize, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.92))
+                // visible edge — so a left handle and a right handle are exact mirror images. The STREAM
+                // destination draws the bespoke matrix-waterfall glyph (#F11); every other destination uses
+                // its SF Symbol.
+                destinationGlyph
                     .position(x: contentX, y: glyphY)
                 Text(countText)
                     .font(.system(size: Self.countPointSize, weight: .bold))
@@ -741,10 +793,66 @@ struct PeanutHandle: View {
         // Anchor against the safe area so it re-resolves in both orientations, like the existing EdgeHandle. The
         // root frame is exactly the shape width and pinned hard to the matching screen edge, so the off-edge
         // reveal is the SOLE source of how far the peanut tucks — identical on both sides.
+        //
+        // #F14: FIXED width (`width:`, not `maxWidth:`). When a camera-side handle is mounted inside the
+        // `edgeWithDrag` composition its container is the 32pt drag strip; a FLEXIBLE `maxWidth` let the tab
+        // collapse to that 32pt strip instead of holding its full 60pt (`shapeWidth`), narrowing the handle.
+        // A hard `width` keeps the tab its true width regardless of the container it rides in. The drag zone
+        // (`edgeWithDrag`'s own 32pt strip) is untouched.
         .frame(maxHeight: .infinity, alignment: .center)
-        .frame(maxWidth: shapeWidth, alignment: edge == .leading ? .leading : .trailing)
+        .frame(width: shapeWidth, alignment: edge == .leading ? .leading : .trailing)
         .accessibilityLabel(label)
         .accessibilityIdentifier(identifier)
+    }
+}
+
+// MARK: - StreamMatrixGlyph — the Stream destination's matrix-waterfall glyph (#F11)
+//
+// A bare, monochrome matrix-waterfall mark that stands in for the Stream in the handle's top lobe, replacing
+// the old `wave.3.up` SF Symbol. It echoes the Stream surface's own falling-glyph identity (`MatrixBackdrop`):
+// a few vertical columns of stacked glyph-strokes, each with a BRIGHT head fading down into a dim tail. It
+// uses the SAME light ink as the backdrop — a white head fading to grey (`StreamingTheme.Palette.lit` /
+// `.inkFaint`), NEVER green (single-accent per the app monochrome rule). It is a STATIC glyph (no clock) — a
+// nav icon, not the animated backdrop — drawn in ONE `Canvas` pass so it costs a single draw wherever a
+// handle mounts. At nav size it is deliberately THINNED to ~3 columns so the waterfall reads clearly in the
+// ~18pt lobe box rather than turning to mush. The glyph fills whatever square frame it is given.
+private struct StreamMatrixGlyph: View {
+    /// Number of vertical columns. Thinned to 3 at nav size so the falling-glyph shape stays legible in the
+    /// small lobe box (the full `MatrixBackdrop` uses ~14 across a whole screen).
+    private let columnCount = 3
+    /// Glyph-strokes stacked per column (head + tail). 4 reads as a short comet at this size.
+    private let cellsPerColumn = 4
+
+    var body: some View {
+        Canvas { context, size in
+            guard size.width > 0, size.height > 0 else { return }
+            // Columns spread evenly across the width; each cell is one dash stacked down its column, so the
+            // whole mark reads as vertical rain. The head (top cell) is the bright ink; each cell below fades
+            // toward the faint tail ink, mirroring MatrixBackdrop's head->tail comet.
+            let columnPitch = size.width / CGFloat(columnCount)
+            let cellPitch = size.height / CGFloat(cellsPerColumn)
+            // A short vertical dash per cell — a glyph-STROKE, not a character, so it stays crisp when tiny.
+            let dashWidth = max(1, size.width * 0.12)
+            let dashHeight = cellPitch * 0.62
+            for c in 0..<columnCount {
+                // Stagger each column's head so the columns don't fall in lockstep (the same staggered look
+                // MatrixBackdrop derives from its per-column phase — here a fixed, deterministic stagger).
+                let headOffset = CGFloat((c % 2)) * cellPitch * 0.5
+                let cx = columnPitch * (CGFloat(c) + 0.5)
+                for cell in 0..<cellsPerColumn {
+                    // Head (cell 0) is brightest; each lower cell fades linearly toward the tail.
+                    let fade = 1.0 - Double(cell) / Double(cellsPerColumn)
+                    let ink = cell == 0 ? StreamingTheme.Palette.lit : StreamingTheme.Palette.inkFaint
+                    let y = headOffset + cellPitch * (CGFloat(cell) + 0.5)
+                    if y > size.height { continue }
+                    let rect = CGRect(x: cx - dashWidth / 2, y: y - dashHeight / 2,
+                                      width: dashWidth, height: dashHeight)
+                    context.fill(Path(roundedRect: rect, cornerRadius: dashWidth / 2),
+                                 with: .color(ink.opacity(0.35 + 0.6 * fade)))
+                }
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 

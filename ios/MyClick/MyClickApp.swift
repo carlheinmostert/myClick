@@ -1,9 +1,27 @@
 import SwiftUI
+import UIKit
 import RecognitionKit
 import UserNotifications
 
+// MARK: - AppDelegate — the supported-orientation seam (#F19)
+//
+// SwiftUI's `App` has no orientation-mask hook, so a thin UIKit AppDelegate is adopted purely to answer iOS's
+// per-frame `supportedInterfaceOrientationsFor` query from the shared `OrientationGate`. The gate's mask is
+// `.allButUpsideDown` on the camera (landscape allowed) and `.portrait` on the Stream / Light Table surfaces;
+// `RingNavShell` flips it as the active surface changes and asks UIKit to re-query. The delegate does NOTHING
+// else — no lifecycle overrides, no notification handling — so it can't disturb the existing SwiftUI scene.
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        OrientationGate.shared.mask
+    }
+}
+
 @main
 struct MyClickApp: App {
+    /// The UIKit orientation seam (#F19). Adopted only so `AppDelegate` can answer iOS's supported-orientation
+    /// query from `OrientationGate` — SwiftUI's `App` has no equivalent hook.
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     /// The single owner of the device's local roster (Phase 1 of the central RosterAuthority). Constructed
     /// ONCE at the app root and injected over the whole nav stack as `.environmentObject(roster)`. Its
     /// owned `RosterStore` is handed to `ViewfinderModel` (below), so recognition reads the IDENTICAL store
