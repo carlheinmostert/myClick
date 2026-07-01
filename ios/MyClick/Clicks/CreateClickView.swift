@@ -115,6 +115,10 @@ struct CreateClickView: View {
                 let clickID = try await Backend.provisioner.createClickEstablishingGroupKey(
                     name: defaultName, category: category, accountID: accountID)
                 onCreated()   // let the list pick it up underneath
+                // F9b live-update: reload the shared name cache so the Light Table stream chip /
+                // RingNav host see the new Click's name without a relaunch, regardless of which
+                // caller's `onCreated` runs. Idempotent + cheap.
+                Task { await ClickNameCache.shared.load() }
                 created = CreatedClick(id: clickID, name: defaultName, category: category)
             } catch {
                 createFailure = "Something went wrong creating your Click. Check your connection and try again."

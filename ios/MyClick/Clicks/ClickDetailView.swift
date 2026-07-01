@@ -465,6 +465,10 @@ struct ClickDetailView: View {
                 editedName = trimmed
                 renameFailure = nil
                 onChange()
+                // F9b live-update: reload the shared name cache so the Light Table stream chip /
+                // RingNav host reflect the new name without a relaunch, regardless of which caller's
+                // `onChange` runs. Idempotent + cheap.
+                Task { await ClickNameCache.shared.load() }
             } catch {
                 renameFailure = "Couldn't save that name. Check your connection and try again."
                 editedName = committedName

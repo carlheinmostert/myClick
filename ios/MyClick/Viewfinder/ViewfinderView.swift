@@ -810,14 +810,20 @@ struct ViewfinderView: View {
                                            contributingClicks: model.contributingClicks.map {
                                                (clickID: $0.clickID, name: $0.name)
                                            },
-                                           // LIVE name resolver (rename bug fix): read the CURRENT
-                                           // `contributingClicks` at call time, not a frozen snapshot. The
-                                           // camera re-decrypts the roster on every onAppear / scene-active
-                                           // refreshRoster(), so a Click renamed in settings shows its new
-                                           // name on the band with no relaunch. nil → not currently
-                                           // contributing (the context falls back to the id prefix).
+                                           // F9b shared-cache resolver: resolve the band's Click id to a
+                                           // name through `ClickNameCache.shared` — the SAME on-device
+                                           // source the Hub reads — NOT the live recognition union only.
+                                           // A frame's contributing Click that is no longer in the live
+                                           // union (out of premises, muted, dropped) still resolves to
+                                           // its real name here, instead of falling to the raw 8-char id
+                                           // prefix. The cache reloads on every `refreshRoster()` (the
+                                           // cold-start self-heal) and on Click rename, so the name stays
+                                           // current. The live-union lookup is kept as a cold-start
+                                           // fallback for the brief window before the cache's first load
+                                           // lands; the context's id-prefix is the residual nil fallback.
                                            liveClickName: { id in
-                                               model.contributingClicks.first(where: { $0.clickID == id })?.name
+                                               ClickNameCache.shared.displayName(forClick: id)
+                                               ?? model.contributingClicks.first(where: { $0.clickID == id })?.name
                                            },
                                            // #480 LIVE family filter (corrected, build 892): hide ONLY the
                                            // family Click from publish destinations — the SAME signal the

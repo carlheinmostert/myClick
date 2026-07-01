@@ -381,8 +381,14 @@ struct RingNavShell: View {
                                    contributingClicks: model.contributingClicks.map {
                                        (clickID: $0.clickID, name: $0.name)
                                    },
+                                   // F9b shared-cache resolver (sibling of the ViewfinderView call site):
+                                   // resolve the band's Click id through `ClickNameCache.shared` — the
+                                   // SAME source the Hub and the Viewfinder Light Table read — so a
+                                   // contributing Click no longer in the live union still shows its real
+                                   // name, not a raw id prefix. Live-union kept as a cold-start fallback.
                                    liveClickName: { id in
-                                       model.contributingClicks.first(where: { $0.clickID == id })?.name
+                                       ClickNameCache.shared.displayName(forClick: id)
+                                       ?? model.contributingClicks.first(where: { $0.clickID == id })?.name
                                    },
                                    liveFamilyClick: { id in model.familyClickIDs.contains(id) },
                                    pocket: model.pocketStore),

@@ -845,6 +845,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
     ///     It must NOT reset the counter (that would let the chain run forever); the schedule already
     ///     incremented the attempt before invoking this.
     private func refreshRoster(resetRetryBudget: Bool) async {
+        // F9 + F9b shared fix: reload the shared Click-name cache on EVERY roster refresh. This is
+        // the cold-start self-heal — `MyClickApp`'s launch task calls `refreshRoster()` once the
+        // auth session + crypto are bootstrapped (line 256), so a name that returned nil on the
+        // cold-start fetch (crypto not ready yet) re-resolves here and reaches BOTH the Hub (via
+        // `ClicksListModel`'s Combine forwarding) AND the Light Table stream chip / RingNav host
+        // (which read `ClickNameCache.shared` directly). One source, one refresh, every surface.
+        // Cheap + idempotent + fail-soft (the cache keeps last-good on a blip).
+        await ClickNameCache.shared.load()
         if resetRetryBudget {
             // An event-driven trigger: the surface is live, cancel any in-flight cold-start retry chain and
             // hand the next one the full budget. Cancelling here also means a normal refresh never races a
