@@ -67,4 +67,16 @@ final class ProvenanceWriterReaderTests: XCTestCase {
         let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as! [CFString: Any]
         XCTAssertEqual(props[kCGImagePropertyOrientation] as? Int, 6)   // not rotated, not stripped
     }
+
+    /// `ProvenanceWriter.embed` must throw `WriteError` — not silently succeed — when supplied with bytes
+    /// that are NOT a valid JPEG (i.e. `CGImageSourceCreateWithData` returns nil). The error path at
+    /// `ProvenanceWriter.swift` line 17 was previously untested.
+    func test_embed_nonJPEGInput_throwsWriteError() {
+        let garbage = Data([0x00, 0x01, 0x02, 0x03])   // not a JPEG
+        XCTAssertThrowsError(try ProvenanceWriter.embed(sampleStamp(), into: garbage),
+                             "non-JPEG bytes must throw WriteError, never silently succeed") { error in
+            XCTAssertTrue(error is ProvenanceWriter.WriteError,
+                          "expected ProvenanceWriter.WriteError, got \(error)")
+        }
+    }
 }

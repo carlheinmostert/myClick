@@ -149,6 +149,30 @@ final class EncryptedPocketStoreTests: XCTestCase {
         XCTAssertEqual(try migrated.decryptRender(a).width, 8)        // blobs still recoverable post-migration
     }
 
+    // MARK: - provenance fields (mode + clickRefs) round-trip through the sidecar
+
+    /// `putUndecided` accepts optional `mode` and `clickRefs` for provenance (ADR-0014). All existing
+    /// tests pass `nil` for both — this test verifies the non-nil path: `clickRefs` is surfaced on the
+    /// `PocketItem` returned by `loadAll`, and `mode` is persisted in the journal sidecar.
+    func test_putUndecided_withModeAndClickRefs_persists_andLoadAllSurfacesClickRefs() throws {
+        let key = InMemoryStoreKeyProvider()
+        let store = try EncryptedPocketStore(directory: dir, keyProvider: key)
+        let click1 = UUID(), click2 = UUID()
+        let id = try store.putUndecided(original: solid(8, 10), render: solid(8, 20), faces: [],
+                                        mode: "import", clickRefs: [click1, click2])
+
+        // clickRefs must round-trip through loadAll() → PocketItem.
+        let item = try XCTUnwrap(try store.loadAll().first { $0.id == id })
+        XCTAssertEqual(Set(item.clickRefs ?? []), Set([click1, click2]),
+                       "clickRefs must survive the seal → sidecar → decrypt → loadAll round-trip")
+
+        // mode must round-trip through the journal sidecar (PocketRecord level).
+        let journal = PocketJournal(directory: dir, storeKey: try key.storeKey())
+        let record = try XCTUnwrap(try journal.loadOne(id))
+        XCTAssertEqual(record.mode, "import",
+                       "mode must survive the seal → sidecar → decrypt → loadOne round-trip")
+    }
+
     // MARK: - persistent strip order (issue #153 item 2)
 
     func test_putUndecided_assignsAscendingOrder_andLoadAllReturnsInOrder() throws {

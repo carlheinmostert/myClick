@@ -565,18 +565,27 @@ final class StreamViewModel: ObservableObject {
 
     // MARK: Formatting
 
-    static func fmt(_ d: Date) -> String {
+    private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "h:mma"
         f.amSymbol = "am"; f.pmSymbol = "pm"
-        return f.string(from: d).lowercased()
+        return f
+    }()
+
+    private static let dayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "EEE d MMM"
+        return f
+    }()
+
+    static func fmt(_ d: Date) -> String {
+        timeFormatter.string(from: d).lowercased()
     }
 
     static func dayLabel(_ d: Date, now: Date = Date()) -> String {
         let cal = Calendar.current
         if cal.isDateInToday(d) { return "Today" }
         if cal.isDateInYesterday(d) { return "Yesterday" }
-        let f = DateFormatter(); f.dateFormat = "EEE d MMM"
-        return f.string(from: d)
+        return dayFormatter.string(from: d)
     }
 }
