@@ -367,6 +367,12 @@ struct MyClickApp: App {
                 // instrument for the in-flight cap + reduced-resolution segmentation fix. Footprint numbers
                 // are only TRUTH on device. Gated by `-CaptureBurstProbe` and skipped under XCTest.
                 CaptureBurstProbeHarness()
+            } else if StreamGlyphRig.isActive {
+                // The animated Stream nav-glyph rig (#F11b): mounts the (file-private) `StreamMatrixGlyph` and a
+                // full `.stream` `PeanutHandle` on a dark camera-like ground so the animated matrix-waterfall nav
+                // glyph can be screenshotted + frame-grabbed on the camera-less sim without a signed-in account
+                // (the real ring sits behind the sign-in gate). Gated by `-StreamGlyphRig`.
+                StreamGlyphRig()
             } else if WhoIsThisRig.isActive {
                 // The live-surface "Who is this?" teach-flow rig (item 52, PROTOCOL §4.7): mounts the REAL loupe
                 // (`LightTableInspectEditor`) over a seeded blurred detected face with a two-member roster + a
