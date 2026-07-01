@@ -177,31 +177,9 @@ struct ViewfinderView: View {
         .disabled(model.isSwitching)
     }
 
-    /// The round light box button (issue #9 / #40 / #153) — the standard camera-roll affordance, parked in
-    /// the bottom-right CORNER of the viewfinder (Carl's hotfix: thumb-reachable, distinct from the shutter).
-    /// Its background is a circular thumbnail of the last finished capture — ALREADY OBSCURED, never the
-    /// raw original (`ViewfinderModel.lastThumbnail`), so no unblurred stranger ever shows on the camera
-    /// screen — with a neutral glyph until the first capture resolves.
-    ///
-    /// Progress is a DETERMINATE 360° progress bar traced around the rim: it starts empty at the top and
-    /// fills clockwise as photos in the current processing batch finish (ready out of ready+processing),
-    /// completing and fading out once nothing is processing — so a glance reads "how far along this batch
-    /// is" while the badge reads the exact on-table total. The PICTURE rolls with the phone: the thumbnail
-    /// counter-rotates by `model.glyphRotation` (the device-driven angle that also keeps the flip glyph
-    /// upright) so the captured scene stays visually upright in landscape — reversing the earlier build-56
-    /// "orientation-invariant circle" rule, which left a sideways-printed photo on the button. The round
-    /// frame and rim stay fixed (the circle is orientation-symmetric); the count BADGE is text and stays
-    /// upright (text labels don't rotate), and the ring is a full circle so it is orientation-agnostic.
-    /// Tapping opens the review screen (cooking placeholders and failed cards review fine — both are
-    /// non-saveable, guarded states).
-    ///
-    /// The BADGE shows the SHARED on-table count (`model.onTableCount`) — the persistent Light Table pocket
-    /// (`visibleFrames`) PLUS any captured-but-still-processing placeholders — so it jumps to the full total
-    /// the instant shots are fired and decrements only on shred / develop. The SAME number drives the Light
-    /// Table's own `/ total`, so the badge and the table always agree (issue #153 / wave-lt-count). The ring
-    /// fraction is separately driven by the in-memory burst (`queue.readyCount` out of ready +
-    /// `processingCount`) — it tracks the current batch's PROGRESS, not the on-table total.
-    private var reviewCount: Int { model.onTableCount }
+    // The viewfinder's Light Table entry COUNT lived here (`reviewCount` -> the drill-IN handle's badge). Both
+    // were REMOVED in #12 — the Light Table entry + its count now live solely on RingNavShell's right-edge
+    // PeanutHandle, fed by the SAME `model.onTableCount`. Nothing on the viewfinder bar reads the count any more.
 
     // MARK: - soft-gate nudge card (Slice 4)
 
@@ -461,9 +439,10 @@ struct ViewfinderView: View {
     /// separate, not-yet-built feature, OUT OF SCOPE here — adding it later is one more `PillTool` in this array.
     private func viewfinderTools() -> [PillTool] {
         [
-            // The mic is now CARD-ONLY (`showsBarChip: false`): the bar's leading slot hosts the drill-IN handle
-            // (the Light Table entry + count), so the mic chip would crowd it. It still appears inside the tool
-            // card unchanged — tapping the card's Mic tile flips `settings.micEnabled` exactly as before.
+            // The mic is CARD-ONLY (`showsBarChip: false`): it appears inside the tool card unchanged — tapping
+            // the card's Mic tile flips `settings.micEnabled` exactly as before — but never as a bar chip. (The
+            // bar's leading slot used to host the drill-IN handle; that was removed in #12, so the viewfinder bar
+            // now carries no leading content at all.)
             PillTool.toggle(spec: .mic,
                             showsBarChip: false,
                             isOn: { settings.micEnabled },
@@ -483,39 +462,11 @@ struct ViewfinderView: View {
         return CGRect(x: 0, y: top, width: proxy.size.width, height: max(0, proxy.size.height - top))
     }
 
-    /// Open the Light Table — the warm-up cross-dissolve in place over the live feed (issue #153). Bumps the
-    /// open counter FIRST so the `.id(lightTableOpenCount)` mints a fresh surface (defeats the reopen-blank
-    /// regression). The drill-IN handle on the bar (part 2) calls this; it is the SAME path the old corner
-    /// reviewPill ran.
-    private func openLightTable() {
-        lightTableOpenCount += 1
-        withAnimation(.easeInOut(duration: 1.0)) { model.showReview = true }
-    }
-
-    /// THE DRILL-IN HANDLE STATE (part 2 / #329) — everything the bar's leading Light-Table entry handle paints,
-    /// plus the open action. The progress FRACTION is the in-memory burst's done-fraction (ready out of ready +
-    /// processing), exactly as the old corner reviewPill computed it; the COUNT is the shared on-table total
-    /// (`model.onTableCount`), so the handle and the Light Table's own `/ total` always agree; the THUMBNAIL is
-    /// the last photo introduced onto the table — the last finished capture OR the last imported photo, since
-    /// `model.lastThumbnail` is updated by both the shutter path and the Mode B importer (#329).
-    private func inHandleState() -> FloatingToolPill.InHandle {
-        let ready = queue.readyCount
-        let processing = model.processingCount
-        let total = ready + processing
-        let fraction = total > 0 ? Double(ready) / Double(total) : 1.0
-        return FloatingToolPill.InHandle(
-            thumbnail: model.lastThumbnail,
-            count: reviewCount,
-            processingFraction: fraction,
-            isProcessing: processing > 0,
-            onOpen: { openLightTable() },
-            // ALWAYS VISIBLE on the viewfinder (#329): the Light Table icon is a first-class, discoverable
-            // affordance — present before any photo exists (so the empty table + its import / empty-state CTAs
-            // are one tap away), and previewing state at a glance once photos arrive (count + last-photo
-            // thumbnail). Empty it shows the default Light Table glyph with no count; non-empty it shows the
-            // last-introduced obscured thumbnail + the on-table count.
-            alwaysVisible: true)
-    }
+    // THE DRILL-IN HANDLE STATE + its `openLightTable()` warm-up open were REMOVED in #12. The viewfinder's
+    // Light Table entry no longer lives on the floating tool bar — it lives solely on RingNavShell's right-edge
+    // PeanutHandle (always visible, #329), which crosses to the `.lightTable` surface. The in-place
+    // `model.showReview` open path remains for the `-LoupeDiagnostic` device dump (see `onAppear` below), which
+    // bumps `lightTableOpenCount` + sets `showReview` inline.
 
     var body: some View {
         // Map the roster outcome to its nudge ONCE per body pass, so the transient banner (.banner) and the
@@ -603,11 +554,10 @@ struct ViewfinderView: View {
                 .padding(.horizontal, 28)
                 .padding(.bottom, 40)
             }
-            // THE STANDALONE BOTTOM-RIGHT REVIEW PILL IS GONE (this wave, part 2). The Light Table entry point —
-            // the obscured last-shot thumbnail + the photo count + the determinate processing ring — now lives on
-            // the FLOATING TOOL BAR's leading slot as the drill-IN handle (fed by `inHandleState()` below), so
-            // there is exactly ONE entry point and it travels with the bar. The corner overlay (and its
-            // `reviewPill` builder) are removed.
+            // THE STANDALONE BOTTOM-RIGHT REVIEW PILL IS GONE. The Light Table entry point now lives on
+            // RingNavShell's right-edge PeanutHandle (always visible, #329) — NOT on the floating tool bar. The
+            // earlier "drill-IN handle on the bar" was itself removed in #12, so there is exactly ONE entry point
+            // and it lives on the ring's edge. The corner overlay (and its `reviewPill` builder) are removed.
         }
         .overlay(alignment: .bottomTrailing) {
             // The build number moved to Settings > Developer (Carl's request) so it no longer overlaps the
@@ -795,7 +745,9 @@ struct ViewfinderView: View {
                                        // on-glass CTA + the card's Import action) call. Routes a picked batch through the
                                        // model, which resolves context like the camera, recognises + obscures + seals each
                                        // image, and appends it to this open Light Table session.
-                                       onImport: { images, onProgress in await model.importImages(images, onProgress: onProgress) })
+                                       onImport: { images, onProgress, onTick in await model.importImages(images, onProgress: onProgress, onTick: onTick) },
+                                       // MODE B — finish-current-then-stop for the attended import (ADR-0026, item #19).
+                                       onCancelImport: { model.cancelImport() })
                             // Fresh surface identity per open (see `lightTableOpenCount`): forces a brand-new
                             // `LightTableView` with `activated == false` every reopen, so `onAppear` →
                             // `playActivation()` re-warms it instead of the view coming back powered-down.
@@ -990,11 +942,10 @@ struct ViewfinderView: View {
                         onRestChanged: { settings.setPillRest($2, for: $0, orientation: $1) },
                         // The card's Mic tile glyph (and the pill chevron) counter-rotate by this so they stay
                         // upright in landscape, matching the flip / shutter glyphs and the status HUD.
-                        glyphRotation: model.glyphRotation,
-                        // THE DRILL-IN HANDLE (part 2) — the Light Table entry + photo count + processing ring,
-                        // moved off the old bottom-right corner reviewPill onto the bar's leading slot. It paints
-                        // only when there is something to review; tapping it opens the Light Table.
-                        inHandle: inHandleState()
+                        glyphRotation: model.glyphRotation
+                        // THE DRILL-IN HANDLE was REMOVED (#12) — the Light Table entry + photo count now live
+                        // solely on RingNavShell's right-edge PeanutHandle (always visible, #329), so there is one
+                        // discoverable entry point on the ring rather than a duplicate on the floating bar.
                     )
                     // The named space rides the pill (which fills the full-screen GeometryReader), so the bar's
                     // position and its drag share ONE physical-screen-aligned origin — no jump on drag-start.

@@ -65,7 +65,7 @@ struct ProvenanceReportView: View {
                     LabeledContent("Stamped", value: "\(aggregate.stamped) of \(aggregate.total)")
                     LabeledContent("Kept", value: "\(aggregate.totalKept)")
                     LabeledContent("Obscured", value: "\(aggregate.totalObscured)")
-                    LabeledContent("By mode", value: "\(aggregate.captureCount) capture · \(aggregate.importCount) import")
+                    LabeledContent("By mode", value: "\(aggregate.captureCount) photographed · \(aggregate.importCount) import")
                     LabeledContent("Distinct Clicks", value: "\(aggregate.distinctClicks.count)")
                     if let e = aggregate.earliest, let l = aggregate.latest {
                         LabeledContent("Span", value: "\(e.formatted()) – \(l.formatted())")
@@ -76,7 +76,7 @@ struct ProvenanceReportView: View {
                     ForEach(Array(stamps.enumerated()), id: \.offset) { _, stamp in
                         if let stamp {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(stamp.mode == .capture ? "Capture" : "Import").font(.headline)
+                                Text(stamp.mode == .capture ? "Photographed" : "Import").font(.headline)
                                 Text("Kept \(stamp.kept) · Obscured \(stamp.obscured)")
                                 Text(stamp.clickIDs.map(clickName).joined(separator: ", "))
                                     .font(.footnote).foregroundStyle(.secondary)

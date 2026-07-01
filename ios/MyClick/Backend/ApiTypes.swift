@@ -300,6 +300,73 @@ struct AcceptCaptureParams: Encodable, Sendable {
     }
 }
 
+// MARK: - Photographer role request-and-approve (migration 0058 / ADR-0025)
+
+/// Where a member sits in the photographer request-and-approve cycle (`membership.capture_request_state`,
+/// migration 0058 / ADR-0025). The photographer role is request-and-approve, never auto-granted on
+/// admission: a member asks (`requested`), an admin grants (`approved`) or turns it down (`declined`).
+/// Distinct from `canCapture` — `canCapture` is the granted role; this is where the *request* stands.
+/// Decoded LENIENTLY (`.none` for an unknown/absent value) so a pre-migration response (column absent)
+/// and any future state both decode without throwing, mirroring `ReceiveScope`'s tolerant handling.
+enum CaptureRequestState: String, Codable, Hashable, Sendable {
+    /// No outstanding request — the default for every membership.
+    case none
+    /// The member asked to be a photographer; awaiting an admin's decision.
+    case requested
+    /// An admin approved; `canCapture` is now true.
+    case approved
+    /// An admin turned the request down; the member may request again.
+    case declined
+}
+
+/// `request_capture(p_click_id)` — the MEMBER asks to become a photographer (migration 0058
+/// / ADR-0025). Self-scoped server-side (the caller is the subject); does NOT flip `can_capture` — only
+/// an admin's approval does.
+struct RequestCaptureParams: Encodable, Sendable {
+    var clickID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+    }
+}
+
+/// `approve_capture(p_click_id, p_account_id)` — an ADMIN grants the photographer role to a
+/// member who requested it (migration 0058 / ADR-0025). Admin-gated; flips `can_capture = true`. Also
+/// the shape of `decline_capture` (admin turns the request down without granting).
+struct CaptureDecisionParams: Encodable, Sendable {
+    var clickID: UUID
+    var accountID: UUID
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+        case accountID = "p_account_id"
+    }
+}
+
+/// One row of `list_pending_capture_requests(click_id)` (migration 0058 / ADR-0025) — an ACTIVE
+/// member of a Click with an OUTSTANDING photographer request, for the admin's approve/decline queue.
+/// Admin-gated server-side: a non-admin caller gets an empty result. The member name is BASE64
+/// CIPHERTEXT (sealed under the Click group key, migration 0027); the admin co-member decrypts it
+/// on-device. A `nil` ciphertext (name not set) drives the id-stub placeholder fallback. `Identifiable`
+/// via `accountID` so a row drops straight into a `ForEach`.
+struct CaptureRequestRow: Decodable, Sendable, Identifiable, Equatable {
+    /// The member asking to be a photographer (the approve/decline target).
+    let accountID: UUID
+    /// The member's display name as BASE64 CIPHERTEXT (sealed under the Click group key, migration
+    /// 0027), or `nil` if not set. A co-member (the admin) decrypts it client-side with the held key.
+    let memberNameCiphertextBase64: String?
+    /// Monotonic stamp bumped on each `set_member_name` write — lets a reader prefer the newest re-seal.
+    let memberNameVersion: Int?
+
+    var id: UUID { accountID }
+
+    enum CodingKeys: String, CodingKey {
+        case accountID = "account_id"
+        case memberNameCiphertextBase64 = "member_name_ciphertext"
+        case memberNameVersion = "member_name_version"
+    }
+}
+
 // MARK: - Server-blind account display names (migration 0027)
 
 /// `set_my_display_name(p_name_ciphertext_b64)` — the SELF name (sealed under the account vault key,
@@ -363,6 +430,13 @@ struct ClickMemberRow: Decodable, Sendable, Identifiable, Equatable {
     /// shape. The default `= .off` here also defaults the synthesized memberwise init's parameter, so the
     /// existing fakes/rigs/test helpers that predate it keep compiling.
     var receiveScope: ReceiveScope = .off
+    /// Where this member sits in the photographer request-and-approve cycle (`capture_request_state`,
+    /// migration 0058 / ADR-0025): `none` / `requested` / `approved` / `declined`. DECODE-OPTIONAL with a
+    /// `.none` default — the column is ABSENT from `list_click_members()` until 0058 lands, so the deployed
+    /// app must keep decoding the pre-migration shape; the default also defaults the synthesized memberwise
+    /// init's parameter so existing fakes/rigs/test helpers keep compiling. Distinct from `canCapture`:
+    /// `canCapture` is the granted role, this is where the member's *request* for it stands.
+    var captureRequestState: CaptureRequestState = .none
 
     var id: UUID { accountID }
 
@@ -373,6 +447,7 @@ struct ClickMemberRow: Decodable, Sendable, Identifiable, Equatable {
         case memberNameCiphertextBase64 = "member_name_ciphertext"
         case memberNameVersion = "member_name_version"
         case receiveScope = "receive_scope"
+        case captureRequestState = "capture_request_state"
     }
 }
 
@@ -389,6 +464,9 @@ extension ClickMemberRow {
         self.memberNameCiphertextBase64 = try c.decodeIfPresent(String.self, forKey: .memberNameCiphertextBase64)
         self.memberNameVersion = try c.decodeIfPresent(Int.self, forKey: .memberNameVersion)
         self.receiveScope = try c.decodeIfPresent(ReceiveScope.self, forKey: .receiveScope) ?? .off
+        // capture_request_state is absent until migration 0058 lands; decode-optional with `.none` so
+        // BOTH the pre-migration response (column absent) and the post-migration response decode cleanly.
+        self.captureRequestState = try c.decodeIfPresent(CaptureRequestState.self, forKey: .captureRequestState) ?? .none
     }
 }
 
@@ -398,7 +476,7 @@ extension ClickMemberRow {
 /// CodingKeys map to the BARE column names the RPC emits (no `p_` prefix), like the other
 /// row types. `member_count` is a count only; a *named* roster is deferred (account-identity
 /// gap, recorded for Carl). `Identifiable` via `clickID` so it drops straight into a `ForEach`.
-struct MyClickRow: Decodable, Sendable, Identifiable {
+struct MyClickRow: Decodable, Sendable, Identifiable, Equatable {
     let clickID: UUID
     /// The Click name as BASE64 CIPHERTEXT (sealed under the Click's group key, migration 0023), or
     /// `nil` for an unconverted legacy Click. A member decrypts it on-device with the held group key;
@@ -430,6 +508,19 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
     /// DECODE-OPTIONAL with a `30` default for the same forward/backward-compatibility reason as
     /// `streamingEnabled` — absent pre-0052, populated after.
     let streamTtlDays: Int
+    /// M (ADR-0027 #2, migration 0059): how many people this Click recognises IN TOTAL — the count of
+    /// DISTINCT approved opt-in persons (the recognised-people roster's length). is_member-GATED on the
+    /// server, so it is `nil` when the caller is NOT an active member (a pending join): "M unavailable",
+    /// and the card shows N only. A plain server-blind integer (no name, no decrypt). DECODE-OPTIONAL
+    /// (`decodeIfPresent`): absent from `list_my_clicks()` until 0059 lands, so the pre-migration shape
+    /// still decodes (reading `nil` — the same as the non-member case, which the card already handles).
+    let recognisedTotal: Int?
+    /// N (ADR-0027 #2, migration 0059): how many of the recognised people in this Click are the CALLER'S
+    /// OWN — the count of DISTINCT approved opt-in persons the caller guards (guardianship, auth.uid()).
+    /// Guardianship-gated by construction, so always safe to return (even to a non-member guardian). A
+    /// plain server-blind integer. DECODE-OPTIONAL with a `0` default for the same forward/backward-compat
+    /// reason as `recognisedTotal` — absent pre-0059, populated after.
+    let myRecognised: Int
 
     var id: UUID { clickID }
 
@@ -448,7 +539,9 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
          state: MembershipState,
          memberCount: Int,
          streamingEnabled: Bool = false,
-         streamTtlDays: Int = 30) {
+         streamTtlDays: Int = 30,
+         recognisedTotal: Int? = nil,
+         myRecognised: Int = 0) {
         self.clickID = clickID
         self.nameCiphertextBase64 = nameCiphertextBase64
         self.nameNeedsBackfill = nameNeedsBackfill
@@ -460,6 +553,8 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
         self.memberCount = memberCount
         self.streamingEnabled = streamingEnabled
         self.streamTtlDays = streamTtlDays
+        self.recognisedTotal = recognisedTotal
+        self.myRecognised = myRecognised
     }
 
     enum CodingKeys: String, CodingKey {
@@ -474,6 +569,8 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
         case memberCount = "member_count"
         case streamingEnabled = "streaming_enabled"
         case streamTtlDays = "stream_ttl_days"
+        case recognisedTotal = "recognised_total"
+        case myRecognised = "my_recognised"
     }
 
     /// Custom wire decode. The required columns decode strictly; the migration-0052 streaming columns
@@ -493,6 +590,11 @@ struct MyClickRow: Decodable, Sendable, Identifiable {
         self.memberCount = try c.decode(Int.self, forKey: .memberCount)
         self.streamingEnabled = try c.decodeIfPresent(Bool.self, forKey: .streamingEnabled) ?? false
         self.streamTtlDays = try c.decodeIfPresent(Int.self, forKey: .streamTtlDays) ?? 30
+        // M is decode-OPTIONAL and stays nil for both the pre-0059 shape (column absent) AND the
+        // non-member case (server returns SQL NULL) — the card treats both as "M unavailable, show N
+        // only", so the two collapse to one branch. N decode-optional with a 0 default (absent pre-0059).
+        self.recognisedTotal = try c.decodeIfPresent(Int.self, forKey: .recognisedTotal)
+        self.myRecognised = try c.decodeIfPresent(Int.self, forKey: .myRecognised) ?? 0
     }
 }
 

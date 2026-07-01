@@ -125,7 +125,7 @@ struct ClicksListView: View {
                 // Surface a load error here as a non-blocking secondary line (fail loud, don't blank).
                 if let errorMessage = model.errorMessage {
                     Text(errorMessage)
-                        .font(.caption).foregroundStyle(.secondary)
+                        .onFrostedBackdrop()
                 }
             }
             .cardSurface()
@@ -142,9 +142,10 @@ struct ClicksListView: View {
                     }
                 } header: {
                     Text("Awaiting approval")
+                        .onFrostedBackdrop(.header)
                 } footer: {
                     Text("You've asked to join these. We'll open them once an admin lets you in.")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .onFrostedBackdrop()
                 }
                 .cardSurface()
             }

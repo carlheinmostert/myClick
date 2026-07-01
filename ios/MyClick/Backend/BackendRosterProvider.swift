@@ -403,6 +403,69 @@ struct BackendRosterProvider {
         var id: UUID { clickID }
     }
 
+    /// WHERE a Click sits relative to the device right now — the placement signal behind the My Clicks
+    /// hub's "Here" vs "Elsewhere" sections (item #3). Computed on-device from the SAME premises rows +
+    /// location fix the recognition union scopes against, so the hub and the camera never disagree about
+    /// which Clicks are live here. `here` means the Click is geo-eligible at this place now (or is
+    /// unrestricted/always-on); everything else is `elsewhere`-ish (placed but dormant) or a distinct
+    /// degraded reason. This is the REASON a Click is or isn't contributing — surfaced so the hub's
+    /// dormant rows are never silent ("why isn't this Click recognising here?").
+    enum ClickPlacementReason: Equatable, Sendable {
+        /// Contributing to recognition here right now — geo-eligible AND it decrypted at least one
+        /// person into the live union. The "Here", actively-recognising case.
+        case recognisingHere
+        /// Geo-eligible here (at a premises now, or unrestricted/always-on) but the user has MUTED it
+        /// this session (eye-off) — so its people are blurred by the user's own choice, NOT by place or
+        /// roster. Stays in the "Here" section, shown muted (item #3): mute is a separate axis from geo.
+        case mutedHere
+        /// Geo-eligible here (or unrestricted) but it contributed NOBODY — nobody is opted into its
+        /// recognition roster yet (or, for a non-capturer member, it simply has no roster to contribute).
+        /// Still "Here" by place; the row says "no people yet" rather than implying the wrong place.
+        case hereNoRoster
+        /// Placed, but the device is NOT inside any of its active premises right now — the honest
+        /// "Elsewhere / not here now" case. The row shows the Click's place name so the user knows WHERE
+        /// it would light up.
+        case outOfPremises
+        /// Placed + premises-gated, but no usable location fix this pass (location unavailable, denied,
+        /// or precise location off) — we can't prove we're inside, so fail-closed dormant. Distinct from
+        /// `outOfPremises` ("wrong place") so the hub can say "we can't check your places right now."
+        case locationUnavailable
+        /// The Click has opted-in rows on the wire but this device holds NO group key for it (the
+        /// lost-identity-key orphan, ADR-0019 Option D / #495). Dormant for a crypto reason, not a place
+        /// one — surfaced distinctly so the hub points at the real fix (re-join / re-admit).
+        case orphaned
+    }
+
+    /// One Click's placement for the My Clicks hub (item #3): its reason + the active premises label (the
+    /// "pin") when it is at a place, and whether it is UNRESTRICTED (always-on, "Anywhere" — the warned,
+    /// cautionary case). Computed for every ACTIVE non-family Click the account is in (NOT just capturable
+    /// ones — a non-capturer member still wants to see where a Click applies), de-duplicated by Click id.
+    /// `premisesLabel` is nil for an unrestricted Click (it has no place) or when the read failed. All of
+    /// this is ON-DEVICE correlation over `list_my_premises` rows the client already holds — no new server
+    /// read, no server learning the device's location.
+    struct ClickPlacement: Equatable, Identifiable, Sendable {
+        let clickID: UUID
+        let reason: ClickPlacementReason
+        /// The label of the active premises the device is inside (the "pin" the row shows), or — for an
+        /// out-of-premises/dormant placed Click — a representative place label so the row can say WHERE it
+        /// would light up. Nil for an unrestricted Click (no place) or when the premises read failed.
+        let premisesLabel: String?
+        /// True when the Click has NO premises at all — unrestricted, always-on, applies anywhere (the
+        /// stark-warning case). Drives the hub's cautionary "Anywhere" marker. Mutually exclusive with a
+        /// non-nil `premisesLabel`.
+        let isUnrestricted: Bool
+        var id: UUID { clickID }
+
+        /// True for the placement reasons that belong in the hub's "Here" section: actively recognising,
+        /// muted-but-here, or here-with-no-roster. Everything else is dormant/elsewhere.
+        var isHere: Bool {
+            switch reason {
+            case .recognisingHere, .mutedHere, .hereNoRoster: return true
+            case .outOfPremises, .locationUnavailable, .orphaned: return false
+            }
+        }
+    }
+
     /// Why the roster is what it is — surfaced to the viewfinder so a degraded (everyone-obscured)
     /// state is never silent. `.ready` carries a non-empty recognition roster AND which Clicks
     /// contributed (the chip); every other case is a fail-closed EMPTY roster with a reason for the
@@ -491,9 +554,20 @@ struct BackendRosterProvider {
         /// within a few seconds, instead of staying dark until the user reopens the camera. Defaults `false`.
         let hadDecryptShortfall: Bool
 
+        /// ITEM #3: where each ACTIVE non-family Click sits relative to the device right now — its
+        /// placement reason ("Here" / "Elsewhere" / a degraded cause) + the active premises label + the
+        /// unrestricted ("Anywhere") marker. Drives the My Clicks hub's location-based sections without a
+        /// second round-trip: it is computed from the SAME `list_my_premises` rows + location fix the
+        /// recognition union already scoped against (on-device correlation; the device location never
+        /// leaves the device). Keyed/ordered by `clickID`. Empty on the signed-out / no-Clicks paths and
+        /// whenever the membership read failed (the hub then falls back to its own grouping). On-device
+        /// only; never sent anywhere.
+        let clickPlacements: [ClickPlacement]
+
         init(roster: [EnrolledPerson], outcome: RosterOutcome, locationNeeded: Bool = false,
              undecryptablePersonIDs: Set<UUID> = [], orphanedClickIDs: Set<UUID> = [],
-             familyClickIDs: Set<UUID> = [], hadDecryptShortfall: Bool = false) {
+             familyClickIDs: Set<UUID> = [], hadDecryptShortfall: Bool = false,
+             clickPlacements: [ClickPlacement] = []) {
             self.roster = roster
             self.outcome = outcome
             self.locationNeeded = locationNeeded
@@ -501,6 +575,7 @@ struct BackendRosterProvider {
             self.orphanedClickIDs = orphanedClickIDs
             self.familyClickIDs = familyClickIDs
             self.hadDecryptShortfall = hadDecryptShortfall
+            self.clickPlacements = clickPlacements
         }
 
         /// The canonical fail-closed snapshot: an empty roster (everyone obscured) with a reason. No
@@ -594,12 +669,36 @@ struct BackendRosterProvider {
         let locationNeeded = premisesReadFailed
             || entitled.contains { !(premisesByClick[$0.clickID] ?? []).isEmpty }
 
+        // Fix the coordinate + evaluation instant ONCE so the recognition scope and the hub PLACEMENTS
+        // (item #3) agree on the same fix — a Click "here" for recognition is "Here" in the hub.
+        let coordinate = location.currentCoordinate()
+        let evalNow = now()
+
+        // ITEM #3: a closure that resolves the hub placements over EVERY active non-family Click (not just
+        // capturable ones), given the recognition-side signals known at the call site. Defined once here so
+        // each return point carries placements consistent with what it knows (contributing/orphaned). The
+        // geo half (here/elsewhere + premises label) is pure on-device correlation over `premisesByClick`;
+        // no new server read, and the device location never leaves the device.
+        let activeNonFamily = myClicks.filter { $0.category != .family && $0.state == .active }
+        let placements: (_ contributing: Set<UUID>, _ orphaned: Set<UUID>) -> [ClickPlacement] = {
+            contributing, orphaned in
+            Self.resolvePlacements(
+                activeNonFamily: activeNonFamily,
+                premisesByClick: premisesByClick,
+                premisesReadFailed: premisesReadFailed,
+                coordinate: coordinate,
+                now: evalNow,
+                mutedClickIDs: mutedClickIDs,
+                contributingClickIDs: contributing,
+                orphanedClickIDs: orphaned)
+        }
+
         let resolved = Self.resolveScope(
             entitled: entitled,
             premisesByClick: premisesByClick,
             premisesReadFailed: premisesReadFailed,
-            coordinate: location.currentCoordinate(),
-            now: now())
+            coordinate: coordinate,
+            now: evalNow)
 
         // SESSION-ONLY MUTE (My Clicks hub eye-off): drop every muted Click from the applicable set
         // BEFORE the decrypt/union, so a muted Click contributes no people to the recognition roster —
@@ -627,7 +726,10 @@ struct BackendRosterProvider {
             } else {
                 outcome = .outOfPremises
             }
-            return .empty(outcome, locationNeeded: locationNeeded)
+            // ITEM #3: still carry placements so the hub can group/label even when NOTHING applies here
+            // (every Click dormant/elsewhere). Nothing decrypted, so no contributing/orphaned signal yet.
+            return RosterSnapshot(roster: [], outcome: outcome, locationNeeded: locationNeeded,
+                                  clickPlacements: placements([], []))
         }
 
         // (4) Decrypt + union the applicable Clicks. Each decrypt is fail-closed PER CLICK; the
@@ -685,8 +787,14 @@ struct BackendRosterProvider {
         // `!anyDecryptFailed` branch is `.emptyRoster` (no Click threw — every applicable one was muted/empty),
         // which is NOT a shortfall and must not retry.
         if !anyDecryptSucceeded {
-            return .empty(anyDecryptFailed ? .decryptFailed : .emptyRoster, locationNeeded: locationNeeded,
-                          hadDecryptShortfall: anyDecryptFailed)
+            // ITEM #3: carry placements (nobody contributed; orphaned set is known). Built directly so the
+            // orphaned set + placements ride through (the `.empty(...)` factory carries neither).
+            return RosterSnapshot(roster: [],
+                                  outcome: anyDecryptFailed ? .decryptFailed : .emptyRoster,
+                                  locationNeeded: locationNeeded,
+                                  orphanedClickIDs: orphanedClickIDs,
+                                  hadDecryptShortfall: anyDecryptFailed,
+                                  clickPlacements: placements([], orphanedClickIDs))
         }
 
         // (5) Merge + reconstruct. The merge yields one [personID: [Data]] de-duped by person, plus
@@ -709,7 +817,10 @@ struct BackendRosterProvider {
             // loud D banner fires instead of the silent "no one's in your Clicks yet" being the only
             // signal. Built directly (the `.empty(...)` factory carries no orphan set).
             return RosterSnapshot(roster: [], outcome: .emptyRoster, locationNeeded: locationNeeded,
-                                  orphanedClickIDs: orphanedClickIDs)
+                                  orphanedClickIDs: orphanedClickIDs,
+                                  // ITEM #3: nobody merged ⇒ no contributing Click; carry placements so the
+                                  // hub still groups/labels (each applicable Click reads `.hereNoRoster`).
+                                  clickPlacements: placements([], orphanedClickIDs))
         }
 
         // #473: re-source names from the durable server store BEFORE reading the cache, so a reinstall
@@ -723,7 +834,13 @@ struct BackendRosterProvider {
         }
         // A non-empty merge could still reconstruct to zero usable people if EVERY person's blobs
         // were malformed (a contract violation) — report fail-closed rather than a lying `.ready`.
-        guard !roster.isEmpty else { return .empty(.decryptFailed, locationNeeded: locationNeeded) }
+        guard !roster.isEmpty else {
+            // ITEM #3: carry placements (the decrypt succeeded, so contributing reflects who merged;
+            // orphaned known). Built directly so both ride through the fail-closed return.
+            return RosterSnapshot(roster: [], outcome: .decryptFailed, locationNeeded: locationNeeded,
+                                  orphanedClickIDs: orphanedClickIDs,
+                                  clickPlacements: placements(Set(merged.contributingClickIDs), orphanedClickIDs))
+        }
 
         let contributing = merged.contributingClickIDs.map { clickID in
             ClickRef(clickID: clickID, name: clickNameByID[clickID] ?? Self.neutralChipName)
@@ -739,7 +856,10 @@ struct BackendRosterProvider {
                               undecryptablePersonIDs: undecryptableFinal,
                               orphanedClickIDs: orphanedClickIDs,
                               familyClickIDs: familyClickIDs,
-                              hadDecryptShortfall: anyDecryptFailed)
+                              hadDecryptShortfall: anyDecryptFailed,
+                              // ITEM #3: the placements behind the My Clicks hub's Here/Elsewhere sections,
+                              // refined by who actually contributed + which Clicks are orphaned.
+                              clickPlacements: placements(Set(merged.contributingClickIDs), orphanedClickIDs))
     }
 
     /// The neutral chip label for a Click whose name could not be decrypted (fail-closed on the name,
@@ -806,6 +926,112 @@ struct BackendRosterProvider {
             return PremisesEvaluator.isInScope(coordinate: coordinate, premises: rows, now: now)
         }
         return ScopeResolution(applicable: applicable)
+    }
+
+    /// Compute the per-Click PLACEMENT for the My Clicks hub (item #3) — PURE, fully unit-testable, the
+    /// same on-device geo correlation the recognition union runs, projected onto EVERY active non-family
+    /// Click (not just the capturable ones a non-capturer member is still shown where their Clicks apply).
+    ///
+    /// For each active non-family Click:
+    ///   * UNRESTRICTED (no premises rows) ⇒ always "Here" by place ("Anywhere", the warned case). Then
+    ///     refine by mute / contribution / orphan below.
+    ///   * PLACED, read FAILED ⇒ `locationUnavailable` (we can't check the places this pass), no label.
+    ///   * PLACED, inside an active polygon now ⇒ "Here" by place (label = the matched premises). Refine.
+    ///   * PLACED, NOT inside (or no fix) ⇒ `outOfPremises` (a fix existed but we're outside) vs
+    ///     `locationUnavailable` (no fix at all), with a representative place label so the row says WHERE.
+    ///
+    /// The "Here"-by-place cases are then refined by the recognition-side signals:
+    ///   * id in `orphanedClickIDs` ⇒ `.orphaned` (rows on the wire, no held key — a crypto cause);
+    ///   * id in `mutedClickIDs`    ⇒ `.mutedHere` (the user's eye-off choice; stays Here, shown muted);
+    ///   * id in `contributingClickIDs` ⇒ `.recognisingHere` (it put at least one person in the union);
+    ///   * otherwise                ⇒ `.hereNoRoster` (geo-eligible but nobody opted in / no roster held).
+    /// An out-of-place Click that is muted is still reported `outOfPremises` (place dominates — muting an
+    /// elsewhere Click changes nothing the user can see here).
+    static func resolvePlacements(activeNonFamily: [MyClickRow],
+                                  premisesByClick: [UUID: [PremisesRow]],
+                                  premisesReadFailed: Bool,
+                                  coordinate: GeoCoordinate?,
+                                  now: Date,
+                                  mutedClickIDs: Set<UUID>,
+                                  contributingClickIDs: Set<UUID>,
+                                  orphanedClickIDs: Set<UUID>) -> [ClickPlacement] {
+        activeNonFamily.map { click in
+            let rows = premisesByClick[click.clickID] ?? []
+            let isUnrestricted = rows.isEmpty && !premisesReadFailed
+
+            // 1) PLACEMENT BY GEO — is this Click "here" by place right now, and what label does the row show?
+            let hereByPlace: Bool
+            let label: String?
+            if premisesReadFailed {
+                // Can't prove any Click's scope this pass — placed Clicks are dormant, unrestricted ones
+                // can't be distinguished from placed (an empty map reads as "unrestricted"), so treat ALL
+                // as location-unavailable dormant. No label (the read that carries labels failed).
+                hereByPlace = false
+                label = nil
+            } else if rows.isEmpty {
+                // Unrestricted, always-on ⇒ here by place. No premises label (the "Anywhere" marker stands).
+                hereByPlace = true
+                label = nil
+            } else if let coordinate,
+                      let match = activePremisesLabel(coordinate: coordinate, premises: rows, now: now) {
+                // Inside an active polygon now ⇒ here; the matched premises label is the pin.
+                hereByPlace = true
+                label = match
+            } else {
+                // Placed but not inside (or no fix) ⇒ dormant. Show a representative place label so the row
+                // can say WHERE it would light up (the first active/permanent premises, else the first row).
+                hereByPlace = false
+                label = representativePremisesLabel(premises: rows, now: now)
+            }
+
+            // 2) REASON — refine the here-by-place cases by the recognition-side signals; classify the
+            //    dormant cases as out-of-premises vs location-unavailable.
+            let reason: ClickPlacementReason
+            if hereByPlace {
+                if orphanedClickIDs.contains(click.clickID) {
+                    reason = .orphaned
+                } else if mutedClickIDs.contains(click.clickID) {
+                    reason = .mutedHere
+                } else if contributingClickIDs.contains(click.clickID) {
+                    reason = .recognisingHere
+                } else {
+                    reason = .hereNoRoster
+                }
+            } else if premisesReadFailed || coordinate == nil {
+                // No fix (or the read failed) ⇒ we can't check the places ⇒ location-unavailable.
+                reason = .locationUnavailable
+            } else {
+                // A fix existed and we're simply outside the fence ⇒ the honest "wrong place" state.
+                reason = .outOfPremises
+            }
+
+            return ClickPlacement(clickID: click.clickID, reason: reason,
+                                  premisesLabel: label, isUnrestricted: isUnrestricted)
+        }
+    }
+
+    /// The label of the FIRST active polygon the coordinate is inside (event-window honoured), or nil if
+    /// inside none — the "pin" for a Click that is here by place. Pure; mirrors `PremisesEvaluator`'s
+    /// per-row active + inside test, but returns the matched row's label rather than a bare bool.
+    static func activePremisesLabel(coordinate: GeoCoordinate, premises: [PremisesRow], now: Date) -> String? {
+        for row in premises {
+            if row.kind == .event, !PremisesEvaluator.isEventActive(row, now: now) { continue }
+            if PremisesEvaluator.isInside(coordinate: coordinate, polygon: row.polygon) {
+                let trimmed = row.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+        }
+        return nil
+    }
+
+    /// A representative place label for a PLACED-but-dormant Click, so the hub row can name WHERE it would
+    /// light up: prefer the first ACTIVE premises (a permanent one, or an event inside its window now),
+    /// else the first premises row's label. Pure; nil when no row carries a usable label.
+    static func representativePremisesLabel(premises: [PremisesRow], now: Date) -> String? {
+        let active = premises.first { $0.kind == .permanent || PremisesEvaluator.isEventActive($0, now: now) }
+        let chosen = active ?? premises.first
+        let trimmed = chosen?.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (trimmed?.isEmpty == false) ? trimmed : nil
     }
 
     /// A neutral placeholder name for a person the decrypted roster names by id but the local roster

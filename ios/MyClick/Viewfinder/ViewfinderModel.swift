@@ -131,8 +131,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// frame is still on the table, hanging on the drying line, until Develop prints it).
     ///
     /// @MainActor: reads the @MainActor-isolated `LightTableSession.onTableCount` and the @Published
-    /// `processingCount`. The only reader is the SwiftUI viewfinder pill (`reviewCount`), which is on the
-    /// main actor, so the isolation costs nothing at the call site.
+    /// `processingCount`. The readers are on the main actor — the Light Table's own `/ total` and RingNavShell's
+    /// right-edge PeanutHandle count (#12, which replaced the old viewfinder drill-IN handle badge) — so the
+    /// isolation costs nothing at the call site.
     @MainActor var onTableCount: Int { (lightTable?.onTableCount ?? 0) + processingCount }
     /// The burst-memory backpressure gate (rapid-fire capture crash fix). Bounds how many captures may hold
     /// a full-res un-obscured original in the ACTIVE heavy pipeline (detect -> segment -> composite) at once.
@@ -266,6 +267,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// The chip REPORTS this set ("whose people will this camera recognise here?") — it never switches
     /// anything, because in the automatic-union model there is nothing to switch.
     @Published private(set) var contributingClicks: [BackendRosterProvider.ClickRef] = []
+
+    /// ITEM #3: where each active non-family Click sits relative to the device right now — the placement
+    /// (Here / Elsewhere / a degraded reason) + the active premises label + the unrestricted ("Anywhere")
+    /// marker that drives the My Clicks hub's LOCATION-BASED sections. Derived on every `refreshRoster()`
+    /// from the snapshot's `clickPlacements` (computed on-device from the SAME premises rows + location fix
+    /// recognition scoped against, so the hub and the camera never disagree about which Clicks are live
+    /// here). Empty on the signed-out / no-Clicks / membership-read-failed paths, where the hub falls back
+    /// to its own grouping. The hub reads this LIVE (by Click id) to place + label each row.
+    @Published private(set) var clickPlacements: [BackendRosterProvider.ClickPlacement] = []
 
     /// #480 (corrected, build 892): the entitled Clicks that are the FAMILY Click (`category == .family`).
     /// The Publish band rack hides ONLY the family Click — the SAME signal the Clicks list uses to hide My
@@ -540,6 +550,16 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Jetsam kill. DEBUG-only; surfaced read-only in Settings > Developer. Idempotent `start()`.
         MemoryWatchdog.shared.start()
         #endif
+    }
+
+    /// The on-disk directory backing the encrypted pocket (`.../pocket`). Surfaced so a co-located marker — the
+    /// Mode B import resume checkpoint (ADR-0026) — can live beside the pocket it tracks. A nil only if
+    /// Application Support can't be resolved (never, in practice).
+    private static func pocketDirectory() -> URL? {
+        guard let base = try? FileManager.default.url(for: .applicationSupportDirectory,
+                                                      in: .userDomainMask,
+                                                      appropriateFor: nil, create: true) else { return nil }
+        return base.appendingPathComponent("pocket", isDirectory: true)
     }
 
     /// Build the encrypted pocket store under Application Support (`.../pocket`), keyed by the
@@ -828,6 +848,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // stays the thin banner. The two never disagree — both derive from the SAME outcome.
             self.rosterOutcome = snapshot.outcome
             self.contributingClicks = contributing
+            // ITEM #3: publish the per-Click placements (Here / Elsewhere + premises label + Anywhere
+            // marker) so the My Clicks hub groups + labels its rows. Recomputed on every refresh from the
+            // same fix recognition scoped against, so the hub and the camera agree on which Clicks are here.
+            self.clickPlacements = snapshot.clickPlacements
             // #480 (corrected, build 892): publish the family-Click set so the Publish bands hide ONLY the
             // family Click. Mirrors the contributing set's freshness — recomputed on every roster refresh.
             self.familyClickIDs = snapshot.familyClickIDs
@@ -1499,7 +1523,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
     }
 
     // MARK: Mode B — import processing (school photo batches)
-    //
+
+    /// The in-flight import's cancellable task (ADR-0026, item #19). The attended foreground batch runs inside
+    /// this task so `cancelImport()` can request finish-current-then-stop, and the importer's own
+    /// `Task.isCancelled` checks observe it. nil when no import is running.
+    private var importTask: Task<ModeBImporter.Result, Never>?
+
+    /// Request the in-flight import stop (ADR-0026): finish-current-then-stop. The importer seals the photo it is
+    /// mid-way through, then bails between images; everything already sealed STAYS (non-destructive). A no-op when
+    /// nothing is importing. The awaiting caller receives a `.cancelled(count:failed:)` result.
+    @MainActor
+    func cancelImport() { importTask?.cancel() }
+
     /// Compose and run the Mode B importer on a picked batch (spec §6). This is the production assembly
     /// point: it wires the SAME collaborators the camera uses — the backend roster resolver (so import
     /// resolves its recognition context identically to a shutter press), the segmentation obscurer, the
@@ -1508,25 +1543,66 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// `buildPipelines` uses for the shutter path — NOT the fast single-pass live `FrameProcessor`),
     /// obscured, sealed into the pocket, and appended to the open Light Table via `appendPersisted`.
     ///
+    /// ATTENDED FOREGROUND BATCH (ADR-0026, item #19): the user watches the Light Table fill, so this owns the
+    /// run-lifetime concerns the camera path doesn't need:
+    ///   - KEEP-AWAKE: `isIdleTimerDisabled` is set for the run and ALWAYS cleared in a `defer`, so a long school
+    ///     batch doesn't dim/lock the screen mid-import, and a thrown/cancelled run never leaves the timer wedged.
+    ///   - DEFINED BACKGROUNDING: the run is wrapped in a `beginBackgroundTask`/`endBackgroundTask` assertion
+    ///     (ALSO ended in the `defer`) so a brief app-switch doesn't suspend the batch the instant it backgrounds;
+    ///     the importer stamps a done-count checkpoint each image, so a forced suspend resumes from the pocket
+    ///     journal (the sealed prints are already on disk) rather than re-importing.
+    ///   - CANCELLABLE: the importer body runs inside `importTask`, which `cancelImport()` cancels.
+    ///
     /// Fail-closed on readiness: if the pocket / Light Table aren't open (no Keychain key, etc.) we
     /// return `.blocked` with a plain reason rather than silently dropping the batch.
     @MainActor
-    func importImages(_ images: [CGImage],
-                      onProgress: @escaping @MainActor (_ done: Int, _ total: Int) -> Void = { _, _ in }) async -> ModeBImporter.Result {
+    func importImages(_ batch: ModeBImportBatch,
+                      onProgress: @escaping @MainActor (_ done: Int, _ total: Int) -> Void = { _, _ in },
+                      onTick: @escaping @MainActor (_ tick: ModeBImporter.ProgressTick) -> Void = { _ in }) async -> ModeBImporter.Result {
         guard let store = pocketStore, let session = lightTable else {
             return .blocked(reason: "The Light Table isn't ready yet.")
+        }
+        // IMPORT GUARD (review): one import at a time. A second tap while a batch is in flight must not orphan
+        // the first run's cancel handle (which would leave `cancelImport()` unable to stop the original task and
+        // the keep-awake/background assertions wedged). If an import is already running, refuse the new one with
+        // a plain reason rather than starting a second, racing run.
+        guard importTask == nil else {
+            return .blocked(reason: "An import is already running. Let it finish or stop it first.")
         }
         // Still-fidelity recogniser built at the current threshold + small-face floor, exactly as the
         // shutter path's `CapturePipeline` composes its `CaptureProcessor` (see `buildPipelines`).
         let recognizer = CaptureProcessor(
             detector: TiledFaceDetector(minFaceRatioInTile: Self.currentMinFaceRatio()),
             pipeline: DefaultRecognitionPipeline(threshold: Self.currentThreshold()))
+        // Resume hint co-located with the pocket (ADR-0026): the importer stamps how far the batch got so a
+        // forced suspend can tell an interrupted batch from no import. nil only if Application Support can't
+        // resolve (never, in practice) — the importer then just runs without the hint.
+        let checkpoint = Self.pocketDirectory().map(ImportCheckpointStore.init(directory:))
         let importer = ModeBImporter(context: BackendModeBContextProvider(provider: backendRoster),
                                      recognizer: recognizer,
                                      obscurer: captureObscurer,
                                      store: store,
-                                     session: session)
-        let result = await importer.importImages(images, onProgress: onProgress)
+                                     session: session,
+                                     checkpoint: checkpoint)
+        // KEEP-AWAKE for the run; ALWAYS cleared in the defer (a normal finish, a cancel, OR a throw).
+        UIApplication.shared.isIdleTimerDisabled = true
+        // DEFINED BACKGROUNDING: hold a background-task assertion so a brief app-switch doesn't suspend the batch
+        // the moment it backgrounds; the expiration handler ends it (the OS reclaims time) and the importer's
+        // checkpoint lets the next launch resume from the pocket. Always ended in the defer.
+        var bgTask: UIBackgroundTaskIdentifier = .invalid
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "ModeBImport") { [weak self] in
+            self?.cancelImport()                                   // out of background time — stop cleanly
+            if bgTask != .invalid { UIApplication.shared.endBackgroundTask(bgTask); bgTask = .invalid }
+        }
+        defer {
+            UIApplication.shared.isIdleTimerDisabled = false
+            if bgTask != .invalid { UIApplication.shared.endBackgroundTask(bgTask); bgTask = .invalid }
+            importTask = nil
+        }
+        // Run the batch inside a cancellable task so `cancelImport()` reaches the importer's `Task.isCancelled`.
+        let task = Task { await importer.importImages(batch, onProgress: onProgress, onTick: onTick) }
+        importTask = task
+        let result = await task.value
         // Reflect the LAST photo INTRODUCED onto the table on the viewfinder's Light Table icon (#329): a Mode B
         // import "introduces" photos exactly as a capture does, so update `lastThumbnail` from the last
         // successfully sealed render. It is the SAME obscured render written to the pocket — never the raw

@@ -186,8 +186,49 @@ final class ApiClient {
 
     /// Accept the photographer role for oneself. Flips `can_capture` on only if the
     /// caller holds an applicable licence (the capture-licence rule). The accept half.
+    ///
+    /// NOTE: `propose_capture` / `accept_capture` are the PARKED billing overlay (migration 0007 /
+    /// ADR-0012) — left in place untouched. The way the photographer role is actually granted in the
+    /// beta is the request-and-approve flow below (migration 0058 / ADR-0025), which is decoupled from
+    /// billing and does not consult the licence gate.
     func acceptCapture(clickID: UUID) async throws {
         try await callVoid("accept_capture", params: AcceptCaptureParams(clickID: clickID))
+    }
+
+    // MARK: - Photographer role request-and-approve (migration 0058 / ADR-0025)
+
+    /// The MEMBER asks to become a photographer in a Click. Self-scoped + member-gated server-side;
+    /// stamps `capture_request_state = requested`. Does NOT flip `can_capture` — only an admin's
+    /// approval does. Idempotent (a no-op while already requested/approved; a declined member may
+    /// re-request). Decoupled from billing (does not consult the licence gate).
+    func requestCapture(clickID: UUID) async throws {
+        try await callVoid("request_capture", params: RequestCaptureParams(clickID: clickID))
+    }
+
+    /// An ADMIN grants the photographer role to a member who requested it. Admin-gated; flips
+    /// `can_capture = true` and stamps `approved`, but ONLY on an outstanding `requested` (never
+    /// conjures the role onto a member who didn't ask). Idempotent no-op otherwise.
+    func approveCapture(clickID: UUID, accountID: UUID) async throws {
+        try await callVoid(
+            "approve_capture",
+            params: CaptureDecisionParams(clickID: clickID, accountID: accountID))
+    }
+
+    /// An ADMIN turns a photographer request down. Admin-gated; stamps `declined` WITHOUT granting
+    /// `can_capture` (and without revoking an existing grant). The member may request again later.
+    /// Idempotent no-op when there's no outstanding request.
+    func declineCapture(clickID: UUID, accountID: UUID) async throws {
+        try await callVoid(
+            "decline_capture",
+            params: CaptureDecisionParams(clickID: clickID, accountID: accountID))
+    }
+
+    /// List the members with an OUTSTANDING photographer request for the admin's approve/decline queue.
+    /// Admin-gated *inside the query* — a non-admin caller gets an empty result (the queue is invisible
+    /// to non-admins), not an error. Each row carries the member name as BASE64 CIPHERTEXT (sealed under
+    /// the group key); the admin co-member decrypts it on-device. A table-returning RPC.
+    func listPendingCaptureRequests(clickID: UUID) async throws -> [CaptureRequestRow] {
+        try await callTable("list_pending_capture_requests", params: FetchClickParams(clickID: clickID))
     }
 
     // MARK: - Family 3 reads + invite lifecycle (migration 0016)

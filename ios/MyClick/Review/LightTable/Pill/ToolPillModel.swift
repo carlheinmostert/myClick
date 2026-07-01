@@ -10,6 +10,7 @@
 // closures (`isOn`, `activate`) that read/mutate the real session truth LIVE — the pill never caches a bool.
 
 import CoreGraphics
+import Foundation
 
 /// Which surface a pill instance belongs to. Drives BOTH per-surface position persistence (each surface
 /// remembers where its pill rests and which edge it snapped to) and tool registration (which tools the
@@ -29,6 +30,53 @@ enum PillSurface: String, CaseIterable {
     static func lightTable(inspecting: Bool, zoom: CGFloat, fitZoom: CGFloat) -> PillSurface {
         guard inspecting else { return .table }
         return zoom > fitZoom ? .loupeZoomed : .loupeAtFit
+    }
+}
+
+/// THE THREE DISCRETE LOUPE ZOOM LEVELS (#17). The loupe no longer zooms continuously from fit to max — it
+/// SNAPS between exactly three rungs: `fit` (the whole photo, 1x), `medium` (the midpoint), and `max` (pixel
+/// peek). The pinch and the double-tap both resolve to the NEAREST of these three; there is no in-between
+/// resting scale. The loupe DEFAULTS to `.medium` on open (a fresh inspect starts one rung in, not at fit).
+///
+/// THE VIEWFINDER IS NOT A LEVEL. Back-to-camera is the surface tab (the ring), never a zoom-out off the
+/// bottom of this ladder — so this enum spans ONLY the in-loupe photo zoom, and a single-active indicator
+/// reading it lights EXACTLY one of the three (never the multi-fill of the nav-depth breadcrumb).
+///
+/// Pure value type + pure snap math, so the indicator, the loupe gestures, and a test all agree on the three
+/// scales and the nearest-rung rule with no SwiftUI host.
+enum LoupeZoomLevel: Int, CaseIterable {
+    case fit = 0       // the whole photo (1x) — the slide/decision surface
+    case medium = 1    // the midpoint rung — the loupe's default on open
+    case max = 2       // pixel peek (the deepest rung)
+
+    /// The continuous photo-zoom scale this discrete level maps to, given the loupe's own `fitZoom` (1) and
+    /// `maxZoom` (the deepest pinch). `medium` is the GEOMETRIC midpoint between fit and max (a perceptually
+    /// even step on a multiplicative zoom axis), so the three rungs feel evenly spaced rather than bunched.
+    func scale(fitZoom: CGFloat, maxZoom: CGFloat) -> CGFloat {
+        switch self {
+        case .fit:    return fitZoom
+        case .medium: return (fitZoom * maxZoom).squareRoot()   // geometric midpoint
+        case .max:    return maxZoom
+        }
+    }
+
+    /// The discrete level a raw continuous zoom is NEAREST to, measured on the multiplicative (log) axis so a
+    /// pinch that lands halfway between two rungs (perceptually) snaps to the closer one. The pinch tracks
+    /// continuously for feel; on release this picks the rung to settle onto. Degenerate inputs clamp to `fit`.
+    static func nearest(to raw: CGFloat, fitZoom: CGFloat, maxZoom: CGFloat) -> LoupeZoomLevel {
+        guard raw > 0, fitZoom > 0, maxZoom > fitZoom else { return .fit }
+        let logRaw = Foundation.log(raw)
+        return allCases.min(by: { a, b in
+            abs(Foundation.log(a.scale(fitZoom: fitZoom, maxZoom: maxZoom)) - logRaw)
+                < abs(Foundation.log(b.scale(fitZoom: fitZoom, maxZoom: maxZoom)) - logRaw)
+        }) ?? .fit
+    }
+
+    /// The NEXT rung up, wrapping max -> fit. Drives the double-tap cycle (a double-tap steps one rung deeper,
+    /// and from the deepest rung returns to fit), so a double-tap is a discrete three-state cycle, not a
+    /// two-state fit<->zoom flip.
+    var next: LoupeZoomLevel {
+        LoupeZoomLevel(rawValue: rawValue + 1) ?? .fit
     }
 }
 
@@ -267,7 +315,7 @@ struct ToggleSpec: Equatable {
     /// The Light Table "Manual obscure" toggle (default OFF). ON makes a tap-on-photo drop a manual mask.
     static let manualObscure = ToggleSpec(
         id: "manualObscure",
-        name: "Blur",                    // renamed from "Manual obscure" (AH18) — it's the verb, instantly clear
+        name: "Face blur",               // renamed from "Blur" (#20) — pairs with "Face markers" below
         onGlyph: "hand.draw.fill",
         offGlyph: "hand.draw",
         onMeaning: "Tap a photo to place a blur",   // the transient pop-up shown on toggle (AH17)
@@ -278,7 +326,7 @@ struct ToggleSpec: Equatable {
     /// FOOTPRINT), retiring the card's old `viewfinder` glyph so the HUD and the card finally agree (item 8).
     static let markers = ToggleSpec(
         id: "markers",
-        name: "Face Markers",                 // renamed from "Markers" (item G) — these are the recognised-face boxes
+        name: "Face markers",                 // sentence case (#20) — these are the recognised-face boxes
         onGlyph: "rectangle.dashed",          // ON: footprint shown (the "filled"/active variant for this pair)
         offGlyph: "rectangle.slash",          // OFF: footprint hidden
         onMeaning: "Tap a face to fix who it is",   // the transient pop-up shown on toggle (AH17)

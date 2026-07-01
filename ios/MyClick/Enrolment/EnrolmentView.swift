@@ -51,6 +51,14 @@ struct EnrolmentView: View {
     /// `addingNewLook` is true.
     @State private var editedLookName = ""
     @FocusState private var lookNameFocused: Bool
+    /// #5 — focus the PERSON-name field (a new enrolment mints a fresh person). Distinct from
+    /// `lookNameFocused` so the two create paths never share focus state.
+    @FocusState private var personNameFocused: Bool
+    /// #5 — one-shot latches so each create-transition auto-focus + select-all fires EXACTLY once, never on
+    /// a re-render / re-appear. Separate latches for the two mutually-exclusive create paths (the new
+    /// enrolment's person name, and the add-a-look journey's look name) so neither can swallow the other.
+    @State private var didAutoFocusPersonName = false
+    @State private var didAutoFocusLookName = false
 
     /// Whether the "add an eyewear variant" picker is expanded on the review screen (Refs #92). Collapsed by
     /// default so the review screen stays quiet; expands to the quick-picks + custom-name field on tap.
@@ -222,6 +230,11 @@ struct EnrolmentView: View {
                 }
             }
         }
+        // DONE-TO-ROOT (#4): when enrolment is reached as a drill-through inside the Clicks flow (hub → My
+        // Family → enrolment), an express "Done" pops the whole stack back to the hub in one tap — distinct
+        // from the leading "Done" (a one-hop dismiss back to My Family, like the back chevron). Self-hides
+        // where no flow host installed the action (the viewfinder's own People → enrolment push, rigs).
+        .doneToFlowRoot()
         // Camera powers on for PREVIEW ONLY when the screen appears, with an explicit permission check.
         // Biometric processing stays gated behind the Start button (model.start -> isCapturing).
         .task { await model.powerOnCamera() }
@@ -1094,6 +1107,7 @@ struct EnrolmentView: View {
                     .font(.headline)
                     .textFieldStyle(.plain)
                     .fixedSize()
+                    .focused($personNameFocused)
                     .background(nameWidthReader)
                 DashedUnderline().frame(width: nameUnderlineWidth)
             }
@@ -1102,6 +1116,15 @@ struct EnrolmentView: View {
             // Track the live text width as the name is typed; clamp to a small floor so the dash never vanishes.
             nameUnderlineWidth = max(width, 24)
         }
+        // #5 — AUTO-FOCUS ON CREATE. Two mutually-exclusive create paths, each one-shot:
+        //   • ADD-A-LOOK journey — focus + select-all the minted look name ("New look") so the operator
+        //     types straight over it.
+        //   • NEW ENROLMENT — focus + select-all the minted person name ("Member XXXX") for the same reason.
+        // A plain recapture shows a read-only name and gets neither. Never re-fires (separate latches).
+        .autoFocusSelectAllOnCreate(addingNewLook,
+                                    focus: $lookNameFocused, didRun: $didAutoFocusLookName)
+        .autoFocusSelectAllOnCreate(!addingNewLook && !model.isRecapture,
+                                    focus: $personNameFocused, didRun: $didAutoFocusPersonName)
     }
 
     /// A transparent overlay that publishes the rendered name text's width up to `nameField` via `NameWidthKey`,

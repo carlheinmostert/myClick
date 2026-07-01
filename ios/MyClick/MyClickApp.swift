@@ -83,6 +83,21 @@ struct MyClickApp: App {
     var body: some Scene {
         WindowGroup {
             rootView
+                // Root sign-in gate (#14). While auth restores a saved session (calm "Signing you
+                // in" progress) or the user is signed out (active "Sign in" prompt), overlay the
+                // gate OVER the live, fail-closed viewfinder — everyone in view stays blurred
+                // underneath because recognition hasn't loaded its roster yet. The gate dismisses
+                // itself the moment provisioning lands (`session.isGateUp` flips false), so the
+                // main scene is never blocked once we're in. A mid-app sign-in from Settings never
+                // re-raises it (the gate is already dismissed by then). The overlay observes the
+                // live-frame store so its frosted backdrop tracks the camera while it's up.
+                .overlay {
+                    if session.isGateUp {
+                        SignInGateOverlay(session: session, liveFrameStore: viewfinder.liveFrameStore)
+                            .transition(.opacity)
+                    }
+                }
+                .animation(.easeInOut(duration: 0.2), value: session.isGateUp)
                 // Catch the magic-link callback. The OS hands us `myclick://login-callback`
                 // (see AuthService.callbackURL + the CFBundleURLTypes scheme in project.yml)
                 // when the user taps the link from their email. We exchange it for a session
@@ -188,6 +203,14 @@ struct MyClickApp: App {
                         // (switcher.lastError) on a confirmed device/server pubkey divergence.
                         await accountSwitcher.restoreActiveOnLaunch(session: session, viewfinder: viewfinder)
                         #endif
+                        // Root sign-in gate (#14): decide the gate's opening state from the LOCALLY
+                        // stored session BEFORE the provision runs — a saved session shows the calm
+                        // "Signing you in" progress, no saved session shows the active "Sign in"
+                        // prompt. `refreshAndProvision()` then dismisses the gate on success (or
+                        // flips it to the loud tap-to-retry state on a restore failure). This is the
+                        // ONLY place the gate is opened; a later sign-in from Settings (gate already
+                        // dismissed) never re-raises it.
+                        await session.beginLaunchGate()
                         try await session.refreshAndProvision()
                         // Slice 3 refresh trigger (cold-launch sign-in): once the restored session is
                         // provisioned and the crypto is bootstrapped, re-decrypt the backend roster so the
@@ -498,6 +521,24 @@ struct MyClickApp: App {
             // binds to the same store the onOpenURL add-account branch drives. Compiled out of the
             // public build along with the rest of the switcher, so the App Store binary is unaffected.
             .injectDevAccountSwitcher(devAccountSwitcher)
+    }
+
+    /// The root sign-in gate overlay (#14). A thin wrapper that OBSERVES the shared `LiveFrameStore`
+    /// so the gate's frosted viewfinder backdrop repaints as live frames arrive, then renders
+    /// `SignInGateView` for the current `AuthSessionModel.gate`. Kept as its own view (rather than
+    /// inlining in the `.overlay`) so the `@ObservedObject` on the frame store actually drives
+    /// redraws while the gate is up. The live-frame store is injected on the gate's own
+    /// signed-out `SignInView` too, so its card backdrops frost the real feed like every other
+    /// card screen.
+    private struct SignInGateOverlay: View {
+        @ObservedObject var session: AuthSessionModel
+        @ObservedObject var liveFrameStore: LiveFrameStore
+
+        var body: some View {
+            SignInGateView(session: session, liveFrame: liveFrameStore.frame)
+                .liveFrameStore(liveFrameStore)
+                .environmentObject(session)
+        }
     }
 
     /// The shared switcher in a developer build, `nil` otherwise. Read by the gated

@@ -8,9 +8,16 @@ private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     var setAdminResult: Result<Void, Error> = .success(())
     var removeResult: Result<Void, Error> = .success(())
     var setScopeResult: Result<Void, Error> = .success(())
+    var requestRoleResult: Result<Void, Error> = .success(())
+    var approveRoleResult: Result<Void, Error> = .success(())
+    var declineRoleResult: Result<Void, Error> = .success(())
+    var captureRequests: Result<[CaptureRequestRow], Error> = .success([])
     private(set) var setAdminCalls: [(accountID: UUID, isAdmin: Bool)] = []
     private(set) var removed: [UUID] = []
     private(set) var setScopeCalls: [ReceiveScope] = []
+    private(set) var requestedRole: [UUID] = []
+    private(set) var approvedRole: [UUID] = []
+    private(set) var declinedRole: [UUID] = []
     /// Monotonic op log so a test can assert the flip → rotate ORDERING across the two seams.
     private(set) var ops: [String] = []
 
@@ -23,6 +30,18 @@ private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     }
     func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws {
         setScopeCalls.append(scope); try setScopeResult.get()
+    }
+    func requestCapture(clickID: UUID) async throws {
+        requestedRole.append(clickID); try requestRoleResult.get()
+    }
+    func approveCapture(clickID: UUID, accountID: UUID) async throws {
+        approvedRole.append(accountID); try approveRoleResult.get()
+    }
+    func declineCapture(clickID: UUID, accountID: UUID) async throws {
+        declinedRole.append(accountID); try declineRoleResult.get()
+    }
+    func listPendingCaptureRequests(clickID: UUID) async throws -> [CaptureRequestRow] {
+        try captureRequests.get()
     }
     /// Called by the rotator fake so the flip → rotate ordering lands in one shared, ordered log.
     func opsAppendRotate() { ops.append("rotate") }

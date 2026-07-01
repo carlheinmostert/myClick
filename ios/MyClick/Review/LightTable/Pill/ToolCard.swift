@@ -9,8 +9,10 @@
 //   - TOGGLES section at the top: one-tap, instant, reversible controls (mic / manual-obscure / markers),
 //     each a labelled tile whose fill shows on/off.
 //   - A hairline DIVIDER.
-//   - ACTIONS section below: tap-to-ARM, tap-again-to-CONFIRM destructive finalizers (develop-all / delete-all),
-//     each an `ActionTile` running the arm-confirm gate (the retired hold-to-commit UX is gone — see ActionTile).
+//   - ACTIONS section below: the Light Table's finalizers — Shred all (tap-to-ARM, tap-again-to-CONFIRM), Undo,
+//     and Import — each an `ActionTile` running the arm-confirm gate where it applies (the retired hold-to-commit
+//     UX is gone — see ActionTile). Keep all + Develop were removed (#20): there is no bulk-publish card action,
+//     the per-photo downward flick is the deliberate per-print develop gate.
 //   The viewfinder card has NO actions today (toggles-only): its actions section is simply omitted.
 //
 // MONOCHROME (the app UI rule): a single accent (white on dark), no colour-coding. "On" / "armed" reads as a
@@ -22,8 +24,9 @@
 import SwiftUI
 
 struct ToolCard: View {
-    /// The surface this card serves — only used for the card's title copy (the controls themselves come from
-    /// `tools`). Viewfinder reads "Camera tools"; the Light Table reads "Table tools".
+    /// The surface this card serves. The card carries no title and (after #20) no depth header, so this is now
+    /// only retained context — the controls themselves come from `tools`. Kept for symmetry with the pill's
+    /// per-surface wiring and any future surface-specific copy.
     let surface: PillSurface
     /// Every tool the surface vends, in registration order. The card SPLITS them by `kind`: `.toggle`s fill the
     /// top section, `.action`s the bottom. The pill passes the same array it always vended.
@@ -34,10 +37,6 @@ struct ToolCard: View {
     /// Extra bottom inset that lifts the card content up off the pill frame's bottom (AH15) when that frame's
     /// device-true height overhangs the visible area — so the bottom row lands on the visible bottom. 0 normally.
     var bottomInset: CGFloat = 0
-    /// The current drill depth (part 5) — drives the passive "you are here" breadcrumb header at the top of the
-    /// card. A READOUT, not a control: the card mirrors ACTIONS and TOGGLES but NAVIGATION stays bar-only, so the
-    /// header shows where you are (e.g. loupe, fit) without offering a second exit. Derived from the surface.
-    var depth: PillNavDepth { PillNavDepth.from(surface: surface) }
     /// The id of the single currently-armed action (or nil). Owned by the pill (single-arm is enforced there);
     /// the card reads it to render the armed tile and passes taps back up via `onActionTap`.
     let armedActionID: String?
@@ -92,14 +91,10 @@ struct ToolCard: View {
         VStack(spacing: 0) {
             grabHandle
 
-            // THE PASSIVE DEPTH BREADCRUMB HEADER (part 5) — a "you are here" orientation readout at the top of
-            // the card, NOT a duplicated control. The card mirrors the bar's ACTIONS + TOGGLES, but NAVIGATION
-            // stays bar-only (a second exit inside this screen-covering overlay would be a confusing double-exit),
-            // so this header is purely informational: the four-dot depth gauge + the current rung's name. Shown
-            // only on the Light Table (where there is real depth to read); the viewfinder card omits it.
-            if depth != .camera {
-                breadcrumbHeader
-            }
+            // THE PASSIVE DEPTH BREADCRUMB HEADER (the four-dot zoom/depth gauge + the "Table" / "Photo, fit" /
+            // "Photo, zoomed" name) was REMOVED (#20). It was a decorative, non-interactive readout — never a
+            // control, and never the live zoom control — so it earned nothing at the top of the action card. The
+            // loupe itself already shows where you are; the card now opens straight into its tiles.
 
             // No card title (item 6 — Carl: the surface-name label read as inappropriate and earned nothing;
             // the labelled tiles speak for themselves and the divider carries the toggles-vs-actions grouping).
@@ -223,46 +218,10 @@ struct ToolCard: View {
             .accessibilityLabel("Close tools")
     }
 
-    /// THE PASSIVE BREADCRUMB HEADER (part 5) — a four-dot depth gauge + the current rung's plain name, a quiet
-    /// readout at the top of the card. Monochrome (filled dots up to the current depth, dimmed beyond); the dots
-    /// counter-rotate so they read upright in landscape, matching the bar's breadcrumb. NOT tappable — it carries
-    /// no gesture; navigation stays on the bar.
-    private var breadcrumbHeader: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 4) {
-                ForEach(PillNavDepth.allCases, id: \.rawValue) { d in
-                    Circle()
-                        .fill(.white.opacity(d.rawValue <= depth.rawValue ? 0.95 : 0.28))
-                        .frame(width: 5, height: 5)
-                }
-            }
-            .rotationEffect(glyphRotation)
-            Text(depthName)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white.opacity(0.6))
-                .lineLimit(1)
-        }
-        .padding(.bottom, 6)
-        .accessibilityElement()
-        .accessibilityLabel("You are here")
-        .accessibilityValue(depthName)
-    }
-
-    /// The plain-English name of the current drill rung for the header readout (part 5).
-    private var depthName: String {
-        switch depth {
-        case .camera: return "Camera"
-        case .table:  return "Table"
-        case .photo:  return "Photo, fit"
-        case .zoom:   return "Photo, zoomed"
-        }
-    }
-
-    /// The most tiles that fit across one row before wrapping. The Light Table ACTIONS section now vends FOUR
-    /// (Keep / Develop / Shred / Undo, since the gated Develop action joined the set) — four 78pt action tiles +
-    /// spacing + the card's horizontal padding overflow an iPhone portrait width — so a section longer than this
-    /// wraps onto a second centred row rather than running off the edge. Three keeps every row comfortably inside
-    /// the narrowest portrait width; the toggles (three) still sit on one row.
+    /// The most tiles that fit across one row before wrapping. After #20 the Light Table ACTIONS section vends
+    /// THREE (Shred all / Undo / Import — Keep all + Develop were removed), so the actions now sit on a single
+    /// row; a longer section would still wrap rather than run off the edge. Three keeps every row comfortably
+    /// inside the narrowest portrait width; the toggles (three) sit on one row too.
     private static let tilesPerRow = 3
 
     /// One or more horizontal rows of labelled tiles, evenly spread, wrapping at `tilesPerRow`. Generic over the

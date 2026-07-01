@@ -96,8 +96,16 @@ struct LightTableView: View {
     ///
     /// `onProgress(done, total)` fires on the main actor after each image is processed (`done` counts 1...N over
     /// `total`), so the table can show an honest "Importing N of M…" affordance while the heavy recognise+obscure
-    /// work runs off the main thread and the photos trickle in one-by-one.
-    var onImport: (_ images: [CGImage], _ onProgress: @escaping @MainActor (_ done: Int, _ total: Int) -> Void) async -> ModeBImporter.Result = { _, _ in .blocked(reason: "Import isn't available here.") }
+    /// work runs off the main thread and the photos trickle in one-by-one. `onTick(ProgressTick)` is the richer
+    /// per-image signal (ADR-0026): same count plus the cumulative FAILED count (for ERROR cells) and a rolling
+    /// time estimate, which the filling-grid progress surface consumes.
+    var onImport: (_ batch: ModeBImportBatch,
+                   _ onProgress: @escaping @MainActor (_ done: Int, _ total: Int) -> Void,
+                   _ onTick: @escaping @MainActor (_ tick: ModeBImporter.ProgressTick) -> Void) async -> ModeBImporter.Result = { _, _, _ in .blocked(reason: "Import isn't available here.") }
+    /// MODE B — request the in-flight import stop (ADR-0026, item #19): finish-current-then-stop. The host wires
+    /// this to `ViewfinderModel.cancelImport()`; the Cancel control on the progress surface calls it. A no-op for
+    /// non-host callers (previews / rigs).
+    var onCancelImport: () -> Void = {}
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -179,6 +187,11 @@ struct LightTableView: View {
     /// the floating-tool-pill surface can switch between `.loupeAtFit` and `.loupeZoomed` (each with its own
     /// persisted rest). 1 (fit) at rest; only meaningful while `inspecting != nil`.
     @State private var loupeZoom: CGFloat = 1
+    /// The loupe's current DISCRETE zoom LEVEL (#17), mirrored UP from `LightTableInspectEditor` via its
+    /// `loupeLevelBinding`. Drives the bar's SINGLE-ACTIVE three-segment indicator (fit · medium · max) — exactly
+    /// one lit. `.fit` at rest; only meaningful while `inspecting != nil`. Distinct from `loupeZoom` (the
+    /// continuous scale that flips `.loupeAtFit`/`.loupeZoomed`); this names which of the three rungs is active.
+    @State private var loupeLevel: LoupeZoomLevel = .fit
     /// A monotonic COMMAND tick the bar's drill-OUT handle bumps to ask the loupe to animate the photo back to
     /// fit WITHOUT exiting (part 3 — the `.loupeZoomed` single-press route). The loupe observes it via
     /// `zoomToFitTrigger` and runs its existing `animateToFit()` zoom path. A tick (not a bool) so repeated
@@ -218,11 +231,16 @@ struct LightTableView: View {
     /// A blocking reason from the gate (off-premises / no capture Click / signed out / table not ready), shown in
     /// an alert. nil at rest.
     @State private var importBlockedReason: String?
-    /// Live import progress `(done, total)` while a batch is being recognised + obscured off the main thread,
-    /// or nil at rest. Drives the "Importing N of M…" affordance (a spinner + count); set as each image is
-    /// processed and cleared when the import finishes. The photos themselves trickle onto the strip in place
-    /// as they're sealed (the importer appends each one on the main actor), so this is purely the count cue.
-    @State private var importProgress: (done: Int, total: Int)?
+    /// Live import progress while a batch is being recognised + obscured off the main thread, or nil at rest.
+    /// Drives the attended-import progress surface (ADR-0026, item #19): a count, a Cancel control, a rolling
+    /// "about N min left" estimate, and the cumulative FAILED count so failures read as ERROR cells. Set as each
+    /// image is processed and cleared when the import finishes. The photos themselves trickle onto the strip in
+    /// place as they're sealed (the importer appends each one on the main actor) — the grid IS the canonical
+    /// progress; this surface is the count/cancel/ETA chrome over it.
+    @State private var importProgress: ModeBImporter.ProgressTick?
+    /// True once the user has tapped Cancel on an in-flight import (ADR-0026): finish-current-then-stop is in
+    /// motion, so the label switches to "Stopping…" and the Cancel control disables. Cleared when the run ends.
+    @State private var importCancelling = false
 
     /// The two import sources, `Identifiable` so it keys the `.sheet(item:)`.
     private enum ImportSource: String, Identifiable {
@@ -247,7 +265,6 @@ struct LightTableView: View {
     @State private var pageOffset: CGFloat = 0       // paging slide
     @State private var shred: ShredState?            // the cut tear, in flight (hand-driven; release → fly off top)
     @State private var switchingOff = false          // dismiss-without-develop reverse-then-power-off guard (also a pluck flag)
-    @State private var developing = false            // explicit Develop in flight (the OTHER pluck flag; stays on the strip, no dismiss)
 
     /// True only while the FINGER is down on a table drag (set on the first `onChanged` tick, cleared in
     /// `onEnded`). The verdict HINT ("Cut"/"Keep") reads this rather than `drag != 0`, because the committed
@@ -445,11 +462,19 @@ struct LightTableView: View {
     /// indicator + the peg headroom). Matches the line's own bottom padding + thumb half-height so the overlay
     /// launches from where the pegged print actually hangs. Tunable on device.
     private let takeBackLineInset: CGFloat = 66
-    /// INV-6: how far the whole film strip (and, with it, the shred-laser curtain) is lifted up from its
-    /// safe-area-balanced centre, to clear room at the bottom for the streams dock. The strip and the laser
+    /// INV-6 / ADR-0028: how far the whole film strip (and, with it, the shred-laser curtain) is lifted up from
+    /// its safe-area-balanced centre, to clear room at the bottom for the streams dock. The strip and the laser
     /// curtain share this lift (both derive from the same centred frame), so the cut geometry stays
-    /// self-consistent. First-pass — Carl tunes it on device.
-    private static let stripLiftForStreams: CGFloat = 70
+    /// self-consistent.
+    ///
+    /// ADR-0028 — TRIMMED FROM 70 → 40. The streams dock is now far more compact (ONE consolidated streaming
+    /// line + ONE scrollable chip row + the header, ~130pt) than the old stack of N per-stream lanes, so the
+    /// strip no longer needs the big 70pt upward shove to clear it. A smaller lift re-balances the filmstrip:
+    /// the `beamYLocal` north runway (the midpoint between the plate top and the screen top) shrinks as the strip
+    /// drops back toward centre, trimming the bloated north shred runway while still leaving ample shred travel
+    /// (plate-top to beam) above the strip. Carl tunes the exact value on device (the streams dock height + the
+    /// shred-travel feel are device-only-truth).
+    private static let stripLiftForStreams: CGFloat = 40
     /// The overlay's starting scale — the print is a small pegged thumbnail on the line, growing to a full plate
     /// (1.0) as it rises into the gap. ~0.2 reads as the line thumb's footprint against the plate. Tunable.
     private let takeBackStartScale: CGFloat = 0.2
@@ -1107,7 +1132,7 @@ struct LightTableView: View {
                 // MODE B — while a batch imports, the "Importing N of M…" spinner; otherwise the post-import banner.
                 // They share the top slot and never co-exist (the banner only shows after progress clears).
                 if let progress = importProgress {
-                    importProgressView(done: progress.done, total: progress.total)
+                    importProgressView(progress)
                 } else if let banner = importBanner {
                     importBannerView(banner)
                 }
@@ -1223,12 +1248,11 @@ struct LightTableView: View {
             // closes the table; long-press goes to the camera), and the undo is the bar's temporary undo chip +
             // the card's gated Undo action. One consistent nav control, no scattered corner discs. The drill-out
             // handle is PURE NAVIGATION now — it routes to `dismissWithoutDevelop()` (via `drillOut(from:)`), which
-            // closes the table WITHOUT developing; develop is its own gated card action. The band is just gone.
+            // closes the table WITHOUT developing; publishing is the per-print flick, not a card action. The band is just gone.
             // The drying line is FURNITURE (issue #153 item 3): always present while the room is lit, not
             // gated on prints existing. When empty it shows the dashed placeholder (the keep-and-hang drop
             // target); a keep hangs a real print and retires the placeholder. It warms in with beat 1 (off
-            // `roomLit`) and on a leave/develop its prints PLUCK away left-to-right (off `switchingOff` for a
-            // dismiss, `developing` for an explicit develop)
+            // `roomLit`) and on a leave its prints PLUCK away left-to-right (off `switchingOff`)
             // before the room dissolves. The kept thumbnails are the matched-geometry destinations for the
             // keep-and-hang fly. Anchored to the pinned surface so its prints stay on-screen. HIDDEN while
             // the loupe is up (issue #153 loupe rebuild) — the washing line is table furniture, not part of
@@ -1337,6 +1361,10 @@ struct LightTableView: View {
                     // old power icon / loupe xmark / loupe zoom-out. Single-press steps back one rung; long-press
                     // goes straight to the camera. The breadcrumb lights the current depth.
                     outHandle: outHandleState(for: currentPillSurface),
+                    // THE SINGLE-ACTIVE ZOOM INDICATOR (#17) — three segments, one lit, ONLY on the loupe
+                    // surfaces (a level is meaningful only while inspecting). nil on the strip so the indicator
+                    // is absent there. `loupeLevel` is mirrored up live from the loupe's discrete zoom rung.
+                    loupeLevel: inspecting != nil ? loupeLevel : nil,
                     // THE TEMPORARY UNDO (part 4) — a dashed-ring chip on the bar while a shred can be taken back,
                     // gone the instant there's nothing to undo. Backed by the SAME undo state as the card's Undo
                     // action, so the bar chip and the card action clear together.
@@ -1628,35 +1656,87 @@ struct LightTableView: View {
         .transition(.move(edge: .top).combined(with: .opacity))
     }
 
-    /// MODE B — the in-flight import affordance: a spinner + "Importing N of M…" while a batch is recognised +
-    /// obscured off the main thread. Same frosted chrome as the import banner so the table's notices read as one
-    /// surface, but with a `ProgressView` spinner and NO auto-clear (it clears when the import finishes). Drives
-    /// `importProgress` (nil at rest). Monochrome / single-accent — a white spinner + grey (frosted-surface) label,
-    /// no colour-coding.
-    private func importProgressView(done: Int, total: Int) -> some View {
+    /// MODE B — the in-flight ATTENDED import affordance (ADR-0026, item #19). The Light Table's filling grid is
+    /// the canonical progress surface — each photo lands as its obscured thumbnail the instant it is sealed — so
+    /// this overlay is the count/cancel/ETA chrome over it: a spinner + "Importing N of M…", a rolling "about N
+    /// min left", a count of any ERROR cells (failed photos, never a silent skip), and a Cancel control that
+    /// finishes the current photo then stops. Same frosted chrome as the import banner so the table's notices read
+    /// as one surface; NO auto-clear (it clears when the import finishes). Monochrome / single-accent — a white
+    /// spinner + grey labels, no colour-coding.
+    private func importProgressView(_ progress: ModeBImporter.ProgressTick) -> some View {
         VStack {
-            HStack(spacing: 10) {
-                ProgressView()
-                    .progressViewStyle(.circular)
-                    .tint(.white)
-                // Until the first image finishes (the gate / roster-resolve phase, done == 0) show a neutral
-                // "Preparing…"; switch to the honest "Importing N of M…" once underway. Avoids flashing a bogus
-                // "Importing 1 of N…" during a resolve that ends up blocked.
-                Text(done == 0 ? "Preparing…" : "Importing \(done) of \(total)…")
-                    .font(.subheadline.weight(.medium))
-                    // Grey, not white: frosted `.ultraThinMaterial` surface — grey-on-frosted / white-on-solid.
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
+            VStack(spacing: 8) {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(.white)
+                    // Until the first image finishes (the gate / roster-resolve phase, done == 0) show a neutral
+                    // "Preparing…"; switch to the honest "Importing N of M…" once underway. While a cancel is in
+                    // motion, "Stopping…" — the current photo finishes, then the run stops.
+                    Text(importCancelling ? "Stopping…"
+                         : progress.done == 0 ? "Preparing…"
+                         : "Importing \(progress.done) of \(progress.total)…")
+                        .font(.subheadline.weight(.medium))
+                        // Grey, not white: frosted `.ultraThinMaterial` surface — grey-on-frosted / white-on-solid.
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                // The rolling time estimate + any error-cell tally, shown only once they are meaningful. The ETA
+                // degrades gracefully — absent for the first one or two images / high variance (the importer
+                // returns nil then), so we simply don't draw the line rather than show a bogus number.
+                if let detail = importDetailLine(progress) {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                // CANCEL — finish-current-then-stop. Disables itself the instant it is tapped (the run is already
+                // winding down) so it can't be double-fired.
+                Button {
+                    Haptics.tap()
+                    importCancelling = true
+                    onCancelImport()
+                } label: {
+                    Text("Cancel")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 16).padding(.vertical, 6)
+                        .overlay(Capsule().stroke(.secondary.opacity(0.9), lineWidth: 1.5))
+                }
+                .buttonStyle(.plain)
+                .disabled(importCancelling)
+                .opacity(importCancelling ? 0.5 : 1)
+                .accessibilityIdentifier("lighttable.import.cancel")
             }
             .padding(.horizontal, 18).padding(.vertical, 12)
             .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .padding(.horizontal, 24)
             .padding(.top, 60)
-            .accessibilityElement(children: .combine)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("lighttable.import.progress")
             Spacer()
         }
         .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    /// The secondary progress line under the count: the rolling time estimate and/or the error-cell tally, joined
+    /// with a middle dot. Returns nil when neither is meaningful yet (no honest ETA AND no failures), so the
+    /// progress card stays compact early on. The ETA is rounded UP to whole minutes above a minute, else seconds,
+    /// so "about 3 min left" reads plainly rather than as a false-precision countdown.
+    private func importDetailLine(_ progress: ModeBImporter.ProgressTick) -> String? {
+        var parts: [String] = []
+        if let eta = progress.etaSeconds, eta.isFinite, eta >= 1 {
+            if eta >= 60 {
+                let mins = Int((eta / 60).rounded(.up))
+                parts.append("about \(mins) min left")
+            } else {
+                parts.append("about \(Int(eta.rounded(.up)))s left")
+            }
+        }
+        if progress.failed > 0 {
+            parts.append("\(progress.failed) couldn't be processed")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "  ·  ")
     }
 
     // MARK: the plate (static at rest; render hidden while its own strips shred)
@@ -1846,6 +1926,9 @@ struct LightTableView: View {
                                 // Mirror the loupe's live zoom UP so the floating tool pill's surface flips
                                 // between `.loupeAtFit` and `.loupeZoomed` (each its own persisted rest).
                                 loupeZoomBinding: $loupeZoom,
+                                // Mirror the loupe's DISCRETE level UP (#17) so the bar's single-active
+                                // three-segment indicator lights exactly one of fit · medium · max.
+                                loupeLevelBinding: $loupeLevel,
                                 // The bar's drill-OUT handle bumps this to ask the loupe to zoom back to fit
                                 // (the `.loupeZoomed` single-press route) without exiting (part 3).
                                 zoomToFitTrigger: loupeZoomToFitTick,
@@ -1929,6 +2012,7 @@ struct LightTableView: View {
         // so its `.onChange(of: zoom)` can no longer drive the mirror down). The strip rack no longer reads
         // this (it gates purely on `inspecting == nil`), so this is now only the pill-surface reset.
         loupeZoom = 1
+        loupeLevel = .fit   // (#17) reset the discrete level too, so a reopen's indicator starts clean
     }
 
     /// AH34a — run the strip's "Who is this?" identify for the menu-selected face + member, then surface the SAME
@@ -2048,19 +2132,12 @@ struct LightTableView: View {
         for id in ids { session.cancelShred(id) }
     }
 
-    /// THE KEEP-ALL TOOL (item L — pill action). Table-wide version of the per-photo swipe-down keep: move every
-    /// undecided negative onto the drying line in one pass. SAFE + reversible + NOT a leak — nothing leaves the
-    /// device. The develop-to-Photos is the SEPARATE, gated Develop action (`developTable()` -> `session.develop`),
-    /// so this tool never writes anything out; it just empties the strip onto the line. The per-print take-back
-    /// still works on each kept print afterwards. Any pending single shred is flushed first so the two batch
-    /// paths never overlap on one id. Wrapped in `withAnimation` so the strip visibly empties onto the line.
-    private func keepTable() {
-        commitPendingShred()
-        withAnimation(.spring(response: 0.4, dampingFraction: 0.82)) {
-            do { try session.keepAll() }
-            catch { session.lastError = "Couldn't move all your prints to the line. Try again." }
-        }
-    }
+    // NO-BULK-PUBLISH (enforced, #20): the card's "Keep all" and "Develop" buttons are gone for good — the
+    // per-photo downward FLICK (`session.saveToMyPhotos` via PublishBandRack) is the deliberate per-print
+    // develop gate, and there is intentionally NO bulk-publish successor (publishing is the irreversible leak
+    // boundary, so it is never a one-tap whole-table act). The previously-dead `keepTable()` / `developTable()`
+    // shells and the now-orphaned `developing` flag have been DELETED so no future caller can resurrect a
+    // bulk publish path by wiring them back up.
 
     // MARK: - floating tool pill (the 4 Light Table tools + the surface wiring)
 
@@ -2147,25 +2224,24 @@ struct LightTableView: View {
 
     /// The Light Table tools — wired to EXISTING behaviours, presented in the TOOL CARD the pill opens. The
     /// card SPLITS them by kind: the three `.toggle`s (Mic, Manual obscure, Face Markers) fill the card's
-    /// TOGGLES section, the four `.action`s (Keep all, Develop, Shred all, Undo) its ACTIONS section. Every LT
+    /// TOGGLES section, and the remaining `.action`s (Shred all, Undo, Import) its ACTIONS section. Every LT
     /// surface vends all of them; the viewfinder vends only its mic toggle (handled in `ViewfinderView`). The
     /// toggles read LIVE session truth via their `isOn` closures (shared across strip + loupe AND the status HUD),
     /// never a cached bool.
     ///
+    /// NO BULK KEEP-ALL / DEVELOP (#20). There is intentionally no whole-table Keep all or Develop action: keeping
+    /// is the per-photo swipe-down, and PUBLISHING (the irreversible leak boundary) is the deliberate per-print
+    /// downward FLICK (`PublishBandRack` -> `session.saveToMyPhotos`), one considered print at a time — never a
+    /// one-tap bulk publish. The old `keepTable()`/`developTable()` shells were DELETED, not just unwired.
+    ///
     /// THE ACTIONS, by stakes:
-    ///   - KEEP ALL — the SAFE, reversible bulk keep (`keepTable()` -> `session.keepAll`). One tap, no leak;
-    ///     nothing leaves the device, it just hangs every undecided negative on the on-device drying line.
-    ///   - DEVELOP — the IRREVERSIBLE PUBLISH (`developTable()` -> `session.develop`). This is the leak boundary:
-    ///     it writes the hung prints OUT to Apple Photos and can't be taken back. It keeps the two-tap arm-confirm
-    ///     gate (`requiresConfirm: true`, the SAME gate Shred all uses), because crossing the leak boundary must
-    ///     be a deliberate two-step act, never a one-tap slip. Develop used to be a SIDE EFFECT of leaving the
-    ///     table at the power switch; this wave (Carl 2026-06-18) made it an explicit, deliberate action so that
-    ///     navigation (the out handle) never publishes. INERT with nothing hung on the line.
-    ///   - SHRED ALL — the destructive bulk cut (`shredTable()`), also two-tap-gated. It discards the undecided
+    ///   - SHRED ALL — the destructive bulk cut (`shredTable()`), two-tap-gated. It discards the undecided
     ///     negatives only (the kept drying line is sacred and untouched); on-device data-loss, NOT a leak, so its
     ///     copy is about LOSING shots, not leaking them.
     ///   - UNDO — the SAFE, reversible take-back of a pending shred (one tap). A take-back RESTORES; it can never
-    ///     reach a developed print (develop is one-way), so it carries no leak risk.
+    ///     reach a developed print (a publish is one-way), so it carries no leak risk.
+    ///   - IMPORT — pull externally-taken photos onto the table (Mode B). It only ADDS undecided negatives to
+    ///     review; it never publishes, so it is not a leak.
     private func lightTableTools(for surface: PillSurface) -> [PillTool] {
         switch surface {
         case .table, .loupeAtFit, .loupeZoomed:
@@ -2191,32 +2267,12 @@ struct LightTableView: View {
                 PillTool.toggle(spec: .markers,
                                 isOn: { session.showMarkers },
                                 activate: { session.showMarkers.toggle() }),
-                // KEEP ALL (item L) — the bulk swipe-down keep: move every undecided negative onto the drying
-                // line (the washing-line icon, item M). SAFE + reversible (`requiresConfirm: false` -> one tap,
-                // soft haptic), and NOT a leak: nothing leaves the device — it just hangs the prints on the
-                // on-device line. The develop-to-Photos is the SEPARATE, gated Develop action below; this button
-                // never writes out. INERT with no undecided negatives left to keep.
-                PillTool(id: "keep", glyph: "tray.and.arrow.down", label: "Keep all", kind: .action,
-                         cardIcon: .keepAll,
-                         requiresConfirm: false,
-                         isEnabled: { !session.negativeFrames.isEmpty },
-                         activate: { keepTable() }),
-                // DEVELOP (the leak boundary, Carl 2026-06-18) — the deliberate publish-to-Photos. It develops the
-                // prints hung on the drying line OUT to Apple Photos (`developTable()` -> `session.develop`) and
-                // clears the line, then STAYS ON THE STRIP (no dismiss). This is the irreversible leak boundary —
-                // once a print is in Photos we can't reach back in — so it keeps the two-tap arm-confirm gate
-                // (`requiresConfirm: true`, the SAME gate Shred all uses). Its confirm cue names HOW MANY and
-                // WHERE ("Tap again to develop all 3 to Photos") because crossing the leak boundary must state the
-                // stakes. The custom glyph (a pegged print released down into the developing tray) is the
-                // darkroom-true read of the publish. INERT with nothing hung on the line to develop.
-                PillTool(id: "develop", glyph: "square.and.arrow.down", label: "Develop", kind: .action,
-                         cardIcon: .developAll,
-                         requiresConfirm: true,
-                         isEnabled: { !session.keptFrames.isEmpty },
-                         confirmCuePrefix: "Tap again to develop all ",
-                         confirmCueSuffix: " to Photos — this can't be taken back",
-                         confirmCueCount: { session.keptFrames.count },
-                         activate: { developTable() }),
+                // KEEP ALL + DEVELOP were REMOVED (#20). There is intentionally NO bulk-publish successor: the
+                // per-photo downward FLICK is the deliberate review gate — each print is developed one at a time,
+                // by hand, so crossing the leak boundary is always a single, considered act. (Develop-to-Photos
+                // still exists as that per-print flick — `PublishBandRack` -> `session.saveToMyPhotos(_:using:)`,
+                // a SEPARATE path from the old bulk `developTable()`; only the card's bulk buttons are gone.)
+                // Shred all / Undo / Import remain below — none of them publish.
                 // SHRED ALL (item N, renamed from "Delete all") — table-wide cut of the UNDECIDED negatives only
                 // (the drying line is sacred). On-device data-loss, NOT a leak, so its copy is about losing shots.
                 // Keeps the two-tap arm-confirm gate (destructive). The laser-shred icon is item N. INERT with no
@@ -2335,22 +2391,19 @@ struct LightTableView: View {
         gestureResetTick &+= 1
     }
 
-    // MARK: leaving the table — DISMISS (pure navigation, NO develop) vs DEVELOP (the gated leak boundary)
+    // MARK: leaving the table — DISMISS (pure navigation, NO develop)
     //
-    // THE LEAK BOUNDARY MOVED (Carl 2026-06-18). Develop-to-Photos (`session.develop` === the store's commit ===
-    // the irreversible publish to Apple Photos) used to fire automatically when you LEFT the table at the power
-    // switch. That conflated lightweight navigation (the back-chevron pops one level) with the heaviest,
-    // irreversible action in the product. The two are now SEPARATE:
+    // THE LEAK BOUNDARY (Carl 2026-06-18, refined #20). Develop-to-Photos (`session.develop` === the store's
+    // commit === the irreversible publish to Apple Photos) used to fire automatically when you LEFT the table at
+    // the power switch. That conflated lightweight navigation (the back-chevron pops one level) with the
+    // heaviest, irreversible action in the product. Leaving the table is now PURE NAVIGATION:
     //   - `dismissWithoutDevelop()` — the warm-down + power-off ONLY. Used by EVERY navigation/out path (the
     //     table-level drill-out, the long-press-out-to-camera). It NEVER calls `session.develop`. The encrypted
     //     pocket persists across the leave: kept (stamped) prints AND undecided negatives stay on disk for next
-    //     time. Leaving the table is now free of the leak.
-    //   - `developTable()` — the deliberate publish, fired ONLY by the gated "Develop" card action (two-tap
-    //     arm-confirm, the same gate Shred all uses, because this is the irreversible leak boundary). It develops
-    //     the hung prints into Photos and clears the line, then STAYS ON THE STRIP (no dismiss) so the user can
-    //     keep working or press out to leave.
-    // The `session.develop` call itself is BYTE-UNCHANGED; only its TRIGGER moved from on-exit to this explicit
-    // gated action — the cryptographic / data-flow contract is identical.
+    //     time. Leaving the table is free of the leak.
+    // The ONLY way to cross the leak boundary is the per-print downward FLICK (`session.saveToMyPhotos` via
+    // PublishBandRack) — one considered print at a time. There is deliberately NO bulk develop path (the old
+    // `developTable()` whole-table publish was deleted, not just unwired, so it can't be resurrected).
 
     /// DISMISS WITHOUT DEVELOPING — the warm-DOWN choreography (the strict reverse of the throw-in), then power
     /// off. This is PURE NAVIGATION: it writes NOTHING to Photos. Used by all out/navigation paths (`drillOut`
@@ -2405,58 +2458,6 @@ struct LightTableView: View {
             let choreography = reduceMotion ? reduceMotionCrossfade : (peelOutSettle + deGlowDuration)
             try? await Task.sleep(for: .seconds(choreography + 0.02))
             onPowerOff()
-        }
-    }
-
-    /// DEVELOP THE TABLE — the deliberate publish-to-Photos, fired ONLY by the gated card action (`developAll`).
-    /// This IS the leak boundary: `session.develop` dries the hung prints into Apple Photos (the store's commit,
-    /// originals shredded) and clears the line; undecided negatives stay. The develop/commit logic is SACRED and
-    /// BYTE-UNCHANGED from the old `switchOff` — only its trigger moved here from on-exit.
-    ///
-    /// STAYS ON THE STRIP. Unlike a dismiss, this does NOT pull the reel off or de-glow the room — the user is
-    /// not leaving. It plays ONLY the drying-line beat: the hung prints PLUCK off the line (the `developing`
-    /// flag drives the SAME DryingLine staggered lift+fade `switchingOff` does) as they leave for Photos, then —
-    /// once `session.develop` has filed them and emptied `keptFrames` — the pluck flag is cleared. With the line
-    /// now empty, the DryingLine settles back to its dashed placeholder, ready for more keeps. The reel
-    /// (`filmIn`) and the room (`roomLit`) never move; the user can keep working or press OUT to leave.
-    ///
-    /// SINGLE-FLIGHT. `developing` guards re-entry (a second confirm while a develop is in flight is ignored).
-    ///
-    /// ON DEVELOP ERROR — the prints settle back onto the line: clear the pluck (`developing = false`) so the
-    /// DryingLine drops them back, and surface a plain-English `lastError`. Nothing left the device on a failure
-    /// (the commit is atomic per the store), so there is no partial-leak to undo — just the visual restore.
-    private func developTable() {
-        guard !developing, !switchingOff else { return }   // single-flight; never while a dismiss is mid-flight
-        commitPendingShred()         // persist a deferred shred before developing (parity with the old switch-off)
-        guard !session.keptFrames.isEmpty else { return }  // nothing hung to develop — inert (also gated by the tile)
-
-        // BEAT 1 (the ONLY beat here) — the hung prints pluck off the line as they leave for Photos. The reel +
-        // the room stay put; we are not leaving the table.
-        if reduceMotion {
-            withAnimation(.easeInOut(duration: reduceMotionCrossfade)) { developing = true }
-        } else {
-            withAnimation(.spring(response: peelOutResponse, dampingFraction: peelOutDamping)) { developing = true }
-        }
-
-        // The commit runs concurrently with the pluck. On success the line is already empty (develop dropped the
-        // stamped frames), so clearing `developing` lets the DryingLine settle to its dashed placeholder. On
-        // error we drop the prints back onto the line and surface the reason.
-        Task { @MainActor in
-            do {
-                try await session.develop(using: saver)
-            } catch {
-                session.lastError = "Couldn't dry your prints into Photos. They're still on the line — try Develop again."
-                withAnimation(reduceMotion ? .easeInOut(duration: reduceMotionCrossfade)
-                                           : .spring(response: throwInResponse, dampingFraction: throwInDamping)) {
-                    developing = false   // the prints drop back onto the line — nothing left the device
-                }
-                return
-            }
-            // Filed to Photos, line emptied. Let the pluck settle, then clear the flag so the now-empty line
-            // returns to its dashed placeholder. We STAY on the strip — no `onPowerOff()`.
-            let settle = reduceMotion ? reduceMotionCrossfade : peelOutSettle
-            try? await Task.sleep(for: .seconds(settle + 0.02))
-            developing = false
         }
     }
 
@@ -3186,24 +3187,35 @@ struct LightTableView: View {
     /// obscured" note when recognition was degraded, else a short "Imported N photos" confirmation. The imported
     /// frames are appended to the open session by the importer itself, so the strip refreshes in place. Called from
     /// the picker's `onPicked` (an empty pick is a no-op — the user cancelled / chose nothing).
-    private func runImport(_ images: [CGImage]) {
+    private func runImport(_ batch: ModeBImportBatch) {
         importSource = nil
-        guard !images.isEmpty else { return }
+        guard !batch.isEmpty else { return }
         // Seed the progress affordance immediately so the spinner + "Importing 1 of M…" shows the instant the
-        // batch starts (before the first off-main image finishes), then advances per image and clears at the end.
-        importProgress = (done: 0, total: images.count)
+        // batch starts (before the first lazily-decoded image finishes), then advances per image and clears at
+        // the end. `batch.count` is known up front (the picked-item count) — only the DECODE is deferred.
+        importProgress = ModeBImporter.ProgressTick(done: 0, total: batch.count, failed: 0, etaSeconds: nil)
+        importCancelling = false
         Task {
-            let result = await onImport(images) { done, total in
-                // Fired on the main actor by the importer after each image; drive the count cue.
-                importProgress = (done: done, total: total)
-            }
+            let result = await onImport(batch, { _, _ in
+                // The legacy count callback is unused here — the richer `onTick` below drives the surface.
+            }, { tick in
+                // Fired on the main actor by the importer after each image; drive the count, ETA, and error tally.
+                importProgress = tick
+            })
             // The batch is done — drop the spinner, then surface the honest result (no silent failure).
             importProgress = nil
+            importCancelling = false
             switch result {
             case .blocked(let reason):
                 importBlockedReason = reason
             case .imported(let count, let banner):
                 importBanner = banner ?? "Imported \(count) photo\(count == 1 ? "" : "s")."
+            case .cancelled(let count, let failed):
+                // A cancel is not an error — say plainly what was kept (everything sealed stays). Mention the
+                // error cells if any, so a partial batch reads honestly.
+                var note = "Stopped — kept \(count) photo\(count == 1 ? "" : "s")."
+                if failed > 0 { note += " \(failed) couldn't be processed." }
+                importBanner = note
             }
         }
     }

@@ -49,6 +49,13 @@ struct ClickDetailView: View {
     /// "Bring someone in"; a non-family Click the member belongs to is where this matters.
     private let enrolledChildrenOverride: (() -> [EnrolledPerson])?
 
+    /// #5 — AUTO-FOCUS ON CREATE. True only when this detail screen was reached via the CREATE transition
+    /// (`CreateClickView` minted the Click and pushed straight here to rename inline). When true, the name
+    /// field auto-focuses + selects-all its default name + pops the keyboard ONCE on first appear, so the
+    /// user types a real name straight over "New Click". False for re-opening an existing Click — focusing
+    /// and selecting an existing name would be jarring and risk an accidental rename.
+    private let focusNameOnCreate: Bool
+
     @EnvironmentObject private var session: AuthSessionModel
     /// The injected single roster publisher (Phase 1 RosterAuthority) — the SOURCE the opt-in picker reads
     /// when no explicit override was threaded. `roster.people` is the live, reinstall-healed list (#473), so
@@ -83,6 +90,7 @@ struct ClickDetailView: View {
         self.isActiveMember = click.state == .active
         self.onChange = onChange
         self.enrolledChildrenOverride = enrolledChildren
+        self.focusNameOnCreate = false   // reached from the browse list = an EXISTING Click; never auto-focus
         let name = decryptedName ?? ""
         _editedName = State(initialValue: name)
         _committedName = State(initialValue: name)
@@ -93,9 +101,12 @@ struct ClickDetailView: View {
     }
 
     /// Convenience init for the just-created Click (we know the scalars, not a row yet). The
-    /// creator is always the admin and the only member at mint time.
+    /// creator is always the admin and the only member at mint time. `focusNameOnCreate` defaults TRUE
+    /// here — this init is the create transition (#5), so the name field auto-focuses + selects-all on
+    /// first appear so the user renames straight over the default. A non-create caller can pass false.
     init(clickID: UUID, name: String, category: ClickCategory,
-         isAdmin: Bool = true, memberCount: Int = 1, onChange: @escaping () -> Void = {}) {
+         isAdmin: Bool = true, memberCount: Int = 1, focusNameOnCreate: Bool = true,
+         onChange: @escaping () -> Void = {}) {
         self.clickID = clickID
         self.category = category
         self.isAdmin = isAdmin
@@ -103,6 +114,7 @@ struct ClickDetailView: View {
         self.isFamily = category == .family
         self.isActiveMember = true   // the creator is an active member by construction
         self.onChange = onChange
+        self.focusNameOnCreate = focusNameOnCreate
         // No explicit override → the opt-in picker reads the injected RosterAuthority's live, reinstall-
         // healed people (the bug fix). A just-created Click is reached via the create flow, inside the same
         // nav stack the authority is injected over.
@@ -131,6 +143,7 @@ struct ClickDetailView: View {
         self.isActiveMember = isActiveMember
         self.enrolledChildrenOverride = enrolledChildren
         self.onChange = onChange
+        self.focusNameOnCreate = false   // a rig renders an existing Click; never auto-focus + select-all
         _editedName = State(initialValue: name)
         _committedName = State(initialValue: name)
         _streamingEnabled = State(initialValue: streamingEnabled)
@@ -147,6 +160,9 @@ struct ClickDetailView: View {
     @State private var editedName: String
     @State private var committedName: String
     @FocusState private var nameFocused: Bool
+    /// #5 — one-shot latch so the create-transition auto-focus + select-all fires EXACTLY once (never on a
+    /// re-render or a re-appear). Paired with `focusNameOnCreate`.
+    @State private var didAutoFocusName = false
     @State private var renameFailure: String?
     /// The measured rendered width of the editable Click-name text, so the dashed underline HUGS the name
     /// (item 3) instead of spanning a fixed width that overshoots a short name. Seeded to a small non-zero
@@ -253,8 +269,17 @@ struct ClickDetailView: View {
                 .onChange(of: nameFocused) { _, focused in
                     if !focused { commitName() }
                 }
+                // #5 — on the create transition only, focus + select-all the default name + pop the keyboard
+                // once, so the user types straight over "New Click". Never for an existing Click (the family
+                // name is fixed, and `focusNameOnCreate` is false for the browse-list / rig inits).
+                .autoFocusSelectAllOnCreate(focusNameOnCreate && !isFamily,
+                                            focus: $nameFocused, didRun: $didAutoFocusName)
             }
         }
+        // DONE-TO-ROOT (#4): the express exit back to the flow root (the My Clicks hub), distinct from the
+        // back chevron's one hop. Self-hides where no flow host installed the action. Coexists with the
+        // principal inline-edit title above and the FloatingToolPill hub.
+        .doneToFlowRoot()
         // A failed rename fails loud (no silent fallback): the name reverts and we say so.
         .alert("Couldn't save that name",
                isPresented: Binding(get: { renameFailure != nil },
@@ -338,9 +363,10 @@ struct ClickDetailView: View {
                 }
             } header: {
                 Text("Danger zone")
+                    .onFrostedBackdrop(.header)
             } footer: {
                 Text("Revocation is forward-only — we can't reach into photos that are already in someone's library.")
-                    .font(.caption)
+                    .onFrostedBackdrop()
             }
             .cardSurface()
         }
@@ -401,9 +427,10 @@ struct ClickDetailView: View {
             }
         } header: {
             Text("Streaming")
+                .onFrostedBackdrop(.header)
         } footer: {
             Text("When streaming is on, developed photos reach this Click's members for the retention window. It's end-to-end encrypted — the relay never sees a face. Retention sets how long a photo stays available, 7 to 90 days.")
-                .font(.caption)
+                .onFrostedBackdrop()
         }
         .cardSurface()
     }
