@@ -599,8 +599,9 @@ final class LightTablePublishModel: ObservableObject {
                 self.depart(glyphID, in: band)
             } else {
                 // FAIL LOUD: the save did not write — freeze the glyph + error badge, never depart.
+                // The red-icon tap popup is the single durable failure surface (build 1116): no transient
+                // `flash(...)` banner here, to avoid double-signalling the same failure.
                 self.markFailed(glyphID, in: band, reason: "the save didn't write anything to Apple Photos")
-                self.flash("Couldn't save to My Photos — nothing was written.")
                 Haptics.cutTear()
                 self.resolveDelivery(frameID: frame.id, success: false)   // build 901 — keep the photo
             }
@@ -648,10 +649,12 @@ final class LightTablePublishModel: ObservableObject {
                 self.resolveDelivery(frameID: frame.id, success: false)
             } catch {
                 // FAIL LOUD — freeze the glyph where the bytes stopped; it does NOT slide off (that would
-                // falsely read as delivered). Ring + position stay frozen; explicit caption + rejection cue.
+                // falsely read as delivered). Ring + position stay frozen; the rejection haptic fires.
+                // The red-icon tap popup is the single durable failure surface (build 1116): no transient
+                // `flash(...)` banner here — the reason lives on the glyph via `markFailed` and the popup
+                // reads it, so the failure isn't double-signalled.
                 let reason = self.describe(error)
                 self.markFailed(glyphID, in: clickID, reason: reason)
-                self.flash("Publish to \(self.clickName(clickID)) failed — \(reason)")
                 Haptics.cutTear()
                 self.resolveDelivery(frameID: frame.id, success: false)   // build 901 — keep the photo
             }
@@ -892,8 +895,10 @@ struct LightTableFlowingGlyph: Identifiable, Equatable {
     /// Build 1115: the honest, plain-English reason a `.failed` glyph froze. Set by `markFailed` from the
     /// publish path's failure (a stream relay error → `describe(error)`; a My Photos save failure → a fixed
     /// "nothing was written" line). Carried on the glyph so the rack's tap-on-red-icon popup can surface WHAT
-    /// failed, not just THAT it failed — the transient `flash(...)` banner is gone in ~2.4s, but the frozen
-    /// glyph stays until caught/retracted, so this is the durable source the popup reads. nil unless `.failed`.
+    /// failed, not just THAT it failed. Build 1116: the popup is now the SINGLE durable failure surface — the
+    /// transient `flash(...)` banner no longer fires for the failed case (avoid double-signalling the same
+    /// failure). The frozen glyph stays until caught/retracted, so this is the durable source the popup reads.
+    /// nil unless `.failed`.
     var failureReason: String? = nil
     /// The in-flight upload task (present only while `.uploading`) so a catch can abort the upload. Excluded
     /// from `Equatable` (a `Task` isn't `Equatable`; identity + phase + progress define UI equality).
