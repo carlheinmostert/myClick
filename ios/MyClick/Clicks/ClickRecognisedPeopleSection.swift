@@ -669,7 +669,7 @@ struct ClickDependentDetailView: View {
                     confirmations: showsStreamingChecklist ? streamingConfirmations : nil,
                     consent: $streamingConsent,
                     consentIdentifierPrefix: "streaming-consent",
-                    toggleLabel: "Opt in",
+                    toggleLabel: "Opt-in",
                     isOn: switch2Binding,
                     toggleEnabled: switch2Enabled,
                     titleActive: recognised,
