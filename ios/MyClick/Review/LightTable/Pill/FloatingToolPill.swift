@@ -26,16 +26,16 @@
 //     the mic is card-only so there are no bar toggles, and there is no undo) NO divider is drawn, so the bar
 //     reads cleanly as `[ in-handle ] [ tool button ] [ grip ]`. The nav cluster is on the RIGHT of the divider,
 //     so it never forces a divider on its own.
-//   - NAV CLUSTER (right zone, leading — the drill-out, this wave): on the LOUPE surfaces only, the drill-OUT
-//     handle plus the single-active zoom gauge (#17). (The viewfinder drill-IN handle was REMOVED in #12 — the
-//     Light Table entry + count now live solely on RingNavShell's right-edge PeanutHandle, so the viewfinder bar
+//   - NAV CLUSTER (right zone, leading — the drill-out + depth, this wave): the loupe drill-OUT handle PLUS the
+//     three-dot DEPTH BREADCRUMB (F15 — restored). (The viewfinder drill-IN handle was REMOVED in #12 — the Light
+//     Table entry + count now live solely on RingNavShell's right-edge PeanutHandle, so the viewfinder bar
 //     carries no nav cluster. The strip's POWER out handle was removed outright in F16 — the left/right surface
-//     tabs are the way in and out of the Light Table now, so the strip carries no nav cluster either.) The
-//     drill-OUT handle is a back chevron: one press steps back a rung within the loupe (zoom -> fit -> strip), a
-//     long-press jumps straight to the camera. The old four-dot depth breadcrumb was removed in F15 — with the
-//     strip's handle gone, it only ever sat on the loupe next to the zoom gauge (a confusing double gauge), so
-//     the zoom gauge is the one where-you-are indicator. NAVIGATION is bar-only: the out-handle is never
-//     duplicated into the card.
+//     tabs are the way in and out of the Light Table now — so on the strip the nav cluster is the BREADCRUMB
+//     ALONE.) The drill-OUT handle is a back chevron: one press steps back a rung within the loupe (zoom -> fit
+//     -> strip), a long-press jumps straight to the camera. The three-dot DEPTH BREADCRUMB reads the
+//     `PillNavDepth` ladder (L1 = strip + streams · L2 = loupe at fit · L3 = loupe zoomed past fit), filling
+//     every dot up to and including the current rung — the ONE where-you-are gauge on the bar now. NAVIGATION is
+//     bar-only: the out-handle is never duplicated into the card.
 //   - TOOL BUTTON (right zone, trailing): the sliders glyph — a TAP opens the TOOL CARD (the "teacher": the same
 //     labelled toggles WITH descriptions, plus the gated Shred-all / Undo / Import actions — Keep all + Develop
 //     were removed in #20). The bar is the shortcut; the card is the instructive long form. Not redundancy. A
@@ -97,17 +97,24 @@ struct FloatingToolPill: View {
 
     /// THE DRILL-OUT HANDLE (loupe surfaces, part 3). nil on the viewfinder AND on the strip (F16 removed the
     /// strip's power out handle — the left/right surface tabs are the way in and out of the Light Table now). When
-    /// present the bar's leading slot is the single back-chevron handle + the single-active zoom gauge (#17). A
-    /// SINGLE press runs `onSingle` (the host's per-surface route: loupe-to-strip / loupe-zoom-to-fit); a LONG
-    /// press runs `onToCamera` (straight to the camera from any depth).
+    /// present the bar's leading slot is the single back-chevron handle. A SINGLE press runs `onSingle` (the
+    /// host's per-surface route: loupe-to-strip / loupe-zoom-to-fit); a LONG press runs `onToCamera` (straight to
+    /// the camera from any depth). The three-dot depth breadcrumb (F15) is a SIBLING in the nav cluster, not part
+    /// of this handle, so it can also mount standalone on the strip.
     var outHandle: OutHandle? = nil
 
-    /// THE LOUPE'S DISCRETE ZOOM LEVEL (#17) — the rung the photo rests on (fit · medium · max). NON-nil ONLY on
-    /// the loupe surfaces (`.loupeAtFit` / `.loupeZoomed`); nil everywhere else (table / viewfinder / stream),
-    /// where there is no photo zoom. When present the bar draws a SINGLE-ACTIVE three-segment indicator beside
-    /// the out-handle — exactly ONE segment lit — the ONE where-you-are gauge on the loupe now (the depth
-    /// breadcrumb was removed in F15). It marks one of three zoom rungs, never a depth gauge.
-    var loupeLevel: LoupeZoomLevel? = nil
+    /// THE DRILL DEPTH BREADCRUMB (F15 — restored). The three-rung ladder the bar's nav cluster expresses, with
+    /// the L1/L2/L3 semantics:
+    ///   - `.table` -> L1, the strip + streams (the default Light Table band)
+    ///   - `.photo` -> L2, the loupe at fit (double-tap to fit fullscreen)
+    ///   - `.zoom`  -> L3, the loupe zoomed past fit (pinch beyond fullscreen)
+    /// NON-nil on the three Light Table surfaces (`.table` / `.loupeAtFit` / `.loupeZoomed`); nil on the
+    /// viewfinder and Stream (no drill-ladder nav there). When present the bar draws a three-dot BREADCRUMB
+    /// beside the out-handle (loupe surfaces) or STANDALONE (the strip, whose out handle F16 removed): every
+    /// dot UP TO AND INCLUDING the current depth is filled (a depth gauge, not a single marker). This is the
+    /// `PillNavDepth` gauge — NOT `LoupeZoomLevel` (the loupe's internal fit/medium/max zoom rung), which F15
+    /// had wrongly been using as the bar's depth indicator.
+    var depth: PillNavDepth? = nil
 
     /// Whether a temporary UNDO chip is shown on the bar right now (part 4) — true while a just-shredded batch
     /// can be taken back, false the instant there is nothing to undo. (Undo covers SHREDS only — develop is the
@@ -144,9 +151,8 @@ struct FloatingToolPill: View {
     private let dropMargin: CGFloat = 4    // small, so the bar can sit nearly flush to any screen edge (AH3)
     // NAV CLUSTER + UNDO CHIP feel (this wave — first pass, tunable on device).
     private let outHandleSize: CGFloat = 34   // the loupe drill-OUT handle (a back-chevron; loupe-only since F16)
-    private let zoomSegW: CGFloat = 9         // one zoom-level segment (a short bar; #17 single-active indicator)
-    private let zoomSegH: CGFloat = 3         // a zoom segment's thickness
-    private let zoomSegGap: CGFloat = 3       // spacing between the three zoom segments
+    private let depthDotSize: CGFloat = 5     // one depth-breadcrumb dot diameter (F15 three-dot depth gauge)
+    private let depthDotGap: CGFloat = 4      // spacing between the three depth dots
     private let undoChipSize: CGFloat = 34    // the temporary undo chip (matches a toggle chip)
 
     // MARK: drag + card state
@@ -172,31 +178,37 @@ struct FloatingToolPill: View {
     /// The CURRENT device orientation, derived purely from the device-true `safeFrame` shape.
     private var orientation: PillOrientation { PillOrientation.from(safeFrame: safeFrame) }
 
-    /// Whether the bar shows a leading NAV cluster right now (part 3): a Light Table out-handle. The viewfinder
-    /// drill-IN handle was removed (#12) — the Light Table entry + count now live solely on RingNavShell's
-    /// right-edge PeanutHandle — so the only nav cluster left is the Light Table's drill-OUT handle. Drives the
-    /// render gate (an otherwise-empty bar may still need to mount for the nav) and the bar width math (`barSize`).
+    /// Whether the bar shows a leading NAV cluster right now (part 3): a Light Table out-handle AND/OR the
+    /// three-dot depth breadcrumb (F15 — restored). The viewfinder drill-IN handle was removed (#12) — the Light
+    /// Table entry + count now live solely on RingNavShell's right-edge PeanutHandle — so the only nav cluster
+    /// left is the Light Table's drill-OUT handle (loupe only, F16) and the depth breadcrumb (all three Light
+    /// Table surfaces). Drives the render gate (an otherwise-empty bar may still need to mount for the nav) and
+    /// the bar width math (`barSize`).
     private var showsOutHandle: Bool { outHandle != nil }
-    private var showsNavCluster: Bool { showsOutHandle }
+    private var showsNavCluster: Bool { showsOutHandle || showsDepthBreadcrumb }
 
-    /// Whether the SINGLE-ACTIVE zoom indicator (#17) shows right now — only when a loupe level is present (the
-    /// loupe surfaces) AND the out-handle is mounted (the indicator rides the same nav cluster).
-    private var showsZoomIndicator: Bool { showsOutHandle && loupeLevel != nil }
+    /// Whether the THREE-DOT DEPTH BREADCRUMB (F15) shows right now — when a `depth` is present. Decoupled from
+    /// the out handle so the strip (whose out handle F16 removed) still mounts the breadcrumb at L1.
+    private var showsDepthBreadcrumb: Bool { depth != nil }
 
-    /// The zoom indicator's drawn width (three segments + their gaps), 0 when it is not shown.
-    private var zoomIndicatorWidth: CGFloat {
-        guard showsZoomIndicator else { return 0 }
-        let segs = CGFloat(LoupeZoomLevel.allCases.count)
-        return segs * zoomSegW + max(0, segs - 1) * zoomSegGap
+    /// The breadcrumb's drawn width (three dots + their gaps), 0 when it is not shown.
+    private var depthBreadcrumbWidth: CGFloat {
+        guard showsDepthBreadcrumb else { return 0 }
+        let dots = CGFloat(PillNavDepth.allCases.count)
+        return dots * depthDotSize + max(0, dots - 1) * depthDotGap
     }
 
-    /// The leading NAV cluster's drawn width (part 3): the out-handle chevron, plus the loupe zoom indicator when
-    /// shown (#17 — the single where-you-are gauge now the depth breadcrumb is gone, F15). 0 when no cluster is
-    /// shown, so the bar shrinks back to just its toggles + tool button.
+    /// The leading NAV cluster's drawn width: the out-handle chevron (when mounted — loupe only, F16) PLUS the
+    /// three-dot depth breadcrumb (F15 — restored, shown on all three Light Table surfaces), with one
+    /// `barSpacing` between them when both are present. 0 when neither is shown, so the bar shrinks back to just
+    /// its toggles + tool button.
     private var navClusterWidth: CGFloat {
-        guard showsOutHandle else { return 0 }
-        var w = outHandleSize
-        if showsZoomIndicator { w += barSpacing + zoomIndicatorWidth }
+        var w: CGFloat = 0
+        if showsOutHandle { w += outHandleSize }
+        if showsDepthBreadcrumb {
+            if w > 0 { w += barSpacing }
+            w += depthBreadcrumbWidth
+        }
         return w
     }
 
@@ -234,7 +246,8 @@ struct FloatingToolPill: View {
         // The divider hairline (1pt), drawn ONLY when the LEFT zone has content (toggles OR undo). The nav
         // cluster on the right never forces it.
         let dividerW: CGFloat = hasLeftZone ? 1 : 0
-        // The fixed RIGHT zone's leading nav cluster (the loupe out-handle + its zoom gauge), when shown.
+        // The fixed RIGHT zone's leading nav cluster (the loupe out-handle + the three-dot depth breadcrumb),
+        // when shown.
         let navW: CGFloat = showsNavCluster ? navClusterWidth : 0
 
         // Count the laid-out CHILDREN so the inter-child spacing is exact: each toggle chip, the undo chip, the
@@ -426,20 +439,22 @@ struct FloatingToolPill: View {
                         .fill(.white.opacity(0.18))
                         .frame(width: 1, height: barHeight * 0.46)
                 }
-                // RIGHT ZONE — NAV CLUSTER (this wave): the loupe drill-OUT handle + its single-active zoom gauge,
-                // RIGHT-anchored so it sits next to the tool button. Tap-only (the drag rides the grip + tool
-                // button), so dragging the nav never moves the bar — same discipline as the toggle chips. The
-                // handle mounts only on the loupe surfaces now (the strip's power out handle was removed in F16;
-                // the viewfinder drill-IN handle was removed in #12 — the Light Table entry + count live on
-                // RingNavShell's right-edge handle). Model B refactor: no glyphRotation is threaded here — the UI
+                // RIGHT ZONE — NAV CLUSTER: the loupe drill-OUT handle (loupe-only since F16) PLUS the three-dot
+                // DEPTH BREADCRUMB (F15 — restored), RIGHT-anchored so they sit next to the tool button. Tap-only
+                // (the drag rides the grip + tool button), so dragging the nav never moves the bar — same
+                // discipline as the toggle chips. The handle mounts only on the loupe surfaces (the strip's power
+                // out handle was removed in F16; the viewfinder drill-IN handle was removed in #12 — the Light
+                // Table entry + count live on RingNavShell's right-edge handle). The breadcrumb mounts on ALL
+                // three Light Table surfaces (table / loupeAtFit / loupeZoomed) — standalone on the strip, beside
+                // the out-handle on the loupe. Model B refactor: no glyphRotation is threaded here — the UI
                 // auto-rotates.
                 if showsOutHandle, let h = outHandle {
-                    OutHandleView(handle: h, size: outHandleSize,
-                                  // The single-active zoom indicator (#17) rides the cluster only on the loupe
-                                  // surfaces, where a level is present; nil elsewhere draws nothing.
-                                  zoomLevel: showsZoomIndicator ? loupeLevel : nil,
-                                  zoomSegSize: CGSize(width: zoomSegW, height: zoomSegH),
-                                  zoomSegGap: zoomSegGap, barSpacing: barSpacing)
+                    OutHandleView(handle: h, size: outHandleSize)
+                }
+                if showsDepthBreadcrumb, let d = depth {
+                    DepthBreadcrumbView(depth: d,
+                                        dotSize: depthDotSize,
+                                        dotGap: depthDotGap)
                 }
                 toolButton
             }
@@ -628,28 +643,19 @@ struct FloatingToolPill: View {
 }
 
 /// THE DRILL-OUT HANDLE (part 3) — the single consistent back button on the loupe surfaces. A disc with a
-/// BACK-CHEVRON glyph, tap-only, with the single-active zoom gauge (#17) beside it as the ONE clean 3-level
-/// indicator. A SINGLE press steps back one rung within the loupe (the host's per-surface route); a LONG press
-/// goes straight to the camera from any depth. Model B refactor: the UI auto-rotates, so the glyph + gauge stay
-/// upright with no manual counter-rotation.
+/// BACK-CHEVRON glyph, tap-only. A SINGLE press steps back one rung within the loupe (the host's per-surface
+/// route); a LONG press goes straight to the camera from any depth. Model B refactor: the UI auto-rotates, so
+/// the glyph stays upright with no manual counter-rotation.
 ///
 /// The handle is only ever mounted at the `photo` (loupe-at-fit) and `zoom` (loupe-zoomed) rungs, where a single
 /// press steps back exactly ONE rung WITHIN the loupe (zoom -> fit -> strip) — always a back-chevron. The strip's
 /// old power (drill-out) button was removed outright in F16: leaving the Light Table is the left/right surface
-/// tabs' job now, so the handle is never at the `table` rung. The old 3-dot depth breadcrumb was removed in F15:
-/// with the strip's handle gone, it only ever sat here on the loupe right next to the zoom gauge — a confusing
-/// double gauge — so the zoom gauge is the single where-you-are indicator now.
+/// tabs' job now, so the handle is never at the `table` rung. The where-you-are gauge is now the THREE-DOT
+/// DEPTH BREADCRUMB (`DepthBreadcrumbView`, F15 — restored), rendered as a sibling in the bar's nav cluster
+/// rather than inside this view, so it can also mount STANDALONE on the strip (whose out handle F16 removed).
 private struct OutHandleView: View {
     let handle: FloatingToolPill.OutHandle
     let size: CGFloat
-    // Model B refactor: no glyphRotation property — the UI auto-rotates, so the glyph stays upright.
-    /// The loupe's discrete zoom level (#17), or nil to draw no zoom indicator (table / viewfinder / stream).
-    var zoomLevel: LoupeZoomLevel? = nil
-    /// One zoom segment's size + the gap between the three, and the spacing that separates the indicator from
-    /// the out-handle disc. Passed in so the indicator matches the bar's width math exactly.
-    var zoomSegSize: CGSize = .zero
-    var zoomSegGap: CGFloat = 0
-    var barSpacing: CGFloat = 0
 
     /// Set true when a LONG-press fires, so the button's tap action (which fires on the SAME touch's release)
     /// is suppressed — a held-then-released touch is ONE gesture (go to camera), never both. Reset on the next
@@ -664,67 +670,80 @@ private struct OutHandleView: View {
     private var a11yLabel: String { "Back one level" }
 
     var body: some View {
-        HStack(spacing: 6) {
-            // The out-handle disc. A single TAP routes one rung back within the loupe (`onSingle`); a LONG press
-            // jumps straight to the camera (`onToCamera`). A Button carries the tap (proper button hit feel); a
-            // SIMULTANEOUS long-press carries the held gesture. Neither is a drag, so the bar drag is never
-            // started here.
-            Button {
-                // Suppress the tap that trails a long-press release — the long-press already acted (and already
-                // fired its own nav cue), so bail before the haptic too.
-                if longPressFired { longPressFired = false; return }
-                // NAV cue at the press, before the host's pure-routing `onSingle` — stepping back a rung.
-                Haptics.navTap()
-                handle.onSingle()
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(.white.opacity(0.14))
-                        .overlay(Circle().stroke(.white.opacity(0.30), lineWidth: 1))
-                    // The back-chevron (step back a rung within the loupe); the strip's old power glyph was
-                    // removed in F16. Monochrome white; upright via UI auto-rotation (Model B).
-                    Image(systemName: glyphName)
-                        .font(.system(size: size * 0.46, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .frame(width: size, height: size)
+        // The out-handle disc. A single TAP routes one rung back within the loupe (`onSingle`); a LONG press
+        // jumps straight to the camera (`onToCamera`). A Button carries the tap (proper button hit feel); a
+        // SIMULTANEOUS long-press carries the held gesture. Neither is a drag, so the bar drag is never
+        // started here.
+        Button {
+            // Suppress the tap that trails a long-press release — the long-press already acted (and already
+            // fired its own nav cue), so bail before the haptic too.
+            if longPressFired { longPressFired = false; return }
+            // NAV cue at the press, before the host's pure-routing `onSingle` — stepping back a rung.
+            Haptics.navTap()
+            handle.onSingle()
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(.white.opacity(0.14))
+                    .overlay(Circle().stroke(.white.opacity(0.30), lineWidth: 1))
+                // The back-chevron (step back a rung within the loupe); the strip's old power glyph was
+                // removed in F16. Monochrome white; upright via UI auto-rotation (Model B).
+                Image(systemName: glyphName)
+                    .font(.system(size: size * 0.46, weight: .semibold))
+                    .foregroundStyle(.white)
             }
-            .buttonStyle(.plain)
-            .contentShape(Circle())
-            .simultaneousGesture(
-                LongPressGesture(minimumDuration: 0.4)
-                    .onEnded { _ in
-                        longPressFired = true
-                        // NAV cue at the long-press fire, before the host's pure-routing `onToCamera` — the
-                        // straight-to-camera accelerator gets the same sharp cue as a single press.
-                        Haptics.navTap()
-                        handle.onToCamera()
-                    }
-            )
-            .accessibilityIdentifier("toolbar.out.\(handle.depth.rawValue)")
-            .accessibilityLabel(a11yLabel)
-            .accessibilityHint("Long-press to go straight to the camera")
-
-            // THE SINGLE-ACTIVE ZOOM INDICATOR (#17) — three short segments (fit · medium · max) with EXACTLY
-            // ONE lit (the active rung) — the ONE clean 3-level gauge beside the handle now. The old 3-dot depth
-            // breadcrumb was removed (F15): with the strip's out handle gone (F16), the breadcrumb only ever
-            // appeared here on the loupe, right next to this indicator, reading as a confusing double gauge. The
-            // handle only mounts on the loupe now, so where-you-are is fully carried by this zoom gauge; the
-            // back-chevron steps out. It marks one of three discrete zoom levels and nothing else. Shown only on
-            // the loupe surfaces (a level is present). Upright via UI auto-rotation (Model B); passive chrome.
-            if let level = zoomLevel {
-                HStack(spacing: zoomSegGap) {
-                    ForEach(LoupeZoomLevel.allCases, id: \.rawValue) { l in
-                        Capsule()
-                            .fill(.white.opacity(l == level ? 0.95 : 0.28))
-                            .frame(width: zoomSegSize.width, height: zoomSegSize.height)
-                    }
+            .frame(width: size, height: size)
+        }
+        .buttonStyle(.plain)
+        .contentShape(Circle())
+        .simultaneousGesture(
+            LongPressGesture(minimumDuration: 0.4)
+                .onEnded { _ in
+                    longPressFired = true
+                    // NAV cue at the long-press fire, before the host's pure-routing `onToCamera` — the
+                    // straight-to-camera accelerator gets the same sharp cue as a single press.
+                    Haptics.navTap()
+                    handle.onToCamera()
                 }
-                .accessibilityElement()
-                .accessibilityLabel("Zoom")
-                .accessibilityValue("\(level.rawValue + 1) of \(LoupeZoomLevel.allCases.count)")
+        )
+        .accessibilityIdentifier("toolbar.out.\(handle.depth.rawValue)")
+        .accessibilityLabel(a11yLabel)
+        .accessibilityHint("Long-press to go straight to the camera")
+    }
+}
+
+/// THE THREE-DOT DEPTH BREADCRUMB (F15 — restored). The bar's where-you-are gauge: three dots, one per
+/// `PillNavDepth` rung, with every dot UP TO AND INCLUDING the current depth FILLED (a depth gauge, not a
+/// single marker) — so a glance reads "I am N rungs in":
+///   - `.table` (L1) -> dot 1 filled  — the strip + streams (the default Light Table band)
+///   - `.photo` (L2) -> dots 1 + 2    — the loupe at fit (double-tap to fit fullscreen)
+///   - `.zoom`  (L3) -> all three     — the loupe zoomed past fit (pinch beyond fullscreen)
+///
+/// F15 ROOT CAUSE: the bar's depth gauge had been reading `LoupeZoomLevel` (the loupe's INTERNAL fit/medium/max
+/// zoom rung — a single-active three-segment indicator), which is the WRONG gauge: it tracks the loupe's
+/// continuous zoom ladder, not the drill-ladder depth. The fix restores the `PillNavDepth` breadcrumb with the
+/// L1/L2/L3 semantics above. It mounts on ALL three Light Table surfaces (table / loupeAtFit / loupeZoomed) —
+/// standalone on the strip (whose out handle F16 removed), beside the out-handle on the loupe. It is passive
+/// chrome (no tap); upright via UI auto-rotation (Model B).
+private struct DepthBreadcrumbView: View {
+    /// The current drill depth — drives which dots are filled (every dot up to and including this one).
+    let depth: PillNavDepth
+    /// One dot's diameter, and the gap between the three. Passed in so the indicator matches the bar's width
+    /// math exactly.
+    let dotSize: CGFloat
+    let dotGap: CGFloat
+
+    var body: some View {
+        HStack(spacing: dotGap) {
+            ForEach(PillNavDepth.allCases, id: \.rawValue) { rung in
+                Circle()
+                    .fill(.white.opacity(rung.rawValue <= depth.rawValue ? 0.95 : 0.28))
+                    .frame(width: dotSize, height: dotSize)
             }
         }
+        .accessibilityElement()
+        .accessibilityLabel("Depth")
+        .accessibilityValue("\(depth.rawValue + 1) of \(PillNavDepth.allCases.count)")
     }
 }
 

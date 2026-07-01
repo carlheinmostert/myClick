@@ -39,11 +39,12 @@ enum PillSurface: String, CaseIterable {
 /// resting scale. The loupe DEFAULTS to `.medium` on open (a fresh inspect starts one rung in, not at fit).
 ///
 /// THE VIEWFINDER IS NOT A LEVEL. Back-to-camera is the surface tab (the ring), never a zoom-out off the
-/// bottom of this ladder — so this enum spans ONLY the in-loupe photo zoom, and a single-active indicator
-/// reading it lights EXACTLY one of the three (never the multi-fill of the nav-depth breadcrumb).
+/// bottom of this ladder — so this enum spans ONLY the in-loupe photo zoom. It drives the loupe's OWN snap /
+/// double-tap behaviour; it is NOT read by the bar's depth gauge (F15: the bar reads `PillNavDepth` — the drill
+/// ladder — not this loupe-internal zoom rung).
 ///
-/// Pure value type + pure snap math, so the indicator, the loupe gestures, and a test all agree on the three
-/// scales and the nearest-rung rule with no SwiftUI host.
+/// Pure value type + pure snap math, so the loupe gestures and a test all agree on the three scales and the
+/// nearest-rung rule with no SwiftUI host.
 enum LoupeZoomLevel: Int, CaseIterable {
     case fit = 0       // the whole photo (1x) — the slide/decision surface
     case medium = 1    // the midpoint rung — the loupe's default on open
@@ -85,9 +86,19 @@ enum LoupeZoomLevel: Int, CaseIterable {
 enum PillEdge: String, Codable { case leading, trailing, top, bottom }
 
 /// THE DRILL DEPTH — the three-step ladder the bar's nav cluster expresses: table (the Light Table strip) ·
-/// photo (the loupe at fit) · zoom (the loupe zoomed in). The bar shows a three-dot BREADCRUMB with the current
-/// depth FILLED, plus a single OUT handle that steps one rung back. A pure derivation from `PillSurface` so the
-/// bar and a test agree on which dot is lit and how deep we are.
+/// photo (the loupe at fit) · zoom (the loupe zoomed in). The bar shows a three-dot BREADCRUMB with every dot
+/// UP TO AND INCLUDING the current depth FILLED (a depth gauge, not a single marker), plus a single OUT handle
+/// (loupe only, since F16) that steps one rung back. A pure derivation from `PillSurface` so the bar and a test
+/// agree on which dots are lit and how deep we are.
+///
+/// F15 L1/L2/L3 SEMANTICS (restored):
+///   - `.table` (L1) — the strip + streams (the default Light Table band/strip view with streams)
+///   - `.photo` (L2) — the loupe at fit (double-tap to fit fullscreen)
+///   - `.zoom`  (L3) — the loupe zoomed past fit (pinch beyond fullscreen)
+/// The breadcrumb mounts on ALL three Light Table surfaces — standalone on the strip (whose out handle F16
+/// removed), beside the out-handle on the loupe. F15 had wrongly been reading `LoupeZoomLevel` (the loupe's
+/// internal fit/medium/max zoom rung) as the bar's depth gauge; that is the wrong ladder and was restored to
+/// this `PillNavDepth`.
 ///
 /// The old `camera` rung was DROPPED (F15): the Light Table is a swipe surface now, not a drill-in from the
 /// camera, so the viewfinder is no longer a rung on this ladder — entering the strip reads as 1-of-3, not 2-of-4.
