@@ -500,9 +500,8 @@
       showError(
         esc(summary) +
         (detail ? `<br><small style="color:var(--muted)">${esc(detail)}</small>` : '') +
-        '<br><br>Try: <code>./scripts/open-wave-board.sh</code> from repo root, then open ' +
-        '<code>http://127.0.0.1:8792/wave-board-viewer.html</code> in Cursor Simple Browser ' +
-        '(not a raw <code>file://</code> preview).'
+        '<br><br>Try: <code>./scripts/open-wave-board.sh</code> from repo root, then open the ' +
+        '<code>VIEW (reliable, no server)</code> URL in Cursor Simple Browser.'
       );
       const meta = document.getElementById('meta');
       if (meta) meta.textContent = 'Board failed to load';

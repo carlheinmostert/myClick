@@ -15,21 +15,50 @@ From repo root:
 ./scripts/open-wave-board.sh
 ```
 
-That **builds an embedded snapshot**, starts the local server on port **8792** if it is not already running, and prints the URL for the Cursor browser panel:
+That **builds an embedded snapshot**, ensures the local server on port **8792**, and prints two URLs:
 
-**http://127.0.0.1:8792/wave-board-viewer.html**
+| URL | When to use |
+| --- | --- |
+| **`VIEW (reliable, no server)`** — `file://…/wave-board-viewer.html` | **Default.** Always works in Cursor Simple Browser. Shows embedded snapshot; no server needed. |
+| **`LIVE JSON`** — http://127.0.0.1:8792/wave-board-viewer.html | Auto-refresh every 5s while agents edit JSON. Requires server. |
 
-## Reliability — why this should not break like before
+Open the **file URL** for day-to-day viewing. Use the **http URL** only when you want live updates without re-running the open script.
+
+### Server management (launchd)
+
+The server runs as a macOS **LaunchAgent** so it survives Cursor terminal sessions (ephemeral `nohup` processes were getting **SIGKILL / exit 137** when shells exited).
+
+```bash
+./scripts/wave-board-server.sh install   # once per machine / after moving the repo
+./scripts/wave-board-server.sh status    # is it running?
+./scripts/wave-board-server.sh start     # start or restart
+./scripts/wave-board-server.sh stop      # stop
+```
+
+`open-wave-board.sh` calls `start` automatically. **Install once** after clone or if the server keeps dying.
+
+## Server reliability
+
+**Root cause (2026-07):** The old pattern started `python3 -m http.server` as a background job in Cursor agent shells. When those shells exited, macOS sent **SIGKILL (exit 137)** to the child — the server died between sessions. Stale `.wave-board-server.pid` files pointed at dead PIDs; port 8792 looked free but nothing was listening → white screen when the viewer tried live fetch first.
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Exit 137 in logs | Shell session ended; child killed | **launchd** LaunchAgent (`wave-board-server.sh install`) |
+| Server not running on open | Ephemeral nohup died overnight | Same — launchd `KeepAlive` restarts it |
+| White / blank board | Live fetch failed before embed rendered | Viewer **boots embedded snapshot first**; file URL always works |
+| Stale data with server down | JSON edited but embed not rebuilt | Agents run `build-wave-board.py` after every JSON edit |
+| Port 8792 conflict | Another process bound the port | `wave-board-server.sh status`; stop the other process or change `PORT` in both scripts |
+
+**Viewing does not require the server.** The embedded snapshot in `wave-board-viewer.html` is rebuilt on every `open-wave-board.sh` / `build-wave-board.py` run. Header shows **embedded snapshot (no server required)** or **live JSON (server)**.
+
+## Reliability — quick reference
 
 | Problem (old pattern) | Fix |
 | --- | --- |
-| Server not running → blank board | JSON is **embedded into the HTML** on every build; viewer falls back to that snapshot when fetch fails |
-| `file://` / preview cannot load JSON | Embedded snapshot works without fetch |
-| Forgot to start server | `./scripts/open-wave-board.sh` starts it idempotently |
-| JSON edited but viewer stale | Agents run **`python3 scripts/build-wave-board.py`** after every JSON edit (required) |
-| Port already in use | Script only starts server if port 8792 is free; otherwise reuses existing |
-
-Header shows **live JSON (server)** when fetch works, or **embedded snapshot (no server required)** when offline.
+| Server not running → blank board | Embedded snapshot + boot-before-fetch; **file:// URL** |
+| Forgot to start server | `open-wave-board.sh` starts launchd server; file URL works anyway |
+| JSON edited but viewer stale | **`python3 scripts/build-wave-board.py`** after every JSON edit |
+| Port already in use | `wave-board-server.sh status` shows holder; install uses fixed port 8792 |
 
 Manual rebuild after editing JSON:
 

@@ -7,7 +7,7 @@ alwaysApply: true
 
 **Source of truth:** `docs/engineering/integration-wave-board.json`  
 **View:** `docs/engineering/wave-board-viewer.html`  
-**Open:** `./scripts/open-wave-board.sh` from repo root (build + server + URL)
+**Open:** `./scripts/open-wave-board.sh` from repo root (build + URLs)
 
 Spoken name: **wave board**.
 
@@ -24,11 +24,20 @@ This script also:
 
 Commits must include **both** JSON and the regenerated HTML (embedded snapshot). Without rebuild, the viewer shows stale data when the server is down.
 
+## Opening the board
+
+Run `./scripts/open-wave-board.sh`. It prints:
+
+1. **`VIEW (reliable, no server)`** — `file://…/wave-board-viewer.html` — **open this in Cursor Simple Browser** for day-to-day use (embedded snapshot, no server).
+2. **`LIVE JSON`** — `http://127.0.0.1:8792/wave-board-viewer.html` — auto-refresh while JSON is edited (needs server).
+
+Server: `./scripts/wave-board-server.sh install` once, then `start`/`status`. `open-wave-board.sh` starts it automatically. launchd keeps it alive across Cursor sessions.
+
 ## When Carl says…
 
 | Phrase | Action |
 | --- | --- |
-| **Show / open the wave board** | Run `./scripts/open-wave-board.sh`; give URL http://127.0.0.1:8792/wave-board-viewer.html |
+| **Show / open the wave board** | Run `./scripts/open-wave-board.sh`; give **file URL** first, http URL for live mode |
 | **Update the wave board** | Edit JSON → run build-wave-board.py → commit JSON + HTML |
 | **Wave board: integ/… — fail/pass** | Update `tests[]` entry by id (e.g. `B2`) under the feature row → rebuild embed |
 | **Wave board: phone build N from integ @ abc123** | Set `deviceBuild: { number, integTip, installedAt }` on the wave → rebuild (recomputes **On your phone?** column) |
@@ -41,7 +50,7 @@ When a Tier-1 PR merges **after** that install, `onDeviceBuild` becomes **Needs 
 
 **Merged ≠ on phone.** The **On your phone?** column and yellow banner are the source of truth.
 
-Viewer tries **live JSON fetch** first; on failure uses **embedded snapshot** (no server required).
+Viewer boots **embedded snapshot first**; live fetch upgrades to **live JSON (server)** when available.
 
 Replaces `docs/wave-status/wave-status.json` for integration-wave device pass tracking.
 

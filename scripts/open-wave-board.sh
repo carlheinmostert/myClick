@@ -1,61 +1,55 @@
 #!/usr/bin/env bash
-# Build embedded snapshot, ensure local server, print viewer URL for Cursor browser panel.
+# Build embedded snapshot, ensure local server, print viewer URLs for Cursor Simple Browser.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 PORT=8792
 DIR="$ROOT/docs/engineering"
-URL="http://127.0.0.1:${PORT}/wave-board-viewer.html"
+HTML="${DIR}/wave-board-viewer.html"
+HTTP_URL="http://127.0.0.1:${PORT}/wave-board-viewer.html"
+FILE_URL="file://${HTML}"
+
+python3 "$ROOT/scripts/build-wave-board.py"
+
+# Primary: file URL always shows the board (embedded snapshot). Server is optional (live JSON).
+echo "VIEW (reliable, no server): ${FILE_URL}"
+echo "LIVE JSON (auto-refresh):   ${HTTP_URL}"
+
+# Prefer launchd — survives Cursor terminal sessions; nohup-only processes get SIGKILL (exit 137).
+if "$ROOT/scripts/wave-board-server.sh" start >/dev/null 2>&1; then
+  exit 0
+fi
+
+# Fallback: one-shot daemon if launchd unavailable (e.g. first run before install).
 PID_FILE="$ROOT/.wave-board-server.pid"
 LOG_FILE="$ROOT/.wave-board-server.log"
 
 health_check() {
-  curl -sf --max-time 2 "$URL" 2>/dev/null | grep -q 'Integration wave board'
+  curl -sf --max-time 2 "$HTTP_URL" 2>/dev/null | grep -q 'Integration wave board'
 }
-
-stop_our_server() {
-  if [[ -f "$PID_FILE" ]]; then
-    local pid
-    pid="$(cat "$PID_FILE")"
-    if kill -0 "$pid" 2>/dev/null; then
-      kill "$pid" 2>/dev/null || true
-      sleep 0.2
-    fi
-    rm -f "$PID_FILE"
-  fi
-}
-
-start_server() {
-  nohup python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$DIR" \
-    >>"$LOG_FILE" 2>&1 &
-  echo "$!" > "$PID_FILE"
-  disown 2>/dev/null || true
-}
-
-python3 "$ROOT/scripts/build-wave-board.py"
 
 if health_check; then
-  echo "$URL"
   exit 0
 fi
 
 if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
-  echo "Port $PORT in use but wave board not responding — restarting our server." >&2
-  stop_our_server
-  if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
-    echo "ERROR: Port $PORT is held by another process. Stop it or change PORT in this script." >&2
-    exit 1
-  fi
+  echo "Port $PORT in use but wave board not responding." >&2
+  echo "Run: ./scripts/wave-board-server.sh status" >&2
+  exit 1
 fi
 
-start_server
-for _ in 1 2 3 4 5 6 7 8 9 10; do
+nohup python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$DIR" \
+  >>"$LOG_FILE" 2>&1 &
+echo "$!" >"$PID_FILE"
+disown 2>/dev/null || true
+
+for _ in 1 2 3 4 5 6 7 8; do
   sleep 0.25
   if health_check; then
-    echo "$URL"
+    echo "Ephemeral server started (install launchd for persistence):" >&2
+    echo "  ./scripts/wave-board-server.sh install" >&2
     exit 0
   fi
 done
 
-echo "ERROR: Wave board server failed to start at $URL" >&2
-echo "See $LOG_FILE" >&2
-exit 1
+echo "WARNING: Live server unavailable — open the VIEW (file) URL above; data is embedded." >&2
+exit 0
