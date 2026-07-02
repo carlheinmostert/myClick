@@ -371,6 +371,16 @@ struct StreamView: View {
                 // gating as ViewTime accrual, so the rain never runs off-screen or in the background.
                 backdropActive = scenePhase == .active
                 syncRingNavSpineState()
+#if DEBUG
+                // Sim-only E2 visual verify: `-StreamingUIStream -StreamE2SimVerify` auto-expands the spine after
+                // load so CI / headless sim can screenshot capsules gone without manual left-edge tap.
+                if ProcessInfo.processInfo.arguments.contains("-StreamE2SimVerify") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                        withAnimation(.easeOut(duration: 0.22)) { spineExpanded = true }
+                        model.publishTimelineSpineRingNavState(shows: showsTimelineSpine, expanded: true)
+                    }
+                }
+#endif
             }
             .onDisappear {
                 model.setStreamOnScreen(false)
