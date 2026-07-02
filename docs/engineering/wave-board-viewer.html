@@ -320,7 +320,7 @@
           "featureBranch": "feat/light-table-streams-design-update",
           "pr": 579,
           "intoInteg": "Merged",
-          "notes": "Light Table bottom publish band — separate from Stream tab timeline spine. PR #574 + #579 (provenance gate + D9 sheet fixes).",
+          "notes": "Feature complete on integ @ a3ce2c70 — all D1–D9 pass on build 1155. Light Table bottom publish band (PR #574 + #579: provenance gate, D9 sheet z-order + error copy).",
           "tests": [
             {
               "id": "D1",
@@ -370,8 +370,8 @@
             {
               "id": "D9",
               "text": "Publish failure sheet — failure icon tap brings sheet frontmost; Retry/Not now tappable; error copy grammatically correct for named Click",
-              "status": "Pending",
-              "notes": "Build 1155 (PR #579): provenance publish gate removed — may publish to any streaming Click; blur handles missing keys. Sheet z-order fix (cd3f622d) + named-Click error copy (1ce709a1). Retest: publish to premises-gated Click not in provenance; D9 Retry tappable."
+              "status": "Pass",
+              "notes": "Build 1155: failure sheet tappable (Retry/Not now); publish to non-provenance streaming Click succeeds."
             }
           ],
           "onDeviceBuild": "On phone",
