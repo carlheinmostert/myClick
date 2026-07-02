@@ -218,8 +218,8 @@
             {
               "id": "E3",
               "text": "Vertical scroll reveals spine (wide mode) and re-arms idle collapse",
-              "status": "Fail",
-              "notes": "Build 1165: same root cause as E2 — spine overlays unmounted in multi-photo grid"
+              "status": "Pass",
+              "notes": "Build 1169: vertical scroll reveals spine + idle collapse"
             },
             {
               "id": "E4",
