@@ -1274,6 +1274,7 @@ struct LightTableView: View {
                 if inspecting == nil, let publishModel = publishHost.model {
                     PublishBandRack(model: publishModel,
                                     frame: current,
+                                    frameLookup: { id in session.negativeFrames.first(where: { $0.id == id }) },
                                     thumbnail: { session.thumbnail(of: $0) })
                         .opacity(roomLit ? 1 : 0)
                         // INV-6: dock the streams HARD to the bottom of the screen (was a 24pt bottom inset).

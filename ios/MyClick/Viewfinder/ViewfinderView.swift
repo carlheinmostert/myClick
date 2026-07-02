@@ -705,14 +705,16 @@ struct ViewfinderView: View {
                                            contributingClicks: model.contributingClicks.map {
                                                (clickID: $0.clickID, name: $0.name)
                                            },
+                                           streamingClickIDs: model.streamingClickIDs,
                                            // LIVE name resolver (rename bug fix): read the CURRENT
-                                           // `contributingClicks` at call time, not a frozen snapshot. The
-                                           // camera re-decrypts the roster on every onAppear / scene-active
-                                           // refreshRoster(), so a Click renamed in settings shows its new
-                                           // name on the band with no relaunch. nil → not currently
-                                           // contributing (the context falls back to the id prefix).
+                                           // `contributingClicks` + streaming destinations at call time, not a
+                                           // frozen snapshot. The camera re-decrypts the roster on every
+                                           // onAppear / scene-active refreshRoster(), so a Click renamed in
+                                           // settings shows its new name on the band with no relaunch. nil →
+                                           // not currently known (the context falls back to the id prefix).
                                            liveClickName: { id in
                                                model.contributingClicks.first(where: { $0.clickID == id })?.name
+                                               ?? model.streamingClickRefs.first(where: { $0.clickID == id })?.name
                                            },
                                            // #480 LIVE family filter (corrected, build 892): hide ONLY the
                                            // family Click from publish destinations — the SAME signal the

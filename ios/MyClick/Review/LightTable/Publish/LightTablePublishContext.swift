@@ -21,6 +21,9 @@ struct PublishContext {
     /// First-publish blast-radius copy: Click id → subscriber count, for the one-time confirm. Empty until
     /// the real subscriber count lands; absent ids fall back to a generic note.
     let blastRadius: [UUID: Int]
+    /// Active non-family Clicks with `streaming_enabled == true` from `list_my_clicks()`, in server list order.
+    /// The publish model's destination bands read this (not `LightTableFrame.contributingClickIDs`).
+    let streamingClickIDs: [UUID]
     /// A FRESH per-Click read of per-CHILD distribution consent, keyed by SERVER person id → `distribute`.
     /// Given a Click id, returns `[personID: distribute]` for that Click's recognised people. FAIL-CLOSED:
     /// on ANY error it returns an EMPTY map, so every subject resolves unknown → blurred (over-blur, never a
@@ -33,11 +36,13 @@ struct PublishContext {
          clickName: @escaping (UUID) -> String,
          isFamilyClick: @escaping (UUID) -> Bool = { _ in false },
          blastRadius: [UUID: Int] = [:],
+         streamingClickIDs: [UUID] = [],
          distributeByClick: @escaping (UUID) async -> [UUID: Bool] = { _ in [:] }) {
         self.relay = relay
         self.clickName = clickName
         self.isFamilyClick = isFamilyClick
         self.blastRadius = blastRadius
+        self.streamingClickIDs = streamingClickIDs
         self.distributeByClick = distributeByClick
     }
 
@@ -85,6 +90,7 @@ struct PublishContext {
     // single-member. On-device only.
     @MainActor
     static func live(contributingClicks: [(clickID: UUID, name: String)],
+                     streamingClickIDs: [UUID],
                      liveClickName: @escaping (UUID) -> String?,
                      liveFamilyClick: @escaping (UUID) -> Bool,
                      pocket: EncryptedPocketStore?) -> PublishContext {
@@ -107,7 +113,8 @@ struct PublishContext {
             // distribute read still flows in so a mock-relay session shows truthful coverage counts.
             let mock = MockStreamRelayApiClient()
             return PublishContext(relay: mock, clickName: { mock.clickName($0) },
-                                  isFamilyClick: liveFamilyClick, distributeByClick: distributeByClick)
+                                  isFamilyClick: liveFamilyClick, streamingClickIDs: streamingClickIDs,
+                                  distributeByClick: distributeByClick)
         }
 
         let clickWorld: [StreamClick] = contributingClicks.map {
@@ -124,7 +131,8 @@ struct PublishContext {
             captureToPocketID: { $0 },   // StreamCapture.id == frame.id == pocket id
             distributeByPerson: distributeByClick)   // the REAL per-child read (fail-closed empty on error)
         return PublishContext(relay: relay, clickName: clickName,
-                              isFamilyClick: liveFamilyClick, distributeByClick: distributeByClick)
+                              isFamilyClick: liveFamilyClick, streamingClickIDs: streamingClickIDs,
+                              distributeByClick: distributeByClick)
     }
 }
 
@@ -161,6 +169,7 @@ final class PublishModelHolder: ObservableObject {
             model = LightTablePublishModel(relay: context.relay,
                                            clickName: context.clickName,
                                            isFamilyClick: context.isFamilyClick,
+                                           streamingClickIDs: context.streamingClickIDs,
                                            saveToMyPhotos: saveToMyPhotos,
                                            onPublishOutcome: onPublishOutcome,
                                            onTeleportEnd: onTeleportEnd,

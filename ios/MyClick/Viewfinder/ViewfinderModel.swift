@@ -284,6 +284,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Click id at render time). Empty on every degraded path. On-device only; never sent anywhere.
     @Published private(set) var familyClickIDs: Set<UUID> = []
 
+    /// Active non-family Clicks with streaming enabled (`list_my_clicks().streaming_enabled`), in server list
+    /// order. The Light Table Publish rack uses this set (not `contributingClickIDs`) for destination bands.
+    /// Recomputed on every `refreshRoster()` from the snapshot. On-device only.
+    @Published private(set) var streamingClickIDs: [UUID] = []
+
+    /// Display names for `streamingClickIDs` — used when a streaming destination is not in the premises-scoped
+    /// contributing set. Recomputed on every `refreshRoster()` from the snapshot.
+    @Published private(set) var streamingClickRefs: [BackendRosterProvider.ClickRef] = []
+
     /// FAIL-LOUD (#457): a SEPARATE, non-blocking informational banner shown when one or more enrolled
     /// faces HELD the group key on this device but their templates would not decrypt — an orphaned or
     /// corrupt enrolment that would otherwise vanish silently and be obscured like a stranger. It is
@@ -855,6 +864,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // #480 (corrected, build 892): publish the family-Click set so the Publish bands hide ONLY the
             // family Click. Mirrors the contributing set's freshness — recomputed on every roster refresh.
             self.familyClickIDs = snapshot.familyClickIDs
+            self.streamingClickIDs = snapshot.streamingClickIDs
+            self.streamingClickRefs = snapshot.streamingClickRefs
             // Mirror the live recognition context onto the review queue so the DEGRADED save path (pocket
             // unavailable) can stamp with the same Click set the healthy path reads off the pocket record.
             // Names never leave the device — only the opaque ids ride into the best-effort fallback stamp.

@@ -351,8 +351,10 @@ struct RingNavShell: View {
                                    contributingClicks: model.contributingClicks.map {
                                        (clickID: $0.clickID, name: $0.name)
                                    },
+                                   streamingClickIDs: model.streamingClickIDs,
                                    liveClickName: { id in
                                        model.contributingClicks.first(where: { $0.clickID == id })?.name
+                                       ?? model.streamingClickRefs.first(where: { $0.clickID == id })?.name
                                    },
                                    liveFamilyClick: { id in model.familyClickIDs.contains(id) },
                                    pocket: model.pocketStore),

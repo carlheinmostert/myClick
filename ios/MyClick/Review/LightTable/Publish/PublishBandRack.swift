@@ -36,14 +36,26 @@ struct PublishBandRack: View {
     @ObservedObject var model: LightTablePublishModel
     /// The frame the rack is armed for (the centred negative / loupe photo). nil → nothing on the table.
     let frame: LightTableFrame?
+    /// Resolves a frame id when retrying a failed delivery (the photo may not be centred).
+    let frameLookup: (UUID) -> LightTableFrame?
     /// Resolves a frame id to a small thumbnail for the sweeping glyph (the real obscured pixels). The host
     /// passes the session's thumbnail for the frame; a nil return falls back to a neutral placeholder.
     let thumbnail: (UUID) -> CGImage?
 
+    init(model: LightTablePublishModel,
+         frame: LightTableFrame?,
+         frameLookup: @escaping (UUID) -> LightTableFrame? = { _ in nil },
+         thumbnail: @escaping (UUID) -> CGImage?) {
+        self.model = model
+        self.frame = frame
+        self.frameLookup = frameLookup
+        self.thumbnail = thumbnail
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             // (1) THE ONE STREAMING LINE — always live, full-width, carrying every in-flight upload sweep.
-            StreamingLine(model: model, thumbnail: thumbnail)
+            StreamingLine(model: model, frameLookup: frameLookup, thumbnail: thumbnail)
 
             // (2) THE STREAM SELECTION — a compact, horizontally-scrollable row of pin + arm chips.
             if model.isZeroClick(frame) {
@@ -105,7 +117,10 @@ private enum PublishMetrics {
 // the publish drain pours from the strip down into THIS line and the destination glyph reconstitutes here.
 private struct StreamingLine: View {
     @ObservedObject var model: LightTablePublishModel
+    let frameLookup: (UUID) -> LightTableFrame?
     let thumbnail: (UUID) -> CGImage?
+
+    @State private var dragOffset: CGFloat = 0
 
     /// All in-flight glyphs across every band, tagged with their band id (for retract routing) — the single
     /// pool the one line draws. Order is deterministic-enough (dictionary iteration) for a first cut; the
@@ -156,16 +171,21 @@ private struct StreamingLine: View {
                                                 side: PublishMetrics.glyph, now: now)
                                 .position(x: land.x, y: land.y)
                         } else {
+                            let laneName = item.glyph.failureDetail?.destinationName
+                                ?? (item.band == model.myPhotosID ? "My Photos" : "this stream")
                             RidingGlyph(image: thumbnail(item.glyph.frameID),
                                         phase: item.glyph.phase,
                                         progress: item.glyph.progress,
                                         isMyPhotos: item.band == model.myPhotosID,
+                                        laneName: laneName,
+                                        failureDetail: item.glyph.failureDetail,
                                         startX: land.x,
                                         laneWidth: ch.size.width,
                                         laneY: land.y,
                                         side: PublishMetrics.glyph,
                                         now: now,
-                                        onCatch: { withAnimation { model.retractFlowing(item.glyph, from: item.band) } })
+                                        onCatch: { withAnimation { model.retractFlowing(item.glyph, from: item.band) } },
+                                        onFailureTap: { model.presentFailure(glyphID: item.glyph.id, in: item.band) })
                         }
                     }
                 }
@@ -194,6 +214,21 @@ private struct StreamingLine: View {
         .clipped()
         .overlay(Rectangle().fill(StreamingTheme.Palette.hairline2).frame(height: 1), alignment: .bottom)
         .accessibilityIdentifier("lt-streaming-line")
+        .overlay {
+            if let failure = model.presentedFailure {
+                PublishFailureSheet(detail: failure,
+                                    dragOffset: $dragOffset,
+                                    onRetry: {
+                                        if let frame = frameLookup(failure.frameID) {
+                                            model.retryPresentedFailure(frame: frame)
+                                        } else {
+                                            model.dismissFailure()
+                                            model.flash("That photo isn't on the Light Table anymore.")
+                                        }
+                                    },
+                                    onDismiss: { model.dismissFailure() })
+            }
+        }
     }
 
     /// The armed destination ids in a stable order — the teleport targets the drain converges onto, spread along
@@ -504,6 +539,110 @@ struct IconFaceGlyph: View {
     }
 }
 
+// MARK: - PublishFailureSheet — ToolCard-style popup for a frozen failed delivery glyph
+
+private struct PublishFailureSheet: View {
+    let detail: LightTablePublishFailureDetail
+    @Binding var dragOffset: CGFloat
+    let onRetry: () -> Void
+    let onDismiss: () -> Void
+
+    private var scrimFade: Double { Double(max(0, 1 - max(0, dragOffset) / 280)) }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color.black.opacity(0.42 * scrimFade)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { onDismiss() }
+
+            card
+                .offset(y: dragOffset)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .accessibilityIdentifier("lt-publish-failure-sheet")
+    }
+
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Capsule()
+                .fill(Color.white.opacity(0.35))
+                .frame(width: 40, height: 5)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 10)
+                .contentShape(Rectangle())
+                .onTapGesture { onDismiss() }
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 4)
+                        .onChanged { value in dragOffset = max(0, value.translation.height) }
+                        .onEnded { value in
+                            if value.translation.height > 80 || value.predictedEndTranslation.height > 180 {
+                                onDismiss()
+                            } else {
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { dragOffset = 0 }
+                            }
+                        }
+                )
+
+            Text(detail.title)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.white)
+
+            Text("To \(detail.destinationName)")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.55))
+                .textCase(.uppercase)
+                .tracking(0.4)
+
+            Text(detail.message)
+                .font(.system(size: 14))
+                .foregroundStyle(.white.opacity(0.88))
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let technical = detail.technicalDetail, !technical.isEmpty {
+                Text(technical)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.35))
+                    .lineLimit(2)
+            }
+
+            HStack(spacing: 12) {
+                Button(action: onDismiss) {
+                    Text("Not now")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("lt-publish-failure-dismiss")
+
+                Button(action: onRetry) {
+                    Text("Retry")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color.white.opacity(0.92), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .foregroundStyle(Color.black.opacity(0.88))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("lt-publish-failure-retry")
+            }
+            .padding(.top, 4)
+        }
+        .padding(.horizontal, 22)
+        .padding(.bottom, 28)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            StreamingTheme.Palette.bg.opacity(0.96),
+            in: UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 0,
+                                       bottomTrailingRadius: 0, topTrailingRadius: 18, style: .continuous)
+        )
+        .ignoresSafeArea(edges: .bottom)
+    }
+}
+
 // MARK: - RidingGlyph — the UNIFIED 3-beat publish glyph that SWEEPS the ONE line: PREP → TRAVEL → ACK
 //
 // ADR-0028: the published copy RIDES ALONG the one streaming line — its x-POSITION sweeps from its spread start
@@ -530,6 +669,8 @@ private struct RidingGlyph: View {
     /// 0→1 along the line. Source: the REAL relay byte % for streams, the SIMULATED ramp for Apple Photos.
     let progress: Double
     let isMyPhotos: Bool
+    let laneName: String
+    let failureDetail: LightTablePublishFailureDetail?
     /// The glyph's x at TRAVEL START — its spread landing point on the one line (where it reconstituted).
     let startX: CGFloat
     let laneWidth: CGFloat
@@ -542,6 +683,7 @@ private struct RidingGlyph: View {
     /// `timeline.date.timeIntervalSinceReferenceDate`.
     let now: TimeInterval
     let onCatch: () -> Void
+    let onFailureTap: () -> Void
 
     @State private var grab: CGSize = .zero
     @State private var phaseEnteredAt: TimeInterval = CFAbsoluteTimeGetCurrent()
@@ -551,6 +693,9 @@ private struct RidingGlyph: View {
     private var travelEndX: CGFloat { laneWidth - Self.travelEdgeInset - side / 2 }
     private static let travelEdgeInset: CGFloat = 6
     private static let departGlide: CGFloat = 64
+    /// Inset failed glyphs left of RingNavShell's trailing cross-drag strip so the red badge stays tappable.
+    private static let ringEdgeStripWidth: CGFloat = 32
+    private static let failedEdgeClearance: CGFloat = 8
 
     private static let prepRingDuration: Double = 1.0 * LightTablePublishModel.publishSlowmo
     private static let ackRingDuration: Double = 1.0 * LightTablePublishModel.publishSlowmo
@@ -568,16 +713,16 @@ private struct RidingGlyph: View {
         let elapsed = max(0, now - phaseEnteredAt)
         let x = glyphX()
         let ring = ringFraction(elapsed: elapsed)
-        glyph(ring: ring)
+        glyphCore(ring: ring)
+            .overlay(alignment: .topTrailing) { glyphBadge }
             .position(x: x, y: laneY)
             .animation(failed ? nil : .easeInOut(duration: 0.18), value: x)
-            .frame(width: laneWidth, height: PublishMetrics.lineHeight)
             .onChange(of: phase) { _, _ in phaseEnteredAt = CFAbsoluteTimeGetCurrent() }
             .onAppear { phaseEnteredAt = CFAbsoluteTimeGetCurrent() }
     }
 
     /// The glyph's x for the current beat: PREP sits at `startX`, TRAVEL sweeps start→end by `progress`, ACK
-    /// rests at the end, DELIVERED glides past the end (off the line), FAILED freezes where it stopped.
+    /// rests at the end, DELIVERED glides past the end (off the line), FAILED freezes inset from the right edge.
     private func glyphX() -> CGFloat {
         let endX = max(startX, travelEndX)
         switch phase {
@@ -585,8 +730,11 @@ private struct RidingGlyph: View {
             return startX
         case .uploading:
             return startX + (endX - startX) * CGFloat(min(max(progress, 0), 1))
-        case .chasing, .failed:
+        case .chasing:
             return endX
+        case .failed:
+            let safeEnd = laneWidth - Self.ringEdgeStripWidth - Self.failedEdgeClearance - side / 2
+            return min(endX, max(startX, safeEnd))
         case .delivered:
             return endX + Self.departGlide
         }
@@ -603,7 +751,7 @@ private struct RidingGlyph: View {
         }
     }
 
-    @ViewBuilder private func glyph(ring: Double) -> some View {
+    @ViewBuilder private func glyphCore(ring: Double) -> some View {
         glyphImage
             .frame(width: side, height: side)
             .clipShape(RoundedRectangle(cornerRadius: Self.corner, style: .continuous))
@@ -616,24 +764,41 @@ private struct RidingGlyph: View {
                             style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
             )
             .overlay { if chasing { chaseComet } }
-            .overlay(alignment: .topTrailing) {
-                Image(systemName: failed ? "exclamationmark.triangle.fill" : "arrow.uturn.up")
-                    .font(.system(size: 7, weight: .bold))
-                    .foregroundStyle(failed ? StreamingTheme.Palette.alert : Color.white)
-                    .padding(2).background(Circle().fill(Color.black.opacity(0.5)))
-                    .padding(1)
-            }
             .offset(grab)
-            .gesture(
-                DragGesture(minimumDistance: 4)
-                    .onChanged { v in grab = v.translation }
-                    .onEnded { v in
-                        // An upward grab back toward the table = catch it (cancel upload / fast Retract).
-                        if v.translation.height < -22 { onCatch() }
-                        grab = .zero
-                    }
-            )
+            .gesture(catchDragGesture)
             .accessibilityIdentifier("lt-publish-glyph")
+    }
+
+    @ViewBuilder private var glyphBadge: some View {
+        if failed {
+            Button(action: onFailureTap) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(StreamingTheme.Palette.alert)
+                    .padding(3)
+                    .background(Circle().fill(Color.black.opacity(0.6)))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Delivery to \(laneName) failed — tap for details")
+            .accessibilityIdentifier("lt-publish-failure-badge")
+        } else {
+            Image(systemName: "arrow.uturn.up")
+                .font(.system(size: 7, weight: .bold))
+                .foregroundStyle(Color.white)
+                .padding(2).background(Circle().fill(Color.black.opacity(0.5)))
+                .padding(1)
+        }
+    }
+
+    private var catchDragGesture: some Gesture {
+        DragGesture(minimumDistance: 4)
+            .onChanged { v in grab = v.translation }
+            .onEnded { v in
+                if v.translation.height < -22 { onCatch() }
+                grab = .zero
+            }
     }
 
     @ViewBuilder private var glyphImage: some View {
