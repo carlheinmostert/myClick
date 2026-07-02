@@ -4,7 +4,7 @@
 
 **Ask:** *Show the wave board* · *Update the wave board* · *Wave board: integ/light-table-wave-july — #573 B2 fail* · *Refresh wave board from GitHub* · *Close integ/light-table-wave-july*
 
-One table below: each **integration branch** is a full-width header row; feature branches and device tests are rows underneath. Add a new integ block by copying the empty template at the bottom. Closed integ branches move to [History](#history).
+Open this file in **Markdown preview** (or the Library) to see merged wave rows — they use HTML `colspan`, which plain chat tables cannot do.
 
 **Status:** `Pending` · `Pass` · `Fail` · `Blocked` · `Deferred` · **On fail:** fix on feature branch → merge to that integ again ([workflow §13](git-pr-integration-workflow.md#13-device-test-failed-after-merge--fix-forward)).
 
@@ -13,8 +13,24 @@ One table below: each **integration branch** is a full-width header row; feature
 ## Wave board
 
 <table>
-<thead>
+<colgroup>
+<col style="width:4%">
+<col style="width:18%">
+<col style="width:8%">
+<col style="width:8%">
+<col style="width:32%">
+<col style="width:8%">
+<col style="width:22%">
+</colgroup>
+<tbody>
+
 <tr>
+<td colspan="7" style="background:#1e293b;color:#f8fafc;font-weight:600;font-size:1.05em;padding:10px 12px;">Wave: integ/light-table-wave-july</td>
+</tr>
+<tr>
+<td colspan="7" style="background:#334155;color:#e2e8f0;font-size:0.9em;padding:6px 12px;">tip <code>132083fb</code> · staging base <code>3644fc43</code> · <em>On device test</em> · device build <em>(not set)</em> · Tier-2 PR <em>(not opened)</em> · install <code>integ/light-table-wave-july</code></td>
+</tr>
+<tr style="background:#f1f5f9;">
 <th>Label</th>
 <th>Feature branch</th>
 <th>Tier-1 PR</th>
@@ -22,12 +38,6 @@ One table below: each **integration branch** is a full-width header row; feature
 <th>Test</th>
 <th>Status</th>
 <th>Notes</th>
-</tr>
-</thead>
-<tbody>
-
-<tr>
-<td colspan="7"><strong>integ/light-table-wave-july</strong> · wave <code>light-table-wave-july</code> · tip <code>132083fb</code> · staging base <code>3644fc43</code> · <em>On device test</em> · device build <em>(not set)</em> · Tier-2 PR <em>(not opened)</em> · install from <code>integ/light-table-wave-july</code></td>
 </tr>
 <tr>
 <td>A</td>
@@ -84,25 +94,25 @@ One table below: each **integration branch** is a full-width header row; feature
 <td>smoke</td>
 </tr>
 <tr>
-<td colspan="7"><em>Backlog Tier-1 → this integ:</em> none</td>
+<td colspan="7" style="background:#f8fafc;color:#64748b;font-size:0.9em;padding:4px 12px;"><em>Backlog Tier-1 → this integ:</em> none</td>
 </tr>
 
-<!-- Template — copy this block for the next integration branch:
+<!-- Next wave — copy from here:
 
 <tr>
-<td colspan="7"><strong>integ/</strong> · wave <code></code> · tip <code></code> · staging base <code></code> · <em>Stacking</em> · device build <em></em> · Tier-2 PR <em></em> · install from <code>integ/</code></td>
+<td colspan="7" style="background:#1e293b;color:#f8fafc;font-weight:600;font-size:1.05em;padding:10px 12px;">Wave: integ/</td>
 </tr>
 <tr>
-<td></td>
-<td><code>feat/</code></td>
-<td></td>
-<td>Open / Merged</td>
-<td></td>
-<td>Pending</td>
-<td></td>
+<td colspan="7" style="background:#334155;color:#e2e8f0;font-size:0.9em;padding:6px 12px;">tip <code></code> · staging base <code></code> · <em>Stacking</em> · device build <em></em> · Tier-2 PR <em></em> · install <code>integ/</code></td>
+</tr>
+<tr style="background:#f1f5f9;">
+<th>Label</th><th>Feature branch</th><th>Tier-1 PR</th><th>Into integ</th><th>Test</th><th>Status</th><th>Notes</th>
 </tr>
 <tr>
-<td colspan="7"><em>Backlog Tier-1 → this integ:</em> none</td>
+<td></td><td><code>feat/</code></td><td></td><td>Open</td><td></td><td>Pending</td><td></td>
+</tr>
+<tr>
+<td colspan="7" style="background:#f8fafc;color:#64748b;font-size:0.9em;padding:4px 12px;"><em>Backlog Tier-1 → this integ:</em> none</td>
 </tr>
 
 -->
@@ -116,19 +126,8 @@ One table below: each **integration branch** is a full-width header row; feature
 
 ## History
 
-| Integration branch | Wave id | Tier-2 PR | Closed | Outcome |
-| --- | --- | --- | --- | --- |
-| — | — | — | — | *(none yet)* |
-
-When an integ lands on `staging`, cut its block from the table above and append a summary row here.
-
----
-
-## Maintainer notes
-
-- **New integ:** copy the HTML template in the table; fill the colspan header row, then feature + test rows.
-- **New feature on an integ:** add rows under that integ's header (feature branch + one row per test from the Tier-1 PR).
-- **Device feedback:** update Status + Notes on the matching row; name the integ if you have more than one.
-- **Commit:** doc-only changes direct-to-`main`; run `python3 scripts/build-library.py` after `library.json` changes.
+| Integration branch | Tier-2 PR | Closed | Outcome |
+| --- | --- | --- | --- |
+| — | — | — | *(none yet)* |
 
 Related: [Git and PR workflow (two tiers)](git-pr-integration-workflow.md)
