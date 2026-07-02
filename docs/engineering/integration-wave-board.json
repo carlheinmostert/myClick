@@ -8,12 +8,12 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "38097dc3",
+      "tip": "a3ce2c70",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1151",
-        "integTip": "38097dc3",
+        "number": "1155",
+        "integTip": "a3ce2c70",
         "installedAt": "2026-07-02"
       },
       "tier2PR": null,
@@ -149,9 +149,9 @@
         {
           "label": "D",
           "featureBranch": "feat/light-table-streams-design-update",
-          "pr": 574,
-          "intoInteg": "Open",
-          "notes": "Light Table bottom publish band — separate from Stream tab timeline spine. Streams pad, publish rack, Live chip, empty-table destinations, tabs-only ring nav (D7). PR #574.",
+          "pr": 579,
+          "intoInteg": "Merged",
+          "notes": "Light Table bottom publish band — separate from Stream tab timeline spine. PR #574 + #579 (provenance gate + D9 sheet fixes).",
           "tests": [
             {
               "id": "D1",
@@ -201,11 +201,12 @@
             {
               "id": "D9",
               "text": "Publish failure sheet — failure icon tap brings sheet frontmost; Retry/Not now tappable; error copy grammatically correct for named Click",
-              "status": "Fail",
-              "notes": "Build 1151: (1) error sheet z-order — Retry/Not now not tappable; fix cd3f622d on feat/light-table-streams-design-update. (2) publish error = photo not captured under destination Click; UI bug shows streaming Clicks not on contributing list."
+              "status": "Pending",
+              "notes": "Build 1155 (PR #579): provenance publish gate removed — may publish to any streaming Click; blur handles missing keys. Sheet z-order fix (cd3f622d) + named-Click error copy (1ce709a1). Retest: publish to premises-gated Click not in provenance; D9 Retry tappable."
             }
           ],
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "On phone",
+          "mergedAtSha": "a3ce2c70"
         },
         {
           "label": "E",
