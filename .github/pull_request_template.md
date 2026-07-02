@@ -11,17 +11,41 @@
 
 See [docs/engineering/git-pr-integration-workflow.md](../docs/engineering/git-pr-integration-workflow.md) for the full two-tier flow.
 
+## Stacked in this build
+
+<!-- **Tier 2 (`integ/*` → `staging`):** fill the table — one row per feature merged into this integration branch.
+     **Tier 1 (`feat/*` → `integ/*`):** delete this table; put your feature in one row under "This PR adds" below instead.
+     **Single feature straight to staging:** delete this entire section. -->
+
+| Label | Feature | Branch | Draft PR | What to look for |
+| --- | --- | --- | --- | --- |
+| A | | `feat/` | # | |
+| B | | `feat/` | # | |
+| C | | `feat/` | # | |
+
+**This PR adds (Tier 1 only):** <!-- e.g. Label B — matrix rain on Clicks rows. Links to integ PR #NNN. -->
+
 ## Device test checklist
 
-<!-- Fill in when this PR is ready for Carl's eyes. Skip for docs-only or Tier-1 stacking PRs. -->
+<!-- Number tests by stack label (A1, A2, B1…) so a failure maps back to one feature branch.
+     Tier 1: test only this slice. Tier 2: copy each feature's tests from its draft PR, grouped below. -->
 
 **Build number:** <!-- e.g. 1128 from Settings > About, or the .dev install stamp -->
 
-**Surfaces to hit:**
+**Install branch:** <!-- e.g. integ/light-table-wave-july -->
 
-- [ ] <!-- e.g. Light Table — strip, loupe, publish drain -->
-- [ ] <!-- e.g. Viewfinder — capture, post-shutter review -->
-- [ ] <!-- e.g. Stream — feed scroll, timeline spine -->
+### Feature A — <!-- short name -->
+
+- [ ] A1 — <!-- e.g. Light Table — five-band layout in portrait -->
+- [ ] A2 — <!-- e.g. Peanut handles — icon + count readable on Camera edges -->
+
+### Feature B — <!-- short name -->
+
+- [ ] B1 — <!-- e.g. Clicks list — matrix rain on streaming rows -->
+
+### Smoke (whole build)
+
+- [ ] App launches; no crash on Camera / Stream / Light Table
 
 **Wave item (if any):** <!-- e.g. F14, LT-3 — link to handover row or issue -->
 

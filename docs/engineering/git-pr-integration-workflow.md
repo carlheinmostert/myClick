@@ -14,6 +14,8 @@
 8. [Useful commands](#8-useful-commands)
 9. [Staging branch protection and CI](#9-staging-branch-protection-and-ci)
 10. [Relationship to docs on main](#10-relationship-to-docs-on-main)
+11. [Tracking which feature you are testing](#11-tracking-which-feature-you-are-testing)
+12. [Does a PR open automatically?](#12-does-a-pr-open-automatically)
 
 ---
 
@@ -235,3 +237,43 @@ python3 scripts/build-library.py
 ```
 
 The PR template at [.github/pull_request_template.md](../../.github/pull_request_template.md) is pre-filled on every new GitHub pull request and points back here for base-branch guidance.
+
+---
+
+## 11. Tracking which feature you are testing
+
+The integration branch is **one app**; each feature keeps its **own label** so device feedback maps back to the right branch.
+
+**Before installing an `integ/*` build:**
+
+1. Fill the **Stacked in this build** table in the Tier-2 PR (labels A, B, C… — branch name and draft PR link per row).
+2. Copy each feature's test steps into the **Device test checklist**, prefixed with the label (`A1`, `A2`, `B1`…).
+3. When something fails on device, note the label (e.g. "B2 fail") — fix on that feature's branch, merge into `integ/*` again, reinstall, retest that section.
+
+**Tier-1 draft PRs** should carry their own small test list for the slice. When the feature merges into `integ/*`, those steps become section B (or C…) in the integration PR.
+
+**Git history:** `git log integ/my-wave --oneline --merges` shows which feature branches were merged and when.
+
+---
+
+## 12. Does a PR open automatically?
+
+**No.** Creating a branch — locally or on GitHub — does **not** open a pull request.
+
+| Action | Opens a PR? |
+| --- | --- |
+| `git checkout -b feat/my-thing` | No |
+| `git push -u origin feat/my-thing` | No |
+| GitHub **Compare & pull request** banner after push | Only if you click it |
+| `gh pr create --draft …` | Yes |
+| The PR template (`.github/pull_request_template.md`) | Pre-fills the form **when you create a PR** — it is not a bot |
+
+**Convention for Carl and agents:** when starting substantive feature work, create the branch **and** open a **draft PR** in the same session (Tier 1 into `integ/*`, or Tier 2 when landing a wave). Say *"branch + draft PR"* explicitly if you want an agent to do both.
+
+Example after pushing a new feature branch:
+
+```bash
+gh pr create --base integ/my-wave --head feat/my-slice --draft \
+  --title "feat(ios): my slice" \
+  --body "Tier 1. Refs #NNN."
+```
