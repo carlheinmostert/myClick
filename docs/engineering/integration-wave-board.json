@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "132083fb",
+      "tip": "43df8e26",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -52,7 +52,7 @@
           "featureBranch": "feat/light-table-streaming-destinations",
           "pr": 573,
           "intoInteg": "Merged",
-          "mergedAtSha": "132083fb",
+          "mergedAtSha": "43df8e26",
           "notes": "",
           "tests": [
             {
@@ -69,7 +69,7 @@
               "notes": "Same issue as A3 — fix tracked there only; do not fix on feat B separately"
             }
           ],
-          "onDeviceBuild": "On phone"
+          "onDeviceBuild": "Needs rebuild"
         },
         {
           "label": "S",
@@ -84,7 +84,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "On phone"
+          "onDeviceBuild": "Needs rebuild"
         }
       ]
     }
