@@ -38,6 +38,15 @@ final class LightTablePublishModelTests: XCTestCase {
         }
     }
 
+    func test_validBands_showsAllStreamingClicksWhenFrameNil() {
+        let streamingA = UUID(), streamingB = UUID()
+        let m = model(streamingClickIDs: [streamingA, streamingB])
+        let bands = m.validBands(for: nil)
+        let clickIDs = Set(bands.filter { !$0.isMyPhotos }.map(\.id))
+        XCTAssertEqual(clickIDs, [streamingA, streamingB])
+        XCTAssertTrue(bands.contains { $0.isMyPhotos })
+    }
+
     func test_validBands_usesStreamingClicksNotProvenance() async {
         let streamingA = UUID(), streamingB = UUID()
         let provenanceOnly = UUID()

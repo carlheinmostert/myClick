@@ -437,84 +437,56 @@ struct RingNavShell: View {
     @ViewBuilder
     private var edgeAffordances: some View {
         ZStack {
-            // ── CAMERA surface (home) ──────────────────────────────────────────────────────────────────────
-            // LEFT edge -> Stream (cross-drag + handle): drag RIGHT slides the Stream in from the left.
-            edgeWithDrag(
-                edge: .leading,
-                handle: PeanutHandle(edge: .leading, destination: .stream,
-                                     count: inboundUnseenCount,
-                                     label: "Open the Stream",
-                                     identifier: "ring-handle-camera-to-stream",
-                                     active: surface == .camera) { cross(to: .stream) },
+            // D4 — tabs only: peanut handles tap to cross/wrap; edge cross-drag strips removed.
+            handleOnly(
+                PeanutHandle(edge: .leading, destination: .stream,
+                             count: inboundUnseenCount,
+                             label: "Open the Stream",
+                             identifier: "ring-handle-camera-to-stream",
+                             active: surface == .camera) { cross(to: .stream) },
                 alignment: .leading,
-                visible: surface == .camera,
-                commit: { shouldCross in shouldCross ? cross(to: .stream) : settleBack() }
+                visible: surface == .camera
             )
-            // RIGHT edge -> Light Table (cross-drag + handle): drag LEFT slides the Light Table in from the right.
-            edgeWithDrag(
-                edge: .trailing,
-                handle: PeanutHandle(edge: .trailing, destination: .lightTable,
-                                     count: lightTableReviewCount,
-                                     label: "Open the Light Table",
-                                     identifier: "ring-handle-camera-to-lighttable") { cross(to: .lightTable) },
+            handleOnly(
+                PeanutHandle(edge: .trailing, destination: .lightTable,
+                             count: lightTableReviewCount,
+                             label: "Open the Light Table",
+                             identifier: "ring-handle-camera-to-lighttable") { cross(to: .lightTable) },
                 alignment: .trailing,
-                visible: surface == .camera,
-                commit: { shouldCross in shouldCross ? cross(to: .lightTable) : settleBack() }
+                visible: surface == .camera
             )
 
-            // ── STREAM surface ─────────────────────────────────────────────────────────────────────────────
-            // RIGHT edge -> Camera (cross-drag + handle): drag LEFT slides the Stream off to the left, revealing
-            // the camera (Stream feed scrolls vertically, so a horizontal edge-pan is safe).
-            edgeWithDrag(
-                edge: .trailing,
-                handle: PeanutHandle(edge: .trailing, destination: .camera, count: 0,
-                                     label: "Back to the camera",
-                                     identifier: "ring-handle-stream-to-camera") { cross(to: .camera) },
+            handleOnly(
+                PeanutHandle(edge: .trailing, destination: .camera, count: 0,
+                             label: "Back to the camera",
+                             identifier: "ring-handle-stream-to-camera") { cross(to: .camera) },
                 alignment: .trailing,
-                visible: surface == .stream,
-                commit: { shouldCross in shouldCross ? cross(to: .camera) : settleBack() }
+                visible: surface == .stream
             )
-            // LEFT edge -> Light Table (the WRAP — cross-drag + handle). Dragging RIGHT tracks the Stream off
-            // to the right (the camera root + `cameraFreeze` show through mid-drag); release commits to the
-            // animated `wrap` jump, which slides the Light Table in from its off-right park.
-            edgeWithDrag(
-                edge: .leading,
-                handle: PeanutHandle(edge: .leading, destination: .lightTable,
-                                     count: lightTableReviewCount,
-                                     label: "Wrap to the Light Table",
-                                     identifier: "ring-handle-stream-to-lighttable") { wrap(to: .lightTable) },
+            handleOnly(
+                PeanutHandle(edge: .leading, destination: .lightTable,
+                             count: lightTableReviewCount,
+                             label: "Wrap to the Light Table",
+                             identifier: "ring-handle-stream-to-lighttable") { wrap(to: .lightTable) },
                 alignment: .leading,
-                visible: surface == .stream,
-                commit: { shouldCross in shouldCross ? wrap(to: .lightTable) : settleBack() }
+                visible: surface == .stream
             )
 
-            // ── LIGHT TABLE surface ─────────────────────────────────────────────────────────────────────────
-            // LEFT edge -> Camera (cross-drag + handle): drag RIGHT slides the Light Table off to the right,
-            // revealing the camera. The filmstrip's own horizontal paging gesture sits on the centred plate
-            // (centre of the screen); the 32pt edge strip's `highPriorityGesture` owns the very edge, so an
-            // edge- swipe crosses surfaces while an interior swipe still pages the reel.
-            edgeWithDrag(
-                edge: .leading,
-                handle: PeanutHandle(edge: .leading, destination: .camera, count: 0,
-                                     label: "Back to the camera",
-                                     identifier: "ring-handle-lighttable-to-camera") { cross(to: .camera) },
+            handleOnly(
+                PeanutHandle(edge: .leading, destination: .camera, count: 0,
+                             label: "Back to the camera",
+                             identifier: "ring-handle-lighttable-to-camera") { cross(to: .camera) },
                 alignment: .leading,
-                visible: surface == .lightTable,
-                commit: { shouldCross in shouldCross ? cross(to: .camera) : settleBack() }
+                visible: surface == .lightTable
             )
-            // RIGHT edge -> Stream (the WRAP — cross-drag + handle). Dragging LEFT tracks the Light Table off
-            // to the left (camera root + `cameraFreeze` show through mid-drag); release commits to the animated
-            // `wrap` jump, which slides the Stream in from its off-left park.
-            edgeWithDrag(
-                edge: .trailing,
-                handle: PeanutHandle(edge: .trailing, destination: .stream,
-                                     count: inboundUnseenCount,
-                                     label: "Wrap to the Stream",
-                                     identifier: "ring-handle-lighttable-to-stream",
-                                     active: surface == .lightTable) { wrap(to: .stream) },
+            handleOnly(
+                PeanutHandle(edge: .trailing, destination: .stream,
+                             count: inboundUnseenCount,
+                             label: "Wrap to the Stream",
+                             identifier: "ring-handle-lighttable-to-stream",
+                             active: surface == .lightTable) { wrap(to: .stream) },
                 alignment: .trailing,
-                visible: surface == .lightTable,
-                commit: { shouldCross in shouldCross ? wrap(to: .stream) : settleBack() }
+                visible: surface == .lightTable
             )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
