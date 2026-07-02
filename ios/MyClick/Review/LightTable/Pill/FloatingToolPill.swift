@@ -315,6 +315,7 @@ struct FloatingToolPill: View {
                     onSetSelectMode: { chrome.setSelectMode($0) },
                     onToggleClick: { chrome.toggleClick($0) },
                     onSetHeartFilter: { chrome.setHeartFilter($0) },
+                    onSetShowHiddenPhotos: { chrome.setShowHiddenPhotos($0) },
                     onDownloadTap: { handleStreamAction(id: Self.streamDownloadID, enabled: chrome.canDownload, fire: chrome.onDownload) },
                     onBatchDownloadTap: { handleStreamAction(id: Self.streamBatchDownloadID, enabled: chrome.canBatchDownload, fire: chrome.onBatchDownload) },
                     onRetractTap: { handleStreamAction(id: Self.streamRetractID, enabled: chrome.canRetract, fire: chrome.onRetract) },
@@ -351,6 +352,10 @@ struct FloatingToolPill: View {
                     StreamHeartFilterChip(on: chrome.heartFilterOn, height: toggleChip) { wantsOn in
                         Haptics.tap()
                         chrome.setHeartFilter(wantsOn)
+                    }
+                    StreamShowHiddenChip(on: chrome.showHiddenPhotos, height: toggleChip) { wantsOn in
+                        Haptics.tap()
+                        chrome.setShowHiddenPhotos(wantsOn)
                     }
                 }
                 toolButton

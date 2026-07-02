@@ -93,8 +93,6 @@ struct StreamSelectToggle: View {
     }
 }
 
-/// THE HEART-FILTER bar SHORTCUT (item 5) — an icon-only version of `StreamHeartFilterToggle` for the bar
-/// (heart outline = show all, heart.fill + white fill = only hearts). The card keeps the worded toggle below.
 struct StreamHeartFilterChip: View {
     let on: Bool
     let height: CGFloat
@@ -115,6 +113,56 @@ struct StreamHeartFilterChip: View {
         .accessibilityIdentifier("stream-heart-filter-chip")
         .accessibilityLabel("Only hearts")
         .accessibilityValue(on ? "on" : "off")
+    }
+}
+
+/// THE SHOW-HIDDEN bar shortcut (Row E) — eye.slash when off, eye when on (dimmed hidden photos visible).
+struct StreamShowHiddenChip: View {
+    let on: Bool
+    let height: CGFloat
+    let onToggle: (Bool) -> Void
+
+    var body: some View {
+        Button { onToggle(!on) } label: {
+            Image(systemName: on ? "eye" : "eye.slash")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(on ? Color.black : Color.white.opacity(0.85))
+                .frame(width: height, height: height)
+                .background(
+                    Circle().fill(on ? Color.white : Color.white.opacity(0.12))
+                        .overlay(Circle().stroke(.white.opacity(on ? 0 : 0.35), lineWidth: 1))
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("stream-show-hidden-chip")
+        .accessibilityLabel("Show hidden")
+        .accessibilityValue(on ? "on" : "off")
+    }
+}
+
+/// Card toggle for show hidden — worded pair to the bar chip.
+struct StreamShowHiddenToggle: View {
+    let on: Bool
+    let onToggle: (Bool) -> Void
+
+    var body: some View {
+        Button { onToggle(!on) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: on ? "eye" : "eye.slash")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(on ? Color.black : Color.white.opacity(0.82))
+                Text(on ? "Showing hidden" : "Show hidden")
+                    .font(.system(size: 12, weight: on ? .semibold : .regular))
+                    .foregroundStyle(on ? Color.black : Color.white.opacity(0.8))
+            }
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(
+                Capsule().fill(on ? Color.white : Color.white.opacity(0.10))
+                    .overlay(Capsule().stroke(.white.opacity(on ? 0 : 0.3), lineWidth: 1))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("stream-show-hidden")
     }
 }
 
@@ -260,6 +308,7 @@ struct StreamPillCard: View {
     let onSetSelectMode: (Bool) -> Void
     let onToggleClick: (String) -> Void
     let onSetHeartFilter: (Bool) -> Void
+    let onSetShowHiddenPhotos: (Bool) -> Void
     let onDownloadTap: () -> Void
     let onBatchDownloadTap: () -> Void
     let onRetractTap: () -> Void
@@ -310,7 +359,12 @@ struct StreamPillCard: View {
                                         onToggle: onSetHeartFilter)
             }
 
-            // TRULY-CONTINUOUS ZOOM (2026-06-30): no "Zoom" card section. The zoom is a continuous size axis the
+            section("Hidden photos") {
+                StreamShowHiddenToggle(on: chrome.showHiddenPhotos,
+                                       onToggle: onSetShowHiddenPhotos)
+            }
+
+            // TRULY-CONTINUOUS ZOOM The zoom is a continuous size axis the
             // pinch drives directly — there is no discrete level to display or jump to, so the segment was removed.
 
             // SELECT ON -> the BATCH section (item 5): a Batch Download tile gated on ≥1 picked photo. Develop

@@ -1,0 +1,278 @@
+{
+  "meta": {
+    "updatedAt": "2026-07-02",
+    "viewer": "docs/engineering/wave-board-viewer.html",
+    "jsonPath": "docs/engineering/integration-wave-board.json"
+  },
+  "waves": [
+    {
+      "id": "light-table-wave-july",
+      "integrationBranch": "integ/light-table-wave-july",
+      "tip": "daa22f94",
+      "stagingBase": "3644fc43",
+      "waveStatus": "On device test",
+      "deviceBuild": {
+        "number": "1142",
+        "integTip": "ebf8158e",
+        "installedAt": "2026-07-02"
+      },
+      "tier2PR": null,
+      "backlog": [],
+      "rows": [
+        {
+          "label": "A",
+          "featureBranch": "feat/light-table-layout-ratios",
+          "pr": 572,
+          "intoInteg": "Merged",
+          "mergedAtSha": "ebf8158e",
+          "notes": "F14b (b04edea6) merged to integ ebf8158e; build 1140 predates fix — retest A2.",
+          "tests": [
+            {
+              "id": "A1",
+              "text": "Light Table five-band layout portrait + landscape",
+              "status": "Pass"
+            },
+            {
+              "id": "A2",
+              "text": "Peanut handles full width on all surfaces",
+              "status": "Pass",
+              "notes": "still narrow on build 1140. Pass on build 1142 (F14b)"
+            },
+            {
+              "id": "A3",
+              "text": "LT-3 publish picker shows new Clicks; F6 Places Done",
+              "status": "Pass",
+              "notes": "Build 1137. (1) Streaming OFF in hub → Light Table still shows streaming destination band disabled; expected hidden entirely. (2) Streaming ON in hub → band missing until app restart, then appears disabled; expected visible and enabled immediately without restart. Pass on build 1140."
+            }
+          ],
+          "onDeviceBuild": "On phone"
+        },
+        {
+          "label": "B",
+          "featureBranch": "feat/light-table-streaming-destinations",
+          "pr": 573,
+          "intoInteg": "Merged",
+          "mergedAtSha": "43df8e26",
+          "notes": "",
+          "tests": [
+            {
+              "id": "B1",
+              "text": "Clicks list/hub: matrix rain on streaming-enabled rows",
+              "status": "Pass",
+              "notes": "works; polish: reduce brightness, desync per-card rain timing"
+            },
+            {
+              "id": "B2",
+              "text": "Light Table publish: destination bands match streaming Clicks",
+              "status": "Pass",
+              "linkedTestId": "A3",
+              "notes": "Same issue as A3 — fix tracked there only; do not fix on feat B separately"
+            }
+          ],
+          "onDeviceBuild": "On phone"
+        },
+        {
+          "label": "C",
+          "featureBranch": "feat/click-hub-redsign",
+          "pr": 575,
+          "intoInteg": "In progress",
+          "notes": "Locked spec workshop 2026-07-02 — see Click Hub redesign doc on branch",
+          "tests": [
+            {
+              "id": "C1",
+              "text": "My Family pinned at top — no section header, no eye toggle, tap opens roster",
+              "status": "Pending"
+            },
+            {
+              "id": "C2",
+              "text": "Everywhere section always visible; empty state shows impact copy when no everywhere Clicks recognizing",
+              "status": "Pending"
+            },
+            {
+              "id": "C3",
+              "text": "Place sections show triggering place label only; location-gated Clicks appear under correct place when on premises",
+              "status": "Pending"
+            },
+            {
+              "id": "C4",
+              "text": "Unavailable section — Clicks not at place OR eye-off; reason caption shown; family never in Unavailable",
+              "status": "Pending"
+            },
+            {
+              "id": "C5",
+              "text": "Waiting to join unchanged (dimmed, no controls)",
+              "status": "Pending"
+            },
+            {
+              "id": "C6",
+              "text": "Left rail — share top, eye bottom; family has no rail",
+              "status": "Pending"
+            },
+            {
+              "id": "C7",
+              "text": "Share always visible; admin opens share sheet; non-admin shows toast (contact administrator)",
+              "status": "Pending"
+            },
+            {
+              "id": "C8",
+              "text": "No Admin pill on rows",
+              "status": "Pending"
+            },
+            {
+              "id": "C9",
+              "text": "Meta line: N/M face icon · globe (everywhere) or pin (place-gated); no place name on row",
+              "status": "Pending"
+            },
+            {
+              "id": "C10",
+              "text": "Owed badge left of chevron; matrix rain on streaming rows",
+              "status": "Pending"
+            },
+            {
+              "id": "C11",
+              "text": "Section headers on frosted backdrop use dark panel grey (readable, not white/washed out)",
+              "status": "Pending"
+            },
+            {
+              "id": "C12",
+              "text": "Hub list populates immediately from cache (no ~1s blank wait on open)",
+              "status": "Pending"
+            },
+            {
+              "id": "C13",
+              "text": "Hub open + scroll — device stays cool; backdrop updates at most ~1/sec (not every camera frame)",
+              "status": "Pending"
+            }
+          ],
+          "onDeviceBuild": "Not merged"
+        },
+        {
+          "label": "D",
+          "featureBranch": "feat/light-table-streams-design-update",
+          "pr": 574,
+          "intoInteg": "Open",
+          "notes": "Light Table bottom publish band — separate from Stream tab timeline spine. Streams pad, publish rack, Live chip, empty-table destinations, tabs-only ring nav (D7). PR #574.",
+          "tests": [
+            {
+              "id": "D1",
+              "text": "Streams pad header pinned; copy readable; matches design spec",
+              "status": "Pending"
+            },
+            {
+              "id": "D2",
+              "text": "Matrix animation half present when idle; 50/50 split below header",
+              "status": "Pending"
+            },
+            {
+              "id": "D3",
+              "text": "Click-polls half: row-major wrap, vertical scroll only; chips match streaming destinations",
+              "status": "Pending"
+            },
+            {
+              "id": "D4",
+              "text": "Publish band rack layout — typography, spacing, chip styling match design spec",
+              "status": "Pending"
+            },
+            {
+              "id": "D5",
+              "text": "Live chip replaces arm toggle; destination select + publish flow intact",
+              "status": "Pending"
+            },
+            {
+              "id": "D6",
+              "text": "Empty light table lists all streaming Clicks + My Photos (not Apple Photos alone)",
+              "status": "Pending"
+            },
+            {
+              "id": "D7",
+              "text": "Tabs-only ring nav — no edge-swipe between Camera / Stream / Light Table",
+              "status": "Pending"
+            },
+            {
+              "id": "D8",
+              "text": "Portrait + landscape; Light Table streams pad + publish rack + film strip — no overlap",
+              "status": "Pending"
+            }
+          ],
+          "onDeviceBuild": "Not merged"
+        },
+        {
+          "label": "E",
+          "featureBranch": "feat/stream-spine-interactions",
+          "pr": 577,
+          "intoInteg": "In progress",
+          "notes": "Stream tab left timeline spine — thin/wide modes, edge tap expand, scroll reveal, tap-to-jump, handle drag (regression fix). Split from row D 2026-07-02.",
+          "tests": [
+            {
+              "id": "E1",
+              "text": "Stream entry — spine stays thin/sliver; no auto full-size expand on open",
+              "status": "Pending"
+            },
+            {
+              "id": "E2",
+              "text": "Thin default; left-edge tap expands to wide mode",
+              "status": "Pending"
+            },
+            {
+              "id": "E3",
+              "text": "Vertical scroll reveals spine (wide mode) and re-arms idle collapse",
+              "status": "Pending"
+            },
+            {
+              "id": "E4",
+              "text": "Wide mode — tap day ticks / track jumps feed to correct cluster",
+              "status": "Pending"
+            },
+            {
+              "id": "E5",
+              "text": "Wide mode — thumb handle drag scrubs timeline / navigates feed",
+              "status": "Pending"
+            },
+            {
+              "id": "E6",
+              "text": "Portrait + landscape; spine gestures do not conflict with peanut wrap handle",
+              "status": "Pending"
+            },
+            {
+              "id": "E7",
+              "text": "Grid — heart HUD top-trailing on photo; 1-up peek/Focus heart right edge centred",
+              "status": "Pending"
+            },
+            {
+              "id": "E8",
+              "text": "1-up peek/Focus — hide icon left edge centred; photo leaves timeline (not deleted)",
+              "status": "Pending"
+            },
+            {
+              "id": "E9",
+              "text": "Floating toolbar show-hidden toggle — hidden photos reappear dimmed; unhide from grid",
+              "status": "Pending"
+            },
+            {
+              "id": "E10",
+              "text": "Spine + handles OFF in peek, Focus, and 1-up feed floor; ON in multi-photo grid only",
+              "status": "Pending"
+            }
+          ],
+          "onDeviceBuild": "Not merged"
+        },
+        {
+          "label": "S",
+          "featureBranch": null,
+          "pr": null,
+          "intoInteg": null,
+          "notes": "smoke",
+          "tests": [
+            {
+              "id": "S1",
+              "text": "Launches; no crash on Camera / Stream / Light Table",
+              "status": "Pending"
+            }
+          ],
+          "onDeviceBuild": "Needs rebuild"
+        }
+      ]
+    }
+  ],
+  "history": []
+}

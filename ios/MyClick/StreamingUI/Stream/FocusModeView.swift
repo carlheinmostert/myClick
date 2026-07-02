@@ -94,18 +94,30 @@ struct FocusModeView: View {
                     .opacity(1.0 - dismissDrag)
 
                 photoLayer(aperture: aperture)
-                    .scaleEffect(1.0 - dismissDrag * 0.12)   // a subtle shrink as you pull to dismiss
+                    .scaleEffect(1.0 - dismissDrag * 0.12)
                     .opacity(1.0 - dismissDrag * 0.35)
-                    // BROWSE SLIDE (item 4) — keyed by the focused id so a browse animates the current photo OUT
-                    // the top and the next IN from the bottom (a standard directional slide; reversed for NEWER).
                     .id(focusedID)
                     .transition(slide)
 
-                // The HEART (Stream wave-2 — item 6) — top-right, the SAME single-source-of-truth fill/level the
-                // grid + peek render. Reads `model.effectiveHearted` / `model.heartFillFraction` for the focused
-                // photo, identical to the feed row, so a heart can never read a different level in Focus than in
-                // the grid. Its own Button toggles the favourite without disturbing the Focus gestures.
-                heart
+                StreamHeartHUD(filled: model.effectiveHearted(focusedID),
+                               fillFraction: model.heartFillFraction(focusedID),
+                               placement: .screenTrailingCenter(trailingInset: 14),
+                               onTap: { model.toggleFavourite(focusedID) })
+                    .id(focusedID)
+                    .opacity(1.0 - dismissDrag)
+                    .accessibilityIdentifier("focus-heart")
+
+                StreamHideHUD(hidden: model.isPhotoHidden(focusedID),
+                              placement: .screenLeadingCenter(leadingInset: 14)) {
+                    if model.isPhotoHidden(focusedID) {
+                        model.unhidePhoto(focusedID)
+                    } else {
+                        model.hidePhoto(focusedID)
+                        onClose()
+                    }
+                }
+                .opacity(1.0 - dismissDrag)
+                .accessibilityIdentifier("focus-hide")
             }
             .contentShape(Rectangle())
             // PINCH owns the continuous zoom axis. `.simultaneousGesture` so the drag (pan/browse/dismiss)
@@ -153,52 +165,9 @@ struct FocusModeView: View {
         }
     }
 
-    // MARK: - Heart (single source of truth with the grid)
-
-    /// The top-right heart — the SAME `HeartButton` the grid row + peek render, fed the SAME model accessors for
-    /// the focused photo (`effectiveHearted` / `heartFillFraction`). Because the level/fill comes from the one
-    /// model seam, the heart in Focus can never read a different level than it does in the grid (item 6). A tap
-    /// toggles the favourite. The close-cross is GONE (item 5): exit is the continuous pinch-in (with the gate)
-    /// and the swipe-down-to-dismiss. Fades with the swipe-down pull like the rest of the overlay's chrome.
-    /// The device's TOP safe-area inset (notch / Dynamic Island / status bar). Read from the key window
-    /// because the Focus overlay is presented `.ignoresSafeArea()` (full-bleed photo + matrix), so the
-    /// inner GeometryReader reports a zero inset — the heart would otherwise sit UNDER the status-bar chrome.
-    /// Adapts to both orientations automatically (landscape reports a smaller top inset).
-    private var focusTopSafeInset: CGFloat {
-        UIApplication.shared.connectedScenes
-            .compactMap { $0 as? UIWindowScene }
-            .flatMap(\.windows)
-            .first(where: \.isKeyWindow)?
-            .safeAreaInsets.top ?? 0
-    }
-
-    private var heart: some View {
-        VStack {
-            HStack {
-                Spacer()
-                HeartButton(filled: model.effectiveHearted(focusedID),
-                            fillFraction: model.heartFillFraction(focusedID)) {
-                    model.toggleFavourite(focusedID)
-                }
-                // KEYED BY THE FOCUSED ID so a BROWSE re-mounts the HeartButton instead of mutating the
-                // persistent instance in place. Without this, browsing from a non-hearted photo to an
-                // already-hearted neighbour flips `filled` false→true on the SAME instance, firing the
-                // celebratory completion pump (haptic + 3-beat spring) on a pure navigation event. Re-mounting
-                // resets the onChange baseline so the rising-edge pump only ever sees a genuine same-photo
-                // transition into full (a dwell-crossing or a manual tap), never a browse.
-                .id(focusedID)
-                .padding(.trailing, 14)
-                .padding(.top, focusTopSafeInset + 8)   // clear the notch / status bar (F1) — full-bleed overlay zeroes the GeometryReader inset
-                .accessibilityIdentifier("focus-heart")
-            }
-            Spacer()
-        }
-        .opacity(1.0 - dismissDrag)
-    }
-
     // MARK: - Gestures
 
-    /// PINCH — drives the continuous Focus zoom axis. A spread zooms the pixels (fit → max). The hand-back to the
+    /// PINCH — drives the continuous Focus zoom axis.
     /// Feed is GUARDED (founder choice (a)): a single continuous pinch-in can NOT drop out of Focus. A pinch-in
     /// that REACHES fit while the gesture STARTED zoomed clamps AT fit (with a heavy boundary haptic, once); only
     /// a NEW pinch-in that began AT fit crosses back out to the Feed. The zone the gesture started in is sampled
