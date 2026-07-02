@@ -396,6 +396,20 @@ final class StreamViewModel: ObservableObject {
     /// Set by the spine's `isDragging` binding (via `gridSpineDragging`).
     var gridSpineIsDragging = false
 
+    // MARK: - Ring nav wrap handle ↔ timeline spine (RingNavShell reads; StreamView publishes)
+
+    /// Whether the timeline spine overlay is visible (multi-photo grid — not peek or Focus).
+    @Published private(set) var timelineSpineVisibleForRingNav = false
+    /// Whether the spine is expanded wide vs the collapsed sliver. Meaningful only when `timelineSpineVisibleForRingNav`.
+    @Published private(set) var timelineSpineExpandedForRingNav = false
+
+    /// Publishes spine overlay state so RingNavShell can inset the Stream wrap peanut handle ONLY while the spine
+    /// is expanded wide (zero when collapsed/hidden so the handle sits on the true left edge).
+    func publishTimelineSpineRingNavState(shows: Bool, expanded: Bool) {
+        if timelineSpineVisibleForRingNav != shows { timelineSpineVisibleForRingNav = shows }
+        if timelineSpineExpandedForRingNav != expanded { timelineSpineExpandedForRingNav = expanded }
+    }
+
     /// The scroll target the spine drives — the grid Coordinator, attached on `makeUIView`. Weak so the
     /// representable owns its lifetime; cleared when the grid is dismantled.
     private weak var gridScroller: StreamGridScrolling?

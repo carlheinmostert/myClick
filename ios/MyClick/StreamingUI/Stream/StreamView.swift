@@ -358,11 +358,13 @@ struct StreamView: View {
                 // The live backdrop animates only while the Stream is on-screen AND the app is active — same
                 // gating as ViewTime accrual, so the rain never runs off-screen or in the background.
                 backdropActive = scenePhase == .active
+                syncRingNavSpineState()
             }
             .onDisappear {
                 model.setStreamOnScreen(false)
                 backdropActive = false   // pause the live backdrop the instant the Stream leaves the screen
                 cancelHideTimer()   // no orphaned timer firing into a torn-down view
+                model.publishTimelineSpineRingNavState(shows: false, expanded: false)
                 // Same discipline for the PAINT auto-scroll timer: a programmatic surface switch (the hoisted model
                 // survives without a re-mount, see header) can drop this view mid-sweep — with the finger parked in
                 // an edge band and no `.onEnded` delivered — leaving the repeating timer firing into a torn-down
@@ -389,9 +391,15 @@ struct StreamView: View {
                     peekedID = newValue
                 }
             }
-            .onChange(of: peekedID) { _, _ in collapseTimelineSpineIfHidden() }
-            .onChange(of: focusedID) { _, _ in collapseTimelineSpineIfHidden() }
-            .onChange(of: model.isFeedLevel) { _, _ in collapseTimelineSpineIfHidden() }
+            .onChange(of: peekedID) { _, _ in
+                collapseTimelineSpineIfHidden()
+                syncRingNavSpineState()
+            }
+            .onChange(of: focusedID) { _, _ in
+                collapseTimelineSpineIfHidden()
+                syncRingNavSpineState()
+            }
+            .onChange(of: spineExpanded) { _, _ in syncRingNavSpineState() }
             // Device LOCK / UNLOCK
             // fire even while the Stream stays mounted (a lock while looking), so accrual pauses on lock.
             .onReceive(NotificationCenter.default.publisher(
@@ -427,8 +435,10 @@ struct StreamView: View {
         model.useCollectionViewGrid && !model.entitlementGated && !model.heartFilterEmpty
     }
 
+    /// Spine is hidden only during peek or Focus overlays — NOT at the Feed floor. Row E incorrectly gated on
+    /// `!isFeedLevel`, which unmounted the spine in the multi-photo grid (E2/E3).
     private var showsTimelineSpine: Bool {
-        peekedID == nil && focusedID == nil && !model.isFeedLevel
+        peekedID == nil && focusedID == nil
     }
 
     /// Fall INTO a photo from the Feed.
@@ -906,6 +916,12 @@ struct StreamView: View {
         if spineExpanded {
             withAnimation(.easeInOut(duration: 0.22)) { spineExpanded = false }
         }
+    }
+
+    /// Publishes timeline spine overlay state to the hoisted model so RingNavShell can inset the Stream wrap
+    /// peanut handle only while the spine is expanded wide (zero when collapsed/hidden).
+    private func syncRingNavSpineState() {
+        model.publishTimelineSpineRingNavState(shows: showsTimelineSpine, expanded: spineExpanded)
     }
 
     private func expandSpine() {
