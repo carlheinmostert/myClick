@@ -402,12 +402,20 @@ final class StreamViewModel: ObservableObject {
     @Published private(set) var timelineSpineVisibleForRingNav = false
     /// Whether the spine is expanded wide vs the collapsed sliver. Meaningful only when `timelineSpineVisibleForRingNav`.
     @Published private(set) var timelineSpineExpandedForRingNav = false
+    /// True while the Stream's Focus overlay is up (the view publishes this; peek uses `peekedID` directly).
+    @Published private(set) var streamFocusActive = false
 
-    /// While the timeline spine is expanded wide in the multi-photo grid, the Stream's floating beans (the toolbar
-    /// pill + per-photo metadata capsules) hide so they do not shift with the spine animation. False during peek,
-    /// Focus, and the collapsed sliver — beans show normally there (E2 / E10).
-    var streamBeansHiddenForExpandedSpine: Bool {
-        timelineSpineVisibleForRingNav && timelineSpineExpandedForRingNav
+    /// Hide the Stream's floating beans (toolbar pill + per-photo metadata capsules) while the timeline spine is
+    /// expanded wide (so they do not shift with the spine animation), or during 1-up peek / Focus overlays (E2/E7/E10).
+    var streamBeansHidden: Bool {
+        peekedID != nil
+            || streamFocusActive
+            || (timelineSpineVisibleForRingNav && timelineSpineExpandedForRingNav)
+    }
+
+    /// Publishes Focus overlay presence so bean visibility + ring-nav spine state stay in sync with the view.
+    func setStreamFocusActive(_ active: Bool) {
+        if streamFocusActive != active { streamFocusActive = active }
     }
 
     /// Publishes spine overlay state so RingNavShell can inset the Stream wrap peanut handle ONLY while the spine

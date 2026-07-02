@@ -1328,9 +1328,9 @@ struct StreamGridCellBody: View {
             .background(LinearGradient(colors: [.black.opacity(0.5), .clear],
                                        startPoint: .bottom, endPoint: .top))
         }
-        .opacity(model.streamBeansHiddenForExpandedSpine ? 0 : 1)
-        .allowsHitTesting(!model.streamBeansHiddenForExpandedSpine)
-        .animation(.easeInOut(duration: 0.22), value: model.streamBeansHiddenForExpandedSpine)
+        .opacity(model.streamBeansHidden ? 0 : 1)
+        .allowsHitTesting(!model.streamBeansHidden)
+        .animation(.easeInOut(duration: 0.22), value: model.streamBeansHidden)
     }
 
     /// The corner radius — the big 14pt round for the Feed photo, a tighter 6pt for a zoomed thumb (a

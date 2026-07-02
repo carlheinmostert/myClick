@@ -395,7 +395,8 @@ struct StreamView: View {
                 collapseTimelineSpineIfHidden()
                 syncRingNavSpineState()
             }
-            .onChange(of: focusedID) { _, _ in
+            .onChange(of: focusedID) { _, newValue in
+                model.setStreamFocusActive(newValue != nil)
                 collapseTimelineSpineIfHidden()
                 syncRingNavSpineState()
             }
@@ -710,11 +711,10 @@ struct StreamView: View {
                 streamChrome: streamChrome
             )
             .coordinateSpace(name: Self.streamPillSpace)
-            // E2: hide the floating toolbar bean while the spine is expanded wide — it must not shift with the
-            // spine animation. Peek / Focus / collapsed sliver keep the pill visible (spine hidden there).
-            .opacity(model.streamBeansHiddenForExpandedSpine ? 0 : 1)
-            .allowsHitTesting(!model.streamBeansHiddenForExpandedSpine)
-            .animation(.easeInOut(duration: 0.22), value: model.streamBeansHiddenForExpandedSpine)
+            // E2/E7: hide floating beans while the spine is expanded wide, or during 1-up peek / Focus overlays.
+            .opacity(model.streamBeansHidden ? 0 : 1)
+            .allowsHitTesting(!model.streamBeansHidden)
+            .animation(.easeInOut(duration: 0.22), value: model.streamBeansHidden)
         }
         .ignoresSafeArea()
     }
@@ -1551,7 +1551,7 @@ private struct BigPhotoRow: View {
     }
 
     /// Per-photo metadata capsules along the bottom edge (click name, ViewTime, timestamp). Hidden while the
-    /// timeline spine is expanded wide so the bean does not shift with the spine animation (E2).
+    /// timeline spine is expanded wide or during 1-up peek / Focus overlays (E2/E7).
     @ViewBuilder private var photoMetadataBean: some View {
         VStack {
             Spacer()
@@ -1578,9 +1578,9 @@ private struct BigPhotoRow: View {
             .padding(7)
             .background(LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .bottom, endPoint: .top))
         }
-        .opacity(model.streamBeansHiddenForExpandedSpine ? 0 : 1)
-        .allowsHitTesting(!model.streamBeansHiddenForExpandedSpine)
-        .animation(.easeInOut(duration: 0.22), value: model.streamBeansHiddenForExpandedSpine)
+        .opacity(model.streamBeansHidden ? 0 : 1)
+        .allowsHitTesting(!model.streamBeansHidden)
+        .animation(.easeInOut(duration: 0.22), value: model.streamBeansHidden)
     }
 
     var body: some View {
