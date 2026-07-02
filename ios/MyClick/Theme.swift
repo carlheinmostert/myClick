@@ -298,11 +298,12 @@ private struct TranslucentCardListModifier: ViewModifier {
             // occludes the plate (the #456 bug). Each `Section` applies the plate itself via `.cardSurface()`,
             // so the solid readable panel becomes the real, visible, slider-controlled cell surface.
             .environment(\.colorScheme, .dark)
-            // Match the navigation bar to the dark frosted plate: a translucent dark toolbar with light
-            // title + bar-button text, so the title doesn't read as a light strip floating over the dark
-            // frosted camera. `.automatic` visibility keeps the bar's own blur, just re-schemed dark.
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            // Frosted-backdrop nav chrome: panel-grey title + bar buttons (not white-on-bright-blur).
+            // `.light` toolbar color scheme yields dark foreground; `.tint` pins bar controls to the same
+            // `CardSurfacePalette.panel` grey as `onFrostedBackdrop` section headers.
+            .toolbarColorScheme(.light, for: .navigationBar)
             .toolbarBackground(.black.opacity(0.45), for: .navigationBar)
+            .tint(CardSurfacePalette.panel)
     }
 }
 

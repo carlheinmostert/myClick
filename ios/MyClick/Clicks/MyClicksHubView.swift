@@ -22,7 +22,7 @@ import RecognitionKit
 ///
 /// Each active row: a left action rail (share top / eye bottom, non-family only), name + owed badge + chevron,
 /// and an N/M + scope-icon caption (globe = everywhere, mappin = place-gated — no place name on the row).
-/// Share is always tappable; non-admins see a toast instead of minting an invite. Matrix rain on streaming rows.
+/// Share is always tappable for every member (admin still gates admission, not sharing). Matrix rain on streaming rows.
 struct MyClicksHubView: View {
     /// The viewfinder model — the live recognition union (`contributingClicks`) + the session mute set
     /// (`mutedClickIDs` / `toggleMute`) + the shared `RosterStore` the family row enrols into.
@@ -50,10 +50,6 @@ struct MyClicksHubView: View {
 
     /// Drives the "+ Add a Click" sheet/push target.
     @State private var showCreate = false
-    /// Brief bottom toast for non-admin share attempts (ReviewView-style capsule).
-    @State private var toastMessage: String?
-    @State private var toastTask: Task<Void, Never>?
-
     /// The programmatic navigation target a row tap opens. Programmatic (not a `NavigationLink` row) on
     /// purpose: each row also carries its own tappable controls (the eye toggle, the share button), and a
     /// `NavigationLink` row in a `List` swallows those nested taps — so the row's NAME area drives this
@@ -193,8 +189,7 @@ struct MyClicksHubView: View {
                     // the armed-enrolment state the "Enrol someone new" link sets, so clear it first.
                     familyAutoEnrol = false
                     path.append(.family)
-                },
-                onShowToast: showToast)
+                })
             .equatable()
             // DONE-TO-ROOT (#4) + in-app enrol route (F6): install BOTH environment actions on the stack's
             // ROOT CONTENT, INSIDE the NavigationStack — NOT on the stack itself. A `.navigationDestination`
@@ -279,29 +274,6 @@ struct MyClicksHubView: View {
             if phase == .active { Task { await counts.load() } }
         }
         .onChange(of: accountGeneration) { _, _ in Task { await reload() } }
-        .overlay(alignment: .bottom) {
-            if let msg = toastMessage {
-                Text(msg)
-                    .font(.subheadline)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 20).padding(.vertical, 12)
-                    .background(.black.opacity(0.75), in: Capsule())
-                    .padding(.bottom, 48)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-        }
-        .animation(.easeInOut(duration: 0.2), value: toastMessage)
-    }
-
-    private func showToast(_ message: String) {
-        toastTask?.cancel()
-        withAnimation { toastMessage = message }
-        toastTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
-            guard !Task.isCancelled else { return }
-            withAnimation { toastMessage = nil }
-            toastTask = nil
-        }
     }
 
     /// Stale-while-revalidate: the list hydrates from `ClickNameCache` on init; this refresh updates in the
@@ -405,7 +377,6 @@ private struct HubRowList: View, Equatable {
     let onToggleMute: (UUID) -> Void
     let onOpenClick: (UUID) -> Void
     let onOpenFamily: () -> Void
-    let onShowToast: (String) -> Void
 
     static func == (lhs: HubRowList, rhs: HubRowList) -> Bool {
         lhs.clicks === rhs.clicks
@@ -620,21 +591,15 @@ private struct HubRowList: View, Equatable {
         .accessibilityIdentifier("hub-click-\(row.clickID.uuidString)")
     }
 
-    /// Left rail: share (top third) + eye (bottom third). Family rows have no rail.
+    /// Left rail: share (top) + eye (bottom) with thumb-friendly vertical separation. Family rows have no rail.
     @ViewBuilder private func actionRail(for row: MyClickRow) -> some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 10) {
             ShareInviteButton(clickID: row.clickID,
                               clickName: clicks.displayName(forClick: row.clickID) ?? "your Click",
-                              isAdmin: row.isAdmin,
-                              session: session,
-                              onNonAdminAttempt: {
-                                  onShowToast("Please contact your administrator to share membership.")
-                              })
-                .frame(maxHeight: .infinity, alignment: .top)
+                              session: session)
             eyeToggle(for: row)
-                .frame(maxHeight: .infinity, alignment: .bottom)
         }
-        .frame(width: 28, height: 44)
+        .frame(width: 28, height: 52)
     }
 
     @ViewBuilder private func familyRowView(_ row: MyClickRow) -> some View {
@@ -708,13 +673,13 @@ private struct HubRowList: View, Equatable {
                                   : "On. Tap to mute for this session.")
     }
 
-    /// Line 2 for available rows: N/M + face · globe (everywhere) or mappin (place-gated).
+    /// Line 2 for available rows: N/M then face · globe (everywhere) or place icon (place-gated).
     @ViewBuilder private func scopeCaption(for row: MyClickRow) -> some View {
         HStack(spacing: 4) {
-            Label(recognisedRatioLabel(for: row), systemImage: "face.smiling")
-                .labelStyle(.titleAndIcon)
+            Text(recognisedRatioLabel(for: row))
+            Image(systemName: "face.smiling")
             Text("·")
-            Image(systemName: isUnrestrictedScope(row) ? "globe" : "mappin")
+            Image(systemName: isUnrestrictedScope(row) ? "globe" : "mappin.and.ellipse")
         }
         .font(.caption)
         .foregroundStyle(.secondary)
@@ -729,15 +694,13 @@ private struct HubRowList: View, Equatable {
     }
 }
 
-/// The per-row Apple share control (item 19) — SF Symbol `square.and.arrow.up`. Always visible on hub rows;
-/// admins mint an invite on tap, non-admins see a toast via `onNonAdminAttempt`. Reuses `InviteLinks.shareMessage`
+/// The per-row Apple share control (item 19) — SF Symbol `square.and.arrow.up`. Always visible and functional
+/// for every member — anyone can share an invite; admin still gates admission. Reuses `InviteLinks.shareMessage`
 /// so the hub and the detail screen share one message.
 private struct ShareInviteButton: View {
     let clickID: UUID
     let clickName: String
-    let isAdmin: Bool
     @ObservedObject var session: AuthSessionModel
-    let onNonAdminAttempt: () -> Void
 
     @State private var minting = false
     @State private var shareMessage: String?
@@ -745,11 +708,7 @@ private struct ShareInviteButton: View {
 
     var body: some View {
         Button {
-            if isAdmin {
-                mintAndShare()
-            } else {
-                onNonAdminAttempt()
-            }
+            mintAndShare()
         } label: {
             if minting {
                 ProgressView()
@@ -776,7 +735,7 @@ private struct ShareInviteButton: View {
         }
     }
 
-    /// Mint an invite token (admin-gated) then build the share message and present the share sheet. The
+    /// Mint an invite token then build the share message and present the share sheet. The
     /// inviter name is sealed under the Click group key best-effort (server-blind, migration 0027); a
     /// seal failure simply omits it. Fail-loud on the mint itself.
     private func mintAndShare() {
