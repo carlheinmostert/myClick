@@ -403,6 +403,13 @@ final class StreamViewModel: ObservableObject {
     /// Whether the spine is expanded wide vs the collapsed sliver. Meaningful only when `timelineSpineVisibleForRingNav`.
     @Published private(set) var timelineSpineExpandedForRingNav = false
 
+    /// While the timeline spine is expanded wide in the multi-photo grid, the Stream's floating beans (the toolbar
+    /// pill + per-photo metadata capsules) hide so they do not shift with the spine animation. False during peek,
+    /// Focus, and the collapsed sliver — beans show normally there (E2 / E10).
+    var streamBeansHiddenForExpandedSpine: Bool {
+        timelineSpineVisibleForRingNav && timelineSpineExpandedForRingNav
+    }
+
     /// Publishes spine overlay state so RingNavShell can inset the Stream wrap peanut handle ONLY while the spine
     /// is expanded wide (zero when collapsed/hidden so the handle sits on the true left edge).
     func publishTimelineSpineRingNavState(shows: Bool, expanded: Bool) {
