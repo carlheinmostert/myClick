@@ -8,12 +8,12 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "9d7b5ca8",
+      "tip": "d8a4feba",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1165",
-        "integTip": "60a820b9",
+        "number": "1169",
+        "integTip": "d8a4feba",
         "installedAt": "2026-07-02"
       },
       "tier2PR": null,
@@ -211,54 +211,60 @@
             },
             {
               "id": "E2",
-              "text": "Thin default; left-edge tap expands to wide mode",
+              "text": "Thin default; left-edge tap expands to wide mode; beans hidden while expanded",
               "status": "Fail",
-              "notes": "Build 1165: spine absent at Feed floor — showsTimelineSpine wrongly gated on !isFeedLevel (PR fix/stream-spine-reveal)"
+              "notes": "Build 1169: beans (metadata capsules + floating toolbar) expand/shift with spine — fix: hide both while spine expanded (fix/stream-hide-beans-spine-expanded)"
             },
             {
               "id": "E3",
               "text": "Vertical scroll reveals spine (wide mode) and re-arms idle collapse",
-              "status": "Fail",
-              "notes": "Build 1165: same root cause as E2 — spine overlays unmounted in multi-photo grid"
+              "status": "Pass",
+              "notes": "Build 1169: vertical scroll reveals spine + idle collapse"
             },
             {
               "id": "E4",
               "text": "Wide mode — tap day ticks / track jumps feed to correct cluster",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Build 1169"
             },
             {
               "id": "E5",
               "text": "Wide mode — thumb handle drag scrubs timeline / navigates feed",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Build 1169"
             },
             {
               "id": "E6",
               "text": "Portrait + landscape; spine gestures do not conflict with peanut wrap handle",
-              "status": "Fail",
-              "notes": "Build 1165 regression: Stream leading wrap peanut handle inset by ~expanded spine width when spine collapsed (5pt sliver). streamSpineLeadingReserve applied always. Fix: fix/stream-peanut-spine-inset"
+              "status": "Pass",
+              "notes": "Build 1169"
             },
             {
               "id": "E7",
               "text": "Grid — heart HUD top-trailing on photo; 1-up peek/Focus heart right edge centred",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Build 1169: heart HUD placement pass. Floating toolbar pill still visible in 1-up peek/Focus — fix pending (fix/stream-hide-beans-peek-focus)"
             },
             {
               "id": "E8",
               "text": "1-up peek/Focus — hide icon left edge centred; photo leaves timeline (not deleted)",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Build 1169"
             },
             {
               "id": "E9",
               "text": "Floating toolbar show-hidden toggle — hidden photos reappear dimmed; unhide from grid",
-              "status": "Pending"
+              "status": "Blocked",
+              "notes": "Blocked until peek/Focus toolbar hidden (fix/stream-hide-beans-peek-focus)"
             },
             {
               "id": "E10",
               "text": "Spine + handles OFF in peek, Focus, and 1-up feed floor; ON in multi-photo grid only",
-              "status": "Pending"
+              "status": "Fail",
+              "notes": "Build 1169: beans (floating toolbar pill + metadata capsules) still visible in peek/Focus; should hide per spec. Spine/handle OK. Fix: fix/stream-hide-beans-peek-focus"
             }
           ],
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "On phone"
         },
         {
           "label": "S",
@@ -273,7 +279,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "Needs rebuild"
+          "onDeviceBuild": "On phone"
         }
       ]
     }

@@ -395,7 +395,8 @@ struct StreamView: View {
                 collapseTimelineSpineIfHidden()
                 syncRingNavSpineState()
             }
-            .onChange(of: focusedID) { _, _ in
+            .onChange(of: focusedID) { _, newValue in
+                model.setStreamFocusActive(newValue != nil)
                 collapseTimelineSpineIfHidden()
                 syncRingNavSpineState()
             }
@@ -710,6 +711,10 @@ struct StreamView: View {
                 streamChrome: streamChrome
             )
             .coordinateSpace(name: Self.streamPillSpace)
+            // E2/E7: hide floating beans while the spine is expanded wide, or during 1-up peek / Focus overlays.
+            .opacity(model.streamBeansHidden ? 0 : 1)
+            .allowsHitTesting(!model.streamBeansHidden)
+            .animation(.easeInOut(duration: 0.22), value: model.streamBeansHidden)
         }
         .ignoresSafeArea()
     }
@@ -1545,6 +1550,39 @@ private struct BigPhotoRow: View {
         model.selectMode ? model.isSelected(entry.id) : (entry.id == model.selectedID)
     }
 
+    /// Per-photo metadata capsules along the bottom edge (click name, ViewTime, timestamp). Hidden while the
+    /// timeline spine is expanded wide or during 1-up peek / Focus overlays (E2/E7).
+    @ViewBuilder private var photoMetadataBean: some View {
+        VStack {
+            Spacer()
+            HStack {
+                Text(model.clickName(entry.clickID)).font(.system(size: 10))
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(Capsule().fill(Color.black.opacity(0.4))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
+                Text(model.viewTimeLabel(entry.id)).font(.system(size: 10))
+                    .monospacedDigit()
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(Capsule().fill(Color.black.opacity(0.4))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
+                    .accessibilityIdentifier("stream-viewtime-\(entry.id.uuidString.prefix(4))")
+                if model.readState.isDownloaded(entry.id) {
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
+                        .foregroundStyle(.white)
+                }
+                Spacer()
+                Text("\(StreamViewModel.fmt(entry.uploadedAt)) · \(StreamViewModel.dayLabel(entry.uploadedAt))")
+                    .font(.system(size: 10))
+            }
+            .foregroundStyle(Color.white.opacity(0.9))
+            .padding(7)
+            .background(LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .bottom, endPoint: .top))
+        }
+        .opacity(model.streamBeansHidden ? 0 : 1)
+        .allowsHitTesting(!model.streamBeansHidden)
+        .animation(.easeInOut(duration: 0.22), value: model.streamBeansHidden)
+    }
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             Group {
@@ -1614,35 +1652,7 @@ private struct BigPhotoRow: View {
                     .frame(maxWidth: .infinity, alignment: .topTrailing)
             }
 
-            VStack {
-                Spacer()
-                HStack {
-                    Text(model.clickName(entry.clickID)).font(.system(size: 10))
-                        .padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(Capsule().fill(Color.black.opacity(0.4))
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
-                    // LIVE VIEWTIME READOUT (Item 2) — the photo's current ViewTime in seconds (persisted +
-                    // live accumulator, the same number the Spine heatmap uses), incrementing ~1 Hz while you
-                    // dwell. Matches the source-Click label's font + capsule treatment, placed right beside it.
-                    // ON-DEVICE ONLY (ADR-0022 §3) — it never leaves the device.
-                    Text(model.viewTimeLabel(entry.id)).font(.system(size: 10))
-                        .monospacedDigit()
-                        .padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(Capsule().fill(Color.black.opacity(0.4))
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
-                        .accessibilityIdentifier("stream-viewtime-\(entry.id.uuidString.prefix(4))")
-                    if model.readState.isDownloaded(entry.id) {
-                        Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
-                            .foregroundStyle(.white)
-                    }
-                    Spacer()
-                    Text("\(StreamViewModel.fmt(entry.uploadedAt)) · \(StreamViewModel.dayLabel(entry.uploadedAt))")
-                        .font(.system(size: 10))
-                }
-                .foregroundStyle(Color.white.opacity(0.9))
-                .padding(7)
-                .background(LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .bottom, endPoint: .top))
-            }
+            photoMetadataBean
         }
         .opacity(model.photoTimelineOpacity(entry.id))
         .contentShape(Rectangle())

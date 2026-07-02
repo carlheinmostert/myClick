@@ -1300,6 +1300,39 @@ struct StreamGridCellBody: View {
         model.selectMode ? model.isSelected(entry.id) : (entry.id == model.selectedID)
     }
 
+    /// Per-photo metadata capsules along the bottom edge. Hidden while the timeline spine is expanded wide (E2).
+    @ViewBuilder private var photoMetadataBean: some View {
+        VStack {
+            Spacer()
+            HStack {
+                Text(model.clickName(entry.clickID)).font(.system(size: 10))
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(Capsule().fill(Color.black.opacity(0.4))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
+                Text(model.viewTimeLabel(entry.id)).font(.system(size: 10))
+                    .monospacedDigit()
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(Capsule().fill(Color.black.opacity(0.4))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
+                    .accessibilityIdentifier("stream-viewtime-\(entry.id.uuidString.prefix(4))")
+                if model.readState.isDownloaded(entry.id) {
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
+                        .foregroundStyle(.white)
+                }
+                Spacer()
+                Text("\(StreamViewModel.fmt(entry.uploadedAt)) · \(StreamViewModel.dayLabel(entry.uploadedAt))")
+                    .font(.system(size: 10))
+            }
+            .foregroundStyle(Color.white.opacity(0.9))
+            .padding(7)
+            .background(LinearGradient(colors: [.black.opacity(0.5), .clear],
+                                       startPoint: .bottom, endPoint: .top))
+        }
+        .opacity(model.streamBeansHidden ? 0 : 1)
+        .allowsHitTesting(!model.streamBeansHidden)
+        .animation(.easeInOut(duration: 0.22), value: model.streamBeansHidden)
+    }
+
     /// The corner radius — the big 14pt round for the Feed photo, a tighter 6pt for a zoomed thumb (a
     /// contact-sheet feel). The eager `ClusterBlock` thumbs use the same tighter round.
     private var cornerRadius: CGFloat { isFeed ? 14 : 6 }
@@ -1388,36 +1421,9 @@ struct StreamGridCellBody: View {
 
             // The captioned bottom labels are a FEED-level affordance — a zoomed thumb is a bare contact-sheet
             // tile (the section header names the time bucket, so a per-thumb timestamp would be noise + too small
-            // to read). Shown only at the Feed level.
+            // to read). Shown only at the Feed level. Hidden while the spine is expanded wide (E2).
             if isFeed {
-                VStack {
-                    Spacer()
-                    HStack {
-                        Text(model.clickName(entry.clickID)).font(.system(size: 10))
-                            .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(Capsule().fill(Color.black.opacity(0.4))
-                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
-                        // LIVE VIEWTIME READOUT — the photo's current ViewTime in seconds (persisted + live
-                        // accumulator, the same number the Spine heatmap uses). ON-DEVICE ONLY (ADR-0022 §3).
-                        Text(model.viewTimeLabel(entry.id)).font(.system(size: 10))
-                            .monospacedDigit()
-                            .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(Capsule().fill(Color.black.opacity(0.4))
-                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
-                            .accessibilityIdentifier("stream-viewtime-\(entry.id.uuidString.prefix(4))")
-                        if model.readState.isDownloaded(entry.id) {
-                            Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
-                                .foregroundStyle(.white)
-                        }
-                        Spacer()
-                        Text("\(StreamViewModel.fmt(entry.uploadedAt)) · \(StreamViewModel.dayLabel(entry.uploadedAt))")
-                            .font(.system(size: 10))
-                    }
-                    .foregroundStyle(Color.white.opacity(0.9))
-                    .padding(7)
-                    .background(LinearGradient(colors: [.black.opacity(0.5), .clear],
-                                               startPoint: .bottom, endPoint: .top))
-                }
+                photoMetadataBean
             }
         }
         .opacity(model.photoTimelineOpacity(entry.id))
