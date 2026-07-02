@@ -56,6 +56,11 @@ struct ClickDetailView: View {
     /// and selecting an existing name would be jarring and risk an accidental rename.
     private let focusNameOnCreate: Bool
 
+    /// F6-H1: the pop-to-root action installed on this view by the hub (or CreateClickView). Threaded to
+    /// nested `.navigationDestination` pushes (Places editor) because custom `@Environment` values do not
+    /// propagate through `.navigationDestination` on iOS 17+.
+    @Environment(\.popToFlowRoot) private var popToFlowRoot
+
     @EnvironmentObject private var session: AuthSessionModel
     /// The injected single roster publisher (Phase 1 RosterAuthority) — the SOURCE the opt-in picker reads
     /// when no explicit override was threaded. `roster.people` is the live, reinstall-healed list (#473), so
@@ -232,7 +237,8 @@ struct ClickDetailView: View {
                 // WHERE — the Click's PLACES (premises that scope WHERE it recognises, Slice 5). Admin-
                 // gated CRUD; a family Click has no premises concept (the !isFamily guard above).
                 if isAdmin {
-                    PlacesCollectionRow(clickID: clickID, isAdmin: isAdmin, clickName: committedName)
+                    PlacesCollectionRow(clickID: clickID, isAdmin: isAdmin, clickName: committedName,
+                                          popToFlowRoot: popToFlowRoot.isAvailable ? { popToFlowRoot() } : nil)
                 }
 
                 // STREAMING — whether this Click streams developed photos to its members, and for how
