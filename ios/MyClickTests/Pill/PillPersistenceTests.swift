@@ -75,4 +75,31 @@ final class PillPersistenceTests: XCTestCase {
         XCTAssertEqual(AppSettings.storedPillRest(for: .loupeAtFit, orientation: .portrait, defaults: d),
                        PillRest.defaultRest(for: .loupeAtFit))
     }
+
+    func test_staticReaders_perOrientationIsolation_portraitAndLandscapeAreIndependent() {
+        // The Light Table + Stream surfaces persist a LANDSCAPE drag through the construction-free statics
+        // (no `AppSettings` in hand), so the per-orientation independence must hold on the static path too:
+        // dragging the pill in landscape must not disturb where it rests in portrait on the same surface.
+        let d = suite()
+        let portraitRest = PillRest(anchorUnit: CGPoint(x: 1, y: 0.25), edge: .trailing)
+        AppSettings.storedSetPillRest(portraitRest, for: .table, orientation: .portrait, defaults: d)
+        // Landscape on the same surface is still its default before any landscape drag.
+        XCTAssertEqual(AppSettings.storedPillRest(for: .table, orientation: .landscape, defaults: d),
+                       PillRest.defaultRest(for: .table))
+        // Persist a distinct LANDSCAPE rest (the landscape drag); the portrait rest stays untouched.
+        let landscapeRest = PillRest(anchorUnit: CGPoint(x: 0, y: 0.5), edge: .leading)
+        AppSettings.storedSetPillRest(landscapeRest, for: .table, orientation: .landscape, defaults: d)
+        XCTAssertEqual(AppSettings.storedPillRest(for: .table, orientation: .portrait, defaults: d), portraitRest)
+        XCTAssertEqual(AppSettings.storedPillRest(for: .table, orientation: .landscape, defaults: d), landscapeRest)
+    }
+
+    func test_orientationFromSafeFrame_classifiesWiderAsLandscapeTallerAsPortrait() {
+        // The host picks which orientation key to read/save by the device-true safe frame's SHAPE (never
+        // UIDevice.orientation, which lies mid-transition). Pin the classification the persist path depends on.
+        XCTAssertEqual(PillOrientation.from(safeFrame: CGRect(x: 0, y: 0, width: 390, height: 844)), .portrait)
+        XCTAssertEqual(PillOrientation.from(safeFrame: CGRect(x: 0, y: 0, width: 844, height: 390)), .landscape)
+        // A square frame reads as landscape (>=), and a degenerate frame defaults to portrait (primary).
+        XCTAssertEqual(PillOrientation.from(safeFrame: CGRect(x: 0, y: 0, width: 500, height: 500)), .landscape)
+        XCTAssertEqual(PillOrientation.from(safeFrame: .zero), .portrait)
+    }
 }

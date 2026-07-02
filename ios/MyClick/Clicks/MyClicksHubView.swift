@@ -125,6 +125,64 @@ struct MyClicksHubView: View {
         // live feed stays smooth while the hub stops re-rendering at framerate.
         let placements = Self.placementMap(model.clickPlacements)
         let recognising = Set(model.contributingClicks.map(\.clickID))
+        // F6-H1 (device fix, build 1116): the pop-to-root closure is extracted ONCE here so it can be
+        // installed not only on the stack's root content (the original wiring) but ALSO directly on each
+        // `.navigationDestination` destination below. SwiftUI does NOT reliably propagate custom
+        // `@Environment` values (like `\.popToFlowRoot`) through `.navigationDestination` destinations
+        // on iOS 17+ — confirmed on device by the `doneToFlowRoot.render.isAvailable:false` log lines
+        // firing from the pushed `ClickDetailView` despite the action being installed on `HubRowList`.
+        // `@EnvironmentObject` (e.g. `session`, `roster`) DOES propagate, but a custom `EnvironmentKey`
+        // does not. The reliable fix is to install the action on each destination view directly: the env
+        // set on a view IS read by that view's own modifiers, so `.doneToFlowRoot()` on the wrapped
+        // destination reads the real closure. The root-content install below is kept too (harmless, and
+        // the inert default still governs anywhere a destination wasn't wrapped).
+        let popToRoot: () -> Void = {
+            // #region agent log
+            // F6-H1 + F6-H4: log the popToFlowRoot closure firing + the nav state BEFORE it mutates.
+            // H1: is this closure the one the Done button actually reaches on device? H4: does it clear
+            // BOTH path AND showCreate (the 7f6eac9c fix), or only one?
+            F6LT3DebugLog.event("hub.popToFlowRootFired", hypothesisId: "F6-H1/F6-H4",
+                                payload: ["pathBefore": path.count,
+                                          "showCreateBefore": showCreate])
+            // #endregion
+            path.removeAll()
+            showCreate = false
+            // #region agent log
+            F6LT3DebugLog.event("hub.popToFlowRootDone", hypothesisId: "F6-H1/F6-H4",
+                                payload: ["pathAfter": path.count,
+                                          "showCreateAfter": showCreate])
+            // #endregion
+        }
+        // Extracted destination callbacks (F6-H1 + LT-3 double-fire). Hoisting these OUT of the
+        // `.navigationDestination` switch keeps each case's expression simple enough for the Swift
+        // type-checker (an inline `Task { await … ; await … }` inside a switch case + a trailing
+        // `.popToFlowRootAction` blew the "unable to type-check in reasonable time" budget).
+        let rosterOnChange: () -> Void = { Task { await model.refreshRoster(); await reload() } }
+        let clickDetailOnChange: () -> Void = { Task { await model.refreshRoster(); await reload() } }
+        let createDetailOnChange: () -> Void = { Task { await model.refreshRoster(); await reload() } }
+        // The create-flow's onCreated (LT3-H1 instrumentation + refresh). Hoisted as a local so the
+        // `CreateClickView(...)` call site stays a simple labeled-argument list (the inline closure with
+        // nested F6LT3DebugLog calls + a Task blew the type-checker's budget).
+        let createOnCreated: () -> Void = {
+            // #region agent log
+            // LT3-H1: log the onCreated closure ENTRY — the prime suspect is that this closure never
+            // fires on device (the create RPC succeeds but the closure isn't wired to the real button
+            // action). If this line is absent in the log while the create RPC success line IS present,
+            // H1 is confirmed.
+            F6LT3DebugLog.event("hub.createOnCreatedFired", hypothesisId: "LT3-H1",
+                                clickID: F6LT3DebugLog.lastCreatedClickID)
+            // #endregion
+            Task {
+                await model.refreshRoster()
+                await reload()
+                // #region agent log
+                // LT3-H1 + LT3-H2: log that the refreshRoster + reload chain completed, so we can
+                // correlate it with the roster-fetch count line from refreshRoster.
+                F6LT3DebugLog.event("hub.onCreatedChainDone", hypothesisId: "LT3-H1/LT3-H2",
+                                    clickID: F6LT3DebugLog.lastCreatedClickID)
+                // #endregion
+            }
+        }
         NavigationStack(path: $path) {
             HubRowList(
                 clicks: clicks,
@@ -143,6 +201,30 @@ struct MyClicksHubView: View {
                     path.append(.family)
                 })
             .equatable()
+            // DONE-TO-ROOT (#4) + in-app enrol route (F6): install BOTH environment actions on the stack's
+            // ROOT CONTENT, INSIDE the NavigationStack — NOT on the stack itself. A `.navigationDestination`
+            // destination inherits the environment from the stack's ROOT content, not from modifiers wrapping
+            // the NavigationStack from the outside; installed outside, every pushed screen (a Click, its
+            // Members/Recognised-people/Places subscreens, a place editor, My Family, enrolment) read the
+            // inert default, so their "Done" never appeared and the "Enrol someone new" link no-oped. Placed
+            // here, the whole pushed stack sees the real closures: "Done" clears the path back to the hub in
+            // one tap (distinct from the system back chevron's one hop), and the enrol link arms enrolment and
+            // replaces the path with `[.family]`.
+            // DONE-TO-ROOT (F6): the closure clears BOTH the path-based destinations AND the
+            // isPresented-based create sheet. CreateClickView is pushed via `showCreate`
+            // (`.navigationDestination(isPresented:)`), NOT via `path`, so `path.removeAll()`
+            // alone is a no-op when the user is inside the create flow (path is empty there) and
+            // "Done" in the pushed ClickDetailView would leave the stack nested. Clearing
+            // `showCreate` dismisses CreateClickView AND the ClickDetailView it pushed, landing
+            // back at the hub root in one tap. The `enrolNewDependentAction` clears it for the
+            // same reason — a "Enrol someone new" tap fired from a just-created Click's detail
+            // must pop the create sheet before pushing the family route.
+            .popToFlowRootAction(popToRoot)
+            .enrolNewDependentAction {
+                familyAutoEnrol = true
+                showCreate = false
+                path = [.family]
+            }
             // The frosted backdrop reads the injected `LiveFrameStore` (NOT `model.displayImage`) so the hub
             // body no longer touches the per-frame published frame — that's what lets the `.equatable()` child
             // above skip its body on a frame tick. The store is re-injected onto this sheet by ViewfinderView,
@@ -166,49 +248,31 @@ struct MyClicksHubView: View {
                 }
             }
             .navigationDestination(isPresented: $showCreate) {
-                CreateClickView(onCreated: { Task { await reload() } })
+                // LT-3 part 1 + F6-H1 + LT-3 double-fire: built in `createDestination(...)` (a @ViewBuilder
+                // helper) — same type-check-budget reason as `hubDestination`. See the helper for what each
+                // threaded closure is for.
+                createDestination(onCreated: createOnCreated,
+                                  popToFlowRoot: popToRoot,
+                                  onChange: createDetailOnChange)
             }
             // Programmatic row navigation (so per-row controls keep their taps, see `HubRoute`). Path-based
             // so the "Enrol someone new" link can replace a deep stack with `path = [.family]` (see `path`).
+            // F6-H1: the wrapped destinations are built in `hubDestination(for:...)` (a @ViewBuilder helper
+            // with an explicit `some View` return) so the per-case `.popToFlowRootAction(popToRoot)` wraps
+            // don't blow the type-checker's "unable to type-check in reasonable time" budget — the switch
+            // body here is a single method call, and the helper isolates each case's view construction.
             .navigationDestination(for: HubRoute.self) { route in
-                switch route {
-                case .family:
-                    RosterListView(
-                        store: model.store,
-                        pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
-                        rosterGeneration: accountGeneration,
-                        autoStartEnrolment: familyAutoEnrol,
-                        onChange: { Task { await model.refreshRoster(); await reload() } })
-                case .click(let clickID):
-                    if let row = clicks.clicks.first(where: { $0.clickID == clickID }) {
-                        // No explicit `enrolledChildren` closure: ClickDetailView resolves the opt-in picker
-                        // to the injected `RosterAuthority.people` (the live, reinstall-HEALED list, #473)
-                        // instead of `model.store.all()` — a raw, UNOBSERVED snapshot that could read 0
-                        // people straight after a reinstall until a re-navigation. The authority is in scope
-                        // here because the hub sheet re-injects it (ViewfinderView), so the pushed detail
-                        // resolves it. Recognition is unaffected; this only feeds the picker.
-                        ClickDetailView(click: row,
-                                        decryptedName: clicks.displayName(forClick: clickID),
-                                        onChange: { Task { await reload() } })
-                    }
-                }
+                hubDestination(for: route,
+                               popToRoot: popToRoot,
+                               rosterOnChange: rosterOnChange,
+                               clickDetailOnChange: clickDetailOnChange)
             }
         }
-        // IN-APP "Enrol someone new" route (Recognised-people screen). A Click's Recognised-people subscreen
-        // can't enrol itself (enrolment needs the camera pipeline, which only My Family holds), so its link
-        // calls this action: arm enrolment, then REPLACE the whole path with `[.family]` — clearing the deep
-        // stack (hub → ClickDetail → Recognised people) AND pushing My Family in one assignment, so it lands
-        // reliably wherever the link fires from. My Family on appear opens the enrol flow (responsibility gate
-        // and all). Installed on the hub's NavigationStack so it's available to everything pushed from it.
-        .enrolNewDependentAction {
-            familyAutoEnrol = true
-            path = [.family]
-        }
-        // DONE-TO-ROOT (#4): this hub IS the flow root for everything Clicks/enrolment/roster. Install the
-        // pop-to-root closure so every screen pushed below (a Click, its Members/Recognised-people/Places
-        // subscreens, a place editor, a dependent's page, My Family, enrolment) can offer an express "Done"
-        // that clears the whole path back here in one tap — distinct from the system back chevron's one hop.
-        .popToFlowRootAction { path.removeAll() }
+        // NOTE (F6): the `.popToFlowRootAction` + `.enrolNewDependentAction` that used to sit HERE (wrapping
+        // the NavigationStack) are now installed on the stack's ROOT CONTENT above (`HubRowList`), because a
+        // `.navigationDestination` destination does NOT inherit an environment set on the stack from the
+        // outside — only from the root content inside it. That's what makes the pushed screens' "Done" and
+        // the "Enrol someone new" link work.
         // Reset the armed flag whenever the path no longer ends at the family enrol push, so a later plain
         // family-row tap (which pushes `.family` with the flag already cleared to false) never inherits it.
         .onChange(of: path) { _, newPath in
@@ -228,6 +292,78 @@ struct MyClicksHubView: View {
         async let list: Void = clicks.load()
         async let owed: Void = counts.load()
         _ = await (list, owed)
+    }
+
+    // MARK: - Hub destinations (F6-H1)
+
+    /// Builds the create-flow destination. Extracted from the inline `.navigationDestination(isPresented:)`
+    /// closure for the same type-check-budget reason as `hubDestination`.
+    @ViewBuilder
+    private func createDestination(onCreated: @escaping () -> Void,
+                                   popToFlowRoot: @escaping () -> Void,
+                                   onChange: @escaping () -> Void) -> some View {
+        // LT-3 part 1: on a successful create, `onCreated` refreshes the LIVE recognition union
+        // (`ViewfinderModel.refreshRoster()`) so the new Click enters the contributing set for NEW captures
+        // taken immediately after — without a camera-open / scene-active / restart. `refreshRoster()` also
+        // reloads `ClickNameCache.shared` (the cold-start self-heal), so the Light Table stream chip /
+        // RingNav host see the new Click's name at once too. The by-design half of LT-3 (existing photos'
+        // frozen `contributingClickIDs` per ADR-0014) is untouched — this only affects captures taken
+        // AFTER the create.
+        CreateClickView(onCreated: onCreated,
+                        // LT-3 double-fire fix: a DISTINCT onChange for the pushed ClickDetailView's
+                        // rename/edit, NOT the create's `onCreated`. Previously `CreateClickView` passed
+                        // `onCreated` as the detail's `onChange`, so a rename re-fired the create signal
+                        // (`hub.createOnCreatedFired` logged a second time). This closure does the same
+                        // refresh+reload a rename needs without firing the create-specific log line, so
+                        // `hub.createOnCreatedFired` fires exactly once (at create) and a rename is its
+                        // own event.
+                        onChange: onChange,
+                        // F6-H1: forward the pop-to-root closure so the ClickDetailView the create flow
+                        // pushes can install it directly (custom @Environment values do not propagate
+                        // through `.navigationDestination` destinations on iOS 17+ — see `popToRoot` in
+                        // `body`). The create flow's ClickDetailView is constructed INSIDE
+                        // `CreateClickView`, so the hub cannot wrap it at the call site; it must be
+                        // threaded in.
+                        popToFlowRoot: popToFlowRoot)
+    }
+
+    /// Builds the view for a `HubRoute` destination. Extracted from the inline `.navigationDestination`
+    /// switch so each case's `.popToFlowRootAction(popToRoot)` wrap (the F6-H1 fix) is type-checked inside
+    /// an explicit `@ViewBuilder` / `some View` budget instead of one giant switch expression.
+    @ViewBuilder
+    private func hubDestination(for route: HubRoute,
+                                popToRoot: @escaping () -> Void,
+                                rosterOnChange: @escaping () -> Void,
+                                clickDetailOnChange: @escaping () -> Void) -> some View {
+        switch route {
+        case .family:
+            RosterListView(
+                store: model.store,
+                pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
+                rosterGeneration: accountGeneration,
+                autoStartEnrolment: familyAutoEnrol,
+                onChange: rosterOnChange)
+                // F6-H1: install pop-to-root directly on the destination (custom @Environment values do
+                // not propagate through `.navigationDestination` on iOS 17+ — see `popToRoot` in `body`).
+                // This makes RosterListView's `.doneToFlowRoot()` read the real closure so the enrol home
+                // screen's "Done" returns to the hub root.
+                .popToFlowRootAction(popToRoot)
+        case .click(let clickID):
+            if let row = clicks.clicks.first(where: { $0.clickID == clickID }) {
+                // No explicit `enrolledChildren` closure: ClickDetailView resolves the opt-in picker to
+                // the injected `RosterAuthority.people` (the live, reinstall-HEALED list, #473) instead of
+                // `model.store.all()` — a raw, UNOBSERVED snapshot that could read 0 people straight after
+                // a reinstall until a re-navigation. The authority is in scope because the hub sheet
+                // re-injects it (ViewfinderView), so the pushed detail resolves it. Recognition is
+                // unaffected; this only feeds the picker.
+                ClickDetailView(click: row,
+                                decryptedName: clicks.displayName(forClick: clickID),
+                                onChange: clickDetailOnChange)
+                    // F6-H1: same as `.family` — install pop-to-root on the pushed ClickDetailView so its
+                    // `.doneToFlowRoot()` reads the real closure (not the inert env default).
+                    .popToFlowRootAction(popToRoot)
+            }
+        }
     }
 
 }
@@ -286,6 +422,13 @@ private struct HubRowList: View, Equatable {
             // The Clicks list itself is part of what we render — compare it so a reload that swaps the array
             // (same model object) still repaints even if the observed-object tick were ever coalesced away.
             && lhs.clicks.clicks == rhs.clicks.clicks
+            // F9: the ASYNC-resolved names are what the rows actually DISPLAY, and they land in a SECOND
+            // publish (`resolveNames()`) that fires AFTER `clicks` is already set — so at that point
+            // `clicks.clicks` is equal on both sides and, without this line, `==` returns true and the
+            // `.equatable()` wrapper SWALLOWS the repaint, leaving every row's name blank. Comparing the
+            // resolved-name map makes the name arrival a real difference, so the rows repaint once the
+            // on-device decrypt fills them in. (Names decrypt fine; this is purely a display-refresh gate.)
+            && lhs.clicks.resolvedNames == rhs.clicks.resolvedNames
     }
 
     // MARK: - Derived groupings (value snapshots → plain computed locals, no per-frame stream)
@@ -364,53 +507,56 @@ private struct HubRowList: View, Equatable {
     /// Clicks only). Plain row, NOT a `NavigationLink`, so the mute + share buttons keep their own taps;
     /// the name area drives the programmatic route. `here` drives the place marker on the caption line.
     @ViewBuilder private func clickRow(_ row: MyClickRow, here: Bool) -> some View {
-        HStack(spacing: 12) {
-            // MUTE TOGGLE — eye = recognising; eye-off = a session mute that actually suppresses this
-            // Click's recognition (your choice, separate from whether you're at its place). An independent
-            // button (its own hit target).
-            eyeToggle(for: row, here: here)
+        StreamingClickRowBackdrop(streamingEnabled: row.streamingEnabled,
+                                  seed: MatrixFlowView.clickSeed(for: row.clickID)) {
+            HStack(spacing: 12) {
+                // MUTE TOGGLE — eye = recognising; eye-off = a session mute that actually suppresses this
+                // Click's recognition (your choice, separate from whether you're at its place). An independent
+                // button (its own hit target).
+                eyeToggle(for: row, here: here)
 
-            // The tappable open area — name + caption. Only THIS region opens the Click, so the controls
-            // either side stay independently tappable. A trailing chevron signals the affordance.
-            Button {
-                onOpenClick(row.clickID)
-            } label: {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(clicks.displayName(forClick: row.clickID) ?? "")
-                                .font(.body)
-                            if row.isAdmin { adminMarker }
+                // The tappable open area — name + caption. Only THIS region opens the Click, so the controls
+                // either side stay independently tappable. A trailing chevron signals the affordance.
+                Button {
+                    onOpenClick(row.clickID)
+                } label: {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(clicks.displayName(forClick: row.clickID) ?? "")
+                                    .font(.body)
+                                if row.isAdmin { adminMarker }
+                            }
+                            // "N of M" recognised faces (item #2) + the place marker (item #3) on one caption
+                            // line. The counts come straight off the two integers on the row — no decrypt on
+                            // the card. The place marker is a pin (the active premises name) when the Click is
+                            // at a place, or an "Anywhere" caution when it's unrestricted.
+                            HStack(spacing: 6) {
+                                Text(recognisedCountLabel(for: row))
+                                placeMarker(for: row)
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         }
-                        // "N of M" recognised faces (item #2) + the place marker (item #3) on one caption
-                        // line. The counts come straight off the two integers on the row — no decrypt on
-                        // the card. The place marker is a pin (the active premises name) when the Click is
-                        // at a place, or an "Anywhere" caution when it's unrestricted.
-                        HStack(spacing: 6) {
-                            Text(recognisedCountLabel(for: row))
-                            placeMarker(for: row)
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
                     }
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+                .buttonStyle(.plain)
 
-            // OWED-APPROVALS BADGE — admin Clicks only, independent of recognition status (§6.1).
-            owedBadge(forClick: row.clickID)
+                // OWED-APPROVALS BADGE — admin Clicks only, independent of recognition status (§6.1).
+                owedBadge(forClick: row.clickID)
 
-            // APPLE SHARE — admin Clicks only (sharing an invite is admin-gated). Mints a token on demand,
-            // then hands it to the system share sheet.
-            if row.isAdmin {
-                ShareInviteButton(clickID: row.clickID,
-                                  clickName: clicks.displayName(forClick: row.clickID) ?? "your Click",
-                                  session: session)
+                // APPLE SHARE — admin Clicks only (sharing an invite is admin-gated). Mints a token on demand,
+                // then hands it to the system share sheet.
+                if row.isAdmin {
+                    ShareInviteButton(clickID: row.clickID,
+                                      clickName: clicks.displayName(forClick: row.clickID) ?? "your Click",
+                                      session: session)
+                }
             }
         }
         .accessibilityIdentifier("hub-click-\(row.clickID.uuidString)")

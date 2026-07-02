@@ -29,6 +29,8 @@ protocol ClickProvisioningApi {
     /// creator is a visible co-member in the member list. `ApiClient` implements it; a test double
     /// can record the write.
     func setMemberName(clickID: UUID, nameCiphertextBase64: String) async throws
+    /// Turn this Click's streaming on/off (`set_streaming_enabled`, migration 0052). Admin-gated.
+    func setStreamingEnabled(clickID: UUID, enabled: Bool) async throws
 }
 
 extension ApiClient: ClickProvisioningApi {}
@@ -561,6 +563,13 @@ actor AccountProvisioner {
         if let nameCiphertext = try? crypto.sealMemberName(myName, underGroupKey: groupKey) {
             try? await clickApi.setMemberName(
                 clickID: clickID, nameCiphertextBase64: nameCiphertext.base64EncodedString())
+        }
+
+        // LT-3: peer/school Clicks exist to share photos — default streaming on for the creator so the
+        // new Click is a valid Light Table publish destination immediately. The server defaults
+        // streaming_enabled=false (migration 0052); family Clicks are rejected fail-loud by the RPC.
+        if category != .family {
+            try? await clickApi.setStreamingEnabled(clickID: clickID, enabled: true)
         }
 
         return clickID

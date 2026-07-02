@@ -260,6 +260,8 @@ final class PublishViewModel: ObservableObject {
         case StreamRelayError.staleGroupKeyVersion: return "group key out of date — re-sync"
         case StreamRelayError.groupKeyUnavailable: return "couldn't get this Click's key"
         case StreamRelayError.notAMember: return "not a member"
+        case StreamRelayError.streamingDisabled: return "streaming is off for this Click"
+        case StreamRelayError.forbidden: return "not allowed to publish here"
         case StreamRelayError.nothingToPublish: return "nothing to publish"
         default: return "error"
         }

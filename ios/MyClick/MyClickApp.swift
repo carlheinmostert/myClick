@@ -1,9 +1,27 @@
 import SwiftUI
+import UIKit
 import RecognitionKit
 import UserNotifications
 
+// MARK: - AppDelegate — the supported-orientation seam (#F19)
+//
+// SwiftUI's `App` has no orientation-mask hook, so a thin UIKit AppDelegate is adopted purely to answer iOS's
+// per-frame `supportedInterfaceOrientationsFor` query from the shared `OrientationGate`. The gate's mask is
+// `.allButUpsideDown` on the camera (landscape allowed) and `.portrait` on the Stream / Light Table surfaces;
+// `RingNavShell` flips it as the active surface changes and asks UIKit to re-query. The delegate does NOTHING
+// else — no lifecycle overrides, no notification handling — so it can't disturb the existing SwiftUI scene.
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        OrientationGate.shared.mask
+    }
+}
+
 @main
 struct MyClickApp: App {
+    /// The UIKit orientation seam (#F19). Adopted only so `AppDelegate` can answer iOS's supported-orientation
+    /// query from `OrientationGate` — SwiftUI's `App` has no equivalent hook.
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     /// The single owner of the device's local roster (Phase 1 of the central RosterAuthority). Constructed
     /// ONCE at the app root and injected over the whole nav stack as `.environmentObject(roster)`. Its
     /// owned `RosterStore` is handed to `ViewfinderModel` (below), so recognition reads the IDENTICAL store
@@ -80,6 +98,20 @@ struct MyClickApp: App {
             }))
     }
 
+    /// True when a DEBUG rig / probe launch arg is present (any `-…Rig` / `-…Repro` / probe flag). Used to suppress
+    /// the sign-in gate over a self-contained test surface. Always false in release (rigs are `#if DEBUG` only and
+    /// production is never launched with these args), so the gate is untouched for real users.
+    static var debugRigActive: Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.arguments.contains { arg in
+            arg.hasSuffix("Rig") || arg.hasSuffix("Repro") || arg.hasSuffix("Probe")
+                || arg == "-LoupeDiagnostic" || arg == "-LTBandDiag"
+        }
+        #else
+        return false
+        #endif
+    }
+
     var body: some Scene {
         WindowGroup {
             rootView
@@ -92,7 +124,11 @@ struct MyClickApp: App {
                 // re-raises it (the gate is already dismissed by then). The overlay observes the
                 // live-frame store so its frosted backdrop tracks the camera while it's up.
                 .overlay {
-                    if session.isGateUp {
+                    // A DEBUG-only rig / probe (the `-…Rig` / `-…Repro` / probe launch args) mounts a self-contained
+                    // test surface as `rootView` and must NOT sit behind the sign-in gate (rigs render camera-less on
+                    // the sim with no auth). Suppress the gate whenever such a launch arg is present; production has
+                    // no rig args, so the gate is unchanged for real users.
+                    if session.isGateUp && !Self.debugRigActive {
                         SignInGateOverlay(session: session, liveFrameStore: viewfinder.liveFrameStore)
                             .transition(.opacity)
                     }
@@ -331,6 +367,12 @@ struct MyClickApp: App {
                 // instrument for the in-flight cap + reduced-resolution segmentation fix. Footprint numbers
                 // are only TRUTH on device. Gated by `-CaptureBurstProbe` and skipped under XCTest.
                 CaptureBurstProbeHarness()
+            } else if StreamGlyphRig.isActive {
+                // The animated Stream nav-glyph rig (#F11b): mounts the (file-private) `StreamMatrixGlyph` and a
+                // full `.stream` `PeanutHandle` on a dark camera-like ground so the animated matrix-waterfall nav
+                // glyph can be screenshotted + frame-grabbed on the camera-less sim without a signed-in account
+                // (the real ring sits behind the sign-in gate). Gated by `-StreamGlyphRig`.
+                StreamGlyphRig()
             } else if WhoIsThisRig.isActive {
                 // The live-surface "Who is this?" teach-flow rig (item 52, PROTOCOL §4.7): mounts the REAL loupe
                 // (`LightTableInspectEditor`) over a seeded blurred detected face with a two-member roster + a
@@ -473,8 +515,11 @@ struct MyClickApp: App {
                 // THE THREE-SURFACE RING IS NOW THE DEFAULT (Carl, build 951+). RingNavShell makes the camera
                 // (ViewfinderView) its OUTERMOST view and rides the Stream / Light Table as plain `.overlay`
                 // surfaces that slide over it — so the camera still sizes itself and full-bleeds exactly like the
-                // direct mount (the hard-won build-946 recipe; see RingNavShell.swift), and landscape adaptation is
-                // preserved because the viewfinder's own geometry is never constrained. This replaces the bare
+                // direct mount (the hard-won build-946 recipe; see RingNavShell.swift). Landscape works because
+                // the viewfinder's own geometry is never constrained AND the live-preview orientation map is now
+                // landscape-ADAPTIVE: in landscape the preview is handed a true landscape orientation so it fills
+                // the screen upright (it used to be pillarboxed — the orientation map resolved both landscapes to
+                // the portrait value; fixed in CameraSession.orientation(for:position:)). This replaces the bare
                 // `ViewfinderView` mount that the peer-nav revert had restored; the ring graduated from the
                 // `-RingNav` dev gate to the default once it was proven on glass. docs/myclick-streaming.md §15.
                 RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)

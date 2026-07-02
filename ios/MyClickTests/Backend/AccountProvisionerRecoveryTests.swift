@@ -54,6 +54,7 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
         @discardableResult
         func createClick(nameCiphertextBase64: String, category: ClickCategory) async throws -> UUID { UUID() }
         func setMemberName(clickID: UUID, nameCiphertextBase64: String) async throws {}
+        func setStreamingEnabled(clickID: UUID, enabled: Bool) async throws {}
     }
 
     /// In-memory `HomeClickStore` — required by the initializer; unused by the recovery pass.

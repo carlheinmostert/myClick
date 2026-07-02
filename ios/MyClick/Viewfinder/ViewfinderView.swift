@@ -134,6 +134,87 @@ struct ViewfinderView: View {
     /// to `.zero` so non-host callers fall back to the nested reader (the sim path).
     @State private var deviceScreenSize: CGSize = .zero
 
+    /// Which physical screen edge is the device's PHYSICAL-BOTTOM (home-indicator) edge right now — the edge
+    /// the shutter is glued to (Carl, iPhone convention: the shutter ALWAYS rides the physical-bottom edge and
+    /// never reflows to follow the screen's new bottom in landscape). Model B orientation refactor: the UI
+    /// auto-rotates, so glyphs need no counter-rotation; this is one of only two manual exceptions, fed by the
+    /// single interface-orientation signal `model.physicalOrientation`. portrait keeps the screen bottom;
+    /// `landscapeRight` (interface) puts the home edge on the screen RIGHT; `landscapeLeft` (interface) on the
+    /// screen LEFT. The signal holds its last-good value when flat/unknown, so this never flip-flops.
+    /// DEVICE-VERIFIABLE: the EDGE SIDE (which landscape maps to leading vs trailing) is confirmable only on a
+    /// real device; if the cluster lands on the wrong landscape edge, swap the two landscape cases below.
+    private enum PhysicalBottomEdge { case bottom, leading, trailing }
+
+    private var physicalBottomEdge: PhysicalBottomEdge {
+        switch model.physicalOrientation {
+        case .landscapeRight: return .trailing   // interface landscapeRight -> home edge on the RIGHT (was glyphRotation +90)
+        case .landscapeLeft:  return .leading     // interface landscapeLeft  -> home edge on the LEFT  (was glyphRotation -90)
+        case .portrait:       return .bottom      // portrait (and any flat/unknown fallback) -> screen bottom, unchanged
+        }
+    }
+
+    /// The bottom control CLUSTER — flip, shutter, and a neutral balancer in one line — laid out so the shutter
+    /// stays centred on the physical-bottom edge. The SAME three controls in the SAME order in every
+    /// orientation; only the AXIS changes (horizontal when the home edge is the screen bottom, vertical when it
+    /// has ridden to a side). Pulled out of `body` so the three edge anchorings (portrait bottom / landscape
+    /// leading / landscape trailing) share one definition and the shutter can never drift off-centre.
+    ///
+    /// In a VERTICAL (landscape) cluster the first element sits at the TOP of the column. To keep "flip on one
+    /// physical side of the shutter, balancer on the other" reading in the same rotational sense as portrait, the
+    /// column order is reversed for the trailing edge so the flip glyph lands on the matching physical side of
+    /// the shutter. The glyphs read upright because the UI auto-rotates (Model B refactor — no manual glyph
+    /// counter-rotation), regardless of the cluster axis. A NEUTRAL 56x56 balancer fills the slot opposite
+    /// `flipButton` so the shutter stays dead-centre on its edge (the mic control now lives on the tool card).
+    @ViewBuilder private func bottomControlCluster(vertical: Bool, reversed: Bool) -> some View {
+        if vertical {
+            VStack {
+                if reversed {
+                    Color.clear.frame(width: 56, height: 56)
+                    Spacer()
+                    shutterButton
+                    Spacer()
+                    flipButton
+                } else {
+                    flipButton
+                    Spacer()
+                    shutterButton
+                    Spacer()
+                    Color.clear.frame(width: 56, height: 56)
+                }
+            }
+        } else {
+            HStack {
+                flipButton
+                Spacer()
+                shutterButton
+                Spacer()
+                Color.clear.frame(width: 56, height: 56)
+            }
+        }
+    }
+
+    /// A subtle LANDSCAPE-ONLY scrim behind the bottom control cluster (Model B refactor). In landscape the
+    /// preview is now full-bleed, so the flip / shutter / balancer would otherwise float over the live feed
+    /// with no contrast. This draws a gentle gradient hugging the device home-indicator edge — darkest at the
+    /// edge, fading to clear toward the centre — so the controls stay legible (the iPhone-camera convention),
+    /// without the heavy bar the portrait layout never needed. Non-hit-testing, so it never steals a tap.
+    /// PORTRAIT never calls this (its `.bottom` case draws no scrim), so portrait layout is byte-identical.
+    @ViewBuilder private func landscapeControlScrim(edge: PhysicalBottomEdge) -> some View {
+        // The gradient runs across the screen toward the home-indicator edge. ~150pt of fade is enough to seat
+        // the ~56pt cluster column with a comfortable margin; opacity is kept low so it reads as a hint, not a bar.
+        let dark = Color.black.opacity(0.32)
+        let clear = Color.black.opacity(0)
+        LinearGradient(
+            gradient: Gradient(colors: edge == .trailing ? [clear, dark] : [dark, clear]),
+            startPoint: .leading, endPoint: .trailing
+        )
+        .frame(width: 150)
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: edge == .trailing ? .trailing : .leading)
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+
     /// The shutter button — identical internals in both layouts. Factored out so the portrait bottom
     /// bar and the landscape trailing bar share it.
     @ViewBuilder private var shutterButton: some View {
@@ -163,15 +244,8 @@ struct ViewfinderView: View {
         } label: {
             Image(systemName: "arrow.triangle.2.circlepath.camera")
                 .font(.title2).foregroundStyle(.white)
-                // Counter-rotate the glyph (not the button frame) so it stays upright in landscape.
-                // IMPORTANT: rotate BEFORE constraining to the 56x56 box (issue #134). The flip glyph
-                // (`arrow.triangle.2.circlepath.camera`) is wider than it is tall; if the frame is
-                // applied first, layout reserves the UNROTATED box, and a 90-degree counter-rotation in
-                // landscape pushes the glyph's bounding box past 56pt so the ancestor clips its edges.
-                // Applying `.rotationEffect` first lets the fixed square frame measure the ROTATED glyph
-                // and centre it without clipping, in any orientation.
-                .rotationEffect(model.glyphRotation)
-                .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
+                // Model B refactor: the UI auto-rotates, so the glyph stays upright without any manual
+                // counter-rotation. No `.rotationEffect` here.
                 .frame(width: 56, height: 56)
         }
         .disabled(model.isSwitching)
@@ -180,6 +254,7 @@ struct ViewfinderView: View {
     // The viewfinder's Light Table entry COUNT lived here (`reviewCount` -> the drill-IN handle's badge). Both
     // were REMOVED in #12 — the Light Table entry + its count now live solely on RingNavShell's right-edge
     // PeanutHandle, fed by the SAME `model.onTableCount`. Nothing on the viewfinder bar reads the count any more.
+    // Model B note: there is no longer any thumbnail/count glyph here to counter-rotate — the UI auto-rotates.
 
     // MARK: - soft-gate nudge card (Slice 4)
 
@@ -260,8 +335,8 @@ struct ViewfinderView: View {
     /// contributing COUNT, a single tap PRESENTS THE HUB sheet (`showHub`). A summed owed-approvals BADGE
     /// (the grand total across admin Clicks, §6.1) rides the top-trailing corner when there is owed work —
     /// this is #362's social drill-down at the top level (button sum → per-Click → admit/approve). Same
-    /// translucency / stroke as `navChip`; monochrome (no hue — design law), flat. The glyph counter-rotates
-    /// by `model.glyphRotation` so it stays upright as the device turns.
+    /// translucency / stroke as `navChip`; monochrome (no hue — design law), flat. The glyph reads upright
+    /// because the UI auto-rotates (Model B refactor — no manual glyph counter-rotation).
     @ViewBuilder private var clicksPill: some View {
         let p = clicksPresentation
         Button {
@@ -270,7 +345,9 @@ struct ViewfinderView: View {
             HStack(spacing: 6) {
                 Image(systemName: "person.line.dotted.person")
                     .font(.system(size: 15, weight: .medium))
-                    .rotationEffect(model.glyphRotation)
+                    // Model B refactor: the UI auto-rotates, so the glyph stays upright with no manual
+                    // counter-rotation. Keep the fixed square frame so the capsule width stays stable.
+                    .frame(width: 18, height: 18)
                 Text("\(p.count)")
                     .font(.system(size: 15, weight: .semibold))
                     .monospacedDigit()
@@ -288,7 +365,6 @@ struct ViewfinderView: View {
             // there is owed work, clears only on resolution, and renders greyed/hollow when last-known-stale
             // (offline, §9) so it never shows a false fresh zero. Absent when nothing is owed (and fresh).
             .overlay(alignment: .topTrailing) { myClicksOwedBadge }
-            .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(myClicksAccessibilityLabel(p))
@@ -298,14 +374,12 @@ struct ViewfinderView: View {
     /// The summed owed-approvals badge for the My Clicks button (§6.1) — the grand total across every admin
     /// Click. White disc with a dark count when fresh; a hollow/greyed disc when the count is last-known-
     /// stale (offline, §9) so the user reads it as remembered, not fresh. Absent when nothing is owed (and
-    /// not stale). Counter-rotated so the number stays upright as the device turns.
+    /// not stale). The digits read upright because the UI auto-rotates (Model B refactor).
     @ViewBuilder private var myClicksOwedBadge: some View {
         // White-on-red via the SHARED CountBadge (#362b) — the platform "waiting on you" convention, the one
         // sanctioned non-monochrome exception (actionable counts only). CountBadge self-guards at <= 0, so the
-        // `if total > 0` is gone. Counter-rotation stays: the rotation + corner offset wrap OUTSIDE the badge
-        // so the digits stay upright as the device turns (the badge itself draws upright on its own).
+        // `if total > 0` is gone. Model B refactor: no manual counter-rotation — the UI auto-rotates.
         CountBadge(count: actionableCounts.grandTotal, isStale: actionableCounts.isStale)
-            .rotationEffect(model.glyphRotation)
             .offset(x: 6, y: -6)
     }
 
@@ -374,8 +448,8 @@ struct ViewfinderView: View {
     }
 
     /// One circular floating nav chip — the visual language of the pill's tool button (a ~36pt translucent
-    /// circle, faint white stroke) wrapping a white SF Symbol that counter-rotates by `model.glyphRotation` so
-    /// it stays upright as the device turns (the build-56 glyph rule). Takes the glyph name and the label as
+    /// circle, faint white stroke) wrapping a white SF Symbol. Model B refactor: the UI auto-rotates, so the
+    /// glyph stays upright with no manual counter-rotation. Takes the glyph name and the label as
     /// content so People / Clicks / Settings share one look; the caller wraps it in a NavigationLink or Button.
     @ViewBuilder private func navChip(_ systemName: String) -> some View {
         ZStack {
@@ -385,8 +459,6 @@ struct ViewfinderView: View {
             Image(systemName: systemName)
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(.white)
-                .rotationEffect(model.glyphRotation)
-                .animation(.easeInOut(duration: 0.25), value: model.glyphRotation)
         }
         .frame(width: 36, height: 36)
     }
@@ -500,7 +572,13 @@ struct ViewfinderView: View {
                                 model.deviceSafeArea = proxy.safeAreaInsets; model.deviceScreenSize = proxy.size
                             }
                             .onChange(of: proxy.safeAreaInsets) { _, new in deviceSafeArea = new; model.deviceSafeArea = new }
-                            .onChange(of: proxy.size) { _, new in deviceScreenSize = new; model.deviceScreenSize = new }
+                            .onChange(of: proxy.size) { _, new in
+                                deviceScreenSize = new; model.deviceScreenSize = new
+                                // proxy.size changes exactly when the UI rotates (even with the phone held flat,
+                                // where the accelerometer reads faceUp/faceDown), so this is the reliable hook
+                                // that keeps the shutter anchor on the home-indicator edge on every real rotation.
+                                model.refreshPhysicalOrientation()
+                            }
                     }
                     .ignoresSafeArea()
                 )
@@ -531,28 +609,55 @@ struct ViewfinderView: View {
                 // Fail-closed: show nothing recognisable until a processed (safe) frame exists.
                 ProgressView().tint(.white)
             }
-            // Controls live in ONE fixed bottom bar in BOTH orientations (build 53). The interface
-            // rotates with the device, so the bar stays at the gravity-bottom and the glyphs stay
-            // upright on their own; the shutter no longer "flies" to the trailing edge the way the
-            // build-49 landscape reflow made it (Carl: the moving shutter was disconcerting — mirror
-            // Apple's "the controls don't jump around" feel). The whole-frame preview (build 52) is
-            // unchanged.
-            VStack {
-                Spacer()
-                HStack {
-                    flipButton
+            // THE SHUTTER IS GLUED TO THE DEVICE'S PHYSICAL-BOTTOM EDGE (Carl, iPhone convention). In portrait
+            // that is the screen bottom; in landscape it RIDES to the side that was the portrait-bottom — the
+            // screen RIGHT when the phone is tilted left, the screen LEFT in the other landscape — and it does
+            // NOT reflow to follow the screen's new bottom. The earlier build-53 rule pinned the cluster to the
+            // gravity-bottom in BOTH orientations, which in landscape sat it along the long bottom edge instead
+            // of the physical-bottom side; that is what this re-anchor corrects. The cluster (flip + shutter +
+            // balancer) is identical in every orientation — only the EDGE it hugs and the cluster AXIS change.
+            // The mic control lives ONLY on the tool card now (the pill's Mic toggle, see `viewfinderTools()`),
+            // so the trailing slot is a neutral 56x56 balancer that keeps the shutter dead-centre on its edge.
+            // The whole-frame preview (build 52) is unchanged. Model B refactor: the UI auto-rotates, so the
+            // glyphs read upright on their own regardless of the cluster axis; the shutter is a circle, so only
+            // its POSITION moves, never a glyph. In landscape the preview is now FULL-BLEED, so a subtle scrim
+            // (`landscapeControlScrim`) sits BEHIND the cluster on the home-indicator edge for legibility
+            // (iPhone-style). Portrait draws NO scrim — its layout is byte-identical to before.
+            switch physicalBottomEdge {
+            case .bottom:
+                // PORTRAIT — UNCHANGED from build 53: gravity-bottom horizontal cluster. No scrim.
+                VStack {
                     Spacer()
-                    shutterButton
-                    Spacer()
-                    // A NEUTRAL BALANCER in the trailing slot so the shutter stays centred. The mic control
-                    // used to live here (the audio-mute branch put it in this slot); it now lives ONLY on the
-                    // tool card (the pill's Mic toggle — see `viewfinderTools()`), so this slot is empty again.
-                    // The status HUD strip (`CameraStatusStrip`) still shows the mic state always-on. Same
-                    // 56x56 footprint as the flip button keeps the shutter dead-centre.
-                    Color.clear.frame(width: 56, height: 56)
+                    bottomControlCluster(vertical: false, reversed: false)
+                        .padding(.horizontal, 28)
+                        .padding(.bottom, 40)
                 }
-                .padding(.horizontal, 28)
-                .padding(.bottom, 40)
+            case .trailing:
+                // LANDSCAPE (phone tilted left) — home edge on the screen RIGHT: a vertical cluster hugging the
+                // trailing edge. Reversed so the flip glyph lands on the same physical side of the shutter as in
+                // portrait. Same trailing/bottom insets as portrait, just rotated onto the trailing edge. A scrim
+                // on the trailing edge (behind the cluster) keeps the controls legible over the full-bleed feed.
+                ZStack(alignment: .trailing) {
+                    landscapeControlScrim(edge: .trailing)
+                    HStack {
+                        Spacer()
+                        bottomControlCluster(vertical: true, reversed: true)
+                            .padding(.vertical, 28)
+                            .padding(.trailing, 40)
+                    }
+                }
+            case .leading:
+                // LANDSCAPE (other landscape) — home edge on the screen LEFT: a vertical cluster hugging the
+                // leading edge. Not reversed, mirroring the trailing case. Scrim on the leading edge.
+                ZStack(alignment: .leading) {
+                    landscapeControlScrim(edge: .leading)
+                    HStack {
+                        bottomControlCluster(vertical: true, reversed: false)
+                            .padding(.vertical, 28)
+                            .padding(.leading, 40)
+                        Spacer()
+                    }
+                }
             }
             // THE STANDALONE BOTTOM-RIGHT REVIEW PILL IS GONE. The Light Table entry point now lives on
             // RingNavShell's right-edge PeanutHandle (always visible, #329) — NOT on the floating tool bar. The
@@ -705,14 +810,11 @@ struct ViewfinderView: View {
                                            contributingClicks: model.contributingClicks.map {
                                                (clickID: $0.clickID, name: $0.name)
                                            },
-                                           // LIVE name resolver (rename bug fix): read the CURRENT
-                                           // `contributingClicks` at call time, not a frozen snapshot. The
-                                           // camera re-decrypts the roster on every onAppear / scene-active
-                                           // refreshRoster(), so a Click renamed in settings shows its new
-                                           // name on the band with no relaunch. nil → not currently
-                                           // contributing (the context falls back to the id prefix).
+                                           streamingClickIDs: model.streamingClickIDs,
                                            liveClickName: { id in
-                                               model.contributingClicks.first(where: { $0.clickID == id })?.name
+                                               ClickNameCache.shared.displayName(forClick: id)
+                                               ?? model.contributingClicks.first(where: { $0.clickID == id })?.name
+                                               ?? model.streamingClickRefs.first(where: { $0.clickID == id })?.name
                                            },
                                            // #480 LIVE family filter (corrected, build 892): hide ONLY the
                                            // family Click from publish destinations — the SAME signal the
@@ -723,6 +825,7 @@ struct ViewfinderView: View {
                                                model.familyClickIDs.contains(id)
                                            },
                                            pocket: model.pocketStore),
+                                       streamingClickIDs: model.streamingClickIDs,
                                        // The DEVICE-TRUE safe area + size captured at the viewfinder root (items
                                        // 12 + 14 + 22): the table's own GeometryReader reports zeros AND an
                                        // inflated width at this overlay depth on device, so the loupe must inset
@@ -732,14 +835,14 @@ struct ViewfinderView: View {
                                        // In-flight captures not yet in the pocket, so the table's `index / total`
                                        // total matches the viewfinder badge's shared on-table count (wave-lt-count).
                                        processingCount: model.processingCount,
-                                       // Feed the Light Table's heads-up status strip: the mic mute state and
-                                       // the glyph counter-rotation, so its HUD matches the pill (the toggle
-                                       // states come from the shared LightTableSession inside the table itself).
+                                       // Feed the Light Table's heads-up status strip the mic mute state, so its
+                                       // HUD matches the pill (the toggle states come from the shared
+                                       // LightTableSession inside the table itself). Model B refactor: no glyph
+                                       // rotation is threaded — the UI auto-rotates and glyphs stay upright.
                                        micEnabled: settings.micEnabled,
                                        // The Light Table card's Mute toggle flips the SAME setting the viewfinder
                                        // does; the onChange(of: settings.micEnabled) below applies the audio session.
                                        onMicToggle: { settings.micEnabled.toggle() },
-                                       glyphRotation: model.glyphRotation,
                                        onPowerOff: { withAnimation(.easeInOut(duration: 1.0)) { model.showReview = false } },
                                        // MODE B — the import handler the Light Table's two entry points (the empty-table
                                        // on-glass CTA + the card's Import action) call. Routes a picked batch through the
@@ -866,7 +969,11 @@ struct ViewfinderView: View {
         // (the durable outcomes) and hidden during the Light Table review. The transient banner above and
         // this card are mutually exclusive by construction (a given outcome maps to exactly one style).
         .overlay(alignment: .bottom) {
-            if !model.showReview, nudge.style == .card {
+            // #F12: also gated by `!session.isGateUp` so the soft-gate card never flashes on this second
+            // surface while the app-level sign-in gate is still up (restoring / signed out). The gate is
+            // the honest surface during restore; this card belongs to the live, gate-down viewfinder.
+            // `session` is an @EnvironmentObject, so a `gate` change re-renders this and clears the card.
+            if !model.showReview, !session.isGateUp, nudge.style == .card {
                 softGateCard(nudge)
             }
         }
@@ -939,10 +1046,9 @@ struct ViewfinderView: View {
                         safeFrame: pillSafeFrame(proxy: proxy),
                         coordinateSpaceName: Self.viewfinderPillSpace,
                         restFor: { settings.pillRest(for: $0, orientation: $1) },
-                        onRestChanged: { settings.setPillRest($2, for: $0, orientation: $1) },
-                        // The card's Mic tile glyph (and the pill chevron) counter-rotate by this so they stay
-                        // upright in landscape, matching the flip / shutter glyphs and the status HUD.
-                        glyphRotation: model.glyphRotation
+                        onRestChanged: { settings.setPillRest($2, for: $0, orientation: $1) }
+                        // Model B refactor: no glyph rotation is threaded into the pill — the UI auto-rotates,
+                        // so the card glyphs and the chevron stay upright on their own.
                         // THE DRILL-IN HANDLE was REMOVED (#12) — the Light Table entry + photo count now live
                         // solely on RingNavShell's right-edge PeanutHandle (always visible, #329), so there is one
                         // discoverable entry point on the ring rather than a duplicate on the floating bar.

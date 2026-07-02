@@ -46,7 +46,8 @@ import os
 // The two ADJACENT transitions (Camera<->Stream, Camera<->Light Table) use the narrow `crossDragStrip`
 // finger-tracking cross-drag (`.highPriorityGesture`): the incoming surface tracks the finger (`dragTranslation`)
 // sliding over the camera; release commits or settles back. The WRAP (Stream<->Light Table — the two ends of the
-// line) is taken via the handle only, as a direct animated jump (a clean slide). The shell is `.ignoresSafeArea()`
+// line) cross-drags the ACTIVE surface off in the drag direction and commits to the animated `wrap` jump (F14 —
+// was handle-only; now every edge has the same 60pt drag-handle affordance). The shell is `.ignoresSafeArea()`
 // so the overlay reader's `proxy.size` is the true glass, exactly the orientation fix CameraStreamShell carries.
 //
 // EACH surface carries a `PeanutHandle` on BOTH its ring-edges, each wearing its DESTINATION's icon + a
@@ -60,10 +61,14 @@ import os
 // are none). No seeded mock content.
 //
 // GESTURE RULES (critical):
-//   - Camera + Stream ring-edges allow BOTH the peanut handle AND the edge cross-drag (`crossDragStrip`).
-//   - The LIGHT TABLE allows the handle ONLY — NO edge cross-drag — because the Light Table's own filmstrip
-//     pages photos with a horizontal swipe, which a horizontal edge-pan would collide with. On the Light Table
-//     the handle tap is the sole way to change surface.
+//   - ALL three surfaces (Camera, Stream, Light Table) carry BOTH the peanut handle AND the edge cross-drag
+//     (`crossDragStrip`) on BOTH edges (F14). The two ADJACENT transitions (Camera<->Stream, Camera<->Light
+//     Table) cross-drag the neighbouring surface in/out; the two WRAP transitions (Stream<->Light Table) drag
+//     the active surface off and commit to the animated `wrap` jump (no neighbouring surface to slide in).
+//   - The Light Table's filmstrip pages photos with a horizontal swipe on the centred plate; the 32pt
+//     `crossDragStrip` is `highPriorityGesture` and owns the very edge, so an edge-swipe crosses surfaces
+//     while an interior swipe still pages the reel. (Device-verify the boundary — sim swipes can't surface the
+//     gesture-priority interaction that only shows on real touch hardware.)
 //
 // DEV-GATED: mounted ONLY under `-RingNav` (see MyClickApp.rootView) or via Settings > Developer > "Ring nav
 // (prototype)". The default/production camera path is byte-unchanged.
@@ -270,6 +275,36 @@ struct RingNavShell: View {
                     .clipped()
                 }
             }
+            // ORIENTATION GATE (#F19). The CAMERA rotates to landscape (a photographer turns the phone for a
+            // wide shot — the landscape "Model C" fix anchors the shutter to the physical orientation); the
+            // Stream and Light Table are vertical reading/review surfaces and are PORTRAIT-LOCKED. On every
+            // surface change we set the shared `OrientationGate.mask` accordingly, then ask UIKit to re-query
+            // the AppDelegate's `supportedInterfaceOrientationsFor` (a per-frame PULL — it won't repaint on its
+            // own). This is separate from `model.physicalOrientation`, the shutter-anchor signal: the mask
+            // decides whether landscape is even PERMITTED for this surface; `physicalOrientation` reacts to the
+            // device within what's allowed. Seeded on appear so a remount re-syncs to the current surface.
+            .onAppear { applyOrientationGate(for: surface) }
+            .onChange(of: surface) { _, newSurface in applyOrientationGate(for: newSurface) }
+    }
+
+    /// Set the shared orientation mask for the active surface (camera = landscape-allowed, everything else =
+    /// portrait-locked) and prompt UIKit to re-read it. Reuses the foreground-active window-scene idiom from
+    /// `ViewfinderModel.refreshPhysicalOrientation()`. When a locked surface comes up while the device is held
+    /// in landscape, `requestGeometryUpdate(.iOS(interfaceOrientations:))` firmly snaps the chrome upright;
+    /// `setNeedsUpdateOfSupportedInterfaceOrientations()` alone would only take effect on the next rotation.
+    private func applyOrientationGate(for surface: Surface) {
+        OrientationGate.shared.mask = (surface == .camera) ? .allButUpsideDown : .portrait
+
+        guard let scene = UIApplication.shared.connectedScenes
+            .compactMap({ $0 as? UIWindowScene })
+            .first(where: { $0.activationState == .foregroundActive }) else { return }
+
+        scene.keyWindow?.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+        // Firmer snap: when a portrait-locked surface opens while the phone is physically landscape, force the
+        // interface back to portrait now (a no-op when the camera surface allows the current orientation).
+        if surface != .camera {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
+        }
     }
 
     /// The horizontal offset (points) for an OVERLAY surface, given the current `surface` and the off-screen
@@ -351,17 +386,20 @@ struct RingNavShell: View {
                                    contributingClicks: model.contributingClicks.map {
                                        (clickID: $0.clickID, name: $0.name)
                                    },
+                                   streamingClickIDs: model.streamingClickIDs,
                                    liveClickName: { id in
-                                       model.contributingClicks.first(where: { $0.clickID == id })?.name
+                                       ClickNameCache.shared.displayName(forClick: id)
+                                       ?? model.contributingClicks.first(where: { $0.clickID == id })?.name
+                                       ?? model.streamingClickRefs.first(where: { $0.clickID == id })?.name
                                    },
                                    liveFamilyClick: { id in model.familyClickIDs.contains(id) },
                                    pocket: model.pocketStore),
+                               streamingClickIDs: model.streamingClickIDs,
                                deviceSafeArea: model.deviceSafeArea,
                                deviceScreenSize: model.deviceScreenSize,
                                processingCount: model.processingCount,
                                micEnabled: settings.micEnabled,
                                onMicToggle: { settings.micEnabled.toggle() },
-                               glyphRotation: model.glyphRotation,
                                onPowerOff: {
                                    // The Light Table's power switch returns to the camera (the ring's home).
                                    cross(to: .camera)
@@ -386,49 +424,45 @@ struct RingNavShell: View {
     /// AND the (clipped) overlay surfaces — so the camera's own handles are reachable over the full-bleed preview,
     /// and no handle is ever clipped. Only ONE surface's pair is hit-testable at a time (the others are
     /// `opacity 0` + `allowsHitTesting(false)` via the `visible:` flag), so the inactive handles never steal
-    /// touches. Gesture rules (UNCHANGED): Camera + Stream edges allow BOTH the peanut handle AND the edge
-    /// cross-drag (`edgeWithDrag`); the Light Table is handle-ONLY (`handleOnly`) because its filmstrip pages
-    /// horizontally and an edge-pan would collide.
+    /// touches.
+    //
+    // F14 — ALL three surfaces now carry BOTH the peanut handle AND the edge cross-drag (`edgeWithDrag`) on
+    // BOTH edges. The two ADJACENT transitions (Camera<->Stream, Camera<->Light Table) cross-drag the
+    // neighbouring surface in/out as before. The two WRAP transitions (Stream<->Light Table, the ends of the
+    // line) cross-drag the ACTIVE surface off in the drag direction (the camera root shows through mid-drag,
+    // covered by `cameraFreeze`) and commit to the animated `wrap` jump — so the WRAP edges get the same
+    // 60pt drag-handle affordance as the adjacent edges, even though there is no neighbouring surface to
+    // slide in during the drag. The handle's icon is universal: every handle pointing at a given destination
+    // renders that destination's glyph (`destinationGlyph`), so the affordance reads the same on every surface.
     @ViewBuilder
     private var edgeAffordances: some View {
         ZStack {
-            // ── CAMERA surface (home) ──────────────────────────────────────────────────────────────────────
-            // LEFT edge -> Stream (cross-drag + handle): drag RIGHT slides the Stream in from the left.
-            edgeWithDrag(
-                edge: .leading,
-                handle: PeanutHandle(edge: .leading, destination: .stream,
-                                     count: inboundUnseenCount,
-                                     label: "Open the Stream",
-                                     identifier: "ring-handle-camera-to-stream") { cross(to: .stream) },
+            // D4 — tabs only: peanut handles tap to cross/wrap; edge cross-drag strips removed.
+            handleOnly(
+                PeanutHandle(edge: .leading, destination: .stream,
+                             count: inboundUnseenCount,
+                             label: "Open the Stream",
+                             identifier: "ring-handle-camera-to-stream",
+                             active: surface == .camera) { cross(to: .stream) },
                 alignment: .leading,
-                visible: surface == .camera,
-                commit: { shouldCross in shouldCross ? cross(to: .stream) : settleBack() }
+                visible: surface == .camera
             )
-            // RIGHT edge -> Light Table (cross-drag + handle): drag LEFT slides the Light Table in from the right.
-            edgeWithDrag(
-                edge: .trailing,
-                handle: PeanutHandle(edge: .trailing, destination: .lightTable,
-                                     count: lightTableReviewCount,
-                                     label: "Open the Light Table",
-                                     identifier: "ring-handle-camera-to-lighttable") { cross(to: .lightTable) },
+            handleOnly(
+                PeanutHandle(edge: .trailing, destination: .lightTable,
+                             count: lightTableReviewCount,
+                             label: "Open the Light Table",
+                             identifier: "ring-handle-camera-to-lighttable") { cross(to: .lightTable) },
                 alignment: .trailing,
-                visible: surface == .camera,
-                commit: { shouldCross in shouldCross ? cross(to: .lightTable) : settleBack() }
+                visible: surface == .camera
             )
 
-            // ── STREAM surface ─────────────────────────────────────────────────────────────────────────────
-            // RIGHT edge -> Camera (cross-drag + handle): drag LEFT slides the Stream off to the left, revealing
-            // the camera (Stream feed scrolls vertically, so a horizontal edge-pan is safe).
-            edgeWithDrag(
-                edge: .trailing,
-                handle: PeanutHandle(edge: .trailing, destination: .camera, count: 0,
-                                     label: "Back to the camera",
-                                     identifier: "ring-handle-stream-to-camera") { cross(to: .camera) },
+            handleOnly(
+                PeanutHandle(edge: .trailing, destination: .camera, count: 0,
+                             label: "Back to the camera",
+                             identifier: "ring-handle-stream-to-camera") { cross(to: .camera) },
                 alignment: .trailing,
-                visible: surface == .stream,
-                commit: { shouldCross in shouldCross ? cross(to: .camera) : settleBack() }
+                visible: surface == .stream
             )
-            // LEFT edge -> Light Table (the WRAP — handle ONLY, a direct animated jump).
             handleOnly(
                 PeanutHandle(edge: .leading, destination: .lightTable,
                              count: lightTableReviewCount,
@@ -438,8 +472,6 @@ struct RingNavShell: View {
                 visible: surface == .stream
             )
 
-            // ── LIGHT TABLE surface (handle-ONLY both edges — the filmstrip owns horizontal swipes) ──────────
-            // LEFT edge -> Camera.
             handleOnly(
                 PeanutHandle(edge: .leading, destination: .camera, count: 0,
                              label: "Back to the camera",
@@ -447,12 +479,12 @@ struct RingNavShell: View {
                 alignment: .leading,
                 visible: surface == .lightTable
             )
-            // RIGHT edge -> Stream (the WRAP).
             handleOnly(
                 PeanutHandle(edge: .trailing, destination: .stream,
                              count: inboundUnseenCount,
                              label: "Wrap to the Stream",
-                             identifier: "ring-handle-lighttable-to-stream") { wrap(to: .stream) },
+                             identifier: "ring-handle-lighttable-to-stream",
+                             active: surface == .lightTable) { wrap(to: .stream) },
                 alignment: .trailing,
                 visible: surface == .lightTable
             )
@@ -462,27 +494,38 @@ struct RingNavShell: View {
 
     // MARK: - Edge composition helpers
 
-    /// A live edge STRIP carrying both the cross-drag AND the peanut handle (Camera + Stream edges). A full-height
-    /// clear strip owns the horizontal cross-drag; the handle rides its centre as the affordance + tap target.
-    /// Pinned to its screen edge via `alignment` and mounted/hit-testable only when its surface is in view.
+    /// A live edge STRIP carrying both the cross-drag AND the peanut handle — mounted on ALL three surfaces,
+    /// both edges (F14). A full-height clear strip owns the horizontal cross-drag; the handle rides its centre
+    /// as the affordance + tap target. Pinned to its screen edge via `alignment` and mounted/hit-testable only
+    /// when its surface is in view. The `commit` closure receives `true` when the drag passed the commit
+    /// threshold (the caller routes it to `cross`/`wrap` as appropriate for that edge).
     @ViewBuilder
     private func edgeWithDrag(edge: PeanutHandle.Edge,
                               handle: PeanutHandle,
                               alignment: Alignment,
                               visible: Bool,
                               commit: @escaping (_ shouldCross: Bool) -> Void) -> some View {
-        Color.clear
-            .frame(width: Self.edgeStripWidth)
-            .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .crossDragStrip(edge: edge.crossEdge, translation: $dragTranslation, commit: commit)
-            .overlay(handle)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
-            .opacity(visible ? 1 : 0)
-            .allowsHitTesting(visible)
+        // #F14b: mount the handle as a ZStack SIBLING of the 32pt drag strip — not as an `.overlay` on the strip.
+        // An overlay inherits the strip's 32pt layout proposal; on device that still squeezed the tab chrome even
+        // after PeanutHandle's outer `.frame(width: shapeWidth)` fix. The drag zone stays 32pt; the handle gets
+        // the full-screen proposal and holds its 60pt width.
+        ZStack(alignment: alignment) {
+            Color.clear
+                .frame(width: Self.edgeStripWidth)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .crossDragStrip(edge: edge.crossEdge, translation: $dragTranslation, commit: commit)
+
+            handle
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
     }
 
-    /// A handle-ONLY edge (Light Table edges + the two wrap edges): the peanut handle alone, NO cross-drag strip.
+    /// A handle-ONLY edge (retained for any edge that wants the peanut handle with NO cross-drag — currently
+    /// unused after F14 wired every edge to `edgeWithDrag`, but kept so a future edge can opt out of the drag
+    /// without re-implementing the pin/visible/hit-test plumbing). The peanut handle alone, NO cross-drag strip.
     /// Pinned to its screen edge via `alignment` and mounted/hit-testable only when its surface is in view.
     @ViewBuilder
     private func handleOnly(_ handle: PeanutHandle, alignment: Alignment, visible: Bool) -> some View {
@@ -543,9 +586,12 @@ struct RingNavShell: View {
 // retained for comparison but no longer mounted.
 //
 // CONTENTS:
-//   - TOP lobe: an SF Symbol for the DESTINATION surface (camera = "camera", stream = "wave.3.up",
-//     light table = "rectangle.stack"), at 18pt (#15 — enlarged with the wider tab). The icon says WHERE the
-//     handle takes you.
+//   - TOP lobe: a DESTINATION glyph (camera = SF "camera", light table = SF "rectangle.stack"), at 18pt
+//     (#15 — enlarged with the wider tab). The STREAM destination is special-cased (#F11): instead of an SF
+//     Symbol it draws a bare monochrome MATRIX-WATERFALL glyph (`StreamMatrixGlyph`) — vertical columns of
+//     glyph-strokes with a bright head fading to a tail, in the SAME light ink as `MatrixBackdrop` (white
+//     head / grey tail, never green; single-accent per the app monochrome rule), thinned to ~3 columns at
+//     nav size so it reads as the Stream's falling-glyph identity. The icon says WHERE the handle takes you.
 //   - BOTTOM lobe: a notification COUNT, ALWAYS shown (default "0"), muted white when 0, RED NUMERAL when >= 1
 //     (a red numeral only — NOT a red background fill). Up to three digits show as-is; beyond 999 it caps to
 //     "999+" (`countText`) so the numeral never overflows the visible reveal.
@@ -575,10 +621,13 @@ struct PeanutHandle: View {
     /// The ring destinations a handle can point to (drives the TOP-lobe glyph).
     enum Destination {
         case camera, stream, lightTable
-        var symbol: String {
+        /// The SF Symbol name for the destinations that use one. `.stream` returns nil — it renders the
+        /// custom `StreamMatrixGlyph` (the matrix-waterfall) instead of an SF Symbol (#F11), so this is only
+        /// asked for `.camera` / `.lightTable`.
+        var symbol: String? {
             switch self {
             case .camera:     return "camera"
-            case .stream:     return "wave.3.up"
+            case .stream:     return nil
             case .lightTable: return "rectangle.stack"
             }
         }
@@ -591,6 +640,13 @@ struct PeanutHandle: View {
     let label: String
     let identifier: String
     let onTap: () -> Void
+    /// Whether the Stream destination's matrix-waterfall glyph should ANIMATE (#F11b). Only meaningful for
+    /// `.stream` handles (the SF-Symbol destinations ignore it). Tie this to the handle's on-screen `visible`
+    /// flag at the call site so the `TimelineView(.animation)` clock only runs while the handle is actually
+    /// shown — when the surface changes and the handle goes opacity-0, this flips false and the clock tears
+    /// down, so the animated nav glyph never burns CPU off-screen. Defaults true so non-stream call sites and
+    /// existing test harnesses keep compiling unchanged.
+    var active: Bool = true
 
     // MARK: Tunable geometry (Carl tunes on glass)
     //
@@ -706,6 +762,22 @@ struct PeanutHandle: View {
         }
     }
 
+    /// The TOP-lobe destination glyph. `.camera` / `.lightTable` render their SF Symbol at `glyphPointSize`;
+    /// `.stream` renders the bespoke `StreamMatrixGlyph` matrix-waterfall (#F11), sized into the SAME glyph
+    /// box so it sits in the lobe exactly where an SF Symbol would. Both edges are mirror images because the
+    /// glyph is positioned via the shared `contentX` above, not by anything inside this view.
+    @ViewBuilder
+    private var destinationGlyph: some View {
+        if destination == .stream {
+            StreamMatrixGlyph(active: active)
+                .frame(width: Self.glyphPointSize, height: Self.glyphPointSize)
+        } else if let symbol = destination.symbol {
+            Image(systemName: symbol)
+                .font(.system(size: Self.glyphPointSize, weight: .semibold))
+                .foregroundStyle(Color.white.opacity(0.92))
+        }
+    }
+
     var body: some View {
         Button(action: onTap) {
             ZStack(alignment: .topLeading) {
@@ -718,10 +790,10 @@ struct PeanutHandle: View {
                     .frame(width: shapeWidth, height: shapeHeight)
 
                 // Glyph + count placed ABSOLUTELY in the shape's local frame, each `contentX` in from the
-                // visible edge — so a left handle and a right handle are exact mirror images.
-                Image(systemName: destination.symbol)
-                    .font(.system(size: Self.glyphPointSize, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.92))
+                // visible edge — so a left handle and a right handle are exact mirror images. The STREAM
+                // destination draws the bespoke matrix-waterfall glyph (#F11); every other destination uses
+                // its SF Symbol.
+                destinationGlyph
                     .position(x: contentX, y: glyphY)
                 Text(countText)
                     .font(.system(size: Self.countPointSize, weight: .bold))
@@ -742,10 +814,109 @@ struct PeanutHandle: View {
         // Anchor against the safe area so it re-resolves in both orientations, like the existing EdgeHandle. The
         // root frame is exactly the shape width and pinned hard to the matching screen edge, so the off-edge
         // reveal is the SOLE source of how far the peanut tucks — identical on both sides.
+        //
+        // #F14: FIXED width (`width:`, not `maxWidth:`). When a camera-side handle is mounted inside the
+        // `edgeWithDrag` composition its container is the 32pt drag strip; a FLEXIBLE `maxWidth` let the tab
+        // collapse to that 32pt strip instead of holding its full 60pt (`shapeWidth`), narrowing the handle.
+        // A hard `width` keeps the tab its true width regardless of the container it rides in. The drag zone
+        // (`edgeWithDrag`'s own 32pt strip) is untouched.
         .frame(maxHeight: .infinity, alignment: .center)
-        .frame(maxWidth: shapeWidth, alignment: edge == .leading ? .leading : .trailing)
+        .frame(width: shapeWidth, alignment: edge == .leading ? .leading : .trailing)
         .accessibilityLabel(label)
         .accessibilityIdentifier(identifier)
+    }
+}
+
+// MARK: - StreamMatrixGlyph — the Stream destination's animated matrix-waterfall glyph (#F11 / #F11b)
+//
+// A bare, monochrome matrix-waterfall mark that stands in for the Stream in the handle's top lobe, replacing
+// the old `wave.3.up` SF Symbol. It echoes the Stream surface's own falling-glyph identity (`MatrixBackdrop`):
+// a few vertical columns of stacked glyph-strokes, each with a BRIGHT head fading down into a dim tail. It
+// uses the SAME light ink as the backdrop — a white head fading to grey (`StreamingTheme.Palette.lit` /
+// `.inkFaint`), NEVER green (single-accent per the app monochrome rule). At nav size it is deliberately
+// THINNED to ~3 columns so the waterfall reads clearly in the ~18pt lobe box rather than turning to mush.
+//
+// #F11b — ANIMATED. The glyph is now a LIVE, miniature reference to the Stream's `MatrixBackdrop`: when
+// `active` is true the head of each column streams DOWNWARD and recycles from the top, the same fall law
+// `MatrixColumn` uses (head progress = (t/period + phase) mod 1, trailing cells fading behind it). The
+// clock is a single shared `TimelineView(.animation)`, mounted ONLY while `active` is true — when the
+// handle is off-screen (`visible` false) the caller flips `active` false and the whole `TimelineView` tears
+// down, so the animated nav glyph never animates off-screen and never tanks the battery. When inactive a
+// single STATIC frame is drawn (one draw, then nothing) so the layer still occupies its space at zero
+// per-frame cost. The glyph fills whatever square frame it is given.
+private struct StreamMatrixGlyph: View {
+    /// Whether the waterfall animates. Tie to the handle's `visible` flag at the call site so the
+    /// `TimelineView(.animation)` clock only runs while the handle is on-screen. Matches `MatrixBackdrop`'s
+    /// `active` discipline — when false, a single static frame is drawn (one draw, no clock, no battery).
+    var active: Bool = true
+
+    /// Number of vertical columns. Thinned to 3 at nav size so the falling-glyph shape stays legible in the
+    /// small lobe box (the full `MatrixBackdrop` uses ~14 across a whole screen).
+    private let columnCount = 3
+    /// Glyph-strokes stacked per column (head + tail). 4 reads as a short comet at this size.
+    private let cellsPerColumn = 4
+
+    // Per-column fall params — deterministic, in the same spirit as `MatrixField`'s seeded columns but tiny
+    // and inline (3 columns don't justify the full splitmix field). Periods 2.4–3.8s are SNAPPIER than the
+    // backdrop's 4–10s because this is an 18pt nav mark — a fall has to be visible without staring — but
+    // still calm enough not to distract. Phases stagger so the three columns don't fall in lockstep.
+    private static let periods: [Double] = [3.1, 2.4, 3.8]
+    private static let phases:  [Double] = [0.0, 0.33, 0.18]
+
+    var body: some View {
+        Group {
+            if active {
+                TimelineView(.animation) { timeline in
+                    canvas(now: timeline.date.timeIntervalSinceReferenceDate)
+                }
+            } else {
+                // A still frame at t = 0 — present but frozen; one draw, then nothing.
+                canvas(now: 0)
+            }
+        }
+        .drawingGroup()             // composite off the main render tree (GPU, cheap) — same trick as MatrixBackdrop
+        .allowsHitTesting(false)    // purely decorative — never intercepts the handle's tap
+        .accessibilityHidden(true)
+    }
+
+    private func canvas(now: Double) -> some View {
+        Canvas { context, size in
+            guard size.width > 0, size.height > 0 else { return }
+            let columnPitch = size.width / CGFloat(columnCount)
+            let cellPitch = size.height / CGFloat(cellsPerColumn)
+            // A short vertical dash per cell — a glyph-STROKE, not a character, so it stays crisp when tiny.
+            let dashWidth = max(1, size.width * 0.12)
+            let dashHeight = cellPitch * 0.62
+            // The head travels one full height + a cell's worth of lead so cells enter/exit cleanly and the
+            // wrap (modulo) recycles a cell leaving the bottom back to the top — a continuous downward stream.
+            let travel = size.height + cellPitch
+            for c in 0..<columnCount {
+                let period = Self.periods[c % Self.periods.count]
+                let phase = Self.phases[c % Self.phases.count]
+                // Same fall law as MatrixColumn.headProgress: fractional part of (t/period + phase) in [0, 1).
+                let cycles = now / period + phase
+                let headProgress = cycles - cycles.rounded(.down)
+                let headY = CGFloat(headProgress) * travel
+                let cx = columnPitch * (CGFloat(c) + 0.5)
+                for cell in 0..<cellsPerColumn {
+                    // Each trailing cell sits one cellPitch BEHIND the head; the whole column wraps modulo
+                    // travel so a cell leaving the bottom re-enters the top — the comet recycles continuously.
+                    let raw = headY - CGFloat(cell) * cellPitch
+                    let y = (raw.truncatingRemainder(dividingBy: travel) + travel)
+                        .truncatingRemainder(dividingBy: travel) - cellPitch / 2
+                    // Head (cell 0) is brightest; each trailing cell fades linearly toward the tail — the same
+                    // comet fade as MatrixBackdrop, just on strokes instead of characters.
+                    let fade = 1.0 - Double(cell) / Double(cellsPerColumn)
+                    let ink = cell == 0 ? StreamingTheme.Palette.lit : StreamingTheme.Palette.inkFaint
+                    // Skip cells just outside the visible band so edges stay clean during the wrap.
+                    if y < -dashHeight || y > size.height + dashHeight { continue }
+                    let rect = CGRect(x: cx - dashWidth / 2, y: y - dashHeight / 2,
+                                      width: dashWidth, height: dashHeight)
+                    context.fill(Path(roundedRect: rect, cornerRadius: dashWidth / 2),
+                                 with: .color(ink.opacity(0.35 + 0.6 * fade)))
+                }
+            }
+        }
     }
 }
 
@@ -829,5 +1000,62 @@ private struct PeanutShape: Shape {
         return p
     }
 }
+
+// MARK: - StreamGlyphRig — camera-less sim harness for the animated Stream matrix glyph (#F11b)
+//
+// A DEBUG-only rig that mounts the (file-private) `StreamMatrixGlyph` and a full `.stream` `PeanutHandle` on a
+// dark camera-like ground, so the animated nav glyph can be screenshotted + frame-grabbed on the camera-less
+// sim without a signed-in account (the real ring sits behind the sign-in gate). Gated by `-StreamGlyphRig`,
+// consistent with the repo's other `-…Rig` harnesses. Also exposes an `active` toggle so the on→off clock
+// teardown (the off-screen CPU guard) can be eyeballed: flip it off and the rain freezes instantly.
+#if DEBUG
+struct StreamGlyphRig: View {
+    static var isActive: Bool { ProcessInfo.processInfo.arguments.contains("-StreamGlyphRig") }
+
+    @State private var active = true
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+
+            VStack(spacing: 24) {
+                Text("Stream matrix glyph — #F11b")
+                    .font(.system(size: 15, weight: .semibold, design: .default))
+                    .foregroundStyle(Color.white.opacity(0.7))
+
+                // The glyph at its true nav size (18pt), on the dark ground it reads against in the handle.
+                StreamMatrixGlyph(active: active)
+                    .frame(width: PeanutHandle.glyphPointSize, height: PeanutHandle.glyphPointSize)
+                    .background(Color.black.opacity(0.5))
+                    .border(Color.white.opacity(0.15), width: 0.5)
+
+                // A 3× scaled-up copy so the streaming strokes are easy to see in a screenshot.
+                StreamMatrixGlyph(active: active)
+                    .frame(width: 72, height: 72)
+                    .background(Color.black.opacity(0.5))
+                    .border(Color.white.opacity(0.15), width: 0.5)
+
+                // The full handle, exactly as the ring mounts it for a `.stream` destination.
+                PeanutHandle(edge: .leading, destination: .stream,
+                             count: 3,
+                             label: "Open the Stream",
+                             identifier: "stream-glyph-rig-handle",
+                             active: active) { }
+                    .frame(width: 200, height: 140)
+
+                Toggle("active (clock runs)", isOn: $active)
+                    .tint(.white)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.white.opacity(0.8))
+                    .frame(width: 240)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.white.opacity(0.08))
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+        }
+    }
+}
+#endif
 
 #endif

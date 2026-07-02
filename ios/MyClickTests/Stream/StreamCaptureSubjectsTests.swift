@@ -37,10 +37,14 @@ final class StreamCaptureSubjectsTests: XCTestCase {
 
     /// A model whose `distributeByClick` returns a fixed per-Click sharing-on map, so `coverage` /
     /// `subjectIDs` read a deterministic cache.
-    private func model(distribute: [ClickID: [PersonID: Bool]]) -> LightTablePublishModel {
-        LightTablePublishModel(
+    private func model(distribute: [ClickID: [PersonID: Bool]],
+                       streamingClickIDs: [ClickID]? = nil) -> LightTablePublishModel {
+        let clickA = UUID(), clickB = UUID()
+        let ids = streamingClickIDs ?? [clickA, clickB]
+        return LightTablePublishModel(
             relay: NonPublishingRelay(),
             clickName: { _ in "Click" },
+            streamingClickIDs: ids,
             saveToMyPhotos: { _ in true },
             distributeByClick: { click in distribute[click] ?? [:] })
     }
@@ -63,7 +67,7 @@ final class StreamCaptureSubjectsTests: XCTestCase {
             clickA: [p1: true, p2: false],
             clickB: [p3: true],
         ]
-        let m = model(distribute: distribute)
+        let m = model(distribute: distribute, streamingClickIDs: [clickA, clickB])
         let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(),
                                     contributingClickIDs: [clickA, clickB],
                                     faces: [
@@ -87,7 +91,7 @@ final class StreamCaptureSubjectsTests: XCTestCase {
     func test_subjectIDs_emptyWhenNoneSharingOn() async throws {
         let click = UUID()
         let p1 = UUID()
-        let m = model(distribute: [click: [p1: false]])   // the only recognised subject is sharing-OFF
+        let m = model(distribute: [click: [p1: false]], streamingClickIDs: [click])
         let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(),
                                     contributingClickIDs: [click], faces: [face(personID: p1)])
         m.setCurrentFrame(frame)
@@ -125,6 +129,18 @@ final class StreamCaptureSubjectsTests: XCTestCase {
         let capture = StreamCapture(contributingClickIDs: [click],
                                     coverageByClick: [click: 0], faceCount: 0, renderSeed: 1)
         XCTAssertTrue(capture.subjectPersonIDs(in: click).isEmpty)
+    }
+
+    func test_publishStreamBlob_succeedsForNonContributingStreamingClick() async throws {
+        let mock = MockStreamRelayApiClient()
+        let provenanceOnly = UUID()
+        let streamingTarget = mock.swimSquadID
+        let capture = StreamCapture(contributingClickIDs: [provenanceOnly],
+                                    coverageByClick: [provenanceOnly: 1], faceCount: 1, renderSeed: 99)
+        let blob = try await mock.publishStreamBlob(capture: capture, into: streamingTarget,
+                                                    publishBatchID: UUID(), onProgress: nil)
+        XCTAssertEqual(blob.clickID, streamingTarget)
+        XCTAssertEqual(blob.captureID, capture.id)
     }
 }
 

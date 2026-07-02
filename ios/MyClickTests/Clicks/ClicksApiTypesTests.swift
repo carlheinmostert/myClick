@@ -25,6 +25,26 @@ final class ClicksApiTypesTests: XCTestCase {
         XCTAssertEqual(row.id, row.clickID)
     }
 
+    func test_myClickRow_decodesStreamingColumnsWithDefaultsWhenAbsent() throws {
+        // Migration 0052: streaming columns decode-optional — absent pre-migration, populated after.
+        let without = """
+        {"click_id":"11111111-1111-1111-1111-111111111111","name_ciphertext":"Y2lwaGVy","name_needs_backfill":false,
+         "category":"school","can_capture":false,"is_admin":true,"state":"active","member_count":12}
+        """.data(using: .utf8)!
+        let rowWithout = try JSONDecoder().decode(MyClickRow.self, from: without)
+        XCTAssertFalse(rowWithout.streamingEnabled)
+        XCTAssertEqual(rowWithout.streamTtlDays, 30)
+
+        let withStreaming = """
+        {"click_id":"11111111-1111-1111-1111-111111111111","name_ciphertext":"Y2lwaGVy","name_needs_backfill":false,
+         "category":"school","can_capture":false,"is_admin":true,"state":"active","member_count":12,
+         "streaming_enabled":true,"stream_ttl_days":14}
+        """.data(using: .utf8)!
+        let rowWith = try JSONDecoder().decode(MyClickRow.self, from: withStreaming)
+        XCTAssertTrue(rowWith.streamingEnabled)
+        XCTAssertEqual(rowWith.streamTtlDays, 14)
+    }
+
     func test_myClickRow_legacyNilCiphertextNeedsBackfill() throws {
         let json = """
         {"click_id":"11111111-1111-1111-1111-111111111111","name_ciphertext":null,"name_needs_backfill":true,
