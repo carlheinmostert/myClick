@@ -222,6 +222,13 @@ final class AppSettings: ObservableObject {
         didSet { Self.storeStreamUseCollectionViewGrid(streamUseCollectionViewGrid) }
     }
 
+    /// Developer-only: on-screen HUD on the Stream tab showing `streamBeansHidden` and its inputs (E2/E7/E10
+    /// third-failure debug). Also logs every flip to os_log (subsystem camera.myclick, category stream-beans).
+    /// Default OFF. Takes effect when you next open the Stream (or immediately if already on Stream).
+    @Published var showStreamBeansDiagnostic: Bool {
+        didSet { defaults.set(showStreamBeansDiagnostic, forKey: Self.streamBeansDiagnosticKey) }
+    }
+
     /// Whether the microphone is claimed. Defaults to FALSE (muted): the camera then uses a polite
     /// mixing audio session so other apps' audio (music, YouTube, podcasts) keeps playing while the
     /// camera is open. The viewfinder mic toggle drives this; ViewfinderView applies it to the camera.
@@ -237,6 +244,7 @@ final class AppSettings: ObservableObject {
         self.showPeakMemory = defaults.bool(forKey: Self.showPeakMemoryKey) // absent key -> false
         self.showOrientationDiagnostics = defaults.bool(forKey: Self.orientationDiagnosticsKey) // absent key -> false
         self.streamUseCollectionViewGrid = (defaults.object(forKey: Self.streamUseCollectionViewGridKey) as? Bool) ?? true // absent key -> true (new UICollectionView grid is the default; toggle OFF for the legacy eager grid)
+        self.showStreamBeansDiagnostic = defaults.bool(forKey: Self.streamBeansDiagnosticKey) // absent key -> false
         // Absent / un-decodable key -> an empty map; `pillRest(for:)` then falls back to the per-surface
         // default, so a first run shows the pill at its sensible resting edge rather than at (0,0).
         if let data = defaults.data(forKey: Self.pillRestsKey),
@@ -394,6 +402,7 @@ final class AppSettings: ObservableObject {
     private static let streamHeartFilterKey = "stream.heartFilter"
     private static let streamShowHiddenPhotosKey = "stream.showHiddenPhotos"
     private static let streamUseCollectionViewGridKey = "stream.useCollectionViewGrid"
+    private static let streamBeansDiagnosticKey = "stream.showBeansDiagnostic"
 
     /// The persisted Stream direction (`StreamSide.rawValue` String). Absent / unrecognised -> `.both`
     /// (item 5 — the merged inbound+outbound feed is the default the direction button rests on). `.both` is a
@@ -463,6 +472,10 @@ final class AppSettings: ObservableObject {
     }
     static func storeStreamUseCollectionViewGrid(_ on: Bool, defaults: UserDefaults = .standard) {
         defaults.set(on, forKey: streamUseCollectionViewGridKey)
+    }
+
+    static func storedStreamBeansDiagnostic(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: streamBeansDiagnosticKey)
     }
 
     // MARK: - Home (family) Click — the self-enrolment target + first-Click idempotency stamp

@@ -312,6 +312,9 @@ struct SettingsView: View {
                 Toggle("Stream grid (UICollectionView)", isOn: $settings.streamUseCollectionViewGrid)
                 devCaption("Renders the whole Stream with a UICollectionView-backed recycling grid (continuous zoom, gap clustering, matrix backdrop, re-hosted spine). Default ON — this is the Stream now; toggle off only to fall back to the legacy eager grid. Takes effect when you next open the Stream.")
 
+                Toggle("Stream beans diagnostic HUD", isOn: $settings.showStreamBeansDiagnostic)
+                devCaption("On-screen badge on the Stream tab: streamBeansHidden, peek, Focus, spine state, grid path, ViewModel id. Logs every flip to Console (subsystem camera.myclick, category stream-beans). For E2/E7/E10 third-failure debug — if badge shows hidden=1 but beans still visible, the render path is wrong, not the state machine.")
+
                 // Pause live detection during a burst (wave-suspend-detect — the rapid-fire MEMORY lever).
                 // ON (the default) skips the LIVE PREVIEW overlay detection while a capture burst is being
                 // obscured, freeing its Vision + MobileFaceNet working set for the obscure pass that tips

@@ -21,6 +21,7 @@ struct StreamView: View {
     @ObservedObject var model: StreamViewModel
     let onBack: () -> Void
 
+    @EnvironmentObject private var settings: AppSettings
     @Environment(\.scenePhase) private var scenePhase
 
     /// Whether the live "Matrix" streaming backdrop (MatrixBackdrop) should animate. Driven by the SAME
@@ -221,6 +222,17 @@ struct StreamView: View {
             // pill) so its own pinch/pan/browse gestures are not starved by the feed's ScrollView. Present only
             // while a photo is focused. It dismisses back to the Feed (continuous pinch-in / swipe-down / close).
             .overlay { focusOverlay }
+            .overlay(alignment: .topTrailing) {
+                if settings.showStreamBeansDiagnostic {
+                    StreamBeansDiagnosticBadge(
+                        model: model,
+                        localSpineExpanded: spineExpanded,
+                        localPeek: peekedID != nil,
+                        localFocus: focusedID != nil,
+                        useGridFeed: useGridFeed
+                    )
+                }
+            }
             .animation(.easeInOut(duration: 0.2), value: model.status)
             // CONTINUOUS ZOOM (Item 6) — the pinch drives the continuous scale the WHOLE gesture, not just at
             // discrete >1.25/<0.8 thresholds. `MagnificationGesture.value` is cumulative from the gesture's

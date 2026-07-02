@@ -751,6 +751,20 @@ final class StreamViewModel: ObservableObject {
             .removeDuplicates()
             .receive(on: RunLoop.main)
             .assign(to: &$streamBeansHidden)
+        $streamBeansHidden
+            .removeDuplicates()
+            .sink { [weak self] hidden in
+                guard let self else { return }
+                StreamBeansDiagnostic.logFlip(
+                    hidden: hidden,
+                    peeked: self.peekedID != nil,
+                    focus: self.streamFocusActive,
+                    spineVisible: self.timelineSpineVisibleForRingNav,
+                    spineExpanded: self.timelineSpineExpandedForRingNav,
+                    vmID: ObjectIdentifier(self)
+                )
+            }
+            .store(in: &cancellables)
         // Build the ViewTime sampler (Slice B) only where there's a display cache to flush into (the live
         // encrypted path). The flush ADDS the accumulated per-photo seconds to the on-disk sidecars; after a
         // flush we re-read so the heatmap reflects the just-persisted attention. ON-DEVICE ONLY — the flush
