@@ -147,7 +147,14 @@
     .history h2 { font-size: 14px; color: var(--muted); margin: 24px 0 8px; }
   </style>
 </head>
-<body>
+<body style="background:#0f1114;color:#e8eaed;margin:0">
+  <noscript>
+    <p style="padding:16px 20px;font:14px/1.45 -apple-system,sans-serif">
+      JavaScript is required for the wave board. Enable JS, or run
+      <code>./scripts/open-wave-board.sh</code> from repo root and open
+      <code>http://127.0.0.1:8792/wave-board-viewer.html</code>.
+    </p>
+  </noscript>
   <header>
     <h1>Integration wave board</h1>
     <div class="meta" id="meta">Loading…</div>
@@ -475,11 +482,38 @@
       const modeLabel = loadMode === 'live'
         ? 'live JSON (server)'
         : 'embedded snapshot (no server required)';
-      document.getElementById('meta').textContent = data.meta.updatedAt
-        ? `Updated ${data.meta.updatedAt} · ${modeLabel}`
+      const updatedAt = data && data.meta && data.meta.updatedAt;
+      document.getElementById('meta').textContent = updatedAt
+        ? `Updated ${updatedAt} · ${modeLabel}`
         : modeLabel;
       document.getElementById('board').innerHTML = (data.waves || []).map(renderWave).join('');
-      document.getElementById('history').innerHTML = renderHistory(data.history);
+      document.getElementById('history').innerHTML = renderHistory(data.history || []);
+    }
+
+    function showError(html) {
+      const el = document.getElementById('error');
+      el.hidden = false;
+      el.innerHTML = html;
+    }
+
+    function showFatalError(summary, detail) {
+      showError(
+        esc(summary) +
+        (detail ? `<br><small style="color:var(--muted)">${esc(detail)}</small>` : '') +
+        '<br><br>Try: <code>./scripts/open-wave-board.sh</code> from repo root, then open ' +
+        '<code>http://127.0.0.1:8792/wave-board-viewer.html</code> in Cursor Simple Browser ' +
+        '(not a raw <code>file://</code> preview).'
+      );
+      const meta = document.getElementById('meta');
+      if (meta) meta.textContent = 'Board failed to load';
+    }
+
+    function safeRender(data) {
+      if (!data || !Array.isArray(data.waves)) {
+        throw new Error('Invalid board data (missing waves[])');
+      }
+      render(data);
+      document.getElementById('error').hidden = true;
     }
 
     function readEmbedded() {
@@ -487,37 +521,57 @@
       if (!el || !el.textContent.trim()) return null;
       try {
         return JSON.parse(el.textContent);
-      } catch {
-        return null;
+      } catch (err) {
+        throw new Error('Embedded snapshot JSON is corrupt — run build-wave-board.py');
       }
     }
 
-    async function load() {
-      document.getElementById('error').hidden = true;
+    async function loadLive() {
       try {
         const res = await fetch(`${JSON_PATH}?t=${Date.now()}`, { cache: 'no-store' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (ct && !ct.includes('json')) throw new Error('Response is not JSON');
+        const data = await res.json();
         loadMode = 'live';
-        render(await res.json());
-        return;
+        safeRender(data);
       } catch (_) {
+        /* Keep embedded snapshot visible when live fetch fails. */
+      }
+    }
+
+    function boot() {
+      try {
         const embedded = readEmbedded();
         if (embedded) {
           loadMode = 'embedded';
-          render(embedded);
-          return;
+          safeRender(embedded);
+        } else {
+          showError(
+            'No embedded snapshot in this HTML file. Run from repo root: ' +
+            '<code>python3 scripts/build-wave-board.py</code> then open via ' +
+            '<code>./scripts/open-wave-board.sh</code>.'
+          );
+          document.getElementById('board').innerHTML = '';
         }
+        loadLive();
+      } catch (err) {
+        showFatalError('Could not load wave board.', err && err.message ? err.message : String(err));
+        document.getElementById('board').innerHTML = '';
       }
-      document.getElementById('error').hidden = false;
-      document.getElementById('error').innerHTML =
-        'No board data. Run from repo root: <code>./scripts/open-wave-board.sh</code> ' +
-        'or <code>python3 scripts/build-wave-board.py</code> then open this file via the local URL.';
-      document.getElementById('board').innerHTML = '';
     }
 
-    document.getElementById('refresh').addEventListener('click', load);
-    load();
-    setInterval(load, 5000);
+    window.addEventListener('error', (ev) => {
+      showFatalError('Wave board script error.', ev.message || 'Unknown error');
+    });
+    window.addEventListener('unhandledrejection', (ev) => {
+      const msg = ev.reason && ev.reason.message ? ev.reason.message : String(ev.reason || 'Unknown');
+      showFatalError('Wave board failed.', msg);
+    });
+
+    document.getElementById('refresh').addEventListener('click', loadLive);
+    boot();
+    setInterval(loadLive, 5000);
   </script>
 </body>
 </html>

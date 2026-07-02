@@ -215,6 +215,8 @@ def enrich_data(data: dict[str, Any]) -> dict[str, Any]:
 
 def embed_html(data: dict[str, Any]) -> None:
     payload = json.dumps(data, indent=2, ensure_ascii=False)
+    # Prevent </script> in JSON strings from terminating the HTML script block.
+    payload = payload.replace("</", "<\\/")
     embed = (
         f"{EMBED_START}\n"
         f'<script type="application/json" id="wave-board-embedded">\n{payload}\n</script>\n'
