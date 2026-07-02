@@ -1,0 +1,702 @@
+{
+  "title": "myClick Library",
+  "subtitle": "Every document, in one place. The home for everything we write.",
+  "footer": "Generated from docs/library/library.json by scripts/build-library.py. Add a new document by adding one line to the manifest, then re-run the generator.",
+  "groups": [
+    {
+      "title": "Start here",
+      "blurb": "The big-picture documents. Read these first.",
+      "items": [
+        {
+          "file": "docs/myClick_founding_brief.md",
+          "title": "Founding brief",
+          "desc": "The comprehensive brief to Cat — product, the Click-as-primitive model, schools-as-v1 thesis, equity, timeline, risks. The single source of truth.",
+          "pdf": "docs/myClick_founding_brief_v2.4.pdf"
+        },
+        {
+          "file": "docs/myClick_competitive_landscape.md",
+          "title": "Competitive landscape",
+          "desc": "Premise validation and the competitor scan, prepared alongside the founding brief for Cat's review.",
+          "pdf": "docs/myClick_competitive_landscape.pdf"
+        },
+        {
+          "file": "README.md",
+          "title": "Repo README",
+          "desc": "The short orientation note at the root of the repository."
+        },
+        {
+          "file": "docs/SESSION-2026-05-27.md",
+          "title": "Origin session notes",
+          "desc": "The evening handover from the two design sessions where myClick was conceived (2026-05-27)."
+        },
+        {
+          "file": "backlog.md",
+          "title": "Backlog",
+          "desc": "The running list of ideas, features, and open threads not yet scheduled."
+        }
+      ]
+    },
+    {
+      "title": "Brand & voice",
+      "blurb": "How myClick speaks.",
+      "items": [
+        {
+          "file": "docs/copy-guide.md",
+          "title": "Copy guide",
+          "desc": "The locked voice and copy rules — plain English, slightly warm, honest about limits.",
+          "pdf": "docs/copy-guide_v1.0.pdf"
+        }
+      ]
+    },
+    {
+      "title": "Product & UX",
+      "blurb": "What the app is and how it feels.",
+      "items": [
+        {
+          "file": "docs/v1-ux-spec.md",
+          "title": "v1 UX specification",
+          "desc": "The consolidated v1.0 user-experience spec from the front-end design grilling."
+        },
+        {
+          "file": "docs/device-feedback-stack.md",
+          "title": "Device feedback stack",
+          "desc": "Running stack of Carl's on-device testing feedback for the enrolment wave (and beyond), captured to roll out in one batch. Each item: the feedback, why, a proposed UI + wording, and status.",
+          "badge": "live"
+        },
+        {
+          "file": "docs/mockups/v1-screens.html",
+          "title": "Screen mockups",
+          "desc": "Interactive HTML mockups of the v1 screens."
+        },
+        {
+          "file": "docs/mockups/v1-screens-notes.md",
+          "title": "Mockup decisions log",
+          "desc": "The autonomous decisions made while building the v1 screen mockups."
+        },
+        {
+          "file": "docs/myclick-streaming.md",
+          "title": "myClick Streaming",
+          "desc": "(formerly Guardian Photo Streaming) Post-v1.0 parent-side feature concept (prepared for Cat; design sessions 2026-06-07 + follow-up, finalized 2026-06-24). Obscured photos of your child stream back into a private, end-to-end-encrypted in-app gallery via a blind relay that holds ciphertext and never a key. Now with the open product questions resolved and the surfaces settled. The PUBLISH surface (the Light Table) is loupe-centric — one large photo you page sideways through, with strip and pixel-peek zoom levels. PUBLISH CONSUMES THE PHOTO: an armed downward flick has NO bounce, the photo drains gravity-fed out its own bottom in its held strip slot (transparent, revealing what's behind — not a bottom-up dissolve), reconstitutes bottom-up at the true centre of every armed lane at once (one glyph per lane, no clone), and a successfully-published photo LEAVES the Light Table (this reverses the old photos-PERSIST / dispatch-keeps-the-photo model). The strip heals only after the drain completes; visual removal at drain-end, irreversible crypto-shred gated on confirmed delivery to all armed destinations, restore-to-strip on publish failure. Destinations are horizontal DESTINATION BANDS — open full-bleed lanes along the bottom — the photo's contributing Clicks plus an Apple Photos band — that are contextual (no band for a Click the photo has no recognition context for); arming lives on a left-aligned monochrome per-lane on/off toggle (NO auto-pre-arm — the user decides first; arming is sticky across photos; Apple Photos off by default), and one downward flick dispatches to ALL armed bands at once. An armed lane runs an ambient monochrome Matrix-rain flow; the per-photo upload glyph (real upload progress — drift + progress ring, departs only on the server's success ACK, fails loud in place) rides on top, distinct from on-stream retention which lives in the Stream's Outbound feed. Two recalls split on the ACK: catch the still-uploading glyph = CANCEL the in-flight upload (nothing reached the server); after the ACK, the durable Outbound Retract pulls it back for the rest of the window (the safe direction, no two-tap arm-confirm, distinct from the dispatch flick). Gesture grammar: up = Shred, downward flick = dispatch, sideways = page the day, tap-in = loupe; at full zoom a drag pans so the flick is suppressed and you send via the on-screen Action toolbar (a FloatingToolPill registered per zoom level). The receive model (decoupled from enrolment; Off / Just-mine / Everything gated by Click shape; one global subscription) and the seen-map (a bounded, completable stream with an on-device-only attention scrubber that gamifies closure, never engagement, and is never a read-receipt). Plus the two consents (recognition vs distribution; distribution is OFF BY DEFAULT, fail-closed — a plain opt-in 'Appear in shared photos' toggle on the child's row, guardian-edited, admin-read-only — not a mandatory question at join), STREAMING IS A NON-FAMILY FEATURE off by default (an admin's master 'Stream this Click' switch that rejects family Clicks; family photos just go to Apple Photos), receive-scope Off / MyFamily (default) / Everything edited by each member (admin read-only) with admin-set retention (default 30 days, range 7-90), the blur-and-deliver photo rule, crypto-shred retention, the 30-days-from-first-photo trial, and the parent subscription model, and the Stream-screen browsing model — the receive surface is a vertical scrolling feed of the actual photos (newest at the top, scroll down = back in time) with a left-edge vertical timeline spine rendered as a coverage heatmap (bright = not-yet-seen, dim = seen; monochrome brightness, a projection of durable per-photo per-recipient local read-state that travels with the photo, never a read-receipt); pinch zooms out through a time-bucket ladder (feed → ~5-min moments → ~30-min sessions → by-day) and pinch-in opens a single-photo loupe; per-photo actions live on the on-screen Action toolbar (Download / Retract, two-tap arm-confirm), horizontal crosses to the camera, an Outbound|Inbound toggle, and per-Click filter pills that are a pure display filter (receive-scope is a durable parameter of the Click subscription, not the pills). The drying-line/darkroom metaphor, destinations-as-chips/pull-tabs, grid-as-default, and the dots/ellipsis menu are retired. Responsible Convenience. See ADR-0016.",
+          "badge": "draft"
+        },
+        {
+          "file": "docs/myclick-live-notifications.md",
+          "title": "myClick Live Photo Notifications",
+          "desc": "Post-v1.0 design proposal (prepared for Cat, 2026-06-30) for live photo delivery to the Stream, which is pull-only today. Three flavors, all driven by one content-free poke: (A) a lock-screen banner showing the already-obscured photo as a thumbnail (withheld until Face ID unlock via iOS previews-when-unlocked; locked phone = text only); (B) live in-app insertion (a new photo slides into an open Stream, reusing the existing fetch path); and (C) a Live Activity (ActivityKit) tile — ONE per Click — that shows the Click name + a running photo count while LOCKED (no face) and reveals the thumbnail only on unlock / in-app (we enforce this ourselves because Live Activities do NOT obey the previews-when-unlocked setting). The privacy spine: everything in the Stream is end-to-end encrypted, so the SERVER CANNOT SEE THE PHOTO. On publish the server fires a content-free, identity-free poke (mutable-content APNs carrying only an opaque blob + Click reference — no image, no names, no identity-revealing counts; same identity-free discipline as the provenance stamp), and a Notification Service Extension on the recipient device wakes, fetches the ciphertext, decrypts it with the per-Click group key, downscales to a thumbnail, resolves the Click name LOCALLY, and assembles the rich notification; cleartext is transient and zeroed, nothing new persisted, Apple and the server stay blind relays. A live event is DERIVED from publish cadence to a single Click (the relay reads only blob-arrival metadata it already holds — which Click, when — never content): a burst crosses a threshold → Live Activity push-to-start (iOS 17.2+), each later publish ticks the count via a content-free update push, the window ends after a quiet gap or iOS's ~8h cap; a late lone photo is a normal push, not a resurrection. Plus an explicit 'go live' override that starts the tile instantly and NAMES the event (no blank form — mint a sensible default from the Click's active premises, e.g. 'Class 3B — Greenfield Field', inline dashed-underline rename, no Save). Mode B batch imports ride the same cadence ('your shoot is arriving — 156 of 240'). Controls: swipe-remove the tile, per-Click mute, the global iOS off-switch. All Apple-native (APNs via a Supabase edge function + Notification Service Extension + ActivityKit), NO third-party SDK, NO new key material (the §6 group key is reused). New stored data is non-sensitive routing only (per-device push + Live Activity tokens, per-Click mute); 'this Click is live' is derived, not stored sensitive metadata. Burst-size and quiet-gap thresholds are OPEN (feel dials). The 'what we store' line and the notification copy are owed at build time, not changed now. See ADR-0029, PROTOCOL.md §12, and the Streaming proposal.",
+          "badge": "draft"
+        },
+        {
+          "file": "docs/mockups/light-table-mockup.html",
+          "title": "Light Table mockup",
+          "desc": "Throwaway interactive prototype of the Light Table review surface (issue #153): the activation animation (backlight on, film lays down, plate lifts), negative-trim filmstrip, grease-pencil keep stamp, cut-and-shred discard terminating at the table edge, paging, and switch-off. Browser approximation of choreography and feel, not pixel-true SwiftUI.",
+          "badge": "prototype"
+        },
+        {
+          "file": "docs/light-table-layout-spec.md",
+          "title": "Light Table layout spec",
+          "desc": "The locked Light Table layout ratios  five vertical bands, B1 = b1 to close the dead gap, and the Streams UI split (header + two equal halves). Locked 2026-07-01."
+        },
+        {
+          "file": "docs/mockups/light-table-layout-spec.html",
+          "title": "Light Table layout spec  diagram",
+          "desc": "The annotated layout diagram accompanying the Light Table layout spec."
+        },
+        {
+          "file": "docs/mockups/streaming-lighttable-publish.html",
+          "title": "Streaming — Light Table publish surface",
+          "desc": "Clickable visual wireframe of the finalized myClick Streaming PUBLISH surface (2026-06-24). Loupe-centric: one large photo you page sideways through your last continuous 24 hours (strip + pixel-peek zoom levels), where photos PERSIST — a downward flick sends a copy out but the glyph rides out the rolling 24-hour window then auto-cleans, and only Shred removes one early. Destinations are horizontal DESTINATION BANDS (Variant A) along the bottom — the photo's contributing Clicks plus a My Photos / Download band, contextual (no band where there's no recognition context); arming lives on the bands (most-coverage Click pre-armed, a tie arms nothing, My Photos off by default) and one downward flick dispatches to all armed bands at once; the bands double as the live outbound-stream preview, and Retract pulls a glyph back out (the safe direction). Gesture grammar: up = Shred, downward flick = dispatch, sideways = page the day, tap-in = loupe; at full zoom a drag pans and you send via the on-screen Action toolbar (FloatingToolPill). App palette (monochrome / film-neutral darkroom; the one red is Shred-only; armed = bright white outline, never colour). NOT production SwiftUI, NOT a Library diagram.",
+          "badge": "mockup"
+        },
+        {
+          "file": "docs/mockups/streaming-stream-screen.html",
+          "title": "Streaming — Stream screen (receive surface)",
+          "desc": "Clickable visual wireframe of the finalized myClick Streaming RECEIVE / browse surface (2026-06-24) — the receive-side peer of the Light Table publish mockup, sharing the same monochrome film-neutral darkroom chrome (no red here; the heatmap fill is brightness, never colour). A vertical scrolling feed of the actual photos, newest at the top, scroll down to go back in time. A left-edge vertical timeline spine rendered as a coverage HEATMAP (bright = not-yet-seen, dim = seen) — a projection of per-photo, per-recipient, durable, LOCAL read-state that travels with each photo on reorder/zoom/filter, never a positional fill and never a read-receipt. Pinch zooms the level: out aggregates by time bucket (feed → ~5-min moments → ~30-min sessions → by-day), in past the feed opens a single-photo loupe. Per-photo actions live on the on-screen Action toolbar (FloatingToolPill): Download (two-tap arm-confirm, crosses the iCloud-leak boundary) and Retract (two-tap arm-confirm, outbound-only) — not a dots menu. An Outbound | Inbound toggle and per-Click filter pills filter within the chosen side; horizontal crosses to the camera. NOT production SwiftUI, NOT a Library diagram.",
+          "badge": "mockup"
+        }
+      ]
+    },
+    {
+      "title": "How it works",
+      "blurb": "Explainers and diagrams of the on-device pipeline.",
+      "items": [
+        {
+          "file": "docs/recognition-detection-pipeline.md",
+          "title": "How myClick sees faces",
+          "desc": "The on-device detection and recognition pipeline, end to end, with hand-drawn diagrams.",
+          "badge": "recovered"
+        },
+        {
+          "file": "docs/recognition-techniques-to-consider.md",
+          "title": "Techniques to consider",
+          "desc": "A working note (2026-06-17) on where the detection/recognition pipeline is strong and what is worth adding next, framed by the fail-closed asymmetry (a missed face leaks; over-blur is safe). Ranked: finish landmark alignment, fill the dual-engine seam (YuNet/SCRFD), quality-gate the embedder, and the children-specific accuracy question (child-vs-child false-accept validation, AdaFace as the upgrade target). Plus what NOT to add (liveness, body re-ID, cloud).",
+          "badge": "note"
+        },
+        {
+          "file": "docs/explainers/detection-tiling-explainer.html",
+          "title": "Detection tiling & ratio",
+          "desc": "Interactive simulator of tiled face detection and the minFaceRatioInTile floor (test case 8). Drag the grid and floor sliders and watch faces turn green when they're kept (obscured) or red when the floor throws them away (a face left unobscured — the risk). Dark house style; calibrated to the real bench result."
+        },
+        {
+          "file": "docs/disk-lifecycle-dataflow.html",
+          "title": "Disk lifecycle & data-flow",
+          "desc": "Where the unobscured frame actually lives, across both capture pipelines — colour-coded green for in-RAM (safe, never persists) and red for on-disk, with the one cleartext raw-original-on-disk box flagged as the crux. Interactive, hover any node."
+        },
+        {
+          "file": "docs/diagrams/explainer-diagrams.html",
+          "title": "Bench vs app — what's shared",
+          "desc": "Interactive flow diagram contrasting TODAY (the recognition pipeline duplicated per caller around a shared core — red, drift-prone) with the TARGET (one shared recognise() pipeline both the app and the bench call — green, no drift). The shared RecognitionKit core is the gold anchor in both."
+        },
+        {
+          "file": "docs/research/2026-06-11-wwdc26-face-ml-impact.md",
+          "title": "WWDC 2026 — face-ML impact",
+          "desc": "Research (2026-06-11, post-keynote): what WWDC 2026 means for the face pipeline. No Apple face-embedding API (we keep owning the model), current CoreML MobileFaceNet safe on iOS 27, Core AI as the likely runtime for a future embedder, one new segmentation tool, no new face-tracking primitives.",
+          "badge": "research"
+        },
+        {
+          "file": "docs/diagrams/post-shutter-pipeline.html",
+          "title": "Post-shutter pipeline",
+          "desc": "Interactive walkthrough of everything after the shutter press — the numbered activity flow colour-split into the synchronous/instant path (gold: cue + tray placeholder + compressed capture) and the asynchronous heavy path (blue: decode, recognise on the serial Neural-Engine actor, obscure ONCE and reuse the render for both pocket and thumbnail), with the permit gate as the backpressure boundary now capped at 3 concurrent captures. The green write path persists per-item sealed sidecars (ADR-0008: orig/render/thumb blobs + a meta.enc commit marker) off the main actor and concurrently — the old serial single-writer is gone — then frees the original. Three destinations: on-screen, encrypted disk, Apple Photos (the one thing that leaves the device). Hover any step or connector for a plain-English explanation with every acronym spelled out."
+        },
+        {
+          "file": "docs/diagrams/enrolment-idempotency.html",
+          "title": "Enrolment-write idempotency",
+          "desc": "How the non-atomic enrolment write (create person → store templates → wrap keys → opt-in → approve) is made resumable and retry-safe: the phone owns the person id, so every step is idempotent and a retry re-enters the same person instead of minting a duplicate. The roster only reads APPROVED people, so a partial write sits harmlessly outside the recognition boundary — the same pending-vs-approved gate as school consent (ADR-0010)."
+        },
+        {
+          "file": "docs/diagrams/myclick-streaming-pipeline.html",
+          "title": "myClick Streaming pipeline",
+          "desc": "The blind-relay E2EE data flow for myClick Streaming (draft, post-v1.0): capture -> recognise+blur (the two-version rule) -> encrypt under the Click group key -> a relay that holds no key and cannot read the blob (gates download by consent + subscription, crypto-shreds on a TTL) -> decrypt only on a guardian's device into a private gallery. Colour axis: green = readable plaintext (device-only), blue = encrypted ciphertext (in transit / server-blind), with the encryption boundary drawn structurally too.",
+          "badge": "draft"
+        },
+        {
+          "file": "docs/diagrams/myclick-streaming-storage-delivery.html",
+          "title": "myClick Streaming — storage & delivery",
+          "desc": "The proposed server relay layer (draft, post-v1.0): one encrypted blob in object storage plus a metadata row; the app server gates entitlement (guardian + distribution consent + subscription) and issues a cacheable URL but is never on the byte path and holds no key; CDN edge fan-out, one blob to many guardians; crypto-shred on a TTL. Drawn as data plane (solid, ciphertext bytes) vs control plane (dashed, metadata + entitlement); green = plaintext on-device, blue = ciphertext / server-side.",
+          "badge": "draft"
+        },
+        {
+          "file": "docs/diagrams/myclick-streaming-lifecycle.html",
+          "title": "myClick Streaming — the life of a streamed photo",
+          "desc": "The full lifecycle of one streamed photo (draft, post-v1.0) under the 2026-06-24 publish model: capture (Mode A) -> the Light Table (the encrypted on-device work surface; a loupe-centric view of your last continuous 24 hours where photos PERSIST, paged sideways) -> arm horizontal DESTINATION BANDS along the bottom (the photo's contributing Clicks + a My Photos / Download band; contextual — no band for a Click the photo has no recognition context for; most-coverage Click pre-armed, a tie arms nothing, My Photos off by default) and one downward flick that dispatches to every armed band at once — the photo is not removed, the sent glyph rides out the rolling 24-hour window then auto-cleans, and only Shred removes one early (gestures: up = Shred, downward flick = dispatch, sideways = page the day, tap-in = loupe; at full zoom a drag pans and you send via the on-screen Action toolbar) -> build the shared copy per armed Click (strangers + sharing-off children blurred, one blob per Click, sealed under a fresh per-blob key wrapped under that Click's group key) -> the blind relay (ciphertext only, no state column, INSTANT landing — downloadable the moment it is published) -> the delivery gate (member + active entitlement + receive-scope serves ciphertext; otherwise a COUNT only, never a teaser) -> the guardian's device (decrypt with the group key, view in the private gallery) -> Download into Apple Photos (the keep, forward-only). Recall is Retraction — pulling a glyph back out of its band (the safe direction, no arm-confirm), available the whole retention window; it stops serving and crypto-shreds, pulling back every copy not yet Downloaded; the TTL window crypto-shreds anything left automatically. Plus the photographer-side My-Photos Download / Shred endpoints, and the two membership-change branches: rotation re-seal (re-locks in-flight blobs for remaining members) and withdrawal re-publish (own device re-blurs the child against the known face region; the server never edits a pixel). Colour axis: green = a readable photo on a device, blue = ciphertext on the relay the server cannot read, warm = a copy that has left into Apple Photos.",
+          "badge": "draft"
+        },
+        {
+          "file": "docs/diagrams/myclick-build-roadmap.html",
+          "title": "myClick build roadmap",
+          "desc": "The risk-first v1.0 build sequence in implementation-plan spec order (Carl's decision 2026-06-18: full social stack in spec order). Three phase-bands: the camera that sees faces (Slices 1, 1.5 — built); the Click / v1.0 social foundation (Slices 2-7 — backend, crypto, Clicks + group keys, premises, Mode B, billing — next); and beyond v1.0 (Later + myClick Streaming, gated on the social foundation). Colour encodes build status."
+        },
+        {
+          "file": "docs/diagrams/integration-plan.html",
+          "title": "Backend integration plan",
+          "desc": "How the merged backend + crypto core wire into the camera — today-vs-target, the four seams, and the five-slice build ladder."
+        }
+      ]
+    },
+    {
+      "title": "Architecture & data model",
+      "blurb": "The nouns, the storage, the encryption.",
+      "items": [
+        {
+          "file": "docs/data-model.md",
+          "title": "Data model & RPC surface",
+          "desc": "The v1 data model and the SECURITY DEFINER RPC surface."
+        },
+        {
+          "file": "docs/data-model-diagrams.html",
+          "title": "Data model diagrams",
+          "desc": "The locked data model in 12 interactive diagrams — core entities, co-parent and age-16-handover object models, the crypto key-wrapping chain, premises, commercial entities, the RPC surface and access control. Dark house style with entities colour-coded by class (gold = crypto key artifacts, green = private/sensitive, blue = reused from homefit, warm = new/proposed); pan/zoom each diagram, hover any entity."
+        },
+        {
+          "file": "docs/protocol/roster-encryption.md",
+          "title": "Roster encryption at rest",
+          "desc": "How the recognition roster is encrypted on disk."
+        },
+        {
+          "file": "docs/diagrams/roster-key-protection-three-layer-wrap.html",
+          "title": "Roster key protection — the three-layer wrap",
+          "desc": "Auditor- and non-technical-friendly walkthrough of how the on-disk roster (face embeddings — the biometric) is protected, in three nested layers: the roster sealed with AES-256-GCM under a random 256-bit roster key (plaintext in memory only); that roster key itself wrapped under a wrapping key; the wrapping key derived from a non-extractable Secure Enclave P-256 key via self-ECDH -> HKDF-SHA256 (salt camera.myclick.roster-key-wrap). Draws the Secure Enclave hardware boundary (the private scalar never leaves the chip, so only this device can reproduce the wrapping key) and the self-ECDH callout — the Enclave key does a key-agreement with its OWN public key (a handshake with itself) because CryptoKit's SE API offers only KeyAgreement + Signing, no direct encrypt: it looks unusual but is safe. Persistence is the device-only Keychain item (WhenUnlockedThisDeviceOnly, excluded from backup, blob = [SE key dataRepresentation][wrapped roster key]); the no-Enclave fallback (simulator / pre-A14) stores the bare key behind the same accessibility via an explicit branch. Colour axis: green = in-memory plaintext, terracotta = on-disk ciphertext, gold = the Secure Enclave hardware boundary. Implements ADR-0013 / PROTOCOL.md §7.4."
+        },
+        {
+          "file": "docs/diagrams/recognition-key-models.html",
+          "title": "Recognition key models — current vs proposed",
+          "desc": "Two recognition-crypto key models side by side, the comparison behind the ADR-0020 / #496 decision. LEFT — the CURRENT 'one embedding, many locks' model: a person's face embedding is sealed once under a per-person content key (CK), and CK is then wrapped per audience (vault wrap, family-Click wrap, peer-Click wrap); a peer member reads in two steps (unwrap CK with their group key, then open the face with CK). Its fragility, drawn prominently: a re-enrol mints a new CK', re-seals the face, and re-wraps only the vault + family wraps — leaving the peer-Click wrap stranded under the dead old CK, so the peer member fails ('undecryptable') while the owner reading via the family wrap is fine, the 'only the peer fails' signature; many locks that a key change must update atomically, but the re-enrol updates only some. RIGHT — the PROPOSED 'seal the face under each Click's key' model: the face is sealed directly under each Click's group key (one copy per Click), no CK middle layer, read in one step; the single invariant is that any update ripples to ALL Clicks that hold a copy. With no separate key to fall out of sync, the divergence bug class is structurally eliminated; the only trade-off is storing the face once per Click (a few KB) instead of once total. Colour axis = divergence risk: gold = the face (the asset), red = the content-key indirection + stranded wrap (the failure surface), green = the direct seal + ripple-to-all-Clicks (the robust path), blue = the group key. Relates to ADR-0020 / #496."
+        },
+        {
+          "file": "docs/diagrams/stream-grid-architecture.html",
+          "title": "Stream grid architecture — current vs proposed",
+          "desc": "The Stream photo-grid architecture comparison behind the heat/hang fix. LEFT — CURRENT: a bespoke SwiftUI grid where, to cure an old 'photos go missing' drop bug (build 1023), every photo is mounted at once inside each block (the opposite of recycling); near the 1-up Feed end all ~62 large images composite simultaneously, a memory + GPU storm that hangs the phone and runs it hot. RIGHT — PROPOSED: UICollectionView (Apple Photos' own recycling grid engine) wrapped for SwiftUI, with cell virtualization (only a screenful ever mounted), prefetch that drives our decrypt-ahead, and interactive layout transitions for the smooth Apple-Photos zoom — fed by the SAME on-device end-to-end-encrypted supply (decrypt -> downsample to 1024px -> cache), GPU-scaled continuously rather than re-decoded per zoom level. The privacy boundary is drawn explicitly: we adopt Apple's grid ENGINE (gold) but NOT PhotoKit / PHCachingImageManager (struck through, red) because our photos are encrypted blobs that never enter the Apple Photos library until developed. Colour axis: green = our private E2EE supply + the virtualized/safe grid, gold = the Apple engine we adopt, red = the heat bug we are solving and the line E2EE forbids. Pan/zoom, hover any node or connector."
+        }
+      ]
+    },
+    {
+      "title": "Decisions (ADRs)",
+      "blurb": "Architecture decision records — what we chose and why.",
+      "items": [
+        {
+          "file": "docs/adr/0001-review-zoom-uiscrollview-native-markers.md",
+          "title": "ADR 0001 — Review-screen zoom",
+          "desc": "UIScrollView with native marker subviews for review-screen zoom."
+        },
+        {
+          "file": "docs/adr/0002-orientation-aware-camera-capture.md",
+          "title": "ADR 0002 — Orientation-aware capture",
+          "desc": "Portrait + landscape orientation handling in the camera."
+        },
+        {
+          "file": "docs/adr/0003-open-source-posture-private-working-public-mirror.md",
+          "title": "ADR 0003 — Open-source posture",
+          "desc": "Private working repo, public code mirror."
+        },
+        {
+          "file": "docs/adr/0004-transient-in-memory-capture-quality-snapshot.md",
+          "title": "ADR 0004 — Transient quality snapshot",
+          "desc": "In-memory-only capture-quality calibration, no image retention."
+        },
+        {
+          "file": "docs/adr/0005-capture-on-disk-posture.md",
+          "title": "ADR 0005 — Capture on-disk posture",
+          "desc": "“No recoverable cleartext original” replaces “originals never touch disk.”"
+        },
+        {
+          "file": "docs/adr/0006-on-device-encrypted-store-lanes-and-persistence.md",
+          "title": "ADR 0006 — On-device encrypted store",
+          "desc": "One lane-based encrypted store (scratch / pocket / stream) for on-disk originals, extending ADR-0005. Device-bound keys, the persistent Light Table pocket, the switch-off commit, and bounded-with-a-nudge retention. Subsumes #105; unblocks the Light Table (#153)."
+        },
+        {
+          "file": "docs/adr/0007-encrypted-face-crop-sidecar.md",
+          "title": "ADR 0007 — Encrypted face-crop sidecar",
+          "desc": "Each owned enrolment capture stores its tight aligned matcher crop as an encrypted, default-on sidecar — crypto-shredded with its capture; owner display and re-embed-on-model-upgrade are the only uses. Revises the embeddings-only-persisted-biometric claim (PROTOCOL.md §4.8). AMENDED 2026-06-26 (#473): the crop's per-file key is re-keyed onto the person's vault-recoverable content key and the ciphertext is server-stored E2EE (server-blind), so the owner's roster of faces survives a reinstall or a new phone; the local store becomes a cache; 1:1 crypto-shred and the owned-family-only consent boundary are preserved; no plaintext image reaches the server."
+        },
+        {
+          "file": "docs/adr/0008-pocket-metadata-per-item-sidecars.md",
+          "title": "ADR-0008: Pocket metadata as per-item sealed sidecars",
+          "desc": "Retires the monolithic store journal in favour of one sealed metadata sidecar per item (`<id>.meta.enc`), so pocket writes never contend and the serial write bottleneck (#247) is gone. Same keys, same crypto-shred; amends ADR-0006 and PROTOCOL §8.8/§8.9."
+        },
+        {
+          "file": "docs/adr/0009-front-camera-preview-only-mirroring-and-enrolment-quality-instrumentation.md",
+          "title": "ADR 0009 — Front-camera preview-only mirroring + enrolment-quality instrumentation",
+          "desc": "Front camera now mirrors only the live PREVIEW; stored/embedded frames (Mode-A still, enrolment crop/embedding/sidecar/snapshot) are TRUE orientation, produced by flip-then-re-detect. Forward-only: existing front-camera enrolments are stale and need re-enrolment (a flip is not a MobileFaceNet isometry). Supersedes the front-camera mirror of ADR-0002. Adds dev-only enrolment-quality instrumentation (per-capture eyesAligned, SetQuality.cohesion) — gate deferred until calibrated on post-#287 bench data. PROTOCOL.md unchanged. #287/#282, PR #289."
+        },
+        {
+          "file": "docs/adr/0010-enrolment-write-idempotency-resumable-partial-failure-safe-writes.md",
+          "title": "ADR 0010 — Enrolment write idempotency (phone-owned person id)",
+          "desc": "The enrolment backend write is a non-atomic sequence of RPCs; a partial failure left an ORPHAN person and a retry minted a DUPLICATE (observed on device). Fix: the PHONE owns the person id and create_person becomes idempotent on it (create-or-resume, guardian-gated against hijack), which — since every other step is already idempotent on the person id — makes the whole write resumable and retry-safe. Two shaping facts: the roster is gated on the APPROVED opt-in (the last step), so a half-written person is invisible to recognition (benign blast radius), and create_person was the ONLY non-idempotent step. Cleanup sweep deferred to the read-RPC work (#320). Future hardening (not built): atomic make-live RPC; model-upgrade re-embed versioning. create_person signature change + Swift caller update; local reconcilePersonID becomes unnecessary. PROTOCOL §4.9 + data-model §7.3/§7.5 updated."
+        },
+        {
+          "file": "docs/adr/0011-click-membership-key-distribution-rides-on-admin-admission.md",
+          "title": "ADR 0011 — Click membership key distribution rides on admin admission",
+          "desc": "Building the Clicks invite/join slice, the first plan made join_click mint an ACTIVE member immediately (a frictionless auto-join — decision D4). Grounding the cross-Click child opt-in showed this CONTRADICTS the locked protocol: PROTOCOL.md §6.2 says a new member's group key can only be handed over by an admin's device, riding on the admin-approval step. An auto-joined member is active in the DB but holds NO key — crypto-inert: cannot decrypt the roster or wrap a child in. Realign to the protocol: join is PENDING, an admin ADMITS the member, and admission distributes the group key (join_click reverts to state='pending', reversing D4) — so 'active' always means 'keyed'. The cross-Click opt-in recovers the child's content key ON-DEVICE from the guardian's family-Click roster (unwrap the family group-wrap, re-wrap under the target Click's key — PROTOCOL §6.3, no new RPC), runs only AFTER the guardian is admitted, and a separate admin approves (guardian ≠ admin, no inline auto-approve unlike the family case of ADR-0010). The protocol is UNCHANGED — this realigns the build to it. Adds a pending-members read + admit action; corrects the slice spec's §8 crypto flow. Lesson: protocol spec first, code second."
+        },
+        {
+          "file": "docs/adr/0012-in-app-assistant-third-party-llm-bounded-by-tiered-consent.md",
+          "title": "ADR 0012 — In-app Assistant calls a third-party LLM, bounded by tiered consent",
+          "desc": "myClick's posture is 'no third-party SDKs, no tracking' with a deliberately short 'what we store' page — yet the in-app Assistant (a tier-1 support-triage layer that escalates to human Support) is powered by Anthropic-hosted Claude, a third party. This ADR records that decision and the invariants that keep it consistent with the privacy promise: Claude is called SERVER-SIDE from a blind edge function (no client SDK) under zero-retention terms; two tiers (Basic Help sends only the typed question; Detailed Help adds opt-in Layer 1 metadata) with no zero-flow tier (Model 2 — the opt-in gates account access, not whether anything leaves); Layer 2 (photos/faces/embeddings) is ARCHITECTURALLY excluded; the consent-authority rule limits system-attached data to what the user can consent for and aggregates the rest; free-text is disclosed-and-nudged, not scrubbed; answers are grounded/escalate-on-miss with fidelity to the public claims; the user-facing KB is walled off from internal runbooks; escalation mints a token → PII-free GitHub issue + PII-free email → ephemeral auth-gated case record; Help is free + rate-limited. The public page becomes 'what we store / what we send'. Open: minors (DPIA/lawyer)."
+        },
+        {
+          "file": "docs/adr/0013-roster-key-wrapping-secure-enclave-self-ecdh.md",
+          "title": "ADR 0013 — Roster key-wrapping via Secure-Enclave self-ECDH",
+          "desc": "The on-disk roster (face embeddings — the biometric) is sealed with AES-256-GCM under a random 256-bit roster key; that roster key is itself wrapped under a non-extractable Secure Enclave P-256 key. But CryptoKit's Secure Enclave API exposes only KeyAgreement + Signing — no direct 'encrypt with the SE key' primitive — so the wrapping key is derived by self-ECDH (the SE private key does a key-agreement with its OWN public key) then HKDF-SHA256 (salt camera.myclick.roster-key-wrap, 32-byte output). A code-review finding (#311) flagged the self-ECDH pattern as unusual and asked whether it is sound. It is: the private scalar is non-extractable (never leaves the chip), so the wrapping key can only be reproduced by this device's Enclave, and HKDF with a domain-separated salt turns the raw ECDH shared secret into a proper pseudorandom key. The gap was DOCUMENTATION, not crypto — so we KEEP the scheme and document it (code comment + PROTOCOL.md §7.4 + this ADR + a Library diagram) rather than re-architect. Rejected: HPKE (more idiomatic, no security gain, revisit only if an audit objects), signing-based derivation (determinism caveats), a bare Keychain key (loses the hardware binding). No behaviour change; persistence unchanged (Keychain, WhenUnlockedThisDeviceOnly, excluded from backup; explicit no-Enclave bare-key fallback). PR #370."
+        },
+        {
+          "file": "docs/adr/0014-unified-photo-provenance.md",
+          "title": "ADR 0014 — Unified, identity-free photo provenance (in-file stamp, both modes)",
+          "desc": "Every photo myClick develops — captured (Mode A) and imported (Mode B) alike — carries a small, IDENTITY-FREE provenance stamp written into the file's own metadata: obscuring mode, the full set of opaque Click UUIDs that contributed the recognition context (no names), kept/obscured face counts (recomputed at develop, so nothing extra is persisted), develop timestamp, and app version. Retires the old narrower framing (a Mode-B / school-only EXIF string carrying a human-readable Click id inline) on two grounds: a photo travels out of our hands once it reaches Apple Photos and the school's CMS, so the file must carry no name; and a captured photo is obscured under the same consent context as an imported one, so the rigor should not split by mode. The stamp is written to BOTH containers for redundancy — EXIF UserComment (tag 0x9286, the best-surviving universal string; survives the iPhone→web-CMS upload) and a custom XMP namespace (https://myclickapp.com/ns/provenance/1.0/, the layer modern DAM/Lightroom/resizer pipelines preserve and the no-migration home for a future signature) — and baked into the JPEG bytes with ImageIO BEFORE PHAssetCreationRequest (which only writes the local Photos DB, lost on export), via a metadata-only rewrite that avoids a re-encode. Fail-closed: both the healthy Light Table develop and the degraded in-memory fallback write are stamped. NO infrastructure and NO new server data-flow: the only new persisted fields (mode + Click-ref set) ride on the existing on-device per-item sealed sidecar (ADR-0008), additive+defaulted; counts are derived at develop; the report reads stamps back on-device with ImageIO. MARKER, not court-proof: gracefully ABSENT (never 'tampered') wherever a pipeline strips metadata (PHP-GD resizers, social platforms); an optional per-photo cryptographic signature is a no-migration XMP extension, deliberately not built now. The reader tries XMP first, then EXIF. Relates to ADR-0005 (capture-on-disk posture) and ADR-0008 (per-item sidecars); paired with a new provenance section in the public myclick-protocol PROTOCOL.md. Triggered by Mode B Plan 2."
+        },
+        {
+          "file": "docs/adr/0015-duplicate-child-enrolment-consent.md",
+          "title": "ADR 0015 — One canonical child enrolment per Click (co-guardian, not duplicate)",
+          "desc": "The same physical child can be enrolled twice into ONE Click by two different guardians (mum and dad each enrol 'Emma'). Each enrolment mints its own guardian-owned Person record with its own biometric, and the system CANNOT correlate them across accounts — by design, because that correlation is the global biometric index the privacy posture refuses to build (PROTOCOL §7.2). Recognition still works (the union just has two reference points); the damage is to consent, revocation, and roster accounting: revoke-one-leaves-one (the child is still recognised via the other record), inflated consent counts (the school audit double-counts), and a custody-pause blind spot (pausing the known record leaves the unknown one live). Decision: a child has ONE canonical enrolment per Click, and a second guardian opting the same child in is resolved toward CO-GUARDIANSHIP of that one record — never a second biometric. At opt-in the guardian's device (a keyed Click member, ADR-0011) checks the child against the roster it is ALREADY entitled to decrypt — strictly Click-scoped, never across Click boundaries (a cross-boundary 'already enrolled?' check would itself leak a child's presence) — and nudges toward co-guardianship. The consent rule: co-guardian only via the existing propose→accept two-sided grant (migration 0030); no self-mint, no silent cross-account merge. Family/small Clicks use the nudge; school Clicks get an admin reconciliation tool tied to the consent audit. Rejected: one-guardian-per-Click hard lock (breaks the legitimate co-parent case + can't explain the block without leaking), allow-duplicates (the status quo that bites), global cross-account dedupe (is the forbidden index). It's a nudge not a hard guarantee — look-alikes stay enrollable. No crypto/key/rotation change; adds PROTOCOL §6.7. Follow-up build owns the match threshold, the opt-in UX, the admin merge tool, and whether a confirmed-same second biometric is discarded or retained as templates. RESOLUTION MECHANISM now built (§5a): the second guardian detects the duplicate, but propose_guardian can't start from their device (they aren't yet a guardian, and the in-Click roster never names the canonical guardian's account) — so backend migration 0034 adds the INVERSE handshake (PROTOCOL §6.7.1): request_guardianship (member-gated, Click-scoped, leaks nothing about the canonical guardian) → list_guardianship_requests_for_me (the canonical guardian's inbox) → accept_guardianship_request (mints co-guardianship with the SAME effect as accept_guardian; no new key scheme) / decline. Two-sided consent unchanged — the canonical guardian still says yes; only the initiating side flips; no self-mint. Refs #339."
+        },
+        {
+          "file": "docs/adr/0016-streaming-relay-distribution-and-light-table-publish.md",
+          "title": "ADR 0016 — Streaming relay, distribution consent & the Light Table publish model",
+          "desc": "Records the myClick Streaming decisions (post-v1.0): obscured photos of your child stream back into a private, end-to-end-encrypted in-app gallery via a BLIND relay that holds ciphertext and never a key. The shared copy (strangers AND sharing-off children blurred) is sealed under a fresh per-blob key wrapped under the Click group key; crypto-shred = discard the wrap + delete the object; the relay gates WHICH blob it hands out (member + active entitlement + receive-scope match) and returns ciphertext or a bare count, never a teaser. Distribution consent is a separate dial from recognition and is OFF BY DEFAULT, fail-closed (optin.distribute NOT NULL DEFAULT false — a plain opt-in 'Appear in shared photos' toggle the guardian turns on, an admin sees read-only; NOT a mandatory question at join). Streaming is a NON-FAMILY feature, off by default: an admin's master 'Stream this Click' switch (set_streaming_enabled) rejects family Clicks, and retention (set_stream_ttl_days, default 30, range 7-90) is admin-set; both are member-visible. Receive-scope defaults to MyFamily (mine), each member editing their own (admin read-only). The Light Table publish model (locked design): the surface is LOUPE-CENTRIC — a strip that opens into one large photo paged sideways through, then pixel-peek — laid out with Shred lasers hard against the TOP, the film strip raised beneath them, the big photo in the middle, and DESTINATION BANDS docked hard to the BOTTOM, made much thinner so several streams stack at once. Each band is a contributing Click (plus a My Photos band whose flick saves to Apple Photos), contextual (no band for a Click the photo has no recognition context for), and carries a leading-edge coverage chip '[N <face>]' (the sharing-on count with the app-icon fingerprint-face glyph inside the brackets). Arming model (replaces the earlier highest-coverage pre-arm): there is NO auto-pre-arm — the user decides first; arming is STICKY across photos (humans publish in batches) and disarming is sticky too; a sticky-armed Click is only a target where it is actually a contributing Click. One downward flick publishes to ALL armed bands at once; a no-op flick fails loud (there is no tie state any more). Functional COLOUR is the one approved exception here: GREEN = a candidate (has faces, not armed) floating up just below the armed bands; RED = armed but ZERO faces for this photo — advisory only, it STILL PUBLISHES (scenery without kids still streams). Zoom HIDES the streams: from the first zoom step (level-1 double-tap) onward the band UI is hidden and a drag PANS — zoom is the editing posture, not a publish surface. The Light Table publishes through the LIVE Supabase relay (a real upload), and each band is an UPLOAD-ACTIVITY lane: the glyph's horizontal position is REAL UPLOAD PROGRESS (bytes on the wire, not a timer), a progress ring round the photo-square fills with the same value, and the glyph departs ONLY on the server's success ACK (WhatsApp two-ticks) — a FAILED upload FAILS LOUD (glyph stops, ring freezes, explicit error) and never slides off as delivered. The photo's on-stream retention/lifecycle lives in the Stream's OUTBOUND FEED, not the band (this replaces the earlier reading of the drift as a ~24h retention countdown / flowing-river of recently-published photos). Gesture grammar: up = Shred, downward flick = Publish, sideways = page, tap-in/double-tap = zoom; publish-while-zoomed goes via the on-screen Action toolbar (a FloatingToolPill registered per zoom level). Sharing is a deliberate per-Click choice of one/some/all contributing Clicks (one blob per Click), never auto-fanned; INSTANT landing on the success ACK (no developing/fixed, no cool-off). Two recalls split on the ACK: while the glyph is still uploading, catching it CANCELS the in-flight upload (the server never received it); once it has departed on the ACK, the durable Retract on the Stream's Outbound side pulls it back for the rest of the window (copies not yet Downloaded; Downloaded copies forward-only). Publish / Download / Retract / Shred are the verbs and 'develop' is retired entirely. The receive model: decoupled from enrolment (anyone with the sub/trial receives); per-Click scope Off / Just-mine (default) / Everything, with Everything gated by Click shape (any member in symmetric, staff/admins only in asymmetric school Clicks) and always blurring sharing-off children; one global subscription, scope is a free setting; a 30-days-from-first-photo app-managed trial; source-agnostic entitlement leaves school-sponsoring open. The receive surface (the Stream) is a vertical scrolling feed of the actual photos (newest at the top, scroll down = back in time) with a left-edge vertical timeline spine rendered as a coverage HEATMAP (bright = not-yet-seen, dim = seen; monochrome brightness, never colour) that is a PROJECTION of durable per-photo, per-recipient, LOCAL read-state — read is a property of the photo and travels with it on reorder/zoom/filter, never a positional region fill and never a read-receipt; pinch zooms OUT through a time-bucket ladder (feed → ~5-min moments → ~30-min sessions → by-day) and pinch-IN opens a single-photo loupe; per-photo actions are the on-screen Action toolbar (Download either side; Retract outbound-only; both two-tap arm-confirm), horizontal crosses to the camera, an Outbound|Inbound toggle, and per-Click filter pills that are a pure display filter. Decision A: group-key rotation re-seals every unshredded in-flight blob for REMAINING members so a membership change never empties a waiting gallery (removed member excluded, new members get no backlog). Decision B: withdrawing distribution re-blurs the child on the guardian's OWN device using the known face region and re-publishes a corrected version, crypto-shredding the old — NOT pull-the-whole-photo, NOT per-recipient versions; the relay never edits pixels. The seen-map: a bounded, completable stream with an on-device-only attention scrubber (single-accent, never a rainbow heat-map) that gamifies CLOSURE not engagement (no streaks/nudges) and is NEVER a read-receipt. §3 records the rejected alternatives: pull-the-whole-photo, per-recipient versions, low-res teasers, rainbow heat-map, engagement gamification, silent distribution default, StoreKit's purchase-time trial, the developing/fixed cool-off, deferred delivery (download-as-intent), the to-do-list-you-clear model, destinations-as-chips/pull-tabs, the grid-as-default and dots/ellipsis menu, and auto-routing into every Click the subjects appear in. Numbered 0016 (0015 taken by duplicate-child enrolment; 0014 reserved for Mode B). Cross-refs the streaming doc, data-model §4.4/§7.10/§9.2, and the PROTOCOL.md relay section (authored before code).",
+          "badge": "draft"
+        },
+        {
+          "file": "docs/adr/0017-passwordless-passkey-authentication.md",
+          "title": "ADR 0017 — Passwordless, passkey-primary authentication"
+        },
+        {
+          "file": "docs/adr/0018-guardian-optin-immediate-admin-curates-by-removal.md",
+          "title": "ADR 0018 — Guardian opt-in is immediate; admin curates by removal",
+          "desc": "A guardian opting their OWN child into a Click is immediate and authoritative — no admin pre-approval. The admin curates the recognition roster by REMOVAL (post-hoc), not by gatekeeping (pre-approval). Context: three gates already protect a child entering the roster — (1) you are a MEMBER (admin admitted you, ADR-0011), (2) you GUARD the child (is_guardian, server-enforced — you can't opt in a child you don't guard), (3) you CONSENT (the opt-in action IS the guardian's consent). The old admin pre-approval (approve_optin) was a FOURTH gate that added little unique protection: it doesn't protect the child (the guardian is the protector), doesn't protect other members (adding your child is the feature, not a harm), and doesn't stop abuse (is_guardian already blocks opting in someone else's child). Unlike the can_capture two-sided grant — which exists because you can't push someone into a biometric-PROCESSING role without consent — opt-in is consent flowing FROM the guardian, so there is nothing for an admin to 'accept'. The ONE real thing pre-approval did was give the admin roster control, because opt_out_person is guardian-ONLY (an admin who isn't the guardian couldn't remove a child). So dropping the gate naively would strand the admin with NO roster control (a school couldn't remove a departed student). Decision (NOT merely 'drop the gate'): opt_in_person now mints state='approved' DIRECTLY (immediate, guardian-authoritative) PLUS a new is_admin-gated admin_remove_person RPC (removes the opt-in + the person's group-key wraps for that Click, mirrors opt_out_person's cleanup but admin-gated) so the admin curates by removal. Removal is forward-only (it can't recall already-streamed photos), same honest limit as the rest of the system. The only thing removal can't do that pre-approval could: prevent a brief exposure window (a wrongly-opted-in child could appear in one streamed photo before the admin removes them) — a contrived edge; an OPTIONAL per-Click 'require approval for new children' gate (off by default) is DEFERRED until a real institution needs it, not built. approve_optin is retained but vestigial — the input side of that deferred gate. Consequences: simpler UX (no pending state on the common path), the admin gains a removal power, the forward-only exposure edge, approve_optin demoted to optional. Legal/DPIA: the guardian's consent for their own child is the lawful basis (POPIA s.11 / GDPR Art.9); the optional institutional gate, where built, is the school's controller-side duty-of-care record. Updates data-model §7.5; owes a PROTOCOL.md §6.2 delta (opt_in_person mints approved; admin-remove flow; approve_optin demoted) to the public repo separately."
+        },
+        {
+          "file": "docs/adr/0019-identity-key-durability-reinstall-signout.md",
+          "title": "ADR 0019 — Identity-key durability across reinstall / sign-out",
+          "desc": "ACCEPTED (2026-06-28) — Options B + D chosen. The Secure-Enclave-bound device identity key that unwraps per-Click group keys is deliberately never escrowed (ADR-0013; PROTOCOL §3.1/§10.2), so on app-delete, sign-out, or a new device every group_key_wrap sealed to it is ORPHANED and those peer/school Clicks SILENTLY stop recognising — while the owner's own family keeps working because it rebuilds from the iCloud-escrowed vault key (a different path). For a sole-member Click (e.g. MostertVille on staging) no other member can re-wrap the key, so it is genuinely unrecoverable on the new key. This is a production loss mode, not dev-only, and today the miss is invisible. Four options framed as a threat-model trade: A escrow the identity key to iCloud Keychain (fixes everything, simplest, but an iCloud compromise then decrypts EVERY Click — biggest weakening of the device-bound posture); B keep the identity key Enclave-bound but escrow the GROUP keys for Clicks you own/admin into your already-escrowed vault and re-wrap on recovery (scoped escrow, fixes the sole-member orphan, more moving parts); C peer/admin re-wrap on re-admission (no new escrow but useless for sole-member Clicks); D fail loud — surface 'this Click's key can't be read on this device' instead of a silent non-recognition (fixes the confusion, not the durability; ship regardless). Decision: B + D — keep the identity key Enclave-bound, escrow the group keys for Clicks you own/admin (seal under the vault key, stored server-side, re-wrap to a fresh identity key on loss), and fail loud when a Click's key can't be opened; A and C rejected as the primary fix. The PROTOCOL.md §3.1/§6.7/§10.2 delta lands spec-first in the public repo before the crypto code. Honest limit: forward-looking only — currently orphaned keys (and the 223 MostertVille photos sealed to the lost key) are unrecoverable and the Click is being recreated. Tracks #495. Note: this ADR fixes the GROUP-KEY half of the reinstall failure; ADR-0020 fixes the distinct CONTENT-KEY half (re-enrolment re-minting the content key)."
+        },
+        {
+          "file": "docs/adr/0020-re-enrolment-reuses-the-content-key-never-re-mints.md",
+          "title": "ADR 0020 — Re-enrolment reuses the content key; never re-mints",
+          "desc": "ACCEPTED (2026-06-28). A person keeps ONE content key for life. The bug (#496): a full re-enrolment minted a NEW per-person content key and re-distributed it ONLY to the home/family Click's group wrap + the owner's vault wrap — never re-wrapping it into the OTHER Clicks the person was already opted into. It fires on REINSTALL / sign-out / new-device restore: LocalRosterImporter re-pushes the restored roster through the enrolment write path, create_person is idempotent so it RESUMES the same person (ADR-0010), but sealEnrolment unconditionally minted a fresh key. Result: peer/school Clicks keep a wrap sealed to the now-dead key, the person reads as UNDECRYPTABLE there (the #457 'held the group key but the content-key/embedding would not open' signature) — while the guardian's OWN family Click still opens them and MASKS it. A non-family school photographer is NOT masked: the consented child is silently blurred, and #457's 're-enrol them' advice is impossible for them (they aren't the guardian). Found by device log #457 + Postgres xmin forensics (home+vault wrap rows rewritten, peer wraps untouched) + 2-device confirmation. Decision (the REUSE approach): re-enrolment must RECOVER the existing content key VAULT-FIRST (the vault wrap is escrowed in iCloud Keychain and survives reinstall) and re-seal templates under it — it MUST NOT mint; only the FIRST enrolment of a never-enrolled person mints. Four normative PROTOCOL §4.5 rules: R-RE1 re-seal-not-re-mint (the #496 structural guarantee — a key that never changes can't orphan a wrap); R-RE2 a minted-AND-shared key must reach EVERY opted-in Click (covers a future deliberate model-upgrade re-key; subset distribution is the defect); R-RE3 recovery fails loud — present+opens=reuse / genuinely-absent=first-enrolment-mint / present-but-unreadable=ABORT, and the home-Click group-key fallback must NOT rescue an already-enrolled person (a stale/duplicate home Click returns a DIFFERENT key — the #337/#472 vector); R-RE4 write-time self-check — the content key must open an existing server embedding before any wrap is stored (guards recovery-correctness, the #337/#472 contamination vector; the #496 guarantee comes from R-RE1, not R-RE4). Plus a fail-loud per-Click 'this Click's enrolment can't be read on this device' banner (ADR-0019 Option D, gated behind the cold-start retry to avoid false positives — PROTOCOL §7.3) and a guardian-initiated data-repair for existing corruption. Rejected alternative — re-propagate a freshly-minted key to all Clicks — rejected because there's no opt-in-enumeration RPC to drive the fan-out, it's non-atomic, and minting at all is unnecessary once the key is recoverable. Honest limits: the fix stops NEW orphaning but does NOT auto-heal Clicks already broken before it shipped, and finding every corrupt Click is limited by the missing opt-in-enumeration RPC (the fail-loud banner is the backstop). Extends the #472 vault-first recovery (recoverOwnedContentKeyVaultFirst) to the first-enrolment write path (sealEnrolment), the one place it hadn't reached. Owes the PROTOCOL.md §4.5 (R-RE1–R-RE4) + §7.3 delta to the public repo, spec-first before the crypto code. Relates to ADR-0019 (the group-key half of the same reinstall failure), ADR-0013, ADR-0010. Tracks #495, #496, #457, #472, #337."
+        },
+        {
+          "file": "docs/adr/0021-smart-pocket-persistent-local-replica.md",
+          "title": "ADR 0021 — Smart pocket: persistent local replica with server-authoritative revocation",
+          "desc": "ACCEPTED as DIRECTION (founder decision 2026-06-28); implementation pending the open questions. The Stream receive cache (PROTOCOL §8.10) evolves from an ephemeral 'cache what you scrolled past' into a PERSISTENT LOCAL REPLICA — a 'smart pocket' — that keeps shared photos on-device indefinitely (bounded only by storage) AND enforces the revocation promise by OBEYING the relay's delete/version signals, not by re-fetching to check. The reframe: persistence and revocation are NOT in tension — revocation is OBEYING A DELETE, not re-downloading; a persistent store that honours delete signals enforces withdrawal exactly as well as a re-fetching cache (both depend on the device syncing with the relay; neither can reach a powered-off device). The earlier 'cache, not store' instinct conflated the REQUIREMENT (obey withdrawal) with one IMPLEMENTATION (ephemeral re-fetch). Model: the RELAY is the CONSENT AUTHORITY (liveness/consent/version/epoch — the single source of truth); the smart pocket is its AGENT (mirrors the encrypted CONTENT and enforces consent on-device). Precedent: offline-first replicas with server-authoritative invalidation — Signal/WhatsApp keep messages locally but honour delete-for-everyone + disappearing timers; a CDN keeps edge copies but obeys a purge. The revocation path has TWO HALVES: (1) PULL-RECONCILE — the self-healing BACKSTOP (mandatory; already shipped this session): every sync reconciles the pocket against the relay's live set, crypto-shredding absent-from-live / version-stale / expired entries — the ONLY mechanism that catches a MISSED signal, so non-negotiable; (2) PUSH-DELETES — the immediacy UPGRADE (the new part): the relay sends an AUTHENTICATED 'shred blob X' signal (APNs / revocation feed) so the device drops it within seconds even in the background, turning 'revoked on next open' into 'revoked promptly'. Push payload is metadata-only / server-blind (opaque blob id + monotone revoked-epoch, never a key/face/name — PROTOCOL §11.3 posture); a dropped push falls back to the backstop. Local structure: a per-blob metadata DB (blobID, version/CAS, consent-epoch, click_id, subject set or ref, cachedAt, lastSeenLive, expiry) with encrypted blobs as content refs — generalising the §8.10 sidecar journal (ADR-0008); no new key material, crypto-shred unchanged. Bounds: 'keep forever' still needs eviction on disk pressure (keep as long as feasible + obey deletes + LRU-evict oldest on space) — a store AND a cache with a long/indefinite default, not truly infinite. The precise guarantee (same words for cache or store): 'a device honours a withdrawal on its next sync OR on receipt of a push; it cannot reach a powered-off/offline device.' Alternatives REJECTED: ephemeral re-fetch cache as the default (no extra guarantee, costs re-downloads + key recoveries, worse offline — kept only as the fallback for an evicted/never-cached entry); truly-permanent-no-delete (breaks revocation); push-deletes alone with no backstop (a dropped/spoofed push would let a revoked blob linger). Honest hard parts: the delete channel MUST be authenticated (a forged shred is a DoS), idempotent, ACKed/retried; the APNs/feed payload shape is open; eviction bounds are tunables; a PRIVACY-POSTURE change — more decrypted shared photos at rest, longer (still device-only, encrypted, NSFileProtectionComplete, backup-excluded, crypto-shreddable) — so the 'what we store' page + PROTOCOL must say plainly 'your device keeps an encrypted, server-revocable local copy of shared photos', landing WITH the feature (triggering-feature-owns-its-brand+protocol-updates); the Download leak boundary is UNCHANGED (the pocket is inside the privacy boundary, revocable; Download to Apple Photos is the explicit permanent out-of-boundary keep — must not blur that line); the offline-device lingering window remains (push shrinks it, nothing eliminates the powered-off case). Foundation already on the device: the receive-side reconcile (absent/expired/version-stale ⇒ shred, reconciled against BOTH sides) + full-feed warming shipped this session on feat/stream-speed-cache-prefetch, integration build 975 — the smart pocket = persistence-by-default + push-deletes + the richer metadata DB layered on top. Owes a forward-looking PROTOCOL §8.11 delta (near §8.10, cross-ref §9 revocation + §11 streaming), marked proposed-not-yet-implemented, spec-first before code. Relates to ADR-0016 (streaming relay + Light Table publish), ADR-0006 (on-device encrypted store lanes), ADR-0008 (per-item sealed sidecars), ADR-0005 (capture on-disk posture).",
+          "badge": "draft"
+        },
+        {
+          "file": "docs/adr/0022-timeline-spine-viewtime-heatmap.md",
+          "title": "ADR 0022 — Timeline Spine: ViewTime heatmap + scrub-to-scroll",
+          "desc": "PROPOSED (2026-06-28), pending founder review of the written form. Redefines the Timeline Spine — the ~46pt vertical scrubber down the LEFT edge of the Stream (ios/MyClick/StreamingUI/Stream/TimelineSpine.swift, mounted at StreamView.swift:40) — from an inert binary seen/unseen strip with a dead drag handle into two real things at once: a ViewTime ATTENTION HEATMAP ('where did my attention go?') and a TRUE SCROLLBAR (drag the thumb, the feed scrolls). Today the heatmap is driven by a binary seen/unseen flag (unseen = bright) and the handle's drag is UNWIRED — it updates scrollFraction but nothing reads it (no ScrollViewReader/scrollTo anywhere), so the Spine neither scrolls nor shows attention. The locked design, six parts: (1) ORIENTATION — top = Now (newest), bottom = oldest; (2) HEATMAP = ViewTime not seen/unseen — single hue (blue): BLACK = never seen, brighter BLUE = more viewed, so attention glows and the unseen recede to black on the dark UI; (3) RELATIVE SCALING — your own most-viewed photo = full blue, everything scaled to it (no absolute constant); (4) ZOOMED-OUT BUCKETS — when several photos share one timeline row they project ONE combined mark = the AVERAGE ViewTime of those photos (one ViewTime shadow), averaged not summed so the relative scale stays honest; (5) HANDLE = a true scrollbar thumb — a viewport rectangle whose height = (visible window / total span) at the current zoom, and dragging it SCROLLS the feed (wrap the feed in a ScrollViewReader, drive scrollTo from the drag — the dead-wire fix), keeping the existing feed→handle tracking with a guard so an active drag and the auto-tracking don't fight; (6) VIEWTIME DEFINITION + ACCRUAL — seconds (a Double per photo), accrues ONLY while the Stream is on-screen AND the app is active AND the device is unlocked, pausing instantly on background/lock/leaving the Stream; each real second is split across on-screen photos by their SHARE OF SCREEN AREA (full-screen = 1.0/sec, one of seven tiled ≈ 1/7, partially-scrolled earns by visible area) so a smaller photo needs longer to accumulate the same ViewTime; implemented as a gated low-frequency sampler (~1 Hz is ample for seconds-granularity), accruing in memory and flushing to the on-device store periodically. PRIVACY POSTURE (load-bearing — privacy is the product): ViewTime is behavioural/attention data, ON-DEVICE ONLY, server-invisible BY CONSTRUCTION — the same posture as the existing on-device seen-map (which PROTOCOL.md already treats as local review state, not part of the protocol); NEVER synced to the server and NEVER written into a developed photo's EXIF/XMP (that would leak viewing habits into Apple Photos / iCloud), so it does NOT touch PROTOCOL.md (contrast ADR-0021, which DOES owe a PROTOCOL delta). STORAGE: a new per-photo field viewTime: Double (seconds) on the on-device display-cache record (the same DisplayCacheRecord the smart-pocket work in ADR-0021 extends), on-device only, crypto-shredded with the record; the data-model.md on-device-store section gains the field (the parent handles that update at implementation). REUSE vs NEW — reused: the TimelineSpine view structure, the scrollFraction binding, the per-photo cache record; new: (a) the ViewTime engine (gated, low-frequency, area-weighted sampler), (b) the viewTime per-photo field, (c) the black→blue relative colour ramp + average-per-bucket aggregation, (d) the ScrollViewReader scroll wire + viewport-proportional thumb (the dead-wire fix). CONSEQUENCES: a new on-device subsystem (the sampler) with a battery consideration (mitigated by ~1 Hz gating + hard pause on background/lock/leave); a new per-photo on-device field; the Spine becomes genuinely useful (scrub + attention map) instead of an inert indicator. OPEN / DEFERRED (implementation-time): exact sampler cadence (default ~1 Hz) and the in-memory→disk flush cadence; visual treatment of the rectangle/thumb and the ramp gamma (to be tuned on-device). Relates to ADR-0021 (the display-cache record viewTime rides on), ADR-0016 (the Stream + Light Table), ADR-0006 (on-device store lanes), ADR-0014 (the identity-free provenance stamp ViewTime is kept out of).",
+          "badge": "draft"
+        },
+        {
+          "file": "docs/adr/0024-recognition-crypto-fix-in-place-not-redesign.md",
+          "title": "ADR 0024 — Recognition crypto: fix in place, not redesign",
+          "desc": "ACCEPTED (2026-06-29). The recognition E2EE crypto stays on the existing two-layer 'one embedding, many locks' model (ADR-0020; PROTOCOL §6.3): a person's face embedding is sealed ONCE under a per-person content key (CK), and that one CK is wrapped per audience — the owner's vault, and each opted-in Click's group key. The proven bug (#496/#507) — a re-enrol / re-import / reinstall re-minting a NEW CK and stranding peer/school wraps on the dead key, so the consented child silently blurs in that Click while the guardian's own family Click still opens them and masks it — is fixed IN PLACE by six conditions, not by relocating the seal. The decision followed a five-angle adversarial peer review of the proposed structural redesign (verdict: adopt-with-conditions) and a code-grounded verification against the build-997 source (verdict: fix-in-place, high confidence); the founder approved fix-in-place. WHY the redesign (seal the face directly under each Click's group key, or the per-Click-data-key hybrid) was REJECTED: it RELOCATES the divergence one layer up (Click-A face copy vs Click-B copy) instead of eliminating it; it turns today's LOUD failure (a diverged wrap won't open, the fail-loud signal fires) into a SILENT one (a stale-but-valid per-Click copy opens cleanly under the correct group key and silently recognises against STALE biometrics — fail-open, violates fail-closed); it makes rotation ~350x heavier at school scale (an 800-parent Click goes from re-wrapping ~23 KB of small keys to re-sealing ~8-14 MB of embeddings on one admin phone in one transaction on every staff departure, and forces the admin to materialise every member's plaintext biometric on every membership change); and it weakens owner recovery (deletes the single vault-escrowed content key). The single-shared-embedding design STRUCTURALLY AVOIDS the multi-copy ripple the redesign must engineer around. THE FIX = six conditions (fix branch fix/recognition-key-reuse): C1 (load-bearing) never re-mint for an existing person — gate the enrolment write path on SERVER truth (person already exists / has a vault wrap), NOT the in-process writtenPersonIDs flag (empty after relaunch, the literal cause), and route existing persons through the CK-reuse resync; C2 if a CK ever must change, re-wrap ALL opted-in Clicks (family AND school AND every peer) + the vault wrap atomically in ONE put_content_key_wraps transaction, enumerated from server truth (list_my_people_click_exposure), a subset re-wrap IS the #496 defect; C3 widen the #507 heal beyond admin-only Clicks to member+guardian Clicks (the server wrap write is is_guardian-gated, only the client isAdmin filter blocks the school case); C4 make the heal EAGER (run after any re-key, not only launch-gated); C5 write-time validation that the CK opens an existing embedding before persisting any wrap; C6 keep the per-Click undecryptable banner fail-loud. WHEN a content key may genuinely change: essentially NEVER in normal operation — re-take/look-change/glasses/model-upgrade all re-seal under the SAME key, and a member leaving rotates the GROUP key (re-wrap), never the content key; the only genuine triggers are rare/edge (a real key compromise — weakly motivated since the key only lives where the face is already readable; a deliberate revocation of a former guardian's durable recovery access; a one-time repair of already-stranded legacy wraps). HONESTY BOUNDARY: changing the key CANNOT retract a face an active member already downloaded — revocation is forward-only under BOTH the fix and the redesign; never sell 'rotate the key' as 'revoke their access to the face.' Documents the ESCAPE HATCH (§4 — when the hybrid becomes necessary): if per-Click forward secrecy of the embedding ever becomes a product promise; if the embedding ever stops being static / carries per-Click-divergent content; if the atomic all-Clicks re-wrap proves unworkable at extreme Click-count scale; if audit ever requires a per-Click cryptographic version stamp; or if a fleet model-upgrade re-key EMPIRICALLY fails to converge. Track-1 HONOURS the existing content-key model, so PROTOCOL.md gets a CLARIFYING note in §6.3 (content key minted once and reused across all re-enrols/look-changes; revocation is group-key rotation/re-wrap, never a content-key change; an actual content-key change MUST atomically re-wrap every opted-in Click + the vault in one transaction), not a contract change. Builds on ADR-0020 (the re-seal-not-re-mint rules this fix implements on the one write path + heal call site they hadn't reached), ADR-0011 (membership key distribution), ADR-0007 (the local re-capture source recovery leans on). Relates to the recognition-key-models diagram. Tracks #496, #507."
+        },
+        {
+          "file": "docs/adr/0025-photographer-role-request-and-approve.md",
+          "title": "ADR 0025 — The photographer role is request-and-approve, never auto-granted on admission",
+          "desc": "PROPOSED (2026-06-30). Reverses the admission auto-grant half of ADR-0012. Today admit_member (migration 0026) sets can_capture=true for every admitted member of a family/peer Click (school defers), silently turning a joiner into a biometric-processing photographer with NO affirmative act — violating the domain model's two-sided-grant rule ('admins can't drop people into biometric-processing roles without consent'). DECISION: admission grants MEMBERSHIP ONLY — for new admissions can_capture starts FALSE in every category (family, peer, school); the create_click creator stays can_capture=true (affirmative by construction). A member REQUESTS the photographer role and an admin APPROVES it — member-requests/admin-approves, the OPPOSITE direction from the legacy admin-proposes/member-accepts propose_capture/accept_capture (migration 0007), which stays PARKED as the future billing overlay. The request is a durable, declinable state (a new capture_request_state column: none|requested|approved|declined) served by enumerated RPCs: request_photographer_role(click_id) [self-gated], approve_photographer_role(click_id, account_id) [is_admin], a decline path, list_pending_photographer_requests(click_id) [the admin queue]. Decoupled from the billing licence — the ADR-0012 eligibility-vs-licence split survives untouched. User-facing copy says 'photographer'; the can_capture/canCapture identifiers are UNCHANGED. No crypto or key-rotation change; BackendRosterProvider unchanged (already filters can_capture && active). BACKWARD-COMPAT (Carl's call, recorded as DECIDED): GRANDFATHER EVERYONE — keep all existing can_capture=true rows as-is (back-fill capture_request_state=approved for them), gate only NEW admissions going forward; rationale = pre-launch with a tiny test base, don't disrupt existing testers, consent is gated from here on. The alternative (revoke-and-require-request) was considered and EXPLICITLY NOT chosen. Affected: a new migration (redefine admit_member to membership-only for new joins, add the four RPCs + the capture_request_state column + the grandfather back-fill); PROTOCOL §6.2 membership state machine gains the request/approve transition (spec-first); data-model §7.4; iOS ApiClient/ApiTypes/ClickMembersSection (request + approve UI, 'Photographer' tag). SUPERSEDES the admission-grant half of ADR-0012 (a superseded-by note is added there). Tracks feedback item #10 (decision A)."
+        },
+        {
+          "file": "docs/adr/0026-mode-b-import-foreground-attended-cancellable-batch.md",
+          "title": "ADR 0026 — Mode B import is a foreground, attended, cancellable batch on constrained devices",
+          "desc": "PROPOSED (2026-06-30). Mode B import today is a synchronous in-app loop with NO cancel, no time estimate, no keep-awake, and no defined backgrounding — which bites on a real 200-photo school batch on an iPhone 12 (A14), the stated device floor. These are operational-robustness problems, not crypto/data-flow problems (the in-memory-process-then-seal pipeline is correct). DECISION: import is an ATTENDED + FOREGROUND operation (NOT a background or async job) — a human starts it, stays with the Light Table grid on screen, and can stop it. The Light Table FILLING GRID is the canonical progress surface (no competing spinner/modal). Show progress (N of M) + a ROLLING time estimate = a moving mean of per-image durations × photos remaining (rolling so it tracks the real recent rate and self-corrects under thermal throttling). CANCEL is finish-current-then-stop and NON-DESTRUCTIVE: each photo is independently sealed to the encrypted pocket as it completes, so a cancelled batch leaves a clean, coherent, resumable partial result. Keep-awake via UIApplication.isIdleTimerDisabled SET-AND-RESTORE in a defer (re-enabled on every exit path: completion, cancel, error). Defined BACKGROUNDING via beginBackgroundTask (claim the grace window, finish+seal the current photo, ASSERTION ALWAYS ENDED so it's never leaked; if the window is too short, RESUME FROM THE POCKET JOURNAL — ADR-0008's per-item sealed-sidecar journal records which photos are sealed, so the importer reconciles and continues from the first unsealed photo, redoing nothing). FAILED photos show as ERROR CELLS and the batch CONTINUES — one bad file doesn't abort a 200-photo run. NO new persistence model and NO protocol/data-flow change (recorded EXPLICITLY as a no-op): still in-memory, never retains the original, no persistent biometric for unconsented faces, seals to the existing pocket, provenance stamp written as before; PROTOCOL.md unchanged, so no privacy-posture/'what we store' update is owed. Affected: ModeBImporter.swift (lifecycle, rolling estimate, cancel, keep-awake, backgrounding, journal-resume, per-photo errors), ViewfinderModel.swift (import-session state), LightTableView.swift (grid-as-progress, estimate, cancel, error cells), RingNavShell.swift (attended-foreground hosting). Relates to ADR-0008, ADR-0006, ADR-0014, ADR-0005. Tracks feedback item #19."
+        },
+        {
+          "file": "docs/adr/0027-per-click-recognised-count-server-blind.md",
+          "title": "ADR 0027 — Per-Click recognised-face count (N of M) is a server-blind count of opt-in rows",
+          "desc": "PROPOSED (2026-06-30). The My Clicks card shows a recognised-face metric 'N of M': M = the TOTAL approved opt-ins in the Click counted as DISTINCT PERSONS (the Click's full recognised-face reach); N = MY OWN approved opt-ins in the Click (my contribution). Both are computed SERVER-SIDE as plain integer COUNTs over the opt-in table — NEVER a roster decrypt, never a name, key, or face — so the metric is SERVER-BLIND in exactly the same sense as the existing distribution-revocation / list_stream counts (the server returns an integer it computes from row metadata alone and learns nothing it didn't already structurally hold; no embedding opened, no name ciphertext touched, no group key used). It's a property of the membership graph, not of biometric content. GATES (different, by sensitivity): N is GUARDIANSHIP-gated (auth.uid() owns the person — your own children, always visible); M is MEMBER-gated (is_member — the Click's total reach is Click-wide info, gated on belonging). Clean degradation: a NON-MEMBER GUARDIAN sees N only (the card shows N alone, not a fraction). PRECISION: M counts DISTINCT persons (a child, not records, even if multiple opt-in rows exist); both counts are APPROVED-ONLY (pending, rejected, opted-out excluded — matching the ADR-0018 approved state that puts a child in the roster). DELIVERY: fold two integer columns — recognised_total (M) and my_recognised (N) — onto list_my_clicks (RECOMMENDED: no extra round-trip, the hub already calls it; recognised_total omitted for non-member Clicks, my_recognised always present). A NEW additive, idempotent migration extends list_my_clicks inline; SECURITY DEFINER, empty search_path, EXECUTE to authenticated only. PROTOCOL.md UNCHANGED (recorded explicitly as a no-op — no key material, no sealed artifact, no biometric content). Affected: data-model §7.5 (document the two derived counts + the distinct/approved rules + the N-guardianship/M-member gates), iOS ApiTypes/ApiClient (recognisedTotal optional + myRecognised on the row), My Clicks hub view (render 'N of M', or 'N' alone when M is absent). Relates to ADR-0018 (the approved opt-in state these counts read), ADR-0016 (the server-blind-count precedent), ADR-0012 (the recognition union + list_my_clicks projection). Tracks feedback item #2."
+        },
+        {
+          "file": "docs/adr/0028-light-table-publish-consolidated-streaming-line.md",
+          "title": "ADR 0028 — Light Table publish: one consolidated streaming line, per-photo flick is the review gate, no bulk publish",
+          "desc": "PROPOSED (2026-06-30). A UX/DESIGN ADR with NO crypto or data-flow change (recorded explicitly as a no-op) — it fixes the interaction/motion design of the Light Table publish surface that ADR-0016 left open. NORTH (drag UP) is the laser-shredder dot row: drag a photo up through the laser to DESTROY it (the local Shred) — explicitly NOT pagination. SOUTH (flick DOWN) is PUBLISH: flick a photo down into the ARMED streams. ONE consolidated, always-live STREAMING LINE carries the upload animation — NOT one animated lane per stream; on publish to N armed streams, N uploads sweep across that ONE line on their OWN STAGGERED timers, because real cloud uploads finish at different moments (the motion tells that truth instead of pretending they finish together). Below the line: a compact, scrollable stream SELECTION with two ORTHOGONAL controls — PIN governs position/visibility (a pinned stream HOLDS its position; UNPINNED streams REORDER by faces-in-this-photo so the relevant destinations float to your thumb) and ARM is a SEPARATE toggle governing whether a flick-down publishes to that stream (pin = where it sits; arm = whether it receives; a stream can be pinned-not-armed or armed-not-pinned). Apple Photos (My Photos/Download) is PINNED BY DEFAULT through the SAME pin mechanism — NOT special-cased; it's just a stream that ships pinned and is UNPINNABLE (shared code path + a forbid-unpin flag, not a parallel special case). Filmstrip CENTRED with balanced top/bottom space. Zoom is THREE DISCRETE levels; the VIEWFINDER is NOT a zoom level (the widest zoom is still a review state, not capture). NO BULK PUBLISH / NO 'Develop all' / 'Publish all' / 'Save all' — BY DESIGN, a load-bearing absence not a missing feature: the per-photo flick IS the deliberate per-photo review gate, guaranteeing a human acted on EACH photo before it left the device. EXTENDS the develop-is-the-leak-boundary principle to its strongest form — don't merely GATE bulk develop, don't OFFER it (a gated bulk action still lets a distracted user dump a batch with one confirm; no bulk action makes per-photo review unavoidable; the cost is per-photo friction on large batches, the benefit is no photo can leave unreviewed). What's UNCHANGED (ADR-0016's, untouched): the blind relay, instant-publish, retraction-in-two-forms, the locked verbs Publish/Download/Retract/Shred, group-key distribution, the encrypted-pocket seal; PROTOCOL.md unchanged, no privacy-posture update owed. Implementation lands on the Streaming/Light Table Swift surfaces. Builds on ADR-0016; relates to ADR-0014, ADR-0006, ADR-0021. Tracks feedback items #18 + #20c."
+        },
+        {
+          "file": "docs/adr/0029-live-photo-notifications-stream.md",
+          "title": "ADR 0029 — Live photo notifications for the Stream: content-free pokes, on-device assembly, cadence-derived live events",
+          "desc": "PROPOSED (2026-06-30). NOT a no-op — adds a content-free APNs poke data-flow, per-device push tokens, and on-device notification assembly. The Stream is request-based (pull) today; this adds three flavors of push: (A) a lock-screen banner showing the already-obscured photo as a thumbnail (withheld until Face ID unlock via iOS previews-when-unlocked; locked phone = generic text only); (B) live in-app insertion (a new photo slides into an open Stream, reusing the existing list_stream / fetch path); (C) a Live Activity (ActivityKit) tile, ONE per Click, that while LOCKED shows the Click name + a running photo count (NO face) and reveals the obscured thumbnail only on unlock / in-app — we enforce that locked-content rule OURSELVES because Live Activities do NOT obey the previews-when-unlocked setting. Privacy spine: everything in the Stream is E2EE so the SERVER CANNOT SEE THE PHOTO; on publish the server fires a content-free, identity-free poke (mutable-content APNs carrying ONLY an opaque blob + opaque Click reference — no image, no thumbnail, no names, no identity-revealing counts; the identity-free discipline of ADR-0014), and a Notification Service Extension on the recipient device wakes, fetches the ciphertext, decrypts it with the per-Click group key (PROTOCOL.md §6, held in the app-group keychain, never leaving the device), downscales to a thumbnail, resolves the Click name LOCALLY, and assembles the rich notification; cleartext is transient and zeroed, nothing new persisted, Apple and the server stay blind relays. A live event is DERIVED FROM PUBLISH CADENCE to a single Click, not declared — the relay reads only blob-arrival metadata it already holds (which Click, when), never content: a burst crosses a threshold → Live Activity push-to-start (iOS 17.2+ token), each later publish ticks the count via a content-free update push, the window ends after a quiet gap or iOS's ~8h cap; a late lone photo is a normal push, not a resurrection. WHY DERIVE: a declared 'live' state would be new sensitive server metadata; deriving it from timestamps the server already concedes adds no new knowledge. Plus an explicit 'go live' override that starts the tile instantly and NAMES the event with NO blank form (mint a sensible default from the Click's active premises, e.g. 'Class 3B — Greenfield Field', falling back to the date; inline dashed-underline rename, select-all, no Save; already live with a good-enough name either way). Scope: ONE Live Activity per Click (merges all photographers + premises). Mode B parity: a batch import lands a burst and rides the SAME cadence ('your shoot is arriving — 156 of 240'). Controls: swipe-remove the tile, per-Click mute, the global iOS off-switch. All Apple-native (APNs via a Supabase edge function + Notification Service Extension + ActivityKit), NO third-party SDK, NO new key material (the §6 group key is reused). New stored data is non-sensitive routing only (per-device APNs + Live Activity push-to-start/update tokens, per-Click mute); 'this Click is live' is DERIVED, not stored sensitive metadata. Burst-size and quiet-gap thresholds are OPEN (feel dials, not load-bearing on the schema). Extends privacy-is-the-product + develop-is-the-leak-boundary. Crypto + data-flow written NOW in PROTOCOL.md §12 and data-model §4.6; the Swift surfaces and the 'what we store' line + notification copy are owed at build time. Builds on ADR-0016 (publishing triggers the poke) + ADR-0028; mirrors ADR-0014's identity-free discipline; relates to ADR-0021, ADR-0026.",
+          "badge": "draft"
+        },
+        {
+          "file": "docs/adr/0030-notification-crypto-bridge-cached-group-key.md",
+          "title": "ADR 0030 — Notification crypto bridge: cache the per-Click group key at rest, wrapped under a device-local notification keypair",
+          "desc": "PROPOSED (2026-06-30). The crypto-posture change that makes Live Notifications Flavor A (ADR-0029) actually deliverable, and an HONEST correction to ADR-0029's 'nothing new persisted'. A Notification Service Extension (NSE) is a SEPARATE PROCESS whose keychain access group is FIXED at the extension's creation; the Secure-Enclave IDENTITY key (PROTOCOL.md §3) was minted in the app's own access group and CANNOT be relocated into a shared one for existing users, so the NSE cannot recover a Click group key the in-app way (unwrapping the server escrow under the identity key) — on a cold push it has the poke and nothing to decrypt with. RESOLUTION: the recipient device CACHES EACH CLICK'S GROUP KEY AT REST, each WRAPPED UNDER A FRESH, DEVICE-LOCAL NOTIFICATION KEYPAIR (P-256 ECIES, reusing the §6.3 wrap primitive, NOT new crypto) that lives in a SHARED keychain access group so both the app and the NSE can read it, inside a FILE-PROTECTED (NSFileProtectionComplete) + BACKUP-EXCLUDED App Group container. The app — which alone holds the identity key — is the only writer; a refresher runs on launch, on group-key rotation, and on Click-membership change (recover held group key, re-wrap under the notification public key, write the entry { click_id, group-key version, wrapped group key, group-key-sealed Click name ciphertext }). The NSE only READS the cache, unwraps the group key with the notification PRIVATE key (never touching the identity key), fetches + decrypts the blob, downscales to a thumbnail, resolves the name locally, and ZEROES all cleartext after assembly. The poke carries a SIGNED CIPHERTEXT URL + the per-blob WRAPPED CONTENT KEY — both USELESS without the cached group key — and entitlement is enforced AT SEND TIME by the recipient set (vs the in-app GATE-AT-FETCH on the blob-URL path). REJECTED PURIST ALTERNATIVE: mint the identity key under a shared access group GOING FORWARD — rejected because it does nothing for EXISTING users (their identity key cannot be relocated, so no thumbnail until RE-ENROLMENT) and needlessly widens the identity key's blast radius. POSTURE DELTA, stated honestly: there IS now a new ON-DEVICE at-rest artifact (the wrapped group-key cache) and new ON-DEVICE key material (the notification keypair) — but the SERVER still holds NO key and nothing it can decrypt, the wrapping keypair never leaves the device, the cache is file-protected + backup-excluded, and cleartext is zeroed; PROTOCOL.md §12 is corrected to say so (intro + §12.2 + §12.4 + §12.5 revised, new §12.6 fail-safe; §13 unchanged). FAIL-SAFE: when the cache is absent/unreadable (device locked, refresher not yet run, version mismatch) the NSE delivers a GENERIC notification ('N new photos') — never wrong content, never another Click's content. Affects PROTOCOL.md §12, the NSE + NotificationCryptoKit package + App Group container (feat/live-notifications-push-a), and the owed 'what we store' line (now the wrapped group-key cache + push tokens). Extends privacy-is-the-product + develop-is-the-leak-boundary. Builds on ADR-0029 + ADR-0016; mirrors ADR-0014's identity-free discipline; relates to ADR-0019.",
+          "badge": "draft"
+        },
+        {
+          "file": "docs/adr/0031-stream-grid-uicollectionview-rebuild.md",
+          "title": "ADR 0031 — Stream grid rebuild: a UICollectionView engine fed by our own E2EE supply, continuous zoom, gap-clustering, and the column-step re-pack",
+          "desc": "ACCEPTED (2026-06-30 → 07-01, build 1061, UNMERGED behind a dev flag). The decision to rebuild the Stream photo grid from the bespoke EAGER SwiftUI grid (every photo mounted at once — a 1-up memory/GPU storm that hung + overheated the phone, build 1046) onto a UICollectionView ENGINE (UIViewRepresentable) for cell recycling/virtualization, prefetching, and interactive layout transitions. The load-bearing privacy boundary: adopt Apple's grid ENGINE but NOT PhotoKit / PHCachingImageManager — our photos are E2EE blobs that never enter Apple Photos until Developed, so PhotoKit has nothing to serve; the grid is fed by our OWN supply (decrypt → downsample 1024px → cache), and the continuous zoom GPU-rescales the one cached bitmap, not a cache-per-zoom-level. Four model decisions ride with it: (1) CONTINUOUS ZOOM (size rests where fingers leave it; the snap-to-rung ladder is dead) with GAP-BASED ADAPTIVE CLUSTERING (StreamGapCluster, rolling-median break) replacing fixed time-rung buckets — a burst is ONE section not one cell, decoupled from zoom; (2) the 2-up CROP-RELAX — square at ≥3 columns, true-aspect masonry at ≤2 — keyed on a new local server-blind displayAspect (computed at first decrypt, on the encrypted DisplayCacheRecord, never synced/relay/EXIF, crypto-shredded with its record); (3) the COLUMN-COUNT TRANSITION — a truly continuous per-cell blend between N and N+1 columns is GEOMETRICALLY IMPOSSIBLE with uniform non-overlapping square tiles (proven numerically ~75-80% overlap AND on the sim), so the accepted solution is a round()/midpoint-anchored RE-PACK (justified row-filling widths + continuous cellSize height + a focal anchor that pivots the re-pack around the photo under the fingers); the only route to a SEAMLESS morph is the Apple-Photos scale-transform-then-snap-on-lift, named but NOT built (midpoint-snap accepted by Carl, build 1061 '1 = pass'). Adds NO server-visible data class and NO protocol delta — displayAspect + the gap-cluster grouping are on-device review-UX state, same class as displayOrder/seen/viewTime, so PROTOCOL.md is unchanged. Spawned the framework-first hard rule. Relates to ADR-0016, ADR-0021, ADR-0022.",
+          "badge": "draft"
+        },
+        {
+          "file": "docs/adr/0032-eager-offline-first-click-store.md",
+          "title": "ADR 0032 — An eager, offline-first, single-source-of-truth client Click store",
+          "desc": "PROPOSED (2026-07-01, drafted for Carl's review). Replaces the current lazy, per-surface Click loading (ClicksListModel, the viewfinder live union, the Light Table publish resolver, the ring-nav resolver, the ClickNameCache) with ONE client store eagerly loaded at session restore, persisted encrypted-at-rest on device (same Enclave-key protection as today — no new key material, no new persisted artifact class), and kept current through Supabase REALTIME subscriptions plus a foreground-event reconcile — NEVER a polling timer (Carl's explicit constraint: 'we can't just pull everything on a timer'). All surfaces read from the store ONLY; any Click id resolves to its name synchronously. Tombstones for left Clicks (driven by ADR-0008's per-item sidecar journal — retained only while the user holds a photo referencing the Click, crypto-shredded when the last referencing photo is deleted/developed-out) so historical photos whose frozen contributingClickIDs (ADR-0014) reference a Click the user has since left still resolve to a name — the design that fixes F9b's root cause (H3, build 1113 instrumented: ClickNameCache only knew current membership, so a left-Click id returned nil and the chip fell back to a raw UUID prefix) properly, not as a bug fix. Cold-start reads the persisted store and decrypts names in parallel (~0.5s warm-launch cost accepted; 200-Click A14 decrypt needs benchmarking, parallel-decrypt + store-ready gating is the mitigation). NO PROTOCOL.md / data-model.md / ADR-0014 change — a client-architecture change only, recorded explicitly as a no-op on the crypto and data-flow contract. Relates to ADR-0008, ADR-0014, ADR-0007, ADR-0006.",
+          "badge": "draft"
+        },
+        {
+          "file": "docs/adr/0033-light-table-publish-destinations-streaming-on.md",
+          "title": "ADR 0033 — Light Table publish destinations: streaming-on current membership",
+          "desc": "ACCEPTED (2026-07-02). Carl confirmed: the Light Table STREAMS panel (and Mode B publish picker) lists ALL current non-family Clicks with streaming_enabled=true — NOT gated by frozen contributingClickIDs. Human chooses publish destination; zero-face/zero-coverage publish is red-advisory only, never blocked. Unpinned stream rows sort by coverage descending; pinned rows hold position. Provenance stamp stays audit-only (ADR-0032 §2.6 item 2 unchanged). Clicks Hub shows Matrix-rain behind streaming-on rows. Supersedes ADR-0016 §2.3 contributing-Click gate for the action surface; amends ADR-0032 §2.6 item 1. No PROTOCOL.md or server schema change."
+        }
+      ]
+    },
+    {
+      "title": "Specs & plans",
+      "blurb": "Engineering design specs and implementation plans.",
+      "items": [
+        {
+          "file": "docs/implementation-plan.md",
+          "title": "Implementation plan & tracker",
+          "desc": "The living, cross-session source of truth for build progress."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-05-28-recognition-spike-design.md",
+          "title": "Spec — Recognition spike",
+          "desc": "Slice 1: the local on-device recognition spike design."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-05-29-rigorous-capture-pipeline-design.md",
+          "title": "Spec — Rigorous capture pipeline",
+          "desc": "Slice 1.5: the upgraded shutter path."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-05-29-review-screen-design.md",
+          "title": "Spec — Review screen",
+          "desc": "The human-backstop review screen (Slice 1.5, step B)."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-05-29-review-manual-face-capture-design.md",
+          "title": "Spec — Manual face capture",
+          "desc": "Pinch-zoom + tap-to-reverse-detect on the review screen."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-05-29-head-cutout-obscuring-design.md",
+          "title": "Spec — Head-cutout obscuring",
+          "desc": "Moving obscuring from a rectangle to a head cutout."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-06-04-bench-feedback-collaboration-design.md",
+          "title": "Spec — Bench feedback & collaboration",
+          "desc": "Turning the test bench into a two-way feedback tool."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-06-08-enrolment-coverage-variants-and-progressive-recognition-design.md",
+          "title": "Spec — Enrolment (the consolidated spec)",
+          "desc": "THE single source of truth for enrolment. Coverage grid (angle x variant), head-roll / parent-orbit, the capture-quality score, best-of-window harvest, subject-only capture, sunglasses on a stricter trust tier, progressive learning from review-screen corrections, the data model, privacy posture, and device-test plan. Folds in the former Guided-enrolment and Capture-quality specs. With UI mockups.",
+          "badge": "consolidated"
+        },
+        {
+          "file": "docs/superpowers/specs/2026-06-09-light-table-static-surface-design.md",
+          "title": "Spec — Light Table (slice 1, static surface)",
+          "desc": "Design for the first slice of the visible Light Table (#153): the persistent pocket-backed review surface — light-switch persistence vs Develop-to-Photos, 2-axis keep/cut-shred/page gestures, negative-trim film frame, frosted live-viewfinder backdrop, shred undo window. Static (motion + polish are slices 2-3). Builds on ADR-0006."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-06-19-clicks-see-create-invite-design.md",
+          "title": "Spec — Clicks slice 1 (see, create & invite)",
+          "desc": "Design for the first Clicks slice: create Clicks, invite people via a two-link app-link invite, join as members, opt an already-enrolled child in, admin approves, child enters the Click's end-to-end-encrypted roster. Adds the read foundation (list-my-clicks / list-members) and a durable revocable invite; camera recognition stays unchanged. Grounds the build in the locked v1-ux-spec and data-model."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-06-20-encrypt-pii-at-rest-design.md",
+          "title": "Spec — E2EE at-rest PII (names first)",
+          "desc": "Design for end-to-end encrypting the app-domain PII the server still holds in the clear — names of people (including children) first, then age band, Click name, premises label/polygon, consent ref. The key principle: each private field is sealed under the key whose audience already matches who may read it, introducing no new key material — person fields under the person's content key, Click/premises fields under the Click group key. Covers the storage change (ciphertext column + retired placeholder), the RPC changes (base64-text params + decode-in-SQL), encrypt-on-write / decrypt-on-read, client-driven lazy migration, fail-closed behaviour, and the PROTOCOL.md + data-model.md deltas."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-06-20-recognition-union-premises-design.md",
+          "title": "Spec — Recognition union (premises-scoped)",
+          "desc": "Design for replacing the single manual 'active Click' with the automatic, premises-scoped recognition union the protocol already describes: the camera recognises the union of the photographer's can_capture Clicks, each scoped by an on-device point-in-polygon location check (no premises means everywhere, behind the stark always-on warning), de-duplicated by person. No new cryptography (it composes the existing per-Click decryptRoster), fail-closed per Click, location stays on-device. Retires clickStamp.activeClickID from recognition, keeping a renamed home/family Click as the enrolment target. Adds a viewfinder contributing-Clicks chip + post-shutter per-Click exclusion. Proposes a list_my_premises read RPC and PROTOCOL.md §7.9 + data-model deltas."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-06-20-in-app-assistant-spec.md",
+          "title": "Spec — In-app Assistant (Claude-powered support triage)",
+          "desc": "Buildable spec for the in-app Assistant: a grounded tier-1 support-triage layer powered by Anthropic-hosted Claude (server-side via a blind edge function, zero-retention) that answers from a curated user-facing knowledge base and escalates what it cannot — or must not — resolve to human Support. Two tiers (Basic Help = typed question only, all users; Detailed Help = opt-in adds Layer 1 account metadata) with no zero-flow tier; Layer 2 photos/faces/embeddings architecturally excluded; consent-authority rule limits system-attached data to what the user can consent for; grounded/escalate-on-miss with fidelity to public claims; mandatory-human classes (custody/biometric-pause/abuse) always handed to a person, never advised; escalation mints a token → PII-free GitHub issue + PII-free email → ephemeral auth-gated case record; free + rate-limited. Modules: AssistantKB, ContextAssembler, MandatoryHumanClassifier, InferenceBroker, EscalationService, DisclosureGate, RateLimiter, AssistantUI. Implements ADR-0012. Minors flagged for the DPIA."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-06-22-drill-down-notifications-design.md",
+          "title": "Spec — Drill-down notifications",
+          "desc": "Design for the badge/notification system: a badge means 'an action you owe,' propagating UP the nav hierarchy and guiding the user DOWN to one deliberate terminal tap. Two families — SOCIAL (server-side: pending member admissions + opt-in approvals on the Clicks you admin, under the Clicks button) and LIGHT TABLE (local: un-resolved captures awaiting develop-or-shred, privacy-relevant encrypted scratch per ADR-0005). The app-icon badge is the SUM (one device-global iOS integer); in-app the two split so the rare weighty social item never hides behind a pile of photos. v1 = full in-app drill-down + locally-set icon badge on background (no APNs); v2 = server-blind APNs push ('1 person is waiting', never a name). Adds one protocol element: the server-blind my_actionable_counts() read RPC (Family 8) returning per-Click pending counts, numbers only — names decrypted on-device during the drill-down. The badge GUIDES, never auto-executes (non-negotiable for develop's leak boundary and approve's biometric consent); decrements only on resolution; offline shows last-known visibly-stale, never a false zero."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-06-22-mode-b-school-import-design.md",
+          "title": "Spec — Mode B — school import (provenance-stamped)",
+          "desc": "Mode B (the school import workflow) reframed as a second ingress into the Light Table, not a second pipeline: imported photos land in the same encrypted pocket, are recognised against the same context the camera uses (the importer's can_capture Clicks scoped by active premises — no manual Click picker, retiring the 'explicit exception' framing), are reviewed on the same Light Table loupe, and develop through the same leak boundary. The one new idea is unified, light-touch provenance: every developed photo (captured OR imported) carries an identity-free provenance stamp written into the file itself (counts + Click ref, never names) — no audit journal, no hash-chain, no key infrastructure; the photos ARE the record and a report is computed on demand by reading their stamps back. Covers the import sources (Photos/Files picker + an 'Open in myClick' share-extension target), presence gating (fail-closed floor + block-with-reason off-premises), the in-memory batch pass, the bulk Develop-all gate, the nameless-stamp asymmetry, the marker-not-proof tradeoff (signature deferred, migration-free), and the reuse map. Ships its own protocol/brand updates (ADR-0014, a PROTOCOL.md provenance section, founding-brief + CLAUDE.md corrections)."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-06-23-unified-photo-provenance-design.md",
+          "title": "Spec — Unified photo provenance",
+          "desc": "Identity-free provenance stamp on every developed photo (capture + import), EXIF+XMP, with an on-demand on-device report — Mode B Plan 2."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-06-23-premises-management-ui-design.md",
+          "title": "Spec — Premises management UI",
+          "desc": "Address-search + polygon-draw map editor for permanent & event premises (Slice 5); UI-only — the backend, RPCs, and on-device evaluator already exist."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-06-26-authentication-passkey-design.md",
+          "title": "Spec — Authentication (passkey-primary, email-anchored)"
+        },
+        {
+          "file": "docs/superpowers/plans/2026-06-22-mode-b-core-ingress-plan.md",
+          "title": "Plan — Mode B core ingress",
+          "desc": "Bite-sized TDD plan for Slice 6 Mode B Plan 1: import into the Light Table. Adds a second ingress to the existing Light Table — pick photos (Photos + Files), recognise them against the importer's active context exactly as the camera does, seal them fail-closed into the encrypted pocket, review on the same Light Table, develop behind a bulk gate. Mode B is NOT a new pipeline: a ModeBImporter resolves context via BackendRosterProvider, gates on the outcome (block-with-reason vs obscure-everyone), then runs each image through the existing CaptureProcessor → obscure → putUndecided → appendPersisted. New code is a pure presence gate, a recognition seam, the importer, the pickers, and the empty-state affordance; everything downstream is reused. Seven tasks, unit-tested on the iPhone 17 Pro simulator. Provenance is Plan 2; the share extension is Plan 3."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-06-23-unified-photo-provenance-plan.md",
+          "title": "Plan — Unified photo provenance",
+          "desc": "Bite-sized TDD plan for Mode B Plan 2: identity-free EXIF+XMP provenance stamp on every developed photo + an on-demand report."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-06-23-premises-management-ui-plan.md",
+          "title": "Plan — Premises management UI",
+          "desc": "Bite-sized TDD plan for Slice 5: the address-search + polygon-draw premises editor (permanent + event), UI-only on the existing RPCs."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-05-28-recognition-spike.md",
+          "title": "Plan — Recognition spike",
+          "desc": "Implementation plan for Slice 1."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-05-29-review-screen.md",
+          "title": "Plan — Review screen",
+          "desc": "Implementation plan for the review screen (Slice 1.5, step B)."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-06-04-bench-feedback-collaboration.md",
+          "title": "Plan — Bench feedback & collaboration",
+          "desc": "Implementation plan for the bench feedback tool."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-06-08-encrypted-pocket-store-foundation.md",
+          "title": "Plan — Encrypted pocket store (foundation)",
+          "desc": "Test-first build plan for the headless encrypted pocket store (ADR-0006): device-bound Keychain key, AES-GCM blobs, the encrypted journal, crypto-shred, the idempotent switch-off commit, and launch reconciliation. Foundation for the Light Table (#153); no UI."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-06-09-light-table-static-surface.md",
+          "title": "Plan — Light Table (slice 1, static surface)",
+          "desc": "Build plan for the visible Light Table slice 1 (#153): a TDD core (LightTableSession + two store methods) and a device-QA'd SwiftUI surface (negative-trim plate, frosted backdrop, 2-axis gestures, light-switch persistence, Develop-to-Photos, shred undo window). Static; motion + polish are slices 2-3."
+        },
+        {
+          "file": "docs/research/2026-06-11-wwdc26-beta-test-plan.md",
+          "title": "WWDC26 beta test plan",
+          "desc": "Turns the WWDC26 research verdicts into six testable workstreams across the iOS 27 beta cycle (June-September 2026): camera launch APIs, Core AI next-embedder prototype, tap-to-segment, Flow B disk-posture audit, Liquid Glass, and the child-safety APIs. Phased, with exit criteria and decision points."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-06-19-clicks-backend-foundation.md",
+          "title": "Plan — Clicks backend foundation (slice 1, plan 1 of 4)",
+          "desc": "Implementation plan for the Clicks read foundation + durable invite: one additive migration (0016) adding list_my_clicks + peek_invite reads and a durable, revocable, redemption-tracked invite table (create_invite/join_click rewritten to use it; revoke_invite). join_click mints active membership. Bite-sized, verified via the Supabase MCP on the staging branch. First of four plans for the see/create/invite slice."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-06-19-clicks-ios-browse.md",
+          "title": "Plan — Clicks iOS browse (slice 1, plan 2 of 4)",
+          "desc": "Implementation plan for the iOS Clicks list / create-a-Click (family/school/peer, mint-with-default) / Click detail (inline rename, type, member count) screens, built on Plan 1's list_my_clicks read. New Clicks/ feature folder + ApiClient wrappers + a unit-testable model; replaces the #71 'coming soon' chip. Member list with names deferred (account-identity gap); recognition unchanged. Second of four plans."
+        },
+        {
+          "file": "docs/superpowers/plans/2026-06-19-clicks-invite-join.md",
+          "title": "Plan — Clicks invite & join (slice 1, plan 3 of 4)",
+          "desc": "Implementation plan for invite generation + the two-link myclick://join?code= deep-link + the join screen: an InviteLinks helper (build/parse/share), a JoinView + JoinViewModel (peek -> preview -> join, signed-in-gated), the onOpenURL join branch, and the Click-detail Invite section (createInvite -> ShareLink -> revoke). Membership only; per-child opt-in + crypto wrap + approval are Plan 4. Unit + rig verified. Third of four plans."
+        },
+        {
+          "file": "docs/superpowers/specs/2026-06-28-universal-link-invite-design.md",
+          "title": "Spec — one-link Click invites (universal link)",
+          "desc": "Replaces the two-link invite (an install link + a custom-scheme myclick://join link that silently fails when the app is not installed) with a single universal link https://myclick.camera/join?code=… that the OS routes to the app if installed and to the website if not. Extends the existing apple-app-site-association (passkeys) with an applinks block, adds applinks:myclick.camera to the Associated Domains entitlement, generalises InviteLinks.context(from:) to parse both the https link and the legacy myclick:// link (back-compat), adds the onContinueUserActivity universal-link handler, and adds a static /join web page that previews the invite from the link's own server-blind name params (no server call) and sends a not-yet-installed recipient to a public TestFlight build. Server-blindness and what-we-store are unchanged. The true zero-tap path (install carries the code straight into the Click) is an App Clip, deferred to App Store launch because its seamless web-link experience needs the App Store; fingerprinting SDKs and clipboard bridges are rejected as tracking/privacy-hostile. Locked decisions: TestFlight install target now; universal link now, App Clip at launch. Supersedes the deep-link half of the 2026-06-19 invite plan."
+        }
+      ]
+    },
+    {
+      "title": "Process & archive",
+      "blurb": "Working process and deprecated documents.",
+      "items": [
+        {
+          "file": "docs/wave-status/README.md",
+          "title": "Bug status board",
+          "desc": "Centralized open-items tracker for all sessions — source of truth is docs/wave-status/wave-status.json on main; viewer.html renders open items in the browser panel (history kept in JSON, filtered from default view). Iteration budget 3 out of 3 before escalating investigation.",
+          "badge": "live"
+        },
+        {
+          "file": "docs/publish-to-mirror.md",
+          "title": "Publishing to the mirror",
+          "desc": "How code flows from the private working repo to the public mirror (ADR-0003)."
+        },
+        {
+          "file": "docs/engineering/git-pr-integration-workflow.md",
+          "title": "Git and PR workflow (two tiers)",
+          "desc": "How feature branches stack into integ/* umbrellas and land on staging — draft vs ready, CI gates, device test checklist, and the commands we use.",
+          "badge": "live"
+        },
+        {
+          "file": "docs/CHECKPOINT_2026-06-08-light-table-pocket.md",
+          "title": "Checkpoint — Light Table pocket built",
+          "desc": "Autonomous overnight session record (2026-06-08): the Light Table's encrypted pocket taken from spec to built, tested foundation (ADR-0006, plan, PR #170, 27/27 tests). Decision log, honest limitations, and what's next."
+        },
+        {
+          "file": "docs/HANDOVER_2026-06-17_recognition-bench-mirror.md",
+          "title": "Handover — recognition-bench deep-dive + front-camera mirror bug; CI saga resolved (2026-06-17)",
+          "desc": "Fresh-session handover (2026-06-17, recognition-quality deep-dive): the bench was rebuilt on the directed-capture roster and a multi-layer CI breakage was resolved (PR #275 — dormant-camera-under-XCTest + serialized run + a deterministic drainMain sentinel; and PR #273 — pose-score + eyesAligned alignment-quality telemetry; staging green, CI serialized pending #280). Findings: lauren is the only weak enrollee, and per-capture quality does NOT predict recognition — set COHESION does (lauren bare 0.26 / New look 0.51 / cross 0.26; Carl 0.66, Cat 0.48); the cohesive New look lifted her; 'Member 0B8E' is a duplicate enrolment of Carl; 36% of bench faces fall back to the unaligned crop on group/distant shots (#274); and the front camera mirrors enrolment frames (#287) though the matcher tolerates the flip. Sets the next-session queue: #287 (mirror preview only, store/embed true) -> #274 (crop fallback) -> #282 (enrolment quality gate: cohesion + alignment) -> #280 (re-enable parallel CI)."
+        },
+        {
+          "file": "docs/HANDOVER_2026-06-17_floating-pill-wave.md",
+          "title": "Handover — floating-tool-pill wave merged to staging (2026-06-17)",
+          "desc": "Fresh-session handover (2026-06-17): the merged-toolbar + tool-card + Light Table loupe/strip overhaul (the AH1-AH34 feedback wave, builds ~461-498) is merged to staging via PR #278 (a build off staging stamps ~509), device-confirmed through build 498. What landed: the status HUD and tool pill fused into one free-floating bar (per-surface + per-orientation memory); fixed floating People/Clicks/Settings nav chips below the pill so it can't get trapped under chrome; a single-source ToggleSpec tool card; and a Light Table loupe/strip that now renders names + markers on both surfaces (FaceRecord gains a persisted id + name), tap-locates strip placement, clears identity on blur, and makes the strip interactive without zooming (tap-to-identify/place in place, double-tap to zoom). Open feel items: AH26 (#276 loupe in-place shred — must be drag-progress-driven, failed 3x) and AH28 (#277 handle-haptic on touch-down without the tap-starving zero-distance gesture). Blockers/debt: the sim is unrunnable (#272 sidecar keychain -34018 on eager viewfinder mount), the CI gate is flaky (restored enrolment/imaging tests fail intermittently with createImageAtIndex -62), and AH25/AH27's persisted FaceRecord id+name need a one-line PROTOCOL/data-model note at staging->main. Suite green (735 tests), all strip/loupe face actions run the same fail-closed re-obscure path.",
+          "badge": "live"
+        },
+        {
+          "file": "docs/HANDOVER_2026-06-15_burst-and-open-work.md",
+          "title": "Handover — burst overhaul merged; open issues + QA debt (2026-06-15)",
+          "desc": "Fresh-session handover (2026-06-15): the rapid-fire burst overhaul is merged to staging (PR #257) — the memory leak fixed (real cause: an id mismatch in ReviewQueue.resolve, NOT cpuBackedCopy), ADR-0008 per-item metadata sidecars, and 4 capture perf optimisations (~0.38s/save, ~711MB peak, device-verified; was 2.1GB -> Jetsam). Carries the whole Light Table wave. Lists the open issues this touched (#220/#255/#256 -> to-test, #247 resolved by sidecars, #166 NOT fixed) and the QA debt to pick up: the pill + viewfinder LANDSCAPE device tests, the burst on an iPhone-12 floor device, and the enrolment test-debt (EnrolmentModelTests CI-quarantined, the recognition bench, the device-only test plan). Plus the cpuBackedCopy-removal call and reusable tooling notes (xctrace, the homegrown memory probes)."
+        },
+        {
+          "file": "docs/HANDOFF_2026-06-09_light-table-strip-mechanics.md",
+          "title": "Handoff — Light Table strip mechanics (build 355)",
+          "desc": "Fresh-session handoff (2026-06-09): the Light Table is on build 355 (PR #195, pushed), mid-feedback-loop on the locked 'the film opens/closes for every entry and exit' model — keep closes the strip, cut shreds the WHOLE negative, take-back opens a gap to insert. Also: hand-driven gestures (the .highPriorityGesture pan fix), film-strip redesign, shutter async-serial fix, reopen fix, device-only layout fixes. Working agreement, deploy recipe, the simulator's hard limits, constraints, follow-ups, gotchas.",
+          "badge": "live"
+        },
+        {
+          "file": "docs/HANDOFF_2026-06-09_light-table-clothesline.md",
+          "title": "Handoff — Light Table clothesline",
+          "desc": "Fresh-session handoff (2026-06-09): the Light Table on build 329 — the next session's first task was the darkroom-clothesline redesign. Superseded by the build-355 strip-mechanics handoff.",
+          "badge": "deprecated"
+        },
+        {
+          "file": "docs/autonomous-build-log-2026-06-09.md",
+          "title": "Autonomous build log — enrolment slices",
+          "desc": "Autonomous overnight run (2026-06-09): building the consolidated enrolment spec slice by slice. Standing decisions, per-slice decision logs, the dials I picked, verification, and the status board. Everything as PRs for review — nothing auto-merged.",
+          "badge": "live"
+        },
+        {
+          "file": "docs/HANDOVER.md",
+          "title": "Original handover",
+          "desc": "The first session handover. Superseded by the founding brief.",
+          "badge": "deprecated"
+        },
+        {
+          "file": "docs/HANDOFF_2026-06-11_light-table-feel-waves.md",
+          "title": "Handoff 2026-06-11 — Light Table feel waves",
+          "desc": "Session handoff: builds 355 to 369 in one day — laser-curtain cut, splice-where-you-are, persistent strip order, the fly-in post-mortems, wave-4 harvest instructions, and Carl's numbered test list."
+        },
+        {
+          "file": "docs/HANDOFF_2026-06-11_enrolment-wave.md",
+          "title": "Handoff 2026-06-11 — Enrolment wave",
+          "desc": "Fresh-session handoff for Enrolment: the consolidated spec, the five built slices + feedback batch 1 (all on staging), every tunable dial awaiting device/bench validation, the feedback-stack working agreement with Carl, what is NOT built (b2 preview blur, Mode B lightroom), and the build/verify gotchas."
+        },
+        {
+          "file": "docs/HANDOFF_2026-06-14_burst-fix-and-tool-pill.md",
+          "title": "Handover brief — burst fix + tool pill (2026-06-14)",
+          "desc": "Fresh-session handoff (2026-06-14): two features built, suite-green (769 tests), both device-test-pending. The rapid-fire-with-a-face Jetsam crash fixed (build 444 — three stacked accumulators, the dominant one a GPU/IOSurface-backed obscured render now copied to heap), plus the floating tool pill (shred / manual obscure / develop / markers across viewfinder + Light Table strip + loupe) and two viewfinder fixes. Bundled on feat/floating-tool-pill @ 4ce3fd0; the A/B memory bench and landscape geometry are the unverified parts. Branch/worktree map and device-test checklist.",
+          "badge": "live"
+        },
+        {
+          "file": "docs/handovers/2026-06-22-slice-6-mode-b-kickoff.md",
+          "title": "Slice 6 — Mode B (school import) kickoff handover (2026-06-22)",
+          "desc": "Fresh-session starting point for Slice 6. The Clicks social foundation (Slices 2-4 + UX wave) is LIVE in production, privacy-gated. What Mode B is (import a batch, pick a Click, obscure non-matches, export; original never retained), what to reuse (recognition/obscure pipeline + E2EE roster decrypt) vs new (batch import, explicit Click-context picker, review-by-grid, export + audit log, school asymmetric ACL), the design surface to brainstorm, the rails (code->staging/docs->main, ask-before-coding, protocol-spec-first, device-truth, privacy gate before prod), and the first move (brainstorm -> writing-plans -> build).",
+          "badge": "live"
+        },
+        {
+          "file": "docs/handovers/2026-06-24-test-session-handover.md",
+          "title": "Handover — test session (validate the 2026-06-23/24 wave)",
+          "desc": "Deploy the dev app, build the device test list (this wave's deliverables + the To-test board items), then stack feedback."
+        },
+        {
+          "file": "docs/handovers/2026-06-24-round2-test-handover.md",
+          "title": "Round-2 device-test handover — build 796 (2026-06-24)",
+          "desc": "Fresh-session resume point: drive out the remaining round-2 test verdicts on build 796 (items 2 account-page email identity, 8 tools icon, 12 add-place-to-current-location, 18 circle->Click copy), then build the round-2 fix stack in a background wave, redeploy, and re-verify. Carries the full 19-item 2026-06-24 device-feedback wave (PR #432/#433 + the card-glass fix #435 that reuses FrostedViewfinderBackdrop). Lists what PASSED, what is stacked as issues (3 name-dash, 13 map layers, 14 delete-swipe, 15/#427 event window, 16 polygon handles dont track zoom [critical], 17 viewfinder still rotates landscape, #362 notifications), the agreed fixes for each, the two open decisions for Carl (premises-editor cluster hotfix vs round-close, #427 event-window authoring), and the rails (code->staging CI-gated / docs->main, agent-worktree-isolation, device-truth, white-on-red badges as the one monochrome exception)."
+        },
+        {
+          "file": "docs/handovers/2026-06-26-session-handover.md",
+          "title": "Session handover — reinstall durability + streaming peer-nav (2026-06-26)",
+          "desc": "Stack-mode session. Nothing merged (staging untouched at da32f87). #472 (cross-Click opt-in name) FIXED + confirmed on a clean baseline (recoverOwnedContentKey now vault-first). #473 fully re-scoped + decided but NOT built: a full uninstall+reinstall loses the owner's enrolment, but KEYS SURVIVE (recognition + recognised-list names rebuild from the server) -- so the 'identity-key-lost' framing is dropped; the loss is the local roster (names) + the device-only crop sidecars. Decision: server-store names+embeddings+E2EE crops, crops sealed under the person's CONTENT KEY (re-keyed off the device-bound Enclave key), local roster/sidecars become caches; iCloud dropped; ships ADR-0007 + 'what we store' + protocol updates; protocol-spec-first. Streaming camera<->Stream edge-handle peer-nav BUILT (CameraStreamShell, per streaming-doc 15.1) but unmerged; edge-live refinement coded (build killed); the Light Table Publish half NOT built. Held stack: streaming edge-live, Light Table Publish, inline-button middle-align, notification-count clearing, grey-text standard. Round 1+8 + #472 ready+unmerged. Device has the diagnostic build on a fresh clean account; staging DB was truncated clean. CRITICAL workflow: 'good to merge'/'looks good' are FEEDBACK not go signals -- never merge/build/deploy without an explicit imperative (memory feedback_stack_mode_no_execute_without_explicit_go)."
+        },
+        {
+          "file": "docs/handovers/2026-06-29-timeline-spine-pr518-handover.md",
+          "title": "Handover — Timeline Spine (ADR-0022 / #508 / PR #518): device feel-test + merge (2026-06-29)",
+          "desc": "For the session that picks up the Timeline Spine — the ~46pt left-edge vertical scrubber on the Stream that is at once a true scrollbar (drag the thumb, the feed scrolls) and a ViewTime attention heatmap (black-to-blue glow from on-device-only, server-invisible behavioural data). All four slices are built on PR #518 (feat/timeline-spine -> staging, @ c88d79db, 1666/1666 tests green, CI-pending, UNMERGED): Slice A scroll-wire, Slice B ViewTime sampler (on-screen + app-active + unlocked gates, area-share split), Slice C viewTime field on the on-device display-cache record, Slice D black-to-blue heatmap. Design locked in ADR-0022 (founder-approved; flip to ACCEPTED), tracked by #508; privacy invariants confirmed (no sync, never in EXIF/XMP, no PROTOCOL.md change). What remains: a slice-by-slice on-device feel-test (Slice A first), the merge to staging, dialing the section-7 visual tunables (ramp gamma 0.7, the black-to-blue stops, the 6% grabbable-thumb floor), the data-model.md viewTime note on main, and the ADR ACCEPTED flip. The feel is the whole point and is device-only."
+        },
+        {
+          "file": "docs/handovers/2026-06-30-stream-feature-wave-and-feedback-stack-handover.md",
+          "title": "Handover — Stream feature wave (build 1034) + the next feedback stack (2026-06-30)",
+          "desc": "For the session that picks up next: six Stream features were built in parallel branches, integrated into integ/stream-feature-wave, sim-green (1829 tests) and adversarially reviewed (0 must-fix), and shipped to Carl's phone as build 1034 (.dev) — the zoom rebuild (every photo renders at every zoom via an eager non-lazy bucket grid + the stale-view BucketScrollID fix + the two-viewport hard handle cap + bucket-colour-by-hottest) plus the pinch-starvation fix, rung-scaled 76->48pt thumbnails, a CoreMotion flat-pause ViewTime gate, Heart Slice A (favourite Bool? in the encrypted sidecar, dark-red ViewTime fill, a shared 30s keepThreshold dial, a heart filter), a Matrix glyph-rain backdrop, and Focus mode (double-tap or pinch-past-Feed entry, browse-vs-pan). The heatmap is the tuner-locked red absolute model. A Focus gate (lift-and-re-pinch detent + heavy haptic) is coded on feat/focus-gate, owed into the next build. Carl then stacked a fresh feedback round, all design-LOCKED but unbuilt: (1) heart 100% pump animation, (2) day token on sub-day bucket labels, (3) zoom as ONE continuous photo-size ramp where Feed is just the 1-up end and the grouping coarsens as photos shrink (subsumes the shrink item), (4) Peek mode (tap -> feed-size over a frosted grid, swipe-flip, exclusive ViewTime, tap-out back; double-tap or pinch -> Focus), (5) a Select-mode toggle on the action toolbar (tap multi-selects for download, with a save-to-Apple-Photos confirm on the irreversible batch develop), plus tweaks (double the backdrop brightness; a standard out-the-top/in-the-bottom focus-browse slide) and a bug (the heart's level shifts in Focus mode). FIRST ACTION next session: bundle the gate + the whole stack into one build, install it, and hand Carl a fresh test list (carry forward the un-ticked 1034 items). Keep builds focused — the overnight mega-build stalled silently."
+        },
+        {
+          "file": "docs/handovers/2026-07-01-overnight-merge-wave-handover.md",
+          "title": "Handover — Overnight merge wave (2026-07-01)",
+          "desc": "An autonomous overnight session finished the Stream grid rebuild wave and prepared two more merges, all aimed at staging (never main, never prod). A — Stream grid rebuild: MERGED to staging (PR #546, CI green ~3min): the UICollectionView engine fed by our own E2EE supply, continuous zoom + gap clustering, 2-up crop-relax, column re-pack (build 1061, accepted), matrix backdrop (peek dark glyphs / full-screen light glyphs), re-hosted timeline spine + ViewTime heatmap, and the dev flag flipped DEFAULT-ON (legacy eager grid kept as a one-toggle fallback); 1954 tests pass; ADR-0031 + data-model + Library already on main; owed = device build 1062 to feel the matrix backdrop + re-hosted spine (sim-only so far); the 2-across masonry-crossing blend is backlog #545. B — Feedback wave: staged and HELD as DRAFT PR #547 (rebased zero-conflict onto staging, 1964 tests pass, pushed origin/merge/feedback-wave 45c19007) because its three staging migrations (0058 request/approve — sensitive-but-grandfathers, 0059 recognised counts, 0060 covering index) could NOT be applied overnight — the Supabase MCP was down all night and the CLI can only safely see prod, so merging code ahead of its DB would break the My Clicks hub + photographer-request RPCs; TO FINISH: apply 0058->0059->0060 to STAGING gjwsgizrruxhviuffhqj ONLY (never prod wmfunnzchykqkkeuqmev), run get_advisors, mark #547 ready, CI, merge, close slice PRs #533-542. C — Landscape camera fix: staged and HELD (rebased onto staging, two conflicts resolved by keeping staging's restructured pill components AND re-applying Model B — all glyphRotation/.rotationEffect removed from chrome, grep confirms only 2 historical comments remain; build succeeds, 1962/1962 tests pass incl. every orientation suite; pushed origin/merge/landscape-fix 81c9b73f; NOT merged, no PR) for DEVICE VERIFICATION of the two device-truth flips — shutter edge side + selfie preview up/down — via Settings > Developer > Camera orientation diagnosis > Cycle preview orientation; if B merges before C, C needs a re-rebase (shared files MyClickApp, LightTableView, FloatingToolPill, ToolCard, RingNavShell, ViewfinderModel, ViewfinderView). Guardrails held: nothing merged to main/prod, no migrations applied, no installs to Carl's phone. staging->main promotion (with the privacy review for the photographer-gating migration 0058) remains a separate deliberate step.",
+          "badge": "live"
+        },
+        {
+          "file": "docs/handovers/2026-07-01-device-feedback-build-handover.md",
+          "title": "Handover — Device-feedback build wave (2026-07-01)",
+          "desc": "Fresh-session build handover for the 2026-07-01 device-feedback wave — first action is to trigger the .dev build with F5/F6/F7/F8/F9/F10/F11/F12/F14/F15/F16/F18/F19 + C (landscape) on one integration branch, install to iPhone CHM, and hand back a numbered test list; per-fix file:line implementation details, branch strategy, and what Carl still owes (F17 A/B/C, W9).",
+          "badge": "live"
+        },
+        {
+          "file": "docs/handovers/2026-07-01-light-table-layout-wave-handover.md",
+          "title": "Handover - Light Table layout wave + device-feedback build (2026-07-01)",
+          "desc": "Session handover: the F5-F19 device-feedback build (1102), the #557 Release build-blocker, the locked Light Table layout spec, and the layout shipped to device as build 1104."
+        },
+        {
+          "file": "docs/handovers/2026-07-02-light-table-streaming-destinations-handover.md",
+          "title": "Handover — Light Table streaming destinations (2026-07-02)",
+          "desc": "Carl locked 2026-07-02: STREAMS panel shows all current non-family Clicks with streaming_enabled=true (not frozen contributingClickIDs); human picks destination; zero-face publish is red-advisory only; unpinned rows sort by coverage; Hub Matrix-rain on streaming-on rows; provenance stays audit-only. ADR-0033 + data-model update; device test checklist and affected files."
+        }
+      ]
+    }
+  ]
+}
