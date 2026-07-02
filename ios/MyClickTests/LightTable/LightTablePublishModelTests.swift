@@ -82,7 +82,7 @@ final class LightTablePublishModelTests: XCTestCase {
         XCTAssertEqual(m.subjectIDs(of: frame, in: streaming), [person])
     }
 
-    func test_validBands_ordersRestByCoverageDescending() async {
+    func test_validBands_greenCandidatesFollowStreamingListOrder() async {
         let low = UUID(), high = UUID()
         let pLow = UUID(), pHigh = UUID()
         let m = model(streamingClickIDs: [low, high],
@@ -93,8 +93,10 @@ final class LightTablePublishModelTests: XCTestCase {
         m.setCurrentFrame(frame)
         await awaitDistributeCache(m, clicks: [low, high])
 
+        // ADR-0028: unpinned streams with faces float up as green candidates in streaming list order
+        // (coverage sort applies only to the unpinned zero-face remainder).
         let clickBands = m.validBands(for: frame).filter { !$0.isMyPhotos }
-        XCTAssertEqual(clickBands.map(\.id), [high, low])
+        XCTAssertEqual(clickBands.map(\.id), [low, high])
     }
 
     func test_isZeroClick_hidesFamilyStreamingOnly() {
