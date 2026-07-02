@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>myClick — wave status</title>
+  <style>
+    :root {
+      --bg: #0f1114;
+      --surface: #1a1d23;
+      --border: #2a3038;
+      --text: #e8eaed;
+      --muted: #9aa3ad;
+      --accent: #6b9bd1;
+      --ok: #5cb87a;
+      --warn: #e6a23c;
+      --bad: #e07070;
+      --blocked: #a78bfa;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px 20px 32px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 8px 16px;
+      margin-bottom: 16px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 {
+      margin: 0;
+      font-size: 18px;
+      font-weight: 600;
+    }
+    .meta {
+      color: var(--muted);
+      font-size: 13px;
+    }
+    .meta strong { color: var(--text); font-weight: 500; }
+    .toolbar {
+      margin-left: auto;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    button {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    button:hover { border-color: var(--accent); }
+    .legend {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 12px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--surface);
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      background: #14171c;
+      font-weight: 600;
+    }
+    tr:last-child td { border-bottom: none; }
+    tr:hover td { background: rgba(255,255,255,0.02); }
+    .id { font-weight: 600; white-space: nowrap; }
+    .status-pill {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+    }
+    .status-fail { background: rgba(224,112,112,0.15); color: var(--bad); }
+    .status-partial-pass { background: rgba(230,162,60,0.15); color: var(--warn); }
+    .status-awaiting-verify { background: rgba(107,155,209,0.15); color: var(--accent); }
+    .status-blocked { background: rgba(167,139,250,0.15); color: var(--blocked); }
+    .status-in-progress { background: rgba(107,155,209,0.15); color: var(--accent); }
+    .status-pass { background: rgba(92,184,122,0.12); color: var(--ok); }
+    .status-dropped { background: rgba(154,163,173,0.12); color: var(--muted); }
+    .status-superseded { background: rgba(154,163,173,0.12); color: var(--muted); }
+    .history-section { margin-top: 24px; }
+    .history-section h2 {
+      font-size: 13px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      margin: 0 0 8px;
+      font-weight: 600;
+    }
+    .history-table { opacity: 0.85; }
+    .toolbar label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+    .toolbar input { accent-color: var(--accent); }
+    .detail { color: var(--muted); font-size: 12px; margin-top: 4px; }
+    .note { color: var(--muted); font-size: 12px; font-style: italic; }
+    .iter {
+      font-variant-numeric: tabular-nums;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .iter-ok { color: var(--ok); }
+    .iter-warn { color: var(--warn); }
+    .iter-over { color: var(--bad); }
+    .input-yes { color: var(--warn); font-weight: 600; }
+    .input-no { color: var(--muted); }
+    .empty { padding: 24px; text-align: center; color: var(--muted); }
+    .error {
+      background: rgba(224,112,112,0.1);
+      border: 1px solid var(--bad);
+      color: var(--bad);
+      padding: 12px 16px;
+      border-radius: 8px;
+      margin-bottom: 16px;
+      font-size: 13px;
+    }
+    code { font-size: 12px; background: #14171c; padding: 2px 6px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1 id="title">Wave status</h1>
+    <div class="meta" id="meta"></div>
+    <div class="toolbar">
+      <label><input type="checkbox" id="show-history"> Show history (<span id="history-count">0</span> closed)</label>
+      <button type="button" id="refresh">Refresh</button>
+    </div>
+  </header>
+  <p class="legend">Default view: <strong>open items only</strong>. Closed items stay in JSON — toggle history to see them. Iteration: <strong>0 out of 3</strong> when first logged; +1 each debug pass. At <strong>3 out of 3</strong> or above — escalate investigation.</p>
+  <div id="error" class="error" hidden></div>
+  <div id="table-wrap"></div>
+  <script>
+    const JSON_PATH = './wave-status.json';
+
+    function statusClass(status) {
+      const map = {
+        fail: 'status-fail',
+        'partial-pass': 'status-partial-pass',
+        'awaiting-verify': 'status-awaiting-verify',
+        blocked: 'status-blocked',
+        'in-progress': 'status-in-progress',
+        pass: 'status-pass',
+        dropped: 'status-dropped',
+        superseded: 'status-superseded',
+        deferred: 'status-dropped'
+      };
+      return map[status] || 'status-awaiting-verify';
+    }
+
+    function statusLabel(status) {
+      const map = {
+        fail: 'Fail',
+        'partial-pass': 'Partial pass',
+        'awaiting-verify': 'Awaiting verify',
+        blocked: 'Blocked',
+        'in-progress': 'In progress',
+        pass: 'Pass',
+        dropped: 'Dropped',
+        superseded: 'Superseded',
+        deferred: 'Deferred'
+      };
+      return map[status] || status;
+    }
+
+    function iterClass(iteration, max) {
+      if (iteration >= max) return 'iter-over';
+      if (iteration >= max - 1) return 'iter-warn';
+      return 'iter-ok';
+    }
+
+    function formatIter(iteration, max) {
+      return `${iteration} out of ${max}`;
+    }
+
+    let lastData = null;
+
+    function rowHtml(item, max, opts = {}) {
+      const { showNumber = true, showInput = true, showClosed = false } = opts;
+      const iter = item.iteration ?? 0;
+      const ic = iterClass(iter, max);
+      const input = item.inputNeeded
+        ? '<span class="input-yes">Yes</span>'
+        : '<span class="input-no">No</span>';
+      const note = item.note ? `<div class="note">${escapeHtml(item.note)}</div>` : '';
+      const closed = showClosed && item.closedAt
+        ? `<div class="detail">Closed ${escapeHtml(new Date(item.closedAt).toLocaleDateString())}${item.closedAs ? ' · ' + escapeHtml(item.closedAs) : ''}</div>`
+        : '';
+      const wave = item.waveId ? `<div class="detail">${escapeHtml(item.waveId)}</div>` : '';
+      return `<tr>
+          <td>${showNumber ? (item.number ?? '') : ''}</td>
+          <td class="id">${escapeHtml(item.id)}</td>
+          <td>${escapeHtml(item.issue)}${wave}${note}</td>
+          <td>
+            <span class="status-pill ${statusClass(item.status)}">${statusLabel(item.status)}</span>
+            ${item.statusDetail ? `<div class="detail">${escapeHtml(item.statusDetail)}</div>` : ''}
+            ${closed}
+          </td>
+          <td class="iter ${ic}">${formatIter(iter, max)}</td>
+          <td>${showInput ? input : '—'}</td>
+        </tr>`;
+    }
+
+    function renderTable(items, max, opts) {
+      if (items.length === 0) return '';
+      const rows = items.map(i => rowHtml(i, max, opts)).join('');
+      const tableClass = opts.history ? 'history-table' : '';
+      return `<table class="${tableClass}">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>ID</th>
+              <th>Issue</th>
+              <th>Status</th>
+              <th>Iteration</th>
+              <th>${opts.history ? 'Closed' : 'Input needed'}</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    }
+
+    function render(data) {
+      lastData = data;
+      const max = data.meta.maxIterations ?? 3;
+      const title = data.meta.activeWaveTitle || data.meta.waveTitle || 'Bug status board';
+      document.getElementById('title').textContent = title;
+      const updated = data.meta.updatedAt ? new Date(data.meta.updatedAt).toLocaleString() : '—';
+      document.getElementById('meta').innerHTML = [
+        data.meta.build ? `Build <strong>${data.meta.build}</strong>` : null,
+        data.meta.branch ? `Branch <strong>${data.meta.branch}</strong>` : null,
+        `Updated <strong>${updated}</strong>`
+      ].filter(Boolean).join(' · ');
+
+      const all = data.items || [];
+      const open = all.filter(i => i.open !== false).sort((a, b) => (a.number ?? 999) - (b.number ?? 999));
+      const closed = all.filter(i => i.open === false).sort((a, b) => {
+        const ta = a.closedAt ? Date.parse(a.closedAt) : 0;
+        const tb = b.closedAt ? Date.parse(b.closedAt) : 0;
+        return tb - ta;
+      });
+
+      document.getElementById('history-count').textContent = String(closed.length);
+
+      let html = '';
+      if (open.length === 0) {
+        html += '<div class="empty">No open items.</div>';
+      } else {
+        html += renderTable(open, max, { showNumber: true, showInput: true });
+      }
+
+      const showHistory = document.getElementById('show-history').checked;
+      if (showHistory && closed.length > 0) {
+        html += `<div class="history-section"><h2>History (${closed.length} closed — kept in JSON, hidden by default)</h2>`;
+        html += renderTable(closed, max, { showNumber: false, showInput: false, showClosed: true, history: true });
+        html += '</div>';
+      }
+
+      document.getElementById('table-wrap').innerHTML = html;
+    }
+
+    function escapeHtml(s) {
+      return String(s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function showError(msg) {
+      const el = document.getElementById('error');
+      el.hidden = false;
+      el.innerHTML = msg;
+    }
+
+    function hideError() {
+      document.getElementById('error').hidden = true;
+    }
+
+    async function load() {
+      hideError();
+      try {
+        const res = await fetch(`${JSON_PATH}?t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        render(data);
+      } catch (e) {
+        showError(
+          `Could not load <code>wave-status.json</code>. ` +
+          `Serve this folder: <code>python3 -m http.server 8791</code> from <code>docs/wave-status</code>, ` +
+          `then open <code>http://127.0.0.1:8791/viewer.html</code>. (${escapeHtml(e.message)})`
+        );
+        document.getElementById('table-wrap').innerHTML = '';
+      }
+    }
+
+    document.getElementById('refresh').addEventListener('click', load);
+    document.getElementById('show-history').addEventListener('change', () => {
+      if (lastData) render(lastData);
+    });
+    load();
+    setInterval(load, 5000);
+  </script>
+</body>
+</html>

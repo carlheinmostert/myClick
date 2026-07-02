@@ -1,0 +1,15 @@
+---
+description: Bug status board — all sessions, JSON on main, browser panel only
+alwaysApply: true
+---
+
+# Bug status board (all sessions)
+
+Applies to **every** myClick working session — device feedback, handovers, debug, feature work.
+
+1. **Source of truth (main branch):** `docs/wave-status/wave-status.json` on `main`. Update on every status change or Carl table feedback. Commit doc changes direct-to-main.
+2. **Display:** Open `docs/wave-status/viewer.html` in the Cursor browser panel (`python3 -m http.server 8791 --directory docs/wave-status` → http://127.0.0.1:8791/viewer.html). **Never paste the open-items table inline in chat** — say "status board updated; see browser panel".
+3. **History — never delete:** When an item closes (Pass / Superseded / Dropped / Deferred), set `"open": false`, `"closedAs"`, and `"closedAt"`. Keep the full record in JSON. The viewer hides closed items by default; Carl can toggle **Show history** to see them.
+4. **Handover docs:** Still update `docs/handovers/…` on `main` for narrative detail alongside JSON updates.
+5. **Iteration:** Starts at `0` when first logged. +1 each debug pass. Display `N out of 3`. At **3 out of 3 or above**, escalate before more shallow fix attempts.
+6. **New waves / sessions:** Set `meta.activeWaveId` and `meta.activeWaveTitle`. Tag each item with `waveId`. Open items from any wave with `"open": true` appear in the default view (filter by active wave optional in viewer).

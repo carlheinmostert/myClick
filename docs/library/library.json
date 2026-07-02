@@ -561,6 +561,12 @@
       "blurb": "Working process and deprecated documents.",
       "items": [
         {
+          "file": "docs/wave-status/README.md",
+          "title": "Bug status board",
+          "desc": "Centralized open-items tracker for all sessions — source of truth is docs/wave-status/wave-status.json on main; viewer.html renders open items in the browser panel (history kept in JSON, filtered from default view). Iteration budget 3 out of 3 before escalating investigation.",
+          "badge": "live"
+        },
+        {
           "file": "docs/publish-to-mirror.md",
           "title": "Publishing to the mirror",
           "desc": "How code flows from the private working repo to the public mirror (ADR-0003)."
