@@ -33,6 +33,8 @@ struct PublishBandRack: View {
     /// passes the session's thumbnail for the frame; a nil return falls back to a neutral placeholder.
     let thumbnail: (UUID) -> CGImage?
 
+    @State private var failureDragOffset: CGFloat = 0
+
     /// The header's share of the band — the STREAMS label + caption, pinned to the TOP. The remaining
     /// `1 - headerShare` is the unified panel (lanes + wrap chips over matrix rain).
     private static let headerShare: CGFloat = 0.16
@@ -112,6 +114,23 @@ struct PublishBandRack: View {
         // `Color.primary` on the chips) resolves to its LIGHT-on-dark variant regardless of the device's
         // light/dark setting — belt-and-suspenders for F18 so nothing washes out in light mode.
         .environment(\.colorScheme, .dark)
+        .overlay {
+            if let failure = model.presentedFailure {
+                PublishFailureSheet(detail: failure,
+                                    dragOffset: $failureDragOffset,
+                                    onRetry: {
+                                        if let frame = frameLookup(failure.frameID) {
+                                            model.retryPresentedFailure(frame: frame)
+                                        } else {
+                                            model.dismissFailure()
+                                            model.flash("That photo isn't on the Light Table anymore.")
+                                        }
+                                    },
+                                    onDismiss: { model.dismissFailure() })
+                .zIndex(1000)
+            }
+        }
+        .onChange(of: model.presentedFailure?.glyphID) { _, _ in failureDragOffset = 0 }
     }
 }
 
@@ -173,7 +192,6 @@ private struct UnifiedStreamsPanel: View {
                     ForEach(sortedActiveLanes, id: \.self) { laneIndex in
                         StreamLaneRow(model: model,
                                       laneIndex: laneIndex,
-                                      frameLookup: frameLookup,
                                       thumbnail: thumbnail)
                             .frame(height: PublishMetrics.laneHeight)
                     }
@@ -233,10 +251,7 @@ private struct UnifiedStreamsPanel: View {
 private struct StreamLaneRow: View {
     @ObservedObject var model: LightTablePublishModel
     let laneIndex: Int
-    let frameLookup: (UUID) -> LightTableFrame?
     let thumbnail: (UUID) -> CGImage?
-
-    @State private var dragOffset: CGFloat = 0
 
     private var laneGlyphs: [(band: UUID, glyph: LightTableFlowingGlyph)] {
         model.flowing.flatMap { band, glyphs -> [(UUID, LightTableFlowingGlyph)] in
@@ -284,22 +299,6 @@ private struct StreamLaneRow: View {
         }
         .overlay(Rectangle().fill(StreamingTheme.Palette.hairline2).frame(height: 1), alignment: .bottom)
         .accessibilityIdentifier("lt-stream-lane-\(laneIndex + 1)")
-        .overlay {
-            if let failure = model.presentedFailure,
-               laneGlyphs.contains(where: { $0.glyph.id == failure.glyphID }) {
-                PublishFailureSheet(detail: failure,
-                                    dragOffset: $dragOffset,
-                                    onRetry: {
-                                        if let frame = frameLookup(failure.frameID) {
-                                            model.retryPresentedFailure(frame: frame)
-                                        } else {
-                                            model.dismissFailure()
-                                            model.flash("That photo isn't on the Light Table anymore.")
-                                        }
-                                    },
-                                    onDismiss: { model.dismissFailure() })
-            }
-        }
     }
 
     private func laneLanding(for band: UUID, size: CGSize) -> CGPoint {
