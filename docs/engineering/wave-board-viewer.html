@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>myClick — integration wave board</title>
+  <style>
+    :root {
+      --bg: #0f1114;
+      --surface: #1a1d23;
+      --border: #2a3038;
+      --text: #e8eaed;
+      --muted: #9aa3ad;
+      --wave: #1e293b;
+      --wave-meta: #334155;
+      --ok: #5cb87a;
+      --warn: #e6a23c;
+      --bad: #e07070;
+      --pending: #9aa3ad;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 16px 20px 32px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 8px 16px;
+      margin-bottom: 16px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { margin: 0; font-size: 18px; font-weight: 600; }
+    .meta { color: var(--muted); font-size: 13px; width: 100%; }
+    .toolbar { margin-left: auto; display: flex; gap: 8px; }
+    button {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    button:hover { border-color: #6b9bd1; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--surface);
+      border-radius: 8px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      margin-bottom: 24px;
+    }
+    th, td {
+      text-align: left;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      background: #14171c;
+      font-weight: 600;
+    }
+    tr.wave-header td {
+      background: var(--wave);
+      color: #f8fafc;
+      font-weight: 600;
+      font-size: 15px;
+      padding: 12px 14px;
+      border-bottom: none;
+    }
+    tr.wave-meta td {
+      background: var(--wave-meta);
+      color: #e2e8f0;
+      font-size: 13px;
+      padding: 8px 14px;
+    }
+    tr.backlog td {
+      background: #14171c;
+      color: var(--muted);
+      font-size: 12px;
+      font-style: italic;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      background: rgba(255,255,255,0.06);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    a { color: #6b9bd1; }
+    .status-Pending { color: var(--pending); }
+    .status-Pass { color: var(--ok); font-weight: 600; }
+    .status-Fail { color: var(--bad); font-weight: 600; }
+    .status-Blocked { color: var(--warn); font-weight: 600; }
+    .status-Deferred { color: var(--muted); }
+    .error {
+      background: #3d1f1f;
+      border: 1px solid var(--bad);
+      padding: 12px 14px;
+      border-radius: 8px;
+      margin-bottom: 16px;
+    }
+    .history h2 { font-size: 14px; color: var(--muted); margin: 24px 0 8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Integration wave board</h1>
+    <div class="meta" id="meta">Loading…</div>
+    <div class="toolbar">
+      <button type="button" id="refresh">Refresh</button>
+    </div>
+  </header>
+  <div id="error" class="error" hidden></div>
+  <div id="board"></div>
+  <div id="history" class="history"></div>
+  <script>
+    const JSON_PATH = 'integration-wave-board.json';
+    const COLS = 7;
+
+    function esc(s) {
+      if (s == null || s === '') return '';
+      return String(s)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function prLink(n) {
+      if (!n) return '—';
+      return `<a href="https://github.com/carlheinmostert/myClick/pull/${n}">#${n}</a>`;
+    }
+
+    function renderWave(w) {
+      const branch = w.integrationBranch || '';
+      const metaParts = [
+        w.tip ? `tip <code>${esc(w.tip)}</code>` : null,
+        w.stagingBase ? `staging base <code>${esc(w.stagingBase)}</code>` : null,
+        w.waveStatus ? `<em>${esc(w.waveStatus)}</em>` : null,
+        w.deviceBuild ? `device build <strong>${esc(w.deviceBuild)}</strong>` : 'device build <em>(not set)</em>',
+        w.tier2PR ? `Tier-2 PR <a href="https://github.com/carlheinmostert/myClick/pull/${w.tier2PR}">#${w.tier2PR}</a>` : 'Tier-2 PR <em>(not opened)</em>',
+        branch ? `install <code>${esc(branch)}</code>` : null
+      ].filter(Boolean).join(' · ');
+
+      const backlog = (w.backlog && w.backlog.length)
+        ? w.backlog.map(b => `${esc(b.branch || '')}${b.pr ? ' #' + b.pr : ''}`).join(', ')
+        : 'none';
+
+      let rows = (w.rows || []).map(r => {
+        const fb = r.featureBranch ? `<code>${esc(r.featureBranch)}</code>` : '<em>(whole stack)</em>';
+        const st = r.status || 'Pending';
+        return `<tr>
+          <td>${esc(r.label)}</td>
+          <td>${fb}</td>
+          <td>${prLink(r.pr)}</td>
+          <td>${esc(r.intoInteg || '—')}</td>
+          <td>${esc(r.test)}</td>
+          <td class="status-${esc(st)}">${esc(st)}</td>
+          <td>${esc(r.notes)}</td>
+        </tr>`;
+      }).join('');
+
+      return `<table>
+        <tbody>
+          <tr class="wave-header"><td colspan="${COLS}">Wave: ${esc(branch)}</td></tr>
+          <tr class="wave-meta"><td colspan="${COLS}">${metaParts}</td></tr>
+          <tr>
+            <th>Label</th>
+            <th>Feature branch</th>
+            <th>Tier-1 PR</th>
+            <th>Into integ</th>
+            <th>Test</th>
+            <th>Status</th>
+            <th>Notes</th>
+          </tr>
+          ${rows}
+          <tr class="backlog"><td colspan="${COLS}"><em>Backlog Tier-1 → this integ:</em> ${backlog}</td></tr>
+        </tbody>
+      </table>`;
+    }
+
+    function renderHistory(items) {
+      if (!items || !items.length) return '';
+      const rows = items.map(h => `<tr>
+        <td>${esc(h.integrationBranch)}</td>
+        <td>${h.tier2PR ? prLink(h.tier2PR) : '—'}</td>
+        <td>${esc(h.closed || '')}</td>
+        <td>${esc(h.outcome || '')}</td>
+      </tr>`).join('');
+      return `<div class="history"><h2>History</h2>
+        <table><thead><tr>
+          <th>Integration branch</th><th>Tier-2 PR</th><th>Closed</th><th>Outcome</th>
+        </tr></thead><tbody>${rows}</tbody></table></div>`;
+    }
+
+    function render(data) {
+      document.getElementById('meta').textContent = data.meta.updatedAt
+        ? `Updated ${data.meta.updatedAt} · source: integration-wave-board.json`
+        : 'integration-wave-board.json';
+      document.getElementById('board').innerHTML = (data.waves || []).map(renderWave).join('');
+      document.getElementById('history').innerHTML = renderHistory(data.history);
+    }
+
+    async function load() {
+      document.getElementById('error').hidden = true;
+      try {
+        const res = await fetch(`${JSON_PATH}?t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        render(await res.json());
+      } catch (e) {
+        document.getElementById('error').hidden = false;
+        document.getElementById('error').innerHTML =
+          `Could not load <code>integration-wave-board.json</code>. ` +
+          `From repo root: <code>python3 -m http.server 8792 --directory docs/engineering</code> ` +
+          `then open <code>http://127.0.0.1:8792/wave-board-viewer.html</code>. (${esc(e.message)})`;
+        document.getElementById('board').innerHTML = '';
+      }
+    }
+
+    document.getElementById('refresh').addEventListener('click', load);
+    load();
+    setInterval(load, 5000);
+  </script>
+</body>
+</html>

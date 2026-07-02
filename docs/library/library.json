@@ -574,7 +574,7 @@
         {
           "file": "docs/engineering/integration-wave-board.md",
           "title": "Integration wave board",
-          "desc": "Living stack + device-test tracker for the active integ/* wave — Tier-1 PRs, test rows (Pending/Pass/Fail), Tier-2 landing. Ask: show/update the wave board.",
+          "desc": "Living stack + device-test tracker — source of truth is integration-wave-board.json; open wave-board-viewer.html in the browser panel (port 8792). Ask: show/update the wave board.",
           "badge": "live"
         },
         {

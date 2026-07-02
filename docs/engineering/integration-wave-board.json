@@ -1,0 +1,76 @@
+{
+  "meta": {
+    "updatedAt": "2026-07-02",
+    "viewer": "docs/engineering/wave-board-viewer.html",
+    "jsonPath": "docs/engineering/integration-wave-board.json"
+  },
+  "waves": [
+    {
+      "id": "light-table-wave-july",
+      "integrationBranch": "integ/light-table-wave-july",
+      "tip": "132083fb",
+      "stagingBase": "3644fc43",
+      "waveStatus": "On device test",
+      "deviceBuild": null,
+      "tier2PR": null,
+      "backlog": [],
+      "rows": [
+        {
+          "label": "A",
+          "featureBranch": "feat/light-table-layout-ratios",
+          "pr": 572,
+          "intoInteg": "Merged",
+          "test": "A1 — Light Table five-band layout portrait + landscape",
+          "status": "Pending",
+          "notes": ""
+        },
+        {
+          "label": "A",
+          "featureBranch": "feat/light-table-layout-ratios",
+          "pr": 572,
+          "intoInteg": "Merged",
+          "test": "A2 — Peanut handles full width on all surfaces",
+          "status": "Pending",
+          "notes": "F14"
+        },
+        {
+          "label": "A",
+          "featureBranch": "feat/light-table-layout-ratios",
+          "pr": 572,
+          "intoInteg": "Merged",
+          "test": "A3 — LT-3 publish picker; F6 Places Done",
+          "status": "Pending",
+          "notes": ""
+        },
+        {
+          "label": "B",
+          "featureBranch": "feat/light-table-streaming-destinations",
+          "pr": 573,
+          "intoInteg": "Merged",
+          "test": "B1 — Matrix rain on streaming Clicks rows",
+          "status": "Pending",
+          "notes": ""
+        },
+        {
+          "label": "B",
+          "featureBranch": "feat/light-table-streaming-destinations",
+          "pr": 573,
+          "intoInteg": "Merged",
+          "test": "B2 — Publish bands match streaming Clicks",
+          "status": "Pending",
+          "notes": ""
+        },
+        {
+          "label": "S",
+          "featureBranch": null,
+          "pr": null,
+          "intoInteg": null,
+          "test": "S1 — Launches; no crash on Camera / Stream / Light Table",
+          "status": "Pending",
+          "notes": "smoke"
+        }
+      ]
+    }
+  ],
+  "history": []
+}
