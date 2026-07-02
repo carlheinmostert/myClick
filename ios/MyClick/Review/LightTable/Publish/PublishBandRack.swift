@@ -1,24 +1,12 @@
 import SwiftUI
 
-// MARK: - PublishBandRack — ADR-0028 Light Table publish: ONE streaming line + a scrollable stream selection
+// MARK: - PublishBandRack — ADR-0028 Light Table publish: unified streams panel
 //
-// REBUILT for ADR-0028 (feedback #18 + the publish model). The old surface was a stack of per-stream LANES —
-// one animated Matrix-rain lane per contributing Click + an Apple Photos lane, each carrying its own upload
-// glyph. The ADR replaces that with two pieces docked along the bottom of the REAL Light Table:
-//
-//   1. ONE consolidated, always-live STREAMING LINE (`StreamingLine`). A single full-width line carries the
-//      upload animation for EVERY in-flight publish. When a photo publishes to N armed streams, N uploads
-//      sweep across that ONE line, each on its OWN (staggered) timer — because real cloud uploads finish at
-//      different moments, the motion tells that truth rather than pretending they finish together. The line is
-//      always live (it is the surface where in-flight uploads are visible), not a thing that appears only on a
-//      publish. It is also the teleport LANDING — the publish drain pours from the strip photo down into this
-//      one line, where each destination glyph reconstitutes, spread along the line so N arrivals don't overlap.
-//
-//   2. A compact, horizontally-scrollable STREAM SELECTION (`StreamSelection`). One chip per the current
-//      photo's valid destination streams (its contributing Clicks + Apple Photos). Two ORTHOGONAL controls per
-//      chip: PIN (position/visibility — a pinned chip holds its slot; unpinned chips reorder by faces-in-this-
-//      photo and overflow off the scroll) and ARM (the separate publish toggle — the monochrome switch). Apple
-//      Photos is pinned by default through the SAME pin mechanism, and is unpinnable.
+// ONE unified streams panel (Carl, build D3): matrix rain sits BEHIND the whole pad; up to three reusable
+// stream lanes stack at the TOP (round-robin 1→2→3→1, each holding 1–2 in-flight photos); Click chips wrap
+// BELOW and are pushed down while lanes are active — lanes never draw over chips. When a lane empties it
+// collapses and chips rewrap to full width. Drag-to-publish does NOT reflow during the drag; on publish start
+// the photo allocates a top lane and pushes the chip block down, same as a streaming flick.
 //
 // FUNCTIONAL COLOUR (INV-2, approved). The two sanctioned functional colours ride ONLY on the per-chip coverage
 // count: GREEN when this photo has faces for that Click, RED when a chip is armed but this photo has zero faces
@@ -39,15 +27,14 @@ struct PublishBandRack: View {
     /// Resolves a frame id when retrying a failed delivery (the photo may not be centred).
     let frameLookup: (UUID) -> LightTableFrame?
     /// The height of the STREAMS UI band this rack fills (spec: light-table-layout-spec.md — ~38% of the glass).
-    /// The rack splits it into a top HEADER (`headerShare`) plus two EQUAL halves below (streams animation / Click
-    /// polls). The host gives it explicitly so the rack sizes to its band, not to its content.
+    /// The rack splits it into a top HEADER (`headerShare`) plus the unified panel below (lanes + wrap chips).
     let bandHeight: CGFloat
     /// Resolves a frame id to a small thumbnail for the sweeping glyph (the real obscured pixels). The host
     /// passes the session's thumbnail for the frame; a nil return falls back to a neutral placeholder.
     let thumbnail: (UUID) -> CGImage?
 
     /// The header's share of the band — the STREAMS label + caption, pinned to the TOP. The remaining
-    /// `1 - headerShare` splits into two equal halves (animation / polls).
+    /// `1 - headerShare` is the unified panel (lanes + wrap chips over matrix rain).
     private static let headerShare: CGFloat = 0.16
 
     init(model: LightTablePublishModel,
@@ -63,20 +50,14 @@ struct PublishBandRack: View {
     }
 
     var body: some View {
-        // The band splits into a top header + two equal halves. Guard against a pathologically short band
-        // (a zero/negative half just collapses that region rather than inverting the layout — fail visibly-empty).
         let headerH = max(0, bandHeight * Self.headerShare)
-        let halfH = max(0, (bandHeight - headerH) / 2)
+        let panelH = max(0, bandHeight - headerH)
         VStack(alignment: .leading, spacing: 0) {
-            // (0) THE HEADER — now the panel's FIRST row, pinned to the TOP of the band (spec: it used to sit at
-            // the bottom). F18: DARK-FROST rack, so the header + helper are palette ink (`ink` / `inkDim`) — on the
-            // dark ground black would vanish. A LOCAL header, not the shared `SectionLabel` (which hardcodes faint
-            // grey + is used by the StreamingUI demo, left untouched).
             HStack {
                 Text("STREAMS").font(StreamingTheme.Fonts.label()).tracking(1)
                     .foregroundStyle(StreamingTheme.Palette.ink)
                 Spacer()
-                Text("toggle to arm · pin to hold · flick photo down to publish")
+                Text("Tap to go live · pin to hold · flick photo down to publish")
                     .font(StreamingTheme.Fonts.caption(10))
                     .foregroundStyle(StreamingTheme.Palette.inkDim)
                     .lineLimit(1).minimumScaleFactor(0.8)
@@ -85,45 +66,35 @@ struct PublishBandRack: View {
             .frame(height: headerH, alignment: .center)
             .accessibilityIdentifier("lt-publish-band-header")
 
-            // (1) THE STREAMS ANIMATION — its own equal half. The ONE always-live streaming line (Matrix
-            // waterfall + any in-flight upload sweeps). SPEC: it must be PRESENT even when idle (the ambient rain
-            // now runs quietly with nothing armed, brighter when a stream is armed), so this half is never blank.
-            // Stays OUTSIDE any scroll so its teleport-landing geometry (`TeleportGeometryKey`) is measured against
-            // a stable, unscrolled position — the drain must always pour into the same point.
-            StreamingLine(model: model, frameLookup: frameLookup, thumbnail: thumbnail)
-                .frame(height: halfH)
-                .clipped()
-                .accessibilityIdentifier("lt-publish-animation-half")
-
-            // (2) THE CLICK POLLS — the other equal half: pinned Click / Apple Photos destination toggles (spec:
-            // light-table-layout-spec.md — 50% of the space below the header). Chips wrap ROW-MAJOR: they fill
-            // left-to-right, then wrap to a new row; additional rows scroll VERTICALLY within this half (the
-            // band-height contract is preserved — the rack still pins to `bandHeight`, the half stays `halfH`).
-            // Two or three destinations should fit on a single row without scrolling on a normal phone width.
             let noClickNoteH: CGFloat = model.isZeroClick(frame) ? 30 : 0
-            VStack(alignment: .leading, spacing: 0) {
-                // Fail-closed: a solo / Normal-Mode shot is un-publishable to a Click by construction. Apple
-                // Photos still stands as the one pinned destination, so the selection is not entirely empty —
-                // but we surface the honest note that no Click can receive this photo.
-                if model.isZeroClick(frame) {
-                    HStack(spacing: 8) {
-                        Text("No Click to publish into")
-                            .font(StreamingTheme.Fonts.caption(12)).italic()
-                            .foregroundStyle(StreamingTheme.Palette.inkDim)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, 12).frame(height: noClickNoteH)
-                    .accessibilityIdentifier("lt-publish-band-noclick")
-                }
+            ZStack(alignment: .topLeading) {
+                // Matrix rain behind the whole unified panel — always present, brighter when any stream is live.
+                UnifiedMatrixBackdrop(anyArmed: !model.armedClicks.isEmpty)
 
-                StreamSelection(model: model, frame: frame, availableHeight: halfH - noClickNoteH)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                VStack(alignment: .leading, spacing: 0) {
+                    if model.isZeroClick(frame) {
+                        HStack(spacing: 8) {
+                            Text("No Click to publish into")
+                                .font(StreamingTheme.Fonts.caption(12)).italic()
+                                .foregroundStyle(StreamingTheme.Palette.inkDim)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 12).frame(height: noClickNoteH)
+                        .accessibilityIdentifier("lt-publish-band-noclick")
+                    }
+
+                    UnifiedStreamsPanel(model: model,
+                                        frame: frame,
+                                        frameLookup: frameLookup,
+                                        thumbnail: thumbnail,
+                                        availableHeight: panelH - noClickNoteH)
+                        .frame(height: panelH - noClickNoteH, alignment: .top)
+                }
             }
-            .frame(height: halfH, alignment: .top)
-            .accessibilityIdentifier("lt-publish-polls-half")
+            .frame(height: panelH, alignment: .top)
+            .clipped()
+            .accessibilityIdentifier("lt-publish-unified-panel")
         }
-        // Pin the rack to EXACTLY `bandHeight` — header + two equal halves sum to that value; anything else lets
-        // the animation half grow at the polls' expense (the unequal-halves bug Carl saw on build 1104).
         .frame(maxWidth: .infinity, minHeight: bandHeight, maxHeight: bandHeight, alignment: .top)
         // F18: the streaming section is DARK FROST — a near-opaque near-black ground (`Palette.bg`) with only
         // the TOP corners rounded (the threshold edge into the room) and the top hairline kept as that edge —
@@ -147,81 +118,142 @@ struct PublishBandRack: View {
 // MARK: - PublishMetrics — the ADR-0028 line + selection layout
 
 private enum PublishMetrics {
-    // The streaming line no longer has a fixed height — it FILLS the animation half of the Streams band (spec:
-    // light-table-layout-spec.md), sizing to the parent-provided `halfH` via its GeometryReader. The glyph track
-    // + Matrix rain adapt to the actual height, so there is no `lineHeight` constant any more.
+    /// One reusable stream lane row height (1–2 photos ride horizontally inside).
+    static let laneHeight: CGFloat = 38
+    static let laneSpacing: CGFloat = 4
     /// The sweeping glyph side (matches the teleport reconstitution glyph, 28).
     static let glyph: CGFloat = 28
     /// A selection chip's height + corner.
     static let chipHeight: CGFloat = 40
     static let chipCorner: CGFloat = 12
-    /// Horizontal inset for the line content + the scroll row.
+    /// Horizontal inset for lane content + the wrap grid.
     static let padH: CGFloat = 12
 }
 
-// MARK: - StreamingLine — the ONE always-live consolidated streaming line (ADR-0028 §2.2)
-//
-// A single full-width line that carries EVERY in-flight publish sweep. It flattens `model.flowing` across all
-// bands and draws each glyph riding the SAME line, each paced by its OWN real progress / timer — so N uploads
-// to N armed streams sweep across this one line on staggered clocks (real uploads finish at different moments).
-// An ambient Matrix rain runs whenever any stream is armed (the "it's live" cue). The line is also the teleport
-// LANDING: it reports its centre — spread along the line per armed target id — via `TeleportGeometryKey`, so
-// the publish drain pours from the strip down into THIS line and the destination glyph reconstitutes here.
-private struct StreamingLine: View {
+// MARK: - UnifiedMatrixBackdrop — ambient rain behind the whole unified panel
+
+private struct UnifiedMatrixBackdrop: View {
+    let anyArmed: Bool
+    private static let idleRainOpacity: Double = 0.28
+
+    var body: some View {
+        TimelineView(.animation) { timeline in
+            MatrixFlowView(now: timeline.date.timeIntervalSinceReferenceDate)
+                .opacity(anyArmed ? 1 : Self.idleRainOpacity)
+                .animation(.easeInOut(duration: 0.3), value: anyArmed)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - UnifiedStreamsPanel — lanes stack at top, wrap chips below (pushed down)
+
+private struct UnifiedStreamsPanel: View {
     @ObservedObject var model: LightTablePublishModel
+    let frame: LightTableFrame?
+    let frameLookup: (UUID) -> LightTableFrame?
+    let thumbnail: (UUID) -> CGImage?
+    let availableHeight: CGFloat
+
+    private var sortedActiveLanes: [Int] {
+        model.activeVisualLanes.sorted()
+    }
+
+    private var lanesBlockHeight: CGFloat {
+        guard !sortedActiveLanes.isEmpty else { return 0 }
+        return CGFloat(sortedActiveLanes.count) * PublishMetrics.laneHeight
+            + CGFloat(max(0, sortedActiveLanes.count - 1)) * PublishMetrics.laneSpacing
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !sortedActiveLanes.isEmpty {
+                VStack(spacing: PublishMetrics.laneSpacing) {
+                    ForEach(sortedActiveLanes, id: \.self) { laneIndex in
+                        StreamLaneRow(model: model,
+                                      laneIndex: laneIndex,
+                                      frameLookup: frameLookup,
+                                      thumbnail: thumbnail)
+                            .frame(height: PublishMetrics.laneHeight)
+                    }
+                }
+                .padding(.horizontal, PublishMetrics.padH)
+                .padding(.top, 6)
+                .padding(.bottom, 4)
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .animation(.easeInOut(duration: 0.22), value: sortedActiveLanes)
+            }
+
+            StreamSelection(model: model, frame: frame,
+                            availableHeight: max(0, availableHeight - lanesBlockHeight - 6))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+        .animation(.easeInOut(duration: 0.22), value: lanesBlockHeight)
+        // Teleport landing geometry: each armed/in-flight band maps to a point in its visual lane row.
+        .background {
+            GeometryReader { g in
+                let f = g.frame(in: .named(LightTableView.teleportSpace))
+                var middles: [UUID: CGPoint] = [:]
+                var targetBands = Set(model.teleport?.targetBandIDs ?? [])
+                for (band, glyphs) in model.flowing where !glyphs.isEmpty {
+                    targetBands.insert(band)
+                }
+                for band in targetBands {
+                    let lane = model.visualLane(for: band)
+                    guard sortedActiveLanes.contains(lane) else { continue }
+                    let slot = sortedActiveLanes.firstIndex(of: lane) ?? 0
+                    let p = landingPoint(for: band, laneSlot: slot, laneCount: sortedActiveLanes.count,
+                                         size: f.size)
+                    middles[band] = CGPoint(x: f.minX + p.x, y: f.minY + p.y)
+                }
+                return Color.clear.preference(key: TeleportGeometryKey.self,
+                                              value: TeleportGeometry(laneMiddles: middles))
+            }
+        }
+    }
+
+    private func landingPoint(for band: UUID, laneSlot: Int, laneCount: Int,
+                              size: CGSize) -> CGPoint {
+        let laneTop = CGFloat(laneSlot) * (PublishMetrics.laneHeight + PublishMetrics.laneSpacing) + 6
+        let y = laneTop + PublishMetrics.laneHeight / 2
+        let targets = model.flowing.keys.filter { model.visualLane(for: $0) == model.visualLane(for: band) }
+            .sorted { $0.uuidString < $1.uuidString }
+        let slot = targets.firstIndex(of: band) ?? 0
+        let count = max(1, targets.count)
+        let frac = count > 1 ? CGFloat(slot) / CGFloat(count - 1) : 0.5
+        let usable = max(0, size.width - PublishMetrics.padH * 2 - PublishMetrics.glyph)
+        let x = PublishMetrics.padH + PublishMetrics.glyph / 2 + frac * usable * 0.6
+        return CGPoint(x: x, y: y)
+    }
+}
+
+// MARK: - StreamLaneRow — one of up to three reusable lanes at the top of the unified panel
+
+private struct StreamLaneRow: View {
+    @ObservedObject var model: LightTablePublishModel
+    let laneIndex: Int
     let frameLookup: (UUID) -> LightTableFrame?
     let thumbnail: (UUID) -> CGImage?
 
     @State private var dragOffset: CGFloat = 0
 
-    /// The ambient Matrix rain's opacity when NO stream is armed (idle). Kept low so the always-on animation
-    /// reads as a quiet "the surface is live" texture, not a loud armed state; it lifts to full when armed.
-    private static let idleRainOpacity: Double = 0.28
-
-    /// All in-flight glyphs across every band, tagged with their band id (for retract routing) — the single
-    /// pool the one line draws. Order is deterministic-enough (dictionary iteration) for a first cut; the
-    /// horizontal spread keeps simultaneous arrivals from stacking.
-    private var allGlyphs: [(band: UUID, glyph: LightTableFlowingGlyph)] {
-        model.flowing.flatMap { band, glyphs in glyphs.map { (band, $0) } }
+    private var laneGlyphs: [(band: UUID, glyph: LightTableFlowingGlyph)] {
+        model.flowing.flatMap { band, glyphs -> [(UUID, LightTableFlowingGlyph)] in
+            guard model.visualLane(for: band) == laneIndex else { return [] }
+            return glyphs.map { (band, $0) }
+        }
     }
 
-    /// Is ANY stream armed? Drives the ambient "it's live" Matrix rain on the one line.
-    private var anyArmed: Bool { !model.armedClicks.isEmpty }
-
     var body: some View {
-        // ONE SHARED ANIMATION CLOCK (MED-2). Every animated piece on this line — the ambient Matrix rain, each
-        // in-flight RidingGlyph's beat timing + chase comet, and each ReconstitutingGlyph's teleport reveal —
-        // used to host its OWN `TimelineView(.animation)`. On a multi-arm publish that meant N independent
-        // per-frame drivers (N glyphs × their own clocks, plus the nested comet clocks), each waking the render
-        // loop every frame — the redraw cost multiplied by the number of armed streams. Now a SINGLE
-        // `TimelineView(.animation)` here owns the clock and pushes one `now` value down to all of them as a
-        // plain parameter, so the whole line redraws ONCE per frame regardless of how many uploads are in
-        // flight. The pieces are pure functions of `now` + their own model state, so the visuals are unchanged.
         TimelineView(.animation) { timeline in
             let now = timeline.date.timeIntervalSinceReferenceDate
             ZStack(alignment: .leading) {
-                // (1) The ambient Matrix rain edge to edge, BEHIND everything. SPEC: the streams animation must be
-                //     PRESENT even when idle, so this runs ALWAYS — quietly when nothing is armed, and brighter
-                //     (the "the streams are live" cue) once any stream is armed. Its own opacity carries the idle
-                //     vs armed difference; the animation half is therefore never blank.
-                MatrixFlowView(now: now)
-                    .opacity(anyArmed ? 1 : Self.idleRainOpacity)
-                    .animation(.easeInOut(duration: 0.3), value: anyArmed)
-                    .allowsHitTesting(false)
-
-                // (2) The sweeping glyphs — THE SINGLE RENDER SITE for every in-flight upload. Each glyph rides
-                //     the ONE line, spread along it by a stable per-glyph lane offset so N simultaneous uploads
-                //     sweep on parallel tracks (not stacked), each paced by its own real `progress` / phase.
-                //     While a glyph is still `teleporting`, it draws the bottom-up reconstitution at its spread
-                //     landing point, lock-synced to the drain off the SAME shared clock; it then rides normally
-                //     once the teleport ends.
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.white.opacity(0.025))
                 GeometryReader { ch in
-                    let glyphs = allGlyphs
-                    ForEach(glyphs, id: \.glyph.id) { item in
-                        // The landing/start point is keyed by the glyph's BAND id (its stable slot among the
-                        // armed targets), NOT the array index — so the channel that pours to a band and the glyph
-                        // that reconstitutes there always agree on the same point on the one line.
-                        let land = landingPoint(for: item.band, size: ch.size)
+                    ForEach(laneGlyphs, id: \.glyph.id) { item in
+                        let land = laneLanding(for: item.band, size: ch.size)
                         if item.glyph.teleporting, let teleport = model.teleport {
                             let p = min(max((now - teleport.startedAt) / teleport.duration, 0), 1)
                             ReconstitutingGlyph(image: thumbnail(item.glyph.frameID), reveal: CGFloat(p),
@@ -250,34 +282,11 @@ private struct StreamingLine: View {
                 }
             }
         }
-        // SPEC: the streaming line FILLS its half of the Streams band (`.frame(height: halfH)` on the parent) so
-        // the animation half is never a thin strip in dead space. It was formerly pinned to a fixed 46pt line —
-        // now the Matrix rain + glyph track size to the actual half via the GeometryReader above (glyph `laneY`
-        // + the passed `lineHeight` derive from `ch.size`, so sweeps ride the taller line correctly).
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // An armed line gets a very faint white tint (the "live" wash); idle line flat.
-        .background(anyArmed ? Color.white.opacity(0.025) : Color.clear)
-        // Report the teleport LANDING geometry: every armed target id maps to a point ON THIS LINE, spread
-        // along it per target so N arrivals reconstitute at distinct points rather than on top of one another.
-        // ADR-0028: the channel pours from the strip down into the ONE line; the drain no longer fans out to
-        // per-stream lane middles (there are none).
-        .background {
-            GeometryReader { g in
-                let f = g.frame(in: .named(LightTableView.teleportSpace))
-                var middles: [UUID: CGPoint] = [:]
-                for id in orderedArmedTargets {
-                    let p = landingPoint(for: id, size: f.size)
-                    middles[id] = CGPoint(x: f.minX + p.x, y: f.minY + p.y)
-                }
-                return Color.clear.preference(key: TeleportGeometryKey.self,
-                                              value: TeleportGeometry(laneMiddles: middles))
-            }
-        }
-        .clipped()
         .overlay(Rectangle().fill(StreamingTheme.Palette.hairline2).frame(height: 1), alignment: .bottom)
-        .accessibilityIdentifier("lt-streaming-line")
+        .accessibilityIdentifier("lt-stream-lane-\(laneIndex + 1)")
         .overlay {
-            if let failure = model.presentedFailure {
+            if let failure = model.presentedFailure,
+               laneGlyphs.contains(where: { $0.glyph.id == failure.glyphID }) {
                 PublishFailureSheet(detail: failure,
                                     dragOffset: $dragOffset,
                                     onRetry: {
@@ -293,33 +302,15 @@ private struct StreamingLine: View {
         }
     }
 
-    /// The armed destination ids in a stable order — the teleport targets the drain converges onto, spread along
-    /// the line (My Photos first if armed, then the armed Clicks in id order). The teleport reads
-    /// `laneMiddles[targetID]`, so reporting a point for every armed id covers whatever `flickPublish` targets.
-    /// This SAME order assigns each band its slot index in `landingPoint`, so the channel target and the glyph
-    /// reconstitution land on the same point.
-    private var orderedArmedTargets: [UUID] {
-        let myPhotos = model.armedClicks.contains(model.myPhotosID) ? [model.myPhotosID] : []
-        let clicks = model.armedClicks.filter { $0 != model.myPhotosID }.sorted { $0.uuidString < $1.uuidString }
-        return myPhotos + clicks
-    }
-
-    /// The landing/start point on the ONE line for a glyph belonging to `band`, keyed by the band's STABLE slot
-    /// among `orderedArmedTargets` (NOT an array index, so the channel and the glyph agree). Slots spread across
-    /// the left portion of the line (so each sweep still has rightward travel room) with a small vertical jitter
-    /// so simultaneous sweeps don't perfectly stack. A glyph whose band isn't armed (a still-departing one) falls
-    /// back to slot 0.
-    private func landingPoint(for band: UUID, size: CGSize) -> CGPoint {
-        let targets = orderedArmedTargets
-        let slot = targets.firstIndex(of: band) ?? 0
-        let count = max(1, targets.count)
-        let frac = count > 1 ? CGFloat(slot) / CGFloat(count - 1) : 0   // 0…1 across the armed slots
-        let usable = max(0, size.width - PublishMetrics.padH * 2 - PublishMetrics.glyph)
-        let x = PublishMetrics.padH + PublishMetrics.glyph / 2 + frac * (usable * 0.35)
-        let mid = size.height / 2
-        let spread: CGFloat = min(10, size.height * 0.18)
-        let y = mid + (frac - 0.5) * spread * 2
-        return CGPoint(x: x, y: y)
+    private func laneLanding(for band: UUID, size: CGSize) -> CGPoint {
+        let bandsInLane = model.flowing.keys.filter { model.visualLane(for: $0) == laneIndex }
+            .sorted { $0.uuidString < $1.uuidString }
+        let slot = bandsInLane.firstIndex(of: band) ?? 0
+        let count = max(1, bandsInLane.count)
+        let frac = count > 1 ? CGFloat(slot) / CGFloat(count - 1) : 0.15
+        let usable = max(0, size.width - PublishMetrics.glyph)
+        let x = PublishMetrics.glyph / 2 + frac * usable * 0.7
+        return CGPoint(x: x, y: size.height / 2)
     }
 }
 
@@ -341,9 +332,8 @@ private struct StreamSelection: View {
     /// The click-polls half height minus any no-Click note — chips wrap row-major and scroll vertically within it.
     let availableHeight: CGFloat
 
-    /// Minimum chip width for the adaptive grid — as many chips as fit (each >= this) pack per row, then wrap.
-    /// Two-to-three chips fit a normal phone width; further destinations wrap to new rows that scroll vertically.
-    private static let minChipWidth: CGFloat = 150
+    /// Minimum chip width for the adaptive grid — lower minimum so full Click names wrap naturally.
+    private static let minChipWidth: CGFloat = 110
     private static let rowSpacing: CGFloat = 6
     private static let padV: CGFloat = 6
 
@@ -400,11 +390,12 @@ private struct StreamSelection: View {
     }
 }
 
-// MARK: - StreamChip — one selection chip: a name + coverage, a PIN affordance, and an ARM switch
+// MARK: - StreamChip — one selection chip: a name + coverage, a PIN affordance, and a Live chip
 //
 // Compact, fixed-height. The PIN affordance (a small pin glyph, leading) toggles position/visibility; Apple
-// Photos shows it filled + inert (unpinnable). The ARM switch (trailing) is the separate publish toggle. An
-// armed chip gets a faint white wash; a pinned chip carries a brighter pin glyph.
+// Photos shows it filled + inert (unpinnable). The Live chip (trailing) is the publish toggle — shows "Live"
+// when on, "Tap to go live" when off. An armed chip gets a faint white wash; a pinned chip carries a brighter
+// pin glyph.
 private struct StreamChip: View {
     let band: LightTablePublishBand
     let coverage: Int
@@ -447,15 +438,16 @@ private struct StreamChip: View {
                 Text(laneName)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(labelColour)
-                    .lineLimit(1)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 if !band.isMyPhotos {
                     CoverageChip(count: coverage, colour: chipColour)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
 
-            // ARM switch (trailing) — the separate publish toggle.
-            MonochromeToggle(isOn: band.armed, disabled: armDisabled, onToggle: onArmToggle)
-                .accessibilityIdentifier("lt-publish-arm-\(laneName)")
+            LiveChip(isLive: band.armed, disabled: armDisabled, onToggle: onArmToggle)
+                .accessibilityIdentifier("lt-publish-live-\(laneName)")
         }
         .padding(.horizontal, 11)
         .frame(height: chipHeight)
@@ -485,36 +477,37 @@ private struct StreamChip: View {
     }
 }
 
-// MARK: - MonochromeToggle — the arm switch, rendered MONOCHROME (never iOS-green)
+// MARK: - LiveChip — the Live / go-live affordance (replaces the old "arm" switch)
 //
-// A standard iPhone switch shape (rounded track + sliding knob), but the ON track is near-white (the app's
-// `lit`), the OFF track is grey — keeping the surface monochrome. Bound to the chip's armed state.
-private struct MonochromeToggle: View {
-    let isOn: Bool
+// Off: muted "Tap to go live" hint. On: a compact **Live** badge. Monochrome — no iOS-green.
+
+private struct LiveChip: View {
+    let isLive: Bool
     var disabled: Bool = false
     let onToggle: () -> Void
 
-    private let trackW: CGFloat = 36
-    private let trackH: CGFloat = 21
-    private var knob: CGFloat { trackH - 4 }
-
     var body: some View {
-        ZStack(alignment: isOn ? .trailing : .leading) {
-            Capsule()
-                .fill(isOn ? StreamingTheme.Palette.lit : Color.white.opacity(0.18))
-                .frame(width: trackW, height: trackH)
-            Circle()
-                .fill(isOn ? Color.black.opacity(0.85) : Color.white.opacity(0.9))
-                .frame(width: knob, height: knob)
-                .padding(2)
-                .shadow(color: .black.opacity(0.35), radius: 1, x: 0, y: 0.5)
+        Group {
+            if isLive {
+                Text("Live")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(Color.black.opacity(0.88))
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill(StreamingTheme.Palette.lit))
+            } else {
+                Text("Tap to go live")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(StreamingTheme.Palette.inkDim)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
         }
-        .animation(.easeInOut(duration: 0.16), value: isOn)
         .contentShape(Rectangle())
         .onTapGesture { if !disabled { onToggle() } }
         .opacity(disabled ? 0.45 : 1)
-        .accessibilityLabel("Arm")
-        .accessibilityValue(isOn ? "on" : "off")
+        .accessibilityLabel(isLive ? "Live" : "Tap to go live")
+        .accessibilityAddTraits(isLive ? .isSelected : [])
     }
 }
 

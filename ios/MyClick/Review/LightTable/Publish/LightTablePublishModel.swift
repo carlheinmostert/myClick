@@ -221,6 +221,13 @@ final class LightTablePublishModel: ObservableObject {
     /// teleports in, so two flicks never fight over `teleport`.
     private var teleportTask: Task<Void, Never>?
 
+    /// Unified streams panel — up to three reusable visual lanes (round-robin 1→2→3→1). Each band with an
+    /// in-flight glyph maps to a lane index; lanes collapse when every glyph in them has departed.
+    static let visualLaneCount = 3
+    @Published private(set) var activeVisualLanes: Set<Int> = []
+    private var bandVisualLane: [UUID: Int] = [:]
+    private var roundRobinLane: Int = 0
+
     init(relay: StreamRelayApiClient,
          clickName: @escaping (UUID) -> String,
          isFamilyClick: @escaping (UUID) -> Bool = { _ in false },
@@ -249,14 +256,14 @@ final class LightTablePublishModel: ObservableObject {
     /// remaining unpinned streams sorted by coverage descending. PIN vs ARM are orthogonal: order follows pin;
     /// colour + publish target follow arm + faces (INV-2).
     func validBands(for frame: LightTableFrame?) -> [LightTablePublishBand] {
-        guard let frame else { return [myPhotosBand] }
         // Only streaming-on destinations appear — the roster snapshot already filters `streaming_enabled`.
-        // Non-streaming Clicks are hidden entirely (not shown disabled).
+        // Non-streaming Clicks are hidden entirely (not shown disabled). An empty light table (nil frame)
+        // still lists every streaming Click + My Photos — never Apple Photos alone.
         let destinations = streamingClickIDs.filter { !isFamilyClick($0) }
         func band(_ id: UUID) -> LightTablePublishBand {
             LightTablePublishBand(id: id, name: clickName(id), isMyPhotos: false,
                                   armed: armedClicks.contains(id),
-                                  hasFaces: coverage(of: frame, in: id) > 0,
+                                  hasFaces: frame.map { coverage(of: $0, in: id) > 0 } ?? false,
                                   pinned: pinnedClicks.contains(id),
                                   streamingEnabled: true)
         }
@@ -267,8 +274,13 @@ final class LightTablePublishModel: ObservableObject {
         // UNPINNED group: green candidates (faces present) float up, then the rest by coverage descending.
         let unpinned = clickBands.filter { !$0.pinned }
         let greenCandidates = unpinned.filter { $0.hasFaces }
-        let rest = unpinned.filter { !$0.hasFaces }
-            .sorted { coverage(of: frame, in: $0.id) > coverage(of: frame, in: $1.id) }
+        let rest: [LightTablePublishBand]
+        if let frame {
+            rest = unpinned.filter { !$0.hasFaces }
+                .sorted { coverage(of: frame, in: $0.id) > coverage(of: frame, in: $1.id) }
+        } else {
+            rest = unpinned.filter { !$0.hasFaces }
+        }
         return pinnedGroup + greenCandidates + rest
     }
 
@@ -423,6 +435,43 @@ final class LightTablePublishModel: ObservableObject {
     /// this to suppress the un-pin affordance on the Apple Photos chip (it shows pinned, with no toggle).
     func isPinUnchangeable(_ id: UUID) -> Bool { id == myPhotosID }
 
+    /// The visual lane (0…2) an in-flight band's glyphs ride in the unified streams panel.
+    func visualLane(for band: UUID) -> Int { bandVisualLane[band] ?? 0 }
+
+    /// Assign the next round-robin lane for `band` when a publish starts. Each lane holds at most two
+    /// in-flight photos; skips full lanes. Reuses the band's lane while it still has active glyphs.
+    private func assignVisualLane(for band: UUID) {
+        if bandVisualLane[band] != nil { return }
+        var laneCounts = Array(repeating: 0, count: Self.visualLaneCount)
+        for (b, glyphs) in flowing {
+            guard let lane = bandVisualLane[b] else { continue }
+            let active = glyphs.filter { $0.phase != .delivered && $0.phase != .failed }.count
+            laneCounts[lane] += active
+        }
+        var chosen = roundRobinLane
+        for _ in 0..<Self.visualLaneCount {
+            if laneCounts[chosen] < 2 { break }
+            chosen = (chosen + 1) % Self.visualLaneCount
+        }
+        bandVisualLane[band] = chosen
+        roundRobinLane = (chosen + 1) % Self.visualLaneCount
+        activeVisualLanes.insert(chosen)
+    }
+
+    /// Drop lane assignments once a band has no in-flight glyphs; collapse empty lanes.
+    private func refreshActiveVisualLanes() {
+        var lanesInUse = Set<Int>()
+        var stillMapped: [UUID: Int] = [:]
+        for (band, glyphs) in flowing {
+            let active = glyphs.contains { $0.phase != .delivered && $0.phase != .failed }
+            guard active, let lane = bandVisualLane[band] else { continue }
+            lanesInUse.insert(lane)
+            stillMapped[band] = lane
+        }
+        bandVisualLane = stillMapped
+        activeVisualLanes = lanesInUse
+    }
+
     // MARK: The downward flick — Publish to the CURRENT sticky armed set (no re-derive at flick time)
 
     /// Dispatch the current photo to every band that is BOTH sticky-armed AND a valid target for this photo.
@@ -554,6 +603,7 @@ final class LightTablePublishModel: ObservableObject {
         // TELEPORTING (build 898): same teleport entry as a stream lane — the photo drains + reconstitutes into
         // the lane middle over `teleportDuration`. Spawn `.sealing` so that the MOMENT the teleport reveals the
         // glyph it is in the PREP (chase) beat, not a static fill — the in-lane 1/3/1 schedule below then runs.
+        assignVisualLane(for: band)
         flowing[band, default: []].append(
             LightTableFlowingGlyph(id: glyphID, frameID: frame.id, phase: .sealing, teleporting: true))
 
@@ -624,6 +674,7 @@ final class LightTablePublishModel: ObservableObject {
         // `.uploading` (the determinate fill). This is why the seal is off the main actor — so this animates.
         // TELEPORTING (build 898): the teleport overlay draws the glyph reconstituting at the lane middle until
         // the teleport completes; the lane traveler render skips it until then. The seal runs underneath.
+        assignVisualLane(for: clickID)
         let glyph = LightTableFlowingGlyph(id: glyphID, frameID: frame.id, phase: .sealing, teleporting: true)
         flowing[clickID, default: []].append(glyph)
 
@@ -781,6 +832,8 @@ final class LightTablePublishModel: ObservableObject {
 
     private func depart(_ glyphID: UUID, in band: UUID) {
         flowing[band]?.removeAll { $0.id == glyphID }
+        if flowing[band]?.isEmpty == true { flowing[band] = nil }
+        refreshActiveVisualLanes()
     }
 
     // MARK: The fast Retract — grab a still-drifting (mid-upload) glyph back onto the table
@@ -804,13 +857,16 @@ final class LightTablePublishModel: ObservableObject {
             // detached seal and/or the URLSession upload) before the server commits, so nothing lands.
             live?.task?.cancel()                 // abort the in-flight publish — never reaches the server
             flowing[band]?.removeAll { $0.id == glyph.id }
+            refreshActiveVisualLanes()
             flash("Caught it — upload cancelled")
             Haptics.tap()
         case .failed:
             if presentedFailure?.glyphID == glyph.id { presentedFailure = nil }
             flowing[band]?.removeAll { $0.id == glyph.id }
+            refreshActiveVisualLanes()
         case .delivered:
             flowing[band]?.removeAll { $0.id == glyph.id }
+            refreshActiveVisualLanes()
             guard let blobID = live?.blobID ?? glyph.blobID else { return }
             let version = live?.version ?? glyph.version
             Task {
@@ -855,6 +911,7 @@ final class LightTablePublishModel: ObservableObject {
 
     private func retryStreamPublish(frame: LightTableFrame, into clickID: UUID) {
         let glyphID = UUID()
+        assignVisualLane(for: clickID)
         flowing[clickID, default: []].append(
             LightTableFlowingGlyph(id: glyphID, frameID: frame.id, phase: .sealing, teleporting: false))
 
@@ -892,6 +949,7 @@ final class LightTablePublishModel: ObservableObject {
     private func retryMyPhotosSave(frame: LightTableFrame) {
         let band = myPhotosID
         let glyphID = UUID()
+        assignVisualLane(for: band)
         flowing[band, default: []].append(
             LightTableFlowingGlyph(id: glyphID, frameID: frame.id, phase: .sealing, teleporting: false))
 
