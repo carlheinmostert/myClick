@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "b53401e1",
+      "tip": "58e3fbf8",
       "stagingBase": "554a232d",
       "waveStatus": "Merged to staging (rows A–D)",
       "deviceBuild": {
@@ -75,8 +75,8 @@
           "label": "C",
           "featureBranch": "feat/click-hub-redsign",
           "pr": 575,
-          "intoInteg": "In progress",
-          "notes": "Locked spec workshop 2026-07-02 — see Click Hub redesign doc on branch. Build 1148 from feat/click-hub-redsign @ 752a3553 (feature-branch install, not integ tip).",
+          "intoInteg": "Merged",
+          "notes": "Merged to integ 2026-07-02 (PR #575). C1–C13 passed on build 1148 from feat @ 752a3553; integ tip now 58e3fbf8 — rebuild for integ-based install.",
           "tests": [
             {
               "id": "C1",
@@ -145,7 +145,8 @@
               "status": "Pass"
             }
           ],
-          "onDeviceBuild": "Not merged"
+          "mergedAtSha": "58e3fbf8",
+          "onDeviceBuild": "Needs rebuild"
         },
         {
           "label": "D",
