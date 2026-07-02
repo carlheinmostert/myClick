@@ -512,6 +512,18 @@ final class StreamWave2Tests: XCTestCase {
         try await expect(false)
     }
 
+    /// Build 1177 — spine expanded must hide beans on the SAME tick as spine publish (no RunLoop.main defer).
+    func test_streamBeansHidden_spineExpandedIsSynchronous() {
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
+        XCTAssertFalse(vm.streamBeansHidden)
+        vm.publishTimelineSpineRingNavState(shows: true, expanded: true)
+        XCTAssertTrue(vm.streamBeansHidden)
+        XCTAssertTrue(vm.timelineSpineVisibleForRingNav)
+        XCTAssertTrue(vm.timelineSpineExpandedForRingNav)
+        vm.publishTimelineSpineRingNavState(shows: true, expanded: false)
+        XCTAssertFalse(vm.streamBeansHidden)
+    }
+
     // MARK: helpers
 
     private func waitFor(timeout: TimeInterval = 2,

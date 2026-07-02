@@ -24,7 +24,7 @@
 //   5. Single-tap photo (peek) -> hidden=1; pill should unmount.
 //   6. Double-tap photo (Focus) -> hidden=1, focus=1.
 //   7. If hidden=1 on badge while beans visible -> state machine OK, fix render path (UIHostingConfiguration).
-//   8. If hidden=0 while beans should hide -> state machine bug (publish/sync/peek desync).
+//   8. If hidden=0 while beans should hide -> state machine bug (publish/sync deferred one tick — fixed build 1178).
 
 import OSLog
 import SwiftUI

@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "0fe294c8",
+      "tip": "fdd63954",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -213,7 +213,7 @@
               "id": "E2",
               "text": "Thin default; left-edge tap expands to wide mode; beans hidden while expanded",
               "status": "Fail",
-              "notes": "Build 1175: PR #586 (@Published + grid reconfigure) still fail on device — pill + metadata capsules visible while spine expanded. Debug overlay in fix/stream-beans-debug-overlay (#587)."
+              "notes": "Build 1177: HUD confirmed state machine bug — spine=1/1 but hidden=0 (Combine deferred assign one tick). Fix fix/stream-beans-spine-sync (#588). Retest pending."
             },
             {
               "id": "E3",
@@ -255,13 +255,13 @@
               "id": "E9",
               "text": "Floating toolbar show-hidden toggle — hidden photos reappear dimmed; unhide from grid",
               "status": "Blocked",
-              "notes": "Build 1175: blocked — toolbar still visible in peek/Focus (same root cause as E2/E10). Debugging with on-device HUD (#587); no fix merge until badge confirms state vs render path."
+              "notes": "Build 1175: blocked on peek/Focus toolbar visibility (same bean-hide family as E2/E10). Unblock after #588 retest."
             },
             {
               "id": "E10",
               "text": "Spine + handles OFF in peek, Focus, and 1-up feed floor; ON in multi-photo grid only",
               "status": "Fail",
-              "notes": "Build 1175: beans still visible in peek/Focus (pill + metadata). Spine/handle OK. Debug overlay #587 in progress."
+              "notes": "Build 1177: same deferred-assign root cause as E2 (#588). Spine/handle OK; beans hide fix pending device retest."
             }
           ],
           "onDeviceBuild": "Not merged"
@@ -279,7 +279,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "On phone"
+          "onDeviceBuild": "Needs rebuild"
         }
       ]
     }
