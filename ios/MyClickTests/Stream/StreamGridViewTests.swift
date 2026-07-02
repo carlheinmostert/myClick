@@ -252,6 +252,48 @@ final class StreamGridViewTests: XCTestCase {
                        "a same-zone re-apply (a retract) reconfigures nothing — zone unchanged")
     }
 
+    /// THE STALE-BEANS FIX (device repro: HUD hidden=1 but metadata capsules still painted on grid photos).
+    /// `streamBeansHidden` flipping must reconfigure EVERY snapshot item and pass `beansHidden` as an EXPLICIT
+    /// stored value at config time — the same pattern as `isFeed`. A body that merely reads
+    /// `model.streamBeansHidden` reactively is byte-identical to the host across a hide/show flip, so
+    /// `reconfigureItems` alone (build 1173) left stale capsule overlays until scroll recycled the cell.
+    func test_beansHiddenFlip_reconfiguresAllCells_sameHiddenDoesNot() async throws {
+        let click = UUID()
+        let now = Date()
+        let a = entry(UUID(), click: click, at: now)
+        let b = entry(UUID(), click: click, at: now.addingTimeInterval(-50))
+        let c = entry(UUID(), click: click, at: now.addingTimeInterval(-100))
+        let model = await loadedModel([a, b, c])
+        model.setZoom(.feed)
+        let (coordinator, cv) = makeCoordinator(model)
+        coordinator.attach(collectionView: cv)
+
+        coordinator.rebuildSnapshot(animatingDifferences: false)
+        XCTAssertEqual(coordinator.currentItems().count, 3)
+        XCTAssertEqual(coordinator.lastBeansHiddenReconfiguredCount, 0,
+                       "the first build has no prior beans-hidden state to flip from")
+
+        // Spine expand -> streamBeansHidden true. The post-snapshot refresh path (driven from `updateUIView` on
+        // every `@Published` flip) must reconfigure every realised cell so capsules unmount.
+        model.publishTimelineSpineRingNavState(shows: true, expanded: true)
+        XCTAssertTrue(model.streamBeansHidden)
+        coordinator.refreshVisibleCellsIfBeansHiddenChanged()
+        XCTAssertEqual(coordinator.lastBeansHiddenReconfiguredCount, 3,
+                       "a hide flip reconfigures every snapshot item (so capsules unmount in place)")
+
+        // Collapse -> show again. A second flip reconfigures all items back.
+        model.publishTimelineSpineRingNavState(shows: true, expanded: false)
+        XCTAssertFalse(model.streamBeansHidden)
+        coordinator.refreshVisibleCellsIfBeansHiddenChanged()
+        XCTAssertEqual(coordinator.lastBeansHiddenReconfiguredCount, 3,
+                       "a show flip reconfigures every snapshot item back")
+
+        // Idempotent: calling refresh again at the SAME hidden state reconfigures NOTHING.
+        coordinator.refreshVisibleCellsIfBeansHiddenChanged()
+        XCTAssertEqual(coordinator.lastBeansHiddenReconfiguredCount, 3,
+                       "a same-hidden `update` tick is a no-op — hidden unchanged")
+    }
+
     // MARK: Tap routing — single tap = peek, double-tap = Focus, both gated on select mode
 
     /// The CORE routing contract (peek/Focus re-host): with SELECT OFF a single tap on a cell PEEKS that photo

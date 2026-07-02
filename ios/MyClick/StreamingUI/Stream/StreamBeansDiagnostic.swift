@@ -9,7 +9,8 @@
 //      streamContent AFTER peek overlay, BEFORE focus overlay. Gated: `if !model.streamBeansHidden`.
 //      Single instance; surface `.stream`; no ToolPillModel global bypass.
 //   2. Metadata capsules (per-photo bottom labels) — THREE code paths, all gated `if !model.streamBeansHidden`:
-//      a) StreamGridCellBody.photoMetadataBean (UICollectionView cells, default grid path)
+//      a) StreamGridCellBody.photoMetadataBean (UICollectionView cells, default grid path) — `beansHidden` is an
+//         EXPLICIT stored value at config time (same stale-shape pattern as `isFeed`; build 1179 render fix).
 //      b) BigPhotoRow.photoMetadataBean (legacy eager LazyVStack feed, flag OFF only)
 //      c) No feed-level capsule row; capsules are per-cell only.
 //   3. RingNavShell — reads timelineSpine*ForRingNav for peanut handle inset ONLY; does NOT render beans.
