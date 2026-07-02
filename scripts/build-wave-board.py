@@ -3,7 +3,8 @@
 
 Also refreshes git-derived fields and computes per-row device-build status:
   - wave.tip from the integration branch (when available locally/remotely)
-  - row.mergedAtSha from PR merge commits (when gh is available and row has pr)
+  - row.prs from gh pr list --head (when gh available); merges with manual prs[]
+  - row.mergedAtSha from latest merged PR in prs (when gh is available)
   - row.onDeviceBuild by comparing mergedAtSha to deviceBuild.integTip
 """
 
@@ -78,16 +79,86 @@ def refresh_wave_tip(wave: dict[str, Any]) -> None:
         wave["tip"] = sha
 
 
-def fetch_merged_at_sha(row: dict[str, Any]) -> str | None:
-    if row.get("mergedAtSha"):
-        return row["mergedAtSha"]
-    pr = row.get("pr")
-    if not pr:
-        return None
+def row_prs(row: dict[str, Any]) -> list[int]:
+    """All PR numbers for a row: prs[] if set, else [pr]. Ensures pr is included when both set."""
+    nums: list[int] = []
+    manual = row.get("prs")
+    if isinstance(manual, list):
+        for p in manual:
+            if p is not None:
+                nums.append(int(p))
+    primary = row.get("pr")
+    if primary is not None:
+        p = int(primary)
+        if p not in nums:
+            nums.append(p)
+    return sorted(set(nums))
+
+
+def fetch_prs_for_branch(head: str, base: str) -> list[int]:
+    raw = run(
+        [
+            "gh",
+            "pr",
+            "list",
+            "--head",
+            head,
+            "--base",
+            base,
+            "--state",
+            "all",
+            "--json",
+            "number",
+            "-q",
+            ".[].number",
+        ]
+    )
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(data, list):
+        return []
+    return sorted({int(n) for n in data})
+
+
+def sync_row_prs(row: dict[str, Any], integration_branch: str) -> None:
+    """Merge manual prs[] with gh-discovered PRs for featureBranch head."""
+    existing = row_prs(row)
+    feature = row.get("featureBranch")
+    discovered: list[int] = []
+    if feature and integration_branch:
+        discovered = fetch_prs_for_branch(feature, integration_branch)
+    combined = sorted(set(existing) | set(discovered))
+    if combined:
+        row["prs"] = combined
+        if not row.get("pr"):
+            row["pr"] = combined[0]
+
+
+def fetch_pr_merge_sha(pr: int) -> str | None:
     raw = run(["gh", "pr", "view", str(pr), "--json", "mergeCommit", "-q", ".mergeCommit.oid"])
     if not raw:
         return None
     return git_short_sha(raw) or raw[:8]
+
+
+def fetch_merged_at_sha(row: dict[str, Any]) -> str | None:
+    if row.get("mergedAtSha"):
+        return row["mergedAtSha"]
+    prs = row_prs(row)
+    if not prs:
+        return None
+    best_sha: str | None = None
+    best_pr = -1
+    for pr in prs:
+        sha = fetch_pr_merge_sha(pr)
+        if sha and pr > best_pr:
+            best_pr = pr
+            best_sha = sha
+    return best_sha
 
 
 def normalize_device_build(raw: Any) -> dict[str, Any] | None:
@@ -199,8 +270,10 @@ def enrich_data(data: dict[str, Any]) -> dict[str, Any]:
         wave["deviceBuild"] = device_build
         wave_tip = wave.get("tip")
 
+        integration_branch = wave.get("integrationBranch") or ""
         for row in wave.get("rows", []):
-            if row.get("intoInteg") in ("Merged", "merged") and row.get("pr"):
+            sync_row_prs(row, integration_branch)
+            if row.get("intoInteg") in ("Merged", "merged") and row_prs(row):
                 merged = fetch_merged_at_sha(row)
                 if merged:
                     row["mergedAtSha"] = merged

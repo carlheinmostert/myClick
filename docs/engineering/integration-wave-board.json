@@ -8,12 +8,12 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "d8a4feba",
+      "tip": "f83ef567",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1169",
-        "integTip": "d8a4feba",
+        "number": "1173",
+        "integTip": "f83ef567",
         "installedAt": "2026-07-02"
       },
       "tier2PR": null,
@@ -212,8 +212,8 @@
             {
               "id": "E2",
               "text": "Thin default; left-edge tap expands to wide mode; beans hidden while expanded",
-              "status": "Fail",
-              "notes": "Build 1169: beans (metadata capsules + floating toolbar) expand/shift with spine — fix: hide both while spine expanded (fix/stream-hide-beans-spine-expanded)"
+              "status": "Pending",
+              "notes": "Build 1173 after PR #585 merge — retest"
             },
             {
               "id": "E3",
@@ -254,14 +254,14 @@
             {
               "id": "E9",
               "text": "Floating toolbar show-hidden toggle — hidden photos reappear dimmed; unhide from grid",
-              "status": "Blocked",
-              "notes": "Blocked until peek/Focus toolbar hidden (fix/stream-hide-beans-peek-focus)"
+              "status": "Pending",
+              "notes": "Build 1173 after PR #585 merge — retest"
             },
             {
               "id": "E10",
               "text": "Spine + handles OFF in peek, Focus, and 1-up feed floor; ON in multi-photo grid only",
-              "status": "Fail",
-              "notes": "Build 1169: beans (floating toolbar pill + metadata capsules) still visible in peek/Focus; should hide per spec. Spine/handle OK. Fix: fix/stream-hide-beans-peek-focus"
+              "status": "Pending",
+              "notes": "Build 1173 after PR #585 merge — retest"
             }
           ],
           "onDeviceBuild": "Not merged"
