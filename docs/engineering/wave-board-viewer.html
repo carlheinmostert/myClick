@@ -177,15 +177,15 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "58e3fbf8",
-      "stagingBase": "554a232d",
-      "waveStatus": "Merged to staging (rows A–D)",
+      "tip": "60a820b9",
+      "stagingBase": "3644fc43",
+      "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1148",
-        "integTip": "752a3553",
+        "number": "1165",
+        "integTip": "60a820b9",
         "installedAt": "2026-07-02"
       },
-      "tier2PR": 581,
+      "tier2PR": null,
       "backlog": [],
       "rows": [
         {
@@ -244,140 +244,126 @@
           "label": "C",
           "featureBranch": "feat/click-hub-redsign",
           "pr": 575,
-          "intoInteg": "Merged",
-          "notes": "Merged to integ 2026-07-02 (PR #575). C1–C13 passed on build 1148 from feat @ 752a3553; integ tip now 58e3fbf8 — rebuild for integ-based install.",
+          "intoInteg": "In progress",
+          "notes": "Locked spec workshop 2026-07-02 — see Click Hub redesign doc on branch",
           "tests": [
             {
               "id": "C1",
               "text": "My Family pinned at top — no section header, no eye toggle, tap opens roster",
-              "status": "Pass"
+              "status": "Pending"
             },
             {
               "id": "C2",
               "text": "Everywhere section always visible; empty state shows impact copy when no everywhere Clicks recognizing",
-              "status": "Pass"
+              "status": "Pending"
             },
             {
               "id": "C3",
               "text": "Place sections show triggering place label only; location-gated Clicks appear under correct place when on premises",
-              "status": "Pass"
+              "status": "Pending"
             },
             {
               "id": "C4",
               "text": "Unavailable section — Clicks not at place OR eye-off; reason caption shown; family never in Unavailable",
-              "status": "Pass"
+              "status": "Pending"
             },
             {
               "id": "C5",
               "text": "Waiting to join unchanged (dimmed, no controls)",
-              "status": "Pass"
+              "status": "Pending"
             },
             {
               "id": "C6",
               "text": "Left rail — share top, eye bottom; family has no rail",
-              "status": "Pass"
+              "status": "Pending"
             },
             {
               "id": "C7",
-              "text": "Share always visible; any member can share invite (admin gates admission, not sharing)",
-              "status": "Pass",
-              "notes": "Migration 0061 applied staging; verified build 1148 — non-admin share invite works."
+              "text": "Share always visible; admin opens share sheet; non-admin shows toast (contact administrator)",
+              "status": "Pending"
             },
             {
               "id": "C8",
               "text": "No Admin pill on rows",
-              "status": "Pass"
+              "status": "Pending"
             },
             {
               "id": "C9",
               "text": "Meta line: N/M face icon · globe (everywhere) or pin (place-gated); no place name on row",
-              "status": "Pass"
+              "status": "Pending"
             },
             {
               "id": "C10",
               "text": "Owed badge left of chevron; matrix rain on streaming rows",
-              "status": "Pass"
+              "status": "Pending"
             },
             {
               "id": "C11",
               "text": "Section headers on frosted backdrop use dark panel grey (readable, not white/washed out)",
-              "status": "Pass"
+              "status": "Pending"
             },
             {
               "id": "C12",
               "text": "Hub list populates immediately from cache (no ~1s blank wait on open)",
-              "status": "Pass"
+              "status": "Pending"
             },
             {
               "id": "C13",
               "text": "Hub open + scroll — device stays cool; backdrop updates at most ~1/sec (not every camera frame)",
-              "status": "Pass"
+              "status": "Pending"
             }
           ],
-          "mergedAtSha": "58e3fbf8",
-          "onDeviceBuild": "Needs rebuild"
+          "onDeviceBuild": "Not merged"
         },
         {
           "label": "D",
           "featureBranch": "feat/light-table-streams-design-update",
-          "pr": 579,
-          "intoInteg": "Merged",
-          "notes": "Feature complete on integ @ a3ce2c70 — all D1–D9 pass on build 1155. Light Table bottom publish band (PR #574 + #579: provenance gate, D9 sheet z-order + error copy).",
+          "pr": 574,
+          "intoInteg": "Open",
+          "notes": "Light Table bottom publish band — separate from Stream tab timeline spine. Streams pad, publish rack, Live chip, empty-table destinations, tabs-only ring nav (D7). PR #574.",
           "tests": [
             {
               "id": "D1",
               "text": "Streams pad header pinned; copy readable; matches design spec",
-              "status": "Pass"
+              "status": "Pending"
             },
             {
               "id": "D2",
               "text": "Matrix animation half present when idle; 50/50 split below header",
-              "status": "Pass"
+              "status": "Pending"
             },
             {
               "id": "D3",
               "text": "Click-polls half: row-major wrap, vertical scroll only; chips match streaming destinations",
-              "status": "Pass",
-              "notes": "Pass on build 1148 after wrap fix"
+              "status": "Pending"
             },
             {
               "id": "D4",
               "text": "Publish band rack layout — typography, spacing, chip styling match design spec",
-              "status": "Pass"
+              "status": "Pending"
             },
             {
               "id": "D5",
-              "text": "Live chip compact toggle — no verbose off-state copy",
-              "status": "Pass",
-              "notes": "Pass on build 1151 — compact Live toggle"
+              "text": "Live chip replaces arm toggle; destination select + publish flow intact",
+              "status": "Pending"
             },
             {
               "id": "D6",
               "text": "Empty light table lists all streaming Clicks + My Photos (not Apple Photos alone)",
-              "status": "Pass",
-              "notes": "Pass on build 1148"
+              "status": "Pending"
             },
             {
               "id": "D7",
               "text": "Tabs-only ring nav — no edge-swipe between Camera / Stream / Light Table",
-              "status": "Pass",
-              "notes": "Pass on build 1148"
+              "status": "Pending"
             },
             {
               "id": "D8",
               "text": "Portrait + landscape; Light Table streams pad + publish rack + film strip — no overlap",
-              "status": "Pass",
-              "notes": "Pass on build 1148"
-            },
-            {
-              "id": "D9",
-              "text": "Publish failure sheet — failure icon tap brings sheet frontmost; Retry/Not now tappable; error copy grammatically correct for named Click",
-              "status": "Pass",
-              "notes": "Build 1155: failure sheet tappable (Retry/Not now); publish to non-provenance streaming Click succeeds."
+              "status": "Pending"
             }
           ],
-          "onDeviceBuild": "Unknown",
-          "mergedAtSha": "a3ce2c70"
+          "onDeviceBuild": "Not merged"
         },
         {
           "label": "E",
@@ -452,7 +438,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "Needs rebuild"
+          "onDeviceBuild": "On phone"
         }
       ]
     }
