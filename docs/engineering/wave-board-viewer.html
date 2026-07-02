@@ -177,12 +177,12 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "ebf8158e",
+      "tip": "0da4f4b4",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1142",
-        "integTip": "ebf8158e",
+        "number": "1146",
+        "integTip": "0da4f4b4",
         "installedAt": "2026-07-02"
       },
       "tier2PR": null,
@@ -319,27 +319,88 @@
           "label": "D",
           "featureBranch": "feat/light-table-streams-design-update",
           "pr": 574,
-          "intoInteg": "Open",
-          "notes": "Carl locked 2026-07-02 — unified streams panel (3 round-robin lanes + wrap chips), Live copy, empty-table shows all Clicks, tabs-only ring nav. Implemented on feat/light-table-streams-design-update (b4551a4d); PR #574 open.",
+          "intoInteg": "Merged",
+          "notes": "Light Table bottom publish band — separate from Stream tab timeline spine. Streams pad, publish rack, Live chip, empty-table destinations, tabs-only ring nav (D7). PR #574.",
           "tests": [
             {
               "id": "D1",
-              "text": "Empty light table still shows all stream Clicks (not just Apple Photos)",
+              "text": "Streams pad header pinned; copy readable; matches design spec",
               "status": "Pending"
             },
             {
               "id": "D2",
-              "text": "Live copy replaces arm in streams UI (Tap to go live / Live badge)",
+              "text": "Matrix animation half present when idle; 50/50 split below header",
               "status": "Pending"
             },
             {
               "id": "D3",
-              "text": "Unified streams panel — 3 top lanes, wrap chips below, push-down reflow",
+              "text": "Click-polls half: row-major wrap, vertical scroll only; chips match streaming destinations",
               "status": "Pending"
             },
             {
               "id": "D4",
-              "text": "Edge swipe disabled between Camera / Stream / Light Table; tabs only",
+              "text": "Publish band rack layout — typography, spacing, chip styling match design spec",
+              "status": "Pending"
+            },
+            {
+              "id": "D5",
+              "text": "Live chip replaces arm toggle; destination select + publish flow intact",
+              "status": "Pending"
+            },
+            {
+              "id": "D6",
+              "text": "Empty light table lists all streaming Clicks + My Photos (not Apple Photos alone)",
+              "status": "Pending"
+            },
+            {
+              "id": "D7",
+              "text": "Tabs-only ring nav — no edge-swipe between Camera / Stream / Light Table",
+              "status": "Pending"
+            },
+            {
+              "id": "D8",
+              "text": "Portrait + landscape; Light Table streams pad + publish rack + film strip — no overlap",
+              "status": "Pending"
+            }
+          ],
+          "onDeviceBuild": "On phone",
+          "mergedAtSha": "0da4f4b4"
+        },
+        {
+          "label": "E",
+          "featureBranch": "feat/stream-spine-interactions",
+          "pr": null,
+          "intoInteg": "In progress",
+          "notes": "Stream tab left timeline spine — thin/wide modes, edge tap expand, scroll reveal, tap-to-jump, handle drag (regression fix). Split from row D 2026-07-02.",
+          "tests": [
+            {
+              "id": "E1",
+              "text": "Stream entry — spine stays thin/sliver; no auto full-size expand on open",
+              "status": "Pending"
+            },
+            {
+              "id": "E2",
+              "text": "Thin default; left-edge tap expands to wide mode",
+              "status": "Pending"
+            },
+            {
+              "id": "E3",
+              "text": "Vertical scroll reveals spine (wide mode) and re-arms idle collapse",
+              "status": "Pending"
+            },
+            {
+              "id": "E4",
+              "text": "Wide mode — tap day ticks / track jumps feed to correct cluster",
+              "status": "Pending"
+            },
+            {
+              "id": "E5",
+              "text": "Wide mode — thumb handle drag scrubs timeline / navigates feed",
+              "status": "Pending"
+            },
+            {
+              "id": "E6",
+              "text": "Portrait + landscape; spine gestures do not conflict with peanut wrap handle",
               "status": "Pending"
             }
           ],
