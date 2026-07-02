@@ -8,12 +8,12 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "fdd63954",
+      "tip": "a1b62baa",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1177",
-        "integTip": "fdd63954",
+        "number": "1179",
+        "integTip": "a1b62baa",
         "installedAt": "2026-07-02"
       },
       "tier2PR": null,
@@ -219,7 +219,8 @@
             584,
             585,
             586,
-            587
+            587,
+            588
           ],
           "intoInteg": "In progress",
           "notes": "Stream tab left timeline spine — thin/wide modes, edge tap expand, scroll reveal, tap-to-jump, handle drag (regression fix). Split from row D 2026-07-02.",
@@ -234,7 +235,7 @@
               "id": "E2",
               "text": "Thin default; left-edge tap expands to wide mode; beans hidden while expanded",
               "status": "Pending",
-              "notes": "Build 1175 after PR #586 merge — retest"
+              "notes": "Build 1179 (#588 merged): spine expand — beans hidden (hidden=1). Retest."
             },
             {
               "id": "E3",
@@ -276,13 +277,13 @@
               "id": "E9",
               "text": "Floating toolbar show-hidden toggle — hidden photos reappear dimmed; unhide from grid",
               "status": "Pending",
-              "notes": "Build 1175 after PR #586 merge — retest"
+              "notes": "Build 1179 (#588): peek/Focus toolbar — retest show-hidden toggle."
             },
             {
               "id": "E10",
               "text": "Spine + handles OFF in peek, Focus, and 1-up feed floor; ON in multi-photo grid only",
               "status": "Pending",
-              "notes": "Build 1175 after PR #586 merge — retest"
+              "notes": "Build 1179 (#588): spine/handles off in peek, Focus, 1-up floor — retest."
             }
           ],
           "onDeviceBuild": "Not merged"
