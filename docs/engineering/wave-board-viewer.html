@@ -115,6 +115,28 @@
     .status-Fail { color: var(--bad); font-weight: 600; }
     .status-Blocked { color: var(--warn); font-weight: 600; }
     .status-Deferred { color: var(--muted); }
+    .device-on-phone { color: var(--ok); font-weight: 600; }
+    .device-needs-rebuild { color: var(--warn); font-weight: 600; }
+    .device-not-merged { color: var(--muted); }
+    .device-unknown { color: var(--warn); }
+    .device-not-set { color: var(--muted); font-style: italic; }
+    .device-banner {
+      background: #1e3a5f;
+      color: #dbeafe;
+      font-size: 13px;
+      padding: 10px 14px;
+      border-left: 3px solid #6b9bd1;
+    }
+    .device-banner.warn {
+      background: #3d2e14;
+      color: #fde68a;
+      border-left-color: var(--warn);
+    }
+    .device-banner.muted {
+      background: #1f2937;
+      color: var(--muted);
+      border-left-color: var(--border);
+    }
     .error {
       background: #3d1f1f;
       border: 1px solid var(--bad);
@@ -160,6 +182,7 @@
           "featureBranch": "feat/light-table-layout-ratios",
           "pr": 572,
           "intoInteg": "Merged",
+          "mergedAtSha": "7c5f5967",
           "notes": "",
           "tests": [
             {
@@ -178,13 +201,15 @@
               "text": "LT-3 publish picker shows new Clicks; F6 Places Done",
               "status": "Pending"
             }
-          ]
+          ],
+          "onDeviceBuild": null
         },
         {
           "label": "B",
           "featureBranch": "feat/light-table-streaming-destinations",
           "pr": 573,
           "intoInteg": "Merged",
+          "mergedAtSha": "132083fb",
           "notes": "",
           "tests": [
             {
@@ -197,7 +222,8 @@
               "text": "Light Table publish: destination bands match streaming Clicks",
               "status": "Pending"
             }
-          ]
+          ],
+          "onDeviceBuild": null
         },
         {
           "label": "S",
@@ -211,7 +237,8 @@
               "text": "Launches; no crash on Camera / Stream / Light Table",
               "status": "Pending"
             }
-          ]
+          ],
+          "onDeviceBuild": null
         }
       ]
     }
@@ -222,7 +249,7 @@
 <!-- WAVE_BOARD_EMBED_END -->
   <script>
     const JSON_PATH = 'integration-wave-board.json';
-    const COLS = 7;
+    const COLS = 8;
     let loadMode = 'embedded';
 
     function esc(s) {
@@ -237,6 +264,67 @@
     function prLink(n) {
       if (!n) return '—';
       return `<a href="https://github.com/carlheinmostert/myClick/pull/${n}">#${n}</a>`;
+    }
+
+    function normalizeDeviceBuild(raw) {
+      if (raw == null) return null;
+      if (typeof raw === 'number' || typeof raw === 'string') {
+        const n = String(raw).trim();
+        return n ? { number: n, integTip: null, installedAt: null } : null;
+      }
+      if (typeof raw === 'object') {
+        const number = raw.number != null ? String(raw.number) : null;
+        const integTip = raw.integTip || null;
+        if (!number && !integTip) return null;
+        return { number, integTip, installedAt: raw.installedAt || null };
+      }
+      return null;
+    }
+
+    function deviceStatusSlug(status) {
+      if (!status) return 'not-set';
+      return String(status).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    }
+
+    function deviceStatusCell(status) {
+      if (!status) return '<em class="device-not-set">Set phone build</em>';
+      const slug = deviceStatusSlug(status);
+      return `<span class="device-${esc(slug)}">${esc(status)}</span>`;
+    }
+
+    function deviceBuildBanner(w) {
+      const db = normalizeDeviceBuild(w.deviceBuild);
+      const tip = w.tip || null;
+      const rows = (w.rows || []).map(normalizeRow);
+      const merged = rows.filter(r => r.onDeviceBuild === 'Needs rebuild');
+      const needsCount = merged.length;
+
+      if (!db || !db.number) {
+        return `<tr class="device-banner muted"><td colspan="${COLS}">` +
+          `<strong>Phone build not recorded.</strong> After you install from ` +
+          `<code>${esc(w.integrationBranch || 'integ/*')}</code>, tell the agent: ` +
+          `<em>Wave board: phone build N from integ @ ${esc(tip || 'tip')}</em>` +
+          `</td></tr>`;
+      }
+
+      const parts = [
+        `<strong>Your phone:</strong> build ${esc(db.number)}`,
+        db.integTip ? `@ integ <code>${esc(db.integTip)}</code>` : '@ integ <em>(tip not set)</em>',
+        db.installedAt ? `installed ${esc(db.installedAt)}` : null
+      ].filter(Boolean).join(' · ');
+
+      const integNow = tip ? ` · integ now <code>${esc(tip)}</code>` : '';
+      let tail = '';
+      if (needsCount > 0) {
+        tail = ` · <strong>${needsCount} feature${needsCount === 1 ? '' : 's'} need a new install</strong>`;
+      } else if (db.integTip && tip && db.integTip === tip) {
+        tail = ' · stack matches integ tip';
+      } else if (db.integTip && tip && db.integTip !== tip) {
+        tail = ' · integ moved since your build';
+      }
+
+      const cls = needsCount > 0 ? 'device-banner warn' : 'device-banner';
+      return `<tr class="${cls}"><td colspan="${COLS}">${parts}${integNow}${tail}</td></tr>`;
     }
 
     function rollUpStatus(tests) {
@@ -278,13 +366,16 @@
 
     function renderWave(w) {
       const branch = w.integrationBranch || '';
+      const db = normalizeDeviceBuild(w.deviceBuild);
       const metaParts = [
-        w.tip ? `tip <code>${esc(w.tip)}</code>` : null,
+        w.tip ? `integ tip <code>${esc(w.tip)}</code>` : null,
         w.stagingBase ? `staging base <code>${esc(w.stagingBase)}</code>` : null,
         w.waveStatus ? `<em>${esc(w.waveStatus)}</em>` : null,
-        w.deviceBuild ? `device build <strong>${esc(w.deviceBuild)}</strong>` : 'device build <em>(not set)</em>',
+        db && db.number
+          ? `phone build <strong>${esc(db.number)}</strong>${db.integTip ? ` @ <code>${esc(db.integTip)}</code>` : ''}`
+          : 'phone build <em>(not set — see banner)</em>',
         w.tier2PR ? `Tier-2 PR <a href="https://github.com/carlheinmostert/myClick/pull/${w.tier2PR}">#${w.tier2PR}</a>` : 'Tier-2 PR <em>(not opened)</em>',
-        branch ? `install <code>${esc(branch)}</code>` : null
+        branch ? `install from <code>${esc(branch)}</code>` : null
       ].filter(Boolean).join(' · ');
 
       const backlog = (w.backlog && w.backlog.length)
@@ -295,11 +386,16 @@
         const r = normalizeRow(raw);
         const fb = r.featureBranch ? `<code>${esc(r.featureBranch)}</code>` : '<em>(whole stack)</em>';
         const st = rollUpStatus(r.tests);
+        const mergedSha = r.mergedAtSha ? `<code>${esc(r.mergedAtSha)}</code>` : '';
+        const intoInteg = r.intoInteg
+          ? `${esc(r.intoInteg)}${mergedSha ? ' ' + mergedSha : ''}`
+          : '—';
         return `<tr>
           <td>${esc(r.label)}</td>
           <td>${fb}</td>
           <td>${prLink(r.pr)}</td>
-          <td>${esc(r.intoInteg || '—')}</td>
+          <td>${intoInteg}</td>
+          <td>${deviceStatusCell(r.onDeviceBuild)}</td>
           <td>${renderTests(r.tests)}</td>
           <td class="status-${esc(st)}">${esc(st)}</td>
           <td>${esc(r.notes)}</td>
@@ -310,11 +406,13 @@
         <tbody>
           <tr class="wave-header"><td colspan="${COLS}">Wave: ${esc(branch)}</td></tr>
           <tr class="wave-meta"><td colspan="${COLS}">${metaParts}</td></tr>
+          ${deviceBuildBanner(w)}
           <tr>
             <th>Label</th>
             <th>Feature branch</th>
             <th>Tier-1 PR</th>
             <th>Into integ</th>
+            <th>On your phone?</th>
             <th>Test</th>
             <th>Status</th>
             <th>Notes</th>

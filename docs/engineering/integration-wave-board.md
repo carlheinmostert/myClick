@@ -51,4 +51,47 @@ python3 scripts/build-wave-board.py
 
 Each **feature branch = one row**. Tests live in `tests[]` as a bullet list in the viewer. Feedback: *Wave board: B2 fail* updates `tests` where `id` is `B2`.
 
-Related: [Git and PR workflow (two tiers)](git-pr-integration-workflow.md)
+## Phone build vs merged features
+
+The board answers: *"I'm on build N — are merged features already on my phone, or do I need a new install?"*
+
+| Field | Where | Meaning |
+| --- | --- | --- |
+| `deviceBuild.number` | wave | The build number on your phone (Settings corner readout / `CFBundleVersion`) |
+| `deviceBuild.integTip` | wave | Short SHA of the `integ/*` branch **when you installed** that build |
+| `deviceBuild.installedAt` | wave | Optional date (YYYY-MM-DD) |
+| `mergedAtSha` | row | Short SHA of integ tip **after** that Tier-1 PR merged |
+| `onDeviceBuild` | row | **Computed** by `build-wave-board.py` — do not edit by hand |
+
+**Per-row `onDeviceBuild` values:**
+
+| Value | Meaning |
+| --- | --- |
+| `On phone` | This merge is included in your recorded phone build |
+| `Needs rebuild` | Merged into integ **after** your phone build — request a new install |
+| `Not merged` | Still open / not in integ yet |
+| *(empty)* | Phone build not recorded yet — banner prompts you |
+
+**When you install from an integ branch**, tell the agent (or edit JSON):
+
+> Wave board: phone build **1104** from integ @ **132083fb**
+
+The agent sets:
+
+```json
+"deviceBuild": {
+  "number": "1104",
+  "integTip": "132083fb",
+  "installedAt": "2026-07-02"
+}
+```
+
+Then runs `python3 scripts/build-wave-board.py` — status columns update automatically.
+
+**When a feature merges to integ after your last install**, `onDeviceBuild` flips to **Needs rebuild** on the next build (no manual row edit unless `mergedAtSha` is missing).
+
+**Build number source:** iOS stamps `CFBundleVersion` from the git commit count via `ios/scripts/generate-build-info.sh` (also shown in-app). You read the number from the phone; the board does not auto-sync it.
+
+**Into integ = Merged** alone does not mean "on your phone" — check the **On your phone?** column or the yellow banner count.
+
+Related: [Git and PR workflow (two tiers)](git-pr-integration-workflow.md) · [§11 Tracking which feature you are testing](git-pr-integration-workflow.md#11-tracking-which-feature-you-are-testing)

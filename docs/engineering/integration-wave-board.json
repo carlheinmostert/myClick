@@ -20,6 +20,7 @@
           "featureBranch": "feat/light-table-layout-ratios",
           "pr": 572,
           "intoInteg": "Merged",
+          "mergedAtSha": "7c5f5967",
           "notes": "",
           "tests": [
             {
@@ -38,13 +39,15 @@
               "text": "LT-3 publish picker shows new Clicks; F6 Places Done",
               "status": "Pending"
             }
-          ]
+          ],
+          "onDeviceBuild": null
         },
         {
           "label": "B",
           "featureBranch": "feat/light-table-streaming-destinations",
           "pr": 573,
           "intoInteg": "Merged",
+          "mergedAtSha": "132083fb",
           "notes": "",
           "tests": [
             {
@@ -57,7 +60,8 @@
               "text": "Light Table publish: destination bands match streaming Clicks",
               "status": "Pending"
             }
-          ]
+          ],
+          "onDeviceBuild": null
         },
         {
           "label": "S",
@@ -71,7 +75,8 @@
               "text": "Launches; no crash on Camera / Stream / Light Table",
               "status": "Pending"
             }
-          ]
+          ],
+          "onDeviceBuild": null
         }
       ]
     }

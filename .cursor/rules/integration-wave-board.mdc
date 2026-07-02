@@ -17,6 +17,11 @@ Spoken name: **wave board**.
 python3 scripts/build-wave-board.py
 ```
 
+This script also:
+- refreshes `wave.tip` from git
+- fills `row.mergedAtSha` from GitHub PR merge commits (when `gh` available)
+- computes `row.onDeviceBuild` from `deviceBuild.integTip` vs `mergedAtSha`
+
 Commits must include **both** JSON and the regenerated HTML (embedded snapshot). Without rebuild, the viewer shows stale data when the server is down.
 
 ## When Carl says…
@@ -26,6 +31,15 @@ Commits must include **both** JSON and the regenerated HTML (embedded snapshot).
 | **Show / open the wave board** | Run `./scripts/open-wave-board.sh`; give URL http://127.0.0.1:8792/wave-board-viewer.html |
 | **Update the wave board** | Edit JSON → run build-wave-board.py → commit JSON + HTML |
 | **Wave board: integ/… — fail/pass** | Update `tests[]` entry by id (e.g. `B2`) under the feature row → rebuild embed |
+| **Wave board: phone build N from integ @ abc123** | Set `deviceBuild: { number, integTip, installedAt }` on the wave → rebuild (recomputes **On your phone?** column) |
+
+## Phone build workflow
+
+Carl installs from `integ/*` → he reports build number + integ tip → agent records `deviceBuild` on that wave.
+
+When a Tier-1 PR merges **after** that install, `onDeviceBuild` becomes **Needs rebuild** automatically on next `build-wave-board.py` run.
+
+**Merged ≠ on phone.** The **On your phone?** column and yellow banner are the source of truth.
 
 Viewer tries **live JSON fetch** first; on failure uses **embedded snapshot** (no server required).
 

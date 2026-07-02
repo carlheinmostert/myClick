@@ -339,8 +339,10 @@ The **wave board** is the permanent, evolvable management list — **one row per
 | --- | --- |
 | **Spoken name** | **Wave board** |
 | **File** | [docs/engineering/integration-wave-board.md](integration-wave-board.md) |
-| **Ask** | *Show the wave board* · *Update the wave board* · *Wave board: integ/foo — #573 B2 fail* |
+| **Ask** | *Show the wave board* · *Update the wave board* · *Wave board: integ/foo — #573 B2 fail* · *Wave board: phone build 1104 from integ @ 132083fb* |
 
 Multiple integration branches can be active at once (e.g. light-table wave + a recognition wave); each has its own feature-branch table and device-test rows. It **replaces** `docs/wave-status/wave-status.json` for integration-wave device pass tracking.
+
+**Phone build tracking:** record `deviceBuild.number` + `deviceBuild.integTip` when Carl installs from an integ branch. The board computes **On your phone?** per merged feature — **Merged** into integ does not automatically mean on the current phone build. See [integration-wave-board.md § Phone build vs merged features](integration-wave-board.md#phone-build-vs-merged-features).
 
 When an integ lands on `staging`, move it to the board's History section and remove it from the Active integration branches table.

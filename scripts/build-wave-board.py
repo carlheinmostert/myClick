@@ -1,12 +1,20 @@
 #!/usr/bin/env python3
-"""Embed integration-wave-board.json into wave-board-viewer.html (offline-safe snapshot)."""
+"""Embed integration-wave-board.json into wave-board-viewer.html (offline-safe snapshot).
+
+Also refreshes git-derived fields and computes per-row device-build status:
+  - wave.tip from the integration branch (when available locally/remotely)
+  - row.mergedAtSha from PR merge commits (when gh is available and row has pr)
+  - row.onDeviceBuild by comparing mergedAtSha to deviceBuild.integTip
+"""
 
 from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parent.parent
 JSON_PATH = ROOT / "docs/engineering/integration-wave-board.json"
@@ -16,18 +24,179 @@ EMBED_START = "<!-- WAVE_BOARD_EMBED_START -->"
 EMBED_END = "<!-- WAVE_BOARD_EMBED_END -->"
 
 
-def main() -> int:
-    if not JSON_PATH.is_file():
-        print(f"Missing {JSON_PATH}", file=sys.stderr)
-        return 1
-    if not HTML_PATH.is_file():
-        print(f"Missing {HTML_PATH}", file=sys.stderr)
-        return 1
+def run(cmd: list[str], *, cwd: Path | None = None) -> str | None:
+    try:
+        out = subprocess.run(
+            cmd,
+            cwd=cwd or ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if out.returncode != 0:
+        return None
+    return out.stdout.strip() or None
 
-    data = json.loads(JSON_PATH.read_text(encoding="utf-8"))
+
+def git_short_sha(ref: str) -> str | None:
+    raw = run(["git", "rev-parse", "--short=8", ref])
+    return raw if raw else None
+
+
+def git_is_ancestor(ancestor: str, descendant: str) -> bool | None:
+    """True if ancestor is contained in descendant's history."""
+    code = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+    ).returncode
+    if code == 0:
+        return True
+    if code == 1:
+        return False
+    return None
+
+
+def resolve_ref(ref: str) -> str | None:
+    for candidate in (ref, f"origin/{ref}"):
+        full = run(["git", "rev-parse", candidate])
+        if full:
+            return full
+    return None
+
+
+def refresh_wave_tip(wave: dict[str, Any]) -> None:
+    branch = wave.get("integrationBranch")
+    if not branch:
+        return
+    # Prefer origin/* — local integ checkouts are often stale on docs branches.
+    sha = git_short_sha(f"origin/{branch}") or git_short_sha(branch)
+    if sha:
+        wave["tip"] = sha
+
+
+def fetch_merged_at_sha(row: dict[str, Any]) -> str | None:
+    if row.get("mergedAtSha"):
+        return row["mergedAtSha"]
+    pr = row.get("pr")
+    if not pr:
+        return None
+    raw = run(["gh", "pr", "view", str(pr), "--json", "mergeCommit", "-q", ".mergeCommit.oid"])
+    if not raw:
+        return None
+    return git_short_sha(raw) or raw[:8]
+
+
+def normalize_device_build(raw: Any) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, (int, str)):
+        num = str(raw).strip()
+        return {"number": num, "integTip": None, "installedAt": None} if num else None
+    if isinstance(raw, dict):
+        number = raw.get("number")
+        integ_tip = raw.get("integTip")
+        if number is None and not integ_tip:
+            return None
+        return {
+            "number": str(number) if number is not None else None,
+            "integTip": integ_tip,
+            "installedAt": raw.get("installedAt"),
+        }
+    return None
+
+
+def compute_on_device_build(
+    row: dict[str, Any],
+    *,
+    device_build: dict[str, Any] | None,
+    wave_tip: str | None,
+) -> str | None:
+    into = row.get("intoInteg")
+    label = row.get("label")
+
+    if into not in ("Merged", "merged"):
+        if into in (None, "", "—"):
+            # Smoke / whole-stack row
+            if not device_build or not device_build.get("integTip"):
+                return None
+            if not wave_tip:
+                return "Unknown"
+            build_tip = device_build["integTip"]
+            if build_tip == wave_tip:
+                return "On phone"
+            build_full = resolve_ref(build_tip)
+            wave_full = resolve_ref(wave_tip)
+            if build_full and wave_full:
+                if build_full == wave_full:
+                    return "On phone"
+                on_phone = git_is_ancestor(build_full, wave_full)
+                if on_phone is True and wave_full != build_full:
+                    return "Needs rebuild"
+                if on_phone is True:
+                    return "On phone"
+            return "Needs rebuild" if build_tip != wave_tip else "On phone"
+        return "Not merged"
+
+    if not device_build or not device_build.get("integTip"):
+        return None
+
+    merged_sha = row.get("mergedAtSha")
+    build_tip = device_build["integTip"]
+    if not merged_sha:
+        return "Unknown"
+
+    if merged_sha == build_tip:
+        return "On phone"
+
+    merged_full = resolve_ref(merged_sha)
+    build_full = resolve_ref(build_tip)
+    if not merged_full or not build_full:
+        return "Unknown"
+
+    if merged_full == build_full:
+        return "On phone"
+
+    on_phone = git_is_ancestor(merged_full, build_full)
+    if on_phone is True:
+        return "On phone"
+    if on_phone is False:
+        needs = git_is_ancestor(build_full, merged_full)
+        if needs is True:
+            return "Needs rebuild"
+        return "Unknown"
+
+    return "Unknown"
+
+
+def enrich_data(data: dict[str, Any]) -> dict[str, Any]:
+    for wave in data.get("waves", []):
+        refresh_wave_tip(wave)
+        device_build = normalize_device_build(wave.get("deviceBuild"))
+        wave["deviceBuild"] = device_build
+        wave_tip = wave.get("tip")
+
+        for row in wave.get("rows", []):
+            if row.get("intoInteg") in ("Merged", "merged") and row.get("pr"):
+                merged = fetch_merged_at_sha(row)
+                if merged:
+                    row["mergedAtSha"] = merged
+            row["onDeviceBuild"] = compute_on_device_build(
+                row,
+                device_build=device_build,
+                wave_tip=wave_tip,
+            )
+
+    return data
+
+
+def embed_html(data: dict[str, Any]) -> None:
     payload = json.dumps(data, indent=2, ensure_ascii=False)
     embed = (
-        f'{EMBED_START}\n'
+        f"{EMBED_START}\n"
         f'<script type="application/json" id="wave-board-embedded">\n{payload}\n</script>\n'
         f"{EMBED_END}"
     )
@@ -39,10 +208,24 @@ def main() -> int:
     )
     if not pattern.search(html):
         print("Embed markers not found in wave-board-viewer.html", file=sys.stderr)
-        return 1
+        raise SystemExit(1)
 
     HTML_PATH.write_text(pattern.sub(embed, html, count=1), encoding="utf-8")
-    print(f"Embedded {JSON_PATH.name} into {HTML_PATH.name}")
+
+
+def main() -> int:
+    if not JSON_PATH.is_file():
+        print(f"Missing {JSON_PATH}", file=sys.stderr)
+        return 1
+    if not HTML_PATH.is_file():
+        print(f"Missing {HTML_PATH}", file=sys.stderr)
+        return 1
+
+    data = json.loads(JSON_PATH.read_text(encoding="utf-8"))
+    data = enrich_data(data)
+    JSON_PATH.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    embed_html(data)
+    print(f"Updated {JSON_PATH.name} and embedded into {HTML_PATH.name}")
     return 0
 
 
