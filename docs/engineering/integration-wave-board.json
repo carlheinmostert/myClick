@@ -214,6 +214,17 @@
           "pr": 577,
           "prs": [
             577,
+            582,
+            583,
+            584,
+            585,
+            586,
+            587,
+            588,
+            589,
+            590,
+            591,
+            592,
             593
           ],
           "intoInteg": "In progress",
@@ -282,8 +293,8 @@
           ],
           "onDeviceBuild": "Not merged",
           "deviceBuild": {
-            "number": "1188",
-            "integTip": "21d5adc7",
+            "number": "1189",
+            "integTip": "ac6f89b9",
             "installedAt": "2026-07-02"
           }
         },
