@@ -248,17 +248,20 @@
             {
               "id": "E8",
               "text": "1-up peek/Focus — hide icon left edge centred; photo leaves timeline (not deleted)",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Build 1169"
             },
             {
               "id": "E9",
               "text": "Floating toolbar show-hidden toggle — hidden photos reappear dimmed; unhide from grid",
-              "status": "Pending"
+              "status": "Blocked",
+              "notes": "Blocked until peek/Focus toolbar hidden (fix/stream-hide-beans-peek-focus)"
             },
             {
               "id": "E10",
               "text": "Spine + handles OFF in peek, Focus, and 1-up feed floor; ON in multi-photo grid only",
-              "status": "Pending"
+              "status": "Fail",
+              "notes": "Build 1169: beans (floating toolbar pill + metadata capsules) still visible in peek/Focus; should hide per spec. Spine/handle OK. Fix: fix/stream-hide-beans-peek-focus"
             }
           ],
           "onDeviceBuild": "Not merged"
