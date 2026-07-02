@@ -413,6 +413,7 @@ final class StreamViewModel: ObservableObject {
     /// Publishes Focus overlay presence so bean visibility + ring-nav spine state stay in sync with the view.
     func setStreamFocusActive(_ active: Bool) {
         if streamFocusActive != active { streamFocusActive = active }
+        syncStreamBeansHidden()
     }
 
     /// Publishes spine overlay state so RingNavShell can inset the Stream wrap peanut handle ONLY while the spine
@@ -420,6 +421,26 @@ final class StreamViewModel: ObservableObject {
     func publishTimelineSpineRingNavState(shows: Bool, expanded: Bool) {
         if timelineSpineVisibleForRingNav != shows { timelineSpineVisibleForRingNav = shows }
         if timelineSpineExpandedForRingNav != expanded { timelineSpineExpandedForRingNav = expanded }
+        syncStreamBeansHidden()
+    }
+
+    /// Recompute `streamBeansHidden` synchronously from peek, Focus, and expanded-spine inputs. Load-bearing:
+    /// the prior Combine + `.receive(on: RunLoop.main)` deferred the assign one tick — SwiftUI re-rendered on
+    /// spine @Published changes while `streamBeansHidden` was still stale (build 1177: spine=1/1, hidden=0).
+    private func syncStreamBeansHidden() {
+        let shouldHide = (peekedID != nil)
+            || streamFocusActive
+            || (timelineSpineVisibleForRingNav && timelineSpineExpandedForRingNav)
+        guard streamBeansHidden != shouldHide else { return }
+        streamBeansHidden = shouldHide
+        StreamBeansDiagnostic.logFlip(
+            hidden: shouldHide,
+            peeked: peekedID != nil,
+            focus: streamFocusActive,
+            spineVisible: timelineSpineVisibleForRingNav,
+            spineExpanded: timelineSpineExpandedForRingNav,
+            vmID: ObjectIdentifier(self)
+        )
     }
 
     /// The scroll target the spine drives — the grid Coordinator, attached on `makeUIView`. Weak so the
@@ -740,31 +761,12 @@ final class StreamViewModel: ObservableObject {
         readState.objectWillChangePublisher
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &cancellables)
-        // E2/E7/E10 — derive bean visibility from peek, Focus, and expanded-spine state. A stored `@Published`
-        // (not a computed getter) is load-bearing: `UIHostingConfiguration` grid cells and the floating pill only
-        // reliably refresh when this property publishes a change (build 1173 — opacity gating was present but inert).
-        $peekedID.map { $0 != nil }
-            .combineLatest($streamFocusActive, $timelineSpineVisibleForRingNav, $timelineSpineExpandedForRingNav)
-            .map { peeked, focus, spineVisible, spineExpanded in
-                peeked || focus || (spineVisible && spineExpanded)
-            }
-            .removeDuplicates()
-            .receive(on: RunLoop.main)
-            .assign(to: &$streamBeansHidden)
-        $streamBeansHidden
-            .removeDuplicates()
-            .sink { [weak self] hidden in
-                guard let self else { return }
-                StreamBeansDiagnostic.logFlip(
-                    hidden: hidden,
-                    peeked: self.peekedID != nil,
-                    focus: self.streamFocusActive,
-                    spineVisible: self.timelineSpineVisibleForRingNav,
-                    spineExpanded: self.timelineSpineExpandedForRingNav,
-                    vmID: ObjectIdentifier(self)
-                )
-            }
+        // E2/E7/E10 — peek changes can arrive from many call sites (reload, select mode, hide toggle); observe
+        // the id directly and sync bean hide on the same runloop tick (no deferred RunLoop.main assign).
+        $peekedID
+            .sink { [weak self] _ in self?.syncStreamBeansHidden() }
             .store(in: &cancellables)
+        syncStreamBeansHidden()
         // Build the ViewTime sampler (Slice B) only where there's a display cache to flush into (the live
         // encrypted path). The flush ADDS the accumulated per-photo seconds to the on-disk sidecars; after a
         // flush we re-read so the heatmap reflects the just-persisted attention. ON-DEVICE ONLY — the flush
@@ -1144,10 +1146,14 @@ final class StreamViewModel: ObservableObject {
         markSeen(id)
         ensureDecryptedForDisplay(id)
         Haptics.navTap()
+        syncStreamBeansHidden()
     }
 
     /// Tap-out of peek (item 4) — back to the zoomed-out grid at the SAME zoom level (untouched here).
-    func endPeek() { peekedID = nil }
+    func endPeek() {
+        peekedID = nil
+        syncStreamBeansHidden()
+    }
 
     /// Swap the peeked photo to its neighbour while staying in peek (item 4 — swipe up/down flips through the
     /// grid). `direction` walks the live `visible` order (newest-first); a nil neighbour (an end) leaves the
