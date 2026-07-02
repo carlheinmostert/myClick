@@ -58,7 +58,7 @@ Device-feedback build **1104** carried the overnight merge wave (A+B+C) plus the
 | **C** | Landscape camera Model B | Shutter anchored to physical bottom; preview upright both landscapes | 1104 | **Pass** — Carl 2026-07-01 |
 | **F1** | Full-screen Heart safe-area | Heart clears Dynamic Island inset | merged PR #556 | **Pass** — Carl re-confirmed 2026-07-01 |
 | **F5** | Publish dead gap (old lift) | **Superseded** by five-band layout spec | 1104 | Superseded — see LT-1 |
-| **F6** | Create/enrol Done-to-root + auto-focus | Done should pop hub to root; create/enrol name auto-focuses | 1128 | **Partial pass — Carl device-verified 2026-07-02 morning.** Create Click path: Done + auto-focus **work**. Create place (within Click): auto-focus **works**, Done button **missing**. Same F6-H1 root cause flagged (`PremisesEditorView` env propagation) — dedicated investigation dispatched. Prior fail on 1115: Done button `isAvailable:false` + auto-focus `focusedAfterRaise:false`. |
+| **F6** | Create/enrol Done-to-root + auto-focus | Done should pop hub to root; create/enrol name auto-focuses | 1131 | **Pass — Carl device-verified 2026-07-02** (build 1131). Create Click + Places create: Done button + auto-focus both work. |
 | **F7** | Auto-track debug HUD | Removed from Stream | 1104 | **Pass** — Carl 2026-07-01 |
 | **F8** | Frosted-backdrop text global grey | No chip, `.secondary` text | 1104 | **Pass** — Carl 2026-07-01 |
 | **F9** | Hub blank names | Equatable + decrypt timing; no hub retry on cold-start | 1112 | **Pass — Carl device-verified 2026-07-01**. Shared `ClickNameCache` resolver; reloads on `refreshRoster()` (cold-start self-heal) + Click create/rename. |
