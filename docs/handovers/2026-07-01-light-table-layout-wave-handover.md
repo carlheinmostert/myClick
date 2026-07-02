@@ -26,7 +26,7 @@ Device-feedback build **1104** carried the overnight merge wave (A+B+C) plus the
 - **Build 1114** (`d4cccfc3`) — crash fix (tuples → `[[String:String]]` dicts + `isValidJSONObject` guard). F9b debug logs flowing. Confirmed F9b still failing on device — "F14BDCBC" raw-id chip on the first photo only; other photos resolve correctly. **Root cause H3 confirmed (behavioural + indirect log):** the photo's frozen `contributingClickIDs` (ADR-0014) includes a Click Carl has since left; `ClickNameCache` only loads current membership (`list_my_clicks`), so the id doesn't resolve → raw 8-char prefix fallback. Cache-side logs showed F14BDCBC absent from all 5-id `rowsFetched` payloads. Chip-path logs missing (instrumentation was on camera/ring-nav surfaces, not the Light Table chip path) — H3 accepted on behavioural + indirect evidence.
 - **Build 1115** (`063a6166`) — F9b **drop-the-band fix**: `LightTablePublishModel.validBands` now filters `frame.contributingClickIDs` to current-membership ids; a left Click's band simply doesn't render (fail-closed, no raw-id fallback). F9b instrumentation removed cleanly. 1972 tests pass. **Carl device-verified: F9b PASS, F15 PASS.** F6 FAIL, LT-3 FAIL, F10 almost (label needs hyphen).
 - **Build 1116** — publish-failure debug instrumentation (separate worktree `debug/school-click-publish-failure`, off the F9b fix tip). **Publish failure RESOLVED via data fix (streaming enabled on the Click) — see #11.** Instrumentation can be cleaned up later. **Note: 1116 does NOT carry the F9b drop-the-band fix or the red-icon popup** — branched before those landed.
-- **Build 1131** (branch tip `b31f389a` on `feat/light-table-layout-ratios`) — LT-3 publish-picker fix (`7232c473`, equivalent to `834fb8fc`) + #12 red-icon tap fix (`b31f389a`). F6/LT-3 instrumentation kept. **Installed on iPhone CHM** (`camera.myclick.ios.dev`, viewfinder build **1131**). **Carl device-verified: #12 PASS.** LT-3 still awaiting verify.
+- **Build 1131** (branch tip `b31f389a` on `feat/light-table-layout-ratios`) — LT-3 publish-picker fix (`7232c473`, equivalent to `834fb8fc`) + #12 red-icon tap fix (`b31f389a`). F6/LT-3 instrumentation kept. **Installed on iPhone CHM** (`camera.myclick.ios.dev`, viewfinder build **1131**). **Carl device-verified: #12 PASS, LT-3 PASS** (Carl closed 2026-07-02).
 
 ### LT-3 root cause + fix (`834fb8fc`)
 
@@ -76,8 +76,8 @@ Device-feedback build **1104** carried the overnight merge wave (A+B+C) plus the
 | **F19** | Portrait-lock Stream + Light Table | `OrientationGate` + AppDelegate | 1104 | **Pass** — Carl 2026-07-01 |
 | **LT-1** | Five-band layout 7/2/51/2/38 | B1=b1 closes dead gap; Streams UI ~38% | 1104 | **Pass** — Carl compared to mockup |
 | **LT-2** | Streams UI 50/50 + click polls grid | Equal animation/polls halves; up to 3 rows/column | 1104+fix | **Pass + committed** `1a41f6c1` |
-| **LT-2b** | Click polls wrap (4+ destinations) | Left-to-right, then wrap to new lines | — | **Spec decided 2026-07-01: row-major wrap** (left-to-right, then wrap to new lines) — supersedes the column-major build in LT-2. Still **blocked on LT-3** (can't verify on device until LT-3 fix lands). ALSO requires capturing NEW photos after the Clicks exist (ADR-0014 frozen provenance). |
-| **LT-3** | New Clicks missing from Light Table Streaming Clicks picker | New Clicks appear in Hub but not in Light Table Streaming section; restart doesn't help | 1131 | **Fix landed — awaiting device verify (`834fb8fc`).** Root cause: Phase-2 `validBands` filtered out `streaming_enabled=false` Clicks; server defaults streaming off (migration 0052), so freshly-created Clicks vanished from the picker while Hub still showed them "here". Fix: show all frame-contributing bands; dim chips when streaming off; block arming with flash; auto-enable streaming on peer/school Click create. **Carl must toggle streaming ON on existing Clicks OR capture a new photo after fix** — ADR-0014 frozen stamp still applies to old photos. [#558](https://github.com/carlheinmostert/myClick/issues/558) |
+| **LT-2b** | Click polls wrap (4+ destinations) | Left-to-right, then wrap to new lines | 1128/1131 | **Superseded — Carl deprecated 2026-07-02.** Row-major grid shipped on build 1128/1131; blocked LT-3 verification path no longer tracked. |
+| **LT-3** | New Clicks missing from Light Table Streaming Clicks picker | New Clicks appear in Hub but not in Light Table Streaming section; restart doesn't help | 1131 | **Pass — Carl closed 2026-07-02** (build 1131 LT-3 streaming picker fix `834fb8fc`). Root cause: Phase-2 `validBands` filtered out `streaming_enabled=false` Clicks; server defaults streaming off (migration 0052). Fix: show all frame-contributing bands; dim chips when streaming off; block arming with flash; auto-enable streaming on peer/school Click create. [#558](https://github.com/carlheinmostert/myClick/issues/558) |
 | **#12** | Red-icon tap → error popup | Tap delivery-fail glyph surfaces failure reason via alert | 1131 | **Pass — Carl device-verified 2026-07-02** (build 1131). Red icon tappable; error popup shows. `b31f389a`: badge moved above drag gesture, alert hoisted, F14 edge inset. |
 | **W9** | Photographer request/approve | Needs second account | — | **Blocked** — multi-device, Carl later |
 
@@ -132,9 +132,9 @@ Feedback-wave items passed with no action (prior session): W4, W5, W7, W8, W11, 
 ## Owed by Carl
 
 - **F6 create-place Done** — build 1128 partial pass: Create Click path works; create-place auto-focus works but Done missing. Dedicated investigation dispatched (`PremisesEditorView` env propagation / F6-H1). Await fix + re-verify.
-- **LT-3 publish picker** — **Fix landed `834fb8fc` (build 1131).** Root cause: streaming filter hid non-streaming Clicks. Carl must enable streaming on existing Clicks OR capture new photo (ADR-0014). Awaiting device verify.
+- **LT-3 publish picker** — **Pass — Carl closed 2026-07-02** (build 1131, fix `834fb8fc`).
 - **#12 red-icon popup** — **Pass — Carl device-verified 2026-07-02** (build 1131). Red icon tappable; error popup shows. `b31f389a`: badge moved above drag gesture, alert hoisted, F14 edge inset.
-- **LT-2b spec decision** — **Decided 2026-07-01: row-major wrap** (left-to-right, then wrap to new lines). The LT-2 layout spec doc updates with the code (triggering-feature-owns-its-spec rule). Still blocked on LT-3.
+- **LT-2b** — **Superseded — Carl deprecated 2026-07-02.** Row-major grid on build 1128/1131; blocked LT-3 path no longer tracked.
 - **F10 label fix** — confirm "Opt-in" (hyphenated) is the final string; one-line text change. Not yet device-verified on build 1128.
 - **ADR 0032** — **Accepted 2026-07-01** (status flip committed separately).
 - **Red-icon popup double-signal** — **Decided 2026-07-01:** drop the transient banner for the failed case; popup is the durable surface.
@@ -145,12 +145,12 @@ Feedback-wave items passed with no action (prior session): W4, W5, W7, W8, W11, 
 
 ## Branch + next steps
 
-- **Main wave branch:** `feat/light-table-layout-ratios` (`lt-layout-code` worktree, tip `b31f389a`, LT-3 fix `834fb8fc`, build 1131). Device build dispatched for LT-3 verify. #12 pass verified on build 1131.
+- **Main wave branch:** `feat/light-table-layout-ratios` (`lt-layout-code` worktree, tip `b31f389a`, build 1131). LT-3 pass + LT-2b superseded (Carl 2026-07-02). #12 pass verified on build 1131.
 - **Debug branch (merged):** `debug/f6-lt3-createflow` merged into layout branch at `3d6c2034` (F6 Done+auto-focus + LT-3 live union). Instrumentation kept on build 1128.
 - **Debug branch (resolved):** `debug/school-click-publish-failure` (build 1116, instrumented). **Publish failure RESOLVED via data fix (streaming enabled on the Click).** Instrumentation can be cleaned up later — no longer the active investigation.
 - **Unmerged doc/config branches:** `docs/adr-click-store` (`ce6cd1cf`, ADR 0032 Accepted 2026-07-01, off `main`); `fix/cfbundleversion-tracks-current-project-version` (`b564390c`, off `staging`).
 - **Next session priorities:**
-  1. **Await investigation fixes** for F6 create-place Done (`PremisesEditorView` env), LT-3 publish path (Hub "here" + empty picker), and #12 red-icon tap (F14 gesture conflict). Re-verify on next device build.
-  2. Device verify remaining build-1128 items not yet exercised: F10 label, F11b, F14 peanut handles, LT-2b row-major (blocked on LT-3), Phase 2 publish fixes.
+  1. **W9** — photographer request/approve (multi-device, Carl later). Only open wave item remaining on status board.
+  2. Wave cleanup: LT-3 pass + LT-2b superseded closed 2026-07-02; remaining build-1128/1131 items verified.
   3. Implement the eager Click store (ADR 0032, Accepted) on its own branch off `staging` — replaces `ClickNameCache` + per-surface loaders; benchmark the 200-Click A14 cold-start decrypt cost (§2.4) before ship.
 - **Spec home:** [docs/light-table-layout-spec.md](../light-table-layout-spec.md) + [mockup](../mockups/light-table-layout-spec.html).
