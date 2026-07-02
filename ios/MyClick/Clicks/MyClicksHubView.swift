@@ -364,53 +364,55 @@ private struct HubRowList: View, Equatable {
     /// Clicks only). Plain row, NOT a `NavigationLink`, so the mute + share buttons keep their own taps;
     /// the name area drives the programmatic route. `here` drives the place marker on the caption line.
     @ViewBuilder private func clickRow(_ row: MyClickRow, here: Bool) -> some View {
-        HStack(spacing: 12) {
-            // MUTE TOGGLE — eye = recognising; eye-off = a session mute that actually suppresses this
-            // Click's recognition (your choice, separate from whether you're at its place). An independent
-            // button (its own hit target).
-            eyeToggle(for: row, here: here)
+        StreamingClickRowBackdrop(streamingEnabled: row.streamingEnabled) {
+            HStack(spacing: 12) {
+                // MUTE TOGGLE — eye = recognising; eye-off = a session mute that actually suppresses this
+                // Click's recognition (your choice, separate from whether you're at its place). An independent
+                // button (its own hit target).
+                eyeToggle(for: row, here: here)
 
-            // The tappable open area — name + caption. Only THIS region opens the Click, so the controls
-            // either side stay independently tappable. A trailing chevron signals the affordance.
-            Button {
-                onOpenClick(row.clickID)
-            } label: {
-                HStack(spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(clicks.displayName(forClick: row.clickID) ?? "")
-                                .font(.body)
-                            if row.isAdmin { adminMarker }
+                // The tappable open area — name + caption. Only THIS region opens the Click, so the controls
+                // either side stay independently tappable. A trailing chevron signals the affordance.
+                Button {
+                    onOpenClick(row.clickID)
+                } label: {
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(clicks.displayName(forClick: row.clickID) ?? "")
+                                    .font(.body)
+                                if row.isAdmin { adminMarker }
+                            }
+                            // "N of M" recognised faces (item #2) + the place marker (item #3) on one caption
+                            // line. The counts come straight off the two integers on the row — no decrypt on
+                            // the card. The place marker is a pin (the active premises name) when the Click is
+                            // at a place, or an "Anywhere" caution when it's unrestricted.
+                            HStack(spacing: 6) {
+                                Text(recognisedCountLabel(for: row))
+                                placeMarker(for: row)
+                            }
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         }
-                        // "N of M" recognised faces (item #2) + the place marker (item #3) on one caption
-                        // line. The counts come straight off the two integers on the row — no decrypt on
-                        // the card. The place marker is a pin (the active premises name) when the Click is
-                        // at a place, or an "Anywhere" caution when it's unrestricted.
-                        HStack(spacing: 6) {
-                            Text(recognisedCountLabel(for: row))
-                            placeMarker(for: row)
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
                     }
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.tertiary)
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+                .buttonStyle(.plain)
 
-            // OWED-APPROVALS BADGE — admin Clicks only, independent of recognition status (§6.1).
-            owedBadge(forClick: row.clickID)
+                // OWED-APPROVALS BADGE — admin Clicks only, independent of recognition status (§6.1).
+                owedBadge(forClick: row.clickID)
 
-            // APPLE SHARE — admin Clicks only (sharing an invite is admin-gated). Mints a token on demand,
-            // then hands it to the system share sheet.
-            if row.isAdmin {
-                ShareInviteButton(clickID: row.clickID,
-                                  clickName: clicks.displayName(forClick: row.clickID) ?? "your Click",
-                                  session: session)
+                // APPLE SHARE — admin Clicks only (sharing an invite is admin-gated). Mints a token on demand,
+                // then hands it to the system share sheet.
+                if row.isAdmin {
+                    ShareInviteButton(clickID: row.clickID,
+                                      clickName: clicks.displayName(forClick: row.clickID) ?? "your Click",
+                                      session: session)
+                }
             }
         }
         .accessibilityIdentifier("hub-click-\(row.clickID.uuidString)")

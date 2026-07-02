@@ -132,7 +132,7 @@ private struct StreamingLine: View {
                 // (1) The ambient armed-flow — a Matrix rain edge to edge, ONLY when any stream is armed, BEHIND
                 //     everything (the one "the streams are live" indicator for the whole line).
                 if anyArmed {
-                    MatrixFlow(now: now)
+                    MatrixFlowView(now: now)
                         .allowsHitTesting(false)
                         .transition(.opacity)
                 }
@@ -440,53 +440,6 @@ private struct ReconstitutingGlyph: View {
             ctx.opacity = 1
         }
         .frame(width: side, height: side)
-    }
-}
-
-// MARK: - MatrixFlow — the ambient "it's live" indicator on the streaming line when any stream is armed
-//
-// A horizontal "Matrix rain": ~6 rows of monospace katakana/hex glyphs scrolling LEFT→RIGHT across the FULL
-// line width, monochrome white-on-dark. Drawn in a single SwiftUI `Canvas` driven by `TimelineView(.animation)`;
-// only mounted when a stream is armed, so there is no off-screen drawing. Glyph strings are pre-resolved per
-// row; only the head index advances per frame (cheap).
-private struct MatrixFlow: View {
-    /// The SHARED animation clock from `StreamingLine`'s single `TimelineView` (MED-2) — no own timeline.
-    let now: TimeInterval
-    private static let matrixSpeed: Double = 64
-    private static let rows = 6
-    private static let tail = 9
-    private static let cell: CGFloat = 13
-    private static let alphabet = Array("01ｱｲｳｴｵｶｷｸﾊﾋﾌ7F3A")
-
-    var body: some View {
-        Canvas { ctx, size in
-            let resolved: [GraphicsContext.ResolvedText] = Self.alphabet.map {
-                ctx.resolve(Text(String($0)).font(.system(size: 11, design: .monospaced)).foregroundColor(.white))
-            }
-            let rowH = size.height / CGFloat(Self.rows)
-            let cols = Int(size.width / Self.cell) + Self.tail + 2
-
-            for r in 0..<Self.rows {
-                let speed = Self.matrixSpeed * (0.8 + 0.4 * Double((r * 7) % 5) / 4.0)
-                let phase = Double(r) * 11.3
-                let headPx = ((now * speed) + phase * Self.cell).truncatingRemainder(dividingBy: Double(cols) * Double(Self.cell))
-                let headCol = Int(headPx / Double(Self.cell))
-                let y = rowH * (CGFloat(r) + 0.5)
-
-                for k in 0...Self.tail {
-                    let col = headCol - k
-                    if col < 0 { continue }
-                    let x = CGFloat(col) * Self.cell + Self.cell / 2
-                    if x > size.width { continue }
-                    let alpha = max(0, 0.95 - Double(k) * 0.10)
-                    if alpha <= 0 { continue }
-                    let mutate = Int(now * 6) + r * 13 + col * 3
-                    let sym = resolved[abs(mutate) % resolved.count]
-                    ctx.opacity = alpha
-                    ctx.draw(sym, at: CGPoint(x: x, y: y), anchor: .center)
-                }
-            }
-        }
     }
 }
 
