@@ -111,8 +111,8 @@
             {
               "id": "C7",
               "text": "Share always visible; any member can share invite (admin gates admission, not sharing)",
-              "status": "Fail",
-              "notes": "Build 1148: non-admin tap share → create_invite RPC fails (is_admin gate). NEW SPEC: any active member may mint invite; admin gates admission not sharing."
+              "status": "Pass",
+              "notes": "Migration 0061 applied staging; verified build 1148 — non-admin share invite works."
             },
             {
               "id": "C8",
