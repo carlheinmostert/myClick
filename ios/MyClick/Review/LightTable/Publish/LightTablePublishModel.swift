@@ -1107,7 +1107,7 @@ final class LightTablePublishModel: ObservableObject {
                         shortSummary: "not allowed to publish here")
             case .nothingToPublish:
                 return (title: "Nothing to publish",
-                        message: "This photo has no valid Click context to publish into \(destination).",
+                        message: "This photo has no valid context to publish to \(destination).",
                         technicalDetail: nil,
                         shortSummary: "nothing to publish")
             case .cannotDecrypt:
