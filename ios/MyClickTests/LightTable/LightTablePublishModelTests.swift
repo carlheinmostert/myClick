@@ -43,7 +43,7 @@ final class LightTablePublishModelTests: XCTestCase {
         let m = model(streamingClickIDs: [streamingA, streamingB])
         let bands = m.validBands(for: nil)
         let clickIDs = Set(bands.filter { !$0.isMyPhotos }.map(\.id))
-        XCTAssertEqual(clickIDs, [streamingA, streamingB])
+        XCTAssertEqual(clickIDs, Set([streamingA, streamingB]))
         XCTAssertTrue(bands.contains { $0.isMyPhotos })
     }
 
