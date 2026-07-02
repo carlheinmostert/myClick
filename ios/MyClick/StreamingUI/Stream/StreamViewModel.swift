@@ -348,6 +348,16 @@ final class StreamViewModel: ObservableObject {
         didSet { AppSettings.storeStreamHeartFilter(heartFilterOn) }
     }
 
+    /// Per-photo HIDE (Row E) — ids hidden from the user's timeline (persisted in display-cache sidecars).
+    /// `@Published` so dimming + the hide filter re-derive when hide toggles. ON-DEVICE ONLY.
+    @Published private(set) var hiddenPhotoIDs: Set<BlobID> = []
+
+    /// When true, hidden photos reappear in the timeline DIMMED so the user can unhide them. Persisted in
+    /// `AppSettings` like the heart filter. A pure display filter — never changes what is received.
+    @Published var showHiddenPhotos = false {
+        didSet { AppSettings.storeStreamShowHiddenPhotos(showHiddenPhotos) }
+    }
+
     /// The DEV flag (Stream grid rebuild, Slice 0) that swaps the FEED-LEVEL render from the existing eager
     /// `LazyVStack` of big-photo rows to the new `UICollectionView`-backed `StreamGridView`. Mirrored onto the
     /// model (seeded at init from `AppSettings.storedStreamUseCollectionViewGrid`) so the view — which observes
@@ -417,6 +427,38 @@ final class StreamViewModel: ObservableObject {
         guard let displayCache else { return }
         favourites = displayCache.favourites()
     }
+
+    /// Refresh `hiddenPhotoIDs` from the on-disk sidecars. Called on reload and after a hide toggle.
+    func refreshHiddenPhotos() {
+        guard let displayCache else { return }
+        hiddenPhotoIDs = displayCache.hiddenPhotoIDs()
+    }
+
+    /// Whether `id` is hidden from the user's stream timeline.
+    func isPhotoHidden(_ id: BlobID) -> Bool { hiddenPhotoIDs.contains(id) }
+
+    /// Opacity for a timeline cell — dimmed when hidden photos are being shown.
+    func photoTimelineOpacity(_ id: BlobID) -> Double {
+        (showHiddenPhotos && isPhotoHidden(id)) ? 0.42 : 1.0
+    }
+
+    /// Hide or unhide a photo from the stream timeline. Persists to the encrypted sidecar. Clears peek if the
+    /// peeked photo was hidden. ON-DEVICE ONLY — never a server write.
+    func setPhotoHidden(_ id: BlobID, hidden: Bool) {
+        guard let displayCache else { return }
+        do {
+            try displayCache.setHiddenFromStream(id, hidden)
+            refreshHiddenPhotos()
+            if hidden, peekedID == id { peekedID = nil }
+            Haptics.tap()
+        } catch {
+            flash("Couldn't save hide")
+            Haptics.cutTear()
+        }
+    }
+
+    func hidePhoto(_ id: BlobID) { setPhotoHidden(id, hidden: true) }
+    func unhidePhoto(_ id: BlobID) { setPhotoHidden(id, hidden: false) }
 
     // MARK: Display aspect (true-aspect crop-relax — on-device-only layout hint, mirrors the heart)
 
@@ -667,6 +709,7 @@ final class StreamViewModel: ObservableObject {
         // Heart Slice A — seed the persisted heart FILTER before the publisher could fire (set the backing
         // stored property directly so the `didSet` doesn't re-write the value it just read, mirroring `side`).
         self.heartFilterOn = AppSettings.storedStreamHeartFilter()
+        self.showHiddenPhotos = AppSettings.storedStreamShowHiddenPhotos()
         // Re-derive the heatmap whenever a read flag flips.
         readState.objectWillChangePublisher
             .sink { [weak self] in self?.objectWillChange.send() }
@@ -829,6 +872,7 @@ final class StreamViewModel: ObservableObject {
         // Refresh the on-device heart state too (Heart Slice A) — the explicit-favourite tri-state from the
         // SAME encrypted sidecars, so the per-photo heart + the heart filter reflect the persisted choices.
         refreshFavourites()
+        refreshHiddenPhotos()
         // Refresh the on-device DISPLAY ASPECTS too (true-aspect crop-relax) — the per-photo width/height from
         // the SAME encrypted sidecars, so the masonry (<=2 cols) paints true-aspect on the FIRST frame after a
         // relaunch (a cached photo's aspect is known before its first decrypt). ON-DEVICE ONLY.
@@ -929,9 +973,8 @@ final class StreamViewModel: ObservableObject {
     var visible: [StreamEntry] {
         entries
             .filter { !hiddenClicks.contains($0.clickID) }
-            // HEART FILTER (Heart Slice A) — when on, show ONLY effectively-hearted photos (manual heart wins;
-            // absent a choice, an auto-full ViewTime counts). Composes with the Click pills above + the side
-            // toggle. A pure display filter; never changes what is received.
+            .filter { showHiddenPhotos || !isPhotoHidden($0.id) }
+            // HEART FILTER (Heart Slice A)
             .filter { !heartFilterOn || effectiveHearted($0.id) }
             .sorted { $0.uploadedAt > $1.uploadedAt }
     }

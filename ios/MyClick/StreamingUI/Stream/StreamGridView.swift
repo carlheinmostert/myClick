@@ -1368,7 +1368,16 @@ struct StreamGridCellBody: View {
                 .accessibilityIdentifier("stream-heart-\(entry.id.uuidString.prefix(4))")
             }
 
-            // The unseen dot is an INBOUND cue (you don't track "seen" on your own publishes). Keyed off the
+            if model.showHiddenPhotos && model.isPhotoHidden(entry.id) {
+                StreamHideHUD(hidden: true, placement: .photoTopLeading) {
+                    model.unhidePhoto(entry.id)
+                }
+                .padding(isFeed ? 8 : 4)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .accessibilityIdentifier("stream-unhide-\(entry.id.uuidString.prefix(4))")
+            }
+
+            // The unseen dot is an INBOUND cue
             // per-entry side so it stays correct in the merged `.both` feed.
             if !model.readState.isSeen(entry.id) && entry.side == .inbound {
                 Circle().fill(Color.white).frame(width: 8, height: 8)
@@ -1411,6 +1420,7 @@ struct StreamGridCellBody: View {
                 }
             }
         }
+        .opacity(model.photoTimelineOpacity(entry.id))
         .contentShape(Rectangle())
         .accessibilityIdentifier("stream-photo-\(entry.id.uuidString.prefix(4))")
     }

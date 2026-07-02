@@ -227,6 +227,31 @@ final class StreamDisplayCacheStore {
         try journal.upsert(record)
     }
 
+    // MARK: Hidden from stream (Row E — on-device-only display filter, mirrors the heart)
+
+    /// Whether `blobID` is hidden from the user's stream timeline. False on a cache miss / absent field.
+    func hiddenFromStream(_ blobID: BlobID) -> Bool {
+        (try? journal.loadOne(blobID))?.hiddenFromStream ?? false
+    }
+
+    /// Every cached entry's id where `hiddenFromStream == true` — the hide filter's source of truth.
+    func hiddenPhotoIDs() -> Set<BlobID> {
+        var out = Set<BlobID>()
+        for record in (try? loadRecords()) ?? [] where record.hiddenFromStream {
+            out.insert(record.blobID)
+        }
+        return out
+    }
+
+    /// SET whether `blobID` is hidden from the stream timeline. Re-seals the sidecar in place (no shred). A blob
+    /// with no cached sidecar yet is SKIPPED. ON-DEVICE ONLY.
+    func setHiddenFromStream(_ blobID: BlobID, _ hidden: Bool) throws {
+        guard var record = try journal.loadOne(blobID) else { return }
+        guard record.hiddenFromStream != hidden else { return }
+        record.hiddenFromStream = hidden
+        try journal.upsert(record)
+    }
+
     // MARK: Display aspect (true-aspect crop-relax — on-device-only layout hint, mirrors the heart)
 
     /// Read the persisted per-photo DISPLAY ASPECT (width / height) for `blobID`, or `nil` on a cache miss /
@@ -493,6 +518,11 @@ struct DisplayCacheRecord: Codable, Equatable {
     /// written into a developed photo's EXIF/XMP, shares this record's lifecycle and is crypto-shredded WITH
     /// the record. Default `nil` so an older sidecar written before this field decodes as "no explicit choice".
     var favourite: Bool? = nil
+    /// HIDDEN FROM STREAM (Row E) — when true the photo is omitted from the user's timeline unless "show hidden"
+    /// is on (then it renders dimmed). NOT deleted from the relay — a pure on-device display filter, same privacy
+    /// posture as `favourite` / `viewTime`: rides inside the encrypted sidecar, server-invisible, never synced,
+    /// never written to EXIF/XMP, crypto-shredded WITH the record. Default false ⇒ visible.
+    var hiddenFromStream: Bool = false
     /// DISPLAY ASPECT (true-aspect crop-relax) — the photo's `width / height`, computed from the decrypted
     /// display image's size on the FIRST decrypt (when the photo first streams into the cache) and persisted
     /// here so the masonry layout (<=2 columns) paints the photo's real shape on the FIRST frame — including

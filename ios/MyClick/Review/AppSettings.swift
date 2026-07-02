@@ -392,6 +392,7 @@ final class AppSettings: ObservableObject {
     private static let streamZoomKey = "stream.zoom"
     private static let streamHiddenClicksKey = "stream.hiddenClicks"
     private static let streamHeartFilterKey = "stream.heartFilter"
+    private static let streamShowHiddenPhotosKey = "stream.showHiddenPhotos"
     private static let streamUseCollectionViewGridKey = "stream.useCollectionViewGrid"
 
     /// The persisted Stream direction (`StreamSide.rawValue` String). Absent / unrecognised -> `.both`
@@ -440,6 +441,15 @@ final class AppSettings: ObservableObject {
     }
     static func storeStreamHeartFilter(_ on: Bool, defaults: UserDefaults = .standard) {
         defaults.set(on, forKey: streamHeartFilterKey)
+    }
+
+    /// The persisted Stream "show hidden photos" toggle (Row E). Absent -> false (hidden photos stay out of the
+    /// timeline). When true, hidden photos reappear dimmed so the user can unhide them. ON-DEVICE ONLY.
+    static func storedStreamShowHiddenPhotos(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: streamShowHiddenPhotosKey)
+    }
+    static func storeStreamShowHiddenPhotos(_ on: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: streamShowHiddenPhotosKey)
     }
 
     /// The DEV flag that swaps the Stream's FEED-LEVEL render from the existing eager `LazyVStack` of big-photo
