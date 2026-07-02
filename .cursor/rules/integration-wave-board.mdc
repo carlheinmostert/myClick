@@ -47,18 +47,27 @@ Replaces `docs/wave-status/wave-status.json` for integration-wave device pass tr
 
 ## Device test feedback — background updates (keep chat interactive)
 
-When Carl gives **pass/fail (or blocked/deferred) on a test id** — e.g. *A1 pass*, *B2 fail*, *#573 B2 fail* — the **foreground coordinator must not block on JSON edits, rebuild, commit, or push**.
+When Carl gives **pass/fail (or blocked/deferred) on a test id** — e.g. *A1 pass*, *B2 fail*, *#573 B2 fail* — the **foreground coordinator must not block** on JSON edits, rebuild, commit, push, code reads, or debugging.
 
-**Always:**
-1. Acknowledge in one line in the main chat (optional: restate what's still open).
-2. **Dispatch a background subagent** (`run_in_background: true`) to:
-   - update the matching `tests[]` entry by id on `docs/engineering/integration-wave-board.json`
-   - run `python3 scripts/build-wave-board.py`
-   - commit on `docs/git-pr-integration-workflow` (JSON + HTML) and push
-   - run `./scripts/open-wave-board.sh` if the viewer may be stale
-3. End the foreground turn immediately — do not wait for the subagent.
-4. When the subagent completes, confirm briefly only if Carl needs to know it landed; do not regurgitate the full diff.
+**Always (foreground):**
+1. Acknowledge in one line (optional: what's still open, or one clarifying question).
+2. Dispatch background work; end the turn immediately — do not wait.
 
-**Foreground stays for:** picking the next test, discussing failures, stacking decisions, build requests — not wave-board bookkeeping.
+**Background subagent — every feedback message:**
 
-Applies to single items (*A1 pass*) and bursts (*A2 pass, B1 fail*) — one background subagent per feedback message unless Carl says to batch differently.
+| Result | Background work |
+| --- | --- |
+| **Pass** (or blocked/deferred with no code fix) | Update wave board only |
+| **Fail** | Update wave board **and** start investigation on the mapped `feat/*` branch (read code, reproduce hypothesis, begin fix on feature branch — not on `integ/*`) |
+
+Use `run_in_background: true`. One subagent per feedback message unless Carl asks to batch.
+
+**On Fail, the subagent should:**
+1. Record status (+ notes) in `integration-wave-board.json` → `build-wave-board.py` → commit/push on `docs/git-pr-integration-workflow`.
+2. Map test id → feature row → `featureBranch` + PR (e.g. A2 → `feat/light-table-layout-ratios` / #572).
+3. Investigate and fix forward on that feature branch; merge to `integ/*` only when fix is ready (or report blocker to foreground).
+4. Do **not** post long investigation traces in the primary chat — return a short summary when done (root cause + next step, or PR/merge ready).
+
+**Foreground stays for:** picking the next test, discussing failures, stacking decisions, build requests, process questions — not wave-board bookkeeping or deep code spelunking.
+
+Applies to single items (*A2 fail*) and bursts (*A2 fail, B1 pass*) — split or one agent per Carl's batching preference.
