@@ -128,12 +128,13 @@ public struct StreamClick: Identifiable, Hashable, Sendable {
 // MARK: Publish-side: a local capture awaiting Light Table review
 
 /// A capture sitting on the Light Table (the encrypted pocket journal, ADR-0006) awaiting review.
-/// Its `contributingClickIDs` are the Clicks that gave it its recognition context — the *only* Clicks
-/// it may be Published into (data-model §4.4: "publish only to contributing Clicks, never auto-fan").
+/// Its `contributingClickIDs` record the Clicks that gave it its recognition context at capture time
+/// (ADR-0014 provenance stamp). Publish targets are the photographer's streaming Clicks — not limited to
+/// this set; missing keys blur at delivery, the relay does not hard-block on provenance.
 public struct StreamCapture: Identifiable, Hashable, Sendable {
     public let id: CaptureID
     /// The contributing Click ids (recognition-context Clicks; the provenance stamp's set, ADR-0014).
-    /// Empty = a zero-Click / Normal-Mode shot — publishable only to My Photos.
+    /// Empty = a zero-Click / Normal-Mode shot — still publishable to any streaming Click the photographer holds.
     public let contributingClickIDs: [ClickID]
     /// Per-contributing-Click coverage = count of *this* photo's recognised subjects who are sharing-on
     /// in that Click (the faces that stay clear in that copy). Computed on-device; drives band pre-arming.

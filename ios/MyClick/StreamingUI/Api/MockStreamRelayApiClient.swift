@@ -163,8 +163,6 @@ public final class MockStreamRelayApiClient: StreamRelayApiClient, StreamArrival
 
     public func publishStreamBlob(capture: StreamCapture, into click: ClickID, publishBatchID: UUID,
                                   onProgress: (@Sendable (Double) -> Void)?) async throws -> PublishedBlob {
-        // Gate: only a contributing Click is a valid target (data-model §4.4).
-        guard capture.contributingClickIDs.contains(click) else { throw StreamRelayError.nothingToPublish }
         // SIMULATED progress (feel-only, clearly the mock — NOT real bytes-on-the-wire). A smooth ramp to
         // 1.0 over ~1.2s so the Light Table's flowing glyph + ring can be exercised on the camera-less
         // simulator. Honours cancellation: a grabbed-back glyph cancels its task, which throws here.
