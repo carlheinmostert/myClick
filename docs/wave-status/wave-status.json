@@ -7,7 +7,7 @@
     "build": "1128",
     "branch": "feat/light-table-layout-ratios",
     "branchTip": "3d6c2034",
-    "updatedAt": "2026-07-02T09:00:00+02:00",
+    "updatedAt": "2026-07-02T10:15:00+02:00",
     "maxIterations": 3,
     "iterationHelp": "Iteration starts at 0 when an item is first logged. Increment by 1 each time we debug it. At 3 out of 3 or above, escalate to deeper investigation.",
     "historyHelp": "Never delete items. Set open=false and closedAs when an item closes. The viewer hides closed items by default; toggle History to see the full record."
@@ -18,13 +18,13 @@
       "id": "F6",
       "waveId": "light-table-layout-wave",
       "issue": "Done button + auto-focus",
-      "status": "partial-pass",
-      "statusDetail": "Click create OK; Places create — focus OK, Done missing",
+      "status": "awaiting-verify",
+      "statusDetail": "Click create OK; Places Done fix landed (aae907ac) — needs device build",
       "build": "1128",
       "inputNeeded": false,
-      "iteration": 3,
+      "iteration": 4,
       "open": true,
-      "note": "Investigation dispatched — PremisesEditorView popToFlowRoot"
+      "note": "Places: popToFlowRoot threaded PremisesEditorView — same env bug as Create Click"
     },
     {
       "number": 2,
