@@ -392,6 +392,11 @@
           "title": "ADR 0032 — An eager, offline-first, single-source-of-truth client Click store",
           "desc": "PROPOSED (2026-07-01, drafted for Carl's review). Replaces the current lazy, per-surface Click loading (ClicksListModel, the viewfinder live union, the Light Table publish resolver, the ring-nav resolver, the ClickNameCache) with ONE client store eagerly loaded at session restore, persisted encrypted-at-rest on device (same Enclave-key protection as today — no new key material, no new persisted artifact class), and kept current through Supabase REALTIME subscriptions plus a foreground-event reconcile — NEVER a polling timer (Carl's explicit constraint: 'we can't just pull everything on a timer'). All surfaces read from the store ONLY; any Click id resolves to its name synchronously. Tombstones for left Clicks (driven by ADR-0008's per-item sidecar journal — retained only while the user holds a photo referencing the Click, crypto-shredded when the last referencing photo is deleted/developed-out) so historical photos whose frozen contributingClickIDs (ADR-0014) reference a Click the user has since left still resolve to a name — the design that fixes F9b's root cause (H3, build 1113 instrumented: ClickNameCache only knew current membership, so a left-Click id returned nil and the chip fell back to a raw UUID prefix) properly, not as a bug fix. Cold-start reads the persisted store and decrypts names in parallel (~0.5s warm-launch cost accepted; 200-Click A14 decrypt needs benchmarking, parallel-decrypt + store-ready gating is the mitigation). NO PROTOCOL.md / data-model.md / ADR-0014 change — a client-architecture change only, recorded explicitly as a no-op on the crypto and data-flow contract. Relates to ADR-0008, ADR-0014, ADR-0007, ADR-0006.",
           "badge": "draft"
+        },
+        {
+          "file": "docs/adr/0033-light-table-publish-destinations-streaming-on.md",
+          "title": "ADR 0033 — Light Table publish destinations: streaming-on current membership",
+          "desc": "ACCEPTED (2026-07-02). Carl confirmed: the Light Table STREAMS panel (and Mode B publish picker) lists ALL current non-family Clicks with streaming_enabled=true — NOT gated by frozen contributingClickIDs. Human chooses publish destination; zero-face/zero-coverage publish is red-advisory only, never blocked. Unpinned stream rows sort by coverage descending; pinned rows hold position. Provenance stamp stays audit-only (ADR-0032 §2.6 item 2 unchanged). Clicks Hub shows Matrix-rain behind streaming-on rows. Supersedes ADR-0016 §2.3 contributing-Click gate for the action surface; amends ADR-0032 §2.6 item 1. No PROTOCOL.md or server schema change."
         }
       ]
     },
@@ -679,6 +684,11 @@
           "file": "docs/handovers/2026-07-01-light-table-layout-wave-handover.md",
           "title": "Handover - Light Table layout wave + device-feedback build (2026-07-01)",
           "desc": "Session handover: the F5-F19 device-feedback build (1102), the #557 Release build-blocker, the locked Light Table layout spec, and the layout shipped to device as build 1104."
+        },
+        {
+          "file": "docs/handovers/2026-07-02-light-table-streaming-destinations-handover.md",
+          "title": "Handover — Light Table streaming destinations (2026-07-02)",
+          "desc": "Carl locked 2026-07-02: STREAMS panel shows all current non-family Clicks with streaming_enabled=true (not frozen contributingClickIDs); human picks destination; zero-face publish is red-advisory only; unpinned rows sort by coverage; Hub Matrix-rain on streaming-on rows; provenance stays audit-only. ADR-0033 + data-model update; device test checklist and affected files."
         }
       ]
     }
