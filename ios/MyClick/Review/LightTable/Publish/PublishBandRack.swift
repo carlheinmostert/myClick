@@ -153,9 +153,21 @@ private enum PublishMetrics {
 // An ambient Matrix rain runs whenever any stream is armed (the "it's live" cue). The line is also the teleport
 // LANDING: it reports its centre — spread along the line per armed target id — via `TeleportGeometryKey`, so
 // the publish drain pours from the strip down into THIS line and the destination glyph reconstitutes here.
+/// Build 1128: alert payload hoisted OUTSIDE `TimelineView` so a tap on the red delivery-fail badge can present
+/// reliably (alerts bound inside the per-frame TimelineView clock were flaky on device).
+private struct DeliveryFailureAlert: Identifiable {
+    let id: UUID
+    let laneName: String
+    let reason: String
+}
+
 private struct StreamingLine: View {
     @ObservedObject var model: LightTablePublishModel
     let thumbnail: (UUID) -> CGImage?
+
+    /// Build 1128: drives the delivery-failure popup. Set by a failed glyph's red-badge tap; read by the alert
+    /// mounted on this view OUTSIDE the TimelineView (so presentation isn't starved by the animation clock).
+    @State private var failureAlert: DeliveryFailureAlert?
 
     /// The ambient Matrix rain's opacity when NO stream is armed (idle). Kept low so the always-on animation
     /// reads as a quiet "the surface is live" texture, not a loud armed state; it lifts to full when armed.
@@ -212,6 +224,7 @@ private struct StreamingLine: View {
                                 .position(x: land.x, y: land.y)
                         } else {
                             RidingGlyph(image: thumbnail(item.glyph.frameID),
+                                        glyphID: item.glyph.id,
                                         phase: item.glyph.phase,
                                         progress: item.glyph.progress,
                                         isMyPhotos: item.band == model.myPhotosID,
@@ -223,7 +236,14 @@ private struct StreamingLine: View {
                                         lineHeight: ch.size.height,
                                         side: PublishMetrics.glyph,
                                         now: now,
-                                        onCatch: { withAnimation { model.retractFlowing(item.glyph, from: item.band) } })
+                                        onCatch: { withAnimation { model.retractFlowing(item.glyph, from: item.band) } },
+                                        onFailureTap: {
+                                            failureAlert = DeliveryFailureAlert(
+                                                id: item.glyph.id,
+                                                laneName: model.name(for: item.band),
+                                                reason: item.glyph.failureReason
+                                                    ?? "the delivery didn't finish")
+                                        })
                         }
                     }
                 }
@@ -234,6 +254,12 @@ private struct StreamingLine: View {
         // now the Matrix rain + glyph track size to the actual half via the GeometryReader above (glyph `laneY`
         // + the passed `lineHeight` derive from `ch.size`, so sweeps ride the taller line correctly).
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Build 1128: alert OUTSIDE TimelineView — the red delivery-fail badge tap sets `failureAlert` above.
+        .alert(item: $failureAlert) { info in
+            Alert(title: Text("Couldn't deliver to \(info.laneName)"),
+                  message: Text(info.reason),
+                  dismissButton: .default(Text("OK")))
+        }
         // An armed line gets a very faint white tint (the "live" wash); idle line flat.
         .background(anyArmed ? Color.white.opacity(0.025) : Color.clear)
         // Report the teleport LANDING geometry: every armed target id maps to a point ON THIS LINE, spread
@@ -327,6 +353,7 @@ private struct StreamSelection: View {
                         chipColour: chipColour(band),
                         chipHeight: PublishMetrics.chipHeight,
                         pinUnchangeable: model.isPinUnchangeable(band.id),
+                        armDisabled: !band.isMyPhotos && !band.streamingEnabled,
                         pulseTick: model.rejectionPulse,
                         onArmToggle: {
                             withAnimation(.easeInOut(duration: 0.12)) { model.toggleArm(band.id, for: frame) }
@@ -377,6 +404,8 @@ private struct StreamChip: View {
     var chipHeight: CGFloat = PublishMetrics.chipHeight
     /// True for Apple Photos — the pin glyph shows filled and does not toggle (pinned + unpinnable).
     let pinUnchangeable: Bool
+    /// True when streaming is off for this Click — the chip stays visible but the arm toggle is inert.
+    let armDisabled: Bool
     let pulseTick: Int
     let onArmToggle: () -> Void
     let onPinToggle: () -> Void
@@ -415,11 +444,12 @@ private struct StreamChip: View {
             }
 
             // ARM switch (trailing) — the separate publish toggle.
-            MonochromeToggle(isOn: band.armed, onToggle: onArmToggle)
+            MonochromeToggle(isOn: band.armed, disabled: armDisabled, onToggle: onArmToggle)
                 .accessibilityIdentifier("lt-publish-arm-\(laneName)")
         }
         .padding(.horizontal, 11)
         .frame(height: chipHeight)
+        .opacity(armDisabled ? 0.55 : 1)
         .background(
             RoundedRectangle(cornerRadius: PublishMetrics.chipCorner, style: .continuous)
                 .fill(band.armed ? Color.white.opacity(0.05) : Color.white.opacity(0.015))
@@ -433,7 +463,7 @@ private struct StreamChip: View {
         .contentShape(Rectangle())
         // A whole-chip tap arms/disarms (the switch is the explicit affordance; the chip body is a convenience).
         // The pin button consumes its own taps (a plain Button), so this never fires for a pin tap.
-        .onTapGesture { onArmToggle() }
+        .onTapGesture { if !armDisabled { onArmToggle() } }
         // The nothing-armed rejection pulses the chips once. Device-only feel — first pass.
         .onChange(of: pulseTick) { _, _ in
             withAnimation(.interpolatingSpring(stiffness: 600, damping: 10)) { pulse = 1.04 }
@@ -451,6 +481,7 @@ private struct StreamChip: View {
 // `lit`), the OFF track is grey — keeping the surface monochrome. Bound to the chip's armed state.
 private struct MonochromeToggle: View {
     let isOn: Bool
+    var disabled: Bool = false
     let onToggle: () -> Void
 
     private let trackW: CGFloat = 36
@@ -470,7 +501,8 @@ private struct MonochromeToggle: View {
         }
         .animation(.easeInOut(duration: 0.16), value: isOn)
         .contentShape(Rectangle())
-        .onTapGesture { onToggle() }
+        .onTapGesture { if !disabled { onToggle() } }
+        .opacity(disabled ? 0.45 : 1)
         .accessibilityLabel("Arm")
         .accessibilityValue(isOn ? "on" : "off")
     }
@@ -657,6 +689,7 @@ struct IconFaceGlyph: View {
 // An upward grab cancels the in-flight publish/save (the model decides cancel vs durable Retract).
 private struct RidingGlyph: View {
     let image: CGImage?
+    let glyphID: UUID
     let phase: LightTableFlowingGlyph.Phase
     /// 0→1 along the line. Source: the REAL relay byte % for streams, the SIMULATED ramp for Apple Photos.
     let progress: Double
@@ -682,18 +715,21 @@ private struct RidingGlyph: View {
     /// `timeline.date.timeIntervalSinceReferenceDate`.
     let now: TimeInterval
     let onCatch: () -> Void
+    /// Build 1128: surfaces the delivery-failure popup (alert is hoisted to `StreamingLine`, outside TimelineView).
+    let onFailureTap: () -> Void
 
     @State private var grab: CGSize = .zero
     @State private var phaseEnteredAt: TimeInterval = CFAbsoluteTimeGetCurrent()
-    /// Build 1115: drives the failure popup. Tapping the red badge on a frozen glyph sets this; the `.alert`
-    /// below reads it. Preserved across `TimelineView` re-renders by the glyph's stable ForEach identity.
-    @State private var showFailure = false
 
     /// The glyph's x at TRAVEL END — the RIGHT end of the line (sweep rightward, off the right edge — the "sent"
     /// direction, matching the WhatsApp two-ticks-off-the-right metaphor).
     private var travelEndX: CGFloat { laneWidth - Self.travelEdgeInset - side / 2 }
     private static let travelEdgeInset: CGFloat = 6
     private static let departGlide: CGFloat = 64
+    /// Matches `RingNavShell.edgeStripWidth` (F14) — failed glyphs inset left of the trailing cross-drag strip so
+    /// the red badge tap target isn't swallowed by the ring's full-height edge hit zone.
+    private static let ringEdgeStripWidth: CGFloat = 32
+    private static let failedEdgeClearance: CGFloat = 8
 
     private static let prepRingDuration: Double = 1.0 * LightTablePublishModel.publishSlowmo
     private static let ackRingDuration: Double = 1.0 * LightTablePublishModel.publishSlowmo
@@ -711,28 +747,17 @@ private struct RidingGlyph: View {
         let elapsed = max(0, now - phaseEnteredAt)
         let x = glyphX()
         let ring = ringFraction(elapsed: elapsed)
-        glyph(ring: ring)
+        glyphCore(ring: ring)
+            .overlay(alignment: .topTrailing) { glyphBadge }
             .position(x: x, y: laneY)
             .animation(failed ? nil : .easeInOut(duration: 0.18), value: x)
-            .frame(width: laneWidth, height: lineHeight)
             .onChange(of: phase) { _, _ in phaseEnteredAt = CFAbsoluteTimeGetCurrent() }
             .onAppear { phaseEnteredAt = CFAbsoluteTimeGetCurrent() }
-            // Build 1115 — the tap-on-red-icon failure popup. The frozen glyph carries the honest reason its
-            // upload/save stopped; tapping the red badge surfaces it instead of doing nothing. Matches the
-            // Light Table's existing `.alert(item:)` pattern (stripCorrectionNote / importBlockedReason): a
-            // plain alert, an honest message, an OK to dismiss. NOT an entity-creation popup (CLAUDE.md only
-            // forbids popups for entity creation — error popups are appropriate). The drag-to-catch gesture
-            // still composes (tap recognises before a drag commits).
-            .alert("Couldn't deliver to \(laneName)",
-                   isPresented: $showFailure) {
-                Button("OK") { showFailure = false }
-            } message: {
-                Text(failureReason ?? "the delivery didn't finish")
-            }
     }
 
     /// The glyph's x for the current beat: PREP sits at `startX`, TRAVEL sweeps start→end by `progress`, ACK
-    /// rests at the end, DELIVERED glides past the end (off the line), FAILED freezes where it stopped.
+    /// rests at the end, DELIVERED glides past the end (off the line), FAILED freezes inset from the right edge
+    /// so the red badge clears F14's trailing cross-drag strip.
     private func glyphX() -> CGFloat {
         let endX = max(startX, travelEndX)
         switch phase {
@@ -740,8 +765,11 @@ private struct RidingGlyph: View {
             return startX
         case .uploading:
             return startX + (endX - startX) * CGFloat(min(max(progress, 0), 1))
-        case .chasing, .failed:
+        case .chasing:
             return endX
+        case .failed:
+            let safeEnd = laneWidth - Self.ringEdgeStripWidth - Self.failedEdgeClearance - side / 2
+            return min(endX, max(startX, safeEnd))
         case .delivered:
             return endX + Self.departGlide
         }
@@ -758,7 +786,7 @@ private struct RidingGlyph: View {
         }
     }
 
-    @ViewBuilder private func glyph(ring: Double) -> some View {
+    @ViewBuilder private func glyphCore(ring: Double) -> some View {
         glyphImage
             .frame(width: side, height: side)
             .clipShape(RoundedRectangle(cornerRadius: Self.corner, style: .continuous))
@@ -771,42 +799,47 @@ private struct RidingGlyph: View {
                             style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
             )
             .overlay { if chasing { chaseComet } }
-            .overlay(alignment: .topTrailing) {
-                if failed {
-                    // Build 1115: the red delivery-failure badge is TAPPABLE — it surfaces the failure popup
-                    // (the `showFailure` alert on the glyph). Enlarged hit area (24×24) so the tap is reachable
-                    // on glass; the visible mark stays the small triangle-in-circle. A tap here composes with
-                    // the upward-drag catch (tap recognises first; a drag that crosses the threshold still
-                    // catches).
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(StreamingTheme.Palette.alert)
-                        .padding(3)
-                        .background(Circle().fill(Color.black.opacity(0.6)))
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                        .onTapGesture { showFailure = true }
-                        .accessibilityLabel("Delivery failed — tap for details")
-                        .accessibilityAddTraits(.isButton)
-                } else {
-                    Image(systemName: "arrow.uturn.up")
-                        .font(.system(size: 7, weight: .bold))
-                        .foregroundStyle(Color.white)
-                        .padding(2).background(Circle().fill(Color.black.opacity(0.5)))
-                        .padding(1)
-                }
-            }
             .offset(grab)
-            .gesture(
-                DragGesture(minimumDistance: 4)
-                    .onChanged { v in grab = v.translation }
-                    .onEnded { v in
-                        // An upward grab back toward the table = catch it (cancel upload / fast Retract).
-                        if v.translation.height < -22 { onCatch() }
-                        grab = .zero
-                    }
-            )
+            .gesture(catchDragGesture)
             .accessibilityIdentifier("lt-publish-glyph")
+    }
+
+    /// The top-trailing badge — mounted OUTSIDE `glyphCore`'s drag gesture so a failed-state tap isn't starved.
+    @ViewBuilder private var glyphBadge: some View {
+        if failed {
+            Button {
+                #if DEBUG
+                print("[LT] delivery-fail icon tapped — \(laneName): \(failureReason ?? "unknown")")
+                #endif
+                onFailureTap()
+            } label: {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(StreamingTheme.Palette.alert)
+                    .padding(3)
+                    .background(Circle().fill(Color.black.opacity(0.6)))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Delivery failed — tap for details")
+        } else {
+            Image(systemName: "arrow.uturn.up")
+                .font(.system(size: 7, weight: .bold))
+                .foregroundStyle(Color.white)
+                .padding(2).background(Circle().fill(Color.black.opacity(0.5)))
+                .padding(1)
+        }
+    }
+    /// Upward grab to catch/retract. Lives on `glyphCore` only — the failure badge overlay sits above it.
+    private var catchDragGesture: some Gesture {
+        DragGesture(minimumDistance: 4)
+            .onChanged { v in grab = v.translation }
+            .onEnded { v in
+                // An upward grab back toward the table = catch it (cancel upload / fast Retract).
+                if v.translation.height < -22 { onCatch() }
+                grab = .zero
+            }
     }
 
     @ViewBuilder private var glyphImage: some View {
@@ -848,10 +881,13 @@ private struct RidingGlyphPreviewHarness: View {
     let laneName: String
     let failureReason: String
 
+    @State private var failureAlert: DeliveryFailureAlert?
+
     var body: some View {
         ZStack {
             StreamingTheme.Palette.bg.opacity(0.92).ignoresSafeArea()
             RidingGlyph(image: nil,
+                        glyphID: UUID(),
                         phase: .failed,
                         progress: 0.62,
                         isMyPhotos: isMyPhotos,
@@ -863,10 +899,20 @@ private struct RidingGlyphPreviewHarness: View {
                         lineHeight: 120,
                         side: PublishMetrics.glyph,
                         now: 0,
-                        onCatch: {})
+                        onCatch: {},
+                        onFailureTap: {
+                            failureAlert = DeliveryFailureAlert(id: UUID(),
+                                                                laneName: laneName,
+                                                                reason: failureReason)
+                        })
         }
         .frame(width: 360, height: 120)
         .environment(\.colorScheme, .dark)
+        .alert(item: $failureAlert) { info in
+            Alert(title: Text("Couldn't deliver to \(info.laneName)"),
+                  message: Text(info.reason),
+                  dismissButton: .default(Text("OK")))
+        }
     }
 }
 
