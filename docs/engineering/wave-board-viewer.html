@@ -125,9 +125,90 @@
   <div id="error" class="error" hidden></div>
   <div id="board"></div>
   <div id="history" class="history"></div>
+  <!-- WAVE_BOARD_EMBED_START -->
+<script type="application/json" id="wave-board-embedded">
+{
+  "meta": {
+    "updatedAt": "2026-07-02",
+    "viewer": "docs/engineering/wave-board-viewer.html",
+    "jsonPath": "docs/engineering/integration-wave-board.json"
+  },
+  "waves": [
+    {
+      "id": "light-table-wave-july",
+      "integrationBranch": "integ/light-table-wave-july",
+      "tip": "132083fb",
+      "stagingBase": "3644fc43",
+      "waveStatus": "On device test",
+      "deviceBuild": null,
+      "tier2PR": null,
+      "backlog": [],
+      "rows": [
+        {
+          "label": "A",
+          "featureBranch": "feat/light-table-layout-ratios",
+          "pr": 572,
+          "intoInteg": "Merged",
+          "test": "A1 — Light Table five-band layout portrait + landscape",
+          "status": "Pending",
+          "notes": ""
+        },
+        {
+          "label": "A",
+          "featureBranch": "feat/light-table-layout-ratios",
+          "pr": 572,
+          "intoInteg": "Merged",
+          "test": "A2 — Peanut handles full width on all surfaces",
+          "status": "Pending",
+          "notes": "F14"
+        },
+        {
+          "label": "A",
+          "featureBranch": "feat/light-table-layout-ratios",
+          "pr": 572,
+          "intoInteg": "Merged",
+          "test": "A3 — LT-3 publish picker; F6 Places Done",
+          "status": "Pending",
+          "notes": ""
+        },
+        {
+          "label": "B",
+          "featureBranch": "feat/light-table-streaming-destinations",
+          "pr": 573,
+          "intoInteg": "Merged",
+          "test": "B1 — Matrix rain on streaming Clicks rows",
+          "status": "Pending",
+          "notes": ""
+        },
+        {
+          "label": "B",
+          "featureBranch": "feat/light-table-streaming-destinations",
+          "pr": 573,
+          "intoInteg": "Merged",
+          "test": "B2 — Publish bands match streaming Clicks",
+          "status": "Pending",
+          "notes": ""
+        },
+        {
+          "label": "S",
+          "featureBranch": null,
+          "pr": null,
+          "intoInteg": null,
+          "test": "S1 — Launches; no crash on Camera / Stream / Light Table",
+          "status": "Pending",
+          "notes": "smoke"
+        }
+      ]
+    }
+  ],
+  "history": []
+}
+</script>
+<!-- WAVE_BOARD_EMBED_END -->
   <script>
     const JSON_PATH = 'integration-wave-board.json';
     const COLS = 7;
+    let loadMode = 'embedded';
 
     function esc(s) {
       if (s == null || s === '') return '';
@@ -206,11 +287,24 @@
     }
 
     function render(data) {
+      const modeLabel = loadMode === 'live'
+        ? 'live JSON (server)'
+        : 'embedded snapshot (no server required)';
       document.getElementById('meta').textContent = data.meta.updatedAt
-        ? `Updated ${data.meta.updatedAt} · source: integration-wave-board.json`
-        : 'integration-wave-board.json';
+        ? `Updated ${data.meta.updatedAt} · ${modeLabel}`
+        : modeLabel;
       document.getElementById('board').innerHTML = (data.waves || []).map(renderWave).join('');
       document.getElementById('history').innerHTML = renderHistory(data.history);
+    }
+
+    function readEmbedded() {
+      const el = document.getElementById('wave-board-embedded');
+      if (!el || !el.textContent.trim()) return null;
+      try {
+        return JSON.parse(el.textContent);
+      } catch {
+        return null;
+      }
     }
 
     async function load() {
@@ -218,15 +312,22 @@
       try {
         const res = await fetch(`${JSON_PATH}?t=${Date.now()}`, { cache: 'no-store' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        loadMode = 'live';
         render(await res.json());
-      } catch (e) {
-        document.getElementById('error').hidden = false;
-        document.getElementById('error').innerHTML =
-          `Could not load <code>integration-wave-board.json</code>. ` +
-          `From repo root: <code>python3 -m http.server 8792 --directory docs/engineering</code> ` +
-          `then open <code>http://127.0.0.1:8792/wave-board-viewer.html</code>. (${esc(e.message)})`;
-        document.getElementById('board').innerHTML = '';
+        return;
+      } catch (_) {
+        const embedded = readEmbedded();
+        if (embedded) {
+          loadMode = 'embedded';
+          render(embedded);
+          return;
+        }
       }
+      document.getElementById('error').hidden = false;
+      document.getElementById('error').innerHTML =
+        'No board data. Run from repo root: <code>./scripts/open-wave-board.sh</code> ' +
+        'or <code>python3 scripts/build-wave-board.py</code> then open this file via the local URL.';
+      document.getElementById('board').innerHTML = '';
     }
 
     document.getElementById('refresh').addEventListener('click', load);

@@ -1,25 +1,32 @@
 ---
-description: Integration wave board — JSON + viewer; merged wave rows in browser
+description: Integration wave board — JSON source; build embed; open-wave-board.sh
 alwaysApply: true
 ---
 
 # Integration wave board
 
 **Source of truth:** `docs/engineering/integration-wave-board.json`  
-**View:** `docs/engineering/wave-board-viewer.html` via `python3 -m http.server 8792 --directory docs/engineering` → http://127.0.0.1:8792/wave-board-viewer.html
+**View:** `docs/engineering/wave-board-viewer.html`  
+**Open:** `./scripts/open-wave-board.sh` from repo root (build + server + URL)
 
-Spoken name: **wave board**. Do **not** rely on Markdown preview for the table — Cursor strips HTML tables.
+Spoken name: **wave board**.
+
+## Required after every JSON edit
+
+```bash
+python3 scripts/build-wave-board.py
+```
+
+Commits must include **both** JSON and the regenerated HTML (embedded snapshot). Without rebuild, the viewer shows stale data when the server is down.
 
 ## When Carl says…
 
 | Phrase | Action |
 | --- | --- |
-| **Show the wave board** | Read JSON; summarize pending tests. Say *wave board updated; see browser panel* or give viewer URL. Do not paste a markdown table pretending cells merge. |
-| **Update the wave board** | Edit `integration-wave-board.json` (waves[].rows, status, notes, deviceBuild, tier2PR). Commit doc direct-to-`main` when doc-only. |
-| **Wave board: integ/… — #NNN B2 fail/pass** | Update matching row in the correct wave object in JSON. |
-| **Refresh wave board from GitHub** | Sync PR state into JSON via `gh`. |
-| **Close integ/…** | Move wave from `waves` to `history` in JSON. |
+| **Show / open the wave board** | Run `./scripts/open-wave-board.sh`; give URL http://127.0.0.1:8792/wave-board-viewer.html |
+| **Update the wave board** | Edit JSON → run build-wave-board.py → commit JSON + HTML |
+| **Wave board: integ/… — fail/pass** | Update JSON row → rebuild embed |
 
-Each wave in JSON renders as **Wave: integ/branch** (merged header row) in the viewer, then feature/test rows beneath.
+Viewer tries **live JSON fetch** first; on failure uses **embedded snapshot** (no server required).
 
 Replaces `docs/wave-status/wave-status.json` for integration-wave device pass tracking.
