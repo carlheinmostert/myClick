@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "d8a4feba",
+      "tip": "f83ef567",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -213,7 +213,7 @@
               "id": "E2",
               "text": "Thin default; left-edge tap expands to wide mode; beans hidden while expanded",
               "status": "Fail",
-              "notes": "Build 1169: beans (metadata capsules + floating toolbar) expand/shift with spine — fix: hide both while spine expanded (fix/stream-hide-beans-spine-expanded)"
+              "notes": "Build 1173: PR #585 opacity gating inert on device — beans (pill + metadata capsules) still visible while spine expanded. Fix: fix/stream-beans-hidden-reactivity (@Published + grid reconfigure)."
             },
             {
               "id": "E3",
@@ -255,16 +255,16 @@
               "id": "E9",
               "text": "Floating toolbar show-hidden toggle — hidden photos reappear dimmed; unhide from grid",
               "status": "Blocked",
-              "notes": "Blocked until peek/Focus toolbar hidden (fix/stream-hide-beans-peek-focus)"
+              "notes": "Build 1173: blocked — toolbar still visible in peek/Focus (same root cause as E2/E10). Retest after fix/stream-beans-hidden-reactivity merges."
             },
             {
               "id": "E10",
               "text": "Spine + handles OFF in peek, Focus, and 1-up feed floor; ON in multi-photo grid only",
               "status": "Fail",
-              "notes": "Build 1169: beans (floating toolbar pill + metadata capsules) still visible in peek/Focus; should hide per spec. Spine/handle OK. Fix: fix/stream-hide-beans-peek-focus"
+              "notes": "Build 1173: beans still visible in peek/Focus (pill + metadata). Spine/handle OK. Fix: fix/stream-beans-hidden-reactivity."
             }
           ],
-          "onDeviceBuild": "On phone"
+          "onDeviceBuild": "Not merged"
         },
         {
           "label": "S",
@@ -279,7 +279,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "On phone"
+          "onDeviceBuild": "Needs rebuild"
         }
       ]
     }

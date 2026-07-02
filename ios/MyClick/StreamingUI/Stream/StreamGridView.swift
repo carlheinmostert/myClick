@@ -262,6 +262,7 @@ struct StreamGridView: UIViewRepresentable {
             self.model = model
             self.onPeek = onPeek
             self.onFocus = onFocus
+            refreshVisibleCellsIfBeansHiddenChanged()
         }
 
         /// Our custom layout (the only kind this view installs). nil-guarded so a future swap to the measured
@@ -312,6 +313,10 @@ struct StreamGridView: UIViewRepresentable {
         /// which fires on every zoom tick, so the crossing is caught regardless of the apply's async timing.
         private var lastRefreshedZoneFeed: Bool?
 
+        /// The last `streamBeansHidden` value we reconfigured visible cells for. `UIHostingConfiguration` treats
+        /// opacity-only body tweaks as unchanged unless the cell is reconfigured (E2/E7, build 1173).
+        private var lastStreamBeansHidden: Bool?
+
         /// Re-assert every VISIBLE cell's SHAPE for the current zone, the instant a Feed<->grid crossing is seen.
         /// The cell body's `isFeed` is captured at config time, so a cell REUSED across a re-grain (its id moved
         /// from `.feed` to `.bucket` or back — a move, not a re-dequeue) keeps the OLD shape until something
@@ -338,6 +343,14 @@ struct StreamGridView: UIViewRepresentable {
             var refresh = dataSource.snapshot()
             refresh.reconfigureItems(visibleIDs)
             dataSource.apply(refresh, animatingDifferences: false)
+        }
+
+        /// Re-host bean hide/show onto visible grid cells when `streamBeansHidden` flips (peek / Focus / spine).
+        private func refreshVisibleCellsIfBeansHiddenChanged() {
+            let now = model.streamBeansHidden
+            guard lastStreamBeansHidden != now else { return }
+            lastStreamBeansHidden = now
+            reconfigureVisibleCells()
         }
 
         // MARK: Data source + cell / header registration
@@ -1302,35 +1315,35 @@ struct StreamGridCellBody: View {
 
     /// Per-photo metadata capsules along the bottom edge. Hidden while the timeline spine is expanded wide (E2).
     @ViewBuilder private var photoMetadataBean: some View {
-        VStack {
-            Spacer()
-            HStack {
-                Text(model.clickName(entry.clickID)).font(.system(size: 10))
-                    .padding(.horizontal, 6).padding(.vertical, 1)
-                    .background(Capsule().fill(Color.black.opacity(0.4))
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
-                Text(model.viewTimeLabel(entry.id)).font(.system(size: 10))
-                    .monospacedDigit()
-                    .padding(.horizontal, 6).padding(.vertical, 1)
-                    .background(Capsule().fill(Color.black.opacity(0.4))
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
-                    .accessibilityIdentifier("stream-viewtime-\(entry.id.uuidString.prefix(4))")
-                if model.readState.isDownloaded(entry.id) {
-                    Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
-                        .foregroundStyle(.white)
-                }
+        if !model.streamBeansHidden {
+            VStack {
                 Spacer()
-                Text("\(StreamViewModel.fmt(entry.uploadedAt)) · \(StreamViewModel.dayLabel(entry.uploadedAt))")
-                    .font(.system(size: 10))
+                HStack {
+                    Text(model.clickName(entry.clickID)).font(.system(size: 10))
+                        .padding(.horizontal, 6).padding(.vertical, 1)
+                        .background(Capsule().fill(Color.black.opacity(0.4))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
+                    Text(model.viewTimeLabel(entry.id)).font(.system(size: 10))
+                        .monospacedDigit()
+                        .padding(.horizontal, 6).padding(.vertical, 1)
+                        .background(Capsule().fill(Color.black.opacity(0.4))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
+                        .accessibilityIdentifier("stream-viewtime-\(entry.id.uuidString.prefix(4))")
+                    if model.readState.isDownloaded(entry.id) {
+                        Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
+                            .foregroundStyle(.white)
+                    }
+                    Spacer()
+                    Text("\(StreamViewModel.fmt(entry.uploadedAt)) · \(StreamViewModel.dayLabel(entry.uploadedAt))")
+                        .font(.system(size: 10))
+                }
+                .foregroundStyle(Color.white.opacity(0.9))
+                .padding(7)
+                .background(LinearGradient(colors: [.black.opacity(0.5), .clear],
+                                           startPoint: .bottom, endPoint: .top))
             }
-            .foregroundStyle(Color.white.opacity(0.9))
-            .padding(7)
-            .background(LinearGradient(colors: [.black.opacity(0.5), .clear],
-                                       startPoint: .bottom, endPoint: .top))
+            .transition(.opacity)
         }
-        .opacity(model.streamBeansHidden ? 0 : 1)
-        .allowsHitTesting(!model.streamBeansHidden)
-        .animation(.easeInOut(duration: 0.22), value: model.streamBeansHidden)
     }
 
     /// The corner radius — the big 14pt round for the Feed photo, a tighter 6pt for a zoomed thumb (a

@@ -700,23 +700,25 @@ struct StreamView: View {
     /// rest position persists per-orientation under the `.stream` surface key. Factored out of `body` so the
     /// big initializer is its own typed expression (issue #3).
     private var pillOverlay: some View {
-        GeometryReader { proxy in
-            FloatingToolPill(
-                surface: .stream,
-                tools: [],
-                safeFrame: streamPillSafeFrame(proxy: proxy),
-                coordinateSpaceName: Self.streamPillSpace,
-                restFor: { AppSettings.storedPillRest(for: $0, orientation: $1) },
-                onRestChanged: { AppSettings.storedSetPillRest($2, for: $0, orientation: $1) },
-                streamChrome: streamChrome
-            )
-            .coordinateSpace(name: Self.streamPillSpace)
-            // E2/E7: hide floating beans while the spine is expanded wide, or during 1-up peek / Focus overlays.
-            .opacity(model.streamBeansHidden ? 0 : 1)
-            .allowsHitTesting(!model.streamBeansHidden)
-            .animation(.easeInOut(duration: 0.22), value: model.streamBeansHidden)
+        Group {
+            if !model.streamBeansHidden {
+                GeometryReader { proxy in
+                    FloatingToolPill(
+                        surface: .stream,
+                        tools: [],
+                        safeFrame: streamPillSafeFrame(proxy: proxy),
+                        coordinateSpaceName: Self.streamPillSpace,
+                        restFor: { AppSettings.storedPillRest(for: $0, orientation: $1) },
+                        onRestChanged: { AppSettings.storedSetPillRest($2, for: $0, orientation: $1) },
+                        streamChrome: streamChrome
+                    )
+                    .coordinateSpace(name: Self.streamPillSpace)
+                }
+                .ignoresSafeArea()
+                .transition(.opacity)
+            }
         }
-        .ignoresSafeArea()
+        .animation(.easeInOut(duration: 0.22), value: model.streamBeansHidden)
     }
 
     // MARK: The one floating pill — chrome consolidation (§15.2 / #494)
@@ -920,6 +922,7 @@ struct StreamView: View {
         hideWorkItem = nil
         if spineExpanded {
             withAnimation(.easeInOut(duration: 0.22)) { spineExpanded = false }
+            syncRingNavSpineState()
         }
     }
 
@@ -935,6 +938,9 @@ struct StreamView: View {
         if !spineExpanded {
             withAnimation(.easeOut(duration: 0.22)) { spineExpanded = true }
         }
+        // Publish immediately — do not rely on `.onChange(of: spineExpanded)` alone; bean hide must land in the
+        // same runloop as the expand animation (E2, build 1173).
+        syncRingNavSpineState()
         scheduleHide(after: Self.idleHideDelay)
     }
 
@@ -949,6 +955,7 @@ struct StreamView: View {
             // Never collapse mid-scrub — a drag that began after the timer armed re-checks here.
             guard !isDraggingThumb else { return }
             withAnimation(.easeInOut(duration: 0.25)) { spineExpanded = false }
+            syncRingNavSpineState()
         }
         hideWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -1553,34 +1560,34 @@ private struct BigPhotoRow: View {
     /// Per-photo metadata capsules along the bottom edge (click name, ViewTime, timestamp). Hidden while the
     /// timeline spine is expanded wide or during 1-up peek / Focus overlays (E2/E7).
     @ViewBuilder private var photoMetadataBean: some View {
-        VStack {
-            Spacer()
-            HStack {
-                Text(model.clickName(entry.clickID)).font(.system(size: 10))
-                    .padding(.horizontal, 6).padding(.vertical, 1)
-                    .background(Capsule().fill(Color.black.opacity(0.4))
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
-                Text(model.viewTimeLabel(entry.id)).font(.system(size: 10))
-                    .monospacedDigit()
-                    .padding(.horizontal, 6).padding(.vertical, 1)
-                    .background(Capsule().fill(Color.black.opacity(0.4))
-                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
-                    .accessibilityIdentifier("stream-viewtime-\(entry.id.uuidString.prefix(4))")
-                if model.readState.isDownloaded(entry.id) {
-                    Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
-                        .foregroundStyle(.white)
-                }
+        if !model.streamBeansHidden {
+            VStack {
                 Spacer()
-                Text("\(StreamViewModel.fmt(entry.uploadedAt)) · \(StreamViewModel.dayLabel(entry.uploadedAt))")
-                    .font(.system(size: 10))
+                HStack {
+                    Text(model.clickName(entry.clickID)).font(.system(size: 10))
+                        .padding(.horizontal, 6).padding(.vertical, 1)
+                        .background(Capsule().fill(Color.black.opacity(0.4))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
+                    Text(model.viewTimeLabel(entry.id)).font(.system(size: 10))
+                        .monospacedDigit()
+                        .padding(.horizontal, 6).padding(.vertical, 1)
+                        .background(Capsule().fill(Color.black.opacity(0.4))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
+                        .accessibilityIdentifier("stream-viewtime-\(entry.id.uuidString.prefix(4))")
+                    if model.readState.isDownloaded(entry.id) {
+                        Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
+                            .foregroundStyle(.white)
+                    }
+                    Spacer()
+                    Text("\(StreamViewModel.fmt(entry.uploadedAt)) · \(StreamViewModel.dayLabel(entry.uploadedAt))")
+                        .font(.system(size: 10))
+                }
+                .foregroundStyle(Color.white.opacity(0.9))
+                .padding(7)
+                .background(LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .bottom, endPoint: .top))
             }
-            .foregroundStyle(Color.white.opacity(0.9))
-            .padding(7)
-            .background(LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .bottom, endPoint: .top))
+            .transition(.opacity)
         }
-        .opacity(model.streamBeansHidden ? 0 : 1)
-        .allowsHitTesting(!model.streamBeansHidden)
-        .animation(.easeInOut(duration: 0.22), value: model.streamBeansHidden)
     }
 
     var body: some View {
