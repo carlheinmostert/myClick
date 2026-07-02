@@ -183,17 +183,20 @@
             {
               "id": "D6",
               "text": "Empty light table lists all streaming Clicks + My Photos (not Apple Photos alone)",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass on build 1148"
             },
             {
               "id": "D7",
               "text": "Tabs-only ring nav — no edge-swipe between Camera / Stream / Light Table",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass on build 1148"
             },
             {
               "id": "D8",
               "text": "Portrait + landscape; Light Table streams pad + publish rack + film strip — no overlap",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass on build 1148"
             }
           ],
           "onDeviceBuild": "Not merged"
