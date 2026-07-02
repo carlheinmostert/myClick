@@ -217,7 +217,7 @@ struct StreamView: View {
             // PEEK overlay (item 4) — the tapped photo popped to feed-size over a frosted grid. BELOW the pill
             // and Focus so the pill stays reachable and a double-tap/pinch can hand UP to Focus over the peek.
             .overlay { peekOverlay }
-            .overlay { pillOverlay }
+            .overlay { pillOverlay(root: root) }
             // FOCUS MODE overlay — the full-screen single-photo viewer, floated above EVERYTHING (feed, spine,
             // pill) so its own pinch/pan/browse gestures are not starved by the feed's ScrollView. Present only
             // while a photo is focused. It dismisses back to the Feed (continuous pinch-in / swipe-down / close).
@@ -259,12 +259,12 @@ struct StreamView: View {
                     .onChanged { value in
                         let factor = lastMagnification > 0 ? value / lastMagnification : 1
                         lastMagnification = value
-                        // GRID PATH (Stream grid rebuild, Slice 1) — when the `UICollectionView` grid is mounted it
-                        // owns the pinch via its OWN `UIPinchGestureRecognizer`; this SwiftUI gesture must NOT also
-                        // drive the model or the two double-apply the zoom. Bail the instant the grid is the
-                        // surface. (Flag OFF ⇒ `useGridFeed` is false ⇒ this guard is inert and the wave's pinch
-                        // path below is byte-for-byte unchanged.)
-                        guard !useGridFeed else { return }
+                        // GRID PATH (Stream grid rebuild, Slice 1) — the `UICollectionView` grid's
+                        // `UIPinchGestureRecognizer` is DISABLED (build 1189): the full-screen pill overlay's
+                        // `GeometryReader` starves UIKit pinch delivery to the collection view, so THIS outer
+                        // `MagnificationGesture` drives `model.applyPinch` for the grid too. The grid reflows via
+                        // `updateUIView` → `syncLayoutRungPosition` (the layout's `rungPosition` didSet invalidates).
+                        // Flag OFF ⇒ the eager `ScrollView` path below is byte-for-byte unchanged.
                         // Already in Focus? The overlay owns the pinch; ignore here.
                         guard focusedID == nil else { return }
                         // PEEKING? The peek overlay (a descendant in this simultaneous-gesture tree) owns the
@@ -309,10 +309,7 @@ struct StreamView: View {
                         lastMagnification = 1
                         pinchStartZone = nil
                         firedBoundaryHaptic = false
-                        // GRID PATH (Slice 1) — the grid's own recognizer settles its zoom on lift-off; this
-                        // SwiftUI gesture must not also settle (it never drove the model when the grid was up).
-                        guard !useGridFeed else { return }
-                        // Only settle the feed's zoom when this outer gesture actually drove it — never while
+                        // Only settle the zoom when this outer gesture actually drove it — never while
                         // Focus or Peek owns the pinch (settling here would snap the hazy grid's rung behind a
                         // live peek, the same "exit preserves zoom" violation the onChanged guard prevents).
                         if focusedID == nil, peekedID == nil { model.settleZoomToNearestRung() }
@@ -721,21 +718,23 @@ struct StreamView: View {
     /// reader (`.ignoresSafeArea`) so it free-floats + drags edge to edge, exactly like the camera pill. Its
     /// rest position persists per-orientation under the `.stream` surface key. Factored out of `body` so the
     /// big initializer is its own typed expression (issue #3).
-    private var pillOverlay: some View {
+    /// The floating Stream pill. Uses the root `GeometryReader`'s proxy (passed in) instead of nesting another
+    /// full-screen reader here — a nested reader sat above the grid and starved UIKit pinch delivery to the
+    /// `UICollectionView` (build 1189). The pill still free-floats in the root coordinate space.
+    private func pillOverlay(root: GeometryProxy) -> some View {
         Group {
             if !model.streamBeansHidden {
-                GeometryReader { proxy in
-                    FloatingToolPill(
-                        surface: .stream,
-                        tools: [],
-                        safeFrame: streamPillSafeFrame(proxy: proxy),
-                        coordinateSpaceName: Self.streamPillSpace,
-                        restFor: { AppSettings.storedPillRest(for: $0, orientation: $1) },
-                        onRestChanged: { AppSettings.storedSetPillRest($2, for: $0, orientation: $1) },
-                        streamChrome: streamChrome
-                    )
-                    .coordinateSpace(name: Self.streamPillSpace)
-                }
+                FloatingToolPill(
+                    surface: .stream,
+                    tools: [],
+                    safeFrame: streamPillSafeFrame(proxy: root),
+                    coordinateSpaceName: Self.streamPillSpace,
+                    restFor: { AppSettings.storedPillRest(for: $0, orientation: $1) },
+                    onRestChanged: { AppSettings.storedSetPillRest($2, for: $0, orientation: $1) },
+                    streamChrome: streamChrome
+                )
+                .coordinateSpace(name: Self.streamPillSpace)
+                .frame(width: root.size.width, height: root.size.height)
                 .ignoresSafeArea()
                 .transition(.opacity)
             }
