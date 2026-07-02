@@ -65,8 +65,9 @@ Use `run_in_background: true`. One subagent per feedback message unless Carl ask
 **On Fail, the subagent should:**
 1. Record status (+ notes) in `integration-wave-board.json` → `build-wave-board.py` → commit/push on `docs/git-pr-integration-workflow`.
 2. Map test id → feature row → `featureBranch` + PR (e.g. A2 → `feat/light-table-layout-ratios` / #572).
-3. Investigate and fix forward on that feature branch; merge to `integ/*` only when fix is ready (or report blocker to foreground).
-4. Do **not** post long investigation traces in the primary chat — return a short summary when done (root cause + next step, or PR/merge ready).
+3. **Before opening a second investigation:** if the failing test has `linkedTestId`, follow the link — fix only on the linked test's feature branch; do not duplicate work on this row's branch.
+4. Investigate and fix forward on that feature branch; merge to `integ/*` only when fix is ready (or report blocker to foreground).
+5. Do **not** post long investigation traces in the primary chat — return a short summary when done (root cause + next step, or PR/merge ready).
 
 **Foreground stays for:** picking the next test, discussing failures, stacking decisions, build requests, process questions — not wave-board bookkeeping or deep code spelunking.
 

@@ -226,7 +226,9 @@
             {
               "id": "B2",
               "text": "Light Table publish: destination bands match streaming Clicks",
-              "status": "Pending"
+              "status": "Fail",
+              "linkedTestId": "A3",
+              "notes": "Same issue as A3 — fix tracked there only; do not fix on feat B separately"
             }
           ],
           "onDeviceBuild": "On phone"
@@ -333,9 +335,29 @@
       return `<tr class="${cls}"><td colspan="${COLS}">${parts}${integNow}${tail}</td></tr>`;
     }
 
-    function rollUpStatus(tests) {
+    function buildTestIndex(w) {
+      const byId = {};
+      for (const raw of w.rows || []) {
+        const r = normalizeRow(raw);
+        for (const t of r.tests || []) {
+          if (t.id) byId[t.id] = t;
+        }
+      }
+      return byId;
+    }
+
+    function effectiveTestStatus(t, testById) {
+      const linked = t.linkedTestId;
+      if (linked && testById[linked]) {
+        return testById[linked].status || 'Pending';
+      }
+      return t.status || 'Pending';
+    }
+
+    function rollUpStatus(tests, testById) {
       if (!tests || !tests.length) return 'Pending';
-      const sts = tests.map(t => t.status || 'Pending');
+      const byId = testById || {};
+      const sts = tests.map(t => effectiveTestStatus(t, byId));
       if (sts.some(s => s === 'Fail')) return 'Fail';
       if (sts.every(s => s === 'Pass')) return 'Pass';
       if (sts.some(s => s === 'Blocked')) return 'Blocked';
@@ -343,13 +365,17 @@
       return 'Pending';
     }
 
-    function renderTests(tests) {
+    function renderTests(tests, testById) {
       if (!tests || !tests.length) return '—';
+      const byId = testById || {};
       const items = tests.map(t => {
         const id = t.id ? `<strong>${esc(t.id)}</strong> — ` : '';
         const note = t.notes ? ` <span class="muted">(${esc(t.notes)})</span>` : '';
-        const st = t.status || 'Pending';
-        return `<li>${id}${esc(t.text)}${note} · <span class="status-${esc(st)}">${esc(st)}</span></li>`;
+        const linked = t.linkedTestId
+          ? ` · <span class="muted">→ see <strong>${esc(t.linkedTestId)}</strong></span>`
+          : '';
+        const st = effectiveTestStatus(t, byId);
+        return `<li>${id}${esc(t.text)}${note}${linked} · <span class="status-${esc(st)}">${esc(st)}</span></li>`;
       }).join('');
       return `<ul class="test-list">${items}</ul>`;
     }
@@ -388,10 +414,12 @@
         ? w.backlog.map(b => `${esc(b.branch || '')}${b.pr ? ' #' + b.pr : ''}`).join(', ')
         : 'none';
 
+      const testById = buildTestIndex(w);
+
       let rows = (w.rows || []).map(raw => {
         const r = normalizeRow(raw);
         const fb = r.featureBranch ? `<code>${esc(r.featureBranch)}</code>` : '<em>(whole stack)</em>';
-        const st = rollUpStatus(r.tests);
+        const st = rollUpStatus(r.tests, testById);
         const mergedSha = r.mergedAtSha ? `<code>${esc(r.mergedAtSha)}</code>` : '';
         const intoInteg = r.intoInteg
           ? `${esc(r.intoInteg)}${mergedSha ? ' ' + mergedSha : ''}`
@@ -402,7 +430,7 @@
           <td>${prLink(r.pr)}</td>
           <td>${intoInteg}</td>
           <td>${deviceStatusCell(r.onDeviceBuild)}</td>
-          <td>${renderTests(r.tests)}</td>
+          <td>${renderTests(r.tests, testById)}</td>
           <td class="status-${esc(st)}">${esc(st)}</td>
           <td>${esc(r.notes)}</td>
         </tr>`;

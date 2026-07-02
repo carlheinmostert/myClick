@@ -172,8 +172,28 @@ def compute_on_device_build(
     return "Unknown"
 
 
+def sync_linked_test_statuses(wave: dict[str, Any]) -> None:
+    """Tests with linkedTestId inherit status from the linked test in the same wave."""
+    by_id: dict[str, dict[str, Any]] = {}
+    for row in wave.get("rows", []):
+        for test in row.get("tests", []):
+            tid = test.get("id")
+            if tid:
+                by_id[tid] = test
+
+    for row in wave.get("rows", []):
+        for test in row.get("tests", []):
+            linked = test.get("linkedTestId")
+            if not linked:
+                continue
+            source = by_id.get(linked)
+            if source:
+                test["status"] = source.get("status", "Pending")
+
+
 def enrich_data(data: dict[str, Any]) -> dict[str, Any]:
     for wave in data.get("waves", []):
+        sync_linked_test_statuses(wave)
         refresh_wave_tip(wave)
         device_build = normalize_device_build(wave.get("deviceBuild"))
         wave["deviceBuild"] = device_build

@@ -51,6 +51,17 @@ python3 scripts/build-wave-board.py
 
 Each **feature branch = one row**. Tests live in `tests[]` as a bullet list in the viewer. Feedback: *Wave board: B2 fail* updates `tests` where `id` is `B2`.
 
+### Linked tests (`linkedTestId`)
+
+When two test ids describe the **same device feedback** (e.g. B2 and A3), set `linkedTestId` on the duplicate so only one fix track runs:
+
+| Field | Meaning |
+| --- | --- |
+| `linkedTestId` | Optional. Id of the canonical test in the same wave (e.g. `"A3"`). |
+| `notes` on linked test | Brief pointer only — full notes live on the canonical test. |
+
+On `build-wave-board.py`, linked tests **inherit status** from the canonical test (when A3 passes, B2 auto-passes on rebuild). The viewer shows **→ see A3** and uses the linked test's status for display and row roll-up. Agents: on Fail, check `linkedTestId` before investigating on a second feature branch.
+
 ## Phone build vs merged features
 
 The board answers: *"I'm on build N — are merged features already on my phone, or do I need a new install?"*

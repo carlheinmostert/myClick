@@ -64,7 +64,9 @@
             {
               "id": "B2",
               "text": "Light Table publish: destination bands match streaming Clicks",
-              "status": "Pending"
+              "status": "Fail",
+              "linkedTestId": "A3",
+              "notes": "Same issue as A3 — fix tracked there only; do not fix on feat B separately"
             }
           ],
           "onDeviceBuild": "On phone"
