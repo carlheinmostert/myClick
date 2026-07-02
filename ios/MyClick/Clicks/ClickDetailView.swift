@@ -195,12 +195,15 @@ struct ClickDetailView: View {
             // admin" line were removed (both are obvious from the Members collection below). The Click
             // NAME moved up to the app-bar title (the inline-edit field in the toolbar's principal slot),
             // so there's no separate "Name" section any more.
-            Section("About") {
+            Section {
                 // Type badge — text + weight, never colour (house rule).
                 LabeledContent("Type") {
                     Text(Self.categoryLabel(category))
                         .font(.subheadline.weight(.medium))
                 }
+            } header: {
+                Text("About")
+                    .onFrostedBackdrop(.header)
             }
             .cardSurface()
 
@@ -260,6 +263,7 @@ struct ClickDetailView: View {
                 VStack(spacing: 2) {
                     TextField(navTitle, text: $editedName)
                         .font(.headline)
+                        .foregroundStyle(CardSurfacePalette.panel)
                         .multilineTextAlignment(.center)
                         .fixedSize()
                         .focused($nameFocused)

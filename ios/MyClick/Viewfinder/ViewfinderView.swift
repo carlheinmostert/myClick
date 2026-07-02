@@ -1103,13 +1103,15 @@ struct ViewfinderView: View {
             }
             #endif
         }
-        // CAMERA LIFECYCLE IS SCENE-DRIVEN, NOT DISAPPEAR-DRIVEN (item 6 — keep the card-screen backdrop live).
+        // CAMERA LIFECYCLE IS SCENE-DRIVEN, NOT DISAPPEAR-DRIVEN (item 6 — keep the card-screen backdrop updating).
         // We deliberately do NOT `model.stop()` here. `onDisappear` fires whenever a card screen is PUSHED onto
         // the NavigationStack (Settings, People, Clicks, premises) — the viewfinder root disappears under the
         // push — so stopping the camera here froze the shared `liveFrameStore` on its last frame, which is what
         // the frosted `FrostedViewfinderBackdrop` behind those cards reads (the "live for a sub-second then
-        // freezes" Settings bug). Leaving the session running keeps frames flowing into the store so the backdrop
-        // stays live behind every pushed card. The camera is instead torn down when the SCENE leaves `.active`
+        // freezes" Settings bug). Leaving the session running keeps frames flowing into the store (throttled to
+        // 1 Hz for card backdrops — `LiveFrameStore.backdropRefreshInterval`) so the backdrop still drifts
+        // behind every pushed card without repainting a full-screen blur every camera frame. The camera is
+        // instead torn down when the SCENE leaves `.active`
         // (the onChange below), so a genuine background/teardown still releases the camera and GPS — a navigation
         // push does not. `camera.start()`/`camera.stop()` are idempotent (guarded by `session.isRunning`).
         .onDisappear { model.stopLocationUpdates() }

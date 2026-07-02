@@ -79,6 +79,12 @@ final class ClicksListModel: ObservableObject {
         cacheObservation = cache.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
+        // Hub perf: hydrate synchronously from the warm shared cache so the My Clicks sheet isn't blank for
+        // ~1 s while the first network refresh runs. Tests with injected seams skip this (private empty cache).
+        if !injected, !cache.rows.isEmpty {
+            clicks = cache.rows
+            hasLoaded = true
+        }
     }
 
     /// True only after a load that returned zero Clicks — never while still unloaded, so the

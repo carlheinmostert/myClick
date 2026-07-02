@@ -1815,7 +1815,7 @@ extension ViewfinderModel: CameraSessionDelegate {
             let obscured = processor.obscureOnly(frame, blurring: cachedLiveBlurBoxes)
             DispatchQueue.main.async {
                 self.displayImage = obscured
-                self.liveFrameStore.frame = obscured   // mirror to the card-screen frosted backdrop
+                self.liveFrameStore.publish(obscured)   // card frosted backdrop (1 Hz via LiveFrameStore)
                 self.debugCamera = camState
             }
             return
@@ -1845,7 +1845,7 @@ extension ViewfinderModel: CameraSessionDelegate {
             }
             DispatchQueue.main.async {
                 self.displayImage = result?.image
-                self.liveFrameStore.frame = result?.image   // mirror to the card-screen frosted backdrop
+                self.liveFrameStore.publish(result?.image)   // card frosted backdrop (1 Hz via LiveFrameStore)
                 self.debugCamera = camState
                 // Real frame delta for the One-Euro cutoffs (deterministic step still owns the math; we
                 // only supply `dt`). Measured from wall-clock arrival on the main thread. Now that
@@ -1886,7 +1886,7 @@ extension ViewfinderModel: CameraSessionDelegate {
             let obscured = processor.obscureOnly(frame, blurring: cachedLiveBlurBoxes)
             DispatchQueue.main.async {
                 self.displayImage = obscured
-                self.liveFrameStore.frame = obscured   // mirror to the card-screen frosted backdrop
+                self.liveFrameStore.publish(obscured)   // card frosted backdrop (1 Hz via LiveFrameStore)
                 self.debugCamera = camState
             }
         }

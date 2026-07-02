@@ -57,13 +57,10 @@ extension View {
     /// light-blurred, slightly BRIGHTENED continuation of the live camera frame, so plain white-or-grey text
     /// laid straight onto it reads as "white-on-light-blur" — hard to read (Carl, device test).
     ///
-    /// F8 (streaming-publish wave, Carl): the treatment is plain grey text (`.secondary`) laid directly on the
-    /// frosted backdrop — NO material chip. The earlier `.ultraThinMaterial` pill read as a hard box around the
-    /// copy and, in light mode, washed the grey text out entirely, so it is gone. OS **vibrancy** still carries
-    /// the contrast: `.secondary` is a hierarchy style the OS renders as a contrast-correct blend against the
-    /// backdrop, never a hardcoded colour — so this still honours the house rule: legibility via weight +
-    /// vibrancy, NEVER colour. There is nothing to recompute per frame. A slightly heavier weight adds OS-driven
-    /// contrast without changing hue.
+    /// Hub redesign (Carl): `.secondary` vibrancy on the bright frosted camera backdrop reads too light — section
+    /// headers and footer copy disappear. The treatment is now an explicit dark grey (`CardSurfacePalette.panel`)
+    /// laid directly on the frosted backdrop — NO material chip, no vibrancy. Still monochrome (a neutral grey,
+    /// never hue). Text inside solid `CardPlate` panels stays white-on-grey unchanged.
     ///
     /// Two roles share the one treatment so headers and paragraphs stay visually distinct while both leaning
     /// on the same vibrancy machinery:
@@ -86,25 +83,16 @@ enum FrostedBackdropTextRole {
     case body
 }
 
-/// Backs `onFrostedBackdrop(_:)`. Renders the text as plain grey (`.secondary`) directly on the frosted
-/// backdrop — no chip. It leans on OS vibrancy for the contrast, so the OS carries legibility over the
-/// ever-repainting frosted backdrop with no per-frame work and no colour. The two roles differ only in text
-/// weight (F8 dropped the old `.ultraThinMaterial` chip that read as a box and washed out in light mode).
+/// Backs `onFrostedBackdrop(_:)`. Renders on-backdrop copy in explicit `CardSurfacePalette.panel` grey — dark
+/// enough to read on the bright frosted camera feed without OS vibrancy washing it out. The two roles differ
+/// only in text weight.
 private struct FrostedBackdropTextModifier: ViewModifier {
     let role: FrostedBackdropTextRole
 
     func body(content: Content) -> some View {
         content
-            // Vibrancy carries the contrast — a hierarchy style the OS blends correctly against the backdrop,
-            // never a fixed colour (house rule: weight + vibrancy, never colour).
-            .foregroundStyle(.secondary)
-            // A slightly heavier weight is OS-driven extra contrast without touching hue. Header reads as a
-            // label; body stays caption-sized so the paragraph copy doesn't shout.
+            .foregroundStyle(CardSurfacePalette.panel)
             .font(role == .header ? .footnote.weight(.semibold) : .caption)
-        // F8: the frosted `.ultraThinMaterial` chip + its padding are GONE (all ~35 call sites, Carl). The chip
-        // read as a boxy pill and, in light mode, washed the grey text out. The text now sits directly on the
-        // frosted-camera backdrop as plain grey (`.secondary`) — the vibrancy still carries legibility, and the
-        // per-frame cost was already zero. Call sites are untouched; only this shared modifier changed.
     }
 }
 
@@ -122,12 +110,80 @@ private struct FrostedBackdropTextModifier: ViewModifier {
 ///
 /// It holds only the already-obscured DISPLAY frame (never a raw unconsented face): the exact bytes the
 /// viewfinder is showing, so nothing here weakens the capture posture.
+///
+/// ## Backdrop refresh cap (application-wide standard)
+///
+/// Card screens (`translucentCardList()` → `FrostedBackdropFromStore`) read `frame` here. The live camera
+/// preview uses `ViewfinderModel.displayImage` at full rate; this store is throttled to **1 Hz** so every
+/// frosted card backdrop (Settings, Clicks hub, roster, sign-in gate, …) does not repaint a full-screen
+/// blur on every camera frame — that was causing heat and scroll jank on device. Writers call `publish(_:)`
+/// at camera rate; consumers observe at most one `@Published` tick per second (first frame immediate, then
+/// trailing flush of the latest frame). Screens that pass an explicit `translucentCardList(frame:)` bypass
+/// this store and are not capped (none in production today).
+@MainActor
 final class LiveFrameStore: ObservableObject {
-    /// The most recent obscured display frame. `nil` before the camera produces its first frame (and on the
-    /// simulator, which has no camera) — `FrostedViewfinderBackdrop` then falls back to plain black + sheen.
-    /// MUST be set on the main thread (it drives `@Published`), exactly like `ViewfinderModel.displayImage`,
-    /// which is the only writer and already publishes from `DispatchQueue.main.async`.
-    @Published var frame: CGImage?
+    /// Callable from `ViewfinderModel` (nonisolated); all mutations happen via `publish(_:)` on the main queue.
+    nonisolated init() {}
+
+    /// Maximum rate at which card frosted backdrops refresh — one frame per second, app-wide.
+    static let backdropRefreshInterval: TimeInterval = 1.0
+
+    /// The throttled obscured display frame card backdrops read. `nil` before the first publish (simulator,
+    /// cold launch) — `FrostedViewfinderBackdrop` falls back to plain black + sheen.
+    @Published private(set) var frame: CGImage?
+
+    /// The latest frame the camera handed in — may be ahead of `frame` until the next allowed publish.
+    private var latestFrame: CGImage?
+    private var lastPublishedAt: TimeInterval?
+    private var pendingPublishTask: Task<Void, Never>?
+
+    /// Ingest a new obscured display frame from the camera pipeline. Call at full camera rate; `@Published`
+    /// updates to `frame` are capped at `backdropRefreshInterval`. Main-thread only.
+    func publish(_ image: CGImage?) {
+        latestFrame = image
+
+        if image == nil {
+            pendingPublishTask?.cancel()
+            pendingPublishTask = nil
+            lastPublishedAt = nil
+            if frame != nil { frame = nil }
+            return
+        }
+
+        let now = ProcessInfo.processInfo.systemUptime
+
+        // First frame lands immediately so a newly opened card screen is not blank behind the panels.
+        if frame == nil {
+            frame = image
+            lastPublishedAt = now
+            return
+        }
+
+        if let last = lastPublishedAt, now - last >= Self.backdropRefreshInterval {
+            frame = image
+            lastPublishedAt = now
+            pendingPublishTask?.cancel()
+            pendingPublishTask = nil
+            return
+        }
+
+        guard pendingPublishTask == nil else { return }
+
+        let elapsed = lastPublishedAt.map { now - $0 } ?? 0
+        let delay = max(0, Self.backdropRefreshInterval - elapsed)
+        pendingPublishTask = Task { @MainActor in
+            let nanos = UInt64(delay * 1_000_000_000)
+            if nanos > 0 {
+                try? await Task.sleep(nanoseconds: nanos)
+            }
+            guard !Task.isCancelled else { return }
+            if let latest = latestFrame {
+                frame = latest
+                lastPublishedAt = ProcessInfo.processInfo.systemUptime
+            }
+            pendingPublishTask = nil
+        }
+    }
 }
 
 private struct LiveFrameStoreKey: EnvironmentKey {
@@ -190,7 +246,9 @@ extension View {
     ///      backdrop below can actually show instead of being painted over.
     ///   2. The frosted live/last camera feed (`FrostedBackdropFromStore` → `FrostedViewfinderBackdrop`)
     ///      sits full-bleed behind the whole list — the see-through Light Table aesthetic, kept on purpose.
-    ///      When there is no frame (cold launch, simulator) it is the component's own black + sheen fallback.
+    ///      It reads `LiveFrameStore.frame`, capped at **1 Hz** app-wide (`LiveFrameStore.backdropRefreshInterval`)
+    ///      so card screens do not full-screen-blur at camera frame rate. When there is no frame (cold launch,
+    ///      simulator) it is the component's own black + sheen fallback.
     ///   3. Every section is backed by `CardPlate` — a SOLID dark-grey panel with a 1px light rim — applied
     ///      per-`Section` via `cardSurface()`. The panel is the legibility fix: content reads white-on-grey
     ///      on a solid box, while the transparent backdrop still shows in the gaps between panels. (Carl's
@@ -240,11 +298,12 @@ private struct TranslucentCardListModifier: ViewModifier {
             // occludes the plate (the #456 bug). Each `Section` applies the plate itself via `.cardSurface()`,
             // so the solid readable panel becomes the real, visible, slider-controlled cell surface.
             .environment(\.colorScheme, .dark)
-            // Match the navigation bar to the dark frosted plate: a translucent dark toolbar with light
-            // title + bar-button text, so the title doesn't read as a light strip floating over the dark
-            // frosted camera. `.automatic` visibility keeps the bar's own blur, just re-schemed dark.
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            // Frosted-backdrop nav chrome: panel-grey title + bar buttons (not white-on-bright-blur).
+            // `.light` toolbar color scheme yields dark foreground; `.tint` pins bar controls to the same
+            // `CardSurfacePalette.panel` grey as `onFrostedBackdrop` section headers.
+            .toolbarColorScheme(.light, for: .navigationBar)
             .toolbarBackground(.black.opacity(0.45), for: .navigationBar)
+            .tint(CardSurfacePalette.panel)
     }
 }
 

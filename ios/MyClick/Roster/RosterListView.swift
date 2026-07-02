@@ -108,7 +108,7 @@ struct RosterListView: View {
 
     var body: some View {
         List {
-            Section("Enrolled people") {
+            Section {
                 if people.isEmpty {
                     Text("No one enrolled yet").foregroundStyle(.secondary)
                 }
@@ -207,6 +207,9 @@ struct RosterListView: View {
                         reload()
                     }
                 }
+            } header: {
+                Text("Enrolled people")
+                    .onFrostedBackdrop(.header)
             }
             .cardSurface()
             Section {
