@@ -11,39 +11,32 @@
 
 See [docs/engineering/git-pr-integration-workflow.md](../docs/engineering/git-pr-integration-workflow.md) for the full two-tier flow.
 
-## Stacked in this build
+## Stack (Tier 2 only)
 
-<!-- **Tier 2 (`integ/*` → `staging`):** fill the table — one row per feature merged into this integration branch.
-     **Tier 1 (`feat/*` → `integ/*`):** delete this table; put your feature in one row under "This PR adds" below instead.
-     **Single feature straight to staging:** delete this entire section. -->
+<!-- Your stack is merged Tier-1 PRs — no separate table to maintain.
+     GitHub: integ branch → Pull requests → Merged. Link those numbers here.
+     Delete this section for Tier-1 or single-feature PRs. -->
 
-| Label | Feature | Branch | Draft PR | What to look for |
-| --- | --- | --- | --- | --- |
-| A | | `feat/` | # | |
-| B | | `feat/` | # | |
-| C | | `feat/` | # | |
+**Merged Tier-1 PRs in this wave:** <!-- e.g. #580, #581, #582 -->
 
-**This PR adds (Tier 1 only):** <!-- e.g. Label B — matrix rain on Clicks rows. Links to integ PR #NNN. -->
+**Open Tier-1 PRs not yet in this build:** <!-- optional backlog: #583 -->
 
 ## Device test checklist
 
-<!-- Number tests by stack label (A1, A2, B1…) so a failure maps back to one feature branch.
-     Tier 1: test only this slice. Tier 2: copy each feature's tests from its draft PR, grouped below. -->
+<!-- Tier 1: list tests for this slice only (B1, B2…).
+     Tier 2: link to each merged PR's checklist, or copy grouped sections below.
+     On fail after merge: fix on feat branch, merge to integ again — see workflow doc §13. -->
 
 **Build number:** <!-- e.g. 1128 from Settings > About, or the .dev install stamp -->
 
 **Install branch:** <!-- e.g. integ/light-table-wave-july -->
 
-### Feature A — <!-- short name -->
+### This slice / Feature <!-- name or PR # -->
 
-- [ ] A1 — <!-- e.g. Light Table — five-band layout in portrait -->
-- [ ] A2 — <!-- e.g. Peanut handles — icon + count readable on Camera edges -->
+- [ ] 1 — <!-- e.g. Light Table — five-band layout in portrait -->
+- [ ] 2 — <!-- e.g. Peanut handles — icon + count readable on Camera edges -->
 
-### Feature B — <!-- short name -->
-
-- [ ] B1 — <!-- e.g. Clicks list — matrix rain on streaming rows -->
-
-### Smoke (whole build)
+### Smoke (Tier 2 — whole build)
 
 - [ ] App launches; no crash on Camera / Stream / Light Table
 

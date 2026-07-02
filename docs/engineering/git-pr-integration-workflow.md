@@ -16,6 +16,7 @@
 10. [Relationship to docs on main](#10-relationship-to-docs-on-main)
 11. [Tracking which feature you are testing](#11-tracking-which-feature-you-are-testing)
 12. [Does a PR open automatically?](#12-does-a-pr-open-automatically)
+13. [Device test failed after merge — fix forward](#13-device-test-failed-after-merge--fix-forward)
 
 ---
 
@@ -242,17 +243,20 @@ The PR template at [.github/pull_request_template.md](../../.github/pull_request
 
 ## 11. Tracking which feature you are testing
 
-The integration branch is **one app**; each feature keeps its **own label** so device feedback maps back to the right branch.
+The integration branch is **one app**; each feature keeps its **own PR** so device feedback maps back to the right branch. You do **not** need a separate stack spreadsheet if every slice has a draft PR from day one.
+
+| GitHub view | Meaning |
+| --- | --- |
+| **Merged** PRs into `integ/my-wave` | Features **in** this phone build (the stack) |
+| **Open** draft PRs into `integ/my-wave` | Features **not** in the build yet (backlog) |
 
 **Before installing an `integ/*` build:**
 
-1. Fill the **Stacked in this build** table in the Tier-2 PR (labels A, B, C… — branch name and draft PR link per row).
-2. Copy each feature's test steps into the **Device test checklist**, prefixed with the label (`A1`, `A2`, `B1`…).
-3. When something fails on device, note the label (e.g. "B2 fail") — fix on that feature's branch, merge into `integ/*` again, reinstall, retest that section.
+1. On GitHub: `integ/my-wave` → Pull requests → **Merged** — that list is your stack. Link those PR numbers in the Tier-2 PR (`Merged Tier-1 PRs: #580, #581`).
+2. Each Tier-1 PR owns its **device test checklist** in the PR body. Tier-2 can link to those PRs instead of copying every step.
+3. When something fails, note which PR / test step failed (e.g. "#581 B2 fail") — see [§13](#13-device-test-failed-after-merge--fix-forward).
 
-**Tier-1 draft PRs** should carry their own small test list for the slice. When the feature merges into `integ/*`, those steps become section B (or C…) in the integration PR.
-
-**Git history:** `git log integ/my-wave --oneline --merges` shows which feature branches were merged and when.
+**Git history:** `git log integ/my-wave --oneline --merges` shows merge commits if you need them locally.
 
 ---
 
@@ -277,3 +281,49 @@ gh pr create --base integ/my-wave --head feat/my-slice --draft \
   --title "feat(ios): my slice" \
   --body "Tier 1. Refs #NNN."
 ```
+
+---
+
+## 13. Device test failed after merge — fix forward
+
+Merging a Tier-1 PR **closes** it and puts that slice on `integ/*`. A failed phone test does **not** mean you unmerge or reopen that PR. It means: **landed once, not verified yet — fix on the feature branch and merge again.**
+
+### Normal path (use this almost always)
+
+1. **Comment** on the merged PR or the Tier-2 PR: what failed (e.g. "#581 — B2: rain missing on empty Click row").
+2. **Check out the feature branch** — not `integ/*`:
+   ```bash
+   git checkout feat/my-slice
+   # fix, commit
+   git push
+   ```
+3. **Land the fix on integration** — either:
+   - Open a **new draft PR** `feat/my-slice` → `integ/my-wave` (GitHub allows this after the first merge closed), or
+   - Local merge: `git checkout integ/my-wave && git merge feat/my-slice && git push`
+4. **Reinstall** from `integ/my-wave` and **retest that feature's checklist** (plus a quick smoke pass).
+5. When it passes, the feature is verified for this wave. The **original** merge PR stays **Merged**; fixes are additional commits (and optionally a second small Tier-1 PR).
+
+**Do not** try to "reopen" a merged PR for fixes. **Do not** habitually fix on `integ/*` — fixes belong on `feat/*` so history stays per-feature.
+
+### When to revert a merge (rare)
+
+Revert the merge commit on `integ/*` only if the broken slice makes the **whole** build untestable and you need other stacked features without it:
+
+```bash
+git checkout integ/my-wave
+git revert -m 1 <merge-commit-sha>
+git push
+```
+
+Fix on `feat/my-slice`, then merge into `integ/*` again when ready. Use this sparingly — most failures are fix-forward.
+
+### How this maps to PR state
+
+| Situation | PR state | Action |
+| --- | --- | --- |
+| First merge into integ | Tier-1 PR **Merged** (closed) | Expected |
+| Device fail | Still **Merged** — fine | Comment; fix on `feat/*` |
+| Fix landed | New commits on integ (via merge or new Tier-1 PR) | Retest that feature |
+| Device pass | Feature done for this wave | Tier-2 can proceed when whole stack passes |
+
+**One line:** merge closes the PR, not the feature — failed device test means more commits on the feature branch and merge into integ again, not unmerge.
