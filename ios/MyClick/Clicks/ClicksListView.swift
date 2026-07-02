@@ -176,7 +176,8 @@ struct ClicksListView: View {
     /// (item 5) — a pill per one of the caller's own people opted into this Click, or a calm
     /// "No one of yours here yet" when none.
     @ViewBuilder private func clickRow(_ row: MyClickRow) -> some View {
-        StreamingClickRowBackdrop(streamingEnabled: row.streamingEnabled) {
+        StreamingClickRowBackdrop(streamingEnabled: row.streamingEnabled,
+                                  seed: MatrixFlowView.clickSeed(for: row.clickID)) {
             VStack(alignment: .leading, spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
