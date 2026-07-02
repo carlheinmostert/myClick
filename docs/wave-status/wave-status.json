@@ -6,8 +6,8 @@
     "handoverPath": "docs/handovers/2026-07-01-light-table-layout-wave-handover.md",
     "build": "1131",
     "branch": "feat/light-table-layout-ratios",
-    "branchTip": "834fb8fc",
-    "updatedAt": "2026-07-02T14:00:00+02:00",
+    "branchTip": "b31f389a",
+    "updatedAt": "2026-07-02T11:55:00+02:00",
     "maxIterations": 3,
     "iterationHelp": "Iteration starts at 0 when an item is first logged. Increment by 1 each time we debug it. At 3 out of 3 or above, escalate to deeper investigation.",
     "historyHelp": "Never delete items. Set open=false and closedAs when an item closes. The viewer hides closed items by default; toggle History to see the full record."
@@ -50,7 +50,7 @@
       "inputNeeded": false,
       "iteration": 2,
       "open": true,
-      "note": "Awaiting device verify build"
+      "note": "Build 1131 installed on iPhone CHM — awaiting Carl verify"
     },
     {
       "number": 4,
