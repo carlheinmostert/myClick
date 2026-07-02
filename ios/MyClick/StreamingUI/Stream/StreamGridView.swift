@@ -387,6 +387,8 @@ struct StreamGridView: UIViewRepresentable {
         }
 
         /// Re-apply the snapshot with a new beans-hidden epoch on every item id — IN PLACE, no scroll.
+        /// Follows with a blunt `reloadData()` on device because delete+insert alone can still leave stale
+        /// `UIHostingConfiguration` capsule layers painted (build 1184 / #590 insufficient).
         private func reapplySnapshotForBeansHiddenFlip() {
             guard let dataSource else { return }
             guard !appliedSections.isEmpty else {
@@ -396,15 +398,18 @@ struct StreamGridView: UIViewRepresentable {
             let itemCount = appliedSections.reduce(0) { $0 + $1.items.count }
             collectionView?.layoutIfNeeded()
             DispatchQueue.main.async { [weak self] in
-                guard let self, let dataSource = self.dataSource else { return }
-                self.collectionView?.layoutIfNeeded()
+                guard let self, let dataSource = self.dataSource, let cv = self.collectionView else { return }
+                cv.layoutIfNeeded()
                 let snapshot = self.beansEpochSnapshot()
                 guard !snapshot.itemIdentifiers.isEmpty else {
                     self.lastBeansHiddenReconfiguredCount = 0
                     return
                 }
                 self.lastBeansHiddenReconfiguredCount = itemCount
-                dataSource.apply(snapshot, animatingDifferences: false)
+                dataSource.apply(snapshot, animatingDifferences: false) { [weak self] in
+                    guard let self, let cv = self.collectionView else { return }
+                    cv.reloadData()
+                }
             }
         }
 
@@ -443,10 +448,11 @@ struct StreamGridView: UIViewRepresentable {
                 // Drop the prior hosting controller before assigning a new config — `reconfigureItems` on device
                 // can leave the old SwiftUI subtree (metadata capsules) painted even when `beansHidden` flips.
                 cell.contentConfiguration = nil
+                cell.contentView.subviews.forEach { $0.removeFromSuperview() }
                 cell.contentConfiguration = UIHostingConfiguration {
                     StreamGridCellBody(entry: entry, model: self.model, isFeed: isFeed, beansHidden: beansHidden)
                         // Force a new SwiftUI identity on hide/show so the capsule branch unmounts reliably.
-                        .id(beansHidden)
+                        .id("\(entry.id.uuidString)-beans-\(beansHidden)")
                 }
                 .margins(.all, 0)
             }
@@ -531,7 +537,8 @@ struct StreamGridView: UIViewRepresentable {
             lastReconfiguredCount = zoneFlipped ? snapshot.itemIdentifiers.count : 0
 
             appliedCount += 1
-            lastStreamBeansHidden = model.streamBeansHidden
+            // Do NOT set `lastStreamBeansHidden` here — `refreshVisibleCellsIfBeansHiddenChanged` owns that
+            // latch so a structural apply in the same `updateUIView` tick cannot skip the beans epoch re-apply.
             // Apply the STRUCTURAL change first (the section move). Then, on a zone flip, a SEPARATE follow-up
             // apply reconfigures EVERY item — NOT folded into the structural apply, because a `reconfigureItems`
             // on an id that is simultaneously being MOVED is skipped (the move animation wins), which is exactly
@@ -564,7 +571,6 @@ struct StreamGridView: UIViewRepresentable {
             gridLayout?.sectionItemCounts = [ids.count]
             // This path applies the single `.feed` section, so the layout's structural zone is the Feed zone.
             gridLayout?.appliedIsFeedZone = true
-            lastStreamBeansHidden = model.streamBeansHidden
             dataSource.apply(snapshot, animatingDifferences: animatingDifferences)
         }
 
@@ -1388,8 +1394,11 @@ struct StreamGridCellBody: View {
     }
 
     /// Per-photo metadata capsules along the bottom edge. Hidden while the timeline spine is expanded wide (E2).
+    /// Reads `model.streamBeansHidden` REACTIVELY (same as `BigPhotoRow`) so a hide flip unmounts even when the
+    /// diffable epoch re-apply / `reloadData` path is late — the stored `beansHidden` config value alone is not
+    /// enough on device (#590, build 1184). Belt-and-suspenders opacity hides any ghost hosting layer.
     @ViewBuilder private var photoMetadataBean: some View {
-        if !beansHidden {
+        if !model.streamBeansHidden {
             VStack {
                 Spacer()
                 HStack {
@@ -1417,6 +1426,7 @@ struct StreamGridCellBody: View {
                                            startPoint: .bottom, endPoint: .top))
             }
             .transition(.opacity)
+            .accessibilityIdentifier("stream-metadata-bean-\(entry.id.uuidString.prefix(4))")
         }
     }
 
@@ -1511,6 +1521,8 @@ struct StreamGridCellBody: View {
             // to read). Shown only at the Feed level. Hidden while the spine is expanded wide (E2).
             if isFeed {
                 photoMetadataBean
+                    .opacity(model.streamBeansHidden ? 0 : 1)
+                    .allowsHitTesting(!model.streamBeansHidden)
             }
         }
         .opacity(model.photoTimelineOpacity(entry.id))

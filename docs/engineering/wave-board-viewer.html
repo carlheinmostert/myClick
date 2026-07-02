@@ -177,7 +177,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "1ff49ece",
+      "tip": "454d1d30",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -382,7 +382,7 @@
               "id": "E2",
               "text": "Thin default; left-edge tap expands to wide mode; beans hidden while expanded",
               "status": "Fail",
-              "notes": "Build 1181: #589 reconfigureItems insufficient on device (HUD hidden=1, capsules still painted). Fix #590: beansHidden in diffable item id + epoch snapshot re-apply. Retest with HUD."
+              "notes": "Build 1184: #590 epoch ids still insufficient (HUD hidden=1, click+ViewTime capsules still painted). Fix #591: reactive model.streamBeansHidden in grid cell + reloadData on flip. Pending device retest."
             },
             {
               "id": "E3",

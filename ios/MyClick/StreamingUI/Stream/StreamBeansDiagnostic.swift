@@ -4,16 +4,17 @@
 // (Developer) -> "Stream beans diagnostic HUD". Shows live state on-screen without Xcode attached;
 // flips also log to os_log (subsystem camera.myclick, category stream-beans).
 //
-// BEAN RENDER SITE INVENTORY (complete as of integ @ 0fe294c8):
+// BEAN RENDER SITE INVENTORY (complete as of integ @ 454d1d30 + #591 fix):
 //   1. FloatingToolPill (toolbar pill) — StreamView.pillOverlay, mounted as `.overlay { pillOverlay }` on
 //      streamContent AFTER peek overlay, BEFORE focus overlay. Gated: `if !model.streamBeansHidden`.
 //      Single instance; surface `.stream`; no ToolPillModel global bypass.
-//   2. Metadata capsules (per-photo bottom labels) — THREE code paths, all gated `if !model.streamBeansHidden`:
-//      a) StreamGridCellBody.photoMetadataBean (UICollectionView cells, default grid path) — `beansHidden` is an
-//         EXPLICIT stored value at config time; hide/show re-applies the diffable snapshot with NEW item ids
-//         (`Item.beansHidden` epoch) because `reconfigureItems` / `reloadItems` could keep stale capsule layers
-//         painted on device (#589 insufficient — build 1181; fix #590).
-//      b) BigPhotoRow.photoMetadataBean (legacy eager LazyVStack feed, flag OFF only)
+//   2. Metadata capsules (per-photo bottom labels) — THREE code paths:
+//      a) StreamGridCellBody.photoMetadataBean (UICollectionView cells, default grid path) — click-name chip +
+//         ViewTime chip + timestamp row (Carl's "stack/jar + 0" / "camera + 0" read = click + ViewTime at 0.0s).
+//         #590 gated ONLY the stored `beansHidden` config value; device still painted stale layers (1184).
+//         #591: reactive `model.streamBeansHidden` (same as BigPhotoRow) + opacity belt + reloadData on epoch flip.
+//         Diffable `Item.beansHidden` epoch kept as a second line of defence.
+//      b) BigPhotoRow.photoMetadataBean (legacy eager LazyVStack feed, flag OFF only) — reactive gate.
 //      c) No feed-level capsule row; capsules are per-cell only.
 //   3. RingNavShell — reads timelineSpine*ForRingNav for peanut handle inset ONLY; does NOT render beans.
 //   4. StreamToolPillContent — presentational content INSIDE FloatingToolPill when card open; no independent mount.
@@ -64,10 +65,14 @@ enum StreamBeansDiagnostic {
         let mismatch = (localPeek != modelPeek) || (localFocus != focus) || (localSpineExpanded != spineExpanded)
         let grid = useGrid ? "CV" : "Lazy"
         let warn = mismatch ? " DESYNC" : ""
+        let overlays = hidden
+            ? "mounts: spine,heart (meta+pill OFF)"
+            : "mounts: meta,pill,spine,heart"
         return """
         hidden=\(hidden ? 1 : 0) peek=\(modelPeek ? 1 : 0) focus=\(focus ? 1 : 0) \
         spine=\(spineVisible ? 1 : 0)/\(spineExpanded ? 1 : 0) locSpine=\(localSpineExpanded ? 1 : 0) \
         \(grid) vm=\(String(describing: vmID).suffix(6))\(warn)
+        \(overlays)
         """
     }
 }
