@@ -333,6 +333,21 @@ struct ClickDetailView: View {
         // The invite create/share/revoke flow and the cross-Click opt-in sheet now live INSIDE their
         // collections' subscreens (Members and Recognised people respectively), where their Add actions
         // are — so they're no longer hosted here.
+        .onAppear {
+            // #region agent log
+            // F6-H3 + F6-H5: log the auto-focus gate state on appear. H3: is focusNameOnCreate true
+            // on the create transition (so the autoFocus modifier runs)? H5: is this a freshly
+            // created Click (lastCreatedClickID matches) — the path that should show the Done
+            // button? Cross-correlates with doneToFlowRoot.render + autoFocus.onAppear.
+            F6LT3DebugLog.event("clickDetail.onAppear", hypothesisId: "F6-H3/F6-H5",
+                                clickID: clickID,
+                                payload: ["focusNameOnCreate": focusNameOnCreate,
+                                          "isFamily": isFamily,
+                                          "isAdmin": isAdmin,
+                                          "isActiveMember": isActiveMember,
+                                          "isJustCreated": F6LT3DebugLog.lastCreatedClickID == clickID])
+            // #endregion
+        }
     }
 
     /// The navigation title: the Click's DECRYPTED name. `committedName` is the on-device-decrypted

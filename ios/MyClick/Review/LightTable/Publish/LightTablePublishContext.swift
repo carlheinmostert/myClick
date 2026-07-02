@@ -156,6 +156,18 @@ final class PublishModelHolder: ObservableObject {
                    saveToMyPhotos: @escaping (UUID) async -> Bool,
                    onPublishOutcome: @escaping (_ frameID: UUID, _ success: Bool) -> Void = { _, _ in },
                    onTeleportEnd: @escaping (_ frameID: UUID) -> Void = { _ in }) {
+        // #region agent log
+        // LT3-H5: log that the publish model is being built ONCE (the lazy @StateObject seat). The
+        // relay's `clickWorld` is built from `contributingClicks` at PublishContext.live call time
+        // and FROZEN here for the session — a new Click created after this point won't enter the
+        // relay's clickWorld, even though the band list (validBands) reads the LIVE
+        // ClickNameCache. If a device shows "no new band" and this line predates the create, the
+        // relay clickWorld is stale (but validBands should still show the band for new captures).
+        F6LT3DebugLog.event("publishHolder.configure", hypothesisId: "LT3-H5",
+                            clickID: F6LT3DebugLog.lastCreatedClickID,
+                            payload: ["hasContext": context != nil,
+                                      "wasAlreadyBuilt": model != nil])
+        // #endregion
         guard model == nil else { return }
         if let context {
             model = LightTablePublishModel(relay: context.relay,

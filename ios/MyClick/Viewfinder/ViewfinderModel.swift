@@ -853,6 +853,16 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // (which read `ClickNameCache.shared` directly). One source, one refresh, every surface.
         // Cheap + idempotent + fail-soft (the cache keeps last-good on a blip).
         await ClickNameCache.shared.load()
+        // #region agent log
+        // LT3-H2: log the ClickNameCache row count AFTER load + whether the just-created Click id is
+        // present. If the new Click is absent here, the cache fetch raced / didn't include it, and
+        // the Light Table band can't resolve its name (so the band drops).
+        let cacheRows = await MainActor.run { ClickNameCache.shared.rows }
+        F6LT3DebugLog.event("refreshRoster.cacheAfterLoad", hypothesisId: "LT3-H2",
+                            clickID: F6LT3DebugLog.lastCreatedClickID,
+                            payload: ["rowCount": cacheRows.count,
+                                      "newClickInCache": cacheRows.contains { $0.clickID == F6LT3DebugLog.lastCreatedClickID }])
+        // #endregion
         if resetRetryBudget {
             // An event-driven trigger: the surface is live, cancel any in-flight cold-start retry chain and
             // hand the next one the full budget. Cancelling here also means a normal refresh never races a
@@ -899,7 +909,21 @@ final class ViewfinderModel: NSObject, ObservableObject {
         }
         // The contributing-Clicks chip (spec §7.1): report exactly the Clicks live in the roster now.
         let contributing: [BackendRosterProvider.ClickRef]
-        if case .ready(let clicks) = snapshot.outcome { contributing = clicks } else { contributing = [] }
+        let outcomeIsReady: Bool
+        if case .ready(let clicks) = snapshot.outcome { contributing = clicks; outcomeIsReady = true } else { contributing = []; outcomeIsReady = false }
+        // #region agent log
+        // LT3-H2 + LT3-H4: log the recognition-union result AFTER the roster fetch. H2: is the new
+        // Click in the live contributing set (so NEW captures include it in their frozen
+        // contributingClickIDs)? H4: this is the data source the Light Table's PublishContext.live
+        // reads (model.contributingClicks) — diverges from ClickNameCache.shared.rows if the union
+        // dropped the Click (out of premises, muted) while the cache still holds it.
+        let contributingIDs = contributing.map { $0.clickID }
+        F6LT3DebugLog.event("refreshRoster.unionResult", hypothesisId: "LT3-H2/LT3-H4",
+                            clickID: F6LT3DebugLog.lastCreatedClickID,
+                            payload: ["contributingCount": contributing.count,
+                                      "outcomeIsReady": outcomeIsReady,
+                                      "newClickInUnion": contributingIDs.contains(F6LT3DebugLog.lastCreatedClickID ?? UUID())])
+        // #endregion
         await MainActor.run {
             self.rosterUnavailableBanner = banner
             // FAIL-LOUD (#457): publish the separate undecryptable-enrolment banner (nil when clean).

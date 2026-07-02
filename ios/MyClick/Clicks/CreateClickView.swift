@@ -18,6 +18,17 @@ import SwiftUI
 struct CreateClickView: View {
     /// Called after a Click is minted so the list reloads to include it.
     var onCreated: () -> Void = {}
+    /// Called when the pushed detail's data changes (a rename, an opt-in toggle) so the list reloads.
+    /// Distinct from `onCreated` so a rename does NOT re-fire the create-specific `hub.createOnCreatedFired`
+    /// log line — that was the LT-3 double-fire anomaly (the create closure was previously passed as the
+    /// detail's `onChange`, so every edit re-logged as a "create"). Both closures do the same refresh+reload;
+    /// only the create one carries the create signal.
+    var onChange: (() -> Void)? = nil
+    /// F6-H1: the pop-to-root closure threaded from the hub. Custom `@Environment` values do not propagate
+    /// through `.navigationDestination` destinations on iOS 17+, so the ClickDetailView this view pushes
+    /// would read an inert `\.popToFlowRoot` and its "Done" button would never render. We install this
+    /// closure directly on the pushed detail below so its `.doneToFlowRoot()` reads the real action.
+    var popToFlowRoot: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
 
@@ -77,7 +88,16 @@ struct CreateClickView: View {
         // On a successful create, push straight to the new Click's detail so the user renames inline.
         .navigationDestination(item: $created) { c in
             ClickDetailView(clickID: c.id, name: c.name, category: c.category,
-                            isAdmin: true, memberCount: 1, onChange: onCreated)
+                            isAdmin: true, memberCount: 1,
+                            // LT-3 double-fire: use the dedicated `onChange` (not `onCreated`) so a
+                            // rename in the detail does NOT re-fire `hub.createOnCreatedFired`. Falls
+                            // back to `onCreated` only when no distinct `onChange` was supplied (preserves
+                            // prior behaviour for any call site that didn't thread the new closure).
+                            onChange: onChange ?? onCreated)
+            // F6-H1: install pop-to-root directly on the pushed detail so its `.doneToFlowRoot()` reads
+            // the real closure (custom @Environment values do not propagate through navigationDestination
+            // on iOS 17+ — see the hub's `popToRoot` note).
+            .popToFlowRootAction(popToFlowRoot)
         }
         // A failed create fails loud (no silent fallback): nothing was minted and we say so.
         .alert("Couldn't create your Click",
@@ -103,6 +123,13 @@ struct CreateClickView: View {
         Haptics.tap()
         let defaultName = Self.defaultName(for: category)
         isCreating = true
+        // #region agent log
+        // F6-H5 + LT3-H1: log the create RPC CALL — the category. H5: is the Done
+        // button gated on a successful create RPC (and the RPC fails silently on device)? LT3-H1:
+        // this is the call whose success should fire onCreated.
+        F6LT3DebugLog.event("createClick.rpcCall", hypothesisId: "F6-H5/LT3-H1",
+                            payload: ["category": category.rawValue])
+        // #endregion
         Task {
             defer { isCreating = false }
             do {
@@ -110,17 +137,45 @@ struct CreateClickView: View {
                 // target). Fail loud rather than silently mint a keyless Click if it's missing.
                 guard let accountID = await Backend.auth.currentAccountID() else {
                     createFailure = "We couldn't confirm your account. Sign in again and try once more."
+                    // #region agent log
+                    // F6-H5 + LT3-H1: the create RPC FAILED at the account-id gate — no account. If
+                    // this fires on device, the create flow can't mint, so no ClickDetailView push
+                    // and no Done button. H5 confirmed.
+                    F6LT3DebugLog.event("createClick.noAccount", hypothesisId: "F6-H5/LT3-H1")
+                    // #endregion
                     return
                 }
                 let clickID = try await Backend.provisioner.createClickEstablishingGroupKey(
                     name: defaultName, category: category, accountID: accountID)
+                // #region agent log
+                // LT3-H1 + F6-H5: the create RPC SUCCEEDED. Stamp the new Click id so the
+                // refreshRoster + validBands instrumentation can answer "is the new Click in the
+                // roster / cache / bands yet?" Then onCreated() should fire next.
+                F6LT3DebugLog.lastCreatedClickID = clickID
+                F6LT3DebugLog.event("createClick.rpcOk", hypothesisId: "LT3-H1/F6-H5",
+                                    clickID: clickID,
+                                    payload: ["defaultName": defaultName])
+                // #endregion
                 onCreated()   // let the list pick it up underneath
+                // #region agent log
+                // LT3-H1: log that onCreated() was invoked synchronously after rpcOk — if the
+                // "hub.createOnCreatedFired" line is absent while this one is present, the closure
+                // isn't wired to the real button action on device.
+                F6LT3DebugLog.event("createClick.onCreatedInvoked", hypothesisId: "LT3-H1",
+                                    clickID: clickID)
+                // #endregion
                 // F9b live-update: reload the shared name cache so the Light Table stream chip /
                 // RingNav host see the new Click's name without a relaunch, regardless of which
                 // caller's `onCreated` runs. Idempotent + cheap.
                 Task { await ClickNameCache.shared.load() }
                 created = CreatedClick(id: clickID, name: defaultName, category: category)
             } catch {
+                // #region agent log
+                // F6-H5 + LT3-H1: the create RPC THREW. If this fires on device, no Click is minted
+                // and the downstream push to ClickDetailView (and its Done button) never happens.
+                F6LT3DebugLog.event("createClick.rpcError", hypothesisId: "F6-H5/LT3-H1",
+                                    payload: ["error": String(describing: error)])
+                // #endregion
                 createFailure = "Something went wrong creating your Click. Check your connection and try again."
             }
         }

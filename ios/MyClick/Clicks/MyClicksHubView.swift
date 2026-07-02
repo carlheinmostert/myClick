@@ -125,6 +125,64 @@ struct MyClicksHubView: View {
         // live feed stays smooth while the hub stops re-rendering at framerate.
         let placements = Self.placementMap(model.clickPlacements)
         let recognising = Set(model.contributingClicks.map(\.clickID))
+        // F6-H1 (device fix, build 1116): the pop-to-root closure is extracted ONCE here so it can be
+        // installed not only on the stack's root content (the original wiring) but ALSO directly on each
+        // `.navigationDestination` destination below. SwiftUI does NOT reliably propagate custom
+        // `@Environment` values (like `\.popToFlowRoot`) through `.navigationDestination` destinations
+        // on iOS 17+ — confirmed on device by the `doneToFlowRoot.render.isAvailable:false` log lines
+        // firing from the pushed `ClickDetailView` despite the action being installed on `HubRowList`.
+        // `@EnvironmentObject` (e.g. `session`, `roster`) DOES propagate, but a custom `EnvironmentKey`
+        // does not. The reliable fix is to install the action on each destination view directly: the env
+        // set on a view IS read by that view's own modifiers, so `.doneToFlowRoot()` on the wrapped
+        // destination reads the real closure. The root-content install below is kept too (harmless, and
+        // the inert default still governs anywhere a destination wasn't wrapped).
+        let popToRoot: () -> Void = {
+            // #region agent log
+            // F6-H1 + F6-H4: log the popToFlowRoot closure firing + the nav state BEFORE it mutates.
+            // H1: is this closure the one the Done button actually reaches on device? H4: does it clear
+            // BOTH path AND showCreate (the 7f6eac9c fix), or only one?
+            F6LT3DebugLog.event("hub.popToFlowRootFired", hypothesisId: "F6-H1/F6-H4",
+                                payload: ["pathBefore": path.count,
+                                          "showCreateBefore": showCreate])
+            // #endregion
+            path.removeAll()
+            showCreate = false
+            // #region agent log
+            F6LT3DebugLog.event("hub.popToFlowRootDone", hypothesisId: "F6-H1/F6-H4",
+                                payload: ["pathAfter": path.count,
+                                          "showCreateAfter": showCreate])
+            // #endregion
+        }
+        // Extracted destination callbacks (F6-H1 + LT-3 double-fire). Hoisting these OUT of the
+        // `.navigationDestination` switch keeps each case's expression simple enough for the Swift
+        // type-checker (an inline `Task { await … ; await … }` inside a switch case + a trailing
+        // `.popToFlowRootAction` blew the "unable to type-check in reasonable time" budget).
+        let rosterOnChange: () -> Void = { Task { await model.refreshRoster(); await reload() } }
+        let clickDetailOnChange: () -> Void = { Task { await reload() } }
+        let createDetailOnChange: () -> Void = { Task { await model.refreshRoster(); await reload() } }
+        // The create-flow's onCreated (LT3-H1 instrumentation + refresh). Hoisted as a local so the
+        // `CreateClickView(...)` call site stays a simple labeled-argument list (the inline closure with
+        // nested F6LT3DebugLog calls + a Task blew the type-checker's budget).
+        let createOnCreated: () -> Void = {
+            // #region agent log
+            // LT3-H1: log the onCreated closure ENTRY — the prime suspect is that this closure never
+            // fires on device (the create RPC succeeds but the closure isn't wired to the real button
+            // action). If this line is absent in the log while the create RPC success line IS present,
+            // H1 is confirmed.
+            F6LT3DebugLog.event("hub.createOnCreatedFired", hypothesisId: "LT3-H1",
+                                clickID: F6LT3DebugLog.lastCreatedClickID)
+            // #endregion
+            Task {
+                await model.refreshRoster()
+                await reload()
+                // #region agent log
+                // LT3-H1 + LT3-H2: log that the refreshRoster + reload chain completed, so we can
+                // correlate it with the roster-fetch count line from refreshRoster.
+                F6LT3DebugLog.event("hub.onCreatedChainDone", hypothesisId: "LT3-H1/LT3-H2",
+                                    clickID: F6LT3DebugLog.lastCreatedClickID)
+                // #endregion
+            }
+        }
         NavigationStack(path: $path) {
             HubRowList(
                 clicks: clicks,
@@ -161,7 +219,7 @@ struct MyClicksHubView: View {
             // back at the hub root in one tap. The `enrolNewDependentAction` clears it for the
             // same reason — a "Enrol someone new" tap fired from a just-created Click's detail
             // must pop the create sheet before pushing the family route.
-            .popToFlowRootAction { path.removeAll(); showCreate = false }
+            .popToFlowRootAction(popToRoot)
             .enrolNewDependentAction {
                 familyAutoEnrol = true
                 showCreate = false
@@ -190,40 +248,24 @@ struct MyClicksHubView: View {
                 }
             }
             .navigationDestination(isPresented: $showCreate) {
-                // LT-3 part 1: on a successful create, refresh the LIVE recognition union
-                // (`ViewfinderModel.refreshRoster()`) so the new Click enters the contributing set
-                // for NEW captures taken immediately after — without a camera-open / scene-active /
-                // restart. `refreshRoster()` also reloads `ClickNameCache.shared` (the cold-start
-                // self-heal), so the Light Table stream chip / RingNav host see the new Click's name
-                // at once too. Matches the `RosterListView` onChange pattern below. The by-design
-                // half of LT-3 (existing photos' frozen `contributingClickIDs` per ADR-0014) is
-                // untouched — this only affects captures taken AFTER the create.
-                CreateClickView(onCreated: { Task { await model.refreshRoster(); await reload() } })
+                // LT-3 part 1 + F6-H1 + LT-3 double-fire: built in `createDestination(...)` (a @ViewBuilder
+                // helper) — same type-check-budget reason as `hubDestination`. See the helper for what each
+                // threaded closure is for.
+                createDestination(onCreated: createOnCreated,
+                                  popToFlowRoot: popToRoot,
+                                  onChange: createDetailOnChange)
             }
             // Programmatic row navigation (so per-row controls keep their taps, see `HubRoute`). Path-based
             // so the "Enrol someone new" link can replace a deep stack with `path = [.family]` (see `path`).
+            // F6-H1: the wrapped destinations are built in `hubDestination(for:...)` (a @ViewBuilder helper
+            // with an explicit `some View` return) so the per-case `.popToFlowRootAction(popToRoot)` wraps
+            // don't blow the type-checker's "unable to type-check in reasonable time" budget — the switch
+            // body here is a single method call, and the helper isolates each case's view construction.
             .navigationDestination(for: HubRoute.self) { route in
-                switch route {
-                case .family:
-                    RosterListView(
-                        store: model.store,
-                        pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
-                        rosterGeneration: accountGeneration,
-                        autoStartEnrolment: familyAutoEnrol,
-                        onChange: { Task { await model.refreshRoster(); await reload() } })
-                case .click(let clickID):
-                    if let row = clicks.clicks.first(where: { $0.clickID == clickID }) {
-                        // No explicit `enrolledChildren` closure: ClickDetailView resolves the opt-in picker
-                        // to the injected `RosterAuthority.people` (the live, reinstall-HEALED list, #473)
-                        // instead of `model.store.all()` — a raw, UNOBSERVED snapshot that could read 0
-                        // people straight after a reinstall until a re-navigation. The authority is in scope
-                        // here because the hub sheet re-injects it (ViewfinderView), so the pushed detail
-                        // resolves it. Recognition is unaffected; this only feeds the picker.
-                        ClickDetailView(click: row,
-                                        decryptedName: clicks.displayName(forClick: clickID),
-                                        onChange: { Task { await reload() } })
-                    }
-                }
+                hubDestination(for: route,
+                               popToRoot: popToRoot,
+                               rosterOnChange: rosterOnChange,
+                               clickDetailOnChange: clickDetailOnChange)
             }
         }
         // NOTE (F6): the `.popToFlowRootAction` + `.enrolNewDependentAction` that used to sit HERE (wrapping
@@ -250,6 +292,78 @@ struct MyClicksHubView: View {
         async let list: Void = clicks.load()
         async let owed: Void = counts.load()
         _ = await (list, owed)
+    }
+
+    // MARK: - Hub destinations (F6-H1)
+
+    /// Builds the create-flow destination. Extracted from the inline `.navigationDestination(isPresented:)`
+    /// closure for the same type-check-budget reason as `hubDestination`.
+    @ViewBuilder
+    private func createDestination(onCreated: @escaping () -> Void,
+                                   popToFlowRoot: @escaping () -> Void,
+                                   onChange: @escaping () -> Void) -> some View {
+        // LT-3 part 1: on a successful create, `onCreated` refreshes the LIVE recognition union
+        // (`ViewfinderModel.refreshRoster()`) so the new Click enters the contributing set for NEW captures
+        // taken immediately after — without a camera-open / scene-active / restart. `refreshRoster()` also
+        // reloads `ClickNameCache.shared` (the cold-start self-heal), so the Light Table stream chip /
+        // RingNav host see the new Click's name at once too. The by-design half of LT-3 (existing photos'
+        // frozen `contributingClickIDs` per ADR-0014) is untouched — this only affects captures taken
+        // AFTER the create.
+        CreateClickView(onCreated: onCreated,
+                        // LT-3 double-fire fix: a DISTINCT onChange for the pushed ClickDetailView's
+                        // rename/edit, NOT the create's `onCreated`. Previously `CreateClickView` passed
+                        // `onCreated` as the detail's `onChange`, so a rename re-fired the create signal
+                        // (`hub.createOnCreatedFired` logged a second time). This closure does the same
+                        // refresh+reload a rename needs without firing the create-specific log line, so
+                        // `hub.createOnCreatedFired` fires exactly once (at create) and a rename is its
+                        // own event.
+                        onChange: onChange,
+                        // F6-H1: forward the pop-to-root closure so the ClickDetailView the create flow
+                        // pushes can install it directly (custom @Environment values do not propagate
+                        // through `.navigationDestination` destinations on iOS 17+ — see `popToRoot` in
+                        // `body`). The create flow's ClickDetailView is constructed INSIDE
+                        // `CreateClickView`, so the hub cannot wrap it at the call site; it must be
+                        // threaded in.
+                        popToFlowRoot: popToFlowRoot)
+    }
+
+    /// Builds the view for a `HubRoute` destination. Extracted from the inline `.navigationDestination`
+    /// switch so each case's `.popToFlowRootAction(popToRoot)` wrap (the F6-H1 fix) is type-checked inside
+    /// an explicit `@ViewBuilder` / `some View` budget instead of one giant switch expression.
+    @ViewBuilder
+    private func hubDestination(for route: HubRoute,
+                                popToRoot: @escaping () -> Void,
+                                rosterOnChange: @escaping () -> Void,
+                                clickDetailOnChange: @escaping () -> Void) -> some View {
+        switch route {
+        case .family:
+            RosterListView(
+                store: model.store,
+                pipeline: DefaultRecognitionPipeline(threshold: rosterMatchThreshold),
+                rosterGeneration: accountGeneration,
+                autoStartEnrolment: familyAutoEnrol,
+                onChange: rosterOnChange)
+                // F6-H1: install pop-to-root directly on the destination (custom @Environment values do
+                // not propagate through `.navigationDestination` on iOS 17+ — see `popToRoot` in `body`).
+                // This makes RosterListView's `.doneToFlowRoot()` read the real closure so the enrol home
+                // screen's "Done" returns to the hub root.
+                .popToFlowRootAction(popToRoot)
+        case .click(let clickID):
+            if let row = clicks.clicks.first(where: { $0.clickID == clickID }) {
+                // No explicit `enrolledChildren` closure: ClickDetailView resolves the opt-in picker to
+                // the injected `RosterAuthority.people` (the live, reinstall-HEALED list, #473) instead of
+                // `model.store.all()` — a raw, UNOBSERVED snapshot that could read 0 people straight after
+                // a reinstall until a re-navigation. The authority is in scope because the hub sheet
+                // re-injects it (ViewfinderView), so the pushed detail resolves it. Recognition is
+                // unaffected; this only feeds the picker.
+                ClickDetailView(click: row,
+                                decryptedName: clicks.displayName(forClick: clickID),
+                                onChange: clickDetailOnChange)
+                    // F6-H1: same as `.family` — install pop-to-root on the pushed ClickDetailView so its
+                    // `.doneToFlowRoot()` reads the real closure (not the inert env default).
+                    .popToFlowRootAction(popToRoot)
+            }
+        }
     }
 
 }
