@@ -37,7 +37,7 @@ Server: `./scripts/wave-board-server.sh install` once, then `start`/`status`. `o
 
 | Phrase | Action |
 | --- | --- |
-| **Show / open the wave board** | Run `./scripts/open-wave-board.sh`; give **file URL** first, http URL for live mode |
+| **Show / open / view wave board** | **Always** run `./scripts/open-wave-board.sh` from repo root (docs worktree `/Users/chm/dev/myclick-docs-wave-board` when on docs branch); paste **VIEW (file)** and **LIVE JSON** URLs from script output. Do **not** ask Carl to run scripts manually — agent runs them without permission first (`open-wave-board.sh` starts server via `wave-board-server.sh`; `install` only if launchd missing and start fails). |
 | **Update the wave board** | Edit JSON → run build-wave-board.py → commit JSON + HTML |
 | **Wave board: integ/… — fail/pass** | Update `tests[]` entry by id (e.g. `B2`) under the feature row → rebuild embed |
 | **Wave board: phone build N from integ @ abc123** | Set `deviceBuild: { number, integTip, installedAt }` on the wave → rebuild (recomputes **On your phone?** column) |
