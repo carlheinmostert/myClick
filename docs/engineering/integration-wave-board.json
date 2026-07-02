@@ -211,9 +211,9 @@
             },
             {
               "id": "E2",
-              "text": "Thin default; left-edge tap expands to wide mode",
+              "text": "Thin default; left-edge tap expands to wide mode; beans hidden while expanded",
               "status": "Fail",
-              "notes": "Build 1165: spine absent at Feed floor — showsTimelineSpine wrongly gated on !isFeedLevel (PR fix/stream-spine-reveal)"
+              "notes": "Build 1169: beans (metadata capsules + floating toolbar) expand/shift with spine — fix: hide both while spine expanded (fix/stream-hide-beans-spine-expanded)"
             },
             {
               "id": "E3",
