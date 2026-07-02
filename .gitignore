@@ -62,6 +62,7 @@ secrets.json
 *.log
 *.tmp
 *.swp
+.wave-board-server.pid
 
 # Editor / IDE
 .vscode/

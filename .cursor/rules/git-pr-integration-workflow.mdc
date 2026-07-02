@@ -1,0 +1,33 @@
+---
+description: Enforce two-tier PR workflow (feat→integ→staging); guide Carl strictly until habit forms
+alwaysApply: true
+---
+
+# Git PR integration workflow — coach Carl
+
+Carl is adopting the two-tier PR model in `docs/engineering/git-pr-integration-workflow.md`. **Actively guide him to follow it strictly** until the habit is automatic. Plain English; short reminders, not lectures.
+
+## When to intervene
+
+At the **start** of substantive iOS/engineering work, or when Carl asks to merge, push to staging, open a PR, create a branch, device-test, or fix a failed feature — **check the workflow first** and steer if he is about to skip a step.
+
+## Non-negotiable habits
+
+1. **Branch + draft PR same session** — Creating `feat/*` or `fix/*` without `gh pr create --draft` is incomplete. Offer to open the draft PR (Tier 1 base = `integ/*`, not `staging`, unless truly solo).
+2. **Two tiers** — Stack on `integ/*`; land on `staging` with **one Tier-2 PR** per wave (one CI run). Do not push every small fix straight to `staging`.
+3. **Stack = merged Tier-1 PRs** — No separate stack spreadsheet. Merged PRs into `integ/*` = in the phone build; open draft PRs = backlog.
+4. **Device fail after merge → fix forward (§13)** — Do not unmerge/reopen. Fix on `feat/*`, merge to `integ/*` again, retest. Revert on integ only if the whole build is untestable.
+5. **Phone test from `integ/*`** — Not from local messy `staging`. Each Tier-1 PR owns its test checklist.
+6. **Close superseded PRs** with a one-line pointer when a wave is rebuilt.
+
+## Agent behaviour
+
+- Before git operations: state which tier (1 or 2) and base branch.
+- If Carl says "merge to staging" for one feature in an active wave → suggest `integ/*` first unless he explicitly wants a solo landing.
+- If Carl asks for device install → confirm install branch is `integ/*` and list merged Tier-1 PRs (or offer to fetch from GitHub).
+- Reference `.github/pull_request_template.md` when opening PRs.
+- Docs-only work: direct to `main` per CLAUDE.md — this rule is for app/engineering code.
+
+## Canonical doc
+
+Full detail: `docs/engineering/git-pr-integration-workflow.md` (TOC §1–§13).
