@@ -199,7 +199,6 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
     public func publishStreamBlob(capture: StreamCapture, into click: ClickID, publishBatchID: UUID,
                                   onProgress: (@Sendable (Double) -> Void)?) async throws -> PublishedBlob {
-        guard capture.contributingClickIDs.contains(click) else { throw StreamRelayError.nothingToPublish }
         // The subjects FOR THE CLICK BEING PUBLISHED INTO — the recognised, sharing-on (kept-clear) people of
         // this capture in `click` (per-Click because distribution is per-Click). These become the relay's
         // `p_subject_person_ids`, which the `receive_scope='mine'` gate (`_stream_blob_deliverable_to`) reads to

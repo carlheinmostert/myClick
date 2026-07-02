@@ -130,6 +130,18 @@ final class StreamCaptureSubjectsTests: XCTestCase {
                                     coverageByClick: [click: 0], faceCount: 0, renderSeed: 1)
         XCTAssertTrue(capture.subjectPersonIDs(in: click).isEmpty)
     }
+
+    func test_publishStreamBlob_succeedsForNonContributingStreamingClick() async throws {
+        let mock = MockStreamRelayApiClient()
+        let provenanceOnly = UUID()
+        let streamingTarget = mock.swimSquadID
+        let capture = StreamCapture(contributingClickIDs: [provenanceOnly],
+                                    coverageByClick: [provenanceOnly: 1], faceCount: 1, renderSeed: 99)
+        let blob = try await mock.publishStreamBlob(capture: capture, into: streamingTarget,
+                                                    publishBatchID: UUID(), onProgress: nil)
+        XCTAssertEqual(blob.clickID, streamingTarget)
+        XCTAssertEqual(blob.captureID, capture.id)
+    }
 }
 
 // MARK: - NonPublishingRelay — a minimal StreamRelayApiClient for the model's non-network computations.
