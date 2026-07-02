@@ -533,15 +533,22 @@ struct RingNavShell: View {
                               alignment: Alignment,
                               visible: Bool,
                               commit: @escaping (_ shouldCross: Bool) -> Void) -> some View {
-        Color.clear
-            .frame(width: Self.edgeStripWidth)
-            .frame(maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .crossDragStrip(edge: edge.crossEdge, translation: $dragTranslation, commit: commit)
-            .overlay(handle)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
-            .opacity(visible ? 1 : 0)
-            .allowsHitTesting(visible)
+        // #F14b: mount the handle as a ZStack SIBLING of the 32pt drag strip — not as an `.overlay` on the strip.
+        // An overlay inherits the strip's 32pt layout proposal; on device that still squeezed the tab chrome even
+        // after PeanutHandle's outer `.frame(width: shapeWidth)` fix. The drag zone stays 32pt; the handle gets
+        // the full-screen proposal and holds its 60pt width.
+        ZStack(alignment: alignment) {
+            Color.clear
+                .frame(width: Self.edgeStripWidth)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .crossDragStrip(edge: edge.crossEdge, translation: $dragTranslation, commit: commit)
+
+            handle
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
     }
 
     /// A handle-ONLY edge (retained for any edge that wants the peanut handle with NO cross-drag — currently
