@@ -45,7 +45,10 @@
               "notes": "Build 1137. (1) Streaming OFF in hub → Light Table still shows streaming destination band disabled; expected hidden entirely. (2) Streaming ON in hub → band missing until app restart, then appears disabled; expected visible and enabled immediately without restart. Pass on build 1140."
             }
           ],
-          "onDeviceBuild": "On phone"
+          "onDeviceBuild": "On phone",
+          "prs": [
+            572
+          ]
         },
         {
           "label": "B",
@@ -69,7 +72,10 @@
               "notes": "Same issue as A3 — fix tracked there only; do not fix on feat B separately"
             }
           ],
-          "onDeviceBuild": "On phone"
+          "onDeviceBuild": "On phone",
+          "prs": [
+            573
+          ]
         },
         {
           "label": "C",
@@ -144,7 +150,10 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "Not merged",
+          "prs": [
+            575
+          ]
         },
         {
           "label": "D",
@@ -194,12 +203,22 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "Not merged",
+          "prs": [
+            574
+          ]
         },
         {
           "label": "E",
           "featureBranch": "feat/stream-spine-interactions",
           "pr": 577,
+          "prs": [
+            577,
+            582,
+            583,
+            584,
+            585
+          ],
           "intoInteg": "In progress",
           "notes": "Stream tab left timeline spine — thin/wide modes, edge tap expand, scroll reveal, tap-to-jump, handle drag (regression fix). Split from row D 2026-07-02.",
           "tests": [

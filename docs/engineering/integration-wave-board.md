@@ -80,6 +80,29 @@ python3 scripts/build-wave-board.py
 
 Each **feature branch = one row**. Tests live in `tests[]` as a bullet list in the viewer. Feedback: *Wave board: B2 fail* updates `tests` where `id` is `B2`.
 
+### PR fields (`pr` and `prs`)
+
+A feature row often has one main Tier-1 PR plus follow-up fix PRs on `fix/*` branches.
+
+| Field | Meaning |
+| --- | --- |
+| `pr` | Primary Tier-1 PR (backward compatible). Usually the first `feat/*` PR into integ. |
+| `prs` | Optional array of **all** related PR numbers for this row (main + fixes). Viewer shows every link. |
+
+If `prs` is omitted, the viewer and build script treat `pr` as the only PR. When you add fix PRs, set `prs` explicitly — fix branches are not auto-discovered because their head is `fix/*`, not the feature branch.
+
+On `build-wave-board.py` (when `gh` is available):
+
+- Merges `prs[]` with PRs returned by `gh pr list --head <featureBranch> --base <integrationBranch>`
+- Fills `mergedAtSha` from the **latest merged** PR in `prs` (highest number with a merge commit)
+
+Example (row E — stream spine + fixes):
+
+```json
+"pr": 577,
+"prs": [577, 582, 583, 584, 585]
+```
+
 ### Linked tests (`linkedTestId`)
 
 When two test ids describe the **same device feedback** (e.g. B2 and A3), set `linkedTestId` on the duplicate so only one fix track runs:

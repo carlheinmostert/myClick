@@ -214,7 +214,10 @@
               "notes": "Build 1137. (1) Streaming OFF in hub → Light Table still shows streaming destination band disabled; expected hidden entirely. (2) Streaming ON in hub → band missing until app restart, then appears disabled; expected visible and enabled immediately without restart. Pass on build 1140."
             }
           ],
-          "onDeviceBuild": "On phone"
+          "onDeviceBuild": "On phone",
+          "prs": [
+            572
+          ]
         },
         {
           "label": "B",
@@ -238,7 +241,10 @@
               "notes": "Same issue as A3 — fix tracked there only; do not fix on feat B separately"
             }
           ],
-          "onDeviceBuild": "On phone"
+          "onDeviceBuild": "On phone",
+          "prs": [
+            573
+          ]
         },
         {
           "label": "C",
@@ -313,7 +319,10 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "Not merged",
+          "prs": [
+            575
+          ]
         },
         {
           "label": "D",
@@ -363,12 +372,22 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "Not merged",
+          "prs": [
+            574
+          ]
         },
         {
           "label": "E",
           "featureBranch": "feat/stream-spine-interactions",
           "pr": 577,
+          "prs": [
+            577,
+            582,
+            583,
+            584,
+            585
+          ],
           "intoInteg": "In progress",
           "notes": "Stream tab left timeline spine — thin/wide modes, edge tap expand, scroll reveal, tap-to-jump, handle drag (regression fix). Split from row D 2026-07-02.",
           "tests": [
@@ -476,6 +495,17 @@
       return `<a href="https://github.com/carlheinmostert/myClick/pull/${n}">#${n}</a>`;
     }
 
+    function rowPrs(r) {
+      if (Array.isArray(r.prs) && r.prs.length) return r.prs;
+      if (r.pr) return [r.pr];
+      return [];
+    }
+
+    function prLinksList(nums) {
+      if (!nums || !nums.length) return '—';
+      return nums.map(n => prLink(n)).join(', ');
+    }
+
     function normalizeDeviceBuild(raw) {
       if (raw == null) return null;
       if (typeof raw === 'number' || typeof raw === 'string') {
@@ -567,9 +597,12 @@
       return 'Pending';
     }
 
-    function renderTests(tests, testById) {
+    function renderTests(tests, testById, prNums) {
       if (!tests || !tests.length) return '—';
       const byId = testById || {};
+      const prHeader = prNums && prNums.length
+        ? `<li class="muted"><em>PRs:</em> ${prLinksList(prNums)}</li>`
+        : '';
       const items = tests.map(t => {
         const id = t.id ? `<strong>${esc(t.id)}</strong> — ` : '';
         const note = t.notes ? ` <span class="muted">(${esc(t.notes)})</span>` : '';
@@ -579,7 +612,7 @@
         const st = effectiveTestStatus(t, byId);
         return `<li>${id}${esc(t.text)}${note}${linked} · <span class="status-${esc(st)}">${esc(st)}</span></li>`;
       }).join('');
-      return `<ul class="test-list">${items}</ul>`;
+      return `<ul class="test-list">${prHeader}${items}</ul>`;
     }
 
     function normalizeRow(r) {
@@ -629,10 +662,10 @@
         return `<tr>
           <td>${esc(r.label)}</td>
           <td>${fb}</td>
-          <td>${prLink(r.pr)}</td>
+          <td>${prLinksList(rowPrs(r))}</td>
           <td>${intoInteg}</td>
           <td>${deviceStatusCell(r.onDeviceBuild)}</td>
-          <td>${renderTests(r.tests, testById)}</td>
+          <td>${renderTests(r.tests, testById, rowPrs(r))}</td>
           <td class="status-${esc(st)}">${esc(st)}</td>
           <td>${esc(r.notes)}</td>
         </tr>`;
@@ -646,7 +679,7 @@
           <tr>
             <th>Label</th>
             <th>Feature branch</th>
-            <th>Tier-1 PR</th>
+            <th>PRs</th>
             <th>Into integ</th>
             <th>On your phone?</th>
             <th>Test</th>
