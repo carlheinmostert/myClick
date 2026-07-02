@@ -36,6 +36,8 @@ struct PublishBandRack: View {
     @ObservedObject var model: LightTablePublishModel
     /// The frame the rack is armed for (the centred negative / loupe photo). nil → nothing on the table.
     let frame: LightTableFrame?
+    /// Resolves a frame id when retrying a failed delivery (the photo may not be centred).
+    let frameLookup: (UUID) -> LightTableFrame?
     /// The height of the STREAMS UI band this rack fills (spec: light-table-layout-spec.md — ~38% of the glass).
     /// The rack splits it into a top HEADER (`headerShare`) plus two EQUAL halves below (streams animation / Click
     /// polls). The host gives it explicitly so the rack sizes to its band, not to its content.
@@ -47,6 +49,18 @@ struct PublishBandRack: View {
     /// The header's share of the band — the STREAMS label + caption, pinned to the TOP. The remaining
     /// `1 - headerShare` splits into two equal halves (animation / polls).
     private static let headerShare: CGFloat = 0.16
+
+    init(model: LightTablePublishModel,
+         frame: LightTableFrame?,
+         bandHeight: CGFloat,
+         frameLookup: @escaping (UUID) -> LightTableFrame? = { _ in nil },
+         thumbnail: @escaping (UUID) -> CGImage?) {
+        self.model = model
+        self.frame = frame
+        self.bandHeight = bandHeight
+        self.frameLookup = frameLookup
+        self.thumbnail = thumbnail
+    }
 
     var body: some View {
         // The band splits into a top header + two equal halves. Guard against a pathologically short band
@@ -76,7 +90,7 @@ struct PublishBandRack: View {
             // now runs quietly with nothing armed, brighter when a stream is armed), so this half is never blank.
             // Stays OUTSIDE any scroll so its teleport-landing geometry (`TeleportGeometryKey`) is measured against
             // a stable, unscrolled position — the drain must always pour into the same point.
-            StreamingLine(model: model, thumbnail: thumbnail)
+            StreamingLine(model: model, frameLookup: frameLookup, thumbnail: thumbnail)
                 .frame(height: halfH)
                 .clipped()
                 .accessibilityIdentifier("lt-publish-animation-half")
@@ -153,21 +167,12 @@ private enum PublishMetrics {
 // An ambient Matrix rain runs whenever any stream is armed (the "it's live" cue). The line is also the teleport
 // LANDING: it reports its centre — spread along the line per armed target id — via `TeleportGeometryKey`, so
 // the publish drain pours from the strip down into THIS line and the destination glyph reconstitutes here.
-/// Build 1128: alert payload hoisted OUTSIDE `TimelineView` so a tap on the red delivery-fail badge can present
-/// reliably (alerts bound inside the per-frame TimelineView clock were flaky on device).
-private struct DeliveryFailureAlert: Identifiable {
-    let id: UUID
-    let laneName: String
-    let reason: String
-}
-
 private struct StreamingLine: View {
     @ObservedObject var model: LightTablePublishModel
+    let frameLookup: (UUID) -> LightTableFrame?
     let thumbnail: (UUID) -> CGImage?
 
-    /// Build 1128: drives the delivery-failure popup. Set by a failed glyph's red-badge tap; read by the alert
-    /// mounted on this view OUTSIDE the TimelineView (so presentation isn't starved by the animation clock).
-    @State private var failureAlert: DeliveryFailureAlert?
+    @State private var dragOffset: CGFloat = 0
 
     /// The ambient Matrix rain's opacity when NO stream is armed (idle). Kept low so the always-on animation
     /// reads as a quiet "the surface is live" texture, not a loud armed state; it lifts to full when armed.
@@ -199,7 +204,7 @@ private struct StreamingLine: View {
                 //     PRESENT even when idle, so this runs ALWAYS — quietly when nothing is armed, and brighter
                 //     (the "the streams are live" cue) once any stream is armed. Its own opacity carries the idle
                 //     vs armed difference; the animation half is therefore never blank.
-                MatrixFlow(now: now)
+                MatrixFlowView(now: now)
                     .opacity(anyArmed ? 1 : Self.idleRainOpacity)
                     .animation(.easeInOut(duration: 0.3), value: anyArmed)
                     .allowsHitTesting(false)
@@ -223,13 +228,15 @@ private struct StreamingLine: View {
                                                 side: PublishMetrics.glyph, now: now)
                                 .position(x: land.x, y: land.y)
                         } else {
+                            let laneName = item.glyph.failureDetail?.destinationName
+                                ?? model.name(for: item.band)
                             RidingGlyph(image: thumbnail(item.glyph.frameID),
                                         glyphID: item.glyph.id,
                                         phase: item.glyph.phase,
                                         progress: item.glyph.progress,
                                         isMyPhotos: item.band == model.myPhotosID,
-                                        laneName: model.name(for: item.band),
-                                        failureReason: item.glyph.failureReason,
+                                        laneName: laneName,
+                                        failureDetail: item.glyph.failureDetail,
                                         startX: land.x,
                                         laneWidth: ch.size.width,
                                         laneY: land.y,
@@ -237,13 +244,7 @@ private struct StreamingLine: View {
                                         side: PublishMetrics.glyph,
                                         now: now,
                                         onCatch: { withAnimation { model.retractFlowing(item.glyph, from: item.band) } },
-                                        onFailureTap: {
-                                            failureAlert = DeliveryFailureAlert(
-                                                id: item.glyph.id,
-                                                laneName: model.name(for: item.band),
-                                                reason: item.glyph.failureReason
-                                                    ?? "the delivery didn't finish")
-                                        })
+                                        onFailureTap: { model.presentFailure(glyphID: item.glyph.id, in: item.band) })
                         }
                     }
                 }
@@ -254,12 +255,6 @@ private struct StreamingLine: View {
         // now the Matrix rain + glyph track size to the actual half via the GeometryReader above (glyph `laneY`
         // + the passed `lineHeight` derive from `ch.size`, so sweeps ride the taller line correctly).
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // Build 1128: alert OUTSIDE TimelineView — the red delivery-fail badge tap sets `failureAlert` above.
-        .alert(item: $failureAlert) { info in
-            Alert(title: Text("Couldn't deliver to \(info.laneName)"),
-                  message: Text(info.reason),
-                  dismissButton: .default(Text("OK")))
-        }
         // An armed line gets a very faint white tint (the "live" wash); idle line flat.
         .background(anyArmed ? Color.white.opacity(0.025) : Color.clear)
         // Report the teleport LANDING geometry: every armed target id maps to a point ON THIS LINE, spread
@@ -281,6 +276,21 @@ private struct StreamingLine: View {
         .clipped()
         .overlay(Rectangle().fill(StreamingTheme.Palette.hairline2).frame(height: 1), alignment: .bottom)
         .accessibilityIdentifier("lt-streaming-line")
+        .overlay {
+            if let failure = model.presentedFailure {
+                PublishFailureSheet(detail: failure,
+                                    dragOffset: $dragOffset,
+                                    onRetry: {
+                                        if let frame = frameLookup(failure.frameID) {
+                                            model.retryPresentedFailure(frame: frame)
+                                        } else {
+                                            model.dismissFailure()
+                                            model.flash("That photo isn't on the Light Table anymore.")
+                                        }
+                                    },
+                                    onDismiss: { model.dismissFailure() })
+            }
+        }
     }
 
     /// The armed destination ids in a stable order — the teleport targets the drain converges onto, spread along
@@ -559,53 +569,6 @@ private struct ReconstitutingGlyph: View {
     }
 }
 
-// MARK: - MatrixFlow — the ambient "it's live" indicator on the streaming line when any stream is armed
-//
-// A horizontal "Matrix rain": ~6 rows of monospace katakana/hex glyphs scrolling LEFT→RIGHT across the FULL
-// line width, monochrome white-on-dark. Drawn in a single SwiftUI `Canvas` driven by `TimelineView(.animation)`;
-// only mounted when a stream is armed, so there is no off-screen drawing. Glyph strings are pre-resolved per
-// row; only the head index advances per frame (cheap).
-private struct MatrixFlow: View {
-    /// The SHARED animation clock from `StreamingLine`'s single `TimelineView` (MED-2) — no own timeline.
-    let now: TimeInterval
-    private static let matrixSpeed: Double = 64
-    private static let rows = 6
-    private static let tail = 9
-    private static let cell: CGFloat = 13
-    private static let alphabet = Array("01ｱｲｳｴｵｶｷｸﾊﾋﾌ7F3A")
-
-    var body: some View {
-        Canvas { ctx, size in
-            let resolved: [GraphicsContext.ResolvedText] = Self.alphabet.map {
-                ctx.resolve(Text(String($0)).font(.system(size: 11, design: .monospaced)).foregroundColor(.white))
-            }
-            let rowH = size.height / CGFloat(Self.rows)
-            let cols = Int(size.width / Self.cell) + Self.tail + 2
-
-            for r in 0..<Self.rows {
-                let speed = Self.matrixSpeed * (0.8 + 0.4 * Double((r * 7) % 5) / 4.0)
-                let phase = Double(r) * 11.3
-                let headPx = ((now * speed) + phase * Self.cell).truncatingRemainder(dividingBy: Double(cols) * Double(Self.cell))
-                let headCol = Int(headPx / Double(Self.cell))
-                let y = rowH * (CGFloat(r) + 0.5)
-
-                for k in 0...Self.tail {
-                    let col = headCol - k
-                    if col < 0 { continue }
-                    let x = CGFloat(col) * Self.cell + Self.cell / 2
-                    if x > size.width { continue }
-                    let alpha = max(0, 0.95 - Double(k) * 0.10)
-                    if alpha <= 0 { continue }
-                    let mutate = Int(now * 6) + r * 13 + col * 3
-                    let sym = resolved[abs(mutate) % resolved.count]
-                    ctx.opacity = alpha
-                    ctx.draw(sym, at: CGPoint(x: x, y: y), anchor: .center)
-                }
-            }
-        }
-    }
-}
-
 // MARK: - CoverageChip — the free-standing "N face" coverage indicator beside the Click name
 //
 // NO box, NO brackets — just a bold count immediately followed by the app-icon face glyph, beside the name. The
@@ -667,6 +630,110 @@ struct IconFaceGlyph: View {
     }
 }
 
+// MARK: - PublishFailureSheet — ToolCard-style popup for a frozen failed delivery glyph
+
+private struct PublishFailureSheet: View {
+    let detail: LightTablePublishFailureDetail
+    @Binding var dragOffset: CGFloat
+    let onRetry: () -> Void
+    let onDismiss: () -> Void
+
+    private var scrimFade: Double { Double(max(0, 1 - max(0, dragOffset) / 280)) }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color.black.opacity(0.42 * scrimFade)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { onDismiss() }
+
+            card
+                .offset(y: dragOffset)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .accessibilityIdentifier("lt-publish-failure-sheet")
+    }
+
+    private var card: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Capsule()
+                .fill(Color.white.opacity(0.35))
+                .frame(width: 40, height: 5)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 10)
+                .contentShape(Rectangle())
+                .onTapGesture { onDismiss() }
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 4)
+                        .onChanged { value in dragOffset = max(0, value.translation.height) }
+                        .onEnded { value in
+                            if value.translation.height > 80 || value.predictedEndTranslation.height > 180 {
+                                onDismiss()
+                            } else {
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { dragOffset = 0 }
+                            }
+                        }
+                )
+
+            Text(detail.title)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(.white)
+
+            Text("To \(detail.destinationName)")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.55))
+                .textCase(.uppercase)
+                .tracking(0.4)
+
+            Text(detail.message)
+                .font(.system(size: 14))
+                .foregroundStyle(.white.opacity(0.88))
+                .fixedSize(horizontal: false, vertical: true)
+
+            if let technical = detail.technicalDetail, !technical.isEmpty {
+                Text(technical)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.35))
+                    .lineLimit(2)
+            }
+
+            HStack(spacing: 12) {
+                Button(action: onDismiss) {
+                    Text("Not now")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("lt-publish-failure-dismiss")
+
+                Button(action: onRetry) {
+                    Text("Retry")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(Color.white.opacity(0.92), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .foregroundStyle(Color.black.opacity(0.88))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("lt-publish-failure-retry")
+            }
+            .padding(.top, 4)
+        }
+        .padding(.horizontal, 22)
+        .padding(.bottom, 28)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            StreamingTheme.Palette.bg.opacity(0.96),
+            in: UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 0,
+                                       bottomTrailingRadius: 0, topTrailingRadius: 18, style: .continuous)
+        )
+        .ignoresSafeArea(edges: .bottom)
+    }
+}
+
 // MARK: - RidingGlyph — the UNIFIED 3-beat publish glyph that SWEEPS the ONE line: PREP → TRAVEL → ACK
 //
 // ADR-0028: the published copy RIDES ALONG the one streaming line — its x-POSITION sweeps from its spread start
@@ -694,12 +761,8 @@ private struct RidingGlyph: View {
     /// 0→1 along the line. Source: the REAL relay byte % for streams, the SIMULATED ramp for Apple Photos.
     let progress: Double
     let isMyPhotos: Bool
-    /// Build 1115: the destination's display name (the Click name, or "My Photos") — titles the tap-on-red-icon
-    /// failure popup so the user knows WHICH delivery failed, not just that one did.
     let laneName: String
-    /// Build 1115: the honest plain-English reason a `.failed` glyph froze (plumbed from the publish path's
-    /// `describe(error)` / the My Photos save failure line). Read by the failure popup. nil unless `.failed`.
-    let failureReason: String?
+    let failureDetail: LightTablePublishFailureDetail?
     /// The glyph's x at TRAVEL START — its spread landing point on the one line (where it reconstituted).
     let startX: CGFloat
     let laneWidth: CGFloat
@@ -715,7 +778,6 @@ private struct RidingGlyph: View {
     /// `timeline.date.timeIntervalSinceReferenceDate`.
     let now: TimeInterval
     let onCatch: () -> Void
-    /// Build 1128: surfaces the delivery-failure popup (alert is hoisted to `StreamingLine`, outside TimelineView).
     let onFailureTap: () -> Void
 
     @State private var grab: CGSize = .zero
@@ -807,12 +869,7 @@ private struct RidingGlyph: View {
     /// The top-trailing badge — mounted OUTSIDE `glyphCore`'s drag gesture so a failed-state tap isn't starved.
     @ViewBuilder private var glyphBadge: some View {
         if failed {
-            Button {
-                #if DEBUG
-                print("[LT] delivery-fail icon tapped — \(laneName): \(failureReason ?? "unknown")")
-                #endif
-                onFailureTap()
-            } label: {
+            Button(action: onFailureTap) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: 9, weight: .bold))
                     .foregroundStyle(StreamingTheme.Palette.alert)
@@ -822,7 +879,8 @@ private struct RidingGlyph: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Delivery failed — tap for details")
+            .accessibilityLabel("Delivery to \(laneName) failed — tap for details")
+            .accessibilityIdentifier("lt-publish-failure-badge")
         } else {
             Image(systemName: "arrow.uturn.up")
                 .font(.system(size: 7, weight: .bold))
@@ -831,12 +889,12 @@ private struct RidingGlyph: View {
                 .padding(1)
         }
     }
+
     /// Upward grab to catch/retract. Lives on `glyphCore` only — the failure badge overlay sits above it.
     private var catchDragGesture: some Gesture {
         DragGesture(minimumDistance: 4)
             .onChanged { v in grab = v.translation }
             .onEnded { v in
-                // An upward grab back toward the table = catch it (cancel upload / fast Retract).
                 if v.translation.height < -22 { onCatch() }
                 grab = .zero
             }
@@ -879,20 +937,21 @@ private struct RidingGlyph: View {
 private struct RidingGlyphPreviewHarness: View {
     let isMyPhotos: Bool
     let laneName: String
-    let failureReason: String
+    let failureDetail: LightTablePublishFailureDetail
 
-    @State private var failureAlert: DeliveryFailureAlert?
+    @State private var dragOffset: CGFloat = 0
+    @State private var presented: LightTablePublishFailureDetail?
 
     var body: some View {
         ZStack {
             StreamingTheme.Palette.bg.opacity(0.92).ignoresSafeArea()
             RidingGlyph(image: nil,
-                        glyphID: UUID(),
+                        glyphID: failureDetail.glyphID,
                         phase: .failed,
                         progress: 0.62,
                         isMyPhotos: isMyPhotos,
                         laneName: laneName,
-                        failureReason: failureReason,
+                        failureDetail: failureDetail,
                         startX: 40,
                         laneWidth: 360,
                         laneY: 60,
@@ -900,18 +959,17 @@ private struct RidingGlyphPreviewHarness: View {
                         side: PublishMetrics.glyph,
                         now: 0,
                         onCatch: {},
-                        onFailureTap: {
-                            failureAlert = DeliveryFailureAlert(id: UUID(),
-                                                                laneName: laneName,
-                                                                reason: failureReason)
-                        })
+                        onFailureTap: { presented = failureDetail })
         }
         .frame(width: 360, height: 120)
         .environment(\.colorScheme, .dark)
-        .alert(item: $failureAlert) { info in
-            Alert(title: Text("Couldn't deliver to \(info.laneName)"),
-                  message: Text(info.reason),
-                  dismissButton: .default(Text("OK")))
+        .overlay {
+            if let detail = presented {
+                PublishFailureSheet(detail: detail,
+                                    dragOffset: $dragOffset,
+                                    onRetry: { presented = nil },
+                                    onDismiss: { presented = nil })
+            }
         }
     }
 }
@@ -919,12 +977,22 @@ private struct RidingGlyphPreviewHarness: View {
 #Preview("Failed glyph — Click stream") {
     RidingGlyphPreviewHarness(isMyPhotos: false,
                               laneName: "New school Click",
-                              failureReason: "group key out of date — re-sync")
+                              failureDetail: LightTablePublishFailureDetail(
+                                glyphID: UUID(), frameID: UUID(), bandID: UUID(),
+                                destinationName: "New school Click", isMyPhotos: false,
+                                title: "Click key out of date",
+                                message: "This Click's encryption key changed while you were publishing.",
+                                technicalDetail: nil, shortSummary: "group key out of date"))
 }
 
 #Preview("Failed glyph — My Photos") {
     RidingGlyphPreviewHarness(isMyPhotos: true,
                               laneName: "My Photos",
-                              failureReason: "the save didn't write anything to Apple Photos")
+                              failureDetail: LightTablePublishFailureDetail(
+                                glyphID: UUID(), frameID: UUID(), bandID: UUID(),
+                                destinationName: "My Photos", isMyPhotos: true,
+                                title: "Couldn't save to My Photos",
+                                message: "myClick couldn't write this photo to Apple Photos.",
+                                technicalDetail: nil, shortSummary: "nothing was written"))
 }
 #endif

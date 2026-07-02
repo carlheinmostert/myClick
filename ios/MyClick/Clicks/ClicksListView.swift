@@ -176,27 +176,29 @@ struct ClicksListView: View {
     /// (item 5) — a pill per one of the caller's own people opted into this Click, or a calm
     /// "No one of yours here yet" when none.
     @ViewBuilder private func clickRow(_ row: MyClickRow) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    // The Click name is E2EE at rest (migration 0023); the model resolves it on-device
-                    // (decrypt-or-family). A name that didn't resolve (fail-closed) shows no text rather
-                    // than a leaked placeholder.
-                    Text(model.displayName(forClick: row.clickID) ?? "")
-                        .font(.body)
-                    if row.isAdmin {
-                        Text("Admin")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 6).padding(.vertical, 1)
-                            .overlay(Capsule().stroke(.secondary, lineWidth: 1))
+        StreamingClickRowBackdrop(streamingEnabled: row.streamingEnabled) {
+            VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        // The Click name is E2EE at rest (migration 0023); the model resolves it on-device
+                        // (decrypt-or-family). A name that didn't resolve (fail-closed) shows no text rather
+                        // than a leaked placeholder.
+                        Text(model.displayName(forClick: row.clickID) ?? "")
+                            .font(.body)
+                        if row.isAdmin {
+                            Text("Admin")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6).padding(.vertical, 1)
+                                .overlay(Capsule().stroke(.secondary, lineWidth: 1))
+                        }
                     }
+                    Text("\(ClickDetailView.categoryLabel(row.category)) · ^[\(row.memberCount) member](inflect: true)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                Text("\(ClickDetailView.categoryLabel(row.category)) · ^[\(row.memberCount) member](inflect: true)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                myPeoplePills(forClick: row.clickID)
             }
-            myPeoplePills(forClick: row.clickID)
         }
     }
 

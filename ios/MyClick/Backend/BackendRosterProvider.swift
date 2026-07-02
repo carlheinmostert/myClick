@@ -548,6 +548,15 @@ struct BackendRosterProvider {
         /// filter without a second round-trip. Empty on every fail-closed path. UUIDs only.
         let familyClickIDs: Set<UUID>
 
+        /// Active non-family Clicks with `streaming_enabled == true` from `list_my_clicks()`, in server list
+        /// order. The Light Table Publish band rack reads this (not `contributingClickIDs`) so every streaming
+        /// destination is reachable regardless of premises-scoped recognition. Empty on every fail-closed path.
+        let streamingClickIDs: [UUID]
+
+        /// Display names for `streamingClickIDs` (same order). On degraded paths the neutral chip label stands
+        /// until a `.ready` pass resolves real decrypted names.
+        let streamingClickRefs: [ClickRef]
+
         /// COLD-START SELF-HEAL signal: TRUE when at least one APPLICABLE Click failed its roster decrypt
         /// THIS pass — the symptom of a peer Click whose per-Click group key hasn't finished downloading /
         /// unwrapping yet on a cold app start, so its decrypt threw and that Click silently dropped out of the
@@ -573,7 +582,8 @@ struct BackendRosterProvider {
 
         init(roster: [EnrolledPerson], outcome: RosterOutcome, locationNeeded: Bool = false,
              undecryptablePersonIDs: Set<UUID> = [], orphanedClickIDs: Set<UUID> = [],
-             familyClickIDs: Set<UUID> = [], hadDecryptShortfall: Bool = false,
+             familyClickIDs: Set<UUID> = [], streamingClickIDs: [UUID] = [],
+             streamingClickRefs: [ClickRef] = [], hadDecryptShortfall: Bool = false,
              clickPlacements: [ClickPlacement] = []) {
             self.roster = roster
             self.outcome = outcome
@@ -581,6 +591,8 @@ struct BackendRosterProvider {
             self.undecryptablePersonIDs = undecryptablePersonIDs
             self.orphanedClickIDs = orphanedClickIDs
             self.familyClickIDs = familyClickIDs
+            self.streamingClickIDs = streamingClickIDs
+            self.streamingClickRefs = streamingClickRefs
             self.hadDecryptShortfall = hadDecryptShortfall
             self.clickPlacements = clickPlacements
         }
@@ -592,8 +604,11 @@ struct BackendRosterProvider {
         /// fail-closed path that IS a decrypt-boundary shortfall) — every other `.empty(...)` outcome is a
         /// place/sign-in/empty state, never a key-race shortfall.
         static func empty(_ outcome: RosterOutcome, locationNeeded: Bool = false,
-                          hadDecryptShortfall: Bool = false) -> RosterSnapshot {
+                          hadDecryptShortfall: Bool = false,
+                          streamingClickIDs: [UUID] = [],
+                          streamingClickRefs: [ClickRef] = []) -> RosterSnapshot {
             RosterSnapshot(roster: [], outcome: outcome, locationNeeded: locationNeeded,
+                           streamingClickIDs: streamingClickIDs, streamingClickRefs: streamingClickRefs,
                            hadDecryptShortfall: hadDecryptShortfall)
         }
     }
@@ -646,6 +661,11 @@ struct BackendRosterProvider {
         // `state == .active` entitlement filter above. Carried on the snapshot so the rack filters with no
         // second round-trip.
         let familyClickIDs = Set(entitled.filter { $0.category == .family }.map(\.clickID))
+        let streamingRows = myClicks.filter { $0.streamingEnabled && $0.category != .family && $0.state == .active }
+        let streamingClickIDs = streamingRows.map(\.clickID)
+        let streamingClickRefsNeutral = streamingRows.map {
+            ClickRef(clickID: $0.clickID, name: Self.neutralChipName)
+        }
 
         // (3) Resolve premises per Click and partition into APPLICABLE vs out-of-scope. A premises read
         //     FAILURE is load-bearing for safety: we then CANNOT tell "this Click genuinely has no
@@ -736,6 +756,8 @@ struct BackendRosterProvider {
             // ITEM #3: still carry placements so the hub can group/label even when NOTHING applies here
             // (every Click dormant/elsewhere). Nothing decrypted, so no contributing/orphaned signal yet.
             return RosterSnapshot(roster: [], outcome: outcome, locationNeeded: locationNeeded,
+                                  streamingClickIDs: streamingClickIDs,
+                                  streamingClickRefs: streamingClickRefsNeutral,
                                   clickPlacements: placements([], []))
         }
 
@@ -813,6 +835,8 @@ struct BackendRosterProvider {
                                   outcome: anyDecryptFailed ? .decryptFailed : .emptyRoster,
                                   locationNeeded: locationNeeded,
                                   orphanedClickIDs: orphanedClickIDs,
+                                  streamingClickIDs: streamingClickIDs,
+                                  streamingClickRefs: streamingClickRefsNeutral,
                                   hadDecryptShortfall: anyDecryptFailed,
                                   clickPlacements: placements([], orphanedClickIDs))
         }
@@ -838,6 +862,8 @@ struct BackendRosterProvider {
             // signal. Built directly (the `.empty(...)` factory carries no orphan set).
             return RosterSnapshot(roster: [], outcome: .emptyRoster, locationNeeded: locationNeeded,
                                   orphanedClickIDs: orphanedClickIDs,
+                                  streamingClickIDs: streamingClickIDs,
+                                  streamingClickRefs: streamingClickRefsNeutral,
                                   // ITEM #3: nobody merged ⇒ no contributing Click; carry placements so the
                                   // hub still groups/labels (each applicable Click reads `.hereNoRoster`).
                                   clickPlacements: placements([], orphanedClickIDs))
@@ -859,6 +885,8 @@ struct BackendRosterProvider {
             // orphaned known). Built directly so both ride through the fail-closed return.
             return RosterSnapshot(roster: [], outcome: .decryptFailed, locationNeeded: locationNeeded,
                                   orphanedClickIDs: orphanedClickIDs,
+                                  streamingClickIDs: streamingClickIDs,
+                                  streamingClickRefs: streamingClickRefsNeutral,
                                   clickPlacements: placements(Set(merged.contributingClickIDs), orphanedClickIDs))
         }
 
@@ -885,6 +913,10 @@ struct BackendRosterProvider {
             .map { click in
                 ClickRef(clickID: click.clickID, name: clickNameByID[click.clickID] ?? Self.neutralChipName)
             }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        let streamingClickRefs = streamingClickIDs.map { clickID in
+            ClickRef(clickID: clickID,
+                     name: clickNameByID[clickID] ?? nameByID[clickID] ?? Self.neutralChipName)
+        }
         // COLD-START SELF-HEAL: recognition is live (`.ready`), but if SOME applicable Click still failed to
         // decrypt this pass (`anyDecryptFailed`), a peer Click dropped out of the union — almost always its
         // group key hadn't finished downloading/unwrapping yet on a cold start. Carry the shortfall so the
@@ -896,6 +928,8 @@ struct BackendRosterProvider {
                               undecryptablePersonIDs: undecryptableFinal,
                               orphanedClickIDs: orphanedClickIDs,
                               familyClickIDs: familyClickIDs,
+                              streamingClickIDs: streamingClickIDs,
+                              streamingClickRefs: streamingClickRefs,
                               hadDecryptShortfall: anyDecryptFailed,
                               // ITEM #3: the placements behind the My Clicks hub's Here/Elsewhere sections,
                               // refined by who actually contributed + which Clicks are orphaned.

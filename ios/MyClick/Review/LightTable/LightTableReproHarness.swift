@@ -144,7 +144,8 @@ private final class LightTableReproModel: ObservableObject {
         guard LightTableReproHarness.publishReproActive else { return nil }
         let mock = MockStreamRelayApiClient()
         return PublishContext(relay: mock,
-                              clickName: { _ in "MostertVille" })
+                              clickName: { _ in "MostertVille" },
+                              streamingClickIDs: [Self.reproClickID])
     }
 
     func seed() {

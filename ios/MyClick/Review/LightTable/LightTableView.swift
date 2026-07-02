@@ -1355,34 +1355,6 @@ struct LightTableView: View {
                 // with it every per-lane Matrix `Canvas`/`TimelineView` — no lingering animation/CPU), and on
                 // close it returns. Warmed in with the room (off `roomLit`) exactly as the line was.
                 if inspecting == nil, let publishModel = publishHost.model {
-                    // RENDERED-BAND FIX (spec: light-table-layout-spec.md). The old mount offset the rack by
-                    // `bands.streamsTop` — a FULL-GLASS screen-y — from this overlay's origin. But this overlay is
-                    // safe-area-RESPECTING (the host mounts the table with no `.ignoresSafeArea()`), so its origin
-                    // is the CONTENT-RECT top (below the Dynamic Island), not the true glass top. Offsetting a
-                    // full-glass y from a content-rect origin double-counts the top inset, pushing the rack DOWN and
-                    // running its full-glass 38% height past the content-rect bottom, where it clipped — the ~35%
-                    // squeeze + the dead gap Carl saw. The abstract band math was right; the mapping to the real
-                    // (inset-shrunk) box was the miss.
-                    //
-                    // THE ROBUST FIX anchors the rack to the strip's ACTUAL rendered bottom in this overlay's box,
-                    // then fills DOWN to the true glass bottom measured in GLOBAL space (not via the unreliable
-                    // threaded bottom inset, which the sim reports as zero — the device-vs-sim divergence issue #153
-                    // documents). Two device-true anchors, both reliable on sim AND device:
-                    //   • `refH` (`deviceScreenSize.height`) is the FULL glass height — the spec's basis, honest on
-                    //     both. The true glass bottom in GLOBAL screen-y is therefore exactly `refH`.
-                    //   • `boxMinY` is THIS overlay's measured global top (the content-rect origin, below the Dynamic
-                    //     Island). Measured, so it is right on both sim and device regardless of what the threaded
-                    //     insets report.
-                    // The strip is centred in the overlay box (`geo.size.height`) and shifted by `centreOffset`, so
-                    // its rendered bottom in box-local y is `boxH/2 + centreOffset + plateHeight/2`. b1 (== B1) is
-                    // the spec 2% of the full glass, so the two gaps stay equal and match the strip↔DI gap above.
-                    // The rack height runs from that b1 point down to the true glass bottom:
-                    //   height = (glass bottom global) − (rack top global) = refH − (boxMinY + streamsTopLocal).
-                    // Reaching the true glass bottom (into the bottom safe inset, via `.ignoresSafeArea(.bottom)`)
-                    // is what recovers the last few percent so the RENDERED Streams band lands on ~38% — the strip
-                    // is a fixed 444pt (51% of glass) but a larger share of the inset-shrunk box, so a rack that
-                    // stopped at the content-rect bottom rendered short (the ~35% squeeze). It also lets the panel
-                    // background reach the bottom glass edge cleanly (spec) rather than stopping at the inset.
                     let boxH = geo.size.height
                     let stripRenderedBottom = boxH / 2 + centreOffset + plateSize.height / 2
                     let gapPx = refH * LightTableBands.gapShare              // b1 == B1, a share of the full glass
@@ -1396,6 +1368,7 @@ struct LightTableView: View {
                                          plateHeight: plateSize.height,
                                          roomLit: roomLit,
                                          width: geo.size.width,
+                                         frameLookup: { id in session.negativeFrames.first(where: { $0.id == id }) },
                                          thumbnail: { session.thumbnail(of: $0) })
                 }
             }
@@ -3790,6 +3763,7 @@ private struct PublishBandRackMount: View {
     let plateHeight: CGFloat
     let roomLit: Bool
     let width: CGFloat
+    let frameLookup: (UUID) -> LightTableFrame?
     let thumbnail: (UUID) -> CGImage?
 
     var body: some View {
@@ -3805,6 +3779,7 @@ private struct PublishBandRackMount: View {
             PublishBandRack(model: model,
                             frame: frame,
                             bandHeight: rackHeight,
+                            frameLookup: frameLookup,
                             thumbnail: thumbnail)
                 .frame(width: width, height: rackHeight, alignment: .top)
                 // Drop the rack from the overlay's content-rect top down to the b1 point below the strip.
