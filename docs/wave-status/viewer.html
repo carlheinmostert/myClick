@@ -39,6 +39,16 @@
       font-size: 18px;
       font-weight: 600;
     }
+    .meta-date {
+      width: 100%;
+      font-size: 15px;
+      color: var(--text);
+      margin-top: 2px;
+    }
+    .meta-date strong {
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
     .meta {
       color: var(--muted);
       font-size: 13px;
@@ -90,6 +100,7 @@
     tr:last-child td { border-bottom: none; }
     tr:hover td { background: rgba(255,255,255,0.02); }
     .id { font-weight: 600; white-space: nowrap; }
+    .status-cell { min-width: 160px; }
     .status-pill {
       display: inline-block;
       padding: 2px 8px;
@@ -106,6 +117,18 @@
     .status-pass { background: rgba(92,184,122,0.12); color: var(--ok); }
     .status-dropped { background: rgba(154,163,173,0.12); color: var(--muted); }
     .status-superseded { background: rgba(154,163,173,0.12); color: var(--muted); }
+    .build-badge {
+      display: inline-block;
+      margin-top: 4px;
+      padding: 1px 7px;
+      border-radius: 4px;
+      font-size: 11px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+      background: #14171c;
+      border: 1px solid var(--border);
+    }
     .history-section { margin-top: 24px; }
     .history-section h2 {
       font-size: 13px;
@@ -127,6 +150,7 @@
     }
     .toolbar input { accent-color: var(--accent); }
     .detail { color: var(--muted); font-size: 12px; margin-top: 4px; }
+    .date-line { font-variant-numeric: tabular-nums; }
     .note { color: var(--muted); font-size: 12px; font-style: italic; }
     .iter {
       font-variant-numeric: tabular-nums;
@@ -154,6 +178,7 @@
 <body>
   <header>
     <h1 id="title">Wave status</h1>
+    <div class="meta-date" id="meta-date"></div>
     <div class="meta" id="meta"></div>
     <div class="toolbar">
       <label><input type="checkbox" id="show-history"> Show history (<span id="history-count">0</span> closed)</label>
@@ -206,6 +231,56 @@
       return `${iteration} out of ${max}`;
     }
 
+    function formatDate(iso) {
+      if (!iso) return '—';
+      const d = new Date(iso);
+      return d.toLocaleString(undefined, {
+        weekday: 'short',
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+    }
+
+    function formatDateShort(iso) {
+      if (!iso) return '—';
+      const d = new Date(iso);
+      return d.toLocaleString(undefined, {
+        day: 'numeric',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit'
+      });
+    }
+
+    function buildBadge(build) {
+      if (build == null || build === '') return '';
+      return `<div class="build-badge">Build ${escapeHtml(String(build))}</div>`;
+    }
+
+    function itemDateLines(item, opts = {}) {
+      const lines = [];
+      if (opts.history) {
+        if (item.closedAt) {
+          lines.push(`Closed ${formatDateShort(item.closedAt)}${item.closedAs ? ' · ' + item.closedAs : ''}`);
+        }
+        return lines.length
+          ? `<div class="detail date-line">${escapeHtml(lines.join(' · '))}</div>`
+          : '';
+      }
+      if (item.loggedAt) {
+        lines.push(`Logged ${formatDateShort(item.loggedAt)}`);
+      }
+      if (item.statusChangedAt) {
+        lines.push(`Status changed ${formatDateShort(item.statusChangedAt)}`);
+      }
+      return lines.length
+        ? `<div class="detail date-line">${escapeHtml(lines.join(' · '))}</div>`
+        : '';
+    }
+
     let lastData = null;
 
     function rowHtml(item, max, opts = {}) {
@@ -216,21 +291,24 @@
         ? '<span class="input-yes">Yes</span>'
         : '<span class="input-no">No</span>';
       const note = item.note ? `<div class="note">${escapeHtml(item.note)}</div>` : '';
-      const closed = showClosed && item.closedAt
-        ? `<div class="detail">Closed ${escapeHtml(new Date(item.closedAt).toLocaleDateString())}${item.closedAs ? ' · ' + escapeHtml(item.closedAs) : ''}</div>`
-        : '';
       const wave = item.waveId ? `<div class="detail">${escapeHtml(item.waveId)}</div>` : '';
+      const closedCol = showClosed
+        ? (item.closedAt
+          ? `<div class="date-line">${escapeHtml(formatDate(item.closedAt))}</div>${item.closedAs ? `<div class="detail">${escapeHtml(item.closedAs)}</div>` : ''}${item.build ? buildBadge(item.build) : ''}`
+          : '—')
+        : input;
       return `<tr>
           <td>${showNumber ? (item.number ?? '') : ''}</td>
           <td class="id">${escapeHtml(item.id)}</td>
           <td>${escapeHtml(item.issue)}${wave}${note}</td>
-          <td>
+          <td class="status-cell">
             <span class="status-pill ${statusClass(item.status)}">${statusLabel(item.status)}</span>
+            ${buildBadge(item.build)}
             ${item.statusDetail ? `<div class="detail">${escapeHtml(item.statusDetail)}</div>` : ''}
-            ${closed}
+            ${itemDateLines(item, opts)}
           </td>
           <td class="iter ${ic}">${formatIter(iter, max)}</td>
-          <td>${showInput ? input : '—'}</td>
+          <td>${showClosed ? closedCol : input}</td>
         </tr>`;
     }
 
@@ -258,11 +336,12 @@
       const max = data.meta.maxIterations ?? 3;
       const title = data.meta.activeWaveTitle || data.meta.waveTitle || 'Bug status board';
       document.getElementById('title').textContent = title;
-      const updated = data.meta.updatedAt ? new Date(data.meta.updatedAt).toLocaleString() : '—';
+      const updated = data.meta.updatedAt ? formatDate(data.meta.updatedAt) : '—';
+      document.getElementById('meta-date').innerHTML = `Board updated <strong>${escapeHtml(updated)}</strong>`;
       document.getElementById('meta').innerHTML = [
-        data.meta.build ? `Build <strong>${data.meta.build}</strong>` : null,
-        data.meta.branch ? `Branch <strong>${data.meta.branch}</strong>` : null,
-        `Updated <strong>${updated}</strong>`
+        data.meta.build ? `Wave build <strong>${escapeHtml(String(data.meta.build))}</strong>` : null,
+        data.meta.branch ? `Branch <strong>${escapeHtml(data.meta.branch)}</strong>` : null,
+        data.meta.branchTip ? `Tip <strong>${escapeHtml(data.meta.branchTip.slice(0, 8))}</strong>` : null
       ].filter(Boolean).join(' · ');
 
       const all = data.items || [];

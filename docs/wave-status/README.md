@@ -5,6 +5,7 @@
 - [What this is](#what-this-is)
 - [Files](#files)
 - [View the table](#view-the-table)
+- [JSON fields](#json-fields)
 - [Updating](#updating)
 - [History](#history)
 - [Iteration column](#iteration-column)
@@ -20,7 +21,7 @@ Handover markdown remains the narrative archive; this JSON is the live status bo
 
 | File | Role |
 |---|---|
-| `wave-status.json` | Source of truth on `main` — open + closed items, iteration, input needed |
+| `wave-status.json` | Source of truth on `main` — open + closed items, iteration, input needed, build numbers, dates |
 | `viewer.html` | Browser panel — open items by default; toggle **Show history** for closed items |
 
 ## View the table
@@ -33,15 +34,39 @@ python3 -m http.server 8791 --directory docs/wave-status
 
 Open in Cursor's browser: [http://127.0.0.1:8791/viewer.html](http://127.0.0.1:8791/viewer.html)
 
+## JSON fields
+
+### `meta`
+
+| Field | Purpose |
+|---|---|
+| `updatedAt` | ISO timestamp — last board edit. Shown prominently in the viewer header. |
+| `build` | Current wave branch build number (git commit count). Wave-level context, not per-item. |
+| `branch` / `branchTip` | Active engineering branch and tip commit. |
+
+### Per item
+
+| Field | Purpose |
+|---|---|
+| `build` | Build number where the fix/feature is enabled. Shown in the **Status** column as a badge (e.g. `Build 1131`). Set on awaiting-verify, fail, in-progress, blocked items when a build exists; `null` when no build applies (e.g. W9 multi-device). |
+| `loggedAt` | ISO timestamp — when the item was first logged. Shown on open rows. |
+| `statusChangedAt` | ISO timestamp — when status last changed (e.g. moved to awaiting-verify). Shown on open rows. |
+| `closedAt` | ISO timestamp — when the item closed. Required on closed items; shown in the **Closed** column in history view. |
+| `closedAs` | How it closed: `pass`, `dropped`, `superseded`, `deferred`. |
+
+Use the existing `build` field — do not add a separate `statusBuild` unless an item needs to differ from the fix build for some reason.
+
 ## Updating
 
 When Carl gives table feedback or status changes:
 
-1. Edit `wave-status.json` on `main` (status, `inputNeeded`, notes).
-2. Increment `iteration` by 1 on any item we debug in that turn.
-3. Set `meta.updatedAt` to ISO timestamp.
-4. Update the handover doc on `main` for narrative detail.
-5. Commit direct-to-main. Refresh the viewer — do **not** paste the table inline in chat.
+1. Edit `wave-status.json` on `main` (status, `build`, `inputNeeded`, notes).
+2. Set `build` on any item awaiting device verify so Carl knows which build to test.
+3. Set `statusChangedAt` when status changes; set `loggedAt` when first logging a new item.
+4. Increment `iteration` by 1 on any item we debug in that turn.
+5. Set `meta.updatedAt` to ISO timestamp.
+6. Update the handover doc on `main` for narrative detail.
+7. Commit direct-to-main. Refresh the viewer — do **not** paste the table inline in chat.
 
 ## History
 
@@ -50,10 +75,11 @@ When Carl gives table feedback or status changes:
 ```json
 "open": false,
 "closedAs": "pass",
-"closedAt": "2026-07-02T09:00:00+02:00"
+"closedAt": "2026-07-02T09:00:00+02:00",
+"build": "1128"
 ```
 
-Closed items are **filtered out of the default HTML view** but remain in JSON forever. Toggle **Show history** in the viewer to see them.
+Closed items are **filtered out of the default HTML view** but remain in JSON forever. Toggle **Show history** in the viewer to see them with closed date and build in the **Closed** column.
 
 ## Iteration column
 
