@@ -332,8 +332,6 @@ private struct StreamSelection: View {
     /// The click-polls half height minus any no-Click note — chips wrap row-major and scroll vertically within it.
     let availableHeight: CGFloat
 
-    /// Minimum chip width for the adaptive grid — lower minimum so full Click names wrap naturally.
-    private static let minChipWidth: CGFloat = 110
     private static let rowSpacing: CGFloat = 6
     private static let padV: CGFloat = 6
 
@@ -341,11 +339,9 @@ private struct StreamSelection: View {
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: Self.minChipWidth), spacing: Self.rowSpacing)],
-                alignment: .leading,
-                spacing: Self.rowSpacing
-            ) {
+            // Intrinsic-width flow wrap (LT-2b) — NOT a column grid. Each chip sizes to its full Click name;
+            // chips pack left-to-right and wrap onto new rows; overflow scrolls vertically within the half.
+            ExposurePillWrap(spacing: Self.rowSpacing) {
                 ForEach(bands) { band in
                     StreamChip(
                         band: band,
@@ -364,6 +360,7 @@ private struct StreamSelection: View {
                     )
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, PublishMetrics.padH)
             .padding(.vertical, Self.padV)
             .animation(.easeInOut(duration: 0.22), value: bands.map(\.id))
@@ -438,19 +435,19 @@ private struct StreamChip: View {
                 Text(laneName)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(labelColour)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 if !band.isMyPhotos {
                     CoverageChip(count: coverage, colour: chipColour)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
 
             LiveChip(isLive: band.armed, disabled: armDisabled, onToggle: onArmToggle)
                 .accessibilityIdentifier("lt-publish-live-\(laneName)")
         }
         .padding(.horizontal, 11)
         .frame(height: chipHeight)
+        .fixedSize(horizontal: true, vertical: false)
         .opacity(armDisabled ? 0.55 : 1)
         .background(
             RoundedRectangle(cornerRadius: PublishMetrics.chipCorner, style: .continuous)
