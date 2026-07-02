@@ -484,6 +484,34 @@ final class StreamWave2Tests: XCTestCase {
         }
     }
 
+    // MARK: - E2/E7/E10 — streamBeansHidden (floating pill + metadata capsules)
+
+    func test_streamBeansHidden_peekAndFocusAndSpine() async throws {
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
+
+        func expect(_ expected: Bool, file: StaticString = #file, line: UInt = #line) async throws {
+            try await waitFor(timeout: 1) { vm.streamBeansHidden == expected }
+            XCTAssertEqual(vm.streamBeansHidden, expected, file: file, line: line)
+        }
+
+        try await expect(false)
+
+        vm.peek(UUID())
+        try await expect(true)
+        vm.endPeek()
+        try await expect(false)
+
+        vm.setStreamFocusActive(true)
+        try await expect(true)
+        vm.setStreamFocusActive(false)
+        try await expect(false)
+
+        vm.publishTimelineSpineRingNavState(shows: true, expanded: true)
+        try await expect(true)
+        vm.publishTimelineSpineRingNavState(shows: true, expanded: false)
+        try await expect(false)
+    }
+
     // MARK: helpers
 
     private func waitFor(timeout: TimeInterval = 2,

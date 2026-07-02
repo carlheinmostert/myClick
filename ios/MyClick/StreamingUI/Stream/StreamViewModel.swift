@@ -407,11 +407,8 @@ final class StreamViewModel: ObservableObject {
 
     /// Hide the Stream's floating beans (toolbar pill + per-photo metadata capsules) while the timeline spine is
     /// expanded wide (so they do not shift with the spine animation), or during 1-up peek / Focus overlays (E2/E7/E10).
-    var streamBeansHidden: Bool {
-        peekedID != nil
-            || streamFocusActive
-            || (timelineSpineVisibleForRingNav && timelineSpineExpandedForRingNav)
-    }
+    /// Stored + Combine-derived (not a computed getter) so `@Published` fires and UIKit-hosted grid cells reconfigure.
+    @Published private(set) var streamBeansHidden = false
 
     /// Publishes Focus overlay presence so bean visibility + ring-nav spine state stay in sync with the view.
     func setStreamFocusActive(_ active: Bool) {
@@ -743,6 +740,17 @@ final class StreamViewModel: ObservableObject {
         readState.objectWillChangePublisher
             .sink { [weak self] in self?.objectWillChange.send() }
             .store(in: &cancellables)
+        // E2/E7/E10 — derive bean visibility from peek, Focus, and expanded-spine state. A stored `@Published`
+        // (not a computed getter) is load-bearing: `UIHostingConfiguration` grid cells and the floating pill only
+        // reliably refresh when this property publishes a change (build 1173 — opacity gating was present but inert).
+        $peekedID.map { $0 != nil }
+            .combineLatest($streamFocusActive, $timelineSpineVisibleForRingNav, $timelineSpineExpandedForRingNav)
+            .map { peeked, focus, spineVisible, spineExpanded in
+                peeked || focus || (spineVisible && spineExpanded)
+            }
+            .removeDuplicates()
+            .receive(on: RunLoop.main)
+            .assign(to: &$streamBeansHidden)
         // Build the ViewTime sampler (Slice B) only where there's a display cache to flush into (the live
         // encrypted path). The flush ADDS the accumulated per-photo seconds to the on-disk sidecars; after a
         // flush we re-read so the heatmap reflects the just-persisted attention. ON-DEVICE ONLY — the flush
