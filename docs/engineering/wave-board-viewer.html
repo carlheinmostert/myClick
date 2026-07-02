@@ -177,7 +177,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "60a820b9",
+      "tip": "9d7b5ca8",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -375,17 +375,20 @@
             {
               "id": "E1",
               "text": "Stream entry — spine stays thin/sliver; no auto full-size expand on open",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Build 1165"
             },
             {
               "id": "E2",
               "text": "Thin default; left-edge tap expands to wide mode",
-              "status": "Pending"
+              "status": "Fail",
+              "notes": "Build 1165: spine absent at Feed floor — showsTimelineSpine wrongly gated on !isFeedLevel (PR fix/stream-spine-reveal)"
             },
             {
               "id": "E3",
               "text": "Vertical scroll reveals spine (wide mode) and re-arms idle collapse",
-              "status": "Pending"
+              "status": "Fail",
+              "notes": "Build 1165: same root cause as E2 — spine overlays unmounted in multi-photo grid"
             },
             {
               "id": "E4",
@@ -400,7 +403,8 @@
             {
               "id": "E6",
               "text": "Portrait + landscape; spine gestures do not conflict with peanut wrap handle",
-              "status": "Pending"
+              "status": "Fail",
+              "notes": "Build 1165 regression: Stream leading wrap peanut handle inset by ~expanded spine width when spine collapsed (5pt sliver). streamSpineLeadingReserve applied always. Fix: fix/stream-peanut-spine-inset"
             },
             {
               "id": "E7",
@@ -438,7 +442,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "On phone"
+          "onDeviceBuild": "Needs rebuild"
         }
       ]
     }
