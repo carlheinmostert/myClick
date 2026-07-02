@@ -58,7 +58,8 @@
             {
               "id": "B1",
               "text": "Clicks list/hub: matrix rain on streaming-enabled rows",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "works; polish: reduce brightness, desync per-card rain timing"
             },
             {
               "id": "B2",
