@@ -28,16 +28,20 @@ struct PlacesCollectionRow: View {
     let isAdmin: Bool
     /// The Click's decrypted name — threaded to the subpage for the default label seed + event copy.
     var clickName: String
+    /// F6-H1: pop-to-root closure threaded from ClickDetailView for nested navigationDestination pushes.
+    var popToFlowRoot: (() -> Void)? = nil
 
     @StateObject private var model: PremisesSectionModel
     private let location: PremisesLocationProviding
 
     init(clickID: UUID, isAdmin: Bool, clickName: String = "this Click",
-         location: PremisesLocationProviding = PremisesLocationProvider()) {
+         location: PremisesLocationProviding = PremisesLocationProvider(),
+         popToFlowRoot: (() -> Void)? = nil) {
         self.clickID = clickID
         self.isAdmin = isAdmin
         self.clickName = clickName
         self.location = location
+        self.popToFlowRoot = popToFlowRoot
         _model = StateObject(wrappedValue: PremisesSectionModel(clickID: clickID))
     }
 
@@ -55,7 +59,7 @@ struct PlacesCollectionRow: View {
             description: "Where this Click recognises — the grounds and event windows you set. With no places, it recognises everywhere."
         ) {
             PlacesSubpageView(clickID: clickID, isAdmin: isAdmin, clickName: clickName,
-                              model: model, location: location)
+                              model: model, location: location, popToFlowRoot: popToFlowRoot)
         }
         .task { await model.load() }
     }
@@ -66,6 +70,9 @@ struct PlacesSubpageView: View {
     let isAdmin: Bool
     /// The Click's decrypted name — used as the default label seed and the event-copy template.
     var clickName: String
+    /// F6-H1: pop-to-root closure threaded from ClickDetailView. Installed on the pushed premises editor
+    /// because custom `@Environment` values do not propagate through `.navigationDestination` on iOS 17+.
+    var popToFlowRoot: (() -> Void)? = nil
 
     @StateObject private var model: PremisesSectionModel
     private let location: PremisesLocationProviding
@@ -119,11 +126,13 @@ struct PlacesSubpageView: View {
     private static let neutralCentre = GeoCoordinate(longitude: 18.42, latitude: -33.92)   // Cape Town-ish
 
     init(clickID: UUID, isAdmin: Bool, clickName: String = "this Click",
-         location: PremisesLocationProviding = PremisesLocationProvider()) {
+         location: PremisesLocationProviding = PremisesLocationProvider(),
+         popToFlowRoot: (() -> Void)? = nil) {
         self.clickID = clickID
         self.isAdmin = isAdmin
         self.clickName = clickName
         self.location = location
+        self.popToFlowRoot = popToFlowRoot
         _model = StateObject(wrappedValue: PremisesSectionModel(clickID: clickID))
     }
 
@@ -131,11 +140,12 @@ struct PlacesSubpageView: View {
     /// push doesn't trigger a second load. Also the DEBUG-rig seam (a fake-seeded model + fixed location)
     /// so a camera-less rig can render the subpage without a live `SupabaseClient` or a device GPS fix.
     init(clickID: UUID, isAdmin: Bool, clickName: String, model: PremisesSectionModel,
-         location: PremisesLocationProviding) {
+         location: PremisesLocationProviding, popToFlowRoot: (() -> Void)? = nil) {
         self.clickID = clickID
         self.isAdmin = isAdmin
         self.clickName = clickName
         self.location = location
+        self.popToFlowRoot = popToFlowRoot
         _model = StateObject(wrappedValue: model)
     }
 
@@ -208,6 +218,9 @@ struct PlacesSubpageView: View {
                 endAt: selection.endAt ?? Date().addingTimeInterval(3600),
                 autoFocusName: selection.justMinted,   // #5 — focus + select-all the default name on a fresh mint
                 location: location)
+                // F6-H1: install pop-to-root directly on the pushed editor (custom @Environment values do
+                // not propagate through `.navigationDestination` on iOS 17+ — same fix as CreateClickView).
+                .popToFlowRootAction(popToFlowRoot)
                 .id(selection.id)
         }
         // The unrestricted-scope confirmation: only fires when deleting the LAST place.

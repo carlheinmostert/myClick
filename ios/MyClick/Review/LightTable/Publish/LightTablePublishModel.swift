@@ -247,12 +247,45 @@ final class LightTablePublishModel: ObservableObject {
         guard let frame else { return [myPhotosBand] }
         // #480 (corrected, build 892): drop ONLY the FAMILY Click — the SAME signal the Clicks list uses to
         // hide My Family. A peer/school Click ALWAYS shows, even single-member.
-        let contributing = frame.contributingClickIDs.filter { !isFamilyClick($0) }
+        // F9b drop-the-band (build 1115, H3 accepted): a photo's frozen `contributingClickIDs`
+        // (ADR-0014, set at capture) can include a Click the user has since left or been removed
+        // from. That Click is NOT in current membership (`ClickNameCache.shared.rows`, sourced from
+        // `list_my_clicks`), so its name can't resolve and the band would fall back to a raw 8-char
+        // UUID prefix. Fail-closed: DROP the band for that Click — the photo still develops to
+        // Apple Photos and to the Clicks the user still belongs to. The long-term proper fix is
+        // ADR 0032's tombstone store (a left Click's name should still resolve for historical
+        // context); this is the short-term honest handling — no silent fallback, no raw-id chip.
+        let membershipIDs = Set(ClickNameCache.shared.rows.map(\.clickID))
+        let streamingByClick = Dictionary(ClickNameCache.shared.rows.map { ($0.clickID, $0.streamingEnabled) },
+                                          uniquingKeysWith: { first, _ in first })
+        // LT-3 (build 1128): the publish picker lists every contributing Click on this photo (membership +
+        // family filter). A Click with `streaming_enabled = false` still APPEARS — the Hub already shows
+        // it "here" via geo placement, and hiding it made freshly-created Clicks vanish (server default
+        // streaming_enabled=false, migration 0052). Arming is blocked in `toggleArm` / `flickPublish`
+        // instead; the relay would 403 anyway (Phase-2 `describe(_:for:)` maps that honestly).
+        let contributing = frame.contributingClickIDs
+            .filter { !isFamilyClick($0) }
+            .filter { membershipIDs.contains($0) }
+        // #region agent log
+        // LT3-H3 + LT3-H4 + LT3-H5 + LT3-H6: log the picker's data sources at band-build time. H6:
+        // how many frame-contributing bands are streaming-off (visible but not armable)? H4: a new
+        // Click only appears if a NEW capture included it in contributingClickIDs (ADR-0014 freeze).
+        let streamingOffBandCount = contributing.filter { streamingByClick[$0] != true }.count
+        F6LT3DebugLog.event("validBands.build", hypothesisId: "LT3-H3/LT3-H4/LT3-H5/LT3-H6",
+                            clickID: F6LT3DebugLog.lastCreatedClickID,
+                            payload: ["frameContributingCount": frame.contributingClickIDs.count,
+                                      "membershipRowsCount": membershipIDs.count,
+                                      "bandsAfterFilterCount": contributing.count,
+                                      "streamingOffBandCount": streamingOffBandCount,
+                                      "newClickInFrameContributing": frame.contributingClickIDs.contains(F6LT3DebugLog.lastCreatedClickID ?? UUID()),
+                                      "newClickInMembership": membershipIDs.contains(F6LT3DebugLog.lastCreatedClickID ?? UUID())])
+        // #endregion
         func band(_ id: UUID) -> LightTablePublishBand {
             LightTablePublishBand(id: id, name: clickName(id), isMyPhotos: false,
                                   armed: armedClicks.contains(id),
                                   hasFaces: coverage(of: frame, in: id) > 0,
-                                  pinned: pinnedClicks.contains(id))
+                                  pinned: pinnedClicks.contains(id),
+                                  streamingEnabled: streamingByClick[id] == true)
         }
         let clickBands = contributing.map(band)
         // PINNED group (stable): pinned contributing Clicks in contributing order, then Apple Photos (always
@@ -371,10 +404,18 @@ final class LightTablePublishModel: ObservableObject {
     }
 
     /// Toggle a band's STICKY armed state. Arming sticks across photos; disarming sticks until re-armed.
-    /// My Photos is armable the same way (its valid for any frame). Only valid bands toggle.
+    /// My Photos is armable the same way (its valid for any frame). Only valid bands toggle. A Click
+    /// band with streaming off is visible in the picker but NOT armable — the relay would 403.
     func toggleArm(_ id: UUID, for frame: LightTableFrame?) {
         let valid = Set(validBands(for: frame).map(\.id))
         guard valid.contains(id) else { return }
+        if id != myPhotosID,
+           ClickNameCache.shared.rows.first(where: { $0.clickID == id })?.streamingEnabled != true {
+            rejectionPulse &+= 1
+            flash("Turn on streaming for this Click first")
+            Haptics.cutTear()
+            return
+        }
         if armedClicks.contains(id) { armedClicks.remove(id) } else { armedClicks.insert(id) }
     }
 
@@ -395,6 +436,14 @@ final class LightTablePublishModel: ObservableObject {
 
     func isPinned(_ id: UUID) -> Bool { pinnedClicks.contains(id) }
 
+    /// Build 1115: resolves a band id (a Click id, or the My Photos pseudo-id) to its display name — used by
+    /// the rack to title the tap-on-red-icon failure popup. My Photos resolves to "My Photos"; a Click id
+    /// resolves through the host `clickName` closure (the SAME source the bands + provenance report use, so
+    /// the popup title agrees with the chip label). Public so `PublishBandRack` can read it from `model`.
+    func name(for bandID: UUID) -> String {
+        bandID == myPhotosID ? "My Photos" : clickName(bandID)
+    }
+
     /// Apple Photos is pinned-and-UNPINNABLE; every other stream's pin can be toggled. The selection view reads
     /// this to suppress the un-pin affordance on the Apple Photos chip (it shows pinned, with no toggle).
     func isPinUnchangeable(_ id: UUID) -> Bool { id == myPhotosID }
@@ -411,7 +460,11 @@ final class LightTablePublishModel: ObservableObject {
         // frozen onto the teleport so the DRAIN survives the OPTIMISTIC removal of the frame from the strip.
         // The valid targets for THIS photo, in band order. NEVER recompute arming here — just intersect the
         // sticky armed set with what this photo can actually receive (the INV-1 flick-time-wipe fix).
-        let validClickTargets: [UUID] = frame.contributingClickIDs.filter { armedClicks.contains($0) }
+        // Streaming-off Clicks are visible in the picker but never publish targets (relay 403).
+        let streamingIDs = Set(ClickNameCache.shared.rows.filter(\.streamingEnabled).map(\.clickID))
+        let validClickTargets: [UUID] = frame.contributingClickIDs.filter {
+            armedClicks.contains($0) && streamingIDs.contains($0)
+        }
         let savesToPhotos = armedClicks.contains(myPhotosID)
 
         guard !validClickTargets.isEmpty || savesToPhotos else {
@@ -580,8 +633,9 @@ final class LightTablePublishModel: ObservableObject {
                 self.depart(glyphID, in: band)
             } else {
                 // FAIL LOUD: the save did not write — freeze the glyph + error badge, never depart.
-                self.markFailed(glyphID, in: band)
-                self.flash("Couldn't save to My Photos — nothing was written.")
+                // The red-icon tap popup is the single durable failure surface (build 1116): no transient
+                // `flash(...)` banner here, to avoid double-signalling the same failure.
+                self.markFailed(glyphID, in: band, reason: "the save didn't write anything to Apple Photos")
                 Haptics.cutTear()
                 self.resolveDelivery(frameID: frame.id, success: false)   // build 901 — keep the photo
             }
@@ -629,9 +683,12 @@ final class LightTablePublishModel: ObservableObject {
                 self.resolveDelivery(frameID: frame.id, success: false)
             } catch {
                 // FAIL LOUD — freeze the glyph where the bytes stopped; it does NOT slide off (that would
-                // falsely read as delivered). Ring + position stay frozen; explicit caption + rejection cue.
-                self.markFailed(glyphID, in: clickID)
-                self.flash("Publish to \(self.clickName(clickID)) failed — \(self.describe(error))")
+                // falsely read as delivered). Ring + position stay frozen; the rejection haptic fires.
+                // The red-icon tap popup is the single durable failure surface (build 1116): no transient
+                // `flash(...)` banner here — the reason lives on the glyph via `markFailed` and the popup
+                // reads it, so the failure isn't double-signalled.
+                let reason = self.describe(error, for: clickID)
+                self.markFailed(glyphID, in: clickID, reason: reason)
                 Haptics.cutTear()
                 self.resolveDelivery(frameID: frame.id, success: false)   // build 901 — keep the photo
             }
@@ -738,9 +795,10 @@ final class LightTablePublishModel: ObservableObject {
         flowing[band] = glyphs
     }
 
-    private func markFailed(_ glyphID: UUID, in band: UUID) {
+    private func markFailed(_ glyphID: UUID, in band: UUID, reason: String) {
         guard var glyphs = flowing[band], let i = glyphs.firstIndex(where: { $0.id == glyphID }) else { return }
         glyphs[i].phase = .failed
+        glyphs[i].failureReason = reason
         glyphs[i].task = nil
         flowing[band] = glyphs
     }
@@ -799,11 +857,25 @@ final class LightTablePublishModel: ObservableObject {
 
     // MARK: Helpers
 
-    private func describe(_ error: Error) -> String {
+    /// Map a publish-path error to the honest, plain-English string the red-icon popup shows. The
+    /// `forClick` id disambiguates a generic `.forbidden` (a 403 from `authorize_stream_upload`, which
+    /// returns a single boolean and does NOT distinguish `can_capture=false` from `streaming_enabled=false`)
+    /// using `ClickNameCache`'s per-Click `streamingEnabled` / `canCapture`: streaming-off names the
+    /// real cause; can_capture=false names "not a capture-authorized member"; otherwise a honest generic
+    /// "not allowed". The long-term fix is a server-side error-code distinction + protocol note.
+    private func describe(_ error: Error, for clickID: UUID? = nil) -> String {
         switch error {
         case StreamRelayError.staleGroupKeyVersion: return "group key out of date — re-sync"
         case StreamRelayError.groupKeyUnavailable:  return "couldn't get this Click's key"
         case StreamRelayError.notAMember:           return "not a member"
+        case StreamRelayError.streamingDisabled:    return "streaming is off for this Click"
+        case StreamRelayError.forbidden:
+            // Best-effort client-side disambiguation of the server's single-boolean 403.
+            if let id = clickID, let row = ClickNameCache.shared.rows.first(where: { $0.clickID == id }) {
+                if !row.streamingEnabled { return "streaming is off for this Click" }
+                if !row.canCapture { return "not a capture-authorized member of this Click" }
+            }
+            return "not allowed to publish here"
         case StreamRelayError.nothingToPublish:     return "nothing to publish"
         case StreamRelayError.cannotDecrypt:        return "couldn't seal this photo"
         default:                                    return "upload didn't finish"
@@ -834,6 +906,8 @@ struct LightTablePublishBand: Identifiable, Equatable {
     /// ADR-0028: pinned holds the stream's position in the selection (orthogonal to `armed`). Apple Photos is
     /// always pinned. Defaulted false so existing constructors / tests that don't pass it compile unchanged.
     var pinned: Bool = false
+    /// False when this Click's streaming is off — the band is visible but not armable (LT-3).
+    var streamingEnabled: Bool = true
 }
 
 // MARK: - LightTableFlowingGlyph — a published copy drifting across its band as it UPLOADS (the flowing river)
@@ -868,6 +942,14 @@ struct LightTableFlowingGlyph: Identifiable, Equatable {
     /// up the live 897 phase (sealing/uploading/chasing/…) in place. The relay/seal Task started at the flick,
     /// so by teleport's end the live phase is already correct — the teleport never restarts the seal.
     var teleporting: Bool = false
+    /// Build 1115: the honest, plain-English reason a `.failed` glyph froze. Set by `markFailed` from the
+    /// publish path's failure (a stream relay error → `describe(error)`; a My Photos save failure → a fixed
+    /// "nothing was written" line). Carried on the glyph so the rack's tap-on-red-icon popup can surface WHAT
+    /// failed, not just THAT it failed. Build 1116: the popup is now the SINGLE durable failure surface — the
+    /// transient `flash(...)` banner no longer fires for the failed case (avoid double-signalling the same
+    /// failure). The frozen glyph stays until caught/retracted, so this is the durable source the popup reads.
+    /// nil unless `.failed`.
+    var failureReason: String? = nil
     /// The in-flight upload task (present only while `.uploading`) so a catch can abort the upload. Excluded
     /// from `Equatable` (a `Task` isn't `Equatable`; identity + phase + progress define UI equality).
     var task: Task<Void, Never>? = nil
@@ -875,7 +957,7 @@ struct LightTableFlowingGlyph: Identifiable, Equatable {
     static func == (lhs: LightTableFlowingGlyph, rhs: LightTableFlowingGlyph) -> Bool {
         lhs.id == rhs.id && lhs.frameID == rhs.frameID && lhs.progress == rhs.progress
             && lhs.phase == rhs.phase && lhs.blobID == rhs.blobID && lhs.version == rhs.version
-            && lhs.teleporting == rhs.teleporting
+            && lhs.teleporting == rhs.teleporting && lhs.failureReason == rhs.failureReason
     }
 }
 

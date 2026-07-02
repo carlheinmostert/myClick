@@ -60,12 +60,29 @@ private struct DoneToFlowRootModifier: ViewModifier {
     @Environment(\.popToFlowRoot) private var popToFlowRoot
 
     func body(content: Content) -> some View {
-        content.toolbar {
+        // #region agent log
+        // F6-H1 + F6-H2: log the render-time value of the gate flag. H1: is the Done button gated
+        // behind a flag that isn't set on device? H2: did the body even evaluate the Done-button
+        // branch? `isAvailable` is false => the button is NEVER added to the toolbar (the prime
+        // suspect for "the Done button is nowhere to be seen"). Logged on every body pass so we
+        // can see whether it flips across the create-flow transition.
+        F6LT3DebugLog.event("doneToFlowRoot.render", hypothesisId: "F6-H1/F6-H2",
+                            payload: ["isAvailable": popToFlowRoot.isAvailable])
+        // #endregion
+        return content.toolbar {
             if popToFlowRoot.isAvailable {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { popToFlowRoot() }
-                        .accessibilityIdentifier("done-to-flow-root")
-                        .accessibilityHint("Closes back to the start of this flow.")
+                    Button("Done") {
+                        // #region agent log
+                        // F6-H4: the Done button's tap fired. Log that the popToFlowRoot closure is
+                        // about to be called (vs a different dismiss closure) so we can confirm
+                        // which action the button actually invokes on device.
+                        F6LT3DebugLog.event("doneToFlowRoot.tap", hypothesisId: "F6-H4")
+                        // #endregion
+                        popToFlowRoot()
+                    }
+                    .accessibilityIdentifier("done-to-flow-root")
+                    .accessibilityHint("Closes back to the start of this flow.")
                 }
             }
         }

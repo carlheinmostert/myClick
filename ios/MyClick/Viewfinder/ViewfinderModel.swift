@@ -7,6 +7,16 @@ import RecognitionKit
 import os
 import Combine
 
+/// The physical interface orientation the device is held in (Model B orientation refactor). The app's UI
+/// auto-rotates, so this is NOT used to counter-rotate any chrome — it feeds ONLY the shutter
+/// physical-bottom anchor (so the control cluster hugs the device home-indicator edge). `portraitUpsideDown`
+/// is intentionally absent: `UISupportedInterfaceOrientations` is Portrait + LandscapeLeft + LandscapeRight.
+enum ViewfinderPhysicalOrientation {
+    case portrait
+    case landscapeLeft
+    case landscapeRight
+}
+
 /// Owns the live camera, the shared detect-blur trunk, and the shutter path.
 /// Not @MainActor: the camera delivers frames on a background queue; we process there and
 /// publish @Published changes on the main queue. The roster is snapshotted under a lock.
@@ -56,11 +66,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// which tracks the deferred pass. A monotonic token so each press triggers exactly one blink.
     @Published var shutterFlash: Int = 0
     @Published var lastCaptureMs: Int?
-    /// Counter-rotation applied to the chrome GLYPHS so they stay upright when the phone is turned.
-    /// The app UI is LOCKED to portrait (the chrome never rotates as a layout, Apple-Camera style), so
-    /// the system won't rotate the glyphs for us — we drive this angle from the physical device
-    /// orientation instead. Updated on the main thread from `UIDevice.orientationDidChangeNotification`.
-    @Published var glyphRotation: Angle = .zero
+    /// The current PHYSICAL interface orientation, resolved from the foreground window scene (Model B
+    /// orientation refactor). The app's UI auto-rotates (plain SwiftUI `WindowGroup`, landscape enabled,
+    /// NO orientation lock anywhere), so iOS already keeps chrome glyphs upright — there is no glyph
+    /// counter-rotation. This signal feeds ONLY the shutter physical-bottom anchor (the cluster must hug
+    /// the device home-indicator edge regardless of how the auto-rotated layout flows). Updated on the main
+    /// thread from `UIDevice.orientationDidChangeNotification` (resolved through the window scene's interface
+    /// orientation so a downward/upward tilt can't freeze it — confirmed pass from the glyph era).
+    @Published var physicalOrientation: ViewfinderPhysicalOrientation = .portrait
     /// THE DEVICE-TRUE SCREEN SIZE + SAFE AREA, mirrored here from `ViewfinderView`'s root capture (issue #153
     /// item 22). `ViewfinderView` measures these at its own root (a nested reader at overlay depth reports an
     /// inflated width + zero insets on device). The RING'S Light Table mount (`RingNavShell`) reads them here so
@@ -258,9 +271,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// derived form the transient capsule reads; this is the richer value the soft-gate CARD is built
     /// from (`nudge(for:)`), so a DURABLE outcome (signed out / empty roster / no active Click) can
     /// show an honest card with one founder-voice line and one CTA, while the TRANSIENT outcome stays
-    /// the thin auto-fading banner. Set on the main thread by `refreshRoster()`; defaults to `.signedOut`
-    /// (the cold pre-sign-in state) so the card is honest from launch until the first decrypt lands.
-    @Published private(set) var rosterOutcome: BackendRosterProvider.RosterOutcome = .signedOut
+    /// the thin auto-fading banner. Set on the main thread by `refreshRoster()`; defaults to `.pending`
+    /// (#F12 — the NEUTRAL pre-verdict state, mapping to `NudgeState.none`) so NO signed-out card flashes
+    /// on the viewfinder's second surface in the sub-frame gap while the app-level gate is still coming
+    /// down. `refreshRoster()` replaces it with the real verdict (including `.signedOut`) once it lands.
+    @Published private(set) var rosterOutcome: BackendRosterProvider.RosterOutcome = .pending
     /// The Clicks contributing to recognition RIGHT NOW — the data behind the viewfinder
     /// contributing-Clicks chip (recognition-union spec §7.1). Derived from the `.ready(contributing:)`
     /// outcome on every `refreshRoster()`; empty when recognition is degraded (any non-ready outcome).
@@ -704,40 +719,81 @@ final class ViewfinderModel: NSObject, ObservableObject {
         #endif
     }
 
-    // MARK: Device-orientation -> glyph counter-rotation
+    // MARK: Interface-orientation signal (shutter anchor only)
     //
-    // The UI is locked to portrait, so the chrome layout is frozen (Apple-Camera "controls don't jump
-    // around" feel) and the system never rotates the glyphs. We watch the physical device orientation
-    // and counter-rotate the glyphs ourselves so icons/labels stay upright as the phone is turned.
+    // Model B orientation refactor: the app's UI AUTO-ROTATES (plain SwiftUI `WindowGroup`, landscape
+    // enabled in project.yml, NO orientation lock anywhere), so iOS already keeps chrome glyphs upright.
+    // There is NO glyph counter-rotation. This signal feeds ONLY the shutter physical-bottom anchor (the
+    // cluster must hug the device home-indicator edge regardless of how the auto-rotated layout flows;
+    // the camera buffer orientation is resolved separately, off the same physical orientation, in
+    // `CameraSession`).
 
     private var orientationObserver: NSObjectProtocol?
 
-    /// Pure mapping from a device orientation to the glyph counter-rotation angle. Single point of
-    /// change for the landscape sign. TUNABLE: the landscape signs below are starting values — verify in
-    /// the simulator and flip the sign here if a glyph rotates the wrong way. `.faceUp`/`.faceDown`/
-    /// `.unknown`/`.portraitUpsideDown` return nil so the caller KEEPS the previous angle (no flip-flop
-    /// when the phone is laid flat, and we don't honour upside-down since the UI is portrait-locked).
-    static func glyphAngle(for orientation: UIDeviceOrientation) -> Angle? {
+    /// Pure mapping from a device orientation to the physical interface orientation. `.faceUp`/`.faceDown`/
+    /// `.unknown`/`.portraitUpsideDown` return nil so the caller KEEPS the previous value (no flip-flop
+    /// when the phone is laid flat, and upside-down is not a supported interface orientation —
+    /// `UISupportedInterfaceOrientations` is Portrait + LandscapeLeft + LandscapeRight, NOT
+    /// PortraitUpsideDown). This is the EARLY-LAUNCH fallback only; the window scene's interface
+    /// orientation is the primary source.
+    static func physicalOrientation(for orientation: UIDeviceOrientation) -> ViewfinderPhysicalOrientation? {
         switch orientation {
-        case .portrait:       return .degrees(0)
-        case .landscapeLeft:  return .degrees(90)    // sign flipped (build 55): device feedback showed glyphs upside-down
-        case .landscapeRight: return .degrees(-90)   // sign flipped (build 55): device feedback showed glyphs upside-down
+        case .portrait:       return .portrait
+        // UIKit inverts device<->interface for landscape
+        // (`UIDeviceOrientation.landscapeLeft == UIInterfaceOrientation.landscapeRight`), so map the raw
+        // accelerometer reading through that inversion to land on the interface-true value.
+        case .landscapeLeft:  return .landscapeRight
+        case .landscapeRight: return .landscapeLeft
         default:              return nil             // faceUp/faceDown/unknown/portraitUpsideDown: keep previous
         }
     }
 
+    /// Pure mapping from the WINDOW SCENE'S INTERFACE orientation (the reliable signal that actually
+    /// rotated the UI) to the physical-orientation enum. This is the primary driver — the raw
+    /// accelerometer (`physicalOrientation(for: UIDeviceOrientation)`) goes faceUp/faceDown/unknown when
+    /// the phone is held at a downward/upward tilt (the normal camera posture), which froze the old glyphs
+    /// sideways in landscape; the interface orientation does not. `.unknown` / `.portraitUpsideDown`
+    /// return nil so the caller KEEPS the previous value (no flip-flop).
+    static func physicalOrientation(forInterface io: UIInterfaceOrientation) -> ViewfinderPhysicalOrientation? {
+        switch io {
+        case .portrait:       return .portrait
+        case .landscapeLeft:  return .landscapeLeft
+        case .landscapeRight: return .landscapeRight
+        default:              return nil             // unknown/portraitUpsideDown: keep previous
+        }
+    }
+
+    /// Recompute `physicalOrientation` from the reliable UI signal. Resolves the foreground-active window
+    /// scene's `interfaceOrientation` (the value that actually rotated the chrome) and maps it through
+    /// `physicalOrientation(forInterface:)`. Falls back to the raw device orientation ONLY when no active
+    /// window scene is found (e.g. very early launch). If BOTH resolve to nil, KEEPS the previous value so
+    /// the shutter anchor never flip-flops. Call on the main thread (it touches the @Published value).
+    func refreshPhysicalOrientation() {
+        let interfaceOrientation = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive }?
+            .interfaceOrientation
+        if let io = interfaceOrientation, let resolved = Self.physicalOrientation(forInterface: io) {
+            physicalOrientation = resolved
+        } else if let resolved = Self.physicalOrientation(for: UIDevice.current.orientation) {
+            // No active window scene yet — fall back to the accelerometer's last meaningful reading.
+            physicalOrientation = resolved
+        }
+        // Both nil: keep the previous value (no flip-flop).
+    }
+
     private func startObservingOrientation() {
         UIDevice.current.beginGeneratingDeviceOrientationNotifications()
-        // Seed from the current orientation so we start upright even if no notification fires.
-        if let angle = Self.glyphAngle(for: UIDevice.current.orientation) { glyphRotation = angle }
+        // Seed from the reliable UI signal so we start correct even if no notification fires.
+        refreshPhysicalOrientation()
         orientationObserver = NotificationCenter.default.addObserver(
             forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            // queue: .main guarantees this runs on the main thread, where @Published lives.
-            if let angle = Self.glyphAngle(for: UIDevice.current.orientation) {
-                self.glyphRotation = angle
-            }
+            // queue: .main guarantees this runs on the main thread, where @Published lives. We read the
+            // window scene's interface orientation (not the raw accelerometer) so a downward/upward tilt
+            // can't freeze the shutter anchor in landscape.
+            self.refreshPhysicalOrientation()
         }
     }
 
@@ -789,6 +845,24 @@ final class ViewfinderModel: NSObject, ObservableObject {
     ///     It must NOT reset the counter (that would let the chain run forever); the schedule already
     ///     incremented the attempt before invoking this.
     private func refreshRoster(resetRetryBudget: Bool) async {
+        // F9 + F9b shared fix: reload the shared Click-name cache on EVERY roster refresh. This is
+        // the cold-start self-heal — `MyClickApp`'s launch task calls `refreshRoster()` once the
+        // auth session + crypto are bootstrapped (line 256), so a name that returned nil on the
+        // cold-start fetch (crypto not ready yet) re-resolves here and reaches BOTH the Hub (via
+        // `ClicksListModel`'s Combine forwarding) AND the Light Table stream chip / RingNav host
+        // (which read `ClickNameCache.shared` directly). One source, one refresh, every surface.
+        // Cheap + idempotent + fail-soft (the cache keeps last-good on a blip).
+        await ClickNameCache.shared.load()
+        // #region agent log
+        // LT3-H2: log the ClickNameCache row count AFTER load + whether the just-created Click id is
+        // present. If the new Click is absent here, the cache fetch raced / didn't include it, and
+        // the Light Table band can't resolve its name (so the band drops).
+        let cacheRows = await MainActor.run { ClickNameCache.shared.rows }
+        F6LT3DebugLog.event("refreshRoster.cacheAfterLoad", hypothesisId: "LT3-H2",
+                            clickID: F6LT3DebugLog.lastCreatedClickID,
+                            payload: ["rowCount": cacheRows.count,
+                                      "newClickInCache": cacheRows.contains { $0.clickID == F6LT3DebugLog.lastCreatedClickID }])
+        // #endregion
         if resetRetryBudget {
             // An event-driven trigger: the surface is live, cancel any in-flight cold-start retry chain and
             // hand the next one the full budget. Cancelling here also means a normal refresh never races a
@@ -835,7 +909,21 @@ final class ViewfinderModel: NSObject, ObservableObject {
         }
         // The contributing-Clicks chip (spec §7.1): report exactly the Clicks live in the roster now.
         let contributing: [BackendRosterProvider.ClickRef]
-        if case .ready(let clicks) = snapshot.outcome { contributing = clicks } else { contributing = [] }
+        let outcomeIsReady: Bool
+        if case .ready(let clicks) = snapshot.outcome { contributing = clicks; outcomeIsReady = true } else { contributing = []; outcomeIsReady = false }
+        // #region agent log
+        // LT3-H2 + LT3-H4: log the recognition-union result AFTER the roster fetch. H2: is the new
+        // Click in the live contributing set (so NEW captures include it in their frozen
+        // contributingClickIDs)? H4: this is the data source the Light Table's PublishContext.live
+        // reads (model.contributingClicks) — diverges from ClickNameCache.shared.rows if the union
+        // dropped the Click (out of premises, muted) while the cache still holds it.
+        let contributingIDs = contributing.map { $0.clickID }
+        F6LT3DebugLog.event("refreshRoster.unionResult", hypothesisId: "LT3-H2/LT3-H4",
+                            clickID: F6LT3DebugLog.lastCreatedClickID,
+                            payload: ["contributingCount": contributing.count,
+                                      "outcomeIsReady": outcomeIsReady,
+                                      "newClickInUnion": contributingIDs.contains(F6LT3DebugLog.lastCreatedClickID ?? UUID())])
+        // #endregion
         await MainActor.run {
             self.rosterUnavailableBanner = banner
             // FAIL-LOUD (#457): publish the separate undecryptable-enrolment banner (nil when clean).
@@ -982,6 +1070,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
     static func banner(for outcome: BackendRosterProvider.RosterOutcome) -> String? {
         switch outcome {
         case .ready:          return nil
+        case .pending:        return nil   // #F12 neutral pre-verdict — no banner until a real verdict lands.
         case .signedOut:      return "Sign in to recognise your Clicks — everyone's blurred until then."
         case .noCaptureClick: return "You're not in a Click you can shoot under yet — everyone's blurred."
         case .outOfPremises:  return "Your Clicks only recognise at their places — everyone's blurred here."
@@ -1071,6 +1160,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
     static func nudge(for outcome: BackendRosterProvider.RosterOutcome) -> NudgeState {
         switch outcome {
         case .ready:
+            return .none
+        case .pending:
+            // #F12: the NEUTRAL pre-verdict state (no roster fetch has produced a verdict yet). Show
+            // NOTHING — exactly like `.ready` — so no signed-out card flashes on this second surface in
+            // the sub-frame gap while the app-level gate is still coming down. The real verdict (including
+            // `.signedOut`) replaces it the moment `refreshRoster()` lands.
             return .none
         case .signedOut:
             return NudgeState(

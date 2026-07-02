@@ -26,24 +26,32 @@ final class CameraOrientationTests: XCTestCase {
         XCTAssertEqual(CameraSession.orientation(for: .portrait, position: .front), .leftMirrored)
     }
 
-    // MARK: Landscape preview — PORTRAIT-LOCKED. Device-confirmed: both landscapes resolve to the SAME
-    // portrait value (`.right` back / `.leftMirrored` front), NOT a 180deg-apart landscape pair. A build
-    // with the two landscapes 180deg apart had exactly one upright and one upside-down on device.
+    // MARK: Landscape preview — LANDSCAPE-ADAPTIVE (Carl's decision). The preview now returns a TRUE
+    // landscape value (the `.up`/`.down` family, width > height) so the live feed FILLS the screen upright
+    // in landscape instead of being pillarboxed (the old map resolved both landscapes to the PORTRAIT
+    // value `.right`, which kept the frame portrait-shaped and `scaledToFit` pillarboxed it). The two
+    // physical landscapes are 180deg apart, so they take opposite values; front is the horizontal mirror
+    // of rear (`.up`<->`.upMirrored`, `.down`<->`.downMirrored`). The exact landscapeLeft<->landscapeRight
+    // assignment is the one device-verified binary (swap the pair if exactly one landscape is upside-down
+    // on glass; the VALUE CLASS — `.up`/`.down`, not `.left`/`.right` — is what makes it fill, not tilt).
 
-    func test_landscapeLeft_back_isRight() {
-        XCTAssertEqual(CameraSession.orientation(for: .landscapeLeft, position: .back), .right)
+    func test_landscapeLeft_back_isDown() {
+        XCTAssertEqual(CameraSession.orientation(for: .landscapeLeft, position: .back), .down)
     }
 
-    func test_landscapeLeft_front_isLeftMirrored() {
-        XCTAssertEqual(CameraSession.orientation(for: .landscapeLeft, position: .front), .leftMirrored)
+    func test_landscapeLeft_front_isUpMirrored() {
+        // Front-landscape fix: the front returns were 180deg off. landscapeLeft front -> .upMirrored
+        // (mirror of the device-confirmed front CAPTURE); the rear value is unchanged.
+        XCTAssertEqual(CameraSession.orientation(for: .landscapeLeft, position: .front), .upMirrored)
     }
 
-    func test_landscapeRight_back_isRight() {
-        XCTAssertEqual(CameraSession.orientation(for: .landscapeRight, position: .back), .right)
+    func test_landscapeRight_back_isUp() {
+        XCTAssertEqual(CameraSession.orientation(for: .landscapeRight, position: .back), .up)
     }
 
-    func test_landscapeRight_front_isLeftMirrored() {
-        XCTAssertEqual(CameraSession.orientation(for: .landscapeRight, position: .front), .leftMirrored)
+    func test_landscapeRight_front_isDownMirrored() {
+        // Front-landscape fix: landscapeRight front -> .downMirrored (mirror of the front CAPTURE).
+        XCTAssertEqual(CameraSession.orientation(for: .landscapeRight, position: .front), .downMirrored)
     }
 
     // MARK: Capture orientation — TRUE (un-mirrored), issue #287. Front == rear: the mirror is stripped.
@@ -57,33 +65,55 @@ final class CameraOrientationTests: XCTestCase {
         XCTAssertEqual(CameraSession.captureOrientation(for: .portrait, position: .front), .right)
     }
 
-    // LANDSCAPE CAPTURE is DECOUPLED from the preview (portrait-locked orientation fix): the preview now
-    // resolves both landscapes to the portrait `.right`, so capture is specified DIRECTLY with explicit
-    // landscape-PRESERVING values (so a landscape photo saves WIDE, not 90deg-rotated into portrait):
-    // .landscapeLeft -> `.down`, .landscapeRight -> `.up`. Front == rear (capture is never mirrored, #287).
+    // LANDSCAPE CAPTURE is DECOUPLED from the preview: capture is specified DIRECTLY with explicit
+    // landscape-PRESERVING values (so a landscape photo saves WIDE, not 90deg-rotated into portrait).
+    // REAR: .landscapeLeft -> `.down`, .landscapeRight -> `.up`. FRONT: the TrueDepth sensor sits a half-turn
+    // (180deg) from the rear sensor, so the upright value for the front camera is `rotated180` of the rear
+    // value — .landscapeLeft/front -> `.up`, .landscapeRight/front -> `.down` (the selfie-upside-down fix).
+    // Capture stays UN-mirrored (no `.*Mirrored`) so the matcher crop is never trained on a flipped face (#287).
+    // In LANDSCAPE front != rear (that half-turn IS the fix); they coincide only in portrait.
     func test_capture_landscapeLeft_back_isDown() {
         XCTAssertEqual(CameraSession.captureOrientation(for: .landscapeLeft, position: .back), .down)
     }
 
-    func test_capture_landscapeLeft_front_isDown_unmirrored() {
-        XCTAssertEqual(CameraSession.captureOrientation(for: .landscapeLeft, position: .front), .down)
+    func test_capture_landscapeLeft_front_isUp_unmirrored() {
+        // Front sits 180deg from rear: rotated180(.down) == .up. (Was .down before the selfie-landscape fix.)
+        XCTAssertEqual(CameraSession.captureOrientation(for: .landscapeLeft, position: .front), .up)
     }
 
     func test_capture_landscapeRight_back_isUp() {
         XCTAssertEqual(CameraSession.captureOrientation(for: .landscapeRight, position: .back), .up)
     }
 
-    func test_capture_landscapeRight_front_isUp_unmirrored() {
-        XCTAssertEqual(CameraSession.captureOrientation(for: .landscapeRight, position: .front), .up)
+    func test_capture_landscapeRight_front_isDown_unmirrored() {
+        // Front sits 180deg from rear: rotated180(.up) == .down. (Was .up before the selfie-landscape fix.)
+        XCTAssertEqual(CameraSession.captureOrientation(for: .landscapeRight, position: .front), .down)
     }
 
-    func test_capture_front_equals_rear_inEveryOrientation() {
-        // The whole point of #287: the STORED orientation is identical for front and rear in every interface
-        // orientation — no front-camera mirror survives into anything captured/embedded/saved.
-        for io in [UIInterfaceOrientation.portrait, .landscapeLeft, .landscapeRight, .portraitUpsideDown] {
+    func test_capture_front_equals_rear_inPortraitOrientations() {
+        // PORTRAIT contract (#287): the STORED orientation is identical for front and rear — no front-camera
+        // mirror survives into anything captured/embedded/saved. This pins the portrait + upside-down rows
+        // ONLY. In LANDSCAPE front is deliberately `rotated180` of rear (the TrueDepth sensor is mounted a
+        // half-turn from the rear), so front != rear there — that is the selfie-landscape fix, asserted
+        // separately in the landscape capture rows above. Both stay UN-mirrored in every orientation.
+        for io in [UIInterfaceOrientation.portrait, .portraitUpsideDown] {
             XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .front),
                            CameraSession.captureOrientation(for: io, position: .back),
-                           "capture orientation must be un-mirrored (front == rear) for \(io.rawValue)")
+                           "capture orientation must be un-mirrored (front == rear) in portrait for \(io.rawValue)")
+        }
+    }
+
+    func test_capture_front_isHalfTurnOfRear_inLandscape() {
+        // The selfie-landscape fix in one line: front capture is exactly rotated180 of rear capture in BOTH
+        // landscapes (TrueDepth mounted 180deg from the rear sensor). Robust either way — if the rear pair is
+        // ever swapped on device, the front follows automatically. Both values stay un-mirrored.
+        for io in [UIInterfaceOrientation.landscapeLeft, .landscapeRight] {
+            let rear = CameraSession.captureOrientation(for: io, position: .back)
+            let front = CameraSession.captureOrientation(for: io, position: .front)
+            XCTAssertEqual(front, CameraSession.rotated180(rear),
+                           "front capture must be a half-turn of rear capture in landscape for \(io.rawValue)")
+            XCTAssertNotEqual(front, rear,
+                              "front must NOT equal rear in landscape (that half-turn is the selfie fix) for \(io.rawValue)")
         }
     }
 
@@ -106,11 +136,11 @@ final class CameraOrientationTests: XCTestCase {
 
     // MARK: Device -> interface orientation mapping (issue #167 — landscape saved as portrait).
     //
-    // The app is portrait-LOCKED, so `UIWindowScene.interfaceOrientation` is frozen at .portrait and
-    // can never tell capture that the phone is held in landscape. Capture must instead read the PHYSICAL
-    // device orientation and map it here. The device<->interface landscape CROSS-OVER is the load-bearing
-    // part: getting it backwards flips a landscape capture 180deg (upside-down). These pin the canonical
-    // inversion (the exact inverse of Apple's pre-deprecation `UIInterfaceOrientation(deviceOrientation:)`).
+    // The window scene's `UIWindowScene.interfaceOrientation` can LAG the physical turn, so capture and the
+    // live preview read the PHYSICAL device orientation and map it here. The device<->interface landscape
+    // CROSS-OVER is the load-bearing part: getting it backwards flips a landscape capture 180deg
+    // (upside-down). These pin the canonical inversion (the exact inverse of Apple's pre-deprecation
+    // `UIInterfaceOrientation(deviceOrientation:)`).
 
     func test_deviceToInterface_portrait_isPortrait() {
         XCTAssertEqual(CameraSession.interfaceOrientation(forDevice: .portrait), .portrait)
@@ -127,9 +157,9 @@ final class CameraOrientationTests: XCTestCase {
     }
 
     func test_deviceToInterface_flatAndUnknown_returnNilSoCallerFallsBack() {
-        // faceUp/faceDown/unknown carry no meaningful capture upright; portraitUpsideDown is not an
-        // allowed UI orientation under the lock. All return nil so the caller keeps the window-scene
-        // fallback (portrait) rather than honouring an undefined turn.
+        // faceUp/faceDown/unknown carry no meaningful capture upright; portraitUpsideDown is not in
+        // UISupportedInterfaceOrientations (Portrait + LandscapeLeft + LandscapeRight). All return nil so
+        // the caller keeps the window-scene fallback rather than honouring an undefined turn.
         for d in [UIDeviceOrientation.faceUp, .faceDown, .unknown, .portraitUpsideDown] {
             XCTAssertNil(CameraSession.interfaceOrientation(forDevice: d),
                          "device orientation \(d.rawValue) must fall back, not map to an interface orientation")
@@ -159,41 +189,54 @@ final class CameraOrientationTests: XCTestCase {
         XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .back), .down)
     }
 
-    func test_capture_held_front_equalsRear_inEveryHeldOrientation() {
-        for device in [UIDeviceOrientation.portrait, .landscapeLeft, .landscapeRight] {
+    func test_capture_held_front_equalsRear_inPortrait() {
+        // PORTRAIT only: front == rear (un-mirrored, #287). In landscape the held front capture is a half-turn
+        // of rear (TrueDepth mounted 180deg from the rear sensor) — the selfie-landscape fix — asserted next.
+        let io = CameraSession.interfaceOrientation(forDevice: .portrait)!
+        XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .front),
+                       CameraSession.captureOrientation(for: io, position: .back),
+                       "held portrait capture must be un-mirrored (front == rear)")
+    }
+
+    func test_capture_held_front_isHalfTurnOfRear_inLandscape() {
+        // Composed through the device->interface inversion: the held front capture is rotated180 of the held
+        // rear capture in both landscapes, and un-mirrored throughout (#287). This is the held-phone chain of
+        // the selfie-landscape fix.
+        for device in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
             let io = CameraSession.interfaceOrientation(forDevice: device)!
-            XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .front),
-                           CameraSession.captureOrientation(for: io, position: .back),
-                           "held capture must be un-mirrored (front == rear) for device \(device.rawValue)")
+            let rear = CameraSession.captureOrientation(for: io, position: .back)
+            let front = CameraSession.captureOrientation(for: io, position: .front)
+            XCTAssertEqual(front, CameraSession.rotated180(rear),
+                           "held front capture must be a half-turn of rear in landscape for device \(device.rawValue)")
         }
     }
 
     // MARK: End-to-end LIVE-PREVIEW orientation for each held position (issue #167 — live-preview arm).
     //
-    // #167 carried the PHYSICAL device orientation through to the SAVED still, but the live viewfinder
-    // kept rendering from the frozen-portrait interface orientation, so a frame held in landscape showed
-    // rotated 90deg while the saved output was correct. The fix routes the preview through the SAME
-    // device->interface map the save path uses (`liveInterfaceOrientation()` -> `orientation(for:)`).
-    // These pin that the preview lane composes the same map, so the preview can never again disagree with
-    // the device the save path already honours. The preview keeps the front-camera selfie mirror (#287);
-    // the REAR preview is un-mirrored and therefore byte-identical to the rear capture orientation.
+    // #167 carried the PHYSICAL device orientation through to the SAVED still, and the live viewfinder
+    // routes the preview through the SAME device->interface map the save path uses
+    // (`liveInterfaceOrientation()` -> `orientation(for:)`). With the LANDSCAPE-ADAPTIVE preview the rear
+    // preview now lands on a true landscape value in landscape (so it fills the screen upright), composed
+    // through the device<->interface inversion. These pin the full held chain. The preview keeps the
+    // front-camera selfie mirror (#287); the REAR preview is un-mirrored.
 
     func test_preview_held_portrait_back_isRight() {
         let io = CameraSession.interfaceOrientation(forDevice: .portrait)!
         XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .right)
     }
 
-    func test_preview_held_landscapeLeft_back_isRight() {
-        // Device landscapeLeft -> interface landscapeRight -> preview .right (portrait-locked: both landscapes
-        // resolve to the portrait value, device-confirmed upright).
+    func test_preview_held_landscapeLeft_back_isUp() {
+        // Device landscapeLeft -> interface landscapeRight -> preview .up (landscape-adaptive: a true
+        // landscape value so the live feed fills the screen upright). The landscapeLeft<->Right preview
+        // assignment is the one device-verified binary.
         let io = CameraSession.interfaceOrientation(forDevice: .landscapeLeft)!
-        XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .right)
+        XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .up)
     }
 
-    func test_preview_held_landscapeRight_back_isRight() {
-        // Device landscapeRight -> interface landscapeLeft -> preview .right (portrait-locked).
+    func test_preview_held_landscapeRight_back_isDown() {
+        // Device landscapeRight -> interface landscapeLeft -> preview .down (landscape-adaptive).
         let io = CameraSession.interfaceOrientation(forDevice: .landscapeRight)!
-        XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .right)
+        XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .down)
     }
 
     func test_preview_rear_matchesCapture_inPortrait() {
@@ -205,18 +248,21 @@ final class CameraOrientationTests: XCTestCase {
                        "rear preview must match rear capture in portrait")
     }
 
-    func test_preview_rear_isPortraitValue_capture_isLandscapePreserving_inLandscape() {
-        // Portrait-locked DECOUPLING: in LANDSCAPE the preview keeps the portrait value (`.right`, the
-        // device-confirmed-upright preview) while capture uses an explicit landscape-PRESERVING value
-        // (`.up`/`.down`) so the SAVED still is wide, not 90deg-rotated into portrait. The two lanes are
-        // decoupled — capture is NOT derived from the preview — so they are deliberately unequal here.
+    func test_preview_rear_isLandscapeValue_inLandscape() {
+        // LANDSCAPE-ADAPTIVE: in LANDSCAPE the rear preview is now a true landscape-PRESERVING value
+        // (`.up`/`.down`, width > height) so the live feed FILLS the screen upright — it is no longer the
+        // portrait `.right` that pillarboxed it. The capture lane is still independently specified (also
+        // landscape-preserving), and for the REAR lane the two now coincide (capture is never mirrored, and
+        // the preview rear is un-mirrored), which is the natural consequence of both being upright-in-
+        // landscape — NOT a re-coupling: each is still computed on its own. Pin both: preview is a landscape
+        // value AND equals the rear capture value.
         for device in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
             let io = CameraSession.interfaceOrientation(forDevice: device)!
-            XCTAssertEqual(CameraSession.orientation(for: io, position: .back), .right,
-                           "rear preview must stay the portrait value in landscape for device \(device.rawValue)")
-            let capture = CameraSession.captureOrientation(for: io, position: .back)
-            XCTAssertTrue(capture == .up || capture == .down,
-                          "rear capture must be a landscape-preserving value in landscape for device \(device.rawValue)")
+            let preview = CameraSession.orientation(for: io, position: .back)
+            XCTAssertTrue(preview == .up || preview == .down,
+                          "rear preview must be a landscape-preserving value in landscape for device \(device.rawValue)")
+            XCTAssertEqual(preview, CameraSession.captureOrientation(for: io, position: .back),
+                           "rear preview must match rear capture in landscape for device \(device.rawValue)")
         }
     }
 
@@ -230,18 +276,20 @@ final class CameraOrientationTests: XCTestCase {
                        "front preview un-mirrored must equal front capture in portrait")
     }
 
-    func test_preview_front_isPortraitMirror_capture_isLandscapePreserving_inLandscape() {
-        // Portrait-locked DECOUPLING (front lane): in LANDSCAPE the front preview keeps the portrait selfie
-        // value (`.leftMirrored`) while front capture uses the same landscape-preserving value as the rear
-        // (`.up`/`.down`, since capture is never mirrored, #287). The lanes are decoupled, so stripping the
-        // preview mirror does NOT land on the capture value here.
+    func test_preview_front_isMirroredCounterpartOfFrontCapture_inLandscape() {
+        // LANDSCAPE-ADAPTIVE (front lane), front-landscape fix: the front PREVIEW is a MIRRORED landscape value
+        // (`.upMirrored`/`.downMirrored`, the selfie mirror kept for preview, #287). The front-landscape preview
+        // returns were 180deg off (selfie preview upside-down in landscape); the fix makes the preview the pure
+        // horizontal MIRROR of the device-confirmed FRONT capture — exactly the same relationship that already
+        // holds in portrait. So stripping the mirror lands on the FRONT capture value, NOT the rear value.
         for device in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
             let io = CameraSession.interfaceOrientation(forDevice: device)!
-            XCTAssertEqual(CameraSession.orientation(for: io, position: .front), .leftMirrored,
-                           "front preview must stay the portrait selfie value in landscape for device \(device.rawValue)")
-            XCTAssertEqual(CameraSession.captureOrientation(for: io, position: .front),
-                           CameraSession.captureOrientation(for: io, position: .back),
-                           "front capture must equal rear capture (un-mirrored) in landscape for device \(device.rawValue)")
+            let preview = CameraSession.orientation(for: io, position: .front)
+            XCTAssertTrue(preview == .upMirrored || preview == .downMirrored,
+                          "front preview must be a mirrored landscape value in landscape for device \(device.rawValue)")
+            XCTAssertEqual(CameraSession.unmirrored(preview),
+                           CameraSession.captureOrientation(for: io, position: .front),
+                           "front preview un-mirrored must equal FRONT capture in landscape for device \(device.rawValue)")
         }
     }
 

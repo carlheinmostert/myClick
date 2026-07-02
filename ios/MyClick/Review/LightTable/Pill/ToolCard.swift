@@ -18,8 +18,8 @@
 // MONOCHROME (the app UI rule): a single accent (white on dark), no colour-coding. "On" / "armed" reads as a
 // FILL + a ring, never a hue. Destructive actions earn their weight from the confirm step, never from red.
 //
-// ORIENTATION: every tile glyph counter-rotates by the host's `glyphRotation` so the icons stay upright in
-// landscape, matching the pill and the status HUD. The card itself is bottom-anchored in both orientations.
+// ORIENTATION: Model B refactor — the UI auto-rotates, so every tile glyph stays upright with no manual
+// counter-rotation. The card itself is bottom-anchored in both orientations.
 
 import SwiftUI
 
@@ -31,9 +31,6 @@ struct ToolCard: View {
     /// Every tool the surface vends, in registration order. The card SPLITS them by `kind`: `.toggle`s fill the
     /// top section, `.action`s the bottom. The pill passes the same array it always vended.
     let tools: [PillTool]
-    /// The device-orientation glyph counter-rotation, threaded from the host so tile glyphs stay upright in
-    /// landscape (matches the pill + HUD). `.zero` in portrait.
-    let glyphRotation: Angle
     /// Extra bottom inset that lifts the card content up off the pill frame's bottom (AH15) when that frame's
     /// device-true height overhangs the visible area — so the bottom row lands on the visible bottom. 0 normally.
     var bottomInset: CGFloat = 0
@@ -101,7 +98,7 @@ struct ToolCard: View {
             // TOGGLES — one-tap, instant, reversible. A row of labelled tiles.
             if !toggles.isEmpty {
                 tileRow(toggles) { tool in
-                    ToggleTile(tool: tool, glyphRotation: glyphRotation) {
+                    ToggleTile(tool: tool) {
                         onToggleTap(tool)            // flips the state...
                         showTransient(for: tool)     // ...then floats the new-state hint briefly (AH17)
                     }
@@ -122,7 +119,6 @@ struct ToolCard: View {
             if !actions.isEmpty {
                 tileRow(actions) { tool in
                     ActionTile(tool: tool,
-                               glyphRotation: glyphRotation,
                                isArmed: armedActionID == tool.id,
                                armProgress: armProgress,
                                reduceMotion: reduceMotion) { onActionTap(tool) }
@@ -222,6 +218,8 @@ struct ToolCard: View {
     /// THREE (Shred all / Undo / Import — Keep all + Develop were removed), so the actions now sit on a single
     /// row; a longer section would still wrap rather than run off the edge. Three keeps every row comfortably
     /// inside the narrowest portrait width; the toggles (three) sit on one row too.
+    // Model B note: the passive breadcrumb header was removed from the card (#20) — the depth breadcrumb now
+    // lives solely on the bar's out-handle, which auto-rotates. No card-side glyph counter-rotation remains.
     private static let tilesPerRow = 3
 
     /// One or more horizontal rows of labelled tiles, evenly spread, wrapping at `tilesPerRow`. Generic over the
@@ -250,7 +248,6 @@ struct ToolCard: View {
 /// the toggle is on (monochrome: a white fill + dark glyph) and is hollow when off. One tap flips it.
 private struct ToggleTile: View {
     let tool: PillTool
-    let glyphRotation: Angle
     let onTap: () -> Void
 
     var body: some View {
@@ -266,15 +263,14 @@ private struct ToggleTile: View {
                     // chip) so the monochrome on/off inversion (item 7) holds for the drawn icons too.
                     if let icon = tool.cardIcon {
                         // Fills most of the (now smaller) chip so the white circle crops tightly (AH8).
+                        // Model B refactor: upright via UI auto-rotation, no manual counter-rotation.
                         ToolIconView(kind: icon, on: on, tint: on ? .black : .white, size: 34)
-                            .rotationEffect(glyphRotation)
                     } else {
                         // The mic SF Symbol, sized to MATCH the custom icons' faces (AH7 — it read oversized
                         // before) rather than filling the whole chip.
                         Image(systemName: tool.glyph)
                             .font(.system(size: 23, weight: .medium))
                             .foregroundStyle(on ? Color.black : Color.white)
-                            .rotationEffect(glyphRotation)
                     }
                 }
                 .frame(width: 46, height: 46)   // tighter chip (AH8) — the circle hugs the glyph, more space around
