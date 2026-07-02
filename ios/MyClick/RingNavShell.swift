@@ -743,7 +743,7 @@ struct PeanutHandle: View {
         // root frame is exactly the shape width and pinned hard to the matching screen edge, so the off-edge
         // reveal is the SOLE source of how far the peanut tucks — identical on both sides.
         .frame(maxHeight: .infinity, alignment: .center)
-        .frame(maxWidth: shapeWidth, alignment: edge == .leading ? .leading : .trailing)
+        .frame(width: shapeWidth, alignment: edge == .leading ? .leading : .trailing)
         .accessibilityLabel(label)
         .accessibilityIdentifier(identifier)
     }
