@@ -44,3 +44,21 @@ When a Tier-1 PR merges **after** that install, `onDeviceBuild` becomes **Needs 
 Viewer tries **live JSON fetch** first; on failure uses **embedded snapshot** (no server required).
 
 Replaces `docs/wave-status/wave-status.json` for integration-wave device pass tracking.
+
+## Device test feedback — background updates (keep chat interactive)
+
+When Carl gives **pass/fail (or blocked/deferred) on a test id** — e.g. *A1 pass*, *B2 fail*, *#573 B2 fail* — the **foreground coordinator must not block on JSON edits, rebuild, commit, or push**.
+
+**Always:**
+1. Acknowledge in one line in the main chat (optional: restate what's still open).
+2. **Dispatch a background subagent** (`run_in_background: true`) to:
+   - update the matching `tests[]` entry by id on `docs/engineering/integration-wave-board.json`
+   - run `python3 scripts/build-wave-board.py`
+   - commit on `docs/git-pr-integration-workflow` (JSON + HTML) and push
+   - run `./scripts/open-wave-board.sh` if the viewer may be stale
+3. End the foreground turn immediately — do not wait for the subagent.
+4. When the subagent completes, confirm briefly only if Carl needs to know it landed; do not regurgitate the full diff.
+
+**Foreground stays for:** picking the next test, discussing failures, stacking decisions, build requests — not wave-board bookkeeping.
+
+Applies to single items (*A1 pass*) and bursts (*A2 pass, B1 fail*) — one background subagent per feedback message unless Carl says to batch differently.
