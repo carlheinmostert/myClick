@@ -10,7 +10,9 @@
 //      Single instance; surface `.stream`; no ToolPillModel global bypass.
 //   2. Metadata capsules (per-photo bottom labels) — THREE code paths, all gated `if !model.streamBeansHidden`:
 //      a) StreamGridCellBody.photoMetadataBean (UICollectionView cells, default grid path) — `beansHidden` is an
-//         EXPLICIT stored value at config time (same stale-shape pattern as `isFeed`; build 1179 render fix).
+//         EXPLICIT stored value at config time; hide/show re-applies the diffable snapshot with NEW item ids
+//         (`Item.beansHidden` epoch) because `reconfigureItems` / `reloadItems` could keep stale capsule layers
+//         painted on device (#589 insufficient — build 1181; fix #590).
 //      b) BigPhotoRow.photoMetadataBean (legacy eager LazyVStack feed, flag OFF only)
 //      c) No feed-level capsule row; capsules are per-cell only.
 //   3. RingNavShell — reads timelineSpine*ForRingNav for peanut handle inset ONLY; does NOT render beans.

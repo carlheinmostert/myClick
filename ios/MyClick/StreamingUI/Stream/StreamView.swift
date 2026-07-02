@@ -1414,6 +1414,11 @@ struct StreamViewHosting: View {
                let pos = Double(args[i + 1]) {
                 model.setScaleForSimRungPosition(CGFloat(pos))
             }
+            // Optional spine-expanded seed for sim screenshots of E2 bean hide (metadata capsules must unmount
+            // when HUD reads hidden=1 on the CV grid path). Pair with `-StreamingUIGridAspectSeed`.
+            if ProcessInfo.processInfo.arguments.contains("-StreamingUISpineExpandedSeed") {
+                model.publishTimelineSpineRingNavState(shows: true, expanded: true)
+            }
         }
         #endif
     }
