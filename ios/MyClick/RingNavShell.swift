@@ -1,6 +1,7 @@
 #if DEBUG
 import SwiftUI
 import CoreGraphics
+import Combine
 import os
 
 // MARK: - RingNavShell — a THREE-surface RING: Stream — Camera — Light Table (prototype, dev-gated)
@@ -94,6 +95,7 @@ import os
 final class StreamHolder: ObservableObject {
     let readState: ReadStateStore
     let model: StreamViewModel
+    private var modelChangeCancellable: AnyCancellable?
 
     init() {
         let client = StreamingUIRig.liveStreamClient()
@@ -120,6 +122,9 @@ final class StreamHolder: ObservableObject {
             catch { StreamHolder.cacheLog.error("display-cache launch size-cap incomplete: \(String(describing: error), privacy: .public)") }
         }
         self.model = StreamViewModel(api: client, readState: readState, displayCache: cache)
+        modelChangeCancellable = model.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
     }
 
     private static let cacheLog = Logger(subsystem: "camera.myclick", category: "stream-display-cache")
@@ -211,12 +216,20 @@ struct RingNavShell: View {
     /// Width of the live edge strip recognising the cross-drag (Camera + Stream only). Matches CameraStreamShell.
     static let edgeStripWidth: CGFloat = 32
 
-    /// Leading-edge inset for the Stream wrap handle so the timeline spine column (expanded width + edge-reveal)
-    /// stays gesture-free. The tab sits `offEdgeFraction` of its width off-screen, so reserve spine width PLUS
-    /// that overhang or the handle still steals spine taps/drags.
-    private static let streamSpineLeadingReserve: CGFloat =
+    /// Leading-edge inset for the Stream wrap handle while the timeline spine is EXPANDED wide — keeps the spine
+    /// column gesture-free. The tab sits `offEdgeFraction` of its width off-screen, so reserve spine width PLUS
+    /// that overhang or the handle still steals spine taps/drags. Zero when the spine is collapsed/hidden.
+    private static let streamSpineExpandedLeadingReserve: CGFloat =
         StreamingTheme.Metrics.spineWidth
         + PeanutHandle.R * PeanutHandle.widthFactor * PeanutHandle.offEdgeFraction
+
+    /// Dynamic leading inset for the Stream wrap peanut handle — non-zero ONLY while the timeline spine overlay
+    /// is expanded wide; collapsed sliver and hidden states keep the handle on the true left edge.
+    private var streamWrapHandleLeadingInset: CGFloat {
+        guard streamHolder.model.timelineSpineVisibleForRingNav,
+              streamHolder.model.timelineSpineExpandedForRingNav else { return 0 }
+        return Self.streamSpineExpandedLeadingReserve
+    }
 
     var body: some View {
         // CONFIRMED (build 946): the bare ViewfinderView body full-bleeds. The ring is restored via a SIMPLE
@@ -477,7 +490,7 @@ struct RingNavShell: View {
                              identifier: "ring-handle-stream-to-lighttable") { wrap(to: .lightTable) },
                 alignment: .leading,
                 visible: surface == .stream,
-                edgeInset: Self.streamSpineLeadingReserve
+                edgeInset: streamWrapHandleLeadingInset
             )
 
             handleOnly(
