@@ -243,7 +243,7 @@
         {
           "label": "C",
           "featureBranch": "feat/click-hub-redsign",
-          "pr": null,
+          "pr": 575,
           "intoInteg": "In progress",
           "notes": "Locked spec workshop 2026-07-02 — see Click Hub redesign doc on branch",
           "tests": [
@@ -319,34 +319,35 @@
           "label": "D",
           "featureBranch": "feat/light-table-streams-design-update",
           "pr": 574,
-          "intoInteg": "Merged",
+          "intoInteg": "Open",
           "notes": "Light Table bottom publish band — separate from Stream tab timeline spine. Streams pad, publish rack, Live chip, empty-table destinations, tabs-only ring nav (D7). PR #574.",
           "tests": [
             {
               "id": "D1",
               "text": "Streams pad header pinned; copy readable; matches design spec",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "D2",
               "text": "Matrix animation half present when idle; 50/50 split below header",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "D3",
               "text": "Click-polls half: row-major wrap, vertical scroll only; chips match streaming destinations",
-              "status": "Fail",
-              "notes": "Build 1148 (integ @ daa22f94): D3 chip-wrap fix merged (PR #576, 0925a10e). Retest priority — row-major wrap, full names, no ellipsis dots."
+              "status": "Pass",
+              "notes": "Pass on build 1148 after wrap fix"
             },
             {
               "id": "D4",
               "text": "Publish band rack layout — typography, spacing, chip styling match design spec",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "D5",
-              "text": "Live chip replaces arm toggle; destination select + publish flow intact",
-              "status": "Pending"
+              "text": "Live chip compact toggle — no verbose off-state copy",
+              "status": "Fail",
+              "notes": "Build 1148: off state showed \"Tap to go live\" — too wide, forced chip wrap. Fix: compact Live capsule (same footprint on/off; muted outline off, filled on)."
             },
             {
               "id": "D6",
@@ -364,13 +365,12 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "On phone",
-          "mergedAtSha": "0da4f4b4"
+          "onDeviceBuild": "Not merged"
         },
         {
           "label": "E",
           "featureBranch": "feat/stream-spine-interactions",
-          "pr": null,
+          "pr": 577,
           "intoInteg": "In progress",
           "notes": "Stream tab left timeline spine — thin/wide modes, edge tap expand, scroll reveal, tap-to-jump, handle drag (regression fix). Split from row D 2026-07-02.",
           "tests": [
@@ -402,6 +402,26 @@
             {
               "id": "E6",
               "text": "Portrait + landscape; spine gestures do not conflict with peanut wrap handle",
+              "status": "Pending"
+            },
+            {
+              "id": "E7",
+              "text": "Grid — heart HUD top-trailing on photo; 1-up peek/Focus heart right edge centred",
+              "status": "Pending"
+            },
+            {
+              "id": "E8",
+              "text": "1-up peek/Focus — hide icon left edge centred; photo leaves timeline (not deleted)",
+              "status": "Pending"
+            },
+            {
+              "id": "E9",
+              "text": "Floating toolbar show-hidden toggle — hidden photos reappear dimmed; unhide from grid",
+              "status": "Pending"
+            },
+            {
+              "id": "E10",
+              "text": "Spine + handles OFF in peek, Focus, and 1-up feed floor; ON in multi-photo grid only",
               "status": "Pending"
             }
           ],
