@@ -8,15 +8,15 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "a3ce2c70",
-      "stagingBase": "3644fc43",
-      "waveStatus": "On device test",
+      "tip": "b53401e1",
+      "stagingBase": "554a232d",
+      "waveStatus": "Merged to staging (rows A–D)",
       "deviceBuild": {
         "number": "1155",
         "integTip": "a3ce2c70",
         "installedAt": "2026-07-02"
       },
-      "tier2PR": null,
+      "tier2PR": 581,
       "backlog": [],
       "rows": [
         {
@@ -281,7 +281,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "On phone"
+          "onDeviceBuild": "Needs rebuild"
         }
       ]
     }
