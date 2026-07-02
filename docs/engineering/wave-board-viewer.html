@@ -91,6 +91,17 @@
       font-size: 12px;
       font-style: italic;
     }
+    ul.test-list {
+      margin: 0;
+      padding-left: 18px;
+    }
+    ul.test-list li {
+      margin: 4px 0;
+    }
+    ul.test-list .muted {
+      color: var(--muted);
+      font-size: 12px;
+    }
     code {
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       font-size: 12px;
@@ -149,54 +160,58 @@
           "featureBranch": "feat/light-table-layout-ratios",
           "pr": 572,
           "intoInteg": "Merged",
-          "test": "A1 — Light Table five-band layout portrait + landscape",
-          "status": "Pending",
-          "notes": ""
-        },
-        {
-          "label": "A",
-          "featureBranch": "feat/light-table-layout-ratios",
-          "pr": 572,
-          "intoInteg": "Merged",
-          "test": "A2 — Peanut handles full width on all surfaces",
-          "status": "Pending",
-          "notes": "F14"
-        },
-        {
-          "label": "A",
-          "featureBranch": "feat/light-table-layout-ratios",
-          "pr": 572,
-          "intoInteg": "Merged",
-          "test": "A3 — LT-3 publish picker; F6 Places Done",
-          "status": "Pending",
-          "notes": ""
-        },
-        {
-          "label": "B",
-          "featureBranch": "feat/light-table-streaming-destinations",
-          "pr": 573,
-          "intoInteg": "Merged",
-          "test": "B1 — Matrix rain on streaming Clicks rows",
-          "status": "Pending",
-          "notes": ""
+          "notes": "",
+          "tests": [
+            {
+              "id": "A1",
+              "text": "Light Table five-band layout portrait + landscape",
+              "status": "Pending"
+            },
+            {
+              "id": "A2",
+              "text": "Peanut handles full width on all surfaces",
+              "status": "Pending",
+              "notes": "F14"
+            },
+            {
+              "id": "A3",
+              "text": "LT-3 publish picker shows new Clicks; F6 Places Done",
+              "status": "Pending"
+            }
+          ]
         },
         {
           "label": "B",
           "featureBranch": "feat/light-table-streaming-destinations",
           "pr": 573,
           "intoInteg": "Merged",
-          "test": "B2 — Publish bands match streaming Clicks",
-          "status": "Pending",
-          "notes": ""
+          "notes": "",
+          "tests": [
+            {
+              "id": "B1",
+              "text": "Clicks list/hub: matrix rain on streaming-enabled rows",
+              "status": "Pending"
+            },
+            {
+              "id": "B2",
+              "text": "Light Table publish: destination bands match streaming Clicks",
+              "status": "Pending"
+            }
+          ]
         },
         {
           "label": "S",
           "featureBranch": null,
           "pr": null,
           "intoInteg": null,
-          "test": "S1 — Launches; no crash on Camera / Stream / Light Table",
-          "status": "Pending",
-          "notes": "smoke"
+          "notes": "smoke",
+          "tests": [
+            {
+              "id": "S1",
+              "text": "Launches; no crash on Camera / Stream / Light Table",
+              "status": "Pending"
+            }
+          ]
         }
       ]
     }
@@ -224,6 +239,43 @@
       return `<a href="https://github.com/carlheinmostert/myClick/pull/${n}">#${n}</a>`;
     }
 
+    function rollUpStatus(tests) {
+      if (!tests || !tests.length) return 'Pending';
+      const sts = tests.map(t => t.status || 'Pending');
+      if (sts.some(s => s === 'Fail')) return 'Fail';
+      if (sts.every(s => s === 'Pass')) return 'Pass';
+      if (sts.some(s => s === 'Blocked')) return 'Blocked';
+      if (sts.some(s => s === 'Deferred')) return 'Deferred';
+      return 'Pending';
+    }
+
+    function renderTests(tests) {
+      if (!tests || !tests.length) return '—';
+      const items = tests.map(t => {
+        const id = t.id ? `<strong>${esc(t.id)}</strong> — ` : '';
+        const note = t.notes ? ` <span class="muted">(${esc(t.notes)})</span>` : '';
+        const st = t.status || 'Pending';
+        return `<li>${id}${esc(t.text)}${note} · <span class="status-${esc(st)}">${esc(st)}</span></li>`;
+      }).join('');
+      return `<ul class="test-list">${items}</ul>`;
+    }
+
+    function normalizeRow(r) {
+      if (Array.isArray(r.tests)) return r;
+      if (r.test) {
+        return {
+          ...r,
+          tests: [{
+            id: '',
+            text: String(r.test),
+            status: r.status || 'Pending',
+            notes: r.notes || ''
+          }]
+        };
+      }
+      return { ...r, tests: [] };
+    }
+
     function renderWave(w) {
       const branch = w.integrationBranch || '';
       const metaParts = [
@@ -239,15 +291,16 @@
         ? w.backlog.map(b => `${esc(b.branch || '')}${b.pr ? ' #' + b.pr : ''}`).join(', ')
         : 'none';
 
-      let rows = (w.rows || []).map(r => {
+      let rows = (w.rows || []).map(raw => {
+        const r = normalizeRow(raw);
         const fb = r.featureBranch ? `<code>${esc(r.featureBranch)}</code>` : '<em>(whole stack)</em>';
-        const st = r.status || 'Pending';
+        const st = rollUpStatus(r.tests);
         return `<tr>
           <td>${esc(r.label)}</td>
           <td>${fb}</td>
           <td>${prLink(r.pr)}</td>
           <td>${esc(r.intoInteg || '—')}</td>
-          <td>${esc(r.test)}</td>
+          <td>${renderTests(r.tests)}</td>
           <td class="status-${esc(st)}">${esc(st)}</td>
           <td>${esc(r.notes)}</td>
         </tr>`;

@@ -25,7 +25,7 @@ Commits must include **both** JSON and the regenerated HTML (embedded snapshot).
 | --- | --- |
 | **Show / open the wave board** | Run `./scripts/open-wave-board.sh`; give URL http://127.0.0.1:8792/wave-board-viewer.html |
 | **Update the wave board** | Edit JSON → run build-wave-board.py → commit JSON + HTML |
-| **Wave board: integ/… — fail/pass** | Update JSON row → rebuild embed |
+| **Wave board: integ/… — fail/pass** | Update `tests[]` entry by id (e.g. `B2`) under the feature row → rebuild embed |
 
 Viewer tries **live JSON fetch** first; on failure uses **embedded snapshot** (no server required).
 

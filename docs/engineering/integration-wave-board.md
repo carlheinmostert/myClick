@@ -47,6 +47,8 @@ python3 scripts/build-wave-board.py
 | **Refresh wave board from GitHub** | Sync PR state into JSON + rebuild. |
 | **Open the wave board** | Run `./scripts/open-wave-board.sh`. |
 
-**Status values:** `Pending` · `Pass` · `Fail` · `Blocked` · `Deferred`
+**Status values:** `Pending` · `Pass` · `Fail` · `Blocked` · `Deferred` (per test in `tests[]`; row **Status** column is roll-up)
+
+Each **feature branch = one row**. Tests live in `tests[]` as a bullet list in the viewer. Feedback: *Wave board: B2 fail* updates `tests` where `id` is `B2`.
 
 Related: [Git and PR workflow (two tiers)](git-pr-integration-workflow.md)

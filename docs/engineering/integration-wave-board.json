@@ -20,54 +20,58 @@
           "featureBranch": "feat/light-table-layout-ratios",
           "pr": 572,
           "intoInteg": "Merged",
-          "test": "A1 — Light Table five-band layout portrait + landscape",
-          "status": "Pending",
-          "notes": ""
-        },
-        {
-          "label": "A",
-          "featureBranch": "feat/light-table-layout-ratios",
-          "pr": 572,
-          "intoInteg": "Merged",
-          "test": "A2 — Peanut handles full width on all surfaces",
-          "status": "Pending",
-          "notes": "F14"
-        },
-        {
-          "label": "A",
-          "featureBranch": "feat/light-table-layout-ratios",
-          "pr": 572,
-          "intoInteg": "Merged",
-          "test": "A3 — LT-3 publish picker; F6 Places Done",
-          "status": "Pending",
-          "notes": ""
-        },
-        {
-          "label": "B",
-          "featureBranch": "feat/light-table-streaming-destinations",
-          "pr": 573,
-          "intoInteg": "Merged",
-          "test": "B1 — Matrix rain on streaming Clicks rows",
-          "status": "Pending",
-          "notes": ""
+          "notes": "",
+          "tests": [
+            {
+              "id": "A1",
+              "text": "Light Table five-band layout portrait + landscape",
+              "status": "Pending"
+            },
+            {
+              "id": "A2",
+              "text": "Peanut handles full width on all surfaces",
+              "status": "Pending",
+              "notes": "F14"
+            },
+            {
+              "id": "A3",
+              "text": "LT-3 publish picker shows new Clicks; F6 Places Done",
+              "status": "Pending"
+            }
+          ]
         },
         {
           "label": "B",
           "featureBranch": "feat/light-table-streaming-destinations",
           "pr": 573,
           "intoInteg": "Merged",
-          "test": "B2 — Publish bands match streaming Clicks",
-          "status": "Pending",
-          "notes": ""
+          "notes": "",
+          "tests": [
+            {
+              "id": "B1",
+              "text": "Clicks list/hub: matrix rain on streaming-enabled rows",
+              "status": "Pending"
+            },
+            {
+              "id": "B2",
+              "text": "Light Table publish: destination bands match streaming Clicks",
+              "status": "Pending"
+            }
+          ]
         },
         {
           "label": "S",
           "featureBranch": null,
           "pr": null,
           "intoInteg": null,
-          "test": "S1 — Launches; no crash on Camera / Stream / Light Table",
-          "status": "Pending",
-          "notes": "smoke"
+          "notes": "smoke",
+          "tests": [
+            {
+              "id": "S1",
+              "text": "Launches; no crash on Camera / Stream / Light Table",
+              "status": "Pending"
+            }
+          ]
         }
       ]
     }
