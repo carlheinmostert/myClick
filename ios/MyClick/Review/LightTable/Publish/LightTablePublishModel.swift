@@ -256,30 +256,27 @@ final class LightTablePublishModel: ObservableObject {
         // ADR 0032's tombstone store (a left Click's name should still resolve for historical
         // context); this is the short-term honest handling — no silent fallback, no raw-id chip.
         let membershipIDs = Set(ClickNameCache.shared.rows.map(\.clickID))
-        // Phase-2 publish-failure fix: a Click with `streaming_enabled = false` is NOT a valid publish
-        // destination — the relay's `authorize_stream_upload` refuses it (403). Drop it here so a
-        // non-streaming Click never appears as an armable band in the first place (the band-filtering
-        // half of the fix; the error-mapping half lives in `describe(_:for:)`). Fail-closed: a Click
-        // absent from the cache (cold-start, not yet loaded) is treated as streaming-DISABLED so it
-        // never arms into a publish that would 403 — it repopulates as streaming once the cache loads.
-        let streamingIDs = Set(ClickNameCache.shared.rows.filter(\.streamingEnabled).map(\.clickID))
+        let streamingByClick = Dictionary(ClickNameCache.shared.rows.map { ($0.clickID, $0.streamingEnabled) },
+                                          uniquingKeysWith: { first, _ in first })
+        // LT-3 (build 1128): the publish picker lists every contributing Click on this photo (membership +
+        // family filter). A Click with `streaming_enabled = false` still APPEARS — the Hub already shows
+        // it "here" via geo placement, and hiding it made freshly-created Clicks vanish (server default
+        // streaming_enabled=false, migration 0052). Arming is blocked in `toggleArm` / `flickPublish`
+        // instead; the relay would 403 anyway (Phase-2 `describe(_:for:)` maps that honestly).
         let contributing = frame.contributingClickIDs
             .filter { !isFamilyClick($0) }
             .filter { membershipIDs.contains($0) }
-            .filter { streamingIDs.contains($0) }
         // #region agent log
-        // LT3-H3 + LT3-H4 + LT3-H5: log the picker's data sources at band-build time. H3: is the
-        // picker rebuilt from the CURRENT ClickNameCache.rows on every call (so a reload reaches
-        // it), or from a cached snapshot? H4: the divergence — frame.contributingClickIDs (FROZEN
-        // per ADR-0014, set at capture) vs ClickNameCache.rows (LIVE membership). A new Click can
-        // ONLY appear here if a NEW capture included it in contributingClickIDs. H5: if the new
-        // Click id is in neither source here, the band can't appear — confirms the picker reads
-        // sources that weren't refreshed.
-        F6LT3DebugLog.event("validBands.build", hypothesisId: "LT3-H3/LT3-H4/LT3-H5",
+        // LT3-H3 + LT3-H4 + LT3-H5 + LT3-H6: log the picker's data sources at band-build time. H6:
+        // how many frame-contributing bands are streaming-off (visible but not armable)? H4: a new
+        // Click only appears if a NEW capture included it in contributingClickIDs (ADR-0014 freeze).
+        let streamingOffBandCount = contributing.filter { streamingByClick[$0] != true }.count
+        F6LT3DebugLog.event("validBands.build", hypothesisId: "LT3-H3/LT3-H4/LT3-H5/LT3-H6",
                             clickID: F6LT3DebugLog.lastCreatedClickID,
                             payload: ["frameContributingCount": frame.contributingClickIDs.count,
                                       "membershipRowsCount": membershipIDs.count,
                                       "bandsAfterFilterCount": contributing.count,
+                                      "streamingOffBandCount": streamingOffBandCount,
                                       "newClickInFrameContributing": frame.contributingClickIDs.contains(F6LT3DebugLog.lastCreatedClickID ?? UUID()),
                                       "newClickInMembership": membershipIDs.contains(F6LT3DebugLog.lastCreatedClickID ?? UUID())])
         // #endregion
@@ -287,7 +284,8 @@ final class LightTablePublishModel: ObservableObject {
             LightTablePublishBand(id: id, name: clickName(id), isMyPhotos: false,
                                   armed: armedClicks.contains(id),
                                   hasFaces: coverage(of: frame, in: id) > 0,
-                                  pinned: pinnedClicks.contains(id))
+                                  pinned: pinnedClicks.contains(id),
+                                  streamingEnabled: streamingByClick[id] == true)
         }
         let clickBands = contributing.map(band)
         // PINNED group (stable): pinned contributing Clicks in contributing order, then Apple Photos (always
@@ -406,10 +404,18 @@ final class LightTablePublishModel: ObservableObject {
     }
 
     /// Toggle a band's STICKY armed state. Arming sticks across photos; disarming sticks until re-armed.
-    /// My Photos is armable the same way (its valid for any frame). Only valid bands toggle.
+    /// My Photos is armable the same way (its valid for any frame). Only valid bands toggle. A Click
+    /// band with streaming off is visible in the picker but NOT armable — the relay would 403.
     func toggleArm(_ id: UUID, for frame: LightTableFrame?) {
         let valid = Set(validBands(for: frame).map(\.id))
         guard valid.contains(id) else { return }
+        if id != myPhotosID,
+           ClickNameCache.shared.rows.first(where: { $0.clickID == id })?.streamingEnabled != true {
+            rejectionPulse &+= 1
+            flash("Turn on streaming for this Click first")
+            Haptics.cutTear()
+            return
+        }
         if armedClicks.contains(id) { armedClicks.remove(id) } else { armedClicks.insert(id) }
     }
 
@@ -454,7 +460,11 @@ final class LightTablePublishModel: ObservableObject {
         // frozen onto the teleport so the DRAIN survives the OPTIMISTIC removal of the frame from the strip.
         // The valid targets for THIS photo, in band order. NEVER recompute arming here — just intersect the
         // sticky armed set with what this photo can actually receive (the INV-1 flick-time-wipe fix).
-        let validClickTargets: [UUID] = frame.contributingClickIDs.filter { armedClicks.contains($0) }
+        // Streaming-off Clicks are visible in the picker but never publish targets (relay 403).
+        let streamingIDs = Set(ClickNameCache.shared.rows.filter(\.streamingEnabled).map(\.clickID))
+        let validClickTargets: [UUID] = frame.contributingClickIDs.filter {
+            armedClicks.contains($0) && streamingIDs.contains($0)
+        }
         let savesToPhotos = armedClicks.contains(myPhotosID)
 
         guard !validClickTargets.isEmpty || savesToPhotos else {
@@ -896,6 +906,8 @@ struct LightTablePublishBand: Identifiable, Equatable {
     /// ADR-0028: pinned holds the stream's position in the selection (orthogonal to `armed`). Apple Photos is
     /// always pinned. Defaulted false so existing constructors / tests that don't pass it compile unchanged.
     var pinned: Bool = false
+    /// False when this Click's streaming is off — the band is visible but not armable (LT-3).
+    var streamingEnabled: Bool = true
 }
 
 // MARK: - LightTableFlowingGlyph — a published copy drifting across its band as it UPLOADS (the flowing river)
