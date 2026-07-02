@@ -211,6 +211,13 @@ struct RingNavShell: View {
     /// Width of the live edge strip recognising the cross-drag (Camera + Stream only). Matches CameraStreamShell.
     static let edgeStripWidth: CGFloat = 32
 
+    /// Leading-edge inset for the Stream wrap handle so the timeline spine column (expanded width + edge-reveal)
+    /// stays gesture-free. The tab sits `offEdgeFraction` of its width off-screen, so reserve spine width PLUS
+    /// that overhang or the handle still steals spine taps/drags.
+    private static let streamSpineLeadingReserve: CGFloat =
+        StreamingTheme.Metrics.spineWidth
+        + PeanutHandle.R * PeanutHandle.widthFactor * PeanutHandle.offEdgeFraction
+
     var body: some View {
         // CONFIRMED (build 946): the bare ViewfinderView body full-bleeds. The ring is restored via a SIMPLE
         // `.overlay` — NO GeometryReader and NO `.ignoresSafeArea()` on the overlay container. That exact pair
@@ -469,7 +476,8 @@ struct RingNavShell: View {
                              label: "Wrap to the Light Table",
                              identifier: "ring-handle-stream-to-lighttable") { wrap(to: .lightTable) },
                 alignment: .leading,
-                visible: surface == .stream
+                visible: surface == .stream,
+                edgeInset: Self.streamSpineLeadingReserve
             )
 
             handleOnly(
@@ -504,11 +512,15 @@ struct RingNavShell: View {
                               handle: PeanutHandle,
                               alignment: Alignment,
                               visible: Bool,
-                              commit: @escaping (_ shouldCross: Bool) -> Void) -> some View {
+                              commit: @escaping (_ shouldCross: Bool) -> Void,
+                              edgeInset: CGFloat = 0) -> some View {
         // #F14b: mount the handle as a ZStack SIBLING of the 32pt drag strip — not as an `.overlay` on the strip.
         // An overlay inherits the strip's 32pt layout proposal; on device that still squeezed the tab chrome even
         // after PeanutHandle's outer `.frame(width: shapeWidth)` fix. The drag zone stays 32pt; the handle gets
         // the full-screen proposal and holds its 60pt width.
+        //
+        // `edgeInset` pushes the handle inward from its pinned edge (Stream's leading wrap handle reserves the
+        // timeline spine column so peanut taps/drags don't steal spine gestures).
         ZStack(alignment: alignment) {
             Color.clear
                 .frame(width: Self.edgeStripWidth)
@@ -517,6 +529,8 @@ struct RingNavShell: View {
                 .crossDragStrip(edge: edge.crossEdge, translation: $dragTranslation, commit: commit)
 
             handle
+                .padding(.leading, alignment == .leading ? edgeInset : 0)
+                .padding(.trailing, alignment == .trailing ? edgeInset : 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
         .opacity(visible ? 1 : 0)
@@ -528,8 +542,10 @@ struct RingNavShell: View {
     /// without re-implementing the pin/visible/hit-test plumbing). The peanut handle alone, NO cross-drag strip.
     /// Pinned to its screen edge via `alignment` and mounted/hit-testable only when its surface is in view.
     @ViewBuilder
-    private func handleOnly(_ handle: PeanutHandle, alignment: Alignment, visible: Bool) -> some View {
+    private func handleOnly(_ handle: PeanutHandle, alignment: Alignment, visible: Bool, edgeInset: CGFloat = 0) -> some View {
         handle
+            .padding(.leading, alignment == .leading ? edgeInset : 0)
+            .padding(.trailing, alignment == .trailing ? edgeInset : 0)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
             .opacity(visible ? 1 : 0)
             .allowsHitTesting(visible)

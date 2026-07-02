@@ -157,13 +157,13 @@ struct StreamView: View {
     //   - COLLAPSED SLIVER (default): a slim ~`sliverWidth` strip showing a faint COMPRESSED heatmap + a
     //     position tick. Photos stay full-width; the sliver barely occludes.
     //   - EXPANDED full ~spineWidth spine: the grabbable thumb, full-size heatmap, day ticks, tap-to-jump track.
-    // It EXPANDS on scroll / a left-edge touch (and briefly on Stream open for discoverability), then COLLAPSES
-    // back to the sliver after `idleHideDelay` idle. The width + opacity animate between the two. Throughout,
+    // It EXPANDS on scroll / a left-edge touch, then COLLAPSES back to the sliver after `idleHideDelay` idle.
+    // The width + opacity animate between the two. Throughout,
     // the scrub-to-scroll, the feed→thumb auto-track, the heatmap, and the dev double-tap reset stay reachable
     // when expanded.
 
     /// Whether the spine is EXPANDED (full spine) vs the collapsed sliver. Default false ⇒ the always-visible
-    /// sliver. Expanded by a scroll, a left-edge touch, or the open pulse; collapsed back after `idleHideDelay`.
+    /// sliver. Expanded by a scroll or a left-edge touch; collapsed back after `idleHideDelay`.
     @State private var spineExpanded = false
 
     /// The current idle-collapse work item. Cancelled + replaced on every reveal signal so the countdown
@@ -185,10 +185,6 @@ struct StreamView: View {
     /// is the collapsed sliver. Deliberately narrow so it never blocks the photos' normal vertical scroll or
     /// taps. Covers the sliver, so a tap on the sliver expands it (reveal-then-jump — Item 6).
     private static let edgeRevealWidth: CGFloat = 18
-    /// How long the spine stays expanded after the Stream first opens (the discoverability pulse) before it
-    /// collapses back to the sliver.
-    private static let showOnOpenDuration: TimeInterval = 1.5
-
     /// The feed `content`'s horizontal padding (each side). Centralised because TWO things depend on it: the
     /// rendered grid width inside `ClusterBlock`, and the deterministic per-block height the LazyVStack reserves
     /// (Item 2 clip fix) — they MUST use the same inset or the spine drifts from the blocks.
@@ -362,10 +358,6 @@ struct StreamView: View {
                 // The live backdrop animates only while the Stream is on-screen AND the app is active — same
                 // gating as ViewTime accrual, so the rain never runs off-screen or in the background.
                 backdropActive = scenePhase == .active
-                // DISCOVERABILITY (Item 4): pulse the spine open on Stream open, then auto-hide, so a first-time
-                // user sees it exists. ViewTime accrual is driven by the gates above + the feed's block reporters
-                // — wholly independent of whether the spine is shown — so this pulse never touches accrual.
-                showSpineOnOpen()
             }
             .onDisappear {
                 model.setStreamOnScreen(false)
@@ -907,21 +899,14 @@ struct StreamView: View {
     }
 
     /// Expand the spine (animated) and (re)arm the idle-collapse countdown. The single entry point for every
-    /// expand signal — a scroll tick, the open pulse, the edge tap/swipe, or a spine interaction — so the policy
-    /// lives in one place (the pure decision is `TimelineSpineGeometry.revealOnSignal()`).
+    /// expand signal — a scroll tick, the edge tap/swipe, or a spine interaction — so the policy lives in one
+    /// place (the pure decision is `TimelineSpineGeometry.revealOnSignal()`).
     private func expandSpine() {
         guard TimelineSpineGeometry.revealOnSignal() else { return }
         if !spineExpanded {
             withAnimation(.easeOut(duration: 0.22)) { spineExpanded = true }
         }
         scheduleHide(after: Self.idleHideDelay)
-    }
-
-    /// The discoverability pulse: expand the spine briefly on Stream open, then collapse back to the sliver, so
-    /// a first-time user sees it exists.
-    private func showSpineOnOpen() {
-        withAnimation(.easeOut(duration: 0.22)) { spineExpanded = true }
-        scheduleHide(after: Self.showOnOpenDuration)
     }
 
     /// (Re)arm the idle-collapse countdown: cancel any pending collapse and schedule a fresh one `delay` seconds
@@ -1120,7 +1105,7 @@ struct StreamView: View {
         // AUTO-HIDE REVEAL (Item 4) — the user is scrolling, so show the spine and (re)arm the idle countdown.
         // This is the EXISTING per-scroll signal the brief points at (`onScrollGeometryChange` / the fallback
         // preference), so the spine reveals on every real scroll. We reveal only when the offset genuinely moved
-        // (past the auto-track deadband) so a layout-only settle pass doesn't fight the open pulse. A thumb drag
+        // (past the auto-track deadband) so a layout-only settle pass doesn't spuriously reveal. A thumb drag
         // keeps it visible via the overlay's own `isDraggingThumb` onChange, so we don't double-reveal here. A
         // PAINT edge auto-scroll also moves the offset, but it must NOT reveal the spine — suppress it via
         // `isPaintScrolling` so a paint sweep never expands the spine through this scroll path either.
