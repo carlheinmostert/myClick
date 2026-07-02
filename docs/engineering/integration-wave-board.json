@@ -41,7 +41,8 @@
             {
               "id": "A3",
               "text": "LT-3 publish picker shows new Clicks; F6 Places Done",
-              "status": "Pending"
+              "status": "Fail",
+              "notes": "Build 1137. (1) Streaming OFF in hub → Light Table still shows streaming destination band disabled; expected hidden entirely. (2) Streaming ON in hub → band missing until app restart, then appears disabled; expected visible and enabled immediately without restart."
             }
           ],
           "onDeviceBuild": "On phone"
