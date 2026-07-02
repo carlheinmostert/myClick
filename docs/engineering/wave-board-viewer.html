@@ -181,8 +181,8 @@
       "stagingBase": "554a232d",
       "waveStatus": "Merged to staging (rows A–D)",
       "deviceBuild": {
-        "number": "1155",
-        "integTip": "a3ce2c70",
+        "number": "1148",
+        "integTip": "752a3553",
         "installedAt": "2026-07-02"
       },
       "tier2PR": 581,
@@ -245,72 +245,73 @@
           "featureBranch": "feat/click-hub-redsign",
           "pr": 575,
           "intoInteg": "In progress",
-          "notes": "Locked spec workshop 2026-07-02 — see Click Hub redesign doc on branch",
+          "notes": "Locked spec workshop 2026-07-02 — see Click Hub redesign doc on branch. Build 1148 from feat/click-hub-redsign @ 752a3553 (feature-branch install, not integ tip).",
           "tests": [
             {
               "id": "C1",
               "text": "My Family pinned at top — no section header, no eye toggle, tap opens roster",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C2",
               "text": "Everywhere section always visible; empty state shows impact copy when no everywhere Clicks recognizing",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C3",
               "text": "Place sections show triggering place label only; location-gated Clicks appear under correct place when on premises",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C4",
               "text": "Unavailable section — Clicks not at place OR eye-off; reason caption shown; family never in Unavailable",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C5",
               "text": "Waiting to join unchanged (dimmed, no controls)",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C6",
               "text": "Left rail — share top, eye bottom; family has no rail",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C7",
-              "text": "Share always visible; admin opens share sheet; non-admin shows toast (contact administrator)",
-              "status": "Pending"
+              "text": "Share always visible; any member can share invite (admin gates admission, not sharing)",
+              "status": "Fail",
+              "notes": "Build 1148: non-admin tap share → create_invite RPC fails (is_admin gate). NEW SPEC: any active member may mint invite; admin gates admission not sharing."
             },
             {
               "id": "C8",
               "text": "No Admin pill on rows",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C9",
               "text": "Meta line: N/M face icon · globe (everywhere) or pin (place-gated); no place name on row",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C10",
               "text": "Owed badge left of chevron; matrix rain on streaming rows",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C11",
               "text": "Section headers on frosted backdrop use dark panel grey (readable, not white/washed out)",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C12",
               "text": "Hub list populates immediately from cache (no ~1s blank wait on open)",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C13",
               "text": "Hub open + scroll — device stays cool; backdrop updates at most ~1/sec (not every camera frame)",
-              "status": "Pending"
+              "status": "Pass"
             }
           ],
           "onDeviceBuild": "Not merged"
@@ -374,7 +375,7 @@
               "notes": "Build 1155: failure sheet tappable (Retry/Not now); publish to non-provenance streaming Click succeeds."
             }
           ],
-          "onDeviceBuild": "On phone",
+          "onDeviceBuild": "Unknown",
           "mergedAtSha": "a3ce2c70"
         },
         {
