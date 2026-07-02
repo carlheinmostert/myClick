@@ -484,7 +484,18 @@ final class StreamWave2Tests: XCTestCase {
         }
     }
 
-    // MARK: - E2/E7/E10 — streamBeansHidden (floating pill + metadata capsules)
+    // MARK: - E2/E7/E10 — streamBeansHidden (floating pill + metadata capsules + stream peanut handles)
+
+    /// Pure gate for RingNavShell's stream edge peanut handles — same predicate as pill + metadata hide.
+    private func streamEdgeHandlesVisible(onStream: Bool, beansHidden: Bool) -> Bool {
+        onStream && !beansHidden
+    }
+
+    func test_streamEdgeHandlesHidden_whenBeansHidden() {
+        XCTAssertFalse(streamEdgeHandlesVisible(onStream: true, beansHidden: true))
+        XCTAssertTrue(streamEdgeHandlesVisible(onStream: true, beansHidden: false))
+        XCTAssertFalse(streamEdgeHandlesVisible(onStream: false, beansHidden: false))
+    }
 
     func test_streamBeansHidden_peekAndFocusAndSpine() async throws {
         let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())

@@ -231,6 +231,14 @@ struct RingNavShell: View {
         return Self.streamSpineExpandedLeadingReserve
     }
 
+    /// Stream edge peanut handles (Light Table wrap + back-to-camera). Hidden while `streamBeansHidden` — the
+    /// same gate as the floating toolbar pill and per-photo metadata capsules (E2/E7/E10). Carl's "folder + 0"
+    /// / "camera + 0" on the left/right screen edges during spine-expanded grid were these handles, not pill
+    /// chips or `StreamGridCellMetadataBean`.
+    private var streamPeanutHandlesVisible: Bool {
+        surface == .stream && !streamHolder.model.streamBeansHidden
+    }
+
     var body: some View {
         // CONFIRMED (build 946): the bare ViewfinderView body full-bleeds. The ring is restored via a SIMPLE
         // `.overlay` — NO GeometryReader and NO `.ignoresSafeArea()` on the overlay container. That exact pair
@@ -481,7 +489,7 @@ struct RingNavShell: View {
                              label: "Back to the camera",
                              identifier: "ring-handle-stream-to-camera") { cross(to: .camera) },
                 alignment: .trailing,
-                visible: surface == .stream
+                visible: streamPeanutHandlesVisible
             )
             handleOnly(
                 PeanutHandle(edge: .leading, destination: .lightTable,
@@ -489,7 +497,7 @@ struct RingNavShell: View {
                              label: "Wrap to the Light Table",
                              identifier: "ring-handle-stream-to-lighttable") { wrap(to: .lightTable) },
                 alignment: .leading,
-                visible: surface == .stream,
+                visible: streamPeanutHandlesVisible,
                 edgeInset: streamWrapHandleLeadingInset
             )
 

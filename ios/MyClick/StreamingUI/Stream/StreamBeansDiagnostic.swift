@@ -16,7 +16,9 @@
 //         (no metadata subtree) when beans hidden — metadata never enters the hosting tree.
 //      b) BigPhotoRow.photoMetadataBean (legacy eager LazyVStack feed, flag OFF only) — reactive gate.
 //      c) No feed-level capsule row; capsules are per-cell only.
-//   3. RingNavShell — reads timelineSpine*ForRingNav for peanut handle inset ONLY; does NOT render beans.
+//   3. RingNavShell stream peanut handles (Light Table wrap + back-to-camera) — gated by `streamBeansHidden`
+//      (`streamPeanutHandlesVisible`). Carl's left "folder+0" / right "camera+0" during spine-expanded grid
+//      were these edge tabs, not FloatingToolPill or metadata capsules. Inset still reads timelineSpine*ForRingNav.
 //   4. StreamToolPillContent — presentational content INSIDE FloatingToolPill when card open; no independent mount.
 //   5. No duplicate pill instances found outside StreamView.pillOverlay.
 //
@@ -68,8 +70,8 @@ enum StreamBeansDiagnostic {
         let grid = useGrid ? "CV" : "Lazy"
         let warn = mismatch ? " DESYNC" : ""
         let overlays = hidden
-            ? "mounts: spine,heart (meta+pill OFF)"
-            : "mounts: meta,pill,spine,heart"
+            ? "mounts: spine,heart (meta+pill+peanut OFF)"
+            : "mounts: meta,pill,peanut,spine,heart"
         return """
         hidden=\(hidden ? 1 : 0) peek=\(modelPeek ? 1 : 0) focus=\(focus ? 1 : 0) \
         spine=\(spineVisible ? 1 : 0)/\(spineExpanded ? 1 : 0) locSpine=\(localSpineExpanded ? 1 : 0) \
@@ -107,7 +109,7 @@ struct StreamBeansDiagnosticBadge: View {
                 .font(.system(size: 8, weight: .medium, design: .monospaced))
                 .multilineTextAlignment(.trailing)
             if model.streamBeansHidden {
-                Text("expect pill+capsules GONE")
+                Text("expect pill+capsules+peanuts GONE")
                     .font(.system(size: 8, weight: .semibold))
                     .foregroundStyle(.yellow)
             }
