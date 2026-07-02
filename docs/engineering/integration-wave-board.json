@@ -12,8 +12,8 @@
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1181",
-        "integTip": "7f73a804",
+        "number": "1184",
+        "integTip": "454d1d30",
         "installedAt": "2026-07-02"
       },
       "tier2PR": null,
@@ -236,8 +236,8 @@
             {
               "id": "E2",
               "text": "Thin default; left-edge tap expands to wide mode; beans hidden while expanded",
-              "status": "Fail",
-              "notes": "retest pending #590 on device"
+              "status": "Pending",
+              "notes": "Build 1184 @ integ 454d1d30 (#590 merged): retest spine expand hidden=1 capsules gone."
             },
             {
               "id": "E3",
@@ -279,19 +279,19 @@
               "id": "E9",
               "text": "Floating toolbar show-hidden toggle — hidden photos reappear dimmed; unhide from grid",
               "status": "Pending",
-              "notes": "Build 1181: retest show-hidden toggle after #589 grid paint fix."
+              "notes": "Build 1184 @ integ 454d1d30 (#590 merged): retest spine expand hidden=1 capsules gone."
             },
             {
               "id": "E10",
               "text": "Spine + handles OFF in peek, Focus, and 1-up feed floor; ON in multi-photo grid only",
               "status": "Pending",
-              "notes": "Build 1181: retest spine/handles OFF in peek/Focus with beans hidden."
+              "notes": "Build 1184 @ integ 454d1d30 (#590 merged): retest spine expand hidden=1 capsules gone."
             }
           ],
           "onDeviceBuild": "Not merged",
           "deviceBuild": {
-            "number": "1181",
-            "integTip": "7f73a804",
+            "number": "1184",
+            "integTip": "454d1d30",
             "installedAt": "2026-07-02"
           }
         },
@@ -308,7 +308,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "Needs rebuild"
+          "onDeviceBuild": "On phone"
         }
       ]
     }
