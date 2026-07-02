@@ -25,12 +25,13 @@ Device-feedback build **1104** carried the overnight merge wave (A+B+C) plus the
 - **Build 1114** (`d4cccfc3`) — crash fix (tuples → `[[String:String]]` dicts + `isValidJSONObject` guard). F9b debug logs flowing. Confirmed F9b still failing on device — "F14BDCBC" raw-id chip on the first photo only; other photos resolve correctly. **Root cause H3 confirmed (behavioural + indirect log):** the photo's frozen `contributingClickIDs` (ADR-0014) includes a Click Carl has since left; `ClickNameCache` only loads current membership (`list_my_clicks`), so the id doesn't resolve → raw 8-char prefix fallback. Cache-side logs showed F14BDCBC absent from all 5-id `rowsFetched` payloads. Chip-path logs missing (instrumentation was on camera/ring-nav surfaces, not the Light Table chip path) — H3 accepted on behavioural + indirect evidence.
 - **Build 1115** (`063a6166`) — F9b **drop-the-band fix**: `LightTablePublishModel.validBands` now filters `frame.contributingClickIDs` to current-membership ids; a left Click's band simply doesn't render (fail-closed, no raw-id fallback). F9b instrumentation removed cleanly. 1972 tests pass. **Carl device-verified: F9b PASS, F15 PASS.** F6 FAIL, LT-3 FAIL, F10 almost (label needs hyphen).
 - **Build 1116** — publish-failure debug instrumentation (separate worktree `debug/school-click-publish-failure`, off the F9b fix tip). **Publish failure RESOLVED via data fix (streaming enabled on the Click) — see #11.** Instrumentation can be cleaned up later. **Note: 1116 does NOT carry the F9b drop-the-band fix or the red-icon popup** — branched before those landed.
+- **Build 1128** (branch tip `3d6c2034` on `feat/light-table-layout-ratios`) — Combined device build: all wave items + F6/LT-3 fixes + F10 + LT-2b row-major + Phase 2 publish fixes + red-icon popup + F11b + F14. Merge commit `3d6c2034` merged `debug/f6-lt3-createflow` (F6 Done+auto-focus + LT-3 live union). 1972/1972 sim tests pass. Installed to iPhone CHM (iPhone 17 Pro), bundle `camera.myclick.ios.dev`, Debug/staging Supabase. F6/LT-3 instrumentation KEPT for post-fix device verification. **Awaiting Carl morning device verify** for F6 + LT-3.
 
 ### Branches / worktrees in play
 
 | Branch | Worktree | Tip | Contents |
 |---|---|---|---|
-| `feat/light-table-layout-ratios` | `lt-layout-code` | `063a6166` | The main wave branch — LT-2 + F9/F9b/F6/LT-3/F10/F15 + F9b drop-the-band. Build 1115. |
+| `feat/light-table-layout-ratios` | `lt-layout-code` | `3d6c2034` | Overnight integration complete — all wave items + F6/LT-3 fixes + F10 + LT-2b + Phase 2 publish + red-icon + F11b + F14. Build 1128 on device. |
 | `feat/track5-f11b` | `myclick-track5-f11b` | `ff7ea8c6` | F11b animated matrix glyph. Not yet merged to layout branch. |
 | `feat/track6-f14` | `myclick-track6-f14` | `e94778c5` | F14 peanut handles all surfaces. Not yet merged. |
 | `feat/red-icon-error-popup` | `myclick-feat-red-icon-popup` | `4947623d` | Red-icon tap → error popup (off `063a6166`). Merge to layout branch dispatched. |
@@ -45,7 +46,7 @@ Device-feedback build **1104** carried the overnight merge wave (A+B+C) plus the
 | **C** | Landscape camera Model B | Shutter anchored to physical bottom; preview upright both landscapes | 1104 | **Pass** — Carl 2026-07-01 |
 | **F1** | Full-screen Heart safe-area | Heart clears Dynamic Island inset | merged PR #556 | **Pass** — Carl re-confirmed 2026-07-01 |
 | **F5** | Publish dead gap (old lift) | **Superseded** by five-band layout spec | 1104 | Superseded — see LT-1 |
-| **F6** | Create/enrol Done-to-root + auto-focus | Done should pop hub to root; create/enrol name auto-focuses | 1115 | **FAIL on device (2026-07-01 evening)** — auto-focus still not landing (#4 fail); **Done button is nowhere to be seen** (#5 fail). The fix (`7f6eac9c`: clear `showCreate` in env closures + bounded retry focus loop) did not resolve it on device. **Root cause confirmed by runtime logs this session:** Done button `isAvailable:false` + auto-focus `focusedAfterRaise:false`. **Fix not yet dispatched.** Sim passed (75 tests) but the create flow needs a signed-in account, so sim coverage was incomplete. |
+| **F6** | Create/enrol Done-to-root + auto-focus | Done should pop hub to root; create/enrol name auto-focuses | 1128 | **On build 1128 — awaiting device verify** (fixes landed: env popToFlowRoot on destinations + UIKit focus fallback). Prior fail on 1115: Done button `isAvailable:false` + auto-focus `focusedAfterRaise:false`. |
 | **F7** | Auto-track debug HUD | Removed from Stream | 1104 | **Pass** — Carl 2026-07-01 |
 | **F8** | Frosted-backdrop text global grey | No chip, `.secondary` text | 1104 | **Pass** — Carl 2026-07-01 |
 | **F9** | Hub blank names | Equatable + decrypt timing; no hub retry on cold-start | 1112 | **Pass — Carl device-verified 2026-07-01**. Shared `ClickNameCache` resolver; reloads on `refreshRoster()` (cold-start self-heal) + Click create/rename. |
@@ -64,7 +65,7 @@ Device-feedback build **1104** carried the overnight merge wave (A+B+C) plus the
 | **LT-1** | Five-band layout 7/2/51/2/38 | B1=b1 closes dead gap; Streams UI ~38% | 1104 | **Pass** — Carl compared to mockup |
 | **LT-2** | Streams UI 50/50 + click polls grid | Equal animation/polls halves; up to 3 rows/column | 1104+fix | **Pass + committed** `1a41f6c1` |
 | **LT-2b** | Click polls wrap (4+ destinations) | Left-to-right, then wrap to new lines | — | **Spec decided 2026-07-01: row-major wrap** (left-to-right, then wrap to new lines) — supersedes the column-major build in LT-2. Still **blocked on LT-3** (can't verify on device until LT-3 fix lands). ALSO requires capturing NEW photos after the Clicks exist (ADR-0014 frozen provenance). |
-| **LT-3** | New Clicks missing from Light Table Streaming Clicks picker | New Clicks appear in Hub but not in Light Table Streaming section; restart doesn't help | 1115 | **FAIL on device (2026-07-01 evening)** — the part-1 fix (`7f6eac9c`: `CreateClickView(onCreated:)` calls `refreshRoster()` then `reload()`) did NOT work on device; new Clicks still don't appear in the picker without restart. **Root cause confirmed by runtime logs this session:** `refreshRoster.unionResult` excludes the new Click + `onCreated` fires twice. **Fix not yet dispatched.** Part 2 (frozen provenance / ADR-0014) remains by-design. [#558](https://github.com/carlheinmostert/myClick/issues/558) |
+| **LT-3** | New Clicks missing from Light Table Streaming Clicks picker | New Clicks appear in Hub but not in Light Table Streaming section; restart doesn't help | 1128 | **On build 1128 — awaiting device verify** (fix landed: `decryptedOKClickIDs` union + onCreated double-fire stopped). Prior fail on 1115: `refreshRoster.unionResult` excluded the new Click + `onCreated` fired twice. Part 2 (frozen provenance / ADR-0014) remains by-design. [#558](https://github.com/carlheinmostert/myClick/issues/558) |
 | **W9** | Photographer request/approve | Needs second account | — | **Blocked** — multi-device, Carl later |
 
 Feedback-wave items passed with no action (prior session): W4, W5, W7, W8, W11, W12, W13, W20.
@@ -120,14 +121,12 @@ Feedback-wave items passed with no action (prior session): W4, W5, W7, W8, W11, 
 
 ## Branch + next steps
 
-- **Main wave branch:** `feat/light-table-layout-ratios` (`lt-layout-code` worktree, tip `063a6166`, build 1115). Carries LT-2 + F9/F9b(drop-the-band)/F6/F10/F15 + LT-3 part-1. **F6 and LT-3 fixes FAILED on device — root causes logged this session; fixes pending dispatch next session.**
-- **Unmerged feature branches (awaiting merge to layout branch + device build):** `feat/track5-f11b` (`ff7ea8c6`), `feat/track6-f14` (`e94778c5`), `feat/red-icon-error-popup` (`4947623d`, merge dispatched).
+- **Main wave branch:** `feat/light-table-layout-ratios` (`lt-layout-code` worktree, tip `3d6c2034`, build 1128 on Carl's iPhone). Overnight integration complete — combined device build carries all wave items + F6/LT-3 fixes + F10 + LT-2b row-major + Phase 2 publish fixes + red-icon popup + F11b + F14. F6/LT-3 instrumentation kept for post-fix verification.
+- **Debug branch (merged):** `debug/f6-lt3-createflow` merged into layout branch at `3d6c2034` (F6 Done+auto-focus + LT-3 live union). Instrumentation kept on build 1128.
 - **Debug branch (resolved):** `debug/school-click-publish-failure` (build 1116, instrumented). **Publish failure RESOLVED via data fix (streaming enabled on the Click).** Instrumentation can be cleaned up later — no longer the active investigation.
 - **Unmerged doc/config branches:** `docs/adr-click-store` (`ce6cd1cf`, ADR 0032 Accepted 2026-07-01, off `main`); `fix/cfbundleversion-tracks-current-project-version` (`b564390c`, off `staging`).
 - **Next session priorities:**
-  1. F6 fix — dispatch the fix for Done button `isAvailable:false` + auto-focus `focusedAfterRaise:false` (root cause logged).
-  2. LT-3 fix — dispatch the fix for `refreshRoster.unionResult` excluding the new Click + `onCreated` firing twice (root cause logged).
-  3. F10 label one-line fix ("Opt in" → "Opt-in").
-  4. Merge F11b + F14 + red-icon popup + LT-2b row-major + Phase 2 publish-failure fixes (403 error mapping + band filtering) → combined device build.
-  5. Implement the eager Click store (ADR 0032, Accepted) on its own branch off `staging` — replaces `ClickNameCache` + per-surface loaders; benchmark the 200-Click A14 cold-start decrypt cost (§2.4) before ship.
+  1. Carl morning F6 + LT-3 device verify with logs (`debug-f6lt3.log`, ingest on :7334).
+  2. Device verify remaining build-1128 items: F10 label, F11b, F14, LT-2b row-major, red-icon popup, Phase 2 publish fixes.
+  3. Implement the eager Click store (ADR 0032, Accepted) on its own branch off `staging` — replaces `ClickNameCache` + per-surface loaders; benchmark the 200-Click A14 cold-start decrypt cost (§2.4) before ship.
 - **Spec home:** [docs/light-table-layout-spec.md](../light-table-layout-spec.md) + [mockup](../mockups/light-table-layout-spec.html).
