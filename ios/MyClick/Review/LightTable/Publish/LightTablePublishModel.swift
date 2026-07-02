@@ -65,8 +65,9 @@ final class LightTablePublishModel: ObservableObject {
     /// `familyClickIDs`), so it stays correct without a relaunch.
     private let isFamilyClick: (UUID) -> Bool
     /// Active non-family Clicks with `streaming_enabled == true` from `list_my_clicks()`, in server list
-    /// order. Destination bands are drawn from this list — not from `frame.contributingClickIDs`.
-    private let streamingClickIDs: [UUID]
+    /// order. Destination bands are drawn from this list — not from `frame.contributingClickIDs`. Live-updated
+    /// when the hub toggles streaming or `refreshRoster()` lands (build 1137 fix — was frozen at configure).
+    @Published private(set) var streamingClickIDs: [UUID]
     /// The My Photos save — the leak boundary. The host wires this to `session.develop(using:)` (or the
     /// per-frame saver), so the My Photos band inherits the table's existing irreversible-write gate; the
     /// model never writes to Apple Photos directly. Returns true on a successful save.
@@ -249,16 +250,15 @@ final class LightTablePublishModel: ObservableObject {
     /// colour + publish target follow arm + faces (INV-2).
     func validBands(for frame: LightTableFrame?) -> [LightTablePublishBand] {
         guard let frame else { return [myPhotosBand] }
-        let streamingByClick = Dictionary(ClickNameCache.shared.rows.map { ($0.clickID, $0.streamingEnabled) },
-                                          uniquingKeysWith: { first, _ in first })
-        // Preserve `streamingClickIDs` order as the stable tiebreak within each group.
+        // Only streaming-on destinations appear — the roster snapshot already filters `streaming_enabled`.
+        // Non-streaming Clicks are hidden entirely (not shown disabled).
         let destinations = streamingClickIDs.filter { !isFamilyClick($0) }
         func band(_ id: UUID) -> LightTablePublishBand {
             LightTablePublishBand(id: id, name: clickName(id), isMyPhotos: false,
                                   armed: armedClicks.contains(id),
                                   hasFaces: coverage(of: frame, in: id) > 0,
                                   pinned: pinnedClicks.contains(id),
-                                  streamingEnabled: streamingByClick[id] == true)
+                                  streamingEnabled: true)
         }
         let clickBands = destinations.map(band)
         // PINNED group (stable): pinned streaming Clicks in list order, then Apple Photos (always pinned).
@@ -355,8 +355,13 @@ final class LightTablePublishModel: ObservableObject {
     /// Each Click writes into the cache as its read lands (an empty map on a failed/empty read — fail-closed,
     /// so that Click's bands read zero coverage until a successful read replaces it).
     private func refreshDistribute(for frame: LightTableFrame?) {
-        distributeRefreshTask?.cancel()
         guard frame != nil else { return }
+        refreshDistributeForStreamingDestinations()
+    }
+
+    private func refreshDistributeForStreamingDestinations() {
+        distributeRefreshTask?.cancel()
+        guard currentFrameID != nil else { return }
         let clicks = streamingClickIDs.filter { !isFamilyClick($0) }
         guard !clicks.isEmpty else { return }
         distributeRefreshTask = Task { [weak self] in
@@ -370,19 +375,23 @@ final class LightTablePublishModel: ObservableObject {
     }
 
     /// Toggle a band's STICKY armed state. Arming sticks across photos; disarming sticks until re-armed.
-    /// My Photos is armable the same way (its valid for any frame). Only valid bands toggle. A Click
-    /// band with streaming off is visible in the picker but NOT armable — the relay would 403.
+    /// My Photos is armable the same way (its valid for any frame). Only valid bands toggle.
     func toggleArm(_ id: UUID, for frame: LightTableFrame?) {
         let valid = Set(validBands(for: frame).map(\.id))
         guard valid.contains(id) else { return }
-        if id != myPhotosID,
-           ClickNameCache.shared.rows.first(where: { $0.clickID == id })?.streamingEnabled != true {
-            rejectionPulse &+= 1
-            flash("Turn on streaming for this Click first")
-            Haptics.cutTear()
-            return
-        }
         if armedClicks.contains(id) { armedClicks.remove(id) } else { armedClicks.insert(id) }
+    }
+
+    /// Live-update streaming destination bands when the hub toggles streaming or `refreshRoster()` lands.
+    /// Prunes sticky arm/pin state for Clicks that dropped off; refreshes distribute reads for survivors.
+    func updateStreamingDestinations(_ ids: [UUID]) {
+        guard ids != streamingClickIDs else { return }
+        streamingClickIDs = ids
+        let allowed = Set(ids)
+        armedClicks = armedClicks.filter { $0 == myPhotosID || allowed.contains($0) }
+        pinnedClicks = pinnedClicks.filter { $0 == myPhotosID || allowed.contains($0) }
+        if pinnedClicks.isEmpty { pinnedClicks = [myPhotosID] }
+        refreshDistributeForStreamingDestinations()
     }
 
     func isArmed(_ id: UUID) -> Bool { armedClicks.contains(id) }

@@ -109,6 +109,10 @@ struct LightTableView: View {
     /// still renders structurally; the live host (`ViewfinderView`) passes the real relay so a flick publishes
     /// for real. The My Photos band routes through the table's existing leak-boundary save regardless.
     var publishContext: PublishContext? = nil
+    /// Live streaming-on destination Click ids from `ViewfinderModel.streamingClickIDs`. The host threads this
+    /// separately from `publishContext` so toggling streaming in the hub updates the rack without rebuilding the
+    /// publish model. Defaults empty for previews / rigs.
+    var streamingClickIDs: [UUID] = []
     /// THE DEVICE-TRUE SAFE-AREA INSETS, captured by the host (`ViewfinderView`) at the viewfinder ROOT where they
     /// are still real (issue #153 items 12 + 14). The table is presented as a safe-area-respecting `.overlay`, so
     /// this view's OWN body GeometryReader reports `safeAreaInsets == .zero` ON DEVICE (the parent already consumed
@@ -1305,6 +1309,9 @@ struct LightTableView: View {
             // §13 Publish — keep the band rack's armed photo synced to the centred negative as the user pages.
             // Re-pre-arms from THIS photo's own coverage; the armed set is per-photo and never inherited.
             .onChange(of: session.currentIndex) { _, _ in publishHost.model?.setCurrentFrame(current) }
+            .onChange(of: streamingClickIDs) { _, ids in
+                publishHost.syncStreamingDestinations(ids)
+            }
             // Re-measure on a size change (rotation / split view) so the beam stays placed correctly.
             .onChange(of: geo.size) { _, size in
                 screenHeight = size.height

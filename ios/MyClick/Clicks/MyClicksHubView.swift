@@ -158,7 +158,7 @@ struct MyClicksHubView: View {
         // type-checker (an inline `Task { await … ; await … }` inside a switch case + a trailing
         // `.popToFlowRootAction` blew the "unable to type-check in reasonable time" budget).
         let rosterOnChange: () -> Void = { Task { await model.refreshRoster(); await reload() } }
-        let clickDetailOnChange: () -> Void = { Task { await reload() } }
+        let clickDetailOnChange: () -> Void = { Task { await model.refreshRoster(); await reload() } }
         let createDetailOnChange: () -> Void = { Task { await model.refreshRoster(); await reload() } }
         // The create-flow's onCreated (LT3-H1 instrumentation + refresh). Hoisted as a local so the
         // `CreateClickView(...)` call site stays a simple labeled-argument list (the inline closure with
