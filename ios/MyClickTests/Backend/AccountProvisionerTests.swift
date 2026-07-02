@@ -61,6 +61,7 @@ final class AccountProvisionerTests: XCTestCase {
         /// distributed to self, the provisioner seals the creator's own name under the group key and
         /// calls `set_member_name`. Recorded so a test can assert it was attempted.
         private(set) var memberNameCalls: [(clickID: UUID, nameCiphertextBase64: String)] = []
+        private(set) var streamingEnabledCalls: [(clickID: UUID, enabled: Bool)] = []
 
         @discardableResult
         func createClick(nameCiphertextBase64: String, category: ClickCategory) async throws -> UUID {
@@ -72,6 +73,10 @@ final class AccountProvisionerTests: XCTestCase {
 
         func setMemberName(clickID: UUID, nameCiphertextBase64: String) async throws {
             memberNameCalls.append((clickID, nameCiphertextBase64))
+        }
+
+        func setStreamingEnabled(clickID: UUID, enabled: Bool) async throws {
+            streamingEnabledCalls.append((clickID, enabled))
         }
     }
 
@@ -445,6 +450,12 @@ final class AccountProvisionerTests: XCTestCase {
         XCTAssertEqual(dist.memberWraps.count, 1)
         XCTAssertEqual(dist.memberWraps.first?.accountID, accountID)
         XCTAssertFalse(try XCTUnwrap(dist.memberWraps.first?.wrappedGroupKeyBase64).isEmpty)
+
+        // LT-3: a non-family Click auto-enables streaming for the creator so it is a valid publish
+        // destination immediately (server default streaming_enabled=false).
+        XCTAssertEqual(clickApi.streamingEnabledCalls.count, 1)
+        XCTAssertEqual(clickApi.streamingEnabledCalls.first?.clickID, clickApi.returnedClickID)
+        XCTAssertEqual(clickApi.streamingEnabledCalls.first?.enabled, true)
 
         // It deliberately does NOT stamp the active Click — creating a non-family Click must not
         // move the camera's recognition roster (CreateClickView's "recognition context untouched").

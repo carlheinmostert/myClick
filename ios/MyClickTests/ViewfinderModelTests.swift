@@ -4,9 +4,10 @@ import SwiftUI
 import RecognitionKit
 @testable import MyClick
 
-/// Covers `ViewfinderModel`'s own load-bearing wiring: the device-orientation -> glyph-angle contract
-/// and the roster snapshot under its lock (including rapid successive refreshes — the lock must keep
-/// the published snapshot internally consistent, never a torn old/new mix).
+/// Covers `ViewfinderModel`'s own load-bearing wiring: the orientation -> physical-orientation contract
+/// (Model B refactor: the UI auto-rotates, so this single signal feeds ONLY the shutter anchor + camera
+/// buffer, not any glyph counter-rotation) and the roster snapshot under its lock (including rapid
+/// successive refreshes — the lock must keep the published snapshot internally consistent).
 ///
 /// The temporal stabilization MATH (One-Euro convergence, stale-after-pause aging, identity tracking)
 /// is owned by `FaceStabilizer` and is exhaustively covered in `FaceStabilizerTests` against the exact
@@ -22,24 +23,45 @@ final class ViewfinderModelTests: XCTestCase {
         return RosterStore(fileURL: url)
     }
 
-    // MARK: - Device orientation -> glyph counter-rotation (pure static contract)
+    // MARK: - Device orientation -> physical-orientation enum (pure static contract, early-launch fallback)
 
-    func test_glyphAngle_portraitIsZero() {
-        XCTAssertEqual(ViewfinderModel.glyphAngle(for: .portrait), .degrees(0))
+    func test_physicalOrientation_device_portraitMapsToPortrait() {
+        XCTAssertEqual(ViewfinderModel.physicalOrientation(for: .portrait), .portrait)
     }
 
-    func test_glyphAngle_landscapeLeftAndRightAreOppositeQuarterTurns() {
-        XCTAssertEqual(ViewfinderModel.glyphAngle(for: .landscapeLeft), .degrees(90))
-        XCTAssertEqual(ViewfinderModel.glyphAngle(for: .landscapeRight), .degrees(-90))
+    func test_physicalOrientation_device_landscapesAreInvertedToInterfaceTrue() {
+        // UIKit inverts device<->interface for landscape, so the raw accelerometer reading is mapped
+        // through that inversion to land on the interface-true value the shutter anchor needs.
+        XCTAssertEqual(ViewfinderModel.physicalOrientation(for: .landscapeLeft), .landscapeRight)
+        XCTAssertEqual(ViewfinderModel.physicalOrientation(for: .landscapeRight), .landscapeLeft)
     }
 
-    func test_glyphAngle_flatAndUpsideDownReturnNilSoTheAngleHolds() {
-        // nil means "keep the previous angle" — no flip-flop when the phone is laid flat, and we don't
-        // honour upside-down because the UI is portrait-locked.
-        XCTAssertNil(ViewfinderModel.glyphAngle(for: .faceUp))
-        XCTAssertNil(ViewfinderModel.glyphAngle(for: .faceDown))
-        XCTAssertNil(ViewfinderModel.glyphAngle(for: .unknown))
-        XCTAssertNil(ViewfinderModel.glyphAngle(for: .portraitUpsideDown))
+    func test_physicalOrientation_device_flatAndUpsideDownReturnNilSoTheValueHolds() {
+        // nil means "keep the previous value" — no flip-flop when the phone is laid flat, and we don't
+        // honour upside-down (not a supported interface orientation).
+        XCTAssertNil(ViewfinderModel.physicalOrientation(for: .faceUp))
+        XCTAssertNil(ViewfinderModel.physicalOrientation(for: .faceDown))
+        XCTAssertNil(ViewfinderModel.physicalOrientation(for: .unknown))
+        XCTAssertNil(ViewfinderModel.physicalOrientation(for: .portraitUpsideDown))
+    }
+
+    // MARK: - Interface orientation -> physical-orientation enum (the reliable primary driver)
+
+    func test_physicalOrientation_interface_portraitMapsToPortrait() {
+        XCTAssertEqual(ViewfinderModel.physicalOrientation(forInterface: .portrait), .portrait)
+    }
+
+    func test_physicalOrientation_interface_landscapesMapStraightThrough() {
+        // The interface orientation IS the physical orientation the shutter anchor needs — no inversion,
+        // unlike the raw-device fallback above.
+        XCTAssertEqual(ViewfinderModel.physicalOrientation(forInterface: .landscapeLeft), .landscapeLeft)
+        XCTAssertEqual(ViewfinderModel.physicalOrientation(forInterface: .landscapeRight), .landscapeRight)
+    }
+
+    func test_physicalOrientation_interface_unknownAndUpsideDownReturnNilSoTheValueHolds() {
+        // nil means "keep the previous value". Upside-down is not a supported interface orientation.
+        XCTAssertNil(ViewfinderModel.physicalOrientation(forInterface: .unknown))
+        XCTAssertNil(ViewfinderModel.physicalOrientation(forInterface: .portraitUpsideDown))
     }
 
     // MARK: - shared on-table count (wave-lt-count): badge total includes still-processing captures

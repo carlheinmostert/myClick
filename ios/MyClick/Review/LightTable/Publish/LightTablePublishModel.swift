@@ -249,13 +249,16 @@ final class LightTablePublishModel: ObservableObject {
     /// colour + publish target follow arm + faces (INV-2).
     func validBands(for frame: LightTableFrame?) -> [LightTablePublishBand] {
         guard let frame else { return [myPhotosBand] }
+        let streamingByClick = Dictionary(ClickNameCache.shared.rows.map { ($0.clickID, $0.streamingEnabled) },
+                                          uniquingKeysWith: { first, _ in first })
         // Preserve `streamingClickIDs` order as the stable tiebreak within each group.
         let destinations = streamingClickIDs.filter { !isFamilyClick($0) }
         func band(_ id: UUID) -> LightTablePublishBand {
             LightTablePublishBand(id: id, name: clickName(id), isMyPhotos: false,
                                   armed: armedClicks.contains(id),
                                   hasFaces: coverage(of: frame, in: id) > 0,
-                                  pinned: pinnedClicks.contains(id))
+                                  pinned: pinnedClicks.contains(id),
+                                  streamingEnabled: streamingByClick[id] == true)
         }
         let clickBands = destinations.map(band)
         // PINNED group (stable): pinned streaming Clicks in list order, then Apple Photos (always pinned).
@@ -367,10 +370,18 @@ final class LightTablePublishModel: ObservableObject {
     }
 
     /// Toggle a band's STICKY armed state. Arming sticks across photos; disarming sticks until re-armed.
-    /// My Photos is armable the same way (its valid for any frame). Only valid bands toggle.
+    /// My Photos is armable the same way (its valid for any frame). Only valid bands toggle. A Click
+    /// band with streaming off is visible in the picker but NOT armable — the relay would 403.
     func toggleArm(_ id: UUID, for frame: LightTableFrame?) {
         let valid = Set(validBands(for: frame).map(\.id))
         guard valid.contains(id) else { return }
+        if id != myPhotosID,
+           ClickNameCache.shared.rows.first(where: { $0.clickID == id })?.streamingEnabled != true {
+            rejectionPulse &+= 1
+            flash("Turn on streaming for this Click first")
+            Haptics.cutTear()
+            return
+        }
         if armedClicks.contains(id) { armedClicks.remove(id) } else { armedClicks.insert(id) }
     }
 
@@ -390,6 +401,14 @@ final class LightTablePublishModel: ObservableObject {
     }
 
     func isPinned(_ id: UUID) -> Bool { pinnedClicks.contains(id) }
+
+    /// Build 1115: resolves a band id (a Click id, or the My Photos pseudo-id) to its display name — used by
+    /// the rack to title the tap-on-red-icon failure popup. My Photos resolves to "My Photos"; a Click id
+    /// resolves through the host `clickName` closure (the SAME source the bands + provenance report use, so
+    /// the popup title agrees with the chip label). Public so `PublishBandRack` can read it from `model`.
+    func name(for bandID: UUID) -> String {
+        bandID == myPhotosID ? "My Photos" : clickName(bandID)
+    }
 
     /// Apple Photos is pinned-and-UNPINNABLE; every other stream's pin can be toggled. The selection view reads
     /// this to suppress the un-pin affordance on the Apple Photos chip (it shows pinned, with no toggle).
@@ -579,7 +598,6 @@ final class LightTablePublishModel: ObservableObject {
                 let detail = self.makeFailureDetail(error: nil, glyphID: glyphID, band: band, frameID: frame.id,
                                                     myPhotosSaveFailed: true)
                 self.markFailed(glyphID, in: band, detail: detail)
-                self.flash("Couldn't save to My Photos — nothing was written.")
                 Haptics.cutTear()
                 self.resolveDelivery(frameID: frame.id, success: false)   // build 901 — keep the photo
             }
@@ -627,11 +645,9 @@ final class LightTablePublishModel: ObservableObject {
                 self.resolveDelivery(frameID: frame.id, success: false)
             } catch {
                 // FAIL LOUD — freeze the glyph where the bytes stopped; it does NOT slide off (that would
-                // falsely read as delivered). Ring + position stay frozen; explicit caption + rejection cue.
                 let detail = self.makeFailureDetail(error: error, glyphID: glyphID, band: clickID,
                                                     frameID: frame.id)
                 self.markFailed(glyphID, in: clickID, detail: detail)
-                self.flash("Publish to \(self.clickName(clickID)) failed — \(detail.shortSummary)")
                 Haptics.cutTear()
                 self.resolveDelivery(frameID: frame.id, success: false)   // build 901 — keep the photo
             }
@@ -742,6 +758,7 @@ final class LightTablePublishModel: ObservableObject {
     private func markFailed(_ glyphID: UUID, in band: UUID, detail: LightTablePublishFailureDetail) {
         guard var glyphs = flowing[band], let i = glyphs.firstIndex(where: { $0.id == glyphID }) else { return }
         glyphs[i].phase = .failed
+        glyphs[i].failureReason = detail.shortSummary
         glyphs[i].task = nil
         glyphs[i].failureDetail = detail
         flowing[band] = glyphs
@@ -930,6 +947,7 @@ final class LightTablePublishModel: ObservableObject {
         let presentation = Self.failurePresentation(for: error,
                                                     destination: destination,
                                                     isMyPhotos: isPhotos,
+                                                    clickID: isPhotos ? nil : band,
                                                     myPhotosSaveFailed: myPhotosSaveFailed)
         return LightTablePublishFailureDetail(glyphID: glyphID,
                                               frameID: frameID,
@@ -946,6 +964,7 @@ final class LightTablePublishModel: ObservableObject {
     static func failurePresentation(for error: Error?,
                                     destination: String,
                                     isMyPhotos: Bool,
+                                    clickID: UUID? = nil,
                                     myPhotosSaveFailed: Bool = false)
     -> (title: String, message: String, technicalDetail: String?, shortSummary: String) {
         if myPhotosSaveFailed {
@@ -995,6 +1014,30 @@ final class LightTablePublishModel: ObservableObject {
                         message: "You're no longer a photographer for \(destination), so this photo can't be published there.",
                         technicalDetail: nil,
                         shortSummary: "not a member")
+            case .streamingDisabled:
+                return (title: "Streaming is off",
+                        message: "Streaming is turned off for \(destination). Turn it on in My Clicks, then try again.",
+                        technicalDetail: nil,
+                        shortSummary: "streaming is off for this Click")
+            case .forbidden:
+                if let id = clickID, let row = ClickNameCache.shared.rows.first(where: { $0.clickID == id }) {
+                    if !row.streamingEnabled {
+                        return (title: "Streaming is off",
+                                message: "Streaming is turned off for \(destination). Turn it on in My Clicks, then try again.",
+                                technicalDetail: nil,
+                                shortSummary: "streaming is off for this Click")
+                    }
+                    if !row.canCapture {
+                        return (title: "Not authorized to capture",
+                                message: "You're not a capture-authorized member of \(destination), so this photo can't be published there.",
+                                technicalDetail: nil,
+                                shortSummary: "not a capture-authorized member")
+                    }
+                }
+                return (title: "Not allowed",
+                        message: "You're not allowed to publish to \(destination) right now.",
+                        technicalDetail: nil,
+                        shortSummary: "not allowed to publish here")
             case .nothingToPublish:
                 return (title: "Nothing to publish",
                         message: "This photo has no valid Click context to publish into \(destination).",
@@ -1069,6 +1112,8 @@ struct LightTablePublishBand: Identifiable, Equatable {
     /// ADR-0028: pinned holds the stream's position in the selection (orthogonal to `armed`). Apple Photos is
     /// always pinned. Defaulted false so existing constructors / tests that don't pass it compile unchanged.
     var pinned: Bool = false
+    /// False when this Click's streaming is off — the band is visible but not armable (LT-3).
+    var streamingEnabled: Bool = true
 }
 
 // MARK: - LightTablePublishFailureDetail — the tap-to-open failure sheet for a frozen publish glyph
@@ -1121,6 +1166,14 @@ struct LightTableFlowingGlyph: Identifiable, Equatable {
     /// up the live 897 phase (sealing/uploading/chasing/…) in place. The relay/seal Task started at the flick,
     /// so by teleport's end the live phase is already correct — the teleport never restarts the seal.
     var teleporting: Bool = false
+    /// Build 1115: the honest, plain-English reason a `.failed` glyph froze. Set by `markFailed` from the
+    /// publish path's failure (a stream relay error → `describe(error)`; a My Photos save failure → a fixed
+    /// "nothing was written" line). Carried on the glyph so the rack's tap-on-red-icon popup can surface WHAT
+    /// failed, not just THAT it failed. Build 1116: the popup is now the SINGLE durable failure surface — the
+    /// transient `flash(...)` banner no longer fires for the failed case (avoid double-signalling the same
+    /// failure). The frozen glyph stays until caught/retracted, so this is the durable source the popup reads.
+    /// nil unless `.failed`.
+    var failureReason: String? = nil
     /// The in-flight upload task (present only while `.uploading`) so a catch can abort the upload. Excluded
     /// from `Equatable` (a `Task` isn't `Equatable`; identity + phase + progress define UI equality).
     var task: Task<Void, Never>? = nil
@@ -1131,6 +1184,7 @@ struct LightTableFlowingGlyph: Identifiable, Equatable {
         lhs.id == rhs.id && lhs.frameID == rhs.frameID && lhs.progress == rhs.progress
             && lhs.phase == rhs.phase && lhs.blobID == rhs.blobID && lhs.version == rhs.version
             && lhs.teleporting == rhs.teleporting && lhs.failureDetail == rhs.failureDetail
+            && lhs.failureReason == rhs.failureReason
     }
 }
 

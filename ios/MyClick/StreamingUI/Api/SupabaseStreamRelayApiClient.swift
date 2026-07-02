@@ -583,8 +583,12 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     private struct UploadSlot { let storagePath: String; let token: String }
 
     /// Request a signed upload slot from the edge fn (`path:"upload"`, gated by `authorize_stream_upload`).
-    /// The bucket is private; the device uploads the ciphertext directly via `uploadToSignedURL`. Maps a 403
-    /// (not member / not can_capture / streaming off) onto a loud relay error.
+    /// The bucket is private; the device uploads the ciphertext directly via `uploadToSignedURL`. The edge
+    /// fn maps the RPC's `false` to a 403; the RPC returns a SINGLE boolean and does NOT distinguish
+    /// `can_capture=false` from `streaming_enabled=false` (both → false → 403), so this transport layer
+    /// throws a generic `.forbidden` and the publish model (`LightTablePublishModel.describe`) resolves
+    /// the honest cause from `ClickNameCache`'s per-Click `streamingEnabled` / `canCapture`. A 401 is an
+    /// auth failure (no valid session) → `.notAMember` keeps the existing fail-loud surface.
     private func requestUploadSlot(clickID: ClickID) async throws -> UploadSlot {
         do {
             let resp: StreamUploadResponse = try await client.functions.invoke(
@@ -595,7 +599,8 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             return UploadSlot(storagePath: resp.storagePath, token: resp.token)
         } catch let FunctionsError.httpError(code, _) {
             switch code {
-            case 401, 403: throw StreamRelayError.notAMember
+            case 401: throw StreamRelayError.notAMember
+            case 403: throw StreamRelayError.forbidden
             default: throw StreamRelayError.staleGroupKeyVersion
             }
         }

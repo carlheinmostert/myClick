@@ -189,29 +189,6 @@ struct StreamView: View {
     /// collapses back to the sliver.
     private static let showOnOpenDuration: TimeInterval = 1.5
 
-    // MARK: - DEBUG diagnostics (DELIVERABLE 1) — the on-screen auto-track HUD
-    //
-    // The feed → thumb wire has died on device TWICE before despite passing unit tests (a device-only failure
-    // the sim cannot reproduce). These mirror the live wire values so, if the thumb STILL sits still, the HUD
-    // tells us EXACTLY which value is frozen: offset frozen ⇒ the signal source is dead; offset moves but
-    // fraction frozen ⇒ the maths/gate; fraction moves but the thumb sits ⇒ the thumb binding. `#if DEBUG`
-    // only — never compiled into Release / TestFlight / App Store.
-    #if DEBUG
-    /// The raw scroll offset the ACTIVE wire is reading (signed like `autoTrackFraction`'s `offsetMinY`: 0 at
-    /// the top, negative as the feed scrolls up). On the iOS 18+ path this is `-contentOffset.y`; on the
-    /// fallback it is the `streamFeed` minY preference. Frozen here ⇒ the signal source is dead.
-    @State private var dbgRawOffset: CGFloat = 0
-    /// Which source last wrote `dbgRawOffset` — "scrollGeo" (onScrollGeometryChange) or "pref" (fallback). Tells
-    /// us at a glance which code path is live on Carl's OS.
-    @State private var dbgSource: String = "—"
-    /// The fraction `autoTrackFraction` last computed from `dbgRawOffset`. Frozen while the offset moves ⇒ the
-    /// maths or the content/viewport inputs are wrong.
-    @State private var dbgComputedFraction: CGFloat = 0
-    /// How many auto-track updates the active wire has delivered (a heartbeat — if this never ticks while you
-    /// scroll, the source is truly dead, not just numerically flat).
-    @State private var dbgTickCount: Int = 0
-    #endif
-
     /// The feed `content`'s horizontal padding (each side). Centralised because TWO things depend on it: the
     /// rendered grid width inside `ClusterBlock`, and the deterministic per-block height the LazyVStack reserves
     /// (Item 2 clip fix) — they MUST use the same inset or the spine drifts from the blocks.
@@ -708,15 +685,6 @@ struct StreamView: View {
                 StatusBanner(text: status, bottomInset: 72, accessibilityID: "stream-status")
                     .transition(.opacity)
             }
-
-            #if DEBUG
-            // DELIVERABLE 1 — the auto-track diagnostic HUD. Top-left, monospaced, semi-transparent. Reads the
-            // live wire so a STILL thumb is diagnosable on device: which value is frozen tells us where the wire
-            // is broken (offset / fraction / binding). `#if DEBUG` — never in production.
-            autoTrackHUD
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .allowsHitTesting(false)
-            #endif
         }
     }
 
@@ -1051,7 +1019,7 @@ struct StreamView: View {
                                 container: geo.containerSize.height)
                 } action: { _, p in
                     applyAutoTrack(offsetMinY: -p.offsetY, viewport: p.container,
-                                   content: p.content, source: "scrollGeo")
+                                   content: p.content)
                 },
                 outer: outer, proxy: proxy)
         } else {
@@ -1061,7 +1029,7 @@ struct StreamView: View {
             commonWiring(scroll
                 .onPreferenceChange(ScrollOffsetKey.self) { off in
                     applyAutoTrack(offsetMinY: off, viewport: outer.size.height,
-                                   content: feedContentHeight, source: "pref")
+                                   content: feedContentHeight)
                 },
                 outer: outer, proxy: proxy)
         }
@@ -1145,19 +1113,10 @@ struct StreamView: View {
     /// The FEED → THUMB auto-track step, shared by BOTH offset sources (iOS 18+ `onScrollGeometryChange` and the
     /// iOS < 18 preference reader). Suppressed while the thumb is being dragged (the drag owns `scrollFraction`);
     /// publishes the new fraction only past the 0.002 deadband (so the programmatic scroll's own offset echo
-    /// cannot thrash). The pure mapping is unit-tested in `TimelineSpineGeometryTests`. Also feeds the DEBUG HUD
-    /// the raw values so a frozen value is diagnosable on device.
-    private func applyAutoTrack(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat, source: String) {
+    /// cannot thrash). The pure mapping is unit-tested in `TimelineSpineGeometryTests`.
+    private func applyAutoTrack(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat) {
         let f = TimelineSpineGeometry.autoTrackFraction(
             offsetMinY: offsetMinY, viewport: viewport, content: content)
-        #if DEBUG
-        // The HUD must update on EVERY scroll callback, even while dragging (so Carl sees the source IS alive)
-        // and even when the fraction is below the deadband — that is the whole diagnostic point.
-        dbgRawOffset = offsetMinY
-        dbgSource = source
-        dbgComputedFraction = f
-        dbgTickCount &+= 1
-        #endif
         // AUTO-HIDE REVEAL (Item 4) — the user is scrolling, so show the spine and (re)arm the idle countdown.
         // This is the EXISTING per-scroll signal the brief points at (`onScrollGeometryChange` / the fallback
         // preference), so the spine reveals on every real scroll. We reveal only when the offset genuinely moved
@@ -1179,38 +1138,6 @@ struct StreamView: View {
     /// scroll callback with an UNCHANGED offset) does not spuriously reveal the spine. Seeded to a value the
     /// first real offset (near 0) always differs from, so the first genuine scroll still reveals.
     @State private var lastRevealOffset: CGFloat = .greatestFiniteMagnitude
-
-    #if DEBUG
-    /// DELIVERABLE 1 — the on-screen auto-track HUD. Shows, updating LIVE as Carl scrolls the feed:
-    ///   - `src`   — which offset source is live (`scrollGeo` = iOS 18+ onScrollGeometryChange, `pref` =
-    ///               iOS < 18 fallback) and the heartbeat tick count.
-    ///   - `off`   — the raw scroll offset the wire reads (0 at top, negative scrolling up). FROZEN here while
-    ///               you scroll ⇒ the SIGNAL SOURCE is dead.
-    ///   - `frac`  — `autoTrackFraction` computed from `off`. Frozen while `off` moves ⇒ the MATHS / gate.
-    ///   - `pub`   — the published `scrollFraction` driving the thumb. Frozen while `frac` moves ⇒ the THUMB
-    ///               BINDING (or the drag guard is stuck true).
-    ///   - `drag`  — `isDraggingThumb` (the auto-track is intentionally suppressed while this is true).
-    ///   - `H`     — measured content height / viewport height (the auto-track span inputs).
-    /// Monospaced ~10pt, semi-transparent, never hit-testable. `#if DEBUG` only.
-    private var autoTrackHUD: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text("AUTO-TRACK HUD  src=\(dbgSource) #\(dbgTickCount)")
-            Text(String(format: "off=%.1f  frac=%.4f", dbgRawOffset, dbgComputedFraction))
-            Text(String(format: "pub=%.4f  drag=%@", scrollFraction, isDraggingThumb ? "YES" : "no"))
-            Text(String(format: "H content=%.0f  view=%.0f", feedContentHeight, feedViewportHeight))
-        }
-        .font(.system(size: 10, weight: .medium, design: .monospaced))
-        .foregroundStyle(.white)
-        .padding(.horizontal, 6).padding(.vertical, 4)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.55)))
-        // The feed is now full-width and the spine is a transient overlay over the leftmost ~spineWidth points
-        // (Item 4). Keep the HUD inset past that band so it stays readable WHEN the spine is up — it would
-        // otherwise sit under the frosted overlay during the open pulse / a scroll reveal.
-        .padding(.leading, StreamingTheme.Metrics.spineWidth + 6)
-        .padding(.top, 10)
-        .accessibilityIdentifier("stream-autotrack-hud")
-    }
-    #endif
 
     /// DEV-ONLY (Item 4): the secret-reset closure handed to the Spine's double-tap. `#if DEBUG` returns a
     /// real closure (zero all ViewTime, fail-loud via a status flash); the Release build returns `nil`, so the

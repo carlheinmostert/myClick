@@ -45,6 +45,60 @@ import SwiftUI
 /// detect-on-tap) re-obscures against the frame's decrypted original and persists via `session.applyFaceFix`
 /// on close / page / dismiss. While `inspecting != nil` the table chrome — strip gesture, washing line,
 /// power switch, drag hints — is gated OFF so the loupe stands alone and nothing leaks to the reel beneath.
+
+// MARK: - LightTableBands — the five vertical bands the surface lays out into (spec: light-table-layout-spec.md)
+//
+// The Light Table is laid out as FIVE vertical bands, expressed as shares of SCREEN HEIGHT (the full glass incl.
+// safe areas). This replaces the old magic `stripLiftForStreams = 150` lift (ADR-0028) with proportions:
+//
+//   ┌─ No Man's Land  (7%)  — top of screen to just below the Dynamic Island
+//   ├─ B1            (2%)  — the gap ABOVE the film strip (laser table → strip top)
+//   ├─ Film strip    (~51%) — KEEPS its fixed 444pt height (the plate); the % is the OUTCOME on an 874pt glass
+//   ├─ b1            (2%)  — the gap BELOW the film strip; the GOVERNING RULE is b1 == B1
+//   └─ Streams UI    (~38%) — the rest; it grows UP to absorb the void the old fixed lift left below the strip
+//
+// GOVERNING RULE: B1 == b1 (equal gaps above and below the strip). The old build lifted the strip a fixed 150pt
+// and docked the Streams UI hard to the screen bottom, which left a much larger gap below the strip than above it
+// (the "dead gap" Carl flagged). Here the strip's height is fixed and the gaps are symmetric BY CONSTRUCTION: the
+// strip band centres at `noMansLand + gap + stripHeight/2`, so its top edge sits `gap` below No Man's Land and its
+// bottom edge sits `gap` above the Streams UI — the two gaps are the same value, `gap`, with nothing to drift.
+//
+// The strip (51%) and Streams (38%) shares are DERIVED, not independent inputs: with the strip pinned to 444pt and
+// the top three bands fixed by percentage, the Streams UI is simply `height − (noMansLand + gap + stripHeight + gap)`
+// — which lands at ~38% on a 874pt glass. Feed this the device-true full screen height (`deviceScreenSize.height`,
+// captured behind the viewfinder's `.ignoresSafeArea()` backdrop), falling back to the measured `geo.size.height`
+// for previews / rigs that don't thread the device size.
+private struct LightTableBands {
+    /// The reference height these bands are shares of — the FULL glass height including safe areas.
+    let height: CGFloat
+    /// The film strip's fixed height (the plate). Preserved verbatim; the strip never resizes to fit a band.
+    let stripHeight: CGFloat
+
+    /// No Man's Land — top of screen to just below the Dynamic Island.
+    static let noMansLandShare: CGFloat = 0.07
+    /// The equal gap above (B1) and below (b1) the film strip. ONE value drives both, so B1 == b1 can't drift.
+    static let gapShare: CGFloat = 0.02
+
+    /// No Man's Land height.
+    var noMansLand: CGFloat { height * Self.noMansLandShare }
+    /// The gap value — B1 above the strip AND b1 below it (identical, by the governing rule).
+    var gap: CGFloat { height * Self.gapShare }
+
+    /// The film strip's top edge in screen-y — below No Man's Land + the B1 gap.
+    var stripTop: CGFloat { noMansLand + gap }
+    /// The film strip's CENTRE in screen-y — the layout anchor for the plate (which is centre-positioned).
+    var stripCentreY: CGFloat { stripTop + stripHeight / 2 }
+    /// The film strip's bottom edge in screen-y.
+    var stripBottom: CGFloat { stripTop + stripHeight }
+
+    /// The Streams UI's top edge in screen-y — the b1 gap below the strip bottom (b1 == B1 == `gap`).
+    var streamsTop: CGFloat { stripBottom + gap }
+    /// The Streams UI height — the rest of the screen below its top. Never negative (a pathologically short
+    /// screen just yields a zero-height dock rather than a wrap-around, so the layout fails visibly-empty, not
+    /// silently inverted).
+    var streamsHeight: CGFloat { max(0, height - streamsTop) }
+}
+
 struct LightTableView: View {
     @ObservedObject var session: LightTableSession
     let liveFrame: CGImage?                 // ViewfinderModel.displayImage, for the frosted backdrop
@@ -83,9 +137,6 @@ struct LightTableView: View {
     /// `settings.micEnabled.toggle()`; its `onChange(of:)` then applies the audio-session change, exactly as the
     /// viewfinder's mic toggle does. A no-op for non-host callers (previews / rigs).
     var onMicToggle: () -> Void = {}
-    /// The device-orientation glyph counter-rotation (`ViewfinderModel.glyphRotation`), threaded in by the
-    /// host so the status-strip glyphs stay upright in landscape, matching the pill. Defaults to no rotation.
-    var glyphRotation: Angle = .zero
     var onPowerOff: () -> Void              // the light switch: dismiss; the table persists
     /// MODE B — run the import on a picked batch of externally-taken photos (spec §6). The host (ViewfinderView)
     /// wires this to `ViewfinderModel.importImages`, which resolves the active Click context the same way the
@@ -187,11 +238,6 @@ struct LightTableView: View {
     /// the floating-tool-pill surface can switch between `.loupeAtFit` and `.loupeZoomed` (each with its own
     /// persisted rest). 1 (fit) at rest; only meaningful while `inspecting != nil`.
     @State private var loupeZoom: CGFloat = 1
-    /// The loupe's current DISCRETE zoom LEVEL (#17), mirrored UP from `LightTableInspectEditor` via its
-    /// `loupeLevelBinding`. Drives the bar's SINGLE-ACTIVE three-segment indicator (fit · medium · max) — exactly
-    /// one lit. `.fit` at rest; only meaningful while `inspecting != nil`. Distinct from `loupeZoom` (the
-    /// continuous scale that flips `.loupeAtFit`/`.loupeZoomed`); this names which of the three rungs is active.
-    @State private var loupeLevel: LoupeZoomLevel = .fit
     /// A monotonic COMMAND tick the bar's drill-OUT handle bumps to ask the loupe to animate the photo back to
     /// fit WITHOUT exiting (part 3 — the `.loupeZoomed` single-press route). The loupe observes it via
     /// `zoomToFitTrigger` and runs its existing `animateToFit()` zoom path. A tick (not a bool) so repeated
@@ -462,19 +508,34 @@ struct LightTableView: View {
     /// indicator + the peg headroom). Matches the line's own bottom padding + thumb half-height so the overlay
     /// launches from where the pegged print actually hangs. Tunable on device.
     private let takeBackLineInset: CGFloat = 66
-    /// INV-6 / ADR-0028: how far the whole film strip (and, with it, the shred-laser curtain) is lifted up from
-    /// its safe-area-balanced centre, to clear room at the bottom for the streams dock. The strip and the laser
-    /// curtain share this lift (both derive from the same centred frame), so the cut geometry stays
-    /// self-consistent.
-    ///
-    /// ADR-0028 — TRIMMED FROM 70 → 40. The streams dock is now far more compact (ONE consolidated streaming
-    /// line + ONE scrollable chip row + the header, ~130pt) than the old stack of N per-stream lanes, so the
-    /// strip no longer needs the big 70pt upward shove to clear it. A smaller lift re-balances the filmstrip:
-    /// the `beamYLocal` north runway (the midpoint between the plate top and the screen top) shrinks as the strip
-    /// drops back toward centre, trimming the bloated north shred runway while still leaving ample shred travel
-    /// (plate-top to beam) above the strip. Carl tunes the exact value on device (the streams dock height + the
-    /// shred-travel feel are device-only-truth).
-    private static let stripLiftForStreams: CGFloat = 40
+    // PERCENTAGE-BAND LAYOUT (spec: docs/light-table-layout-spec.md). The old fixed `stripLiftForStreams = 150`
+    // lift + a bottom-docked Streams UI left a much larger gap BELOW the strip than above it (the "dead gap").
+    // The lift is now DERIVED from the five vertical bands (`LightTableBands`) so the two gaps around the strip
+    // are equal by construction (B1 == b1). See `bands(for:)`, `stripLift(for:)`, and the body `centreOffset`.
+
+    /// The band model for a given reference height (the full glass height incl. safe areas). Uses the fixed
+    /// plate height as the strip band; every other position falls out as a share of `height`.
+    private func bands(for height: CGFloat) -> LightTableBands {
+        LightTableBands(height: height, stripHeight: plateSize.height)
+    }
+
+    /// The reference screen height the bands are computed against — the DEVICE-TRUE full glass height when the
+    /// host threaded it in (`deviceScreenSize`, measured behind the viewfinder's `.ignoresSafeArea()` backdrop),
+    /// else the locally-measured `geo.size.height` for previews / rigs. On device the nested reader under this
+    /// overlay depth reports a safe-area-reduced (and width-inflated) size, so the threaded value is preferred —
+    /// the SAME precedence the loupe uses (`deviceScreenSize` over the nested reader).
+    private func referenceScreenHeight(geoHeight: CGFloat) -> CGFloat {
+        deviceScreenSize.height > 0 ? deviceScreenSize.height : geoHeight
+    }
+
+    /// How far the strip is lifted ABOVE the screen centre so its centre lands on the band anchor
+    /// (`stripCentreY`). Positive = up. Derived from the bands, replacing the old magic 150pt. Because the strip
+    /// and the laser curtain share the same centred frame + offset, they move up together and the cut geometry
+    /// stays self-consistent (the `beamYLocal` runway is re-derived from the DI, below).
+    private func stripLift(for height: CGFloat) -> CGFloat {
+        let b = bands(for: height)
+        return height / 2 - b.stripCentreY
+    }
     /// The overlay's starting scale — the print is a small pegged thumbnail on the line, growing to a full plate
     /// (1.0) as it rises into the gap. ~0.2 reads as the line thumb's footprint against the plate. Tunable.
     private let takeBackStartScale: CGFloat = 0.2
@@ -654,16 +715,26 @@ struct LightTableView: View {
     @State private var screenHeight: CGFloat = 0
     @State private var stripCentreOffset: CGFloat = 0
 
+    /// How far BELOW the Dynamic Island's bottom edge the laser row sits (spec: "the laser table below the
+    /// Dynamic Island"). Small — the beam should hug just under the DI, in the No Man's Land / B1 boundary above
+    /// the strip. The DI bottom is taken as the top safe-area inset (with a 5.5%-of-glass floor so a device that
+    /// under-reports the inset still clears the island). Carl tunes the exact clearance on device.
+    private let beamBelowDynamicIsland: CGFloat = 4
+
     /// The laser curtain's y in the strip's LOCAL (centred) coordinate frame — where the plates and strips
-    /// are positioned. The resting plate's top edge is at `-plateSize.height/2`; the screen top, in that same
-    /// frame, is at `-screenHeight/2 - stripCentreOffset` (the strip is nudged down by `stripCentreOffset`).
-    /// The beam is the midpoint of the two. Falls back to a sensible fixed gap above the plate top before the
-    /// first layout measures the screen (so a cut that somehow fires pre-measure still has a real beam).
+    /// are positioned. SPEC CHANGE: the beam no longer sits at the plate-top ↔ screen-top MIDPOINT; it is
+    /// anchored just BELOW the Dynamic Island. The DI bottom in screen-y is `max(deviceSafeArea.top, 0.055·H)`;
+    /// the local frame maps screen-y to local via `screen_y - screenHeight/2 - stripCentreOffset` (the screen
+    /// top is at local `-screenHeight/2 - stripCentreOffset`), so the beam's local y is that DI-relative screen-y
+    /// pushed through the same mapping. Falls back to a sensible fixed gap above the plate top before the first
+    /// layout measures the screen (so a cut that somehow fires pre-measure still has a real beam).
     private var beamYLocal: CGFloat {
         let plateTopRest = -plateSize.height / 2
         guard screenHeight > 0 else { return plateTopRest - 90 }
-        let screenTopLocal = -screenHeight / 2 - stripCentreOffset
-        return (plateTopRest + screenTopLocal) / 2
+        // The DI bottom in the surface's screen-y (its top aligns with the glass top on device). Floored at
+        // 5.5% of the glass so a zero/under-reported top inset still clears the island.
+        let diBottom = max(deviceSafeArea.top, screenHeight * 0.055) + beamBelowDynamicIsland
+        return diBottom - screenHeight / 2 - stripCentreOffset
     }
 
     /// The drying-line slot's y in the strip's LOCAL (centred) frame — where the take-back rise overlay
@@ -885,15 +956,23 @@ struct LightTableView: View {
         // is EXACTLY the screen and the left-anchored chrome stays on-screen. (The simulator computed the
         // width differently and hid this; the device exposed it. `maxWidth: .infinity` was not enough.)
         GeometryReader { geo in
+            // The reference full-glass height the five vertical bands are shares of (spec:
+            // light-table-layout-spec.md). `refH` prefers the device-true `deviceScreenSize` the host threaded in
+            // (the nested reader here reports a safe-area-reduced height on device), so the bands are computed
+            // against the same honest glass the loupe trusts. The strip lift + laser curtain read `refH` via
+            // `stripLift(for:)`; the Streams rack derives its band from the strip's rendered bottom + `refH`
+            // directly (see `PublishBandRackMount`), so no whole-band `LightTableBands` value is materialised here.
+            let refH = referenceScreenHeight(geoHeight: geo.size.height)
             // The strip's centre nudge — half the safe-area asymmetry (the Dynamic Island top inset is larger
             // than the bottom), so the film roll is balanced on the actual glass. Shared by the strip, the
             // hint, AND the laser curtain so they all sit in the SAME centred local frame the cut geometry
             // (`beamYLocal`) is computed in.
-            // INV-6: LIFT the whole strip up by `stripLiftForStreams` so the shred lasers ride higher (the
-            // beam y is derived from this same frame) AND the bottom clears for the streams dock. Because the
-            // strip and the laser curtain share this offset, they move up together — the cut geometry stays
-            // self-consistent.
-            let centreOffset = (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2 - Self.stripLiftForStreams
+            // BAND LAYOUT: LIFT the whole strip up by the band-derived `stripLift(for:)` (no longer a magic 150)
+            // so its centre lands on the band anchor (`stripCentreY`) — the gaps above (B1) and below (b1) the
+            // strip come out EQUAL by construction. The shred-laser curtain shares this same centred frame +
+            // offset, so it moves up with the strip and the cut geometry stays self-consistent; the beam's own y
+            // is re-anchored just below the Dynamic Island (see `beamYLocal`).
+            let centreOffset = (geo.safeAreaInsets.bottom - geo.safeAreaInsets.top) / 2 - stripLift(for: refH)
             ZStack {
                 FrostedViewfinderBackdrop(frame: liveFrame)
                     // Switch-on beat 1 / switch-off beat 3: the backlit glass ramps in first (the empty room
@@ -1243,12 +1322,12 @@ struct LightTableView: View {
                 }
             }
             // THE TOP CONTROL BAND IS GONE (this wave, parts 3 + 4). The standalone power switch (top-leading)
-            // and the undo disc (top-trailing) used to live in a single top `.safeAreaInset` band. Both have
-            // moved ONTO the floating tool bar: the power switch is now the bar's drill-OUT handle (single-press
-            // closes the table; long-press goes to the camera), and the undo is the bar's temporary undo chip +
-            // the card's gated Undo action. One consistent nav control, no scattered corner discs. The drill-out
-            // handle is PURE NAVIGATION now — it routes to `dismissWithoutDevelop()` (via `drillOut(from:)`), which
-            // closes the table WITHOUT developing; publishing is the per-print flick, not a card action. The band is just gone.
+            // and the undo disc (top-trailing) used to live in a single top `.safeAreaInset` band. The undo moved
+            // ONTO the floating tool bar (its temporary undo chip + the card's gated Undo action). The power
+            // switch first became the bar's drill-OUT handle, but F16 removed even that: leaving the Light Table
+            // is the RingNavShell left/right surface tabs' job now, so the strip carries no leave control on the
+            // bar. Leaving is still PURE NAVIGATION — it routes to `dismissWithoutDevelop()`, which closes the
+            // table WITHOUT developing; publishing is the per-print flick, not a card action. The band is just gone.
             // The drying line is FURNITURE (issue #153 item 3): always present while the room is lit, not
             // gated on prints existing. When empty it shows the dashed placeholder (the keep-and-hang drop
             // target); a keep hangs a real print and retires the placeholder. It warms in with beat 1 (off
@@ -1257,29 +1336,40 @@ struct LightTableView: View {
             // keep-and-hang fly. Anchored to the pinned surface so its prints stay on-screen. HIDDEN while
             // the loupe is up (issue #153 loupe rebuild) — the washing line is table furniture, not part of
             // the inspect surface — so the frosted loupe stands alone over the whole screen.
-            .overlay(alignment: .bottom) {
-                // §13 — the destination BAND RACK replaces the old keep/develop drying line. The bands run along
-                // the bottom, one per the centred photo's contributing Clicks + My Photos; tap to arm, flick the
-                // photo down to Publish. The old `DryingLine` is retired; its implementation file stays for
-                // reference until this lands.
+            .overlay(alignment: .top) {
+                // §13 — the destination BAND RACK: the STREAMS UI band (spec: light-table-layout-spec.md). One
+                // chip per the centred photo's contributing Clicks + My Photos; tap to arm, flick the photo down
+                // to publish. The old `DryingLine` is retired; its implementation file stays for reference.
+                //
+                // BAND LAYOUT: the rack no longer docks to the screen BOTTOM (which left the dead gap below the
+                // strip). It sits in the Streams band — its TOP at the b1 gap below the strip's RENDERED bottom
+                // (b1 == B1) and its height filling DOWN to the true glass bottom, so the band lands on ~38% of the
+                // glass AS RENDERED (verified on sim under `-LTBandDiag`). `PublishBandRackMount` measures the
+                // overlay's global top to compute that fill; the rack then splits its band into a top header (16%)
+                // plus two equal halves (streams animation / Click polls), given the band height explicitly.
                 //
                 // INV-5 (build 896 — the REAL fix). Streams live ONLY in the STRIP. Gated purely on
                 // `inspecting == nil`: opening the loupe (the double-tap) IS the level-1 zoom — the EDITING
                 // posture, not a publish surface — and the loupe NEVER shows a rack (its `bottomBandRack` is
                 // always EmptyView, just above). So the moment the loupe opens the strip rack unmounts (and
                 // with it every per-lane Matrix `Canvas`/`TimelineView` — no lingering animation/CPU), and on
-                // close it returns. Warmed in with the room (off `roomLit`) exactly as the line was. (The
-                // `loupeZoom <= 1` belt-and-suspenders gate from 895 is dropped — redundant now that the loupe
-                // carries no rack; `inspecting == nil` is the single clean condition.)
+                // close it returns. Warmed in with the room (off `roomLit`) exactly as the line was.
                 if inspecting == nil, let publishModel = publishHost.model {
-                    PublishBandRack(model: publishModel,
-                                    frame: current,
-                                    frameLookup: { id in session.negativeFrames.first(where: { $0.id == id }) },
-                                    thumbnail: { session.thumbnail(of: $0) })
-                        .opacity(roomLit ? 1 : 0)
-                        // INV-6: dock the streams HARD to the bottom of the screen (was a 24pt bottom inset).
-                        // The rack's own internal bottom padding keeps it clear of the home indicator.
-                        .accessibilityIdentifier("lt-publish-band-rack")
+                    let boxH = geo.size.height
+                    let stripRenderedBottom = boxH / 2 + centreOffset + plateSize.height / 2
+                    let gapPx = refH * LightTableBands.gapShare              // b1 == B1, a share of the full glass
+                    let streamsTopLocal = stripRenderedBottom + gapPx
+                    PublishBandRackMount(model: publishModel,
+                                         frame: current,
+                                         refH: refH,
+                                         boxH: boxH,
+                                         streamsTopLocal: streamsTopLocal,
+                                         gapPx: gapPx,
+                                         plateHeight: plateSize.height,
+                                         roomLit: roomLit,
+                                         width: geo.size.width,
+                                         frameLookup: { id in session.negativeFrames.first(where: { $0.id == id }) },
+                                         thumbnail: { session.thumbnail(of: $0) })
                 }
             }
             // BUILD 899 — the ROOT-level teleport overlay. The DRAIN now operates on the REAL strip photo (its
@@ -1352,20 +1442,21 @@ struct LightTableView: View {
                     coordinateSpaceName: Self.tablePillSpace,
                     restFor: { AppSettings.storedPillRest(for: $0, orientation: $1) },
                     onRestChanged: { AppSettings.storedSetPillRest($2, for: $0, orientation: $1) },
-                    // The tool card's tile glyphs (and the pill's chevron) counter-rotate by this so they stay
-                    // upright in landscape, exactly like the status HUD glyphs above.
-                    glyphRotation: glyphRotation,
+                    // Model B refactor: no glyph rotation is threaded into the pill — the UI auto-rotates,
+                    // so the tool-card tile glyphs and the chevron stay upright on their own.
                     // Lift the tool card's content up by the pill frame's vertical overhang (AH15) so its bottom
                     // row sits on the VISIBLE bottom, not below it — the bar stays put; only the card moves.
                     cardBottomInset: pillVerticalOverhang(geo: geo),
-                    // THE DRILL-OUT HANDLE + DEPTH BREADCRUMB (part 3) — the single back control replacing the
-                    // old power icon / loupe xmark / loupe zoom-out. Single-press steps back one rung; long-press
-                    // goes straight to the camera. The breadcrumb lights the current depth.
+                    // THE DRILL-OUT HANDLE (part 3) — the single back control on the loupe surfaces (nil on the
+                    // strip since F16 removed its power out handle; the surface tabs are the way out now).
+                    // Single-press steps back one rung within the loupe; long-press goes straight to the camera.
                     outHandle: outHandleState(for: currentPillSurface),
-                    // THE SINGLE-ACTIVE ZOOM INDICATOR (#17) — three segments, one lit, ONLY on the loupe
-                    // surfaces (a level is meaningful only while inspecting). nil on the strip so the indicator
-                    // is absent there. `loupeLevel` is mirrored up live from the loupe's discrete zoom rung.
-                    loupeLevel: inspecting != nil ? loupeLevel : nil,
+                    // THE THREE-DOT DEPTH BREADCRUMB (F15 — restored) — reads `PillNavDepth` (the drill ladder),
+                    // NOT `LoupeZoomLevel` (the loupe's internal zoom rung). Mounts on ALL three Light Table
+                    // surfaces: `.table` (L1, the strip + streams) standalone, `.loupeAtFit` (L2, double-tap to
+                    // fit fullscreen) and `.loupeZoomed` (L3, pinch beyond fullscreen) beside the out-handle.
+                    // Every dot up to and including the current depth is filled (a depth gauge).
+                    depth: PillNavDepth.from(surface: currentPillSurface),
                     // THE TEMPORARY UNDO (part 4) — a dashed-ring chip on the bar while a shred can be taken back,
                     // gone the instant there's nothing to undo. Backed by the SAME undo state as the card's Undo
                     // action, so the bar chip and the card action clear together.
@@ -1927,9 +2018,6 @@ struct LightTableView: View {
                                 // Mirror the loupe's live zoom UP so the floating tool pill's surface flips
                                 // between `.loupeAtFit` and `.loupeZoomed` (each its own persisted rest).
                                 loupeZoomBinding: $loupeZoom,
-                                // Mirror the loupe's DISCRETE level UP (#17) so the bar's single-active
-                                // three-segment indicator lights exactly one of fit · medium · max.
-                                loupeLevelBinding: $loupeLevel,
                                 // The bar's drill-OUT handle bumps this to ask the loupe to zoom back to fit
                                 // (the `.loupeZoomed` single-press route) without exiting (part 3).
                                 zoomToFitTrigger: loupeZoomToFitTick,
@@ -2011,9 +2099,9 @@ struct LightTableView: View {
         // Reset the mirrored loupe zoom to fit on close, so the floating-tool-pill surface settles back to its
         // resting (table) posture rather than holding a stale `.loupeZoomed` value (the loupe is unmounted now,
         // so its `.onChange(of: zoom)` can no longer drive the mirror down). The strip rack no longer reads
-        // this (it gates purely on `inspecting == nil`), so this is now only the pill-surface reset.
+        // this (it gates purely on `inspecting == nil`), so this is now only the pill-surface reset. The depth
+        // breadcrumb is derived purely from `currentPillSurface`, so it follows this reset for free.
         loupeZoom = 1
-        loupeLevel = .fit   // (#17) reset the discrete level too, so a reopen's indicator starts clean
     }
 
     /// AH34a — run the strip's "Who is this?" identify for the menu-selected face + member, then surface the SAME
@@ -2151,10 +2239,14 @@ struct LightTableView: View {
 
     /// THE DRILL-OUT HANDLE state for the bar (part 3). Built from the current surface: the depth lights the
     /// breadcrumb, the single-press steps back one rung via the pure `PillOutRoute` routing, and the long-press
-    /// goes straight to the camera from any depth. This is the SINGLE consistent back control that replaces the
-    /// three old scattered affordances (the strip power icon, the loupe xmark, the loupe zoom-out).
-    private func outHandleState(for surface: PillSurface) -> FloatingToolPill.OutHandle {
-        FloatingToolPill.OutHandle(
+    /// goes straight to the camera from any depth. This is the single consistent back control at the loupe rungs.
+    ///
+    /// Returns nil at the STRIP (F16): the old power out handle was removed outright — the left/right surface tabs
+    /// are now the way in and out of the Light Table, so the strip mounts no nav cluster at all. `PillOutRoute`
+    /// is the single source of truth for which surfaces carry an out handle, so we gate on it here.
+    private func outHandleState(for surface: PillSurface) -> FloatingToolPill.OutHandle? {
+        guard PillOutRoute.showsOutHandle(for: surface) else { return nil }
+        return FloatingToolPill.OutHandle(
             depth: PillNavDepth.from(surface: surface),
             onSingle: { drillOut(from: surface) },
             onToCamera: { drillOutToCamera() })
@@ -2162,27 +2254,16 @@ struct LightTableView: View {
 
     /// SINGLE-press drill-out: step back exactly one rung from `surface` (part 3). The pure `PillOutRoute`
     /// decides which transition; the host runs the matching effect:
-    ///   - `.closeTable`     -> `dismissWithoutDevelop()` (the Light Table closes back to the camera — warm-down +
-    ///                          power-off, NO develop. See the leak-boundary note below.)
     ///   - `.loupeToStrip`   -> close the loupe back to the strip (`closeInspect()`, the loupe's own close path).
     ///   - `.loupeZoomToFit` -> animate the loupe photo back to fit (bump the command tick; the loupe stays open).
-    /// `.none` (viewfinder) never reaches here — the viewfinder shows the drill-IN handle, not the out handle.
-    ///
-    /// THE OUT HANDLE IS PURE NAVIGATION — IT NEVER DEVELOPS (Carl 2026-06-18, the leak-boundary fix). Earlier the
-    /// `table` route ran `switchOff()`, which folded `session.develop` (the irreversible publish to Apple Photos)
-    /// into leaving the table — so a casual back-chevron press silently crossed the leak boundary as a side effect
-    /// of navigating. That conflated lightweight navigation with the heaviest, irreversible action in the product.
-    /// Now the `table` route runs `dismissWithoutDevelop()`: the SAME warm-down choreography + `onPowerOff()`, but
-    /// with NO `session.develop`. The encrypted pocket persists — kept (stamped) prints and undecided negatives
-    /// both stay on disk for next time. Develop now happens ONLY via the deliberate, two-tap-gated Develop card
-    /// action (`developTable()`). "Close the table back to the camera" is preserved; the develop side effect is
-    /// gone. The loupe routes are unchanged (they were always pure navigation).
+    /// `.none` (viewfinder and, since F16, the strip) never reaches here — those surfaces mount no out handle.
+    /// Leaving the table entirely is now the left/right surface tabs' job (F16 removed the strip's power button);
+    /// the deliberate publish still lives ONLY behind the gated Develop card action (`developTable()`). The loupe
+    /// routes are pure navigation and never develop.
     private func drillOut(from surface: PillSurface) {
         switch PillOutRoute.single(for: surface) {
         case .none:
             break
-        case .closeTable:
-            dismissWithoutDevelop()   // PURE NAVIGATION: warm-down + onPowerOff(), NO develop — the pocket persists
         case .loupeToStrip:
             closeInspect()
         case .loupeZoomToFit:
@@ -3662,4 +3743,127 @@ struct TeleportRootOverlay: View {
         }
         .ignoresSafeArea()
     }
+}
+
+// MARK: - PublishBandRackMount — measures the overlay's global top, then fills the Streams band to the glass bottom
+//
+// The rack must fill from the strip's rendered bottom (+ b1) down to the TRUE glass bottom. The true glass bottom
+// in global screen-y is exactly `refH` (the full glass height, `deviceScreenSize`), so the rack's height is
+// `refH − (boxMinY + streamsTopLocal)` where `boxMinY` is this overlay's measured global top. Measuring `boxMinY`
+// (rather than trusting a threaded bottom inset the sim reports as zero) is what makes the fill correct on BOTH the
+// sim and the device — the device-vs-sim safe-area divergence issue #153 documents. The `.ignoresSafeArea(.bottom)`
+// lets the panel background draw into the bottom safe inset so it reaches the glass edge cleanly (spec).
+private struct PublishBandRackMount: View {
+    @ObservedObject var model: LightTablePublishModel
+    let frame: LightTableFrame?
+    let refH: CGFloat
+    let boxH: CGFloat
+    let streamsTopLocal: CGFloat
+    let gapPx: CGFloat
+    let plateHeight: CGFloat
+    let roomLit: Bool
+    let width: CGFloat
+    let frameLookup: (UUID) -> LightTableFrame?
+    let thumbnail: (UUID) -> CGImage?
+
+    var body: some View {
+        // Fill the host `.overlay(alignment: .top)` region (the whole overlay box) with a top-leading GeometryReader
+        // so `probe.frame(in: .global).minY` reports this overlay's GLOBAL top (the content-rect origin, below the
+        // Dynamic Island). The rack is then placed at that origin + `streamsTopLocal` and sized to reach the true
+        // glass bottom (`refH` in global-y). Top-leading so the rack's own `.frame(width:)` starts at the left edge
+        // (not screen-centre — the reason we don't lean on the host overlay's centring for a full-width child).
+        GeometryReader { probe in
+            let boxMinY = probe.frame(in: .global).minY
+            // Rack top in GLOBAL-y = boxMinY + streamsTopLocal; glass bottom = refH; so its height fills to the edge:
+            let rackHeight = max(0, refH - (boxMinY + streamsTopLocal))
+            PublishBandRack(model: model,
+                            frame: frame,
+                            bandHeight: rackHeight,
+                            frameLookup: frameLookup,
+                            thumbnail: thumbnail)
+                .frame(width: width, height: rackHeight, alignment: .top)
+                // Drop the rack from the overlay's content-rect top down to the b1 point below the strip.
+                .offset(y: streamsTopLocal)
+                // Let the panel background reach the true glass bottom (the height already spans into the bottom
+                // safe inset), so there is no dead strip of glass below the rack.
+                .ignoresSafeArea(.container, edges: .bottom)
+                .opacity(roomLit ? 1 : 0)
+                .accessibilityIdentifier("lt-publish-band-rack")
+                // RENDERED-BAND DIAGNOSTIC (`-LTBandDiag`, DEBUG + launch-arg only). Dump the ACTUAL rendered band
+                // heights + their % of the full glass, so the render is verified against the spec rather than
+                // trusting the abstract math (the whole point of this pass).
+                .modifier(LTBandDiagnostic(refH: refH, boxH: boxH, boxMinY: boxMinY,
+                                           streamsTopLocal: streamsTopLocal, gapPx: gapPx,
+                                           rackHeight: rackHeight, plateHeight: plateHeight))
+        }
+        // Fill the host overlay region so the GeometryReader measures the whole box, and pin to the top-leading so
+        // the rack's left edge sits at the glass left edge.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+// MARK: - LTBandDiagnostic — the RENDERED-band verification probe (spec: light-table-layout-spec.md)
+//
+// The prior band pass verified only the ABSTRACT math (bands off the full glass) and never confirmed the RENDERED
+// result, so a safe-area mapping bug shipped: the Streams band rendered ~35% (spec 38%), the internal halves were
+// unequal, and a dead gap sat at the bottom. This probe closes that gap. Under `-LTBandDiag` (DEBUG + launch-arg,
+// dormant in every normal run) it dumps the ACTUAL rendered band heights (derived from the SAME measured global
+// geometry the layout uses) and each band's % of the FULL GLASS, so the render can be read against the spec.
+//
+// It writes NUMBERS ONLY (band heights + percentages) — never any image content — and prints once per distinct
+// geometry (deduped on a rounded signature) so it doesn't spam the render loop.
+private struct LTBandDiagnostic: ViewModifier {
+    let refH: CGFloat            // the full-glass reference height the spec percentages are shares of
+    let boxH: CGFloat            // the overlay's content-rect (safe-area-reduced) height
+    let boxMinY: CGFloat         // the overlay's measured global top (content-rect origin, below the DI)
+    let streamsTopLocal: CGFloat // the rack top in box-local y (strip bottom + b1)
+    let gapPx: CGFloat           // B1 == b1, a share of the full glass
+    let rackHeight: CGFloat      // the rack's actual rendered height
+    let plateHeight: CGFloat
+
+    func body(content: Content) -> some View {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-LTBandDiag") {
+            content.onAppear { dump() }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+
+    #if DEBUG
+    /// Print the rendered band breakdown once per rounded geometry signature (dedupe the per-frame churn). All
+    /// values are expressed in GLOBAL screen-y against the full glass (`refH`) — the spec's basis.
+    private func dump() {
+        guard refH > 0 else { return }
+        let sig = "\(Int(refH))-\(Int(boxMinY))-\(Int(streamsTopLocal))-\(Int(rackHeight))"
+        if LTBandDiagnostic.lastSignature == sig { return }
+        LTBandDiagnostic.lastSignature = sig
+
+        // Reconstruct each band in GLOBAL screen-y (glass top = 0, glass bottom = refH):
+        let rackTopGlobal = boxMinY + streamsTopLocal                 // Streams UI top edge
+        let stripBottomGlobal = rackTopGlobal - gapPx                 // strip bottom = rack top − b1
+        let stripTopGlobal = stripBottomGlobal - plateHeight          // strip top edge
+        let b1AboveGlobal = stripTopGlobal                            // No Man's Land + B1 span (glass top → strip top)
+        let noMansLand = max(0, b1AboveGlobal - gapPx)               // No Man's Land = (glass top → strip top) − B1
+        let b1Below = rackTopGlobal - stripBottomGlobal              // strip bottom → rack top (== gapPx by construction)
+        func pct(_ v: CGFloat) -> String { String(format: "%.1f%%", Double(v / refH) * 100) }
+
+        print("""
+        [LTBandDiag] === RENDERED bands (share of full glass \(Int(refH))pt; overlay box \(Int(boxH))pt at global-y \(Int(boxMinY))) ===
+        [LTBandDiag] No Man's Land: \(Int(noMansLand))pt  \(pct(noMansLand))   (spec 7%)
+        [LTBandDiag] B1 (gap above): \(Int(gapPx))pt  \(pct(gapPx))   (spec 2%)
+        [LTBandDiag] Film strip:    \(Int(plateHeight))pt  \(pct(plateHeight))   (spec 51%)
+        [LTBandDiag] b1 (gap below): \(Int(b1Below))pt  \(pct(b1Below))   (spec 2%, must == B1)
+        [LTBandDiag] Streams UI:    \(Int(rackHeight))pt  \(pct(rackHeight))   (spec 38%)
+        [LTBandDiag] strip top global=\(Int(stripTopGlobal)) bottom=\(Int(stripBottomGlobal)); rack top global=\(Int(rackTopGlobal)) bottom=\(Int(rackTopGlobal + rackHeight)) (glass \(Int(refH)))
+        [LTBandDiag] --- Streams internals (header 16% of band, then two EQUAL halves) ---
+        [LTBandDiag] header: \(Int(rackHeight * 0.16))pt  |  each half: \(Int((rackHeight - rackHeight * 0.16) / 2))pt
+        """)
+    }
+    /// Dedupe key so the dump prints once per distinct rounded geometry, not every render tick.
+    nonisolated(unsafe) private static var lastSignature: String = ""
+    #endif
 }

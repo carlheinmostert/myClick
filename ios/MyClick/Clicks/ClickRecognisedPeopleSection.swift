@@ -606,7 +606,7 @@ struct ClickDependentDetailView: View {
     @State private var recogniseConsent = [false, false, false, false]
     /// The STREAMING consent checkboxes — the same gated pattern for switch 2. The streaming toggle arms
     /// (for the first turn-on) only once all are `true`. One bool per statement in `streamingConfirmations`.
-    @State private var streamingConsent = [false, false]
+    @State private var streamingConsent = [false, false, false, false]
 
     private var isSchool: Bool { category == .school }
     private var recognised: Bool { model.isRecognisedHere(personID) }
@@ -656,6 +656,11 @@ struct ClickDependentDetailView: View {
             // first time is gated behind an honest confirmation checklist (shared with everyone in this Click,
             // forward-only revocation), with the switch moved to the BOTTOM. Once it's on, the checklist
             // collapses and it's a free off/on switch. Disabled until switch 1 is ON (recognised).
+            //
+            // F10 — the bottom switch's label is the consent verb ("Opt in"), not the feature name ("Stream"):
+            // "Stream" hides the consent act behind a feature word; "Opt in" says plainly what flipping it
+            // does. Recognition and streaming are SEPARATE opt-ins — recognising a dependent never silently
+            // enables streaming (see the stale-`distribute` reset on `optIn.didOptIn` below).
             Section {
                 GatedOptInCard(
                     icon: "eye",
@@ -664,7 +669,7 @@ struct ClickDependentDetailView: View {
                     confirmations: showsStreamingChecklist ? streamingConfirmations : nil,
                     consent: $streamingConsent,
                     consentIdentifierPrefix: "streaming-consent",
-                    toggleLabel: "Appear in streamed photos",
+                    toggleLabel: "Opt-in",
                     isOn: switch2Binding,
                     toggleEnabled: switch2Enabled,
                     titleActive: recognised,
@@ -711,8 +716,36 @@ struct ClickDependentDetailView: View {
         // ITEM 3 — the inline opt-in landed (the guardian flipped after consenting): reload so the now-
         // recognised dependent reads switch-1 ON, and tell the host to refresh its counts. `didOptIn` only
         // ever goes false→true, so this fires once on success.
+        //
+        // F10 — STALE-`distribute` CLIENT RESET. `opt_out_person` (migration 0007) stamps `state='opted_out'`
+        // + drops the group wraps but does NOT clear `optin.distribute`; `opt_in_person` (migration 0053)
+        // upserts the SAME row back to `state='approved'` on a revive, preserving a stale `distribute=true`
+        // from a PRIOR streaming consent. Without a reset here, re-recognising a dependent would silently re-
+        // enable streaming — violating "recognition and streaming are separate opt-ins". We force
+        // `setDistribution(false)` after the reload so the streaming opt-in checklist EXPANDS honestly for
+        // re-consent (and so `distributes` reads false). The RPC is a no-op for a fresh opt-in (the row's
+        // `distribute` is already false → the model's `previous != distribute` guard short-circuits before
+        // the wire call), so this costs nothing on the first-time path; it only writes when a stale true is
+        // being cleared. Guardian-gated server-side, same as a manual flip.
         .onChange(of: optIn.didOptIn) { _, didOptIn in
-            if didOptIn { Task { await model.load(); onChanged() } }
+            if didOptIn {
+                Task {
+                    await model.load()
+                    await model.setDistribution(personID, to: false)
+                    onChanged()
+                }
+            }
+        }
+        // F10 — CLIENT RESET of the consent arrays. The recognise / streaming consent checkboxes are `@State`
+        // that PERSIST across an opt-in → opt-out → opt-in cycle on the same view instance. Without a reset,
+        // a guardian who consents + flips ON, then toggles OFF (revoke / streaming-off), would see the
+        // checklist re-appear with every box STILL ticked — the toggle would arm without re-consent. Reset
+        // the corresponding array to all-false when the opted-in state reverts, so the gate re-arms honestly.
+        .onChange(of: recognised) { old, new in
+            if old && !new { recogniseConsent = [false, false, false, false] }
+        }
+        .onChange(of: distributes) { old, new in
+            if old && !new { streamingConsent = [false, false, false, false] }
         }
         // ITEM 3 — a failed inline opt-in fails loud (the crypto/RPC threw): nothing changed.
         .alert("Couldn't switch \(name) on",
@@ -827,13 +860,17 @@ struct ClickDependentDetailView: View {
         ]
     }
 
-    /// The STREAMING consent statements — honest about what "appear in the streamed photos" means: every
-    /// member of this Click sees the clear photo, and switching it back off is forward-only (it can't reach
-    /// copies already streamed out). Category-neutralised to "this Click".
+    /// The STREAMING consent statements (F10) — the four Carl signed off, honest about what streaming means:
+    /// the clear photo reaches everyone in this Click for the retention window, it stays end-to-end encrypted
+    /// (the relay never sees a face), switching off is forward-only (it can't pull back copies already
+    /// streamed out), and it never touches the guardian's own saved photos. The person's name + the Click
+    /// name are substituted in.
     private var streamingConfirmations: [String] {
         [
-            "\(name) will be clear in the streamed photos — shared with everyone in \(clickName).",
-            "You can switch this back off later, but it's forward-only — it can't reach copies already streamed out."
+            "\(name)'s clear photos reach everyone in \(clickName) for the retention window.",
+            "It's end-to-end encrypted — the relay that carries the photos never sees a face.",
+            "Switching this off is forward-only — it can't pull back copies already streamed out.",
+            "You stay \(name)'s steward, and this never touches your own saved photos."
         ]
     }
 

@@ -56,6 +56,11 @@ struct ClickDetailView: View {
     /// and selecting an existing name would be jarring and risk an accidental rename.
     private let focusNameOnCreate: Bool
 
+    /// F6-H1: the pop-to-root action installed on this view by the hub (or CreateClickView). Threaded to
+    /// nested `.navigationDestination` pushes (Places editor) because custom `@Environment` values do not
+    /// propagate through `.navigationDestination` on iOS 17+.
+    @Environment(\.popToFlowRoot) private var popToFlowRoot
+
     @EnvironmentObject private var session: AuthSessionModel
     /// The injected single roster publisher (Phase 1 RosterAuthority) — the SOURCE the opt-in picker reads
     /// when no explicit override was threaded. `roster.people` is the live, reinstall-healed list (#473), so
@@ -232,7 +237,8 @@ struct ClickDetailView: View {
                 // WHERE — the Click's PLACES (premises that scope WHERE it recognises, Slice 5). Admin-
                 // gated CRUD; a family Click has no premises concept (the !isFamily guard above).
                 if isAdmin {
-                    PlacesCollectionRow(clickID: clickID, isAdmin: isAdmin, clickName: committedName)
+                    PlacesCollectionRow(clickID: clickID, isAdmin: isAdmin, clickName: committedName,
+                                          popToFlowRoot: popToFlowRoot.isAvailable ? { popToFlowRoot() } : nil)
                 }
 
                 // STREAMING — whether this Click streams developed photos to its members, and for how
@@ -333,6 +339,21 @@ struct ClickDetailView: View {
         // The invite create/share/revoke flow and the cross-Click opt-in sheet now live INSIDE their
         // collections' subscreens (Members and Recognised people respectively), where their Add actions
         // are — so they're no longer hosted here.
+        .onAppear {
+            // #region agent log
+            // F6-H3 + F6-H5: log the auto-focus gate state on appear. H3: is focusNameOnCreate true
+            // on the create transition (so the autoFocus modifier runs)? H5: is this a freshly
+            // created Click (lastCreatedClickID matches) — the path that should show the Done
+            // button? Cross-correlates with doneToFlowRoot.render + autoFocus.onAppear.
+            F6LT3DebugLog.event("clickDetail.onAppear", hypothesisId: "F6-H3/F6-H5",
+                                clickID: clickID,
+                                payload: ["focusNameOnCreate": focusNameOnCreate,
+                                          "isFamily": isFamily,
+                                          "isAdmin": isAdmin,
+                                          "isActiveMember": isActiveMember,
+                                          "isJustCreated": F6LT3DebugLog.lastCreatedClickID == clickID])
+            // #endregion
+        }
     }
 
     /// The navigation title: the Click's DECRYPTED name. `committedName` is the on-device-decrypted
@@ -465,6 +486,10 @@ struct ClickDetailView: View {
                 editedName = trimmed
                 renameFailure = nil
                 onChange()
+                // F9b live-update: reload the shared name cache so the Light Table stream chip /
+                // RingNav host reflect the new name without a relaunch, regardless of which caller's
+                // `onChange` runs. Idempotent + cheap.
+                Task { await ClickNameCache.shared.load() }
             } catch {
                 renameFailure = "Couldn't save that name. Check your connection and try again."
                 editedName = committedName
