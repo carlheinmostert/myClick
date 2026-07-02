@@ -95,3 +95,4 @@ Closed items are **filtered out of the default HTML view** but remain in JSON fo
 - Applies to every session (device feedback, handovers, debug, features).
 - Tag each item with `waveId`. Set `meta.activeWaveId` / `meta.activeWaveTitle` for the current wave.
 - Cursor rule: `.cursor/rules/wave-status-table.mdc` (`alwaysApply: true`).
+- Carl uses **"close"** interchangeably with **"pass"** when closing items — treat "close" as pass unless he explicitly says fail, drop, or defer.

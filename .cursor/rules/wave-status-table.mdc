@@ -13,3 +13,4 @@ Applies to **every** myClick working session — device feedback, handovers, deb
 4. **Handover docs:** Still update `docs/handovers/…` on `main` for narrative detail alongside JSON updates.
 5. **Iteration:** Starts at `0` when first logged. +1 each debug pass. Display `N out of 3`. At **3 out of 3 or above**, escalate before more shallow fix attempts.
 6. **New waves / sessions:** Set `meta.activeWaveId` and `meta.activeWaveTitle`. Tag each item with `waveId`. Open items from any wave with `"open": true` appear in the default view (filter by active wave optional in viewer).
+7. **Carl says "close":** Treat as **pass** (`closedAs: "pass"`) unless he explicitly says fail, drop, or defer. Carl uses "close" interchangeably with "pass" when closing items.

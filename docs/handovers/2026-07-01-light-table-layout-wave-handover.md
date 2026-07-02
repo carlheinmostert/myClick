@@ -68,7 +68,7 @@ Device-feedback build **1104** carried the overnight merge wave (A+B+C) plus the
 | **F11b** | Animated matrix Stream glyph | Nav glyph: white matrix strokes stream downward, recycle from top | 1128 | **Pass — Carl device-verified 2026-07-02** (build 1128). Animated matrix Stream glyph streams downward and recycles from top. |
 | **F12** | Signed-out card flash on restore | Gate suppresses soft-gate card | 1104 | **Pass** — Carl 2026-07-01 |
 | **F13** | Light Table icon | Dropped — keep stacked photos icon | — | Dropped |
-| **F14** | Peanut handles all surfaces | 60pt handles on Camera, Light Table, AND Streaming (both edges) | `e94778c5` | **Deferred/Closed — Carl 2026-07-02** (`7 = close`, not pass/fail this wave). Fix on `feat/track6-f14`; not device-verified this wave. |
+| **F14** | Peanut handles all surfaces | 60pt handles on Camera, Light Table, AND Streaming (both edges) | 1131 | **Pass — Carl device-verified 2026-07-02** (build 1131). Peanut handles on all surfaces. |
 | **F15** | 3 depth dots + level semantics | L1=strip+streams; L2=double-tap fit; L3=pinch beyond; PillNavDepth breadcrumb | 1115 | **Pass — Carl device-verified 2026-07-01 evening**. Rewired `LoupeZoomLevel`→`PillNavDepth`; `DepthBreadcrumbView` fills dots up to current depth. |
 | **F16** | Remove ⏻ off button | Surface tabs are in/out | 1104 | **Pass** — Carl 2026-07-01 |
 | **F17** | Mode B import posture | Design-as-specced (ADR-0026) — Carl chose **B** | — | **Decided 2026-07-01** — B. ADR-0026 Accepted. Implementation is an engineering todo (Mode B batch lifecycle), not part of this wave. |
