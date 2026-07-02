@@ -567,8 +567,14 @@
       "items": [
         {
           "file": "docs/wave-status/README.md",
-          "title": "Bug status board",
-          "desc": "Centralized open-items tracker for all sessions — source of truth is docs/wave-status/wave-status.json on main; viewer.html renders open items in the browser panel (history kept in JSON, filtered from default view). Iteration budget 3 out of 3 before escalating investigation.",
+          "title": "Bug status board (legacy)",
+          "desc": "Legacy open-items tracker (wave-status.json + viewer.html). Superseded for integration-wave device pass by docs/engineering/integration-wave-board.md — the wave board. JSON history retained on main.",
+          "badge": "legacy"
+        },
+        {
+          "file": "docs/engineering/integration-wave-board.md",
+          "title": "Integration wave board",
+          "desc": "Living stack + device-test tracker for the active integ/* wave — Tier-1 PRs, test rows (Pending/Pass/Fail), Tier-2 landing. Ask: show/update the wave board.",
           "badge": "live"
         },
         {

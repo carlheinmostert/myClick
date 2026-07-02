@@ -1,0 +1,33 @@
+---
+description: Integration wave board — living stack/test tracker; replaces wave-status JSON for integ waves
+alwaysApply: true
+---
+
+# Integration wave board
+
+Carl manages active `integ/*` stacks via **`docs/engineering/integration-wave-board.md`** — spoken name: **wave board**.
+
+## When Carl says…
+
+| Phrase | Action |
+| --- | --- |
+| **Show the wave board** | Read the file; present Active wave + Tier 1 + Smoke + Tier 2 + Backlog. Default: omit History unless asked. Do not paste the full JSON-era status table inline — summarize or point to the doc. |
+| **Update the wave board** | Edit the markdown tables (Status, Notes, build number, PR links). Commit doc direct-to-`main` when doc-only. |
+| **Wave board: #NNN … fail/pass** | Map to the test row on that PR's label; update Status; on Fail add note + fix-forward on feature branch. |
+| **Refresh wave board from GitHub** | `gh pr list --base integ/...` + merged state; sync PR merge column and backlog. |
+| **Close the wave** | Archive Active wave to History; clear for next integ branch. |
+
+## Replaces (for integration waves)
+
+- **`docs/wave-status/wave-status.json`** and the browser viewer for **integration-wave device pass** tracking.
+- Handover markdown may still carry narrative; **wave board is the operational checklist**.
+
+## With PR workflow
+
+- Stack inventory = **merged Tier-1 PRs** (not a duplicate table elsewhere).
+- Device feedback always anchors to **PR number + test label** (e.g. `#573 B2`).
+- Coach [git-pr-integration-workflow.mdc](git-pr-integration-workflow.mdc) when git steps are needed.
+
+## Device sessions
+
+At end of a turn that changes test status, offer to show the wave board (or say "wave board updated" if Carl uses the browser/Library — do not spam the full table every turn unless stacking mode).

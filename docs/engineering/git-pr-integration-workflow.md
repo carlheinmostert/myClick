@@ -17,6 +17,7 @@
 11. [Tracking which feature you are testing](#11-tracking-which-feature-you-are-testing)
 12. [Does a PR open automatically?](#12-does-a-pr-open-automatically)
 13. [Device test failed after merge — fix forward](#13-device-test-failed-after-merge--fix-forward)
+14. [Integration wave board](#14-integration-wave-board)
 
 ---
 
@@ -327,3 +328,19 @@ Fix on `feat/my-slice`, then merge into `integ/*` again when ready. Use this spa
 | Device pass | Feature done for this wave | Tier-2 can proceed when whole stack passes |
 
 **One line:** merge closes the PR, not the feature — failed device test means more commits on the feature branch and merge into integ again, not unmerge.
+
+---
+
+## 14. Integration wave board
+
+The **wave board** is the permanent, evolvable management list for the active integration wave — features, PRs, device test rows, and Tier-2 landing status.
+
+| | |
+| --- | --- |
+| **Spoken name** | **Wave board** |
+| **File** | [docs/engineering/integration-wave-board.md](integration-wave-board.md) |
+| **Ask** | *Show the wave board* · *Update the wave board* · *Wave board: #573 B2 fail* |
+
+It **replaces** `docs/wave-status/wave-status.json` for integration-wave device pass tracking. Tier-1 test checklists live on GitHub PR bodies; the wave board copies them into one table with `Pending` / `Pass` / `Fail` columns Carl updates after each device session.
+
+When a wave lands on `staging`, move it to the board's History section and start a fresh Active wave for the next `integ/*` branch.

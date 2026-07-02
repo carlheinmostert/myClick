@@ -9,13 +9,12 @@
 - [ ] **Tier 1 — feature into integration:** this PR merges `feat/*` (or `fix/*`) into an `integ/*` branch. CI does not run on this tier yet; simulator tests are the author's job before marking ready.
 - [ ] **Tier 2 — integration into staging:** this PR merges `integ/*` into `staging`. The **Build & test (iOS simulator)** check must go green before merge. Staging branch protection applies.
 
-See [docs/engineering/git-pr-integration-workflow.md](../docs/engineering/git-pr-integration-workflow.md) for the full two-tier flow.
+See [docs/engineering/git-pr-integration-workflow.md](../docs/engineering/git-pr-integration-workflow.md) for the full two-tier flow. Active stack + test status: [integration wave board](../docs/engineering/integration-wave-board.md).
 
 ## Stack (Tier 2 only)
 
-<!-- Your stack is merged Tier-1 PRs — no separate table to maintain.
-     GitHub: integ branch → Pull requests → Merged. Link those numbers here.
-     Delete this section for Tier-1 or single-feature PRs. -->
+<!-- Stack inventory + device test rows: docs/engineering/integration-wave-board.md (wave board).
+     Link merged Tier-1 PRs here; update the wave board when tests pass/fail. -->
 
 **Merged Tier-1 PRs in this wave:** <!-- e.g. #580, #581, #582 -->
 
