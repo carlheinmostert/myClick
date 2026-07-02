@@ -57,7 +57,7 @@ struct PublishBandRack: View {
                 Text("STREAMS").font(StreamingTheme.Fonts.label()).tracking(1)
                     .foregroundStyle(StreamingTheme.Palette.ink)
                 Spacer()
-                Text("Tap to go live · pin to hold · flick photo down to publish")
+                Text("Live · pin to hold · flick photo down to publish")
                     .font(StreamingTheme.Fonts.caption(10))
                     .foregroundStyle(StreamingTheme.Palette.inkDim)
                     .lineLimit(1).minimumScaleFactor(0.8)
@@ -390,9 +390,9 @@ private struct StreamSelection: View {
 // MARK: - StreamChip — one selection chip: a name + coverage, a PIN affordance, and a Live chip
 //
 // Compact, fixed-height. The PIN affordance (a small pin glyph, leading) toggles position/visibility; Apple
-// Photos shows it filled + inert (unpinnable). The Live chip (trailing) is the publish toggle — shows "Live"
-// when on, "Tap to go live" when off. An armed chip gets a faint white wash; a pinned chip carries a brighter
-// pin glyph.
+// Photos shows it filled + inert (unpinnable). The Live chip (trailing) is the publish toggle — compact
+// "Live" badge in both states (filled when on, muted outline when off). An armed chip gets a faint white
+// wash; a pinned chip carries a brighter pin glyph.
 private struct StreamChip: View {
     let band: LightTablePublishBand
     let coverage: Int
@@ -474,37 +474,43 @@ private struct StreamChip: View {
     }
 }
 
-// MARK: - LiveChip — the Live / go-live affordance (replaces the old "arm" switch)
+// MARK: - LiveChip — compact Live toggle (replaces the old "arm" switch)
 //
-// Off: muted "Tap to go live" hint. On: a compact **Live** badge. Monochrome — no iOS-green.
+// Same footprint on/off: a small **Live** capsule. On → filled lit badge; off → muted outline. Tap toggles.
+// Monochrome — no iOS-green.
 
 private struct LiveChip: View {
     let isLive: Bool
     var disabled: Bool = false
     let onToggle: () -> Void
 
+    private static let labelFont = Font.system(size: 11, weight: .bold)
+    private static let padH: CGFloat = 9
+    private static let padV: CGFloat = 4
+
     var body: some View {
-        Group {
-            if isLive {
-                Text("Live")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(Color.black.opacity(0.88))
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(StreamingTheme.Palette.lit))
-            } else {
-                Text("Tap to go live")
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(StreamingTheme.Palette.inkDim)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+        Text("Live")
+            .font(Self.labelFont)
+            .foregroundStyle(isLive ? Color.black.opacity(0.88) : StreamingTheme.Palette.inkDim)
+            .padding(.horizontal, Self.padH)
+            .padding(.vertical, Self.padV)
+            .background {
+                Capsule()
+                    .fill(isLive ? StreamingTheme.Palette.lit : Color.white.opacity(0.04))
             }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { if !disabled { onToggle() } }
-        .opacity(disabled ? 0.45 : 1)
-        .accessibilityLabel(isLive ? "Live" : "Tap to go live")
-        .accessibilityAddTraits(isLive ? .isSelected : [])
+            .overlay {
+                if !isLive {
+                    Capsule()
+                        .stroke(Color.white.opacity(0.22), lineWidth: 1)
+                }
+            }
+            .contentShape(Capsule())
+            .onTapGesture { if !disabled { onToggle() } }
+            .opacity(disabled ? 0.45 : 1)
+            .animation(.easeInOut(duration: 0.16), value: isLive)
+            .accessibilityLabel("Live")
+            .accessibilityValue(isLive ? "on" : "off")
+            .accessibilityAddTraits(isLive ? .isSelected : [])
     }
 }
 
