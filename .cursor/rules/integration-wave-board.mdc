@@ -11,11 +11,11 @@ Carl manages active `integ/*` stacks via **`docs/engineering/integration-wave-bo
 
 | Phrase | Action |
 | --- | --- |
-| **Show the wave board** | Read the file; present Active wave + Tier 1 + Smoke + Tier 2 + Backlog. Default: omit History unless asked. Do not paste the full JSON-era status table inline — summarize or point to the doc. |
+| **Show the wave board** | Read the file; show **Active integration branches** table, then each integ's feature-branch stack + device tests. Omit History unless asked. |
 | **Update the wave board** | Edit the markdown tables (Status, Notes, build number, PR links). Commit doc direct-to-`main` when doc-only. |
-| **Wave board: #NNN … fail/pass** | Map to the test row on that PR's label; update Status; on Fail add note + fix-forward on feature branch. |
+| **Wave board: integ/… — #NNN fail/pass** | Update the named integ section; ask which integ if ambiguous and multiple are active. |
 | **Refresh wave board from GitHub** | `gh pr list --base integ/...` + merged state; sync PR merge column and backlog. |
-| **Close the wave** | Archive Active wave to History; clear for next integ branch. |
+| **Close the wave** / **Close integ/…** | Move that integ block to History; remove from Active integration branches table. |
 
 ## Replaces (for integration waves)
 

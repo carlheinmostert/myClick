@@ -1,17 +1,17 @@
 # Integration wave board
 
-*The living management list for an active `integ/*` stack — features, PRs, device tests, and landing status. Replaces `docs/wave-status/wave-status.json` for integration-wave work (2026-07-02).*
+*Living management list for **`integ/*` branches** — feature branches stacked on each, PRs, device tests, Tier-2 landing. Replaces `docs/wave-status/wave-status.json` for integration-wave work (2026-07-02).*
 
 ## What to call this
 
 | You say | Agent does |
 | --- | --- |
-| **"Show the wave board"** | Read this file and present the active wave tables (open items only by default). |
-| **"Update the wave board"** | Edit this file after branch/PR/test changes; commit direct-to-`main` when doc-only. |
-| **"Wave board: #573 B2 fail"** | Set test row B2 to Fail, note PR #573, increment iteration if repeating. |
-| **"Wave board: B2 pass"** | Mark B2 Pass; check if wave ready for Tier 2. |
-| **"Refresh wave board from GitHub"** | Sync PR merge state / open Tier-1 PRs from `gh`, then update this file. |
-| **"Close the wave"** | Move active wave to [History](#history); clear active section for the next `integ/*`. |
+| **"Show the wave board"** | Read this file; show **all active integration branches** and each branch's feature stack + open tests. Omit History unless asked. |
+| **"Update the wave board"** | Edit after branch/PR/test changes; commit direct-to-`main` when doc-only. |
+| **"Wave board: integ/light-table-wave-july — #573 B2 fail"** | Update that integ section; prefer naming the integ branch when you have more than one. |
+| **"Wave board: B2 pass"** | Mark B2 Pass on the integ branch Carl is testing (or ask which integ if ambiguous). |
+| **"Refresh wave board from GitHub"** | Sync each active integ branch from `gh pr list --base integ/...`; update merge state and backlog. |
+| **"Close the wave"** / **"Close integ/light-table-wave-july"** | Move that integ block to [History](#history); remove from Active integration branches. |
 
 **Short name:** **Wave board**  
 **File:** `docs/engineering/integration-wave-board.md`
@@ -20,100 +20,109 @@
 
 ## Table of contents
 
-1. [Active wave](#active-wave)
-2. [Tier 1 — features in the stack](#tier-1--features-in-the-stack)
-3. [Smoke — whole build](#smoke--whole-build)
-4. [Tier 2 — land on staging](#tier-2--land-on-staging)
-5. [Backlog — not in this build yet](#backlog--not-in-this-build-yet)
-6. [History](#history)
-7. [How to evolve this doc](#how-to-evolve-this-doc)
+1. [Active integration branches](#active-integration-branches)
+2. [Stacks — one section per integ branch](#stacks--one-section-per-integ-branch)
+3. [History](#history)
+4. [How to evolve this doc](#how-to-evolve-this-doc)
 
 ---
 
-## Active wave
+## Active integration branches
 
-| Field | Value |
-| --- | --- |
-| **Wave id** | `light-table-wave-july` |
-| **Integration branch** | `integ/light-table-wave-july` @ `132083fb` |
-| **Based on** | `origin/staging` @ `3644fc43` |
-| **Install from** | `integ/light-table-wave-july` |
-| **Device build** | *(fill when installed — Settings → About)* |
-| **Wave status** | **On device test** — Tier 1 merged; Tier 2 not opened |
-| **Last updated** | 2026-07-02 |
+Every **`integ/*` branch you are currently stacking or device-testing** gets one row here. Add a row when you create a new integ branch; remove it when the wave closes (History).
 
-**Merged Tier-1 PRs (stack inventory):** [#572](https://github.com/carlheinmostert/myClick/pull/572), [#573](https://github.com/carlheinmostert/myClick/pull/573)
-
----
-
-## Tier 1 — features in the stack
-
-One row per **test step** (not per branch). Source of truth for steps: the Tier-1 PR body on GitHub.
-
-| Label | Feature branch | PR | PR merge | Test | Status | Notes |
+| Integration branch | Wave id | Status | Tip | Based on `staging` | Device build | Tier-2 PR |
 | --- | --- | --- | --- | --- | --- | --- |
-| A | `feat/light-table-layout-ratios` | [#572](https://github.com/carlheinmostert/myClick/pull/572) | Merged | A1 — Light Table five-band layout portrait + landscape | Pending | |
-| A | ↑ | ↑ | ↑ | A2 — Peanut handles full width on all surfaces | Pending | F14 in layout wave |
-| A | ↑ | ↑ | ↑ | A3 — LT-3 publish picker shows new Clicks; F6 Places Done | Pending | |
-| B | `feat/light-table-streaming-destinations` | [#573](https://github.com/carlheinmostert/myClick/pull/573) | Merged | B1 — Clicks list/hub: matrix rain on streaming rows | Pending | |
-| B | ↑ | ↑ | ↑ | B2 — Light Table publish: bands match streaming Clicks | Pending | |
+| [`integ/light-table-wave-july`](#integlight-table-wave-july) | `light-table-wave-july` | **On device test** | `132083fb` | `3644fc43` | *(not set)* | *(not opened)* |
 
-**Status values:** `Pending` · `Pass` · `Fail` · `Blocked` · `Deferred`
+*Old `integ/*` branches still on GitHub but not listed here are **not active** — revive by adding a row + stack section, or leave archived.*
 
-**On Fail:** fix on the feature branch → merge to `integ/*` again → set row back to `Pending` → add note with date/iteration. Do not unmerge the PR. See [git-pr-integration-workflow.md §13](git-pr-integration-workflow.md#13-device-test-failed-after-merge--fix-forward).
-
-**Wave device-done when:** every Tier-1 row and smoke row is `Pass`.
+**Last updated:** 2026-07-02
 
 ---
 
-## Smoke — whole build
+## Stacks — one section per integ branch
 
-| Test | Status | Notes |
+Duplicate this block for each row in [Active integration branches](#active-integration-branches).
+
+---
+
+### `integ/light-table-wave-july`
+
+**Install from:** `integ/light-table-wave-july`  
+**Wave device-done when:** every device-test row below is `Pass`.
+
+#### Feature branches in this stack
+
+| Label | Feature branch | Tier-1 PR | Into integ | Notes |
+| --- | --- | --- | --- | --- |
+| A | `feat/light-table-layout-ratios` | [#572](https://github.com/carlheinmostert/myClick/pull/572) | Merged | Layout wave (~50 commits) |
+| B | `feat/light-table-streaming-destinations` | [#573](https://github.com/carlheinmostert/myClick/pull/573) | Merged | Matrix rain + publish destinations |
+
+#### Backlog — Tier-1 not merged into this integ yet
+
+| Feature branch | Draft PR → this integ | Status |
 | --- | --- | --- |
-| S1 — App launches; no crash on Camera / Stream / Light Table | Pending | |
+| — | — | *(empty)* |
 
----
+#### Device tests
 
-## Tier 2 — land on staging
+One row per test step. Steps are copied from Tier-1 PR bodies; GitHub checkboxes on #572 / #573 stay in sync.
+
+| Label | Feature branch | PR | Test | Status | Notes |
+| --- | --- | --- | --- | --- | --- |
+| A | `feat/light-table-layout-ratios` | #572 | A1 — Light Table five-band layout portrait + landscape | Pending | |
+| A | ↑ | #572 | A2 — Peanut handles full width on all surfaces | Pending | F14 |
+| A | ↑ | #572 | A3 — LT-3 publish picker; F6 Places Done | Pending | |
+| B | `feat/light-table-streaming-destinations` | #573 | B1 — Matrix rain on streaming Clicks rows | Pending | |
+| B | ↑ | #573 | B2 — Publish bands match streaming Clicks | Pending | |
+| S | *(whole stack)* | — | S1 — Launches; no crash Camera / Stream / Light Table | Pending | smoke |
+
+**Status:** `Pending` · `Pass` · `Fail` · `Blocked` · `Deferred`
+
+**On Fail:** fix on the **feature branch** → merge to **this integ branch** again → row back to `Pending`. See [git-pr-integration-workflow.md §13](git-pr-integration-workflow.md#13-device-test-failed-after-merge--fix-forward).
+
+#### Tier 2 — this integ → `staging`
 
 | Field | Value |
 | --- | --- |
 | **PR** | *(not opened)* |
-| **Base** | `staging` |
 | **Head** | `integ/light-table-wave-july` |
-| **CI** | **Build & test (iOS simulator)** required before merge |
-| **Status** | Waiting for Tier-1 + smoke Pass |
-
-Open Tier-2 draft PR when Carl is ready; paste links to merged Tier-1 PRs in the body.
+| **CI** | **Build & test (iOS simulator)** required |
+| **Status** | Waiting for device tests Pass |
 
 ---
 
-## Backlog — not in this build yet
+<!-- Copy from here for the next active integ branch:
 
-Open Tier-1 PRs targeting this `integ/*` (not merged) or features planned for a later merge.
+### `integ/my-next-wave`
 
-| Feature branch | Draft PR | Status |
-| --- | --- | --- |
-| — | — | *(empty)* |
+**Install from:** `integ/my-next-wave`
+
+#### Feature branches in this stack
+| Label | Feature branch | Tier-1 PR | Into integ | Notes |
+...
+
+-->
 
 ---
 
 ## History
 
-Closed waves stay here — never delete rows; set wave status to `Landed` / `Dropped` / `Superseded`.
+Closed integration branches — never delete; record outcome and Tier-2 PR.
 
-| Wave id | Integration branch | Tier-2 PR | Closed | Outcome |
-| --- | --- | --- | --- | --- |
-| — | — | — | — | *(none yet)* |
+| Integration branch | Wave id | Feature branches (summary) | Tier-2 PR | Closed | Outcome |
+| --- | --- | --- | --- | --- | --- |
+| — | — | — | — | — | *(none yet)* |
 
 ---
 
 ## How to evolve this doc
 
-1. **New wave:** copy the Active wave + Tier 1 table structure; new `wave id` + `integ/*` branch; move previous wave to History.
-2. **New Tier-1 slice:** add rows to Tier 1 (tests from that PR's checklist); add branch to stack inventory line.
-3. **Device session:** Carl gives feedback as `#573 B2 fail` — update Status + Notes only unless scope changes.
-4. **After Tier-2 merge:** move wave to History; set Tier-2 PR link and outcome `Landed on staging`.
-5. **Commit:** doc changes direct-to-`main` (see CLAUDE.md). Regenerate Library: `python3 scripts/build-library.py`.
+1. **New integ branch:** add a row to **Active integration branches**; copy the stack section template; link the row to `#integbranch-name` anchor.
+2. **New feature on an integ:** add row under that integ's **Feature branches** + device-test rows from the Tier-1 PR checklist.
+3. **Device feedback:** `Wave board: integ/foo — #NNN B2 fail` — update that integ's device-test table only.
+4. **Close integ:** move its block to **History**; remove from Active table.
+5. **Commit:** doc changes direct-to-`main`. Regenerate Library: `python3 scripts/build-library.py`.
 
 Related: [Git and PR workflow (two tiers)](git-pr-integration-workflow.md)

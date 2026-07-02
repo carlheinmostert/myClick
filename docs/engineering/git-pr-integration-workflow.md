@@ -333,14 +333,14 @@ Fix on `feat/my-slice`, then merge into `integ/*` again when ready. Use this spa
 
 ## 14. Integration wave board
 
-The **wave board** is the permanent, evolvable management list for the active integration wave — features, PRs, device test rows, and Tier-2 landing status.
+The **wave board** is the permanent, evolvable management list — **one row per active `integ/*` branch**, with **feature branches listed under each integ**.
 
 | | |
 | --- | --- |
 | **Spoken name** | **Wave board** |
 | **File** | [docs/engineering/integration-wave-board.md](integration-wave-board.md) |
-| **Ask** | *Show the wave board* · *Update the wave board* · *Wave board: #573 B2 fail* |
+| **Ask** | *Show the wave board* · *Update the wave board* · *Wave board: integ/foo — #573 B2 fail* |
 
-It **replaces** `docs/wave-status/wave-status.json` for integration-wave device pass tracking. Tier-1 test checklists live on GitHub PR bodies; the wave board copies them into one table with `Pending` / `Pass` / `Fail` columns Carl updates after each device session.
+Multiple integration branches can be active at once (e.g. light-table wave + a recognition wave); each has its own feature-branch table and device-test rows. It **replaces** `docs/wave-status/wave-status.json` for integration-wave device pass tracking.
 
-When a wave lands on `staging`, move it to the board's History section and start a fresh Active wave for the next `integ/*` branch.
+When an integ lands on `staging`, move it to the board's History section and remove it from the Active integration branches table.
