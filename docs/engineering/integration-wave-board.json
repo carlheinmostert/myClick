@@ -72,6 +72,111 @@
           "onDeviceBuild": "On phone"
         },
         {
+          "label": "C",
+          "featureBranch": "feat/click-hub-redsign",
+          "pr": null,
+          "intoInteg": "In progress",
+          "notes": "Locked spec workshop 2026-07-02 — see Click Hub redesign doc on branch",
+          "tests": [
+            {
+              "id": "C1",
+              "text": "My Family pinned at top — no section header, no eye toggle, tap opens roster",
+              "status": "Pending"
+            },
+            {
+              "id": "C2",
+              "text": "Everywhere section always visible; empty state shows impact copy when no everywhere Clicks recognizing",
+              "status": "Pending"
+            },
+            {
+              "id": "C3",
+              "text": "Place sections show triggering place label only; location-gated Clicks appear under correct place when on premises",
+              "status": "Pending"
+            },
+            {
+              "id": "C4",
+              "text": "Unavailable section — Clicks not at place OR eye-off; reason caption shown; family never in Unavailable",
+              "status": "Pending"
+            },
+            {
+              "id": "C5",
+              "text": "Waiting to join unchanged (dimmed, no controls)",
+              "status": "Pending"
+            },
+            {
+              "id": "C6",
+              "text": "Left rail — share top, eye bottom; family has no rail",
+              "status": "Pending"
+            },
+            {
+              "id": "C7",
+              "text": "Share always visible; admin opens share sheet; non-admin shows toast (contact administrator)",
+              "status": "Pending"
+            },
+            {
+              "id": "C8",
+              "text": "No Admin pill on rows",
+              "status": "Pending"
+            },
+            {
+              "id": "C9",
+              "text": "Meta line: N/M face icon · globe (everywhere) or pin (place-gated); no place name on row",
+              "status": "Pending"
+            },
+            {
+              "id": "C10",
+              "text": "Owed badge left of chevron; matrix rain on streaming rows",
+              "status": "Pending"
+            },
+            {
+              "id": "C11",
+              "text": "Section headers on frosted backdrop use dark panel grey (readable, not white/washed out)",
+              "status": "Pending"
+            },
+            {
+              "id": "C12",
+              "text": "Hub list populates immediately from cache (no ~1s blank wait on open)",
+              "status": "Pending"
+            },
+            {
+              "id": "C13",
+              "text": "Hub open + scroll — device stays cool; backdrop updates at most ~1/sec (not every camera frame)",
+              "status": "Pending"
+            }
+          ],
+          "onDeviceBuild": "Not merged"
+        },
+        {
+          "label": "D",
+          "featureBranch": "feat/light-table-streams-design-update",
+          "pr": 574,
+          "intoInteg": "Open",
+          "notes": "Carl locked 2026-07-02 — unified streams panel (3 round-robin lanes + wrap chips), Live copy, empty-table shows all Clicks, tabs-only ring nav. Implemented on feat/light-table-streams-design-update (b4551a4d); PR #574 open.",
+          "tests": [
+            {
+              "id": "D1",
+              "text": "Empty light table still shows all stream Clicks (not just Apple Photos)",
+              "status": "Pending"
+            },
+            {
+              "id": "D2",
+              "text": "Live copy replaces arm in streams UI (Tap to go live / Live badge)",
+              "status": "Pending"
+            },
+            {
+              "id": "D3",
+              "text": "Unified streams panel — 3 top lanes, wrap chips below, push-down reflow",
+              "status": "Pending"
+            },
+            {
+              "id": "D4",
+              "text": "Edge swipe disabled between Camera / Stream / Light Table; tabs only",
+              "status": "Pending"
+            }
+          ],
+          "onDeviceBuild": "Not merged"
+        },
+        {
           "label": "S",
           "featureBranch": null,
           "pr": null,
