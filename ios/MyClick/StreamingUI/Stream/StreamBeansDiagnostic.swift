@@ -4,16 +4,16 @@
 // (Developer) -> "Stream beans diagnostic HUD". Shows live state on-screen without Xcode attached;
 // flips also log to os_log (subsystem camera.myclick, category stream-beans).
 //
-// BEAN RENDER SITE INVENTORY (complete as of integ @ 454d1d30 + #591 fix):
+// BEAN RENDER SITE INVENTORY (complete as of integ @ cd268d8c + #592 fix):
 //   1. FloatingToolPill (toolbar pill) — StreamView.pillOverlay, mounted as `.overlay { pillOverlay }` on
 //      streamContent AFTER peek overlay, BEFORE focus overlay. Gated: `if !model.streamBeansHidden`.
 //      Single instance; surface `.stream`; no ToolPillModel global bypass.
 //   2. Metadata capsules (per-photo bottom labels) — THREE code paths:
-//      a) StreamGridCellBody.photoMetadataBean (UICollectionView cells, default grid path) — click-name chip +
+//      a) StreamGridCellMetadataBean (UICollectionView cells, default grid path) — click-name chip +
 //         ViewTime chip + timestamp row (Carl's "stack/jar + 0" / "camera + 0" read = click + ViewTime at 0.0s).
-//         #590 gated ONLY the stored `beansHidden` config value; device still painted stale layers (1184).
-//         #591: reactive `model.streamBeansHidden` (same as BigPhotoRow) + opacity belt + reloadData on epoch flip.
-//         Diffable `Item.beansHidden` epoch kept as a second line of defence.
+//         #590/#591 tried gating inside one `UIHostingConfiguration` body; device still painted ghost capsule
+//         pixels even when HUD read hidden=1 (build 1186). #592: TWO cell registrations + `StreamGridCellCore`
+//         (no metadata subtree) when beans hidden — metadata never enters the hosting tree.
 //      b) BigPhotoRow.photoMetadataBean (legacy eager LazyVStack feed, flag OFF only) — reactive gate.
 //      c) No feed-level capsule row; capsules are per-cell only.
 //   3. RingNavShell — reads timelineSpine*ForRingNav for peanut handle inset ONLY; does NOT render beans.
@@ -29,6 +29,8 @@
 //   6. Double-tap photo (Focus) -> hidden=1, focus=1.
 //   7. If hidden=1 on badge while beans visible -> state machine OK, fix render path (UIHostingConfiguration).
 //   8. If hidden=0 while beans should hide -> state machine bug (publish/sync deferred one tick — fixed build 1178).
+//   Headless sim screenshot (DEBUG): launch `-StreamingUIStream -StreamE2SimVerify`, wait ~4s, screenshot —
+//   expect expanded spine + no bottom metadata capsules on feed photos (#592).
 
 import OSLog
 import SwiftUI
