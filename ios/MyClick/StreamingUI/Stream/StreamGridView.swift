@@ -59,10 +59,15 @@ struct StreamGridView: UIViewRepresentable {
         case bucket(BucketScrollID)
     }
 
-    /// The diffable item is the blob id itself (`BlobID == UUID`, already `Hashable`) — globally unique across
-    /// the whole feed, so it stays a valid item id whether the feed is one section or many bucket sections (a
-    /// photo never appears in two buckets). Mapping IndexPath ⇄ BlobID is the snapshot's job.
-    typealias Item = BlobID
+    /// Diffable ITEM — blob id PLUS the current beans-hidden epoch. Including `beansHidden` in the identifier
+    /// forces diffable to delete + insert fresh cells on a hide/show flip instead of reusing a
+    /// `UIHostingConfiguration` instance that can keep stale metadata capsule subtrees painted on device (build
+    /// 1181; `reconfigureItems` / `reloadItems` alone were insufficient). Structural mapping IndexPath ⇄ BlobID
+    /// still uses `appliedSections` (blob ids only); this wrapper is snapshot identity only.
+    struct Item: Hashable {
+        let blobID: BlobID
+        let beansHidden: Bool
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model, onPeek: onPeek, onFocus: onFocus) }
 
@@ -179,8 +184,8 @@ struct StreamGridView: UIViewRepresentable {
         // snapshot apply's async completion lands — closing the last stale-shape straggler that survived the
         // single post-apply reconfigure (a cell still mid-move-animation when that completion ran).
         context.coordinator.refreshVisibleCellShapesIfZoneChanged()
-        // Bean hide/show AFTER the snapshot apply so `reconfigureItems` targets the committed item set (E2, build
-        // 1179). Running this before `rebuildSnapshot` could no-op on an empty / not-yet-applied snapshot.
+        // Bean hide/show AFTER the snapshot apply so the beans-epoch re-apply targets the committed section
+        // model (E2, build 1181). Running this before `rebuildSnapshot` could no-op on an empty snapshot.
         context.coordinator.refreshVisibleCellsIfBeansHiddenChanged()
         // SPINE RE-HOST: re-publish the auto-track fraction + the visible-block share/height after this update
         // tick. `updateUIView` fires on every `@Published` mutation — including a zoom tick (the cells just
@@ -251,7 +256,7 @@ struct StreamGridView: UIViewRepresentable {
         /// nothing. Production never reads it.
         private(set) var lastReconfiguredCount: Int = 0
 
-        /// TEST HOOK — the COUNT of items the LAST `streamBeansHidden` flip reconfigured. Unit tests read it to
+        /// TEST HOOK — the COUNT of items the LAST `streamBeansHidden` flip reloaded. Unit tests read it to
         /// assert a hide/show flip re-hosts every realised cell's body (not just the visible subset). Production
         /// never reads it.
         private(set) var lastBeansHiddenReconfiguredCount: Int = 0
@@ -354,38 +359,58 @@ struct StreamGridView: UIViewRepresentable {
         }
 
         /// Re-host bean hide/show onto every realised grid cell when `streamBeansHidden` flips (peek / Focus /
-        /// spine). Mirrors the zone-flip follow-up: reconfigure the WHOLE snapshot, not just visible cells, and
-        /// pass `beansHidden` as an EXPLICIT stored value at config time (the `isFeed` stale-shape pattern).
-        /// Called from `updateUIView` AFTER `rebuildSnapshot` so the diffable snapshot is committed first.
+        /// spine). Re-applies the snapshot with NEW diffable item identifiers (`Item.beansHidden` epoch) so
+        /// every cell is deleted + inserted fresh — stronger than `reconfigureItems` / `reloadItems`, which on
+        /// device could leave stale `UIHostingConfiguration` capsule subtrees painted even when the HUD reads
+        /// hidden=1 (build 1181 / #589). Deferred one runloop so a structural `rebuildSnapshot` apply settles
+        /// first. Called from `updateUIView` AFTER `rebuildSnapshot`.
         func refreshVisibleCellsIfBeansHiddenChanged() {
             let now = model.streamBeansHidden
             guard lastStreamBeansHidden != now else { return }
             lastStreamBeansHidden = now
-            reconfigureAllCellsForBeansHidden()
+            reapplySnapshotForBeansHiddenFlip()
         }
 
-        /// Reconfigure every snapshot item so each realised cell rebuilds its `UIHostingConfiguration` body with
-        /// the current `beansHidden` captured value — IN PLACE, no scroll.
-        private func reconfigureAllCellsForBeansHidden() {
+        /// Map blob ids to diffable items at the current beans-hidden epoch.
+        private func diffableItems(_ blobIDs: [BlobID]) -> [Item] {
+            blobIDs.map { Item(blobID: $0, beansHidden: model.streamBeansHidden) }
+        }
+
+        /// Build a snapshot from `appliedSections` with item identifiers at the current `streamBeansHidden`.
+        private func beansEpochSnapshot() -> NSDiffableDataSourceSnapshot<Section, Item> {
+            var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
+            for entry in appliedSections {
+                snapshot.appendSections([entry.section])
+                snapshot.appendItems(diffableItems(entry.items), toSection: entry.section)
+            }
+            return snapshot
+        }
+
+        /// Re-apply the snapshot with a new beans-hidden epoch on every item id — IN PLACE, no scroll.
+        private func reapplySnapshotForBeansHiddenFlip() {
             guard let dataSource else { return }
-            let ids = appliedSections.flatMap { $0.items }
-            guard !ids.isEmpty else {
+            guard !appliedSections.isEmpty else {
                 lastBeansHiddenReconfiguredCount = 0
                 return
             }
+            let itemCount = appliedSections.reduce(0) { $0 + $1.items.count }
             collectionView?.layoutIfNeeded()
-            var refresh = dataSource.snapshot()
-            if refresh.itemIdentifiers.isEmpty {
-                // Unit tests / pre-first-apply ticks: seed from the last committed section model.
-                refresh = NSDiffableDataSourceSnapshot<Section, Item>()
-                for entry in appliedSections {
-                    refresh.appendSections([entry.section])
-                    refresh.appendItems(entry.items, toSection: entry.section)
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let dataSource = self.dataSource else { return }
+                self.collectionView?.layoutIfNeeded()
+                let snapshot = self.beansEpochSnapshot()
+                guard !snapshot.itemIdentifiers.isEmpty else {
+                    self.lastBeansHiddenReconfiguredCount = 0
+                    return
                 }
+                self.lastBeansHiddenReconfiguredCount = itemCount
+                dataSource.apply(snapshot, animatingDifferences: false)
             }
-            lastBeansHiddenReconfiguredCount = ids.count
-            refresh.reconfigureItems(ids)
-            dataSource.apply(refresh, animatingDifferences: false)
+        }
+
+        /// TEST HOOK — flat blob ids in the current diffable snapshot (for unit tests). Production never reads it.
+        func currentDiffableItems() -> [Item] {
+            dataSource?.snapshot().itemIdentifiers ?? []
         }
 
         // MARK: Data source + cell / header registration
@@ -402,21 +427,26 @@ struct StreamGridView: UIViewRepresentable {
             // `reconfigureItems` (in `rebuildSnapshot`) rebuilds every realised cell's body at the new shape IN
             // PLACE — no scroll. The body still observes `model` for the placeholder→image swap + chrome.
             let cellReg = UICollectionView.CellRegistration<UICollectionViewCell, Item> {
-                [weak self] cell, _, id in
-                guard let self, let entry = self.entry(for: id) else {
+                [weak self] cell, _, item in
+                guard let self, let entry = self.entry(for: item.blobID) else {
                     cell.contentConfiguration = nil
                     return
                 }
                 let isFeed = self.model.isFeedLevel
-                let beansHidden = self.model.streamBeansHidden
+                let beansHidden = item.beansHidden
                 cell.backgroundColor = .clear
                 // Clip the hosted content to the cell bounds so nothing a transient size mismatch produces (e.g.
                 // a stale-zone body briefly larger than its frame during a grid<->feed re-grain) can spill over a
                 // neighbouring cell. The layout owns the frame; this guarantees the PIXELS stay inside it.
                 cell.contentView.clipsToBounds = true
                 cell.contentView.layer.masksToBounds = true
+                // Drop the prior hosting controller before assigning a new config — `reconfigureItems` on device
+                // can leave the old SwiftUI subtree (metadata capsules) painted even when `beansHidden` flips.
+                cell.contentConfiguration = nil
                 cell.contentConfiguration = UIHostingConfiguration {
                     StreamGridCellBody(entry: entry, model: self.model, isFeed: isFeed, beansHidden: beansHidden)
+                        // Force a new SwiftUI identity on hide/show so the capsule branch unmounts reliably.
+                        .id(beansHidden)
                 }
                 .margins(.all, 0)
             }
@@ -485,7 +515,7 @@ struct StreamGridView: UIViewRepresentable {
             var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
             for entry in sections {
                 snapshot.appendSections([entry.section])
-                snapshot.appendItems(entry.items, toSection: entry.section)
+                snapshot.appendItems(diffableItems(entry.items), toSection: entry.section)
             }
 
             // Detect a ZONE FLIP — the cause of the stale cell SHAPE. A re-grain moves the same blob ids between
@@ -501,6 +531,7 @@ struct StreamGridView: UIViewRepresentable {
             lastReconfiguredCount = zoneFlipped ? snapshot.itemIdentifiers.count : 0
 
             appliedCount += 1
+            lastStreamBeansHidden = model.streamBeansHidden
             // Apply the STRUCTURAL change first (the section move). Then, on a zone flip, a SEPARATE follow-up
             // apply reconfigures EVERY item — NOT folded into the structural apply, because a `reconfigureItems`
             // on an id that is simultaneously being MOVED is skipped (the move animation wins), which is exactly
@@ -529,10 +560,11 @@ struct StreamGridView: UIViewRepresentable {
             appliedFingerprint = [.feed: ids]
             var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
             snapshot.appendSections([.feed])
-            snapshot.appendItems(ids, toSection: .feed)
+            snapshot.appendItems(diffableItems(ids), toSection: .feed)
             gridLayout?.sectionItemCounts = [ids.count]
             // This path applies the single `.feed` section, so the layout's structural zone is the Feed zone.
             gridLayout?.appliedIsFeedZone = true
+            lastStreamBeansHidden = model.streamBeansHidden
             dataSource.apply(snapshot, animatingDifferences: animatingDifferences)
         }
 
@@ -1332,9 +1364,9 @@ struct StreamGridBucketHeader: View {
 // its CONTENT changes; a body that merely reads those flags internally is byte-identical across a flip (same
 // `entry`, same `model` reference), so the host treats it as unchanged and keeps the OLD subtree — stale 4:3/3:4
 // shapes among square thumbs (build 1173) or stale metadata capsules after spine expand (build 1179). With
-// explicit stored values, a flip CHANGES the config, so the follow-up `reconfigureItems` rebuilds every
-// realised cell's body IN PLACE — no scroll. The body still observes `model` for the placeholder→image swap +
-// chrome.
+// explicit stored values, a flip CHANGES the config, so the follow-up beans-epoch snapshot apply rebuilds every
+// realised cell's body IN PLACE — no scroll (`reconfigureItems` / `reloadItems` alone were insufficient on device
+// — build 1181). The body still observes `model` for the placeholder→image swap + chrome.
 struct StreamGridCellBody: View {
     let entry: StreamEntry
     @ObservedObject var model: StreamViewModel
@@ -1345,8 +1377,8 @@ struct StreamGridCellBody: View {
     var isFeed: Bool = true
     /// Whether metadata capsules are suppressed (peek / Focus / expanded spine). An EXPLICIT stored value
     /// (captured from `model.streamBeansHidden` at config time), so a hide/show flip CHANGES the hosted content
-    /// and a `reconfigureItems` unmounts the capsule subtree — a reactively-read value leaves stale overlays
-    /// on screen even when the HUD reads hidden=1 (build 1179).
+    /// and a beans-epoch snapshot re-apply unmounts the capsule subtree — `reconfigureItems` / `reloadItems` both
+    /// left stale overlays on screen even when the HUD reads hidden=1 (builds 1179 / 1181).
     var beansHidden: Bool = false
 
     /// Whether this cell shows the LIT border: select mode ⇒ the multi-selection set, else the single-selection.

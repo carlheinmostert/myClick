@@ -253,10 +253,10 @@ final class StreamGridViewTests: XCTestCase {
     }
 
     /// THE STALE-BEANS FIX (device repro: HUD hidden=1 but metadata capsules still painted on grid photos).
-    /// `streamBeansHidden` flipping must reconfigure EVERY snapshot item and pass `beansHidden` as an EXPLICIT
-    /// stored value at config time — the same pattern as `isFeed`. A body that merely reads
-    /// `model.streamBeansHidden` reactively is byte-identical to the host across a hide/show flip, so
-    /// `reconfigureItems` alone (build 1173) left stale capsule overlays until scroll recycled the cell.
+    /// `streamBeansHidden` flipping must re-apply the snapshot with NEW diffable item ids (`Item.beansHidden`)
+    /// and pass `beansHidden` as an EXPLICIT stored value at config time — the same pattern as `isFeed`.
+    /// `reconfigureItems` / `reloadItems` alone (builds 1173 / 1179 / #589) re-ran registration but
+    /// `UIHostingConfiguration` kept stale capsule subtrees on device (build 1181).
     func test_beansHiddenFlip_reconfiguresAllCells_sameHiddenDoesNot() async throws {
         let click = UUID()
         let now = Date()
@@ -273,25 +273,67 @@ final class StreamGridViewTests: XCTestCase {
         XCTAssertEqual(coordinator.lastBeansHiddenReconfiguredCount, 0,
                        "the first build has no prior beans-hidden state to flip from")
 
-        // Spine expand -> streamBeansHidden true. The post-snapshot refresh path (driven from `updateUIView` on
-        // every `@Published` flip) must reconfigure every realised cell so capsules unmount.
+        // Spine expand -> streamBeansHidden true. The post-snapshot refresh path re-applies every item id.
         model.publishTimelineSpineRingNavState(shows: true, expanded: true)
         XCTAssertTrue(model.streamBeansHidden)
         coordinator.refreshVisibleCellsIfBeansHiddenChanged()
+        try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(coordinator.lastBeansHiddenReconfiguredCount, 3,
-                       "a hide flip reconfigures every snapshot item (so capsules unmount in place)")
+                       "a hide flip re-applies every snapshot item (so capsules unmount in place)")
 
-        // Collapse -> show again. A second flip reconfigures all items back.
+        // Collapse -> show again. A second flip re-applies all items back.
         model.publishTimelineSpineRingNavState(shows: true, expanded: false)
         XCTAssertFalse(model.streamBeansHidden)
         coordinator.refreshVisibleCellsIfBeansHiddenChanged()
+        try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(coordinator.lastBeansHiddenReconfiguredCount, 3,
-                       "a show flip reconfigures every snapshot item back")
+                       "a show flip re-applies every snapshot item back")
 
-        // Idempotent: calling refresh again at the SAME hidden state reconfigures NOTHING.
+        // Idempotent: calling refresh again at the SAME hidden state re-applies NOTHING.
         coordinator.refreshVisibleCellsIfBeansHiddenChanged()
+        try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(coordinator.lastBeansHiddenReconfiguredCount, 3,
                        "a same-hidden `update` tick is a no-op — hidden unchanged")
+    }
+
+    /// Snapshot item ids must carry the beans-hidden epoch so diffable deletes + inserts fresh cells (device repro
+    /// proxy — UIHostingConfiguration accessibility is not materialised in unit tests without a live render pass).
+    func test_beansHiddenFlip_reappliesSnapshotWithNewItemIdentifiers() async throws {
+        let click = UUID()
+        let now = Date()
+        let a = entry(UUID(), click: click, at: now)
+        let b = entry(UUID(), click: click, at: now.addingTimeInterval(-50))
+        let model = await loadedModel([a, b])
+        model.setZoom(.feed)
+        let (coordinator, cv) = makeGridLayoutCoordinator(model)
+        coordinator.rebuildSnapshot(animatingDifferences: false)
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        let visibleIDs = Set(model.visible.map(\.id))
+        let before = coordinator.currentDiffableItems()
+        XCTAssertEqual(before.count, 2)
+        XCTAssertTrue(before.allSatisfy { !$0.beansHidden && visibleIDs.contains($0.blobID) },
+                       "precondition: snapshot items start at beansHidden=false")
+
+        model.publishTimelineSpineRingNavState(shows: true, expanded: true)
+        coordinator.refreshVisibleCellsIfBeansHiddenChanged()
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        let afterHide = coordinator.currentDiffableItems()
+        XCTAssertEqual(afterHide.count, 2)
+        XCTAssertTrue(afterHide.allSatisfy { $0.beansHidden && visibleIDs.contains($0.blobID) },
+                      "spine expand must re-apply snapshot items at beansHidden=true")
+        XCTAssertNotEqual(Set(before), Set(afterHide),
+                          "beans flip must change diffable item identifiers (delete + insert), not reuse cells")
+
+        model.publishTimelineSpineRingNavState(shows: true, expanded: false)
+        coordinator.refreshVisibleCellsIfBeansHiddenChanged()
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        let afterShow = coordinator.currentDiffableItems()
+        XCTAssertTrue(afterShow.allSatisfy { !$0.beansHidden },
+                      "spine collapse must re-apply snapshot items at beansHidden=false")
+        withExtendedLifetime(cv) {}
     }
 
     // MARK: Tap routing — single tap = peek, double-tap = Focus, both gated on select mode
