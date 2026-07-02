@@ -7,7 +7,7 @@
     "build": "1128",
     "branch": "feat/light-table-layout-ratios",
     "branchTip": "3d6c2034",
-    "updatedAt": "2026-07-02T10:15:00+02:00",
+    "updatedAt": "2026-07-02T10:30:00+02:00",
     "maxIterations": 3,
     "iterationHelp": "Iteration starts at 0 when an item is first logged. Increment by 1 each time we debug it. At 3 out of 3 or above, escalate to deeper investigation.",
     "historyHelp": "Never delete items. Set open=false and closedAs when an item closes. The viewer hides closed items by default; toggle History to see the full record."
@@ -85,12 +85,14 @@
       "id": "F11b",
       "waveId": "light-table-layout-wave",
       "issue": "Animated matrix Stream glyph",
-      "status": "awaiting-verify",
-      "statusDetail": "On build 1128 — not yet verified",
+      "status": "pass",
+      "statusDetail": "Carl device-verified build 1128 — animated matrix Stream glyph",
       "build": "1128",
-      "inputNeeded": true,
+      "inputNeeded": false,
       "iteration": 0,
-      "open": true,
+      "open": false,
+      "closedAs": "pass",
+      "closedAt": "2026-07-02T10:30:00+02:00",
       "note": null
     },
     {
