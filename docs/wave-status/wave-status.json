@@ -57,12 +57,14 @@
       "id": "F10",
       "waveId": "light-table-layout-wave",
       "issue": "Opt-in label (hyphenated)",
-      "status": "awaiting-verify",
-      "statusDetail": "On build 1128 — not yet re-verified",
+      "status": "pass",
+      "statusDetail": "Carl device-verified build 1128 — label reads Opt-in",
       "build": "1128",
-      "inputNeeded": true,
+      "inputNeeded": false,
       "iteration": 0,
-      "open": true,
+      "open": false,
+      "closedAs": "pass",
+      "closedAt": "2026-07-02T10:15:00+02:00",
       "note": null
     },
     {
