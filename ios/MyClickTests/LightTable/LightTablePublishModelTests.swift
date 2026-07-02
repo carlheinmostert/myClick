@@ -94,6 +94,21 @@ final class LightTablePublishModelTests: XCTestCase {
         XCTAssertTrue(m.isZeroClick(nil))
     }
 
+    func test_updateStreamingDestinations_addsAndRemovesBands() async {
+        let clickA = UUID(), clickB = UUID()
+        let m = model(streamingClickIDs: [clickA])
+        let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(),
+                                    contributingClickIDs: [], faces: [])
+        m.setCurrentFrame(frame)
+        m.toggleArm(clickA, for: frame)
+        XCTAssertTrue(m.isArmed(clickA))
+
+        m.updateStreamingDestinations([clickB])
+        let bandIDs = Set(m.validBands(for: frame).filter { !$0.isMyPhotos }.map(\.id))
+        XCTAssertEqual(bandIDs, [clickB])
+        XCTAssertFalse(m.isArmed(clickA))
+    }
+
     func test_failurePresentation_offlineURLError() {
         let offline = URLError(.notConnectedToInternet)
         let copy = LightTablePublishModel.failurePresentation(for: offline,

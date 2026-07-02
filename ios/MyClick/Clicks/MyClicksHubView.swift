@@ -158,7 +158,7 @@ struct MyClicksHubView: View {
         // type-checker (an inline `Task { await … ; await … }` inside a switch case + a trailing
         // `.popToFlowRootAction` blew the "unable to type-check in reasonable time" budget).
         let rosterOnChange: () -> Void = { Task { await model.refreshRoster(); await reload() } }
-        let clickDetailOnChange: () -> Void = { Task { await reload() } }
+        let clickDetailOnChange: () -> Void = { Task { await model.refreshRoster(); await reload() } }
         let createDetailOnChange: () -> Void = { Task { await model.refreshRoster(); await reload() } }
         // The create-flow's onCreated (LT3-H1 instrumentation + refresh). Hoisted as a local so the
         // `CreateClickView(...)` call site stays a simple labeled-argument list (the inline closure with
@@ -507,7 +507,8 @@ private struct HubRowList: View, Equatable {
     /// Clicks only). Plain row, NOT a `NavigationLink`, so the mute + share buttons keep their own taps;
     /// the name area drives the programmatic route. `here` drives the place marker on the caption line.
     @ViewBuilder private func clickRow(_ row: MyClickRow, here: Bool) -> some View {
-        StreamingClickRowBackdrop(streamingEnabled: row.streamingEnabled) {
+        StreamingClickRowBackdrop(streamingEnabled: row.streamingEnabled,
+                                  seed: MatrixFlowView.clickSeed(for: row.clickID)) {
             HStack(spacing: 12) {
                 // MUTE TOGGLE — eye = recognising; eye-off = a session mute that actually suppresses this
                 // Click's recognition (your choice, separate from whether you're at its place). An independent

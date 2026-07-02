@@ -394,6 +394,7 @@ struct RingNavShell: View {
                                    },
                                    liveFamilyClick: { id in model.familyClickIDs.contains(id) },
                                    pocket: model.pocketStore),
+                               streamingClickIDs: model.streamingClickIDs,
                                deviceSafeArea: model.deviceSafeArea,
                                deviceScreenSize: model.deviceScreenSize,
                                processingCount: model.processingCount,

@@ -363,7 +363,7 @@ private struct StreamSelection: View {
                         chipColour: chipColour(band),
                         chipHeight: PublishMetrics.chipHeight,
                         pinUnchangeable: model.isPinUnchangeable(band.id),
-                        armDisabled: !band.isMyPhotos && !band.streamingEnabled,
+                        armDisabled: false,
                         pulseTick: model.rejectionPulse,
                         onArmToggle: {
                             withAnimation(.easeInOut(duration: 0.12)) { model.toggleArm(band.id, for: frame) }

@@ -825,6 +825,7 @@ struct ViewfinderView: View {
                                                model.familyClickIDs.contains(id)
                                            },
                                            pocket: model.pocketStore),
+                                       streamingClickIDs: model.streamingClickIDs,
                                        // The DEVICE-TRUE safe area + size captured at the viewfinder root (items
                                        // 12 + 14 + 22): the table's own GeometryReader reports zeros AND an
                                        // inflated width at this overlay depth on device, so the loupe must inset

@@ -206,4 +206,10 @@ final class PublishModelHolder: ObservableObject {
             }
         }
     }
+
+    /// Sync live streaming destinations from the host (`ViewfinderModel.streamingClickIDs`) without rebuilding
+    /// the publish model — preserves in-flight uploads + sticky arm state for survivors.
+    func syncStreamingDestinations(_ ids: [UUID]) {
+        model?.updateStreamingDestinations(ids)
+    }
 }
