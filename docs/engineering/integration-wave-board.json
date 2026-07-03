@@ -387,11 +387,31 @@
           "featureBranch": "feat/lighttable-bulk-import",
           "pr": null,
           "intoInteg": "In progress",
-          "notes": "Placeholder row added for Light Table bulk import; PR and detailed test plan TBD.",
+          "notes": "Attended Mode B bulk import UI: import-only chrome, grid progress surface, cancellable foreground batch.",
           "tests": [
             {
               "id": "G1",
-              "text": "Light Table bulk import flow",
+              "text": "Attended Mode B import hides stream section; screen is optimized for import only",
+              "status": "Pending"
+            },
+            {
+              "id": "G2",
+              "text": "Light Table grid is the progress surface; no global top progress bar/count",
+              "status": "Pending"
+            },
+            {
+              "id": "G3",
+              "text": "Each picture cell shows progress around the picture edge",
+              "status": "Pending"
+            },
+            {
+              "id": "G4",
+              "text": "Large batch grid scrolls and keeps active work area in view",
+              "status": "Pending"
+            },
+            {
+              "id": "G5",
+              "text": "Cancel remains main chrome; completion enters normal populated Light Table review grid",
               "status": "Pending"
             }
           ],
