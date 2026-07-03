@@ -213,7 +213,7 @@
           "featureBranch": "feat/stream-spine-interactions",
           "pr": 577,
           "intoInteg": "In progress",
-          "notes": "Stream tab left timeline spine — thin/wide modes, edge tap expand, scroll reveal, tap-to-jump, handle drag (regression fix). Split from row D 2026-07-02. Build 1189: pinch-to-zoom regression on CV grid (pill overlay starved UIKit pinch; fix routes zoom via outer MagnificationGesture). Build 1191: E1/E3/E4/E5/E8 pass on device.",
+          "notes": "Stream tab left timeline spine — thin/wide modes, edge tap expand, scroll reveal, tap-to-jump, handle drag (regression fix). Split from row D 2026-07-02. Build 1189: pinch-to-zoom regression on CV grid (pill overlay starved UIKit pinch; fix routes zoom via outer MagnificationGesture). Build 1191: E1–E5, E7–E10 pass on device (beans hide + peanuts); E6 pending retest.",
           "tests": [
             {
               "id": "E1",
@@ -224,8 +224,8 @@
             {
               "id": "E2",
               "text": "Thin default; left-edge tap expands to wide mode; beans hidden while expanded",
-              "status": "Fail",
-              "notes": "Build 1184: #590 epoch ids still insufficient (HUD hidden=1, click+ViewTime capsules still painted). Fix #591: reactive model.streamBeansHidden in grid cell + reloadData on flip. Pending device retest."
+              "status": "Pass",
+              "notes": "Build 1191: thin default, left-edge tap wide mode, beans hidden while expanded — Carl confirmed."
             },
             {
               "id": "E3",
@@ -249,7 +249,7 @@
               "id": "E6",
               "text": "Portrait + landscape; spine gestures do not conflict with peanut wrap handle",
               "status": "Pending",
-              "notes": "Prior pass on build 1169; not re-confirmed on 1191."
+              "notes": "Not re-confirmed on build 1191."
             },
             {
               "id": "E7",
@@ -266,14 +266,14 @@
             {
               "id": "E9",
               "text": "Floating toolbar show-hidden toggle — hidden photos reappear dimmed; unhide from grid",
-              "status": "Blocked",
-              "notes": "Build 1175: blocked on peek/Focus toolbar visibility (same bean-hide family as E2/E10). Unblock after #588 retest."
+              "status": "Pass",
+              "notes": "Build 1191: floating toolbar show-hidden toggle — hidden photos reappear dimmed; unhide from grid."
             },
             {
               "id": "E10",
               "text": "Spine + handles OFF in peek, Focus, and 1-up feed floor; ON in multi-photo grid only",
-              "status": "Fail",
-              "notes": "Build 1177: same deferred-assign root cause as E2 (#588). Spine/handle OK; beans hide fix pending device retest."
+              "status": "Pass",
+              "notes": "Build 1191: spine + handles OFF in peek, Focus, and 1-up feed floor; ON in multi-photo grid only."
             }
           ],
           "onDeviceBuild": "Not merged",
