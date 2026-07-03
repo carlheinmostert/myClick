@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="22" height="38" viewBox="0 0 22 38">
+  <!--
+    myClick camera-iris animation, 22x38 pt. Frame-native cut: the rectangle is
+    a viewfinder cropped over a larger iris - there is no barrel in view, and
+    behind the blades is flood light, so whatever the blades leave open glows.
+    Physical model: six scimitar blades on fixed pivot pins (r=9.6 in mechanism
+    units, one per 60 degrees). The mechanism is scaled 2.6x and turned 30 so
+    every pivot pin lies outside the frame; blades enter from the edges. Each
+    blade swings about its own pin - the single degree of freedom a real
+    actuation ring drives. Cutting edges are circular arcs (r=6.8). The swing
+    runs 19.5..39.5 degrees: at 19.5 the aperture is a rounded hexagon whose
+    farthest reach (9.85 pt) stays inside the 11 pt half-width, so the opening
+    never touches the frame; geometric closure would land at 41.5, and stopping
+    at 39.5 leaves a ~1.6 pt lit pinpoint - the iris never fully shuts.
+    Closed-pose blades tile past the frame's far corners (half-diagonal 21.95
+    < 10.6 x 2.6). Stacking is root-over-tip; each edge highlight fades toward
+    its tip as it slides under the neighbouring blade, and the blade fill is
+    one radial gradient about the mechanism axis, so overlap seams show while
+    the blades move and all but vanish at the pinpoint. Every visible blade
+    boundary is drawn in the same white bevel - cutting edge, overlap seam
+    (weighted toward the frame), and a hairline where blades meet the frame -
+    so the blades stay defined against any surrounding content.
+  -->
+  <defs>
+    <radialGradient id="mcIrisGrad" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="12">
+      <stop offset="0" stop-color="#1d1d23"/><stop offset="0.5" stop-color="#26262c"/><stop offset="1" stop-color="#3b3b43"/>
+    </radialGradient>
+    <radialGradient id="mcIrisThroat" gradientUnits="userSpaceOnUse" cx="11" cy="19" r="12">
+      <stop offset="0" stop-color="#ffffff"/><stop offset="0.55" stop-color="#f0f0f5"/><stop offset="1" stop-color="#cfcfd8"/>
+    </radialGradient>
+    <linearGradient id="mcIrisEdge" gradientUnits="userSpaceOnUse" x1="8.38" y1="-2.89" x2="-2.4" y2="-2.42">
+      <stop offset="0" stop-color="#9a9aa4" stop-opacity="1"/>
+      <stop offset="0.42" stop-color="#9a9aa4" stop-opacity="1"/>
+      <stop offset="0.7" stop-color="#9a9aa4" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#9a9aa4" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="mcIrisLead" gradientUnits="userSpaceOnUse" x1="-2.4" y1="-2.42" x2="2.74" y2="10.24">
+      <stop offset="0" stop-color="#9a9aa4" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#9a9aa4" stop-opacity="0.3"/>
+      <stop offset="0.8" stop-color="#9a9aa4" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#9a9aa4" stop-opacity="0.95"/>
+    </linearGradient>
+    <clipPath id="mcIrisSeam"><path d="M0 0 L12.98 -5.25 A14 14 0 0 1 10.72 9 Z"/></clipPath>
+    <g id="mcIrisBlade">
+      <path d="M8.38 -2.89 A6.8 6.8 0 0 1 -2.4 -2.42 Q-1.87 4.74 2.74 10.24 A10.6 10.6 0 0 0 10.08 -3.28 Q9.4 -3.6 8.38 -2.89 Z" fill="url(#mcIrisGrad)"/>
+      <path d="M-2.4 -2.42 Q-1.87 4.74 2.74 10.24" fill="none" stroke="url(#mcIrisLead)" stroke-width="0.16" stroke-linecap="round"/>
+      <path d="M8.38 -2.89 A6.8 6.8 0 0 1 -2.4 -2.42" fill="none" stroke="url(#mcIrisEdge)" stroke-width="0.16" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <rect width="22" height="38" fill="url(#mcIrisThroat)"/>
+  <g transform="translate(11 19) rotate(30) scale(2.6)">
+    <g transform="rotate(0)"><g><use href="#mcIrisBlade"/><animateTransform attributeName="transform" type="rotate" values="-25.5 9.6 0;-25.5 9.6 0;-5.5 9.6 0;-5.5 9.6 0;-25.5 9.6 0;-25.5 9.6 0" keyTimes="0;0.12;0.38;0.55;0.85;1" calcMode="spline" keySplines="0 0 1 1;0.55 0 0.45 1;0 0 1 1;0.3 0 0.25 1;0 0 1 1" dur="3s" repeatCount="indefinite"/></g></g>
+    <g transform="rotate(60)"><g><use href="#mcIrisBlade"/><animateTransform attributeName="transform" type="rotate" values="-25.5 9.6 0;-25.5 9.6 0;-5.5 9.6 0;-5.5 9.6 0;-25.5 9.6 0;-25.5 9.6 0" keyTimes="0;0.12;0.38;0.55;0.85;1" calcMode="spline" keySplines="0 0 1 1;0.55 0 0.45 1;0 0 1 1;0.3 0 0.25 1;0 0 1 1" dur="3s" repeatCount="indefinite"/></g></g>
+    <g transform="rotate(120)"><g><use href="#mcIrisBlade"/><animateTransform attributeName="transform" type="rotate" values="-25.5 9.6 0;-25.5 9.6 0;-5.5 9.6 0;-5.5 9.6 0;-25.5 9.6 0;-25.5 9.6 0" keyTimes="0;0.12;0.38;0.55;0.85;1" calcMode="spline" keySplines="0 0 1 1;0.55 0 0.45 1;0 0 1 1;0.3 0 0.25 1;0 0 1 1" dur="3s" repeatCount="indefinite"/></g></g>
+    <g transform="rotate(180)"><g><use href="#mcIrisBlade"/><animateTransform attributeName="transform" type="rotate" values="-25.5 9.6 0;-25.5 9.6 0;-5.5 9.6 0;-5.5 9.6 0;-25.5 9.6 0;-25.5 9.6 0" keyTimes="0;0.12;0.38;0.55;0.85;1" calcMode="spline" keySplines="0 0 1 1;0.55 0 0.45 1;0 0 1 1;0.3 0 0.25 1;0 0 1 1" dur="3s" repeatCount="indefinite"/></g></g>
+    <g transform="rotate(240)"><g><use href="#mcIrisBlade"/><animateTransform attributeName="transform" type="rotate" values="-25.5 9.6 0;-25.5 9.6 0;-5.5 9.6 0;-5.5 9.6 0;-25.5 9.6 0;-25.5 9.6 0" keyTimes="0;0.12;0.38;0.55;0.85;1" calcMode="spline" keySplines="0 0 1 1;0.55 0 0.45 1;0 0 1 1;0.3 0 0.25 1;0 0 1 1" dur="3s" repeatCount="indefinite"/></g></g>
+    <g transform="rotate(300)"><g><use href="#mcIrisBlade"/><animateTransform attributeName="transform" type="rotate" values="-25.5 9.6 0;-25.5 9.6 0;-5.5 9.6 0;-5.5 9.6 0;-25.5 9.6 0;-25.5 9.6 0" keyTimes="0;0.12;0.38;0.55;0.85;1" calcMode="spline" keySplines="0 0 1 1;0.55 0 0.45 1;0 0 1 1;0.3 0 0.25 1;0 0 1 1" dur="3s" repeatCount="indefinite"/></g></g>
+    <g clip-path="url(#mcIrisSeam)"><g><use href="#mcIrisBlade"/><animateTransform attributeName="transform" type="rotate" values="-25.5 9.6 0;-25.5 9.6 0;-5.5 9.6 0;-5.5 9.6 0;-25.5 9.6 0;-25.5 9.6 0" keyTimes="0;0.12;0.38;0.55;0.85;1" calcMode="spline" keySplines="0 0 1 1;0.55 0 0.45 1;0 0 1 1;0.3 0 0.25 1;0 0 1 1" dur="3s" repeatCount="indefinite"/><animate attributeName="opacity" values="1;1;0;0;1;1" keyTimes="0;0.12;0.3;0.62;0.85;1" dur="3s" repeatCount="indefinite"/></g></g>
+  </g>
+  <rect x="0.25" y="0.25" width="21.5" height="37.5" fill="none" stroke="#9a9aa4" stroke-width="0.5" stroke-opacity="0.6"/>
+</svg>
