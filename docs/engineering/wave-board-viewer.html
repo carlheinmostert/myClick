@@ -479,12 +479,13 @@
           "featureBranch": "feat/stream-photo-triage",
           "pr": null,
           "intoInteg": null,
-          "notes": "Stream photo triage requirement checks added 2026-07-03; first build worker is separate.",
+          "notes": "Stream photo triage requirement checks added 2026-07-03; first build worker is separate. Build 1193 F1 needs implementation follow-up on feat/stream-photo-triage.",
           "tests": [
             {
               "id": "F1",
               "text": "Vertical one-up / zoomed-in stream photo triage uses a vertical carousel/stack; active photo foreground, previous/next implied above/below",
-              "status": "Pending"
+              "status": "Fail",
+              "notes": "Build 1193: zoomed-in mode confirmed working/done, but true 1-up mode does not yet have the new carousel/triage treatment. Design requirement: adjacent/next photo should sit mostly tucked underneath the active photo, not appear as tiny slivers peeking above/below."
             },
             {
               "id": "F2",
