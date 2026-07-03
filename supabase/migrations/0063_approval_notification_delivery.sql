@@ -123,8 +123,10 @@ begin
     with claimed as (
         select d.id
           from public.approval_notification_delivery d
-         where d.state = 'pending'
-           and d.available_at <= now()
+         where (
+                (d.state = 'pending' and d.available_at <= now())
+                or (d.state = 'sending' and d.locked_at < now() - interval '15 minutes')
+           )
          order by d.created_at
          limit greatest(1, least(coalesce(p_limit, 50), 100))
          for update skip locked
@@ -159,38 +161,49 @@ $$;
 comment on function public.claim_approval_notification_deliveries(integer) is
     'Service-role RPC for the send-approval-notifications edge function. Claims pending APNs deliveries and returns only token routing plus opaque approval route ids.';
 
+drop function if exists public.mark_approval_notification_delivery(uuid, text, text);
+
 create or replace function public.mark_approval_notification_delivery(
     p_delivery_id uuid,
     p_state       text,
     p_error       text default null
 )
-returns void
+returns text
 language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+    v_state text;
 begin
     if p_state not in ('sent', 'failed', 'pending') then
         raise exception 'mark_approval_notification_delivery: unsupported state %', p_state;
     end if;
 
     update public.approval_notification_delivery
-       set state = p_state,
+       set state = case
+               when p_state = 'pending' and attempt_count >= 5 then 'failed'
+               else p_state
+           end,
            sent_at = case when p_state = 'sent' then now() else sent_at end,
            locked_at = null,
            last_error = case when p_state = 'sent' then null else nullif(p_error, '') end,
            available_at = case
-               when p_state = 'pending' then now() + interval '5 minutes'
+               when p_state = 'pending' and attempt_count < 5 then
+                   now() + (least(60, 5 * greatest(attempt_count, 1)) * interval '1 minute')
                else available_at
            end,
            updated_at = now()
      where id = p_delivery_id
-       and state = 'sending';
+       and state = 'sending'
+     returning state into v_state;
+
+    return v_state;
 end;
 $$;
 
 comment on function public.mark_approval_notification_delivery(uuid, text, text) is
-    'Service-role RPC for the APNs sender to mark a claimed approval notification sent, failed, or pending for retry.';
+    'Service-role RPC for the APNs sender to mark a claimed approval notification sent, failed, or pending for bounded retry, returning the final outbox state. Pending retries back off by attempt count and fail after five attempts.';
 
 -- join_click override: enqueue member-request pushes only when a fresh/rejoined
 -- membership creates new admin work. Retry joins against an already-pending row

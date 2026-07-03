@@ -24,50 +24,24 @@ export interface ApnsSendResult {
   reason?: string;
 }
 
-export function buildApprovalDeepLink(delivery: Pick<ApprovalDelivery, "kind" | "click_id" | "request_id">): string {
-  const params = new URLSearchParams({ click_id: delivery.click_id });
-  if (delivery.request_id) params.set("request_id", delivery.request_id);
-  return `myclick://approvals/${delivery.kind}?${params.toString()}`;
-}
+export {
+  apnsHost,
+  buildApprovalApnsRequest,
+  buildApprovalDeepLink,
+  buildApprovalPayload,
+  classifyApnsFailure,
+  isRetryableApnsStatus,
+} from "./app-notifications-core.mjs";
 
-export function buildApprovalPayload(delivery: Pick<ApprovalDelivery, "kind" | "click_id" | "request_id">): Record<string, unknown> {
-  const payload: Record<string, unknown> = {
-    aps: {
-      alert: {
-        title: "Approval needed",
-        body: "Open myClick to review a request.",
-      },
-      sound: "default",
-    },
-    kind: delivery.kind,
-    click_id: delivery.click_id,
-    deep_link: buildApprovalDeepLink(delivery),
-  };
-
-  if (delivery.request_id) payload.request_id = delivery.request_id;
-  return payload;
-}
-
-export function apnsHost(environment: ApnsEnvironment): string {
-  return environment === "production"
-    ? "https://api.push.apple.com"
-    : "https://api.sandbox.push.apple.com";
-}
+import {
+  buildApprovalApnsRequest,
+  classifyApnsFailure,
+} from "./app-notifications-core.mjs";
 
 export async function sendApprovalApns(delivery: ApprovalDelivery): Promise<ApnsSendResult> {
   const providerToken = await apnsProviderToken();
-  const response = await fetch(`${apnsHost(delivery.environment)}/3/device/${delivery.token_hex}`, {
-    method: "POST",
-    headers: {
-      "authorization": `bearer ${providerToken}`,
-      "apns-topic": delivery.bundle_id,
-      "apns-push-type": "alert",
-      "apns-priority": "10",
-      "apns-expiration": "0",
-      "content-type": "application/json",
-    },
-    body: JSON.stringify(buildApprovalPayload(delivery)),
-  });
+  const request = buildApprovalApnsRequest(delivery, providerToken);
+  const response = await fetch(request.url, request.init);
 
   if (response.ok) return { ok: true, status: response.status, retry: false };
 
@@ -79,12 +53,7 @@ export async function sendApprovalApns(delivery: ApprovalDelivery): Promise<Apns
     // APNs usually returns JSON errors, but statusText is enough if it does not.
   }
 
-  return {
-    ok: false,
-    status: response.status,
-    retry: response.status >= 500 || response.status === 429,
-    reason,
-  };
+  return classifyApnsFailure(response.status, reason);
 }
 
 async function apnsProviderToken(): Promise<string> {

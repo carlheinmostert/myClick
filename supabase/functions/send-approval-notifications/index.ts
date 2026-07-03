@@ -51,15 +51,23 @@ Deno.serve(async (req) => {
         await mark(svc, delivery.delivery_id, "sent", null);
         summary.sent += 1;
       } else if (result.retry) {
-        await mark(svc, delivery.delivery_id, "pending", apnsError(result.status, result.reason));
-        summary.retried += 1;
+        const finalState = await mark(svc, delivery.delivery_id, "pending", apnsError(result.status, result.reason));
+        if (finalState === "failed") {
+          summary.failed += 1;
+        } else {
+          summary.retried += 1;
+        }
       } else {
         await mark(svc, delivery.delivery_id, "failed", apnsError(result.status, result.reason));
         summary.failed += 1;
       }
     } catch (error) {
-      await mark(svc, delivery.delivery_id, "pending", String(error));
-      summary.retried += 1;
+      const finalState = await mark(svc, delivery.delivery_id, "pending", String(error));
+      if (finalState === "failed") {
+        summary.failed += 1;
+      } else {
+        summary.retried += 1;
+      }
     }
   }
 
@@ -87,15 +95,22 @@ function serviceClient() {
 }
 
 // deno-lint-ignore no-explicit-any
-async function mark(svc: any, deliveryId: string, state: "sent" | "failed" | "pending", error: string | null) {
-  const { error: markError } = await svc.rpc("mark_approval_notification_delivery", {
+async function mark(
+  svc: any,
+  deliveryId: string,
+  state: "sent" | "failed" | "pending",
+  error: string | null,
+): Promise<"sent" | "failed" | "pending" | null> {
+  const { data, error: markError } = await svc.rpc("mark_approval_notification_delivery", {
     p_delivery_id: deliveryId,
     p_state: state,
     p_error: error,
   });
   if (markError) {
     console.error(`failed to mark approval notification ${deliveryId}: ${markError.message}`);
+    return null;
   }
+  return data;
 }
 
 function apnsError(status: number, reason?: string): string {

@@ -22,6 +22,9 @@ declare
     v_membership  uuid;
     v_delivery    uuid;
     v_count       integer;
+    v_available_at timestamptz;
+    v_attempt_count integer;
+    v_mark_state text;
 begin
     insert into auth.users (id, email) values
         (v_admin,  'approval-admin@test.local'),
@@ -109,7 +112,7 @@ begin
     assert v_delivery is not null,
         'CASE E FAILED: claim did not return a member-request delivery';
 
-    perform public.mark_approval_notification_delivery(v_delivery, 'sent', null);
+    v_mark_state := public.mark_approval_notification_delivery(v_delivery, 'sent', null);
 
     select count(*) into v_count
       from public.approval_notification_delivery
@@ -117,8 +120,73 @@ begin
        and state = 'sent'
        and sent_at is not null;
 
-    assert v_count = 1,
+    assert v_count = 1 and v_mark_state = 'sent',
         'CASE F FAILED: sent delivery was not marked sent';
+
+    -- CASE G: transient APNs failures return to pending with bounded backoff.
+    select id into v_delivery
+      from public.approval_notification_delivery
+     where kind = 'capture-request'
+       and click_id = v_click
+       and request_id = v_member
+     limit 1;
+
+    update public.approval_notification_delivery
+       set state = 'sending',
+           attempt_count = 2,
+           locked_at = now(),
+           available_at = now()
+     where id = v_delivery;
+
+    v_mark_state := public.mark_approval_notification_delivery(v_delivery, 'pending', 'APNs 500: InternalServerError');
+
+    select count(*), max(available_at) into v_count, v_available_at
+      from public.approval_notification_delivery
+     where id = v_delivery
+       and state = 'pending'
+       and locked_at is null
+       and last_error = 'APNs 500: InternalServerError';
+
+    assert v_count = 1 and v_available_at > now() and v_mark_state = 'pending',
+        'CASE G FAILED: retryable delivery was not rescheduled with backoff';
+
+    -- CASE H: retries are bounded; the fifth failed attempt lands permanently failed.
+    update public.approval_notification_delivery
+       set state = 'sending',
+           attempt_count = 5,
+           locked_at = now()
+     where id = v_delivery;
+
+    v_mark_state := public.mark_approval_notification_delivery(v_delivery, 'pending', 'APNs 429: TooManyRequests');
+
+    select count(*) into v_count
+      from public.approval_notification_delivery
+     where id = v_delivery
+       and state = 'failed'
+       and locked_at is null
+       and last_error = 'APNs 429: TooManyRequests';
+
+    assert v_count = 1 and v_mark_state = 'failed',
+        'CASE H FAILED: fifth retry did not become failed';
+
+    -- CASE I: a crashed dispatcher does not strand a row in sending forever.
+    update public.approval_notification_delivery
+       set state = 'sending',
+           attempt_count = 1,
+           locked_at = now() - interval '16 minutes'
+     where id = v_delivery;
+
+    select delivery_id, request_id into v_delivery, v_membership
+      from public.claim_approval_notification_deliveries(1)
+     where kind = 'capture-request'
+     limit 1;
+
+    select attempt_count into v_attempt_count
+      from public.approval_notification_delivery
+     where id = v_delivery;
+
+    assert v_delivery is not null and v_attempt_count = 2,
+        'CASE I FAILED: stale sending delivery was not reclaimed';
 
     select count(*) into v_count
       from pg_policies
@@ -126,7 +194,7 @@ begin
        and tablename = 'approval_notification_delivery';
 
     assert v_count = 0,
-        'CASE G FAILED: approval_notification_delivery should stay deny-all RLS (no policies)';
+        'CASE J FAILED: approval_notification_delivery should stay deny-all RLS (no policies)';
 
     raise notice 'PASS 0063: approval notification enqueue/claim assertions passed';
 end $$;
