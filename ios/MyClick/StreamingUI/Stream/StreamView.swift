@@ -368,6 +368,10 @@ struct StreamView: View {
                 // gating as ViewTime accrual, so the rain never runs off-screen or in the background.
                 backdropActive = scenePhase == .active
                 syncRingNavSpineState()
+                // E1 — reset scroll-reveal seeding on every Stream open so the first layout tick does not
+                // auto-expand the spine (the eager path + the CV grid path both seed on first offset sample).
+                lastRevealOffset = nil
+                lastGridRevealOffset = nil
 #if DEBUG
                 // Sim-only E2 visual verify: `-StreamingUIStream -StreamE2SimVerify` auto-expands the spine after
                 // load so CI / headless sim can screenshot capsules gone without manual left-edge tap.
@@ -881,10 +885,13 @@ struct StreamView: View {
             .onChange(of: isDraggingThumb) { _, dragging in
                 if dragging { cancelHideTimer() } else { expandSpine() }
             }
-            // The grid publishes its scroll fraction on every scroll tick; reveal the spine on a genuine move
-            // (mirrors the eager `applyAutoTrack` reveal) so it surfaces while the user scrolls the grid.
-            .onChange(of: model.gridScrollFraction) { _, _ in
-                if !isDraggingThumb { expandSpine() }
+            // The grid publishes its scroll offset on every scroll tick; reveal only on genuine user movement
+            // (mirrors the eager `applyAutoTrack` E1 seeding — the first layout sample must not expand).
+            .onChange(of: model.gridScrollOffsetMinY) { _, offset in
+                let decision = TimelineSpineGeometry.scrollRevealDecision(
+                    offsetMinY: offset, lastOffset: lastGridRevealOffset)
+                lastGridRevealOffset = decision.lastOffset
+                if decision.reveal && !isDraggingThumb && !isPaintScrolling { expandSpine() }
             }
             .animation(.easeInOut(duration: 0.22), value: spineExpanded)
             .accessibilityIdentifier("stream-spine-overlay")
@@ -1162,24 +1169,26 @@ struct StreamView: View {
         // AUTO-HIDE REVEAL (Item 4) — the user is scrolling, so show the spine and (re)arm the idle countdown.
         // This is the EXISTING per-scroll signal the brief points at (`onScrollGeometryChange` / the fallback
         // preference), so the spine reveals on every real scroll. We reveal only when the offset genuinely moved
-        // (past the auto-track deadband) so a layout-only settle pass doesn't spuriously reveal. A thumb drag
-        // keeps it visible via the overlay's own `isDraggingThumb` onChange, so we don't double-reveal here. A
+        // (past the auto-track deadband) so a layout-only settle pass does not spuriously reveal (E1). A thumb
+        // drag keeps it visible via the overlay's own `isDraggingThumb` onChange, so we don't double-reveal here. A
         // PAINT edge auto-scroll also moves the offset, but it must NOT reveal the spine — suppress it via
         // `isPaintScrolling` so a paint sweep never expands the spine through this scroll path either.
-        if abs(offsetMinY - lastRevealOffset) > 0.5 {
-            lastRevealOffset = offsetMinY
-            if !isDraggingThumb && !isPaintScrolling { expandSpine() }
-        }
+        let decision = TimelineSpineGeometry.scrollRevealDecision(
+            offsetMinY: offsetMinY, lastOffset: lastRevealOffset)
+        lastRevealOffset = decision.lastOffset
+        if decision.reveal && !isDraggingThumb && !isPaintScrolling { expandSpine() }
         // Stand the auto-track DOWN during a thumb drag OR a paint sweep — both drive `scrollFraction`
         // programmatically, so the resulting offset echo must not write it back and fight them.
         guard TimelineSpineGeometry.autoTrackAllowed(isDragging: isDraggingThumb || isPaintScrolling) else { return }
         if abs(f - scrollFraction) > 0.002 { scrollFraction = f }
     }
 
-    /// The last scroll offset that triggered a spine reveal — so a layout-only re-measure (which can re-fire the
-    /// scroll callback with an UNCHANGED offset) does not spuriously reveal the spine. Seeded to a value the
-    /// first real offset (near 0) always differs from, so the first genuine scroll still reveals.
-    @State private var lastRevealOffset: CGFloat = .greatestFiniteMagnitude
+    /// The last scroll offset that triggered a spine reveal — nil until the first post-open sample seeds without
+    /// revealing (E1). Subsequent ticks reveal only after `scrollRevealMoveDeadband` movement.
+    @State private var lastRevealOffset: CGFloat?
+
+    /// Grid-path mirror of `lastRevealOffset` for the CV scroll bridge.
+    @State private var lastGridRevealOffset: CGFloat?
 
     /// DEV-ONLY (Item 4): the secret-reset closure handed to the Spine's double-tap. `#if DEBUG` returns a
     /// real closure (zero all ViewTime, fail-loud via a status flash); the Release build returns `nil`, so the

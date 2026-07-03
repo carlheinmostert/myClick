@@ -162,11 +162,26 @@ enum TimelineSpineGeometry {
         !isDraggingThumb
     }
 
-    /// Whether a fresh user signal (a scroll tick, a left-edge tap/swipe, or the open pulse) should REVEAL the
-    /// spine and (re)start the idle countdown. Always true today — every such signal both shows the spine and
-    /// re-arms the timer — but expressed as a named predicate so the reveal policy lives in one tested place
-    /// rather than scattered across the gesture/scroll closures.
+    /// Whether a fresh user signal (a scroll tick or a left-edge tap/swipe) should REVEAL the spine and
+    /// (re)start the idle countdown. Always true today — every such signal both shows the spine and re-arms the
+    /// timer — but expressed as a named predicate so the reveal policy lives in one tested place rather than
+    /// scattered across the gesture/scroll closures.
     static func revealOnSignal() -> Bool { true }
+
+    /// The minimum scroll-offset delta before a scroll tick counts as user movement (not layout settle).
+    static let scrollRevealMoveDeadband: CGFloat = 0.5
+
+    /// Decide whether a scroll-offset tick should reveal the spine (E1 — no auto-expand on Stream entry). The
+    /// first sample after open SEEDS `lastOffset` without revealing; only a later tick that moves past
+    /// `scrollRevealMoveDeadband` reveals. `lastOffset` is nil until the first sample.
+    static func scrollRevealDecision(offsetMinY: CGFloat,
+                                     lastOffset: CGFloat?,
+                                     moveDeadband: CGFloat = scrollRevealMoveDeadband)
+        -> (reveal: Bool, lastOffset: CGFloat) {
+        guard let last = lastOffset else { return (false, offsetMinY) }
+        if abs(offsetMinY - last) > moveDeadband { return (true, offsetMinY) }
+        return (false, last)
+    }
 
     // MARK: - Tap-to-jump (Item 6 — tap a cold spot on the EXPANDED spine to scroll the feed there)
 
