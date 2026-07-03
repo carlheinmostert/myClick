@@ -48,12 +48,15 @@ def git_short_sha(ref: str) -> str | None:
 
 def git_is_ancestor(ancestor: str, descendant: str) -> bool | None:
     """True if ancestor is contained in descendant's history."""
-    code = subprocess.run(
-        ["git", "merge-base", "--is-ancestor", ancestor, descendant],
-        cwd=ROOT,
-        capture_output=True,
-        check=False,
-    ).returncode
+    try:
+        code = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+            cwd=ROOT,
+            capture_output=True,
+            check=False,
+        ).returncode
+    except OSError:
+        return None
     if code == 0:
         return True
     if code == 1:
@@ -96,6 +99,9 @@ def row_prs(row: dict[str, Any]) -> list[int]:
 
 
 def fetch_prs_for_branch(head: str, base: str) -> list[int]:
+    # Use [.[].number] so jq emits a JSON array rather than newline-separated
+    # integers; the latter breaks json.loads for multiple PRs and trips the
+    # isinstance(data, list) guard for a single PR.
     raw = run(
         [
             "gh",
@@ -110,7 +116,7 @@ def fetch_prs_for_branch(head: str, base: str) -> list[int]:
             "--json",
             "number",
             "-q",
-            ".[].number",
+            "[.[].number]",
         ]
     )
     if not raw:
@@ -140,7 +146,8 @@ def sync_row_prs(row: dict[str, Any], integration_branch: str) -> None:
 
 def fetch_pr_merge_sha(pr: int) -> str | None:
     raw = run(["gh", "pr", "view", str(pr), "--json", "mergeCommit", "-q", ".mergeCommit.oid"])
-    if not raw:
+    # jq outputs the literal string "null" when the PR has no mergeCommit (open/unmerged).
+    if not raw or raw == "null":
         return None
     return git_short_sha(raw) or raw[:8]
 
@@ -187,7 +194,6 @@ def compute_on_device_build(
     wave_tip: str | None,
 ) -> str | None:
     into = row.get("intoInteg")
-    label = row.get("label")
 
     if into not in ("Merged", "merged"):
         if into in (None, "", "—"):
@@ -205,10 +211,12 @@ def compute_on_device_build(
                 if build_full == wave_full:
                     return "On phone"
                 on_phone = git_is_ancestor(build_full, wave_full)
-                if on_phone is True and wave_full != build_full:
-                    return "Needs rebuild"
+                # build is an ancestor of wave → build is behind wave → needs rebuild.
+                # The second guard (on_phone is True) was unreachable: the first guard
+                # fires whenever on_phone is True because wave_full != build_full is
+                # already established by the build_full == wave_full early return above.
                 if on_phone is True:
-                    return "On phone"
+                    return "Needs rebuild"
             return "Needs rebuild" if build_tip != wave_tip else "On phone"
         return "Not merged"
 
@@ -316,10 +324,18 @@ def main() -> int:
         print(f"Missing {HTML_PATH}", file=sys.stderr)
         return 1
 
-    data = json.loads(JSON_PATH.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(JSON_PATH.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        print(f"Cannot parse {JSON_PATH}: {exc}", file=sys.stderr)
+        return 1
     data = enrich_data(data)
     JSON_PATH.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    embed_html(data)
+    try:
+        embed_html(data)
+    except (UnicodeDecodeError, OSError) as exc:
+        print(f"Cannot read/write {HTML_PATH}: {exc}", file=sys.stderr)
+        return 1
     print(f"Updated {JSON_PATH.name} and embedded into {HTML_PATH.name}")
     return 0
 
