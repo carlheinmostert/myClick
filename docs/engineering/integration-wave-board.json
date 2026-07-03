@@ -392,6 +392,42 @@
           "onDeviceBuild": "Not merged"
         },
         {
+          "label": "H",
+          "featureBranch": "feat/app-notifications-foundation",
+          "pr": null,
+          "intoInteg": "In progress",
+          "notes": "App Notifications Foundation. Spec: docs/superpowers/specs/2026-06-22-drill-down-notifications-design.md. Implementation references: ios/MyClick/MyClickApp.swift app-icon badge lifecycle; ios/MyClick/Clicks/ActionableCountsModel.swift server-blind owed-count model; ios/MyClick/Backend/ApiClient.swift my_actionable_counts RPC seam. v1 is local badge + in-app drill-down only; APNs push remains v2.",
+          "tests": [
+            {
+              "id": "H1",
+              "text": "App icon badge requests local badge-only authorization and writes social + Light Table owed total on background/foreground; no APNs path in v1",
+              "status": "Pending"
+            },
+            {
+              "id": "H2",
+              "text": "Social owed count comes from server-blind my_actionable_counts(): numbers only, per-admin Click, no names/person ids/biometric material",
+              "status": "Pending"
+            },
+            {
+              "id": "H3",
+              "text": "In-app badges split social and Light Table families so pending approvals/admissions are not hidden behind capture counts",
+              "status": "Pending"
+            },
+            {
+              "id": "H4",
+              "text": "Badge trail guides to owed actions but never auto-executes; counts decrement only on approve/reject/admit/decline/develop/shred resolution",
+              "status": "Pending"
+            },
+            {
+              "id": "H5",
+              "text": "Offline/stale social counts stay visibly last-known and never collapse to a false fresh zero; local Light Table count remains live",
+              "status": "Pending"
+            }
+          ],
+          "onDeviceBuild": "Not merged",
+          "prs": []
+        },
+        {
           "label": "S",
           "featureBranch": null,
           "pr": null,
