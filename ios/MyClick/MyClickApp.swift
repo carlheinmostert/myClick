@@ -6,14 +6,38 @@ import UserNotifications
 // MARK: - AppDelegate — the supported-orientation seam (#F19)
 //
 // SwiftUI's `App` has no orientation-mask hook, so a thin UIKit AppDelegate is adopted purely to answer iOS's
-// per-frame `supportedInterfaceOrientationsFor` query from the shared `OrientationGate`. The gate's mask is
-// `.allButUpsideDown` on the camera (landscape allowed) and `.portrait` on the Stream / Light Table surfaces;
-// `RingNavShell` flips it as the active surface changes and asks UIKit to re-query. The delegate does NOTHING
-// else — no lifecycle overrides, no notification handling — so it can't disturb the existing SwiftUI scene.
-final class AppDelegate: NSObject, UIApplicationDelegate {
+// per-frame `supportedInterfaceOrientationsFor` query from the shared `OrientationGate`. It now also owns the
+// small APNs handoff points SwiftUI does not expose: device-token callbacks and notification-tap routing.
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         OrientationGate.shared.mask
+    }
+
+    func application(_ application: UIApplication,
+                     didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        Task { await AppNotificationRegistrar.shared.handleDeviceToken(deviceToken) }
+    }
+
+    func application(_ application: UIApplication,
+                     didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        Task { @MainActor in AppNotificationRegistrar.shared.handleRegistrationFailure(error) }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse) async {
+        guard let route = ApprovalDeepLink.parse(userInfo: response.notification.request.content.userInfo) else {
+            return
+        }
+        await MainActor.run {
+            NotificationCenter.default.post(name: .approvalDeepLinkReceived, object: route)
+        }
     }
 }
 
@@ -61,6 +85,9 @@ struct MyClickApp: App {
     /// `myclick://join?code=…` scheme (via `onOpenURL`). Setting it presents the join sheet over
     /// whatever's on screen; cleared when the sheet dismisses. Identifiable so it drives `.sheet(item:)`.
     @State private var pendingJoin: JoinToken?
+    /// Set by approval-required APNs taps or `myclick://approvals/...` URLs. Presented as an
+    /// authenticated in-app sheet; the notification itself never carries Approve/Reject actions.
+    @State private var pendingApprovalRoute: ApprovalDeepLink?
 
     #if DEBUG
     /// The TRUE GLASS WIDTH for the `-RingNav` prototype mount, measured at the app ROOT (above the
@@ -151,6 +178,10 @@ struct MyClickApp: App {
                                                 inviterName: ctx.inviterName)
                         return
                     }
+                    if let approvalRoute = ApprovalDeepLink.parse(url) {
+                        pendingApprovalRoute = approvalRoute
+                        return
+                    }
                     Task {
                         do {
                             _ = try await Backend.auth.handle(url: url)
@@ -178,6 +209,7 @@ struct MyClickApp: App {
                             // active Click + held group key, so re-decrypt the backend roster to bring the
                             // camera's recognition set up to date. Fail-closed — never reads the local roster.
                             await viewfinder.refreshRoster()
+                            await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
                         } catch {
                             // Fail loud: the provisioning failure is already published to
                             // `session.provisioning` (mapped to a public message in SignInView);
@@ -254,6 +286,7 @@ struct MyClickApp: App {
                         // run before this completed (landing fail-closed); this catches it up. Fail-closed —
                         // never reads the local plaintext roster.
                         await viewfinder.refreshRoster()
+                        await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
                         // Server-blind member name (migration 0027 / design §7 item 3): now that the
                         // account is provisioned and the crypto is bootstrapped, reconcile the account's
                         // stored display name into every Click it is now an ACTIVE member of. This is the
@@ -291,17 +324,28 @@ struct MyClickApp: App {
                         Task { await refreshAppIconBadge() }
                     case .active:
                         // Coming back: recompute so the badge reflects what the user has since resolved,
-                        // and reconcile member names into any Click admitted while backgrounded (the admin
+                        // reconcile member names into any Click admitted while backgrounded (the admin
                         // distributes the group key at admit, but only this device can seal + write
-                        // `set_member_name` — without this, co-members see "Member <id-stub>" until relaunch).
+                        // `set_member_name` — without this, co-members see "Member <id-stub>" until relaunch),
+                        // and re-register for APNs if permission was granted while backgrounded.
                         Task {
                             await refreshAppIconBadge()
                             if let accountID = session.accountID {
                                 await ProfileNameModel.reconcileMemberName(accountID: accountID)
                             }
+                            await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
                         }
                     default:
                         break
+                    }
+                }
+                .onChange(of: session.accountID) { _, accountID in
+                    guard accountID != nil else { return }
+                    Task { await AppNotificationRegistrar.shared.ensureRegisteredIfPossible() }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .approvalDeepLinkReceived)) { note in
+                    if let route = note.object as? ApprovalDeepLink {
+                        pendingApprovalRoute = route
                     }
                 }
                 // Plan 3 — present the Click-invite join sheet when a `myclick://join?code=…` link
@@ -323,6 +367,10 @@ struct MyClickApp: App {
                             guard let accountID = session.accountID else { return AccountProvisioner.defaultDisplayName }
                             return AppSettings.storedDisplayName(forAccount: accountID) ?? AccountProvisioner.defaultDisplayName
                         }))
+                        .environmentObject(session)
+                }
+                .sheet(item: $pendingApprovalRoute) { route in
+                    ApprovalNotificationDestinationView(route: route)
                         .environmentObject(session)
                 }
         }

@@ -47,6 +47,15 @@ final class ApiClient {
         try await callVoid("publish_identity_key", params: PublishIdentityKeyParams(pubkeyBase64: pubkeyBase64))
     }
 
+    /// Store this device's APNs routing token for the signed-in account. Self-scoped via auth.uid()
+    /// inside `upsert_push_token`; the token is an Apple address only, never content.
+    @discardableResult
+    func upsertPushToken(tokenHex: String, environment: PushTokenEnvironment, bundleID: String) async throws -> UUID {
+        try await callReturning(
+            "upsert_push_token",
+            params: UpsertPushTokenParams(tokenHex: tokenHex, environment: environment, bundleID: bundleID))
+    }
+
     /// Soft-delete the caller's account (30-day grace, then hard delete). Self-scoped;
     /// no params.
     func closeAccount() async throws {

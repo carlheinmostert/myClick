@@ -59,6 +59,12 @@ enum SubscriptionProvider: String, Codable, Sendable {
     case invoice
 }
 
+/// APNs environment for a stored routing token. The server accepts only these values.
+enum PushTokenEnvironment: String, Codable, Sendable {
+    case sandbox
+    case production
+}
+
 // MARK: - GeoJSON polygon (opaque-ish jsonb the premises RPCs carry)
 
 /// A GeoJSON Polygon, the jsonb shape `premises.polygon` holds (0003 / 0008).
@@ -112,6 +118,21 @@ struct PublishIdentityKeyParams: Encodable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case pubkeyBase64 = "p_pubkey"
+    }
+}
+
+struct UpsertPushTokenParams: Encodable, Sendable {
+    /// The APNs device token as lowercase hex. It is routing only, not content.
+    var tokenHex: String
+    var environment: PushTokenEnvironment
+    var bundleID: String
+    var platform: String = "ios"
+
+    enum CodingKeys: String, CodingKey {
+        case tokenHex = "p_token_hex"
+        case environment = "p_environment"
+        case bundleID = "p_bundle_id"
+        case platform = "p_platform"
     }
 }
 
