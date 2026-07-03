@@ -276,27 +276,32 @@
             {
               "id": "G1",
               "text": "Attended Mode B import hides stream section; screen is optimized for import only",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "G2",
               "text": "Light Table grid is the progress surface; no global top progress bar/count",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "G3",
               "text": "Each picture cell shows progress around the picture edge",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "G4",
               "text": "Large batch grid scrolls and keeps active work area in view",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "G5",
               "text": "Cancel remains main chrome; completion enters normal populated Light Table review grid",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             }
           ],
           "onDeviceBuild": "Not merged"
