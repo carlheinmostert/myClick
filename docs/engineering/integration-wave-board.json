@@ -386,7 +386,7 @@
           "label": "G",
           "featureBranch": "feat/lighttable-bulk-import",
           "pr": null,
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "notes": "Attended Mode B bulk import UI: import-only chrome, grid progress surface, cancellable foreground batch.",
           "tests": [
             {
@@ -426,7 +426,8 @@
               "notes": "Pass per Carl sign-off 2026-07-03: feature corrected."
             }
           ],
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "Needs rebuild",
+          "mergedAtSha": "1290fa73"
         },
         {
           "label": "H",
