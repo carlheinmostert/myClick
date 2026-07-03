@@ -345,8 +345,8 @@
             {
               "id": "F6",
               "text": "Horizontal Love/Hide swipe visuals reuse the existing tappable side icons as live drop targets; no duplicate competing icon/label overlay",
-              "status": "Fail",
-              "notes": "Build 1193 target F: dragging creates a second heart/icon and label inside the photo, competing with the persistent tappable side icon. Expected: the existing manual heart/hide icons become the live drop targets, grow/activate as the card approaches, and show Love/Hide underneath during the drag."
+              "status": "Partial",
+              "notes": "Build 1193 target F follow-up with screenshot: live drop-target behaviour is almost there. Keep the temporary contrast background/plate, icon scaling, and Love/Hide label, but remove the red/colored outline/border around the plate on both Love and Hide sides."
             },
             {
               "id": "F7",
