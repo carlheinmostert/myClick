@@ -479,7 +479,7 @@
           "featureBranch": "feat/stream-photo-triage",
           "pr": null,
           "intoInteg": null,
-          "notes": "Stream photo triage requirement checks added 2026-07-03; first build worker is separate. Build 1193 F1 needs implementation follow-up on feat/stream-photo-triage. F3 mostly passes; F6 needs visual fix so side rail icons become live Love/Hide drop targets without duplicate action icons.",
+          "notes": "Stream photo triage requirement checks added 2026-07-03; first build worker is separate. Build 1193 F1 needs implementation follow-up on feat/stream-photo-triage. F3 mostly passes; F6 needs visual fix so side rail icons become live Love/Hide drop targets without duplicate action icons. F4 needs beating-heart accumulation design/fix.",
           "tests": [
             {
               "id": "F1",
@@ -501,9 +501,9 @@
             },
             {
               "id": "F4",
-              "text": "Filled/loved heart tap in one-up triage toggles back to empty/unloved and restarts view-time accumulation eligibility",
-              "status": "Pass",
-              "notes": "Build 1193 target F: Carl confirmed filled/loved heart tap toggles back to empty/unloved and restarts view-time accumulation eligibility."
+              "text": "View-time accumulation creates the perception of a beating heart: empty heart has white fill/background, then visibly builds/transitions toward love state during accumulation",
+              "status": "Fail",
+              "notes": "Build 1193 target F: requirement not implemented. Empty heart must have white fill/background so the photo/background does not compete; accumulation should read as a restrained beating-heart animation building toward love."
             },
             {
               "id": "F5",
@@ -519,9 +519,9 @@
             },
             {
               "id": "F7",
-              "text": "View-time auto-love accrues only in meaningful single-photo attention modes: one-column feed, one-up/focus, and zoomed-in single-photo; one-up/zoomed-in credit 100% to active photo",
-              "status": "Pending",
-              "notes": "Existing issue #601. Multi-column/bucket/overview/selection/timeline navigation modes should not accrue."
+              "text": "Vertical carousel snap/click into active foreground position provides restrained haptic feedback",
+              "status": "Pass",
+              "notes": "Build 1193 target F: Carl confirmed this works. Vertical carousel snap/click into active foreground position provides restrained haptic feedback."
             },
             {
               "id": "F8",
