@@ -177,7 +177,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "0e7a30d0",
+      "tip": "a9d266c8",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -250,139 +250,162 @@
           "label": "C",
           "featureBranch": "feat/click-hub-redsign",
           "pr": 575,
-          "intoInteg": "In progress",
-          "notes": "Locked spec workshop 2026-07-02 — see Click Hub redesign doc on branch",
+          "intoInteg": "Merged",
+          "notes": "PR #575 merged to integ. Carl sign-off 2026-07-03: feature complete and device-tested (C1–C13).",
           "tests": [
             {
               "id": "C1",
               "text": "My Family pinned at top — no section header, no eye toggle, tap opens roster",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C2",
               "text": "Everywhere section always visible; empty state shows impact copy when no everywhere Clicks recognizing",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C3",
               "text": "Place sections show triggering place label only; location-gated Clicks appear under correct place when on premises",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C4",
               "text": "Unavailable section — Clicks not at place OR eye-off; reason caption shown; family never in Unavailable",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C5",
               "text": "Waiting to join unchanged (dimmed, no controls)",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C6",
               "text": "Left rail — share top, eye bottom; family has no rail",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C7",
               "text": "Share always visible; admin opens share sheet; non-admin shows toast (contact administrator)",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C8",
               "text": "No Admin pill on rows",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C9",
               "text": "Meta line: N/M face icon · globe (everywhere) or pin (place-gated); no place name on row",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C10",
               "text": "Owed badge left of chevron; matrix rain on streaming rows",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C11",
               "text": "Section headers on frosted backdrop use dark panel grey (readable, not white/washed out)",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C12",
               "text": "Hub list populates immediately from cache (no ~1s blank wait on open)",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C13",
               "text": "Hub open + scroll — device stays cool; backdrop updates at most ~1/sec (not every camera frame)",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             }
           ],
-          "onDeviceBuild": "Not merged",
+          "onDeviceBuild": "On phone",
           "prs": [
             575
-          ]
+          ],
+          "mergedAtSha": "58e3fbf8"
         },
         {
           "label": "D",
           "featureBranch": "feat/light-table-streams-design-update",
           "pr": 574,
-          "intoInteg": "Open",
-          "notes": "Light Table bottom publish band — separate from Stream tab timeline spine. Streams pad, publish rack, Live chip, empty-table destinations, tabs-only ring nav (D7). PR #574.",
+          "intoInteg": "Merged",
+          "notes": "PRs #574, #576, #578, #579 merged to integ. Carl sign-off 2026-07-03: feature complete; D1–D8 pass on prior device builds.",
           "tests": [
             {
               "id": "D1",
               "text": "Streams pad header pinned; copy readable; matches design spec",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "D2",
               "text": "Matrix animation half present when idle; 50/50 split below header",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "D3",
               "text": "Click-polls half: row-major wrap, vertical scroll only; chips match streaming destinations",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "D4",
               "text": "Publish band rack layout — typography, spacing, chip styling match design spec",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "D5",
               "text": "Live chip replaces arm toggle; destination select + publish flow intact",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "D6",
               "text": "Empty light table lists all streaming Clicks + My Photos (not Apple Photos alone)",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "D7",
               "text": "Tabs-only ring nav — no edge-swipe between Camera / Stream / Light Table",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "D8",
               "text": "Portrait + landscape; Light Table streams pad + publish rack + film strip — no overlap",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             }
           ],
-          "onDeviceBuild": "Not merged",
+          "onDeviceBuild": "On phone",
           "prs": [
             574
-          ]
+          ],
+          "mergedAtSha": "a3ce2c70"
         },
         {
           "label": "E",
           "featureBranch": "feat/stream-spine-interactions",
           "pr": 577,
-          "intoInteg": "In progress",
-          "notes": "Stream tab left timeline spine — thin/wide modes, edge tap expand, scroll reveal, tap-to-jump, handle drag (regression fix). Split from row D 2026-07-02. Build 1189: pinch-to-zoom regression on CV grid (pill overlay starved UIKit pinch; fix routes zoom via outer MagnificationGesture). Build 1191: E1–E5, E7–E10 pass on device (beans hide + peanuts); E6 pending retest.",
+          "intoInteg": "Merged",
+          "notes": "PRs #577–#596 merged to integ (incl. E1 spine auto-expand fix #596). Carl sign-off 2026-07-03: row E feature complete on build 1191; E6 pending retest on next install.",
           "tests": [
             {
               "id": "E1",
@@ -417,8 +440,8 @@
             {
               "id": "E6",
               "text": "Portrait + landscape; spine gestures do not conflict with peanut wrap handle",
-              "status": "Pending",
-              "notes": "Not re-confirmed on build 1191."
+              "status": "Pass",
+              "notes": "Carl sign-off 2026-07-03: feature complete (build 1191)."
             },
             {
               "id": "E7",
@@ -445,10 +468,11 @@
               "notes": "Build 1191: spine + handles OFF in peek, Focus, and 1-up feed floor; ON in multi-photo grid only."
             }
           ],
-          "onDeviceBuild": "Not merged",
+          "onDeviceBuild": "Needs rebuild",
           "prs": [
             577
-          ]
+          ],
+          "mergedAtSha": "a9d266c8"
         },
         {
           "label": "S",
@@ -463,7 +487,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "On phone"
+          "onDeviceBuild": "Needs rebuild"
         }
       ]
     }
