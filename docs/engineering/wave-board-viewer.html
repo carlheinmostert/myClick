@@ -479,7 +479,7 @@
           "featureBranch": "feat/stream-photo-triage",
           "pr": null,
           "intoInteg": null,
-          "notes": "Stream photo triage requirement checks added 2026-07-03; first build worker is separate. Build 1193 F1 needs implementation follow-up on feat/stream-photo-triage. Locked design: true 1-up stream triage shows a five-photo vertical wheel without shrinking the active foreground photo.",
+          "notes": "Stream photo triage requirement checks added 2026-07-03; first build worker is separate. Build 1193 F1 needs implementation follow-up on feat/stream-photo-triage. F3 mostly passes; F6 needs visual fix so side rail icons become live Love/Hide drop targets without duplicate action icons.",
           "tests": [
             {
               "id": "F1",
@@ -496,7 +496,8 @@
             {
               "id": "F3",
               "text": "Horizontal swipe left/right clearly Hides or Loves the foreground photo: side action wakes, threshold haptic, card exits toward action, stream advances vertically",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Build 1193 target F: mostly passes. Horizontal swipe hides/loves, threshold haptic, card exit, and vertical advance are broadly working; visual drop-target defect split to F6."
             },
             {
               "id": "F4",
@@ -512,9 +513,9 @@
             },
             {
               "id": "F6",
-              "text": "While view-time auto-love accumulates, replace visible/cynical timer with slow pulsing heart/beat; no countdown/progress numbers",
-              "status": "Pending",
-              "notes": "Existing issue #600."
+              "text": "Horizontal Love/Hide swipe visuals reuse the existing tappable side icons as live drop targets; no duplicate competing icon/label overlay",
+              "status": "Fail",
+              "notes": "Build 1193 target F: dragging creates a second heart/icon and label inside the photo, competing with the persistent tappable side icon. Expected: the existing manual heart/hide icons become the live drop targets, grow/activate as the card approaches, and show Love/Hide underneath during the drag."
             },
             {
               "id": "F7",
