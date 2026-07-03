@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-07-02",
+    "updatedAt": "2026-07-03",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -304,6 +304,62 @@
             577
           ],
           "mergedAtSha": "a9d266c8"
+        },
+        {
+          "label": "F",
+          "featureBranch": "feat/stream-photo-triage",
+          "pr": null,
+          "intoInteg": null,
+          "notes": "Stream photo triage requirement checks added 2026-07-03; first build worker is separate.",
+          "tests": [
+            {
+              "id": "F1",
+              "text": "Vertical one-up / zoomed-in stream photo triage uses a vertical carousel/stack; active photo foreground, previous/next implied above/below",
+              "status": "Pending"
+            },
+            {
+              "id": "F2",
+              "text": "Vertical swipe snap/click into active foreground position provides restrained haptic feedback",
+              "status": "Pending"
+            },
+            {
+              "id": "F3",
+              "text": "Horizontal swipe left/right clearly Hides or Loves the foreground photo: side action wakes, threshold haptic, card exits toward action, stream advances vertically",
+              "status": "Pending"
+            },
+            {
+              "id": "F4",
+              "text": "Filled/loved heart tap in one-up triage toggles back to empty/unloved and restarts view-time accumulation eligibility",
+              "status": "Pending",
+              "notes": "Existing issue #598."
+            },
+            {
+              "id": "F5",
+              "text": "Love moments feel iconic: manual tap, auto-love after sustained view time, and swipe-to-love show noticeable but restrained heart-fill/pulse/glow animation",
+              "status": "Pending",
+              "notes": "Existing issue #599."
+            },
+            {
+              "id": "F6",
+              "text": "While view-time auto-love accumulates, replace visible/cynical timer with slow pulsing heart/beat; no countdown/progress numbers",
+              "status": "Pending",
+              "notes": "Existing issue #600."
+            },
+            {
+              "id": "F7",
+              "text": "View-time auto-love accrues only in meaningful single-photo attention modes: one-column feed, one-up/focus, and zoomed-in single-photo; one-up/zoomed-in credit 100% to active photo",
+              "status": "Pending",
+              "notes": "Existing issue #601. Multi-column/bucket/overview/selection/timeline navigation modes should not accrue."
+            },
+            {
+              "id": "F8",
+              "text": "Stream grouping headers (date + photo count) move out from under the scroll slider into the right-hand metadata area, replacing redundant photo count",
+              "status": "Pending",
+              "notes": "Existing issue #602; headers remain readable while scrolling."
+            }
+          ],
+          "onDeviceBuild": "Needs rebuild",
+          "prs": []
         },
         {
           "label": "S",
