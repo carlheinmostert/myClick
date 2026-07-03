@@ -518,7 +518,7 @@ final class StreamViewModel: ObservableObject {
     func setPhotoHidden(_ id: BlobID, hidden: Bool) {
         guard let displayCache else { return }
         do {
-            try displayCache.setHiddenFromStream(id, hidden)
+            try displayCache.setHiddenFromStream(id, hidden, requireCached: true)
             refreshHiddenPhotos()
             if hidden, peekedID == id { peekedID = nil }
             Haptics.tap()
@@ -601,11 +601,11 @@ final class StreamViewModel: ObservableObject {
         let wasFilled = effectiveHearted(id)
         do {
             if wasFilled {
-                try displayCache.setFavourite(id, nil)
+                try displayCache.setFavourite(id, nil, requireCached: true)
                 try displayCache.resetViewTime(id)
                 viewTimeSampler?.clearAccumulator(for: id)
             } else {
-                try displayCache.setFavourite(id, true)
+                try displayCache.setFavourite(id, true, requireCached: true)
             }
             refreshFavourites()
             refreshViewTimes()
@@ -622,7 +622,7 @@ final class StreamViewModel: ObservableObject {
         guard !effectiveHearted(id) else { return }
         guard let displayCache else { return }
         do {
-            try displayCache.setFavourite(id, true)
+            try displayCache.setFavourite(id, true, requireCached: true)
             refreshFavourites()
             refreshViewTimes()
         } catch {
@@ -1087,12 +1087,15 @@ final class StreamViewModel: ObservableObject {
             .sorted { $0.uploadedAt > $1.uploadedAt }
     }
 
-    /// Whether the heart filter is ON but NOTHING is effectively hearted — drives the honest empty state ("No
-    /// hearts yet") instead of a blank feed. Computed against the Click-filtered (non-heart-filtered) set so it
-    /// answers "are there zero hearts in what you'd otherwise see".
+    /// Whether the heart filter is ON but NOTHING is effectively hearted in the *visible* feed — drives the
+    /// honest empty state ("No hearts yet") instead of a blank grid. Uses the same click + hide filters as
+    /// `visible` (minus the heart filter) so hearted-but-hidden photos with showHidden off count as empty.
     var heartFilterEmpty: Bool {
         guard heartFilterOn else { return false }
-        return !entries.contains { !hiddenClicks.contains($0.clickID) && effectiveHearted($0.id) }
+        let preHeartFilter = entries
+            .filter { !hiddenClicks.contains($0.clickID) }
+            .filter { showHiddenPhotos || !isPhotoHidden($0.id) }
+        return !preHeartFilter.contains { effectiveHearted($0.id) }
     }
 
     var unseenVisibleCount: Int { visible.filter { !readState.isSeen($0.id) }.count }

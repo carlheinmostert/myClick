@@ -88,4 +88,15 @@ private final class Counter {
 }
 
 private let counter = Counter()
+#else
+import Foundation
+
+/// Release-build no-op stub — keeps unconditional call sites compiling without shipping debug ingest.
+enum F6LT3DebugLog {
+    static var lastCreatedClickID: UUID?
+    static func event(_ eventName: String,
+                      hypothesisId: String,
+                      clickID: UUID? = nil,
+                      payload: [String: Any] = [:]) {}
+}
 #endif

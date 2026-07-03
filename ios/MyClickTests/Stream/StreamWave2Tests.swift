@@ -18,6 +18,11 @@ final class StreamWave2Tests: XCTestCase {
         AppSettings.storeStreamSide(.both)
         AppSettings.storeStreamHiddenClicks([])
         AppSettings.storeStreamHeartFilter(false)
+        StreamZoomScale.cumulativeGain = 2.0
+    }
+
+    override func tearDownWithError() throws {
+        StreamZoomScale.cumulativeGain = 2.0
     }
 
     // MARK: Fixtures
@@ -674,6 +679,25 @@ final class StreamWave2Tests: XCTestCase {
                        "release keeps exactly the on-screen scale — lift-off noise is never replayed")
         XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: vm.visibleRungPosition), 3,
                        "F10: releasing at 3 columns must stay at 3 columns")
+    }
+
+    func test_F10_releaseInTwoColumnBand_atDefaultGain() {
+        // Shipped default gain (2.0) — no explicit pin — must still hold 2 columns on screen-truth release.
+        StreamZoomScale.cumulativeGain = 2.0
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
+        let feedWidth: CGFloat = 382
+        let base = StreamZoomScale.scale(forRungPosition: 9.0)
+        vm.setScaleForSimRungPosition(9.0)
+
+        vm.applyCumulativePinch(baseScale: base, magnification: 2.55)
+        let heldScale = vm.zoomScale
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: vm.visibleRungPosition), 2,
+                       "precondition: default gain lands in the 2-column band")
+
+        vm.settleZoomNoSnap(feedWidth: feedWidth)
+        XCTAssertEqual(vm.zoomScale, heldScale, accuracy: 0.0001)
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: vm.visibleRungPosition), 2,
+                       "F10 at default gain 2.0: release holds 2 columns")
     }
 
     func test_zoomReadout_reportsThePackedColumnCount() {

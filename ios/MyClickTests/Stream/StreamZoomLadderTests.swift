@@ -6,6 +6,16 @@ import XCTest
 /// scale → rung selection, the clamping, and the live pinch step).
 final class StreamZoomLadderTests: XCTestCase {
 
+    private let defaultGain: CGFloat = 2.0
+
+    override func setUpWithError() throws {
+        StreamZoomScale.cumulativeGain = defaultGain
+    }
+
+    override func tearDownWithError() throws {
+        StreamZoomScale.cumulativeGain = defaultGain
+    }
+
     // MARK: The ladder is the single source of truth (Feed floor + friendly units)
 
     func test_ladder_startsAtFeedFloor() {

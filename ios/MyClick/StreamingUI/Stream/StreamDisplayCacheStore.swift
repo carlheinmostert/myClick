@@ -1,6 +1,11 @@
 import Foundation
 import CryptoKit
 
+/// Fail-loud when an explicit user Love/Hide action targets a blob with no cached sidecar yet.
+enum StreamDisplayCacheStoreError: Error {
+    case sidecarNotCached(BlobID)
+}
+
 // MARK: - StreamDisplayCacheStore — the encrypted on-disk DISPLAY cache for the Stream feed
 //
 // A near-clone of `EncryptedPocketStore` (the proven §8 / ADR-0006 / ADR-0008 capture-pocket posture),
@@ -230,8 +235,11 @@ final class StreamDisplayCacheStore {
     /// `addViewTime` re-seal posture. A blob with no cached sidecar yet is SKIPPED (the heart rides the
     /// display-cache record's lifecycle, like ViewTime, and is crypto-shredded WITH it). ON-DEVICE ONLY: never a
     /// server write, never synced, never a receipt. Fail-loud on a true I/O/crypto error.
-    func setFavourite(_ blobID: BlobID, _ favourite: Bool?) throws {
-        guard var record = try journal.loadOne(blobID) else { return }
+    func setFavourite(_ blobID: BlobID, _ favourite: Bool?, requireCached: Bool = false) throws {
+        guard var record = try journal.loadOne(blobID) else {
+            if requireCached { throw StreamDisplayCacheStoreError.sidecarNotCached(blobID) }
+            return
+        }
         guard record.favourite != favourite else { return }
         record.favourite = favourite
         try journal.upsert(record)
@@ -255,8 +263,11 @@ final class StreamDisplayCacheStore {
 
     /// SET whether `blobID` is hidden from the stream timeline. Re-seals the sidecar in place (no shred). A blob
     /// with no cached sidecar yet is SKIPPED. ON-DEVICE ONLY.
-    func setHiddenFromStream(_ blobID: BlobID, _ hidden: Bool) throws {
-        guard var record = try journal.loadOne(blobID) else { return }
+    func setHiddenFromStream(_ blobID: BlobID, _ hidden: Bool, requireCached: Bool = false) throws {
+        guard var record = try journal.loadOne(blobID) else {
+            if requireCached { throw StreamDisplayCacheStoreError.sidecarNotCached(blobID) }
+            return
+        }
         guard record.hiddenFromStream != hidden else { return }
         record.hiddenFromStream = hidden
         try journal.upsert(record)

@@ -245,6 +245,48 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertTrue(vm.heartFilterEmpty, "the honest empty state shows instead of a blank feed")
     }
 
+    func test_heartFilter_emptyStateWhenOnlyHiddenHeartedPhotos() async throws {
+        let click = UUID()
+        let heartedHidden = UUID()
+        let cache = try makeCache()
+        try cache.store(blobID: heartedHidden, displayJPEG: bytes(0x75),
+                        expiresAt: Date().addingTimeInterval(3600), version: 0)
+        try cache.setFavourite(heartedHidden, true)
+        try cache.setHiddenFromStream(heartedHidden, true)
+
+        let api = CountingFakeRelay(entries: [entry(heartedHidden, click: click, at: Date())])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        vm.heartFilterOn = true
+        XCTAssertFalse(vm.showHiddenPhotos)
+
+        XCTAssertTrue(vm.visible.isEmpty, "hidden hearted photos are filtered out of the feed")
+        XCTAssertTrue(vm.heartFilterEmpty,
+                      "only hidden hearts with showHidden off ⇒ honest empty state, not a blank grid")
+    }
+
+    func test_lovePhoto_withoutSidecar_failsLoud() async throws {
+        let uncached = UUID()
+        let cache = try makeCache()
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore(), displayCache: cache)
+
+        vm.lovePhoto(uncached)
+
+        XCTAssertFalse(vm.effectiveHearted(uncached))
+        XCTAssertEqual(vm.status, "Couldn't save the heart")
+    }
+
+    func test_hidePhoto_withoutSidecar_failsLoud() async throws {
+        let uncached = UUID()
+        let cache = try makeCache()
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore(), displayCache: cache)
+
+        vm.hidePhoto(uncached)
+
+        XCTAssertFalse(vm.isPhotoHidden(uncached))
+        XCTAssertEqual(vm.status, "Couldn't save hide")
+    }
+
     // MARK: Slice D — zoom-aware spineMarks + bucket MAX colouring (build 1023)
 
     func test_spineMarks_atFeedLevel_arePerPhoto() async throws {

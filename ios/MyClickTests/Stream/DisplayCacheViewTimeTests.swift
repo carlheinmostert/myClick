@@ -210,6 +210,28 @@ final class DisplayCacheViewTimeTests: XCTestCase {
         XCTAssertNil(store.favourite(UUID()))
     }
 
+    func test_setFavourite_requireCached_throwsWhenUncached() throws {
+        let store = try makeStore()
+        let id = UUID()
+        XCTAssertThrowsError(try store.setFavourite(id, true, requireCached: true)) { error in
+            guard case StreamDisplayCacheStoreError.sidecarNotCached(let blobID) = error else {
+                return XCTFail("expected sidecarNotCached, got \(error)")
+            }
+            XCTAssertEqual(blobID, id)
+        }
+    }
+
+    func test_setHiddenFromStream_requireCached_throwsWhenUncached() throws {
+        let store = try makeStore()
+        let id = UUID()
+        XCTAssertThrowsError(try store.setHiddenFromStream(id, true, requireCached: true)) { error in
+            guard case StreamDisplayCacheStoreError.sidecarNotCached(let blobID) = error else {
+                return XCTFail("expected sidecarNotCached, got \(error)")
+            }
+            XCTAssertEqual(blobID, id)
+        }
+    }
+
     func test_favourites_returnsOnlyExplicitChoices() throws {
         let store = try makeStore()
         let a = UUID(), b = UUID(), c = UUID()
