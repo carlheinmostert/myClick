@@ -112,7 +112,13 @@
           "title": "Streaming — Stream screen (receive surface)",
           "desc": "Clickable visual wireframe of the finalized myClick Streaming RECEIVE / browse surface (2026-06-24) — the receive-side peer of the Light Table publish mockup, sharing the same monochrome film-neutral darkroom chrome (no red here; the heatmap fill is brightness, never colour). A vertical scrolling feed of the actual photos, newest at the top, scroll down to go back in time. A left-edge vertical timeline spine rendered as a coverage HEATMAP (bright = not-yet-seen, dim = seen) — a projection of per-photo, per-recipient, durable, LOCAL read-state that travels with each photo on reorder/zoom/filter, never a positional fill and never a read-receipt. Pinch zooms the level: out aggregates by time bucket (feed → ~5-min moments → ~30-min sessions → by-day), in past the feed opens a single-photo loupe. Per-photo actions live on the on-screen Action toolbar (FloatingToolPill): Download (two-tap arm-confirm, crosses the iCloud-leak boundary) and Retract (two-tap arm-confirm, outbound-only) — not a dots menu. An Outbound | Inbound toggle and per-Click filter pills filter within the chosen side; horizontal crosses to the camera. NOT production SwiftUI, NOT a Library diagram.",
           "badge": "mockup"
-        },
+        }
+      ]
+    },
+    {
+      "title": "Design studies",
+      "blurb": "Self-contained design explorations — the asset, the rationale, and the build spec, kept together per study.",
+      "items": [
         {
           "file": "docs/design/iris-shutter/iris-shutter-animation.md",
           "title": "Iris shutter animation",
@@ -122,6 +128,11 @@
           "file": "docs/design/iris-shutter/iris-shutter-study.html",
           "title": "Iris shutter — interactive study",
           "desc": "Live loop with motion, speed, and stage controls, actual-size chips, stop-by-stop filmstrip, and the downloadable SVG source."
+        },
+        {
+          "file": "docs/design/iris-shutter/iris-shutter-swiftui-spec.md",
+          "title": "Iris shutter — SwiftUI spec",
+          "desc": "Build recipe for the native IrisShutterView: blade path table, Canvas assembly, keyframe motion, seam patch, colour tokens, acceptance checks."
         }
       ]
     },
@@ -568,11 +579,6 @@
           "file": "docs/superpowers/specs/2026-06-28-universal-link-invite-design.md",
           "title": "Spec — one-link Click invites (universal link)",
           "desc": "Replaces the two-link invite (an install link + a custom-scheme myclick://join link that silently fails when the app is not installed) with a single universal link https://myclick.camera/join?code=… that the OS routes to the app if installed and to the website if not. Extends the existing apple-app-site-association (passkeys) with an applinks block, adds applinks:myclick.camera to the Associated Domains entitlement, generalises InviteLinks.context(from:) to parse both the https link and the legacy myclick:// link (back-compat), adds the onContinueUserActivity universal-link handler, and adds a static /join web page that previews the invite from the link's own server-blind name params (no server call) and sends a not-yet-installed recipient to a public TestFlight build. Server-blindness and what-we-store are unchanged. The true zero-tap path (install carries the code straight into the Click) is an App Clip, deferred to App Store launch because its seamless web-link experience needs the App Store; fingerprinting SDKs and clipboard bridges are rejected as tracking/privacy-hostile. Locked decisions: TestFlight install target now; universal link now, App Clip at launch. Supersedes the deep-link half of the 2026-06-19 invite plan."
-        },
-        {
-          "file": "docs/design/iris-shutter/iris-shutter-swiftui-spec.md",
-          "title": "Iris shutter — SwiftUI spec",
-          "desc": "Build recipe for the native IrisShutterView: blade path table, Canvas assembly, keyframe motion, seam patch, colour tokens, acceptance checks."
         }
       ]
     },
