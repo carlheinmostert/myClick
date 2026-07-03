@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "454d1d30",
+      "tip": "a9d266c8",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -262,6 +262,21 @@
               "text": "Spine + handles OFF in peek, Focus, and 1-up feed floor; ON in multi-photo grid only",
               "status": "Fail",
               "notes": "Build 1177: same deferred-assign root cause as E2 (#588). Spine/handle OK; beans hide fix pending device retest."
+            }
+          ],
+          "onDeviceBuild": "Not merged"
+        },
+        {
+          "label": "G",
+          "featureBranch": "feat/lighttable-bulk-import",
+          "pr": null,
+          "intoInteg": "In progress",
+          "notes": "Placeholder row added for Light Table bulk import; PR and detailed test plan TBD.",
+          "tests": [
+            {
+              "id": "G1",
+              "text": "Light Table bulk import flow",
+              "status": "Pending"
             }
           ],
           "onDeviceBuild": "Not merged"
