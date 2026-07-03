@@ -310,13 +310,13 @@
           "featureBranch": "feat/stream-photo-triage",
           "pr": null,
           "intoInteg": null,
-          "notes": "Stream photo triage requirement checks added 2026-07-03; first build worker is separate. Build 1193 F1 needs implementation follow-up on feat/stream-photo-triage. F3 mostly passes; F6 needs visual fix so side rail icons become live Love/Hide drop targets without duplicate action icons. F4/F5 approved animation: use the existing tappable heart as the only indicator, with white-filled empty state, slow accumulation beat, rising fill, no timer/progress number, and a 150% loved landing pulse.",
+          "notes": "Stream photo triage requirement checks added 2026-07-03; first build worker is separate. Build 1193 F1 failed again: zoomed-in carousel only showed 3 photos total (active + one side each way), and true 1-up/peek path still had no sidecar photos or horizontal triage treatment. Fix belongs on feat/stream-photo-triage; preserve F4/F5/F6 implemented behaviour.",
           "tests": [
             {
               "id": "F1",
               "text": "True 1-up stream photo triage shows a five-photo vertical wheel: two photos above, active foreground photo, two below; undercards tuck behind active card",
               "status": "Fail",
-              "notes": "Build 1193: zoomed-in mode confirmed working/done, but true 1-up mode does not yet have the new carousel/triage treatment. Locked design: five-photo vertical wheel at any point (two above, active, two below). The four adjacent photos are undercards tucked behind the active photo. The active foreground card must preserve the current 1-up size; do not shrink or compromise it to fit undercards. Mock reference: /Users/chm/.cursor/projects/Users-chm-dev-myclick/assets/stream-triage-five-card-wheel-mock.png, but implementation must not copy any slight active-card shrink from the mock."
+              "notes": "Build 1193 latest Carl retest: still fail. Zoomed-in carousel only showed 3 photos total (active + one side/undercard each way), not 5. True 1-up/peek UI still had no adjacent sidecar photos and none of the triage behaviours, indicating the previous implementation hit the Focus/zoomed path but missed the actual 1-up path. Locked design: five-photo wheel at any point (two on each side of active, interpreted relative to UI orientation); active foreground card must preserve the current 1-up size."
             },
             {
               "id": "F2",
