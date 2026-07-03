@@ -14,6 +14,8 @@
 
 > **Amendment (2026-06-30, [ADR-0030](adr/0030-notification-crypto-bridge-cached-group-key.md)).** Building the lock-screen push (flavor A) surfaced that the assembling extension is a separate process that **cannot reach the Secure-Enclave identity key** (its keychain access group is fixed at creation and cannot be shared for existing users), so it cannot recover a group key the in-app way. To assemble a thumbnail on a cold push, the recipient device now **caches each Click's group key at rest**, wrapped under a fresh **device-local notification keypair** (in a shared keychain access group), inside a **file-protected, backup-excluded App Group container**. This is an honest **at-rest posture change** — on the recipient's device only; the server still holds no key and nothing it can decrypt — recorded in [ADR-0030](adr/0030-notification-crypto-bridge-cached-group-key.md) and [PROTOCOL.md §12](https://github.com/carlheinmostert/myclick-protocol/blob/main/PROTOCOL.md). The owed "what we store" line accordingly grows to include the **wrapped group-key cache** (on-device, encrypted, no server copy) alongside the push tokens.
 
+> **Amendment (2026-07-03).** The APNs foundation also carries a second, deliberately plainer class of push: **approval-required workflow notifications**. These are not rich photo pushes and do not wake the Notification Service Extension or read the notification group-key cache. They tell an authorised user that something needs review — a photographer/capturer request, or a Click member waiting to be admitted — and tapping opens the app on the right approval screen. They never include Approve / Reject notification actions; the decision stays inside the authenticated app UI, with the relevant names resolved on-device after a local/authenticated fetch. The APNs payload is content-light: opaque ids plus a deep-link target, never readable Click/member/person names.
+
 ## Table of Contents
 
 1. [In one paragraph](#1-in-one-paragraph)
@@ -21,13 +23,14 @@
 3. [The knot: the server cannot see the photo](#3-the-knot-the-server-cannot-see-the-photo)
 4. [The solution: a poke, then assemble on the phone](#4-the-solution-a-poke-then-assemble-on-the-phone)
 5. [Three flavors](#5-three-flavors)
-6. [How a live event is decided](#6-how-a-live-event-is-decided)
-7. [One tile per Click](#7-one-tile-per-click)
-8. [Mode B rides the same rails](#8-mode-b-rides-the-same-rails)
-9. [What a locked phone shows](#9-what-a-locked-phone-shows)
-10. [Turning it off](#10-turning-it-off)
-11. [What this needs when we build it](#11-what-this-needs-when-we-build-it)
-12. [Open dials](#12-open-dials)
+6. [Approval-required workflow notifications](#6-approval-required-workflow-notifications)
+7. [How a live event is decided](#7-how-a-live-event-is-decided)
+8. [One tile per Click](#8-one-tile-per-click)
+9. [Mode B rides the same rails](#9-mode-b-rides-the-same-rails)
+10. [What a locked phone shows](#10-what-a-locked-phone-shows)
+11. [Turning it off](#11-turning-it-off)
+12. [What this needs when we build it](#12-what-this-needs-when-we-build-it)
+13. [Open dials](#13-open-dials)
 
 ---
 
@@ -105,7 +108,37 @@ The same poke drives three different experiences, depending on where you are:
   is the "your kid's event is happening right now" surface, and it is the one that makes a stream of
   photos feel like a live broadcast rather than a pile of separate alerts.
 
-## 6. How a live event is decided
+## 6. Approval-required workflow notifications
+
+APNs also covers a quieter workflow lane: **something needs your approval**. This is separate from the
+rich Stream photo experience above.
+
+The first two cases are:
+
+- **A member asked to become a photographer/capturer** in a Click. The Click admin needs to review the
+  request before that account can take photos under the Click.
+- **A person asked to join a Click and is waiting to be admitted.** The Click admin needs to admit or turn
+  down the pending member request.
+
+The notification is intentionally content-light. It can say, in plain terms, that a Click needs approval,
+but the APNs payload must carry only opaque routing data — for example a notification kind, an opaque
+Click id, an opaque request/account id where needed, and a deep-link target such as
+`myclick://approvals/capture-request?click_id=…` or `myclick://approvals/member-request?click_id=…`.
+It must not carry readable Click names, member names, person names, thumbnails, biometric material, or a
+server-readable explanation of who is asking. Those names are resolved inside the app after the user opens
+myClick and the app performs its normal authenticated/local fetch and on-device decryption.
+
+There are **no Approve or Reject actions on the notification**. Approval is a deliberate in-app act:
+tap the notification, open the correct approval screen, read the context the app can show you, then
+approve or reject there. That rule matters because these are consent and role changes, not chat replies.
+A locked phone may nudge; it must not let someone grant biometric-processing authority from the Lock
+Screen.
+
+Because this lane carries no photo and no encrypted thumbnail, it does **not** use the rich-photo
+Notification Service Extension or the wrapped group-key cache from ADR-0030. It still uses the same APNs
+token foundation and the same privacy discipline: Apple and the server get routing, not names.
+
+## 7. How a live event is decided
 
 The interesting design question was: *how does the app know an "event" is happening?* We decided **not**
 to make it a thing the server declares. Instead it is **derived from the rhythm of publishing** to a
@@ -130,17 +163,17 @@ single Click — and a photographer can also just say "we're live" directly.
   ignore the rename entirely and the event is still live with a perfectly fine name.
 
 The thresholds — how fast is "fast", how long a gap ends it — are **open on purpose** (see
-[section 12](#12-open-dials)). Those are feel decisions we will tune by living with it, not numbers to
+[section 13](#13-open-dials)). Those are feel decisions we will tune by living with it, not numbers to
 guess at now.
 
-## 7. One tile per Click
+## 8. One tile per Click
 
 There is **one Live Activity per Click**, full stop. If two photographers are both shooting Class 3B, or
 one photographer moves from the field to the hall, you do not get two tiles or three — you get one "Class
 3B is live" tile that counts up as photos arrive from anyone, anywhere in that Click. One event the parent
 cares about, one tile. It matches how the Stream already thinks: per Click, not per photographer.
 
-## 8. Mode B rides the same rails
+## 9. Mode B rides the same rails
 
 When a school photographer imports a big external shoot — the Mode B batch, a DSLR card with 240 photos —
 those land in a burst too. So they ride the **exact same** mechanism: the burst trips the "an event is
@@ -148,7 +181,7 @@ on" pattern, and parents see a live tile that reads like the import it is — **
 156 of 240."** We did not build a second system for this; an import is just another way to make a burst of
 photos appear in a Click, and the live tile handles it the same way it handles a live sports day.
 
-## 9. What a locked phone shows
+## 10. What a locked phone shows
 
 This is the part to get exactly right, because the two surfaces behave differently and one of them is ours
 to police.
@@ -164,7 +197,7 @@ And to be clear, even the picture you do see is the **already-obscured** photo �
 sharing-off child are blurred in it, exactly as in the Stream. The lock-screen rule is about not putting
 even that obscured image on a phone someone is holding but has not unlocked.
 
-## 10. Turning it off
+## 11. Turning it off
 
 Three controls, coarse to fine, and the user owns all of them:
 
@@ -172,14 +205,16 @@ Three controls, coarse to fine, and the user owns all of them:
 - **Mute a Click** to stop its notifications and tiles without touching any other Click.
 - **The iOS master switch** for the app's notifications, which is entirely yours.
 
-## 11. What this needs when we build it
+## 12. What this needs when we build it
 
 Recorded so nothing slips. None of these change anything live today — they are owed when this feature is
 actually built, and they ship **with** it:
 
 - **The Apple-native pieces.** Apple's push service driven from a Supabase edge function, a Notification
   Service Extension to assemble the rich notification on-device, and ActivityKit for the Live Activity
-  tile. No third-party SDK — consistent with the no-SDK rule and the short "what we store" page.
+  tile. The approval-required lane uses the same APNs/token foundation, but not the rich-photo extension:
+  it is tap-to-open only. No third-party SDK — consistent with the no-SDK rule and the short "what we
+  store" page.
 - **One new line on the "what we store" page.** To send a notification to your phone, we have to store the
   routing tokens Apple gives us (a per-device push token, and the Live Activity tokens). They carry no
   photo and no biometric — they are an address, not content. That same line now also notes the
@@ -189,14 +224,16 @@ actually built, and they ship **with** it:
   useless off your phone. That is a small, honest addition to the page, to be written **when we build
   this**, not now. We do not edit the live page for a feature that does not exist yet.
 - **The notification copy.** The plain locked-phone strings ("New photo in Class 3B"), the "go live"
-  control, and the event-name default. This is brand-voice copy that belongs in the build, owned by this
-  feature (the triggering feature ships its own copy), and is not written into the copy guide in advance.
+  control, the event-name default, and the approval-required generic nudges ("Approval needed in myClick"
+  style, with names resolved only in-app). This is brand-voice copy that belongs in the build, owned by
+  this feature (the triggering feature ships its own copy), and is not written into the copy guide in
+  advance.
 
 The crypto and data-flow detail — the exact poke contents, the on-device assembly, the tokens — is
 written **now**, with this proposal, in PROTOCOL.md §12 (the cryptographic protocol) and in the data
 model. Protocol first, code second, as always.
 
-## 12. Open dials
+## 13. Open dials
 
 Deliberately not decided here — these are feel decisions to tune in testing, not numbers to guess:
 

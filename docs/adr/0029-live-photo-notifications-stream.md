@@ -4,6 +4,8 @@
 
 > **Amendment (2026-06-30, [ADR-0030](0030-notification-crypto-bridge-cached-group-key.md)).** Flavor A's on-device assembly is **not** "nothing new persisted" after all. A Notification Service Extension is a separate process whose keychain access group is fixed at creation, so it cannot reach the Secure-Enclave identity key (it cannot be shared for existing users) and therefore cannot recover a group key the in-app way. To assemble a thumbnail on a cold push, the recipient device now **caches each Click's group key at rest**, wrapped under a fresh **device-local notification keypair** (shared keychain access group), in a **file-protected, backup-excluded App Group container**. This is a posture delta versus the "nothing new persisted / no new key material" line above and in [PROTOCOL.md §12](../../myclick-protocol/PROTOCOL.md) — it is on-device only (the server still holds no key and nothing it can decrypt) and is governed by [ADR-0030](0030-notification-crypto-bridge-cached-group-key.md). The owed **"what we store" line accordingly grows** to include the **wrapped group-key cache** (on-device, encrypted, no server copy) **and the push tokens** — both owed at build time, not now.
 
+> **Amendment (2026-07-03).** The APNs foundation also includes **approval-required workflow notifications** for consent/role review work: pending photographer/capturer requests and pending Click member admission. This lane is intentionally **not** a rich photo push. Its APNs payload is content-light (opaque ids + a deep-link target), it carries no names/images/person ids/biometric material, it does not use notification Approve/Reject actions, and tapping it opens the authenticated app on the relevant approval screen so the user can review context and decide deliberately.
+
 ## Table of contents
 
 1. [Context](#1-context)
@@ -15,6 +17,7 @@
    - [2.5 Mode B parity](#25-mode-b-parity)
    - [2.6 Locked-tile content and the lock-screen rule](#26-locked-tile-content-and-the-lock-screen-rule)
    - [2.7 Dismissal, mute, and the global off-switch](#27-dismissal-mute-and-the-global-off-switch)
+   - [2.8 Approval-required workflow notifications](#28-approval-required-workflow-notifications)
 3. [Why derive a live event from cadence](#3-why-derive-a-live-event-from-cadence)
 4. [What changes](#4-what-changes)
 5. [Consequences](#5-consequences)
@@ -82,6 +85,32 @@ The recipient has three independent controls, coarse to fine:
 - **Per-Click mute** — a stored preference (data-model) that suppresses pokes, pushes, and tiles for one Click without affecting others.
 - **The global iOS off-switch** — the system-level notification toggle for the app, which the user owns entirely.
 
+### 2.8 Approval-required workflow notifications
+
+The same APNs foundation also supports a separate notification class for **approval-required workflows**.
+These are not Stream-photo pokes, do not carry media, and do not require the Notification Service Extension
+or ADR-0030's wrapped group-key cache.
+
+The first supported workflows are:
+
+- **Photographer/capturer request approval.** A Click member has asked to become a photographer/capturer
+  under the Click (`request_capture` / `list_pending_capture_requests` / `approve_capture` /
+  `decline_capture`, ADR-0025).
+- **Click member admission.** An account has joined by invite and is waiting for an admin to admit or reject
+  the pending membership (`list_pending_members` / `admit_member` / `remove_member`, PROTOCOL.md §6.2).
+
+The payload is **privacy-safe and content-light**. It MAY contain a notification class/kind, an opaque
+Click id, an opaque request/account id when that is needed for routing, and a deep-link target such as
+`myclick://approvals/capture-request?click_id=…` or
+`myclick://approvals/member-request?click_id=…`. It MUST NOT contain readable Click names, member names,
+person names, thumbnails, biometric material, or any direct approve/reject result.
+
+There are **no notification actions for approval or rejection**. The APNs delivery is a nudge and a route,
+not a decision surface. Tapping the notification opens the app to the relevant approval screen, where the
+app performs its normal authenticated/local fetch, resolves names on-device where the user is entitled to
+see them, and shows the existing Approve / Reject UI. This keeps the consent boundary deliberate: a locked
+phone may say work is waiting, but it cannot grant biometric-processing authority.
+
 ## 3. Why derive a live event from cadence
 
 We chose to **derive** the live event from publish cadence rather than make it a **declared** server state, and the reason is the privacy spine.
@@ -94,9 +123,12 @@ This mirrors the discipline everywhere else in the system: keep the server reaso
 
 ## 4. What changes
 
-This is **not** a no-op. Three concrete additions land:
+This is **not** a no-op. Four concrete additions land:
 
 - **A poke data-flow.** On publish, the relay (a Supabase edge function) sends a content-free, identity-free APNs poke to a Click's other members, and a content-free Live Activity push-to-start / update push during a derived or explicit live window. This is a new server-to-device signal carrying only opaque references. It is specified in **PROTOCOL.md §12** (written now).
+- **An approval-required APNs lane.** When a photographer/capturer request or pending-member admission needs
+  admin review, the server may send a content-light APNs notification to entitled admins. This lane carries
+  opaque routing ids and a deep-link target only; it is tap-to-open, with no notification actions.
 - **Push tokens and a mute preference (new stored data).** Per-device **APNs device token** and **Live Activity push-to-start / update tokens**, per account; and a **per-Click notification mute** preference. These are non-sensitive routing data — they carry no content and no biometric. They are specified in **data-model.md** (written now). The "this Click is live now" state is **derived** from arrival times the server already holds and is **not** stored sensitive metadata.
 - **On-device assembly.** The Notification Service Extension that wakes on the poke, fetches and decrypts the ciphertext under the existing group key, downscales to a thumbnail, resolves the Click name locally, and assembles the rich notification; cleartext is transient and zeroed; nothing new is persisted by it. Specified in **PROTOCOL.md §12**.
 
@@ -106,6 +138,9 @@ What does **not** change: the streaming crypto, the per-Click group key, the bli
 
 - **The Stream gains realtime delivery without conceding the photo.** A published photo announces itself the instant it lands — lock-screen banner, live in-app slide-in, or a ticking Live Activity — while the server and Apple still never see the image or the names. The notification is assembled on the device that already holds the key.
 - **The server's new knowledge is bounded to routing.** Push tokens (a device-to-account mapping) and a per-Click mute. The live-event state is derived from blob-arrival timestamps the server already concedes — no new sensitive metadata, no declared "live" entity.
+- **Approval pushes route users to context; they do not decide.** A notification can wake an admin for a
+  pending photographer/capturer or member request, but approve/reject remains in the authenticated app
+  surface after context has been fetched and names resolved locally.
 - **One tile per Click keeps the Lock Screen honest** — all photographers and premises of a Click merge into a single ticking event, including Mode B imports presented as "your shoot is arriving."
 - **Flavor C's locked-content rule is a code-enforced gate, not a setting.** Because Live Activities ignore previews-when-unlocked, the "name + count while locked, face only on unlock" rule is ours to enforce. This is the most error-prone surface and is called out explicitly so the build cannot regress it.
 - **The thresholds are deliberately open.** Burst size and quiet gap are feel dials set in testing; the design does not hard-code them, and the schema does not depend on them.
@@ -116,6 +151,9 @@ What does **not** change: the streaming crypto, the per-Click group key, the bli
 - **[PROTOCOL.md](../../myclick-protocol/PROTOCOL.md) — new section 12 (Notification and live delivery), written now.** Specifies the content-free / identity-free poke (what it MAY and MUST NOT contain), on-device assembly in the Notification Service Extension (decrypt under the §6 group key; transient zeroed cleartext; nothing new persisted), the Live Activity push-to-start + content-free update pushes, cadence-derived live windows computed from arrival metadata the relay already holds, **no new key material**, push tokens as non-sensitive routing data, and the privacy invariant (Apple and the server never see image or names; faces are assembled only on recipient devices). Burst / quiet-gap thresholds marked OPEN. (The existing "## 12. Open questions" is renumbered to "## 13. Open questions" by this change.)
 - **[data-model.md](../data-model.md) — new push-token + notification-preference entities, written now.** Per-device APNs device token and Live Activity push-to-start / update tokens (per account); a per-account/per-Click notification **mute** preference; and a note that "this Click is live" is **derived**, not stored sensitive metadata.
 - **The Swift Stream / notification surfaces — future build.** The Notification Service Extension, the ActivityKit Live Activity (one per Click), the live in-app insertion on the existing feed, the "go live" control with inline event-name rename, and the per-Click mute UI. Lands on the Streaming surfaces under the feature-branch → staging flow; **not** part of this ADR's scope to write.
+- **Approval-required app routing — app notifications foundation.** APNs token capture, token persistence via
+  RPC, and deep-link routing to the existing Click approval surfaces may land before the rich-photo NSE work.
+  It must preserve the no-action-buttons and content-light-payload rules above.
 - **The "what we store" page + user-facing copy — owed at build time.** One short "what we store" line for the push tokens (encrypted-blind routing, no content), and the notification copy (generic locked-phone strings, "go live" / event-name UI). Owed with the build, implemented by this feature; **not** changed on the live page or copy guide now, for an unbuilt feature.
 
 ## 7. Relates to
