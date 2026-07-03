@@ -365,6 +365,12 @@
               "text": "Zoomed-in stream photo pinch-out snaps to the grid/one-up boundary with haptic feedback and does not continue through multiple zoom levels until a second deliberate motion",
               "status": "Pending",
               "notes": "Tracks issue #603; added after audit confirmed the requirement was missing from the target F wave-board checks."
+            },
+            {
+              "id": "F10",
+              "text": "Pinch zoom-in from multi-column stream layouts snaps/advances smoothly through column rungs toward one-column mode",
+              "status": "Fail",
+              "notes": "Target F on feat/stream-photo-triage: 5 columns can go to 4, but 4 columns cannot go to 3 or 2 and falls back to the origin instead of progressing toward one column. This contributes to the stuttery zoom feel. Screenshot reference: /Users/chm/.cursor/projects/Users-chm-dev-myclick/assets/image-4a993519-3c9b-4828-a494-968cb24ed537.png."
             }
           ],
           "onDeviceBuild": "Needs rebuild",
