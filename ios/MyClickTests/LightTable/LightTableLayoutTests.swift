@@ -203,6 +203,34 @@ final class LightTableLayoutTests: XCTestCase {
         XCTAssertEqual(RoomStaging.undoWindowRemaining(elapsed: 1, window: -4), 0, accuracy: 1e-9)
     }
 
+    // MARK: - Mode B attended import grid
+
+    func test_modeBImportGrid_mapsSealedFailuresActiveAndQueuedCells() {
+        let states = ModeBImportGrid.cellStates(total: 6, done: 3, failed: 1, sealedCount: 2)
+        XCTAssertEqual(states, [.ready, .ready, .failed, .active, .queued, .queued])
+    }
+
+    func test_modeBImportGrid_activeCellTracksCurrentWork_thenLastCellAtCompletion() {
+        XCTAssertEqual(ModeBImportGrid.activeCellIndex(total: 24, done: 0), 0)
+        XCTAssertEqual(ModeBImportGrid.activeCellIndex(total: 24, done: 7), 7)
+        XCTAssertEqual(ModeBImportGrid.activeCellIndex(total: 24, done: 24), 23)
+        XCTAssertNil(ModeBImportGrid.activeCellIndex(total: 0, done: 0))
+    }
+
+    func test_modeBImportGrid_edgeFractionsRunClockwiseAroundCell() {
+        let half = ModeBImportGrid.edgeFractions(progress: 0.5)
+        XCTAssertEqual(half.top, 1, accuracy: 1e-9)
+        XCTAssertEqual(half.right, 1, accuracy: 1e-9)
+        XCTAssertEqual(half.bottom, 0, accuracy: 1e-9)
+        XCTAssertEqual(half.left, 0, accuracy: 1e-9)
+
+        let full = ModeBImportGrid.edgeFractions(progress: 2)
+        XCTAssertEqual(full.top, 1, accuracy: 1e-9)
+        XCTAssertEqual(full.right, 1, accuracy: 1e-9)
+        XCTAssertEqual(full.bottom, 1, accuracy: 1e-9)
+        XCTAssertEqual(full.left, 1, accuracy: 1e-9)
+    }
+
     // MARK: - laser feed fraction (geographic cut progress)
 
     func test_feedFraction_zeroWhilePlateTopBelowBeam() {
