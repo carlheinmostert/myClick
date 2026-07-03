@@ -321,7 +321,8 @@
             {
               "id": "F2",
               "text": "Vertical swipe snap/click into active foreground position provides restrained haptic feedback",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Build 1193 on feat/stream-photo-triage: Carl confirmed vertical swipe snap/click into active foreground position with restrained haptic feedback on 2026-07-03."
             },
             {
               "id": "F3",
