@@ -310,13 +310,13 @@
           "featureBranch": "feat/stream-photo-triage",
           "pr": null,
           "intoInteg": null,
-          "notes": "Stream photo triage requirement checks added 2026-07-03; first build worker is separate. Build 1193 F1 needs implementation follow-up on feat/stream-photo-triage.",
+          "notes": "Stream photo triage requirement checks added 2026-07-03; first build worker is separate. Build 1193 F1 needs implementation follow-up on feat/stream-photo-triage. Locked design: true 1-up stream triage shows a five-photo vertical wheel without shrinking the active foreground photo.",
           "tests": [
             {
               "id": "F1",
-              "text": "Vertical one-up / zoomed-in stream photo triage uses a vertical carousel/stack; active photo foreground, previous/next implied above/below",
+              "text": "True 1-up stream photo triage shows a five-photo vertical wheel: two photos above, active foreground photo, two below; undercards tuck behind active card",
               "status": "Fail",
-              "notes": "Build 1193: zoomed-in mode confirmed working/done, but true 1-up mode does not yet have the new carousel/triage treatment. Design requirement: adjacent/next photo should sit mostly tucked underneath the active photo, not appear as tiny slivers peeking above/below."
+              "notes": "Build 1193: zoomed-in mode confirmed working/done, but true 1-up mode does not yet have the new carousel/triage treatment. Locked design: five-photo vertical wheel at any point (two above, active, two below). The four adjacent photos are undercards tucked behind the active photo. The active foreground card must preserve the current 1-up size; do not shrink or compromise it to fit undercards. Mock reference: /Users/chm/.cursor/projects/Users-chm-dev-myclick/assets/stream-triage-five-card-wheel-mock.png, but implementation must not copy any slight active-card shrink from the mock."
             },
             {
               "id": "F2",
