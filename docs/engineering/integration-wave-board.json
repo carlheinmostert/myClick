@@ -310,13 +310,13 @@
           "featureBranch": "feat/stream-photo-triage",
           "pr": null,
           "intoInteg": null,
-          "notes": "Stream photo triage requirement checks added 2026-07-03; first build worker is separate. Build 1193 F1 failed again: zoomed-in carousel only showed 3 photos total (active + one side each way), and true 1-up/peek path still had no sidecar photos or horizontal triage treatment. Fix belongs on feat/stream-photo-triage; preserve F4/F5/F6 implemented behaviour.",
+          "notes": "Stream photo triage requirement checks added 2026-07-03; first build worker is separate. Build 1193 F1 failed again; latest target F retest improved true 1-up/peek so it now receives triage treatment, but sidecar stack geometry still needs a visual fix. Fix belongs on feat/stream-photo-triage; preserve F4/F5/F6 implemented behaviour.",
           "tests": [
             {
               "id": "F1",
               "text": "True 1-up stream photo triage shows a five-photo vertical wheel: two photos above, active foreground photo, two below; undercards tuck behind active card",
-              "status": "Fail",
-              "notes": "Build 1193 latest Carl retest: still fail. Zoomed-in carousel only showed 3 photos total (active + one side/undercard each way), not 5. True 1-up/peek UI still had no adjacent sidecar photos and none of the triage behaviours, indicating the previous implementation hit the Focus/zoomed path but missed the actual 1-up path. Locked design: five-photo wheel at any point (two on each side of active, interpreted relative to UI orientation); active foreground card must preserve the current 1-up size."
+              "status": "Partial",
+              "notes": "Target F latest Carl retest: improved/partial. True 1-up now receives the triage treatment, but sidecar/undercard stacking geometry is wrong. The two sidecars on each side must overlap each other as a stack: the first sidecar sits under the active card, and the deeper sidecar must sit under the first sidecar. Explicit visual rule: on the top side of the screen, only top photo edges should be visible (main top + top sidecar tops); never expose a bottom edge from a deeper top-side card sliding in from the screen top. Bottom side is the inverse: only bottom photo edges should be visible; never expose a top edge from a deeper bottom-side card sliding in from the bottom. Active foreground card must preserve the current 1-up size and the total visible target remains five photos."
             },
             {
               "id": "F2",
