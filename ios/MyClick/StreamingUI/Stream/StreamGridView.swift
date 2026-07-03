@@ -97,6 +97,10 @@ struct StreamGridView: UIViewRepresentable {
         let pinch = UIPinchGestureRecognizer(target: context.coordinator,
                                              action: #selector(Coordinator.handlePinch(_:)))
         pinch.delegate = context.coordinator
+        // DISABLED (build 1189 pinch regression): the full-screen pill overlay starved UIKit pinch delivery;
+        // StreamView's outer `MagnificationGesture` drives `model.applyPinch` and the grid reflows via
+        // `updateUIView` → `syncLayoutRungPosition`. Kept installed so `handlePinch` / gate unit tests stay wired.
+        pinch.isEnabled = false
         collectionView.addGestureRecognizer(pinch)
 
         // TAP ROUTING (peek / Focus re-host). Two `UITapGestureRecognizer`s, clean UIKit arbitration:
@@ -265,6 +269,8 @@ struct StreamGridView: UIViewRepresentable {
             self.model = model
             self.onPeek = onPeek
             self.onFocus = onFocus
+            // Seed the latch so the first `updateUIView` does not fire a spurious beans-epoch reload.
+            self.lastStreamBeansHidden = model.streamBeansHidden
         }
 
         func attach(collectionView: UICollectionView) { self.collectionView = collectionView }
