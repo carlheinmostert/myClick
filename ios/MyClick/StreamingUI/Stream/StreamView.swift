@@ -49,10 +49,10 @@ struct StreamView: View {
     @State private var feedViewportHeight: CGFloat = 0
     @State private var feedContentHeight: CGFloat = 0
 
-    /// The previous `MagnificationGesture` cumulative value (Item 6). The gesture reports a value cumulative
-    /// from its start (1.0 at touch-down); we derive the incremental pinch factor as `value / lastMagnification`
-    /// and feed THAT to the model so the continuous scale tracks the finger. Reset to 1 on gesture end.
-    @State private var lastMagnification: CGFloat = 1
+    /// The continuous `zoomScale` sampled at finger-down. The grid pinch maps each cumulative
+    /// `MagnificationGesture` value back to this base, so the same finger distance lands at the same zoom even
+    /// when a hot device drops gesture frames.
+    @State private var pinchBaseScale: CGFloat?
 
     /// THE GUARDED GATE (the Feed↔Focus detent). Which world the CURRENT Stream pinch gesture started in,
     /// sampled ONCE on the first `.onChanged` tick and held for the gesture's life (reset to nil on end). A
@@ -63,6 +63,10 @@ struct StreamView: View {
     /// Latches that this gesture has already fired the heavy boundary haptic at the clamp, so a confined spread
     /// held against the Feed floor buzzes ONCE, not every tick. Reset on gesture end.
     @State private var firedBoundaryHaptic = false
+
+    /// If Focus/Peek owns the start of a simultaneous pinch, the Stream ignores that whole physical gesture until
+    /// finger-up. This preserves the required hard stop at the Focus/Feed boundary when Focus closes mid-pinch.
+    @State private var outerPinchGate = StreamOuterPinchGate()
 
     /// FOCUS MODE — the full-screen single-photo viewer that floats OVER the Stream. Non-nil ⇒ open, on that
     /// photo. You fall into it by DOUBLE-TAPPING a feed photo, or by continuing to SPREAD once the Stream's
@@ -236,10 +240,10 @@ struct StreamView: View {
             .animation(.easeInOut(duration: 0.2), value: model.status)
             // CONTINUOUS ZOOM (Item 6) — the pinch drives the continuous scale the WHOLE gesture, not just at
             // discrete >1.25/<0.8 thresholds. `MagnificationGesture.value` is cumulative from the gesture's
-            // start (1.0 at touch-down), so we feed the model the INCREMENTAL factor since the last update
-            // (`value / lastMagnification`); the model maps it onto the scale and auto-selects the ladder rung.
-            // On lift-off the scale settles onto the nearest friendly rung (a gentle animated snap) so the feed
-            // never rests between two units. Smooth, not jumpy.
+            // start (1.0 at touch-down), so the grid path maps it against the scale sampled at finger-down. That
+            // keeps zoom proportional to finger distance even when a hot device drops gesture frames.
+            // On lift-off the collection grid leaves the continuous scale where the fingers ended; the legacy
+            // eager path still settles onto the nearest friendly rung.
             //
             // SIMULTANEOUS (pinch starvation fix) — attach the two-finger pinch as a `.simultaneousGesture` rather
             // than a plain `.gesture`. A plain `.gesture` is the lowest-priority modifier, so the feed's inner
@@ -257,8 +261,10 @@ struct StreamView: View {
             .simultaneousGesture(
                 MagnificationGesture()
                     .onChanged { value in
-                        let factor = lastMagnification > 0 ? value / lastMagnification : 1
-                        lastMagnification = value
+                        // Overlay ownership is gesture-scoped, not tick-scoped. If Focus/Peek saw the start of this
+                        // physical pinch, keep the Stream out until `.onEnded`, even if that overlay closes mid-gesture.
+                        guard outerPinchGate.shouldHandleTick(overlayOwnsPinch: focusedID != nil || peekedID != nil)
+                        else { return }
                         // GRID PATH (Stream grid rebuild, Slice 1) — the `UICollectionView` grid's
                         // `UIPinchGestureRecognizer` is DISABLED (build 1189): the full-screen pill overlay's
                         // `GeometryReader` starves UIKit pinch delivery to the collection view, so THIS outer
@@ -277,18 +283,29 @@ struct StreamView: View {
                         guard peekedID == nil else { return }
                         // Sample the start zone ONCE, on the first tick — held for the gesture's life so the
                         // gesture can't grant itself crossing permission mid-flight.
+                        let baseScale = pinchBaseScale ?? {
+                            let scale = model.zoomScale
+                            pinchBaseScale = scale
+                            model.beginGridPinch()
+                            return scale
+                        }()
                         let zone = pinchStartZone ?? {
                             let z = FocusHandoff.entryStartZone(isAtFeedFloor: isAtFeedFloor)
                             pinchStartZone = z
                             return z
                         }()
+                        let targetScale = StreamZoomScale.applyCumulativePinch(base: baseScale,
+                                                                                magnification: value)
+                        let targetAtFeedFloor = targetScale <= StreamZoomScale.minScale + 0.0001
                         // SELECT MODE never enters Focus (locked UX: select mode keeps the grid pinch zoom-RAMP but
                         // never crosses into Focus). When select is on, force the gesture down the `.stream` arm so
                         // the continuous column-density ramp still works (Carl confirmed: keep the ramp), but the
                         // Feed↔Focus handoff is suppressed — a spread just clamps at the Feed floor.
                         let routed: FocusHandoff.StreamPinchOutcome = model.selectMode
                             ? .stream
-                            : FocusHandoff.streamPinch(factor: factor, isAtFeedFloor: isAtFeedFloor, startZone: zone)
+                            : FocusHandoff.streamPinch(factor: value,
+                                                       isAtFeedFloor: targetAtFeedFloor,
+                                                       startZone: zone)
                         switch routed {
                         case .enterFocus:
                             Haptics.boundaryGate()   // the gate CROSSING — heavy, distinct from the rung tick
@@ -301,18 +318,38 @@ struct StreamView: View {
                             }
                             // Do NOT drive the model past the floor — it already clamps to minScale, so simply
                             // not entering Focus IS the clamp.
+                            model.setZoomScaleDuringPinch(StreamZoomScale.minScale)
                         case .stream:
-                            model.applyPinch(factor: factor)
+                            model.applyCumulativePinch(baseScale: baseScale, magnification: value)
                         }
                     }
                     .onEnded { _ in
-                        lastMagnification = 1
+                        let endedBaseScale = pinchBaseScale
+                        pinchBaseScale = nil
+                        let outerPinchWasSuppressed = outerPinchGate.suppressedUntilEnd
+                        outerPinchGate.endGesture()
                         pinchStartZone = nil
                         firedBoundaryHaptic = false
                         // Only settle the zoom when this outer gesture actually drove it — never while
                         // Focus or Peek owns the pinch (settling here would snap the hazy grid's rung behind a
                         // live peek, the same "exit preserves zoom" violation the onChanged guard prevents).
-                        if focusedID == nil, peekedID == nil { model.settleZoomToNearestRung() }
+                        //
+                        // ONE SETTLE, BOTH RENDER PATHS, SCREEN TRUTH (F10, 2026-07-03). Two prior designs both
+                        // moved the zoom at release: (1) the legacy eager branch snapped to the nearest integer
+                        // rung — but the whole 2–3-column band sits BETWEEN rung 0 (Feed 1-up) and rung 1 (the
+                        // 4-across sheet), so every release there flew back to 4 columns; (2) re-applying the
+                        // `.onEnded` magnification imports LIFT-OFF NOISE — the fingers roll ~2–7% as they leave
+                        // the glass, which exceeds the ~4%-of-travel width of the 3-column band, so a held
+                        // 3-column release still kicked into 4. The last `.onChanged` tick already wrote the
+                        // scale the user is LOOKING AT; release must keep exactly that — persist + flash only,
+                        // no scale write of any kind (the no-snap rule, Carl 2026-06-30, taken all the way).
+                        // `endedBaseScale == nil` means no `.onChanged` tick ever drove the model this gesture
+                        // (e.g. a two-finger tap) — nothing moved, so nothing settles (and no spurious flash).
+                        if !outerPinchWasSuppressed, focusedID == nil, peekedID == nil,
+                           endedBaseScale != nil {
+                            model.settleZoomNoSnap(feedWidth: gridContentWidth)
+                        }
+                        model.endGridPinch()
                     }
             )
             // PAINT MULTI-SELECT (the Apple-Photos drag-to-select sweep) — a one-finger drag across the grid in
@@ -358,12 +395,6 @@ struct StreamView: View {
                 model.setStreamOnScreen(true)
                 model.setAppActive(scenePhase == .active)
                 model.setDeviceUnlocked(UIApplication.shared.isProtectedDataAvailable)
-                // DEV GRID (Slice 0) — re-seed the model's render-path mirror from the persisted flag on every
-                // Stream open. The model is hoisted (it survives surface switches), so a flip of the Settings
-                // toggle while away from the Stream wouldn't otherwise reach the live mirror; reading it here
-                // means the next Stream open picks up the change. A no-op when unchanged (the `@Published` only
-                // notifies on a real value change). Default OFF, so this is inert on the wave's stock path.
-                model.useCollectionViewGrid = AppSettings.storedStreamUseCollectionViewGrid()
                 // The live backdrop animates only while the Stream is on-screen AND the app is active — same
                 // gating as ViewTime accrual, so the rain never runs off-screen or in the background.
                 backdropActive = scenePhase == .active
@@ -419,7 +450,7 @@ struct StreamView: View {
                 syncRingNavSpineState()
             }
             .onChange(of: focusedID) { _, newValue in
-                model.setStreamFocusActive(newValue != nil)
+                model.setStreamFocusedPhoto(newValue)
                 collapseTimelineSpineIfHidden()
                 syncRingNavSpineState()
             }
@@ -447,16 +478,13 @@ struct StreamView: View {
         model.isFeedLevel && model.zoomScale <= StreamZoomScale.minScale + 0.0001
     }
 
-    /// Whether to render the NEW `UICollectionView`-backed grid (Stream grid rebuild) in place of the eager
-    /// `LazyVStack` feed. Slice 1: ON across the WHOLE zoom range when the dev flag is set — the grid's own custom
-    /// layout + pinch now handle Feed AND the zoomed bucket sections, so it no longer drops back to the eager grid
-    /// above Feed (the Slice 0 `&& model.isFeedLevel` clause is gone). Default false (the flag defaults OFF), so
-    /// the wave's behaviour is untouched out of the box. Reads the model's `@Published` mirror so a flip + Stream
-    /// re-open re-renders the correct path. Still NOT entitlement/heart-empty gated here — those branches live
-    /// inside the eager feed's content, and `model.visible` is empty in those states anyway (an empty snapshot),
-    /// so the eager feed's gates still show via the flag-OFF path.
+    /// Whether to render the `UICollectionView` grid — the Stream's ONE photo render path (the dev flag and the
+    /// legacy eager grid were retired 2026-07-03; a device stuck on the persisted flag was how the F10 fixes
+    /// silently missed their target). False ONLY for the entitlement-gate / heart-empty states, whose honest
+    /// empty screens still render through the old `feed` branch — `model.visible` is empty in both, so no photo
+    /// grid ever mounts there.
     private var useGridFeed: Bool {
-        model.useCollectionViewGrid && !model.entitlementGated && !model.heartFilterEmpty
+        !model.entitlementGated && !model.heartFilterEmpty
     }
 
     /// Spine is hidden only during peek or Focus overlays — NOT at the Feed floor. Row E incorrectly gated on
@@ -643,7 +671,8 @@ struct StreamView: View {
                 model: model,
                 focusedID: Binding(get: { id }, set: { focusedID = $0 }),
                 onClose: {
-                    lastMagnification = 1
+                    pinchBaseScale = nil
+                    model.endGridPinch()
                     withAnimation(.easeOut(duration: 0.18)) { focusedID = nil }
                 },
                 active: backdropActive
@@ -1295,10 +1324,13 @@ struct StreamView: View {
         let dividers = dividerIndices(items)
         ForEach(Array(items.enumerated()), id: \.element.id) { (i, p) in
             if dividers.contains(i) {
-                Text(StreamViewModel.dayLabel(p.uploadedAt))
-                    .font(.system(size: 11, weight: .semibold)).tracking(0.5)
-                    .foregroundStyle(StreamingTheme.Palette.inkFaint)
-                    .padding(.vertical, 2)
+                HStack {
+                    Spacer(minLength: 0)
+                    Text(StreamViewModel.dayLabel(p.uploadedAt))
+                        .font(.system(size: 11, weight: .semibold)).tracking(0.5)
+                        .foregroundStyle(StreamingTheme.Palette.inkFaint)
+                }
+                .padding(.vertical, 2)
             }
             // Plumb the per-row index so the row can drive `prefetchAround` on appear (Part b — prefetch).
             // `.id(p.id)` makes the row a `scrollTo` anchor for the Spine thumb drag (Slice A). A
@@ -1422,7 +1454,6 @@ struct StreamViewHosting: View {
         // clear is repopulated.
         .task {
             guard ProcessInfo.processInfo.arguments.contains("-StreamingUIGridAspectSeed") else { return }
-            model.useCollectionViewGrid = true
             await model.loadIfNeeded()
             model.seedMixedAspectImagesForSim()
             // Optionally PARK at a specific continuous rung position so the bench can screenshot the 2-up masonry
@@ -1603,12 +1634,6 @@ private struct BigPhotoRow: View {
                         .padding(.horizontal, 6).padding(.vertical, 1)
                         .background(Capsule().fill(Color.black.opacity(0.4))
                             .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
-                    Text(model.viewTimeLabel(entry.id)).font(.system(size: 10))
-                        .monospacedDigit()
-                        .padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(Capsule().fill(Color.black.opacity(0.4))
-                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
-                        .accessibilityIdentifier("stream-viewtime-\(entry.id.uuidString.prefix(4))")
                     if model.readState.isDownloaded(entry.id) {
                         Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
                             .foregroundStyle(.white)
@@ -1668,7 +1693,8 @@ private struct BigPhotoRow: View {
             // stop-propagation, so a tap toggles the heart WITHOUT selecting/opening the photo (the row's
             // tap-gesture does not also fire — a Button consumes its own tap).
             HeartButton(filled: model.effectiveHearted(entry.id),
-                        fillFraction: model.heartFillFraction(entry.id)) {
+                        fillFraction: model.heartFillFraction(entry.id),
+                        isAccumulating: model.isAutoLoveAccumulating(entry.id)) {
                 model.toggleFavourite(entry.id)
             }
             .padding(8)
@@ -1730,8 +1756,8 @@ private struct BigPhotoRow: View {
 
 // MARK: - HeartButton (Heart Slice A) — the per-photo heart with a dark-red ViewTime fill
 //
-// A light/white heart OUTLINE with a subtle shadow so it reads on any photo, plus a DARK-RED fill that rises
-// bottom-to-top as the photo's ViewTime accrues (clipped to the heart shape), brimming at the keep threshold.
+// A white-filled heart with a warm outline so it reads on any photo, plus a DARK-RED fill that rises bottom-to-top
+// as the photo's ViewTime accrues (clipped to the heart shape), brimming at the keep threshold.
 // `filled` is the EFFECTIVE hearted state (manual choice wins; an auto-full counts) — when effectively hearted
 // the heart shows a full solid dark-red regardless of the fill gauge, so the "kept" state always reads clearly.
 // Its OWN `Button`, so a tap toggles the heart WITHOUT selecting/opening the photo (a Button consumes its own
@@ -1744,21 +1770,41 @@ struct HeartButton: View {
     let filled: Bool
     /// The bottom-to-top ViewTime fill fraction (0...1) for the gauge sub-state (not-yet-kept photos).
     let fillFraction: Double
+    /// True only while ViewTime is actively accruing toward automatic love for this photo.
+    var isAccumulating: Bool = false
     let onTap: () -> Void
 
     private let size: CGFloat = 22
 
     /// THE 100% PUMP (Stream wave-2). A ONE-SHOT celebratory pulse when the heart reaches FULL — 3 quick springy
-    /// beats over ~0.45s scaling ~1.0 → 1.15 → 1.0, with a single LIGHT haptic on the first beat — then it
+    /// beats over ~0.45s scaling ~1.0 → 1.5 → 1.0, with a single LIGHT haptic on the first beat — then it
     /// settles. It is a COMPLETION signal, not an engagement loop: it fires ONCE on the `false → true` transition
     /// (whether full was reached by dwell crossing the keep threshold or by a manual tap) and never loops or
     /// re-fires while the heart STAYS full. `pumpScale` is the live multiplier the glyph rides; the rising-edge
     /// rule is the pure `StreamHeart.shouldPump`.
     @State private var pumpScale: CGFloat = 1.0
+    @State private var accumulatingScale: CGFloat = 1.0
+    @State private var pumpGlow = false
+    @State private var pumpRippleScale: CGFloat = 0.85
+    @State private var pumpRippleOpacity: Double = 0
 
     var body: some View {
         Button(action: onTap) {
             ZStack {
+                if pumpRippleOpacity > 0.001 {
+                    Circle()
+                        .stroke(StreamHeart.fillColour.opacity(0.42), lineWidth: 1.4)
+                        .frame(width: size + 20, height: size + 20)
+                        .scaleEffect(pumpRippleScale)
+                        .opacity(pumpRippleOpacity)
+                        .transition(.identity)
+                }
+                Image(systemName: "heart.fill")
+                    .resizable().scaledToFit()
+                    .frame(width: size, height: size)
+                    .foregroundStyle(.white)
+                    .shadow(color: .black.opacity(0.45), radius: 3, x: 0, y: 1)
+
                 // The DARK-RED fill, clipped to the heart shape, rising bottom-to-top. When effectively hearted
                 // the heart is FULL solid dark-red; otherwise it fills to the ViewTime gauge fraction.
                 GeometryReader { g in
@@ -1770,40 +1816,70 @@ struct HeartButton: View {
                 .mask(Image(systemName: "heart.fill").resizable().scaledToFit().frame(width: size, height: size))
                 .frame(width: size, height: size)
 
-                // The light/white OUTLINE on top, with a subtle shadow for legibility on any photo.
+                // Warm outline on top, with a subtle shadow for legibility on any photo.
                 Image(systemName: "heart")
                     .resizable().scaledToFit()
                     .frame(width: size, height: size)
-                    .foregroundStyle(.white)
-                    .shadow(color: .black.opacity(0.55), radius: 3, x: 0, y: 1)
+                    .foregroundStyle(StreamHeart.fillColour)
+                    .shadow(color: .black.opacity(0.45), radius: 3, x: 0, y: 1)
             }
             .frame(width: size + 12, height: size + 12)   // a comfortable tap target around the glyph
             .contentShape(Rectangle())
-            .scaleEffect(pumpScale)   // the 100% pump rides this; 1.0 at rest
+            .scaleEffect(pumpScale * accumulatingScale)
+            .shadow(color: StreamHeart.fillColour.opacity(pumpGlow ? 0.55 : 0), radius: 10)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(filled ? "Hearted" : "Heart")
+        .onAppear { updateAccumulatingPulse(isAccumulating) }
+        .onChange(of: isAccumulating) { _, active in updateAccumulatingPulse(active) }
         // Fire the one-shot pump on the rising edge into full (false → true). Never on the fall-back-out, never
         // while it stays full — a completion signal, not a loop.
         .onChange(of: filled) { wasFilled, isFilled in
+            if isFilled { accumulatingScale = 1.0 }
             if StreamHeart.shouldPump(wasFilled: wasFilled, isFilled: isFilled) { pump() }
         }
     }
 
     /// The one-shot celebratory pulse: a light haptic on the FIRST beat, then 3 quick springy beats
-    /// (~1.0 → 1.15 → 1.0 over ~0.45s) and settle. Guarded by the rising-edge `onChange` so it never loops.
+    /// (~1.0 → 1.5 → 1.0 over ~0.45s) and settle. Guarded by the rising-edge `onChange` so it never loops.
     private func pump() {
-        Haptics.tap()   // a LIGHT impact on the first beat (the completion cue)
+        Haptics.keepLanded()
         let beat = 0.15
+        accumulatingScale = 1.0
+        pumpGlow = true
+        pumpRippleScale = 0.85
+        pumpRippleOpacity = 0.45
         // Beat 1: spring up to the peak.
-        withAnimation(.spring(response: beat, dampingFraction: 0.55)) { pumpScale = 1.15 }
+        withAnimation(.spring(response: beat, dampingFraction: 0.58)) { pumpScale = 1.5 }
+        withAnimation(.easeOut(duration: 0.42)) {
+            pumpRippleScale = 1.55
+            pumpRippleOpacity = 0
+        }
         // Beat 2: settle back toward rest…
         DispatchQueue.main.asyncAfter(deadline: .now() + beat) {
             withAnimation(.spring(response: beat, dampingFraction: 0.6)) { pumpScale = 1.04 }
             // Beat 3: a small final bob to rest, so the pulse reads as three quick beats then still.
             DispatchQueue.main.asyncAfter(deadline: .now() + beat) {
                 withAnimation(.spring(response: beat, dampingFraction: 0.75)) { pumpScale = 1.0 }
+                DispatchQueue.main.asyncAfter(deadline: .now() + beat) {
+                    withAnimation(.easeOut(duration: 0.18)) { pumpGlow = false }
+                }
             }
+        }
+    }
+
+    private func updateAccumulatingPulse(_ active: Bool) {
+        guard !filled else {
+            withAnimation(.easeOut(duration: 0.18)) { accumulatingScale = 1.0 }
+            return
+        }
+        if active {
+            accumulatingScale = 1.0
+            withAnimation(.easeInOut(duration: 0.68).repeatForever(autoreverses: true)) {
+                accumulatingScale = 1.12
+            }
+        } else {
+            withAnimation(.easeOut(duration: 0.18)) { accumulatingScale = 1.0 }
         }
     }
 }
@@ -1869,11 +1945,10 @@ private struct ClusterBlock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
+                Spacer(minLength: 0)
                 Text(bucketLabel).font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(StreamingTheme.Palette.inkDim)
-                Spacer()
-                Text("\(entries.count) photo\(entries.count == 1 ? "" : "s")")
-                    .font(.system(size: 10.5)).foregroundStyle(StreamingTheme.Palette.inkFaint)
+                    .multilineTextAlignment(.trailing)
             }
             .padding(.horizontal, 2)
             // EAGER WRAP DOWNWARD: every photo is laid out in a plain (non-lazy) VStack of HStack rows, so a
@@ -2008,83 +2083,218 @@ private struct StreamPeekOverlay: View {
     /// fires `.onChanged` every tick a spread is held; without this latch `onFocus` would fire on EVERY tick past the
     /// 1.04 threshold for the whole gesture, not once. Set true on the first crossing, reset on gesture end.
     @State private var focusedThisPinch = false
+    /// Horizontal one-up triage drag. Same contract as Focus: right loves, left hides, and the card advances.
+    @State private var horizontalDrag: CGFloat = 0
+    @State private var triageThresholdCrossed = false
 
     var body: some View {
-        ZStack {
-            // The HAZY backdrop — a frosted "sanded-up" blur over the grid. A tap here dismisses the peek. It
-            // sits at the BOTTOM so it obscures the live grid behind the popup; the dark rain layers just ABOVE
-            // it so the glyphs read crisply ON the frosted glass rather than being smeared by its blur.
-            Rectangle()
-                .fill(.ultraThinMaterial)
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture { onDismiss() }
-                .accessibilityIdentifier("stream-peek-backdrop")
+        GeometryReader { geo in
+            let aperture = geo.size
+            ZStack {
+                // The HAZY backdrop — a frosted "sanded-up" blur over the grid. A tap here dismisses the peek. It
+                // sits at the BOTTOM so it obscures the live grid behind the popup; the dark rain layers just ABOVE
+                // it so the glyphs read crisply ON the frosted glass rather than being smeared by its blur.
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { onDismiss() }
+                    .accessibilityIdentifier("stream-peek-backdrop")
 
-            // The DARK Matrix rain, ON the frosted glass (above the material, below the photo) so it reads as
-            // crisp digital rain falling through the sanded-up backdrop. DARK glyphs (near-black) are used
-            // because the frosted layer is LIGHT — light rain would wash out. Same component as the feed/Focus
-            // rain (no fork — only the ink swaps); `allowsHitTesting(false)` lets a tap fall through to the
-            // material's dismiss. It pauses with `active` like every other surface, so no clock runs off-screen.
-            MatrixBackdrop(active: active, ink: .dark, maxOpacity: 0.5)
+                // The DARK Matrix rain, ON the frosted glass (above the material, below the photo) so it reads as
+                // crisp digital rain falling through the sanded-up backdrop. DARK glyphs (near-black) are used
+                // because the frosted layer is LIGHT — light rain would wash out. Same component as the feed/Focus
+                // rain (no fork — only the ink swaps); `allowsHitTesting(false)` lets a tap fall through to the
+                // material's dismiss. It pauses with `active` like every other surface, so no clock runs off-screen.
+                MatrixBackdrop(active: active, ink: .dark, maxOpacity: 0.5)
 
-            // The 1-up photo, sized to the feed width with the standard 4:3 frame. Keyed by the LIVE id with an
-            // ASYMMETRIC slide so a browse animates current-out-top / next-in-bottom (item-13).
-            peekPhoto
-                .id(liveID)
-                .transition(slide)
-                .padding(.horizontal, 16)
-        }
-        .overlay(alignment: .trailing) {
-            StreamHeartHUD(filled: model.effectiveHearted(liveID),
-                           fillFraction: model.heartFillFraction(liveID),
-                           placement: .screenTrailingCenter(trailingInset: 12),
-                           onTap: { model.toggleFavourite(liveID) })
-                .id(liveID)
-                .accessibilityIdentifier("stream-peek-heart")
-        }
-        .overlay(alignment: .leading) {
-            StreamHideHUD(hidden: model.isPhotoHidden(liveID),
-                          placement: .screenLeadingCenter(leadingInset: 12)) {
-                if model.isPhotoHidden(liveID) {
-                    model.unhidePhoto(liveID)
-                } else {
-                    model.hidePhoto(liveID)
-                }
+                fivePhotoWheel(aperture: aperture)
+
+                // The 1-up photo, sized to the feed width with the standard 4:3 frame. Keyed by the LIVE id with an
+                // ASYMMETRIC slide so a browse animates current-out-top / next-in-bottom (item-13).
+                peekPhoto
+                    .offset(x: displayedHorizontalDrag)
+                    .rotationEffect(.degrees(Double(displayedHorizontalDrag / max(aperture.width, 1)) * 4))
+                    .id(liveID)
+                    .transition(slide)
+                    .padding(.horizontal, 16)
             }
-            .accessibilityIdentifier("stream-peek-hide")
-        }
-        // PINCH-into-peek hands UP to Focus
-        // (cleanup a): `onFocus` fires ONCE per pinch gesture via the `focusedThisPinch` latch (mirroring the
-        // `browsedThisDrag` one-shot in the browse path) — not on every `.onChanged` tick the spread is held.
-        .simultaneousGesture(
-            MagnificationGesture()
-                .onChanged { value in
-                    guard !focusedThisPinch, value > 1.04 else { return }
-                    focusedThisPinch = true
-                    onFocus(liveID)
-                }
-                .onEnded { _ in focusedThisPinch = false }
-        )
-        // VERTICAL SWIPE flips through the grid, staying in peek. Reuses the FocusBrowse gate + neighbour walk.
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 12)
-                .onChanged { value in
-                    guard !browsedThisDrag else { return }
-                    let dy = value.translation.height
-                    if case .browse(let dir) = FocusBrowse.action(isSnapped: true, verticalTranslation: dy) {
-                        lastBrowse = dir
-                        // Animate the id swap so the keyed `.transition(slide)` runs (current out, next in). The
-                        // model's `peekNeighbour` flips `peekedID`; wrapping it in `withAnimation` drives the
-                        // keyed transition off that change.
-                        withAnimation(.easeInOut(duration: 0.22)) {
-                            if model.peekNeighbour(dir) { browsedThisDrag = true }
-                        }
+            .overlay(alignment: .trailing) {
+                StreamHeartHUD(filled: model.effectiveHearted(liveID),
+                               fillFraction: model.heartFillFraction(liveID),
+                               isAccumulating: model.isAutoLoveAccumulating(liveID),
+                               activationProgress: loveDropTargetProgress,
+                               placement: .screenTrailingCenter(trailingInset: 12),
+                               onTap: { model.toggleFavourite(liveID) })
+                    .id(liveID)
+                    .accessibilityIdentifier("stream-peek-heart")
+            }
+            .overlay(alignment: .leading) {
+                StreamHideHUD(hidden: model.isPhotoHidden(liveID),
+                              placement: .screenLeadingCenter(leadingInset: 12),
+                              activationProgress: hideDropTargetProgress) {
+                    if model.isPhotoHidden(liveID) {
+                        model.unhidePhoto(liveID)
+                    } else {
+                        model.hidePhoto(liveID)
                     }
                 }
-                .onEnded { _ in browsedThisDrag = false }
-        )
+                .accessibilityIdentifier("stream-peek-hide")
+            }
+            // PINCH-into-peek hands UP to Focus
+            // (cleanup a): `onFocus` fires ONCE per pinch gesture via the `focusedThisPinch` latch (mirroring the
+            // `browsedThisDrag` one-shot in the browse path) — not on every `.onChanged` tick the spread is held.
+            .simultaneousGesture(
+                MagnificationGesture()
+                    .onChanged { value in
+                        guard !focusedThisPinch, value > 1.04 else { return }
+                        focusedThisPinch = true
+                        onFocus(liveID)
+                    }
+                    .onEnded { _ in focusedThisPinch = false }
+            )
+            // VERTICAL SWIPE flips through the grid; HORIZONTAL swipe performs one-up triage. Both stay in peek.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 12)
+                    .onChanged { value in
+                        if abs(value.translation.width) > abs(value.translation.height) {
+                            handleTriageDrag(value.translation.width)
+                            return
+                        }
+                        guard !browsedThisDrag else { return }
+                        let dy = value.translation.height
+                        if case .browse(let dir) = FocusBrowse.action(isSnapped: true, verticalTranslation: dy) {
+                            lastBrowse = dir
+                            // Animate the id swap so the keyed `.transition(slide)` runs (current out, next in). The
+                            // model's `peekNeighbour` flips `peekedID`; wrapping it in `withAnimation` drives the
+                            // keyed transition off that change.
+                            withAnimation(.easeInOut(duration: 0.22)) {
+                                if model.peekNeighbour(dir) { browsedThisDrag = true; Haptics.selectionTick() }
+                            }
+                        }
+                    }
+                    .onEnded { _ in
+                        if abs(horizontalDrag) > 0 { finishTriageDrag(aperture: aperture) }
+                        browsedThisDrag = false
+                    }
+            )
+        }
+        .onAppear { warmWheelNeighbours() }
+        .onChange(of: liveID) { _, _ in
+            horizontalDrag = 0
+            triageThresholdCrossed = false
+            warmWheelNeighbours()
+        }
         .accessibilityIdentifier("stream-peek")
+    }
+
+    /// The approved one-up carousel: two newer side/undercards, active foreground, and two older side/undercards.
+    /// The active photo keeps the same feed-sized 4:3 presentation; these cards are visual context only.
+    private func fivePhotoWheel(aperture: CGSize) -> some View {
+        ZStack {
+            ForEach(wheelCards()) { card in
+                adjacentCard(id: card.id, slot: card.slot, aperture: aperture)
+            }
+        }
+        .allowsHitTesting(false)
+        .animation(.easeInOut(duration: 0.22), value: liveID)
+    }
+
+    private func adjacentCard(id: BlobID, slot: Int, aperture: CGSize) -> some View {
+        let layout = StreamTriageCarousel.layout(for: slot, apertureHeight: aperture.height)
+        let treatment = StreamTriageCarousel.sidecarTreatment(for: slot)
+        return Group {
+            if let img = model.decryptedImage(id) {
+                Image(uiImage: img).resizable().scaledToFill()
+            } else if model.bytesEncrypted {
+                EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(id))
+            } else if let entry = model.visible.first(where: { $0.id == id }) {
+                ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
+            } else {
+                EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(id))
+            }
+        }
+        .frame(width: aperture.width * 0.84, height: min(170, aperture.height * 0.20))
+        .background(Color.black)
+        .saturation(treatment.saturation)
+        .brightness(treatment.brightness)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill(Color.black.opacity(treatment.tintOpacity)))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .strokeBorder(StreamingTheme.Palette.hairline2, lineWidth: 1))
+        .scaleEffect(layout.scale)
+        .offset(y: layout.yOffset)
+        .zIndex(layout.zIndex)
+    }
+
+    private func wheelCards() -> [StreamTriageCarousel.Card] {
+        StreamTriageCarousel.cards(focusedID: liveID, in: model.visible.map(\.id))
+    }
+
+    private func warmWheelNeighbours() {
+        for card in wheelCards() {
+            model.ensureDecryptedForDisplay(card.id, priority: .utility)
+        }
+    }
+
+    private var loveDropTargetProgress: CGFloat {
+        horizontalDrag > 0 ? FocusTriage.progress(horizontalTranslation: horizontalDrag) : 0
+    }
+
+    private var hideDropTargetProgress: CGFloat {
+        horizontalDrag < 0 ? FocusTriage.progress(horizontalTranslation: horizontalDrag) : 0
+    }
+
+    private var displayedHorizontalDrag: CGFloat {
+        FocusTriage.cardOffset(horizontalTranslation: horizontalDrag)
+    }
+
+    private func handleTriageDrag(_ dx: CGFloat) {
+        horizontalDrag = dx
+        let crossed = FocusTriage.action(horizontalTranslation: dx) != nil
+        if crossed && !triageThresholdCrossed { Haptics.selectionTick() }
+        triageThresholdCrossed = crossed
+    }
+
+    private func finishTriageDrag(aperture: CGSize) {
+        guard let action = FocusTriage.action(horizontalTranslation: horizontalDrag) else {
+            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) { horizontalDrag = 0 }
+            triageThresholdCrossed = false
+            return
+        }
+        let current = liveID
+        let next = nextTriageTarget()
+        withAnimation(.easeIn(duration: 0.16)) {
+            horizontalDrag = action.sign * (aperture.width + 140)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
+            applyTriage(action, to: current)
+            triageThresholdCrossed = false
+            horizontalDrag = 0
+            guard let next else {
+                onDismiss()
+                return
+            }
+            model.peek(next)
+        }
+    }
+
+    private func applyTriage(_ action: FocusTriage.Action, to id: BlobID) {
+        switch action {
+        case .hide:
+            model.hidePhoto(id)
+        case .love:
+            model.lovePhoto(id)
+        }
+    }
+
+    private func adjacentID(_ direction: FocusBrowse.BrowseDirection) -> BlobID? {
+        FocusBrowse.neighbour(of: liveID, in: model.visible.map(\.id), direction: direction)
+    }
+
+    private func nextTriageTarget() -> BlobID? {
+        adjacentID(.older) ?? adjacentID(.newer)
     }
 
     /// The 1-up peeked photo: the decrypted image (or the encrypted placeholder), the heart (favourite works),

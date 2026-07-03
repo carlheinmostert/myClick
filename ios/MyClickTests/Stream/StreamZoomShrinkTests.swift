@@ -10,12 +10,24 @@ final class StreamZoomShrinkTests: XCTestCase {
 
     // MARK: The cell-per-rung curve (finest ≈ 76, coarsest ≈ 48, monotonic, never < 48)
 
-    func test_cellSize_finestNonFeedRungIsSeventySix() {
-        // The finest GRID rung is 1 (rung 0 is Feed / big photos). The curve starts at the ~76pt contact-sheet
-        // cell there — the upper bound, kept in `StreamLayoutEstimate.cell`.
-        XCTAssertEqual(StreamLayoutEstimate.cellSize(forRung: 1), StreamLayoutEstimate.cell, accuracy: 1e-9,
-                       "the finest non-Feed rung renders the full ~76pt cell")
-        XCTAssertEqual(StreamLayoutEstimate.cell, 76, accuracy: 1e-9, "the finest cell is ~76pt")
+    func test_cellSize_isLogLinear_equalRatioPerRung() {
+        // THE LINEAR-FEEL CONTRACT (#606): the size ramp is LOG-LINEAR — every rung shrinks the cell by the SAME
+        // RATIO, so equal pinch travel gives an equal relative size change anywhere on the ramp. Anchors: pos 0
+        // is the full feed width (1-up) and the coarsest position is exactly the ~48pt floor.
+        let feedWidth: CGFloat = 382
+        let coarsest = BucketLadder.count - 1
+        XCTAssertEqual(StreamLayoutEstimate.cellSize(forRungPosition: 0, feedWidth: feedWidth), feedWidth,
+                       accuracy: 1e-6, "pos 0 anchors at feed-width 1-up")
+        XCTAssertEqual(StreamLayoutEstimate.cellSize(forRungPosition: CGFloat(coarsest), feedWidth: feedWidth),
+                       StreamLayoutEstimate.minCell, accuracy: 1e-6, "the coarsest position anchors at the floor")
+        let firstRatio = StreamLayoutEstimate.cellSize(forRungPosition: 1, feedWidth: feedWidth)
+            / StreamLayoutEstimate.cellSize(forRungPosition: 0, feedWidth: feedWidth)
+        for r in 1..<coarsest {
+            let ratio = StreamLayoutEstimate.cellSize(forRungPosition: CGFloat(r + 1), feedWidth: feedWidth)
+                / StreamLayoutEstimate.cellSize(forRungPosition: CGFloat(r), feedWidth: feedWidth)
+            XCTAssertEqual(ratio, firstRatio, accuracy: 1e-9,
+                           "rung \(r)->\(r + 1) shrinks by the same ratio as every other rung — log-linear")
+        }
     }
 
     func test_cellSize_coarsestReachableRungIsTheFloor() {
@@ -80,20 +92,23 @@ final class StreamZoomShrinkTests: XCTestCase {
 
     func test_columns_useTheScaledCell_moreColumnsWhenZoomedOut() {
         // As the cell shrinks at coarser rungs, MORE columns fit across the same width — the whole point of
-        // zoom-shrink (more photos per page). `columns` must read the per-rung cell, not a fixed 76pt.
+        // zoom-shrink. Under the log-linear ramp (#606) the fine rungs are near-1-up big photos and the column
+        // count climbs across the WHOLE ladder toward the ~48pt-floor coarse end.
         let width: CGFloat = 327
-        let fine = StreamLayoutEstimate.columns(feedWidth: width, rung: 1)                       // 76pt cells
+        let fine = StreamLayoutEstimate.columns(feedWidth: width, rung: 1)                        // near-1-up
         let coarse = StreamLayoutEstimate.columns(feedWidth: width, rung: BucketLadder.count - 1) // 48pt cells
-        XCTAssertEqual(fine, 4, "327pt fits 4 × 76pt cells (finest rung)")
-        XCTAssertGreaterThan(coarse, fine, "shrunk ~48pt cells fit MORE columns across the same width")
+        XCTAssertEqual(fine, 1, "rung 1 on the log-linear ramp is near-1-up big photos")
+        XCTAssertEqual(coarse, 6, "327pt fits 6 × ~48pt floor cells at the coarsest rung")
+        XCTAssertGreaterThan(coarse, fine, "shrunk cells fit MORE columns across the same width")
     }
 
     func test_columns_matchTheClusterBlockFormulaExactly() {
         // The estimate's column count must equal the rendered grid's own `floor((w+spacing)/(cell+spacing))`
-        // computed off the SAME scaled cell — any drift desyncs the spine from the blocks (the clip bug).
+        // computed off the SAME (width-aware) scaled cell — any drift desyncs the spine from the blocks (the
+        // clip bug). The cell is width-aware across the whole log-linear ramp, so the expectation must be too.
         let width: CGFloat = 327
         for r in 1..<BucketLadder.count {
-            let c = StreamLayoutEstimate.cellSize(forRung: r)
+            let c = StreamLayoutEstimate.cellSize(forRungPosition: CGFloat(r), feedWidth: width)
             let expected = max(1, Int(((width + StreamLayoutEstimate.cellSpacing) /
                                        (c + StreamLayoutEstimate.cellSpacing)).rounded(.down)))
             XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: width, rung: r), expected,
@@ -103,11 +118,11 @@ final class StreamZoomShrinkTests: XCTestCase {
 
     func test_blockHeight_usesTheScaledCellRowHeight() {
         // The block-height estimate's GRID portion is `rows * cellEdge + (rows-1) * spacing` using the SAME
-        // rung-scaled `cellSize` the rendered grid lays out. Reconstruct it independently and compare.
+        // (width-aware) scaled `cellSize` the rendered grid lays out. Reconstruct independently and compare.
         let width: CGFloat = 327
         let count = 14
         for r in 1..<BucketLadder.count {
-            let cellEdge = StreamLayoutEstimate.cellSize(forRung: r)
+            let cellEdge = StreamLayoutEstimate.cellSize(forRungPosition: CGFloat(r), feedWidth: width)
             let cols = StreamLayoutEstimate.columns(feedWidth: width, rung: r)
             let rows = Int((Double(count) / Double(cols)).rounded(.up))
             let safeRows = max(1, rows)
@@ -155,17 +170,16 @@ final class StreamZoomShrinkTests: XCTestCase {
     }
 
     func test_continuousCell_growsSmoothlyTowardFeedWidthAsPositionApproachesTheFeedFloor() {
-        // THE FEED APPROACH (Item 3): below the finest grid position (1) the cell GROWS continuously toward
-        // `feedWidth` (1-up) as the position falls to the Feed floor (0). At pos 0 it is exactly feed-width (one
-        // photo per column = Feed); at pos 1 it is the ~76pt grid cell; in between it interpolates with no cliff.
+        // THE FEED APPROACH: as the position falls to the Feed floor (0) the cell grows continuously toward
+        // exactly `feedWidth` (one photo per column = Feed) — the 1-up view IS the ramp's bottom, not a mode
+        // behind a cliff. Strict betweenness at a mid position proves genuine interpolation.
         let feedWidth: CGFloat = 327
         let atFloor = StreamLayoutEstimate.cellSize(forRungPosition: 0, feedWidth: feedWidth)
-        let atGrid = StreamLayoutEstimate.cellSize(forRungPosition: 1, feedWidth: feedWidth)
+        let further = StreamLayoutEstimate.cellSize(forRungPosition: 1, feedWidth: feedWidth)
         let mid = StreamLayoutEstimate.cellSize(forRungPosition: 0.5, feedWidth: feedWidth)
         XCTAssertEqual(atFloor, feedWidth, accuracy: 1e-6, "pos 0 = feed-width 1-up (the Feed view IS the ramp's bottom)")
-        XCTAssertEqual(atGrid, StreamLayoutEstimate.cell, accuracy: 1e-6, "pos 1 = the ~76pt finest grid cell")
-        XCTAssertGreaterThan(mid, atGrid, "a feed-approach position grows the cell ABOVE the grid cell")
-        XCTAssertLessThan(mid, atFloor, "but stays BELOW feed-width until it reaches the floor — a smooth ramp, no cliff")
+        XCTAssertGreaterThan(mid, further, "a finer position grows the cell")
+        XCTAssertLessThan(mid, atFloor, "but stays BELOW feed-width until the floor — a smooth ramp, no cliff")
     }
 
     func test_continuousCell_isMonotonicAcrossTheWholeRamp_noCliff() {
@@ -186,15 +200,15 @@ final class StreamZoomShrinkTests: XCTestCase {
 
     func test_continuousColumns_climbToOneUpAtTheFeedFloor_andGrowAsPhotosShrink() {
         // Columns ride the SAME continuous cell: at the Feed floor (pos 0) the cell is feed-width ⇒ exactly ONE
-        // column (1-up = Feed); at the finest grid (pos 1) the ~76pt cell yields several; at the coarse end many.
-        // So the column count climbs smoothly 1 → 2 → 3 → … as you pinch out, with 1-up the natural bottom.
+        // column (1-up = Feed); mid-ladder a few fit; at the coarse end several. So the column count climbs
+        // smoothly 1 → 2 → 3 → … across the WHOLE pinch (#606), with 1-up the natural bottom.
         let width: CGFloat = 327
         let atFloor = StreamLayoutEstimate.columns(feedWidth: width, rungPosition: 0)
-        let atGrid = StreamLayoutEstimate.columns(feedWidth: width, rungPosition: 1)
+        let mid = StreamLayoutEstimate.columns(feedWidth: width, rungPosition: 8)
         let coarse = StreamLayoutEstimate.columns(feedWidth: width, rungPosition: CGFloat(BucketLadder.count - 1))
         XCTAssertEqual(atFloor, 1, "the Feed floor is exactly 1-up (one photo fills the column)")
-        XCTAssertGreaterThanOrEqual(atGrid, 4, "the ~76pt finest grid fits several columns")
-        XCTAssertGreaterThan(coarse, atGrid, "the shrunk coarse-end cells fit even more columns")
+        XCTAssertGreaterThan(mid, atFloor, "a mid-ladder position fits several columns")
+        XCTAssertGreaterThan(coarse, mid, "the shrunk coarse-end cells fit even more columns")
     }
 
     func test_continuousColumns_neverDecreaseAsPositionCoarsens() {
@@ -211,5 +225,21 @@ final class StreamZoomShrinkTests: XCTestCase {
             last = n
             pos += 0.05
         }
+    }
+
+    func test_zoomInFromFourColumnsAdvancesThroughThreeTwoAndOneUp() {
+        // Target F10: a zoom-IN spread from a 4-column contact sheet must keep moving toward 1-up. Band
+        // positions are the LOG-LINEAR ramp's (#606) at width 370: 2 cols ≈ pos 4.15–6.62, 3 cols ≈ 6.62–8.39,
+        // 4 cols ≈ 8.39–9.78.
+        let width: CGFloat = 370   // iPhone-ish content width after StreamView gutters on a 390pt-wide device.
+
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: width, rungPosition: 9.0), 4,
+                       "precondition: start in the 4-column band")
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: width, rungPosition: 7.5), 3,
+                       "a continued zoom-in spread advances to 3 columns")
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: width, rungPosition: 5.3), 2,
+                       "the same path continues into the 2-column masonry band")
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: width, rungPosition: 0.00), 1,
+                       "the floor is true one-up, not a snap back to the previous multi-column rung")
     }
 }

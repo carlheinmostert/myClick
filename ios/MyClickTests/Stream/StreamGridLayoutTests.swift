@@ -20,7 +20,6 @@ final class StreamGridLayoutTests: XCTestCase {
         AppSettings.storeStreamSide(.inbound)
         AppSettings.storeStreamHiddenClicks([])
         AppSettings.storeStreamHeartFilter(false)
-        AppSettings.storeStreamUseCollectionViewGrid(false)
         // Reset the persisted zoom so a freshly-loaded model seeds at the Feed FLOOR regardless of a prior sim
         // run's stored granularity (the model seeds `zoomScale` from `AppSettings.storedStreamZoom()`).
         AppSettings.storeStreamZoom(.feed)
@@ -111,12 +110,12 @@ final class StreamGridLayoutTests: XCTestCase {
     /// `edge == cellSize` square assertion: see the report — a continuous column count with EXACT-square cells is
     /// geometrically impossible without overlap, so the square zone is the overlap-free justified approximation.)
     func test_layout_gridZone_cellSizeAndColumnsMatchEstimate() {
-        let pos: CGFloat = 3   // a mid-ladder rung (5m) — a real contact-sheet grid
+        let pos: CGFloat = 9.5   // a coarse position inside the >=3-column justified zone (log-linear ramp, #606)
         let count = 12
         let width: CGFloat = 390
         let layout = preparedLayout(rungPosition: pos, sectionCounts: [count], width: width, height: 1200)
 
-        XCTAssertFalse(layout.isFeedZone, "rungPosition 3 is the zoomed grid zone")
+        XCTAssertFalse(layout.isFeedZone, "rungPosition 9.5 is the zoomed grid zone")
         let feedWidth = width - StreamView.contentHPadding * 2
         let spacing = StreamLayoutEstimate.cellSpacing
         // The grid packs `K = round(continuousColumns)` columns (the midpoint-flip column count).
@@ -162,13 +161,17 @@ final class StreamGridLayoutTests: XCTestCase {
             return layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))?.frame.height ?? 0
         }
 
-        let fine = cellHeight(at: 1)                                     // ~76pt (the ramp's fine end)
+        // Two positions inside the justified >=3-column zone (log-linear ramp, #606): the cell height reads the
+        // continuous size ramp, and the coarsest position lands exactly on the ~48pt floor.
+        let finePos: CGFloat = 9.5
+        let fine = cellHeight(at: finePos)
         let coarse = cellHeight(at: CGFloat(BucketLadder.count - 1))     // ~48pt floor
         XCTAssertGreaterThan(fine, coarse, "a coarser rung shrinks the thumb")
-        XCTAssertEqual(fine, StreamLayoutEstimate.cell, accuracy: 0.5)
+        XCTAssertEqual(fine, StreamLayoutEstimate.cellSize(forRungPosition: finePos, feedWidth: feedWidth),
+                       accuracy: 0.5, "the laid-out height reads the continuous size ramp")
         XCTAssertEqual(coarse, StreamLayoutEstimate.minCell, accuracy: 0.5)
 
-        let fineCols = StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: 1)
+        let fineCols = StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: finePos)
         let coarseCols = StreamLayoutEstimate.columns(feedWidth: feedWidth,
                                                       rungPosition: CGFloat(BucketLadder.count - 1))
         XCTAssertGreaterThanOrEqual(coarseCols, fineCols, "more columns fit as the thumbs shrink")
@@ -504,5 +507,70 @@ final class StreamGridLayoutTests: XCTestCase {
         // Out-of-range is nil, never a crash.
         XCTAssertNil(coordinator.blobID(at: IndexPath(item: 999, section: 0)))
         XCTAssertNil(coordinator.blobID(at: IndexPath(item: 0, section: 999)))
+    }
+
+    /// #608 — `clusters()` is memoized on the visible id order (it is read several times per SwiftUI render
+    /// during a scroll). The memo must be TRANSPARENT: identical results for an unchanged feed, and a fresh
+    /// grouping the moment the visible set changes (the id array is the complete cache key).
+    func test_clustersMemo_isTransparentAndInvalidatesOnVisibleChange() async throws {
+        let clickA = UUID(), clickB = UUID()
+        let day0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let p1 = entry(UUID(), click: clickA, at: day0)
+        let p2 = entry(UUID(), click: clickA, at: day0.addingTimeInterval(60))
+        let p3 = entry(UUID(), click: clickB, at: day0.addingTimeInterval(9000))
+        let model = await loadedModel([p1, p2, p3])
+        model.setRung(3)   // zoomed — clusters() active
+
+        let first = model.clusters()
+        let second = model.clusters()
+        XCTAssertEqual(first.map { $0.key }, second.map { $0.key },
+                       "repeated reads of an unchanged feed return the same grouping")
+        XCTAssertEqual(first.map { $0.entries.map(\.id) }, second.map { $0.entries.map(\.id) })
+
+        // Hide clickB — `visible` shrinks, the id key changes, and the grouping recomputes (no stale memo).
+        model.toggleHidden(clickB)
+        let afterHide = model.clusters()
+        XCTAssertEqual(afterHide.flatMap { $0.entries }.count, 2,
+                       "a filter flip invalidates the memo — the hidden Click's photo left the grouping")
+        model.toggleHidden(clickB)
+        XCTAssertEqual(model.clusters().flatMap { $0.entries }.count, 3,
+                       "unhiding restores the full grouping — the memo keys on the id order, not staleness")
+    }
+
+    /// #608 — the per-section union rects the scroll-tick spine publish reads (instead of re-querying every
+    /// item's attributes every frame) must equal the union of that section's laid-out cell frames, and be nil
+    /// for an out-of-range or empty section.
+    func test_sectionRects_matchTheUnionOfLaidOutCellFrames() {
+        let layout = preparedLayout(rungPosition: 3.0, sectionCounts: [8, 21, 0, 2], feedZone: false)
+        for (section, count) in [8, 21, 0, 2].enumerated() {
+            var expected: CGRect?
+            for item in 0..<count {
+                guard let attrs = layout.layoutAttributesForItem(at: IndexPath(item: item, section: section))
+                else { continue }
+                expected = expected.map { $0.union(attrs.frame) } ?? attrs.frame
+            }
+            if let expected {
+                XCTAssertEqual(layout.sectionRect(at: section), expected,
+                               "section \(section)'s rect is the union of its cell frames")
+            } else {
+                XCTAssertNil(layout.sectionRect(at: section), "an empty section has no rect")
+            }
+        }
+        XCTAssertNil(layout.sectionRect(at: 99), "out-of-range is nil, never a crash")
+    }
+
+    /// #608 — the union rects also hold in the Feed zone (one flat run) and refresh on re-prepare.
+    func test_sectionRects_feedZoneAndReprepare() {
+        let layout = preparedLayout(rungPosition: 0, sectionCounts: [3], feedZone: true)
+        guard let rect = layout.sectionRect(at: 0) else { return XCTFail("feed section has a rect") }
+        let first = layout.layoutAttributesForItem(at: IndexPath(item: 0, section: 0))!.frame
+        let last = layout.layoutAttributesForItem(at: IndexPath(item: 2, section: 0))!.frame
+        XCTAssertEqual(rect, first.union(last), "feed-zone rect spans first through last row")
+
+        // Re-prepare at a different zoom — the rects must be rebuilt, not stale.
+        layout.appliedIsFeedZone = false
+        layout.rungPosition = 3.0
+        layout.prepare()
+        XCTAssertNotEqual(layout.sectionRect(at: 0), rect, "re-prepare rebuilds the union rects")
     }
 }

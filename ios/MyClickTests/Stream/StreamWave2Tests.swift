@@ -18,6 +18,11 @@ final class StreamWave2Tests: XCTestCase {
         AppSettings.storeStreamSide(.both)
         AppSettings.storeStreamHiddenClicks([])
         AppSettings.storeStreamHeartFilter(false)
+        StreamZoomScale.cumulativeGain = 2.0
+    }
+
+    override func tearDownWithError() throws {
+        StreamZoomScale.cumulativeGain = 2.0
     }
 
     // MARK: Fixtures
@@ -269,6 +274,55 @@ final class StreamWave2Tests: XCTestCase {
         XCTAssertGreaterThan(vm.viewTimeSeconds(a), 0, "the peeked photo accrues ViewTime")
         XCTAssertEqual(vm.viewTimeSeconds(b), 0,
                        "ONLY the peeked id accrues while peeking — the hazy grid behind it earns nothing")
+    }
+
+    func test_focus_accruesViewTimeExclusivelyToFocusedPhoto() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("focus-vt-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = try StreamDisplayCacheStore(directory: dir, keyProvider: InMemoryStoreKeyProvider())
+        let click = UUID()
+        let now = Date()
+        let a = UUID(), b = UUID()
+        try cache.store(blobID: a, displayJPEG: try tinyJPEG(), expiresAt: now.addingTimeInterval(3600), version: 0)
+        try cache.store(blobID: b, displayJPEG: try tinyJPEG(), expiresAt: now.addingTimeInterval(3600), version: 0)
+        let api = CountingFakeRelay(entries: [
+            entry(a, click: click, side: .inbound, at: now),
+            entry(b, click: click, side: .inbound, at: now.addingTimeInterval(-10)),
+        ], plaintext: try tinyJPEG())
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        vm.setVisibleBlocks([ViewTimeBlockShare(members: [a], share: 0.5, height: 100),
+                             ViewTimeBlockShare(members: [b], share: 0.5, height: 100)])
+        vm.setStreamFocusedPhoto(a)
+        vm.setStreamOnScreen(true); vm.setAppActive(true); vm.setDeviceUnlocked(true)
+        try await waitFor(timeout: 4) { vm.viewTimeSeconds(a) > 0 }
+        XCTAssertGreaterThan(vm.viewTimeSeconds(a), 0, "the focused photo accrues ViewTime")
+        XCTAssertEqual(vm.viewTimeSeconds(b), 0,
+                       "Focus funnels the whole eligible second to the focused photo alone")
+    }
+
+    func test_zoomedOutGrid_doesNotAccrueViewTime() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("grid-no-vt-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cache = try StreamDisplayCacheStore(directory: dir, keyProvider: InMemoryStoreKeyProvider())
+        let click = UUID()
+        let now = Date()
+        let a = UUID(), b = UUID()
+        try cache.store(blobID: a, displayJPEG: try tinyJPEG(), expiresAt: now.addingTimeInterval(3600), version: 0)
+        try cache.store(blobID: b, displayJPEG: try tinyJPEG(), expiresAt: now.addingTimeInterval(3600), version: 0)
+        let api = CountingFakeRelay(entries: [
+            entry(a, click: click, side: .inbound, at: now),
+            entry(b, click: click, side: .inbound, at: now.addingTimeInterval(-10)),
+        ], plaintext: try tinyJPEG())
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+        vm.setRung(1)
+        XCTAssertFalse(vm.isFeedLevel, "precondition: this is a zoomed-out grid, not the one-column feed")
+        vm.setVisibleBlocks([ViewTimeBlockShare(members: [a, b], share: 1.0, height: 100)])
+        vm.setStreamOnScreen(true); vm.setAppActive(true); vm.setDeviceUnlocked(true)
+        try await Task.sleep(nanoseconds: 1_400_000_000)
+        XCTAssertEqual(vm.viewTimeSeconds(a), 0, "zoomed-out grid overview does not accrue ViewTime")
+        XCTAssertEqual(vm.viewTimeSeconds(b), 0, "bucket/grid members do not split ViewTime anymore")
     }
 
     // MARK: - BATCH DOWNLOAD — requires the arm-confirm
@@ -534,6 +588,135 @@ final class StreamWave2Tests: XCTestCase {
         vm.publishTimelineSpineRingNavState(shows: true, expanded: false)
         XCTAssertFalse(vm.streamBeansHidden)
     }
+
+    func test_gridPinchSettlePreservesFractionalFourToThreeProgress() {
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
+        let feedWidth: CGFloat = 370
+        vm.setScaleForSimRungPosition(7.5)   // mid 3-column band on the log-linear ramp (#606) at this width
+        let scaleBefore = vm.zoomScale
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: vm.visibleRungPosition), 3,
+                       "precondition: the pinch has advanced out of the 4-column band toward 3 columns")
+
+        vm.settleZoomNoSnap(feedWidth: feedWidth)
+
+        XCTAssertEqual(vm.zoomScale, scaleBefore, accuracy: 0.0001,
+                       "collection-grid pinch release must not snap back to the nearest integer rung")
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: vm.visibleRungPosition), 3,
+                       "release preserves the user's 4->3 progress instead of stuttering back")
+    }
+
+    // MARK: F10 — release keeps exactly what is on screen (2026-07-03)
+    //
+    // The device repro (video, iPhone 17 Pro, feedWidth 382): a spread from the 4-across contact sheet into the
+    // 2-column band, hold, release — the grid flew back to 4 columns with a "Big photos" flash. TWO release
+    // designs both moved the zoom at lift-off and are pinned dead here:
+    //   1. The (retired) legacy eager-grid branch called `settleZoomToNearestRung()` — an animated integer-rung
+    //      snap that flew back to the contact sheet under the old linear size ramp.
+    //   2. Re-applying the final `.onEnded` magnification (`settleCumulativePinch`, since removed) imported
+    //      LIFT-OFF NOISE — the fingers roll ~2–7% of travel as they leave the glass.
+    // Release is SCREEN TRUTH: the last `.onChanged` tick already wrote the scale the user is looking at, and
+    // lift-off runs `settleZoomNoSnap` only (persist + flash, no scale write).
+    //
+    // Positions below are the LOG-LINEAR size ramp's bands at feedWidth 382 (#606): 2 columns ≈ pos 4.09–6.51,
+    // 3 columns ≈ 6.51–8.25, 4 columns ≈ 8.25–9.62. The gain is pinned explicitly (3.0 — these tests' own
+    // constant, independent of the shipped default) so a device-tuned Developer-slider value can never skew
+    // the math.
+
+    func test_F10_releaseInTwoColumnBand_staysAtTwoColumns_deviceGeometry() {
+        StreamZoomScale.cumulativeGain = 3.0
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
+        let feedWidth: CGFloat = 382   // iPhone 17 Pro: 402pt surface minus StreamView.contentHPadding * 2
+        let base = StreamZoomScale.scale(forRungPosition: 9.0)
+        vm.setScaleForSimRungPosition(9.0)
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: vm.visibleRungPosition), 4,
+                       "precondition: the gesture starts on the 4-across contact sheet")
+
+        // The video's gesture: one continuous spread that lands (and holds) in the 2-column band, then lifts.
+        vm.applyCumulativePinch(baseScale: base, magnification: 2.35)
+        let heldScale = vm.zoomScale
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: vm.visibleRungPosition), 2,
+                       "precondition: the live pinch is holding in the 2-column band")
+
+        // Lift-off — the ONE settle the view uses: screen truth, no scale write.
+        vm.settleZoomNoSnap(feedWidth: feedWidth)
+
+        XCTAssertEqual(vm.zoomScale, heldScale, accuracy: 0.0001,
+                       "release must leave the scale exactly where the screen is — no snap, no ended-value replay")
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: vm.visibleRungPosition), 2,
+                       "F10: releasing at 2 columns must NOT fly back to the 4-across contact sheet")
+        XCTAssertEqual(vm.status, "2 across",
+                       "the release readout is the honest column count — a size-word flash (\"Big photos\") is " +
+                       "the legacy rung-snap's signature and means the wrong settle ran")
+    }
+
+    func test_F10_liftOffNoiseAtRelease_cannotKickThreeColumnsBackToFour() {
+        StreamZoomScale.cumulativeGain = 3.0
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
+        let feedWidth: CGFloat = 382
+        let base = StreamZoomScale.scale(forRungPosition: 9.0)
+        vm.setScaleForSimRungPosition(9.0)
+
+        // The live gesture holds the 3-column band. (Under the retired linear ramp this band was ~4% of finger
+        // travel, so a normal ~3% lift-off roll replayed at release exited it into 4 — the round-2 bug.)
+        let heldMagnification: CGFloat = 1.447
+        vm.applyCumulativePinch(baseScale: base, magnification: heldMagnification)
+        let heldScale = vm.zoomScale
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: vm.visibleRungPosition), 3,
+                       "precondition: the live pinch is holding 3 columns on screen")
+
+        // DEFENSE IN DEPTH under the log-linear ramp (#606): even if a 3% lift roll WERE replayed (the removed
+        // `settleCumulativePinch` design), the widened 3-column band would now absorb it — both layers hold.
+        let noisyEndedValue = heldMagnification * 0.97
+        let replayedScale = StreamZoomScale.applyCumulativePinch(base: base, magnification: noisyEndedValue)
+        XCTAssertEqual(StreamLayoutEstimate.columns(
+                           feedWidth: feedWidth,
+                           rungPosition: StreamZoomScale.rungPosition(forScale: replayedScale)), 3,
+                       "geometry: a 3% lift-off roll stays INSIDE the log-linear 3-column band")
+
+        // The REAL release: screen truth — the held state is untouched, 3 columns stays 3 columns.
+        vm.settleZoomNoSnap(feedWidth: feedWidth)
+        XCTAssertEqual(vm.zoomScale, heldScale, accuracy: 0.0001,
+                       "release keeps exactly the on-screen scale — lift-off noise is never replayed")
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: vm.visibleRungPosition), 3,
+                       "F10: releasing at 3 columns must stay at 3 columns")
+    }
+
+    func test_F10_releaseInTwoColumnBand_atDefaultGain() {
+        // Shipped default gain (2.0) — no explicit pin — must still hold 2 columns on screen-truth release.
+        StreamZoomScale.cumulativeGain = 2.0
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
+        let feedWidth: CGFloat = 382
+        let base = StreamZoomScale.scale(forRungPosition: 9.0)
+        vm.setScaleForSimRungPosition(9.0)
+
+        vm.applyCumulativePinch(baseScale: base, magnification: 2.55)
+        let heldScale = vm.zoomScale
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: vm.visibleRungPosition), 2,
+                       "precondition: default gain lands in the 2-column band")
+
+        vm.settleZoomNoSnap(feedWidth: feedWidth)
+        XCTAssertEqual(vm.zoomScale, heldScale, accuracy: 0.0001)
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: vm.visibleRungPosition), 2,
+                       "F10 at default gain 2.0: release holds 2 columns")
+    }
+
+    func test_zoomReadout_reportsThePackedColumnCount() {
+        // #607 — the flash must describe the RENDERED grid. At pos 9.11 (feedWidth 382) continuousColumns is
+        // ~4.6: the justified zone packs round() = 5 across (NOT the floor's 4). The <=2-column masonry zone
+        // packs the floor, so the readout follows it there.
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
+        let feedWidth: CGFloat = 382
+        vm.setScaleForSimRungPosition(9.11)
+        XCTAssertEqual(vm.zoomReadout(feedWidth: feedWidth), "5 across",
+                       "the justified zone packs round(continuousColumns) — the flash must match the render")
+
+        vm.setScaleForSimRungPosition(5.3)   // 2-column masonry zone — packs the floor
+        XCTAssertEqual(vm.zoomReadout(feedWidth: feedWidth), "2 across")
+    }
+
+    // (The old `test_F10_legacyNearestRungSnap…` geometry doc went with the linear ramp: under the log-linear
+    // ramp (#606) the column bands are wider than a rung, so a nearest-rung snap can no longer jump the column
+    // count — and nothing calls `settleZoomToNearestRung` on pinch release anyway.)
 
     // MARK: helpers
 

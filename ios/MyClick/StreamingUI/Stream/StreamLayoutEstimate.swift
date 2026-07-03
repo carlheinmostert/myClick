@@ -30,10 +30,10 @@ import Foundation
 // byte-identical and the discrete callers / tests still resolve.
 enum StreamLayoutEstimate {
 
-    /// The `ClusterBlock` grid cell edge (points) at the FINEST non-Feed rung — kept in lock-step with
-    /// `ClusterBlock`'s scaled cell. As you zoom OUT (coarser rungs) the cell SHRINKS toward `minCell` so more
-    /// thumbs fit per page (the zoom-shrink feature); `cellSize(forRung:)` is the single source of truth for
-    /// the per-rung size. This `cell` is the rung-1 (finest non-Feed) value and the upper bound of that curve.
+    /// The DEGENERATE size-ramp ceiling (points) — the anchor `cellSize` uses when a pure-geometry caller
+    /// supplies no real `feedWidth` (the true ceiling is the feed width: 1-up). Historically the rung-1
+    /// contact-sheet cell of the retired linear ramp; retained as the no-width anchor + a sane lower bound on
+    /// the ceiling.
     static let cell: CGFloat = 76
     /// The MINIMUM grid cell edge (points) — the floor the zoom-shrink curve bottoms out on at the COARSEST
     /// reachable rung. No rung may produce a thumbnail smaller than this; it is also the de-facto zoom-out
@@ -43,50 +43,40 @@ enum StreamLayoutEstimate {
     static let cellSpacing: CGFloat = 5
 
     /// The CONTINUOUS grid cell edge (points) for a continuous `rungPosition` (the Double position into
-    /// `BucketLadder`, 0.0 at the Feed floor) — the single source of truth for how big a `ClusterBlock` thumb is
-    /// at the current pinch scale, read IDENTICALLY by the rendered grid (`ClusterBlock`) and the spine's
-    /// pre-measurement estimate (`columns` / `blockHeight`) so the spine marks and blocks stay 1:1 — desyncing
-    /// them reintroduces the clip / mis-size bugs.
+    /// `BucketLadder`, 0.0 at the Feed floor) — the single source of truth for how big a thumb is at the current
+    /// pinch scale, read IDENTICALLY by the rendered grid and the spine's pre-measurement estimate
+    /// (`columns` / `blockHeight`) so the spine marks and blocks stay 1:1 — desyncing them reintroduces the
+    /// clip / mis-size bugs.
     ///
-    /// THE SIZE RAMP (Item 3): one continuous curve over the whole pinch, no per-rung cliff. Two segments meet
-    /// smoothly at the finest grid position (pos == 1, the ~76pt contact-sheet cell):
-    ///   - pos >= 1 (the GRID zone): LINEAR from `cell` (~76pt) at pos 1 DOWN to `minCell` (~48pt) at the
-    ///     coarsest position (`BucketLadder.count - 1`). The coarsest reachable position lands EXACTLY on
-    ///     `minCell`, so the floor IS the zoom-out limit — no position yields a cell below it. Identical to the
-    ///     old per-rung curve at integer positions.
-    ///   - pos in [0, 1) (the FEED APPROACH): the cell GROWS from `cell` (~76pt at pos 1) UP toward `feedWidth`
-    ///     (one photo filling the column = 1-up) as pos → 0. So the ramp continues smoothly PAST the finest
-    ///     grid cell up to feed-width 1-up — that bottom of the ramp simply IS the Feed view. Linear in pos so
-    ///     the photos grow steadily as you keep spreading toward Feed; clamped so it never exceeds `feedWidth`.
-    /// Monotonically non-increasing as the position coarsens. `feedWidth <= 0` (degenerate) falls back to the
-    /// grid-zone curve. Clamped to `[minCell, max(cell, feedWidth)]` defensively so the floor + the 1-up ceiling
-    /// hold even if the ladder is re-tuned.
+    /// THE SIZE RAMP — LOG-LINEAR (#606, Carl 2026-07-03: "make zooming feel linear"). ONE exponential curve
+    /// across the whole ladder: `size(pos) = ceiling · (minCell/ceiling)^(pos/coarsest)`, where the ceiling is
+    /// `feedWidth` (the 1-up photo) and the floor is `minCell` at the coarsest position. Equal pinch travel now
+    /// gives an equal RELATIVE size change everywhere on the ramp — which is what "linear zoom feel" means to
+    /// fingers (pinching 2× always grows/shrinks the photos by the same factor).
+    ///
+    /// WHY (the retired two-segment ramp was F10's residual stickiness): it was linear-in-pos with wildly
+    /// different slopes — 76pt→48pt across ELEVEN rungs (columns barely move for most of the scale range: a
+    /// 5→6-column change needed an impossible ~4.8× finger spread) and then 382pt→76pt inside ONE rung (the
+    /// whole 1↔4-column experience crammed into a sliver: the 3-column stop was ~1.5mm of finger travel). The
+    /// log-linear ramp spreads the column stops across the whole pinch range with widths that taper naturally
+    /// (~1/k) toward higher counts.
+    ///
+    /// Anchors preserved: pos 0 ⇒ `feedWidth` (1-up), the coarsest position ⇒ exactly `minCell` (the zoom-out
+    /// limit — the coarsest columns-across count is unchanged). Monotonically decreasing, no cliff. A caller
+    /// with no real `feedWidth` (pure-geometry / legacy discrete paths) anchors the ceiling at `cell` instead —
+    /// still log-linear, still floor-true.
     static func cellSize(forRungPosition pos: CGFloat, feedWidth: CGFloat = 0) -> CGFloat {
-        // The finest GRID position is 1 (position 0 is the Feed floor / 1-up); the coarsest is the last index.
-        let finest: CGFloat = 1
-        let coarsest = max(finest, CGFloat(BucketLadder.count - 1))
-        if pos < finest {
-            // FEED-APPROACH segment (pos in [0,1)): grow from the ~76pt finest grid cell up toward feed-width as
-            // the position falls toward the Feed floor. Needs a real `feedWidth` ceiling; without one (a pure
-            // geometry caller that didn't supply a width) hold at the finest grid cell so we never under/over-shoot.
-            guard feedWidth > cell else { return cell }
-            let p = max(0, pos)                              // 0 at the Feed floor, 1 at the finest grid cell
-            let size = feedWidth - (feedWidth - cell) * p    // feedWidth at p=0 (1-up) → cell at p=1
-            return max(cell, min(feedWidth, size))
-        }
-        // GRID segment (pos >= 1): the ~76pt → ~48pt shrink as the position coarsens.
-        let p = min(coarsest, pos)
-        let span = coarsest - finest
-        guard span > 0 else { return cell }                 // single grid position ⇒ no interpolation
-        let t = (p - finest) / span                         // 0 at finest, 1 at coarsest
-        let size = cell - (cell - minCell) * t
-        return max(minCell, min(cell, size))
+        let coarsest = max(1, CGFloat(BucketLadder.count - 1))
+        let p = max(0, min(coarsest, pos))
+        let ceiling = max(cell, feedWidth)      // no real width (<= `cell`, incl. 0) ⇒ the legacy `cell` anchor
+        guard ceiling > minCell else { return minCell }
+        let size = ceiling * pow(minCell / ceiling, p / coarsest)
+        return max(minCell, min(ceiling, size))
     }
 
     /// The per-rung grid cell edge (points) — the DISCRETE wrapper over the continuous ramp, evaluated at the
-    /// integer rung position. Kept so the discrete callers + the spine-estimate tests still resolve and the
-    /// integer-rung endpoints (76pt at rung 1, 48pt at the coarsest) stay byte-identical. Feed (rung 0) renders
-    /// big photos, not this grid, so the value there is immaterial; the curve returns `cell` for it.
+    /// integer rung position (no-width anchor). Kept so the discrete callers + the spine-estimate tests still
+    /// resolve; the coarsest rung still lands exactly on `minCell`.
     static func cellSize(forRung rung: Int) -> CGFloat {
         cellSize(forRungPosition: CGFloat(rung))
     }

@@ -128,6 +128,25 @@ enum FocusHandoff {
     }
 }
 
+/// The outer Stream view also receives simultaneous pinch ticks while Peek or Focus overlays are mounted. If an
+/// overlay owns the beginning of a physical pinch, the Stream must ignore that whole gesture until finger-up; otherwise
+/// the remaining ticks can leak back into the grid after the overlay closes and continue through the boundary.
+struct StreamOuterPinchGate: Equatable {
+    private(set) var suppressedUntilEnd = false
+
+    mutating func shouldHandleTick(overlayOwnsPinch: Bool) -> Bool {
+        if overlayOwnsPinch {
+            suppressedUntilEnd = true
+            return false
+        }
+        return !suppressedUntilEnd
+    }
+
+    mutating func endGesture() {
+        suppressedUntilEnd = false
+    }
+}
+
 // MARK: - The Focus zoom-level state machine (fit ⇄ zoomed)
 
 /// The Focus viewer's zoom state — the single source of truth for "is this photo snapped to Level 1 (fit) or
@@ -170,10 +189,14 @@ struct FocusZoomState: Equatable {
     static func clamp(_ raw: CGFloat) -> CGFloat { min(maxZoom, max(fitZoom, raw)) }
 
     /// Apply a live pinch `factor` (cumulative-derived incremental magnification, >1 spread / <1 pinch) to the
-    /// committed zoom, clamping onto the axis. The view drives this every gesture tick.
-    mutating func applyPinch(factor: CGFloat) {
-        guard factor > 0 else { return }
+    /// committed zoom, clamping onto the axis. Returns true when this tick crossed from zoomed back to fit, so the
+    /// view can fire the guarded boundary haptic even if a fast pinch ends before another `.onChanged` arrives.
+    @discardableResult
+    mutating func applyPinch(factor: CGFloat) -> Bool {
+        guard factor > 0 else { return false }
+        let wasZoomed = isZoomed
         zoom = FocusZoomState.clamp(zoom * factor)
+        return wasZoomed && factor < 1.0 && isSnapped
     }
 
     /// Set the zoom directly (double-tap spring target, settle), clamped.
@@ -257,5 +280,102 @@ enum FocusBrowse {
         guard let i = order.firstIndex(of: id) else { return nil }
         guard let j = nextIndex(from: i, direction: direction, count: order.count) else { return nil }
         return order[j]
+    }
+}
+
+// MARK: - Horizontal triage over the one-up stream photo
+
+/// Pure routing for the one-up Stream triage swipe. The action matches the HUD placement: swipe LEFT toward the
+/// hide/eye side, swipe RIGHT toward the heart side. Below threshold the card springs back.
+enum FocusTriage {
+    enum Action: Equatable {
+        case hide
+        case love
+
+        var sign: CGFloat { self == .love ? 1 : -1 }
+    }
+
+    static let defaultThreshold: CGFloat = 96
+    static let suctionStart: CGFloat = 0.58
+
+    static func action(horizontalTranslation dx: CGFloat,
+                       threshold: CGFloat = FocusTriage.defaultThreshold) -> Action? {
+        guard abs(dx) >= threshold else { return nil }
+        return dx < 0 ? .hide : .love
+    }
+
+    static func progress(horizontalTranslation dx: CGFloat,
+                         threshold: CGFloat = FocusTriage.defaultThreshold) -> CGFloat {
+        guard threshold > 0 else { return 1 }
+        return min(1, abs(dx) / threshold)
+    }
+
+    /// Visual card travel for the horizontal verdict swipe. Below the live-target wake point the card tracks the
+    /// finger exactly; near the target it gets a little extra travel so the existing side icon feels like it is
+    /// pulling the card in rather than merely waiting for a threshold.
+    static func cardOffset(horizontalTranslation dx: CGFloat,
+                           threshold: CGFloat = FocusTriage.defaultThreshold) -> CGFloat {
+        let p = progress(horizontalTranslation: dx, threshold: threshold)
+        guard p > suctionStart else { return dx }
+        let sign: CGFloat = dx >= 0 ? 1 : -1
+        let pull = pow((p - suctionStart) / (1 - suctionStart), 2) * 34
+        return dx + sign * pull
+    }
+}
+
+// MARK: - Shared one-up carousel neighbours
+
+/// The shared neighbour model for every one-up triage surface. Slots are relative to the active photo in the
+/// newest-first visible order: two newer cards before it, and two older cards after it.
+enum StreamTriageCarousel {
+    struct Card: Identifiable, Equatable {
+        let id: BlobID
+        let slot: Int
+    }
+
+    struct CardLayout: Equatable {
+        let yOffset: CGFloat
+        let scale: CGFloat
+        let zIndex: Double
+    }
+
+    struct SidecarTreatment: Equatable {
+        let saturation: Double
+        let brightness: Double
+        let tintOpacity: Double
+    }
+
+    static let neighbourSlots = [-2, -1, 1, 2]
+    private static let nearOffsetRatio: CGFloat = 0.24
+    private static let farOffsetRatio: CGFloat = 0.32
+
+    static func cards(focusedID: BlobID, in order: [BlobID]) -> [Card] {
+        guard let index = order.firstIndex(of: focusedID) else { return [] }
+        return neighbourSlots.compactMap { slot in
+            let target = index + slot
+            guard order.indices.contains(target) else { return nil }
+            return Card(id: order[target], slot: slot)
+        }
+    }
+
+    /// Visual placement for the one-up undercard stack. The farther card on each side is only slightly farther
+    /// out and always below the nearer undercard, so the sidecars overlap each other instead of exposing the
+    /// wrong inner edge while sliding from the screen boundary.
+    static func layout(for slot: Int, apertureHeight: CGFloat) -> CardLayout {
+        let distance = abs(slot)
+        let direction: CGFloat = slot < 0 ? -1 : 1
+        let offsetRatio = distance <= 1 ? nearOffsetRatio : farOffsetRatio
+        let scale: CGFloat = distance <= 1 ? 0.90 : 0.80
+        return CardLayout(
+            yOffset: direction * apertureHeight * offsetRatio,
+            scale: scale,
+            zIndex: Double(10 - min(distance, 2))
+        )
+    }
+
+    static func sidecarTreatment(for slot: Int) -> SidecarTreatment {
+        abs(slot) <= 1
+            ? SidecarTreatment(saturation: 0.30, brightness: -0.06, tintOpacity: 0.25)
+            : SidecarTreatment(saturation: 0.08, brightness: -0.10, tintOpacity: 0.36)
     }
 }

@@ -19,7 +19,6 @@ final class StreamGridViewTests: XCTestCase {
         AppSettings.storeStreamSide(.inbound)
         AppSettings.storeStreamHiddenClicks([])
         AppSettings.storeStreamHeartFilter(false)
-        AppSettings.storeStreamUseCollectionViewGrid(false)
         // Deterministic zoom too — a prior sim run can leave a coarse persisted level, which the model seeds
         // its scale from at init. Reset to the Feed floor so the guard test starts on a known rung.
         AppSettings.storeStreamZoom(.feed)
@@ -547,29 +546,6 @@ final class StreamGridViewTests: XCTestCase {
         withExtendedLifetime(cv) {}   // keep the cv alive through the whole sweep above
     }
 
-    // MARK: Dev flag — default ON, persists, model mirror seeds from it
-
-    func test_devFlag_defaultsOn() {
-        // A fresh key (absent) reads true — the new UICollectionView grid is the default (the wave's stock
-        // behaviour after the flip); the legacy eager grid is kept only as a one-flip fallback.
-        let suite = UserDefaults(suiteName: "grid-flag-\(UUID().uuidString)")!
-        XCTAssertTrue(AppSettings.storedStreamUseCollectionViewGrid(defaults: suite))
-    }
-
-    func test_devFlag_persistsAndModelMirrorSeeds() {
-        // Default OFF → the model mirror seeds OFF.
-        AppSettings.storeStreamUseCollectionViewGrid(false)
-        let offModel = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
-        XCTAssertFalse(offModel.useCollectionViewGrid)
-
-        // Flip ON → a fresh model seeds its mirror ON from the persisted flag.
-        AppSettings.storeStreamUseCollectionViewGrid(true)
-        XCTAssertTrue(AppSettings.storedStreamUseCollectionViewGrid())
-        let onModel = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
-        XCTAssertTrue(onModel.useCollectionViewGrid)
-
-        // Leave the flag explicitly OFF so the global UserDefaults isn't left dirty for other tests (setUp
-        // also re-establishes this before each test; this just avoids leaking the ON state out of this one).
-        AppSettings.storeStreamUseCollectionViewGrid(false)
-    }
+    // (The dev-flag tests are gone with the flag itself — the UICollectionView grid is the Stream's one
+    // photo render path since 2026-07-03; the legacy eager grid renders only the gate/empty states.)
 }

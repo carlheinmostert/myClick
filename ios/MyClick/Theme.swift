@@ -481,6 +481,12 @@ enum Haptics {
         UIImpactFeedbackGenerator(style: .soft).impactOccurred()
     }
 
+    /// A restrained selection tick for one-up Stream carousel snaps. Uses UIKit's selection generator rather
+    /// than an impact so vertical browse feels like a detent, not an action verdict.
+    static func selectionTick() {
+        UISelectionFeedbackGenerator().selectionChanged()
+    }
+
     /// Light Table CUT tear (#153, item 6): a SHARPER snap as the lifted negative tears apart in the air. A
     /// `.rigid` impact reads as the crisp rip of film — deliberately more incisive than the keep thunk, so
     /// the two verdicts feel distinct in the hand (the WORD/haptic carry the meaning, never colour).
