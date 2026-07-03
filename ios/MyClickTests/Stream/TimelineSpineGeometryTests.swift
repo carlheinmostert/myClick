@@ -323,9 +323,29 @@ final class TimelineSpineGeometryTests: XCTestCase {
     }
 
     func test_revealOnSignal_alwaysReveals() {
-        // Every reveal signal (scroll, edge tap/swipe, open pulse) both shows the spine and re-arms the timer.
+        // Every reveal signal (scroll tick, edge tap/swipe) both shows the spine and re-arms the timer.
         XCTAssertTrue(TimelineSpineGeometry.revealOnSignal(),
                       "any user signal reveals the spine and restarts the idle countdown")
+    }
+
+    func test_scrollRevealDecision_firstSampleSeedsWithoutReveal() {
+        let d = TimelineSpineGeometry.scrollRevealDecision(offsetMinY: 0, lastOffset: nil)
+        XCTAssertFalse(d.reveal, "first layout tick after Stream open must not auto-expand (E1)")
+        XCTAssertEqual(d.lastOffset, 0)
+    }
+
+    func test_scrollRevealDecision_secondSampleWithinDeadbandDoesNotReveal() {
+        let seeded = TimelineSpineGeometry.scrollRevealDecision(offsetMinY: 0, lastOffset: nil)
+        let d = TimelineSpineGeometry.scrollRevealDecision(offsetMinY: 0.2, lastOffset: seeded.lastOffset)
+        XCTAssertFalse(d.reveal, "layout settle within deadband must not reveal")
+        XCTAssertEqual(d.lastOffset, 0)
+    }
+
+    func test_scrollRevealDecision_userScrollPastDeadbandReveals() {
+        let seeded = TimelineSpineGeometry.scrollRevealDecision(offsetMinY: 0, lastOffset: nil)
+        let d = TimelineSpineGeometry.scrollRevealDecision(offsetMinY: -40, lastOffset: seeded.lastOffset)
+        XCTAssertTrue(d.reveal, "genuine user scroll past deadband reveals the spine")
+        XCTAssertEqual(d.lastOffset, -40)
     }
 
     func test_paintScroll_doesNotPinSpine_butStillOpensScrollWire() {

@@ -386,6 +386,11 @@ final class StreamViewModel: ObservableObject {
     /// tick. Mirrors the eager path's `scrollFraction` `@State`, now sourced from the collection view's offset.
     @Published var gridScrollFraction: CGFloat = 0
 
+    /// The grid's live scroll offset in the `autoTrackFraction` convention (0 at top, negative as content scrolls
+    /// up). Published on every `scrollViewDidScroll` tick so the re-hosted spine can apply the same E1 entry
+    /// seeding as the eager path — without treating the first layout sample as user scroll.
+    @Published private(set) var gridScrollOffsetMinY: CGFloat = 0
+
     /// The grid's viewport-proportional thumb height as a fraction of the spine track (§2.5), written by the
     /// grid's `scrollViewDidScroll` from `contentSize` vs the viewport. Read by the re-hosted spine. Mirrors the
     /// eager path's `thumbHeightFraction` `@State`.
@@ -454,6 +459,7 @@ final class StreamViewModel: ObservableObject {
     /// computed with the SAME pure geometry the eager path uses. Stands down (no write) while the thumb is being
     /// dragged so the drag's own offset echo can't fight the auto-track. A tiny deadband avoids thrash.
     func gridPublishScroll(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat) {
+        if gridScrollOffsetMinY != offsetMinY { gridScrollOffsetMinY = offsetMinY }
         let thumb = TimelineSpineGeometry.thumbHeightFraction(viewport: viewport, content: content)
         if thumb != gridThumbHeightFraction { gridThumbHeightFraction = thumb }
         guard TimelineSpineGeometry.autoTrackAllowed(isDragging: gridSpineIsDragging) else { return }
