@@ -23,10 +23,10 @@ scripts), so it plays anywhere an SVG renders; for the app itself, the companion
 [SwiftUI implementation spec](iris-shutter-swiftui-spec.md) carries the same
 numbers into a native component.
 
-- Asset: [`docs/design/iris-shutter-22x38.svg`](iris-shutter-22x38.svg)
+- Asset: [`docs/design/iris-shutter/iris-shutter-22x38.svg`](iris-shutter-22x38.svg)
 - Interactive study (controls, filmstrip, source):
-  [`docs/design/iris-shutter-study.html`](iris-shutter-study.html)
-- SwiftUI spec: [`docs/design/iris-shutter-swiftui-spec.md`](iris-shutter-swiftui-spec.md)
+  [`docs/design/iris-shutter/iris-shutter-study.html`](iris-shutter-study.html)
+- SwiftUI spec: [`docs/design/iris-shutter/iris-shutter-swiftui-spec.md`](iris-shutter-swiftui-spec.md)
 
 ## Design intent
 
