@@ -359,6 +359,12 @@
               "text": "Stream grouping headers (date + photo count) move out from under the scroll slider into the right-hand metadata area, replacing redundant photo count",
               "status": "Pass",
               "notes": "Build 1193 target F: Carl confirmed pass. Existing issue #602; headers remain readable while scrolling."
+            },
+            {
+              "id": "F9",
+              "text": "Zoomed-in stream photo pinch-out snaps to the grid/one-up boundary with haptic feedback and does not continue through multiple zoom levels until a second deliberate motion",
+              "status": "Pending",
+              "notes": "Tracks issue #603; added after audit confirmed the requirement was missing from the target F wave-board checks."
             }
           ],
           "onDeviceBuild": "Needs rebuild",
