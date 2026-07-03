@@ -309,8 +309,8 @@
           "label": "F",
           "featureBranch": "feat/stream-photo-triage",
           "pr": null,
-          "intoInteg": null,
-          "notes": "Stream photo triage requirement checks added 2026-07-03; first build worker is separate. Build 1193 F1 failed again; latest target F retest improved true 1-up/peek so it now receives triage treatment, but sidecar stack geometry still needs a visual fix. Fix belongs on feat/stream-photo-triage; preserve F4/F5/F6 implemented behaviour.",
+          "intoInteg": "In progress",
+          "notes": "Stream photo triage + F10 pinch zoom. Carl approved all F tests 2026-07-03 after Claude F10 fixes and static review fixes (F6LT3DebugLog stub, heart-filter empty state, Love/Hide fail-loud, test hygiene).",
           "tests": [
             {
               "id": "F1",
@@ -369,8 +369,8 @@
             {
               "id": "F10",
               "text": "Pinch zoom-in from multi-column stream layouts snaps/advances smoothly through column rungs toward one-column mode",
-              "status": "Fail",
-              "notes": "Still fails on latest target F iPhone build after the previous root-cause fix; needs focused diagnosis before the next build."
+              "status": "Pass",
+              "notes": "Carl approved 2026-07-03 after Claude F10 overhaul (screen-truth release, log-linear ramp, single grid) plus review fixes on feat/stream-photo-triage."
             },
             {
               "id": "F11",
@@ -379,7 +379,7 @@
               "notes": "Latest target F phone build: Carl confirmed sidecar desaturation/dark tint treatment passes; active photo remains dominant while sidecars stay opaque and visually subordinate."
             }
           ],
-          "onDeviceBuild": "Needs rebuild",
+          "onDeviceBuild": "Not merged",
           "prs": []
         },
         {
