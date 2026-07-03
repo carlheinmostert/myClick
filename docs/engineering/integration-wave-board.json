@@ -333,14 +333,14 @@
             {
               "id": "F4",
               "text": "Filled/loved heart tap in one-up triage toggles back to empty/unloved and restarts view-time accumulation eligibility",
-              "status": "Pending",
-              "notes": "Existing issue #598."
+              "status": "Pass",
+              "notes": "Build 1193 target F: Carl confirmed filled/loved heart tap toggles back to empty/unloved and restarts view-time accumulation eligibility."
             },
             {
               "id": "F5",
               "text": "Love moments feel iconic: manual tap, auto-love after sustained view time, and swipe-to-love show noticeable but restrained heart-fill/pulse/glow animation",
-              "status": "Pending",
-              "notes": "Existing issue #599."
+              "status": "Fail",
+              "notes": "Build 1193 target F: implemented correctly and directionally right, but the pulse is too understated. Keep it restrained with no confetti or extra icon, but the loved heart should peak at about 150% of normal size during the loved moment."
             },
             {
               "id": "F6",
