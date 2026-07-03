@@ -376,7 +376,7 @@
               "id": "F11",
               "text": "1-up and zoom photo carousel sidecars stay visually subordinate: active photo remains the only full-colour/full-brightness object while sidecars are opaque but partially desaturated with dark tint/scrim, and deeper sidecars are more muted than near sidecars",
               "status": "Fail",
-              "notes": "Latest target F device screenshot: Carl cannot see that any sidecar treatment was applied; desaturation/dimming is not visually apparent and needs a stronger but still opaque treatment."
+              "notes": "Latest target F device screenshot: Carl cannot see that any sidecar treatment was applied; desaturation/dimming is not visually apparent and needs a stronger but still opaque treatment. Additional requirement: full-screen/zoom carousel sidecar visible edges must not be rounded; active photo may keep its existing treatment."
             }
           ],
           "onDeviceBuild": "Needs rebuild",
