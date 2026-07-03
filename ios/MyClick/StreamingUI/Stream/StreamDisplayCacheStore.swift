@@ -177,6 +177,16 @@ final class StreamDisplayCacheStore {
         return zeroed
     }
 
+    /// Zero ONE cached record's persisted ViewTime in place. Used when the user clears a filled heart: the
+    /// photo returns to auto-love eligibility from an empty gauge, without writing an explicit un-heart.
+    /// ON-DEVICE ONLY: same sidecar re-seal posture as `addViewTime`; no server write, ever.
+    func resetViewTime(_ blobID: BlobID) throws {
+        guard var record = try journal.loadOne(blobID) else { return }
+        guard record.viewTime != 0 else { return }
+        record.viewTime = 0
+        try journal.upsert(record)
+    }
+
     /// ADD `delta` seconds of ViewTime onto `blobID`'s persisted total — the periodic flush from the
     /// in-memory ViewTime accumulator (ADR-0022 §2.6). Idempotent-by-accumulation: each flush ADDS the
     /// seconds accrued since the last flush, never overwrites. A `delta <= 0` is a no-op. A blob with no

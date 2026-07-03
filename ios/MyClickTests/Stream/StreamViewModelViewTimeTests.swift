@@ -133,12 +133,13 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertEqual(cache.favourite(id), true, "the heart is persisted to the encrypted sidecar")
 
         vm.toggleFavourite(id)
-        XCTAssertEqual(vm.favourite(id), false, "a second tap un-hearts it (explicit false)")
+        XCTAssertNil(vm.favourite(id), "a second tap clears the explicit heart back to auto")
         XCTAssertFalse(vm.effectiveHearted(id))
     }
 
     func test_toggleFavourite_unheartsAnAutoFullPhoto() async throws {
-        // A photo at/above the keep threshold is auto-hearted (favourite nil). A tap must EXPLICITLY un-heart it.
+        // A photo at/above the keep threshold is auto-hearted (favourite nil). A tap clears the fill back to empty
+        // and leaves the photo eligible to earn automatic love again from fresh attention.
         let click = UUID()
         let id = UUID()
         let cache = try makeCache()
@@ -151,8 +152,28 @@ final class StreamViewModelViewTimeTests: XCTestCase {
         XCTAssertTrue(vm.effectiveHearted(id), "auto-full ⇒ effectively hearted")
 
         vm.toggleFavourite(id)
-        XCTAssertEqual(vm.favourite(id), false, "tapping an auto-full photo sets an explicit un-heart")
-        XCTAssertFalse(vm.effectiveHearted(id), "the explicit false overrides the auto-full")
+        XCTAssertNil(vm.favourite(id), "tapping an auto-full photo leaves no explicit choice")
+        XCTAssertEqual(vm.viewTimeSeconds(id), 0, "clearing a filled heart restarts ViewTime accumulation")
+        XCTAssertEqual(cache.viewTime(id), 0, "the persisted ViewTime is zeroed in the sidecar")
+        XCTAssertFalse(vm.effectiveHearted(id), "with ViewTime reset and no explicit choice, the heart is empty")
+    }
+
+    func test_lovePhoto_isIdempotent_andDoesNotUnheartAlreadyLovedPhoto() async throws {
+        let click = UUID()
+        let id = UUID()
+        let cache = try makeCache()
+        try cache.store(blobID: id, displayJPEG: bytes(0x76), expiresAt: Date().addingTimeInterval(3600), version: 0)
+        let api = CountingFakeRelay(entries: [entry(id, click: click, at: Date())])
+        let vm = StreamViewModel(api: api, readState: ReadStateStore(), displayCache: cache)
+        await vm.load()
+
+        vm.lovePhoto(id)
+        XCTAssertTrue(vm.effectiveHearted(id), "a triage Love verdict hearts the photo")
+        XCTAssertEqual(cache.favourite(id), true, "Love persists through the same sidecar field as a heart tap")
+
+        vm.lovePhoto(id)
+        XCTAssertTrue(vm.effectiveHearted(id), "a second Love verdict is idempotent — it does not toggle off")
+        XCTAssertEqual(cache.favourite(id), true)
     }
 
     func test_heartFillFraction_clampsOverTheKeepThreshold() async throws {

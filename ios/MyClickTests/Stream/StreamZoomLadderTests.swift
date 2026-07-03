@@ -118,6 +118,59 @@ final class StreamZoomLadderTests: XCTestCase {
         XCTAssertTrue(rungsSeen.contains(BucketLadder.count - 1), "and eventually reaches the coarsest rung")
     }
 
+    func test_tunedPinchFactor_boostsTinyMovementAndDampsFastTicks() {
+        XCTAssertGreaterThan(StreamZoomScale.tunedPinchFactor(1.02), 1.02,
+                             "small zoom-in movement should start responding without a dead zone")
+        XCTAssertLessThan(StreamZoomScale.tunedPinchFactor(2.2), 2.2,
+                          "fast recognizer ticks are softened so zoom-in does not overshoot")
+        XCTAssertLessThan(StreamZoomScale.tunedPinchFactor(0.98), 0.98,
+                          "small zoom-out movement gets symmetric early response")
+        XCTAssertGreaterThan(StreamZoomScale.tunedPinchFactor(0.3), 0.3,
+                             "fast zoom-out ticks are also damped")
+    }
+
+    func test_cumulativePinch_smallSpreadAdvancesFourColumnsToThree() {
+        // F10 regression: on a hot device SwiftUI can drop gesture ticks. The grid path must map cumulative
+        // finger distance from the gesture-start scale, not a capped per-delivered-frame delta that feels
+        // sticky. Positions are the log-linear ramp's bands at width 370 (#606); the gain is pinned explicitly
+        // (3.0 — this test's own constant, independent of the shipped default) so a device-tuned Developer
+        // slider can never skew the math.
+        StreamZoomScale.cumulativeGain = 3.0
+        let feedWidth: CGFloat = 370
+        let base = StreamZoomScale.scale(forRungPosition: 9.0)
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth,
+                                                    rungPosition: StreamZoomScale.rungPosition(forScale: base)), 4)
+
+        let after = StreamZoomScale.applyCumulativePinch(base: base, magnification: 1.2)
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth,
+                                                    rungPosition: StreamZoomScale.rungPosition(forScale: after)), 3,
+                       "a small spread from the 4-column band should respond immediately and proportionally")
+    }
+
+    func test_cumulativePinch_moderateSpreadDoesNotSkipStraightToFeed() {
+        StreamZoomScale.cumulativeGain = 3.0
+        let feedWidth: CGFloat = 370
+        let base = StreamZoomScale.scale(forRungPosition: 9.0)
+
+        let after = StreamZoomScale.applyCumulativePinch(base: base, magnification: 1.8)
+        let pos = StreamZoomScale.rungPosition(forScale: after)
+        XCTAssertGreaterThan(pos, 4.0, "a moderate spread must not jump straight to the Feed floor")
+        XCTAssertEqual(StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: pos), 2,
+                       "it should advance through the intermediate 2-column band")
+    }
+
+    func test_cumulativePinch_feedPinchOutRemainsTwoStage() {
+        // F9 guard: a small pinch-out from Feed should not immediately explode into the multi-column grid.
+        StreamZoomScale.cumulativeGain = 3.0
+        let small = StreamZoomScale.applyCumulativePinch(base: StreamZoomScale.minScale, magnification: 0.90)
+        XCTAssertLessThan(StreamZoomScale.rungPosition(forScale: small), 0.5,
+                          "small pinch-out stays in the Feed-floor stage")
+
+        let deliberate = StreamZoomScale.applyCumulativePinch(base: StreamZoomScale.minScale, magnification: 0.82)
+        XCTAssertGreaterThanOrEqual(StreamZoomScale.rungPosition(forScale: deliberate), 0.5,
+                                    "a deliberate second-stage pinch-out reaches the grid")
+    }
+
     func test_applyPinch_clampsAtBothEnds() {
         // Hard spread past Feed clamps to the floor; hard pinch past 1wk clamps to the ceiling.
         XCTAssertEqual(StreamZoomScale.applyPinch(base: StreamZoomScale.minScale, factor: 8),

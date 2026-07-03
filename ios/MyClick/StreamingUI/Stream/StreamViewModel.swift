@@ -114,6 +114,9 @@ final class StreamViewModel: ObservableObject {
     /// `StreamZoom` enum is gone from rendering; everything reads `bucketSeconds` / `visibleRung` off THIS.
     /// Seeded from the persisted coarse default on init (so a relaunch resumes near the saved granularity).
     @Published private(set) var zoomScale: CGFloat = StreamZoomScale.minScale
+    /// True while the outer SwiftUI grid pinch is actively driving `zoomScale`. The collection grid uses this to
+    /// avoid doing snapshot/spine/background churn on every gesture tick; the pinch path itself owns live layout.
+    @Published private(set) var gridPinchActive = false
     /// Clicks whose pills are OFF (a pure display filter — never changes what is received).
     @Published var hiddenClicks: Set<ClickID> = []
     @Published var selectedID: BlobID?
@@ -314,6 +317,10 @@ final class StreamViewModel: ObservableObject {
     /// developed photo's EXIF/XMP (ADR-0022 §3). `@Published` so the Spine re-derives when it refreshes.
     @Published private(set) var viewTimes: [BlobID: Double] = [:]
 
+    /// The ids that actually accrued ViewTime on the latest eligible sampler tick. Display-only: the Stream uses
+    /// this to show a subtle beating heart while auto-love is being earned, instead of exposing a timer/countdown.
+    @Published private(set) var viewTimeAccumulatingIDs: Set<BlobID> = []
+
     /// The ViewTime engine (Slice B) — a gated, ~1 Hz, area-weighted sampler. Built lazily on the live
     /// encrypted path (where the display cache exists to flush into); `nil` on the mock path. The Stream view
     /// drives its three gates (on-screen / active / unlocked) and feeds it the on-screen photos' area shares.
@@ -324,12 +331,13 @@ final class StreamViewModel: ObservableObject {
     /// (not `@Published` — only the sampler reads it, every tick).
     private var currentAreaShares: [ViewTimeAreaShare] = []
 
-    /// The area shares the sampler ACTUALLY accrues against this tick. While PEEKING (item 4) the whole
-    /// eligible second goes to the peeked photo ALONE — a peek is a deliberate, exclusive look, so it must not
-    /// dilute across whatever grid sits hazy behind it. Outside a peek it is exactly the live layout's
-    /// `currentAreaShares` (byte-identical to before), so nothing about the grid/feed accrual changes.
+    /// The area shares the sampler ACTUALLY accrues against this tick. Single-photo attention modes accrue;
+    /// navigation / overview / selection grids do not. Peek and Focus funnel 100% to the active photo. The
+    /// feed floor keeps its measured one-column area weighting. Any zoomed-out grid returns no shares.
     private var effectiveAreaShares: [ViewTimeAreaShare] {
         if let id = peekedID { return [ViewTimeAreaShare(blobID: id, share: 1.0)] }
+        if let id = streamFocusedID { return [ViewTimeAreaShare(blobID: id, share: 1.0)] }
+        guard isFeedLevel, !selectMode else { return [] }
         return currentAreaShares
     }
 
@@ -358,14 +366,11 @@ final class StreamViewModel: ObservableObject {
         didSet { AppSettings.storeStreamShowHiddenPhotos(showHiddenPhotos) }
     }
 
-    /// The DEV flag (Stream grid rebuild, Slice 0) that swaps the FEED-LEVEL render from the existing eager
-    /// `LazyVStack` of big-photo rows to the new `UICollectionView`-backed `StreamGridView`. Mirrored onto the
-    /// model (seeded at init from `AppSettings.storedStreamUseCollectionViewGrid`) so the view — which observes
-    /// the model — re-renders the correct feed path when the toggle is flipped in Settings and the Stream is
-    /// re-opened (the hoisted model survives surface switches, so the model mirror is the reactive read point).
-    /// DEFAULT FALSE — the eager path is unchanged with it off. The ZOOMED path stays the old eager grid for now
-    /// (Slice 1 adds it). A pure on-device render choice — never a server / protocol value.
-    @Published var useCollectionViewGrid: Bool = AppSettings.storedStreamUseCollectionViewGrid()
+    // NOTE (2026-07-03): the `useCollectionViewGrid` dev flag is GONE — the `UICollectionView` grid IS the
+    // Stream (Carl retired the legacy eager grid + its Settings > Developer toggle; a device stuck on a
+    // persisted `false` was how the F10 fixes silently missed their target). The eager `feed` branch in
+    // `StreamView` survives ONLY as the renderer of the entitlement-gate / heart-empty states, where
+    // `visible` is empty and no photo grid mounts.
 
     // MARK: - Timeline-spine ⇄ UICollectionView grid scroll bridge (Stream grid rebuild — spine re-host)
     //
@@ -407,6 +412,9 @@ final class StreamViewModel: ObservableObject {
     @Published private(set) var timelineSpineVisibleForRingNav = false
     /// Whether the spine is expanded wide vs the collapsed sliver. Meaningful only when `timelineSpineVisibleForRingNav`.
     @Published private(set) var timelineSpineExpandedForRingNav = false
+    /// The focused photo while the Stream's Focus overlay is up. The Boolean stays published for existing UI
+    /// diagnostics, while the id lets ViewTime accrue 100% to the active single photo.
+    private var streamFocusedID: BlobID?
     /// True while the Stream's Focus overlay is up (the view publishes this; peek uses `peekedID` directly).
     @Published private(set) var streamFocusActive = false
 
@@ -415,10 +423,17 @@ final class StreamViewModel: ObservableObject {
     /// Stored + Combine-derived (not a computed getter) so `@Published` fires and UIKit-hosted grid cells reconfigure.
     @Published private(set) var streamBeansHidden = false
 
-    /// Publishes Focus overlay presence so bean visibility + ring-nav spine state stay in sync with the view.
-    func setStreamFocusActive(_ active: Bool) {
+    /// Publishes Focus overlay presence so bean visibility, ring-nav spine state, and ViewTime exclusivity stay
+    /// in sync with the view.
+    func setStreamFocusActive(_ active: Bool, focusedID: BlobID? = nil) {
+        streamFocusedID = active ? focusedID : nil
         if streamFocusActive != active { streamFocusActive = active }
         syncStreamBeansHidden()
+    }
+
+    /// Convenience for the Focus overlay's active id; nil means Focus is closed.
+    func setStreamFocusedPhoto(_ id: BlobID?) {
+        setStreamFocusActive(id != nil, focusedID: id)
     }
 
     /// Publishes spine overlay state so RingNavShell can inset the Stream wrap peanut handle ONLY while the spine
@@ -459,7 +474,10 @@ final class StreamViewModel: ObservableObject {
     /// computed with the SAME pure geometry the eager path uses. Stands down (no write) while the thumb is being
     /// dragged so the drag's own offset echo can't fight the auto-track. A tiny deadband avoids thrash.
     func gridPublishScroll(offsetMinY: CGFloat, viewport: CGFloat, content: CGFloat) {
-        if gridScrollOffsetMinY != offsetMinY { gridScrollOffsetMinY = offsetMinY }
+        // DEADBAND (#608): this publish re-renders the whole observing SwiftUI tree, and a live scroll calls
+        // here every frame. Its only reader is the spine's scroll-reveal detector (E1), which needs "the feed
+        // moved", not sub-point precision — so don't publish sub-2pt jitter at 120Hz.
+        if abs(gridScrollOffsetMinY - offsetMinY) > 2 { gridScrollOffsetMinY = offsetMinY }
         let thumb = TimelineSpineGeometry.thumbHeightFraction(viewport: viewport, content: content)
         if thumb != gridThumbHeightFraction { gridThumbHeightFraction = thumb }
         guard TimelineSpineGeometry.autoTrackAllowed(isDragging: gridSpineIsDragging) else { return }
@@ -567,18 +585,46 @@ final class StreamViewModel: ObservableObject {
         StreamHeart.fillFraction(viewTimeSeconds: viewTimeSeconds(id))
     }
 
-    /// TOGGLE the heart for a photo (Heart Slice A). It sets an EXPLICIT choice that is the OPPOSITE of the
-    /// current EFFECTIVE state — so a tap always flips what the user sees: tapping an (auto-full or manual)
-    /// hearted photo sets `favourite=false`; tapping a non-hearted one sets `favourite=true`. Persists to the
-    /// encrypted sidecar (re-seal in place) and republishes `favourites`. ON-DEVICE ONLY — never a server write,
-    /// never synced, never a receipt. Fail-loud (a status flash) on a persist error.
+    /// Whether the visible heart should show the slow "earning love" pulse. This is true only while the sampler
+    /// has actually accrued seconds for this id on a live tick, and never once the photo is already loved.
+    func isAutoLoveAccumulating(_ id: BlobID) -> Bool {
+        viewTimeAccumulatingIDs.contains(id) && !effectiveHearted(id)
+    }
+
+    /// TOGGLE the heart for a photo (Heart Slice A). Tapping an empty heart explicitly loves it. Tapping a
+    /// filled heart clears the explicit choice AND resets that photo's ViewTime so it becomes empty now and can
+    /// earn automatic love again from fresh attention. Persists to the encrypted sidecar (re-seal in place) and
+    /// republishes `favourites` / `viewTimes`. ON-DEVICE ONLY — never a server write, never synced, never a
+    /// receipt. Fail-loud (a status flash) on a persist error.
     func toggleFavourite(_ id: BlobID) {
         guard let displayCache else { return }
-        let next = !effectiveHearted(id)
+        let wasFilled = effectiveHearted(id)
         do {
-            try displayCache.setFavourite(id, next)
+            if wasFilled {
+                try displayCache.setFavourite(id, nil)
+                try displayCache.resetViewTime(id)
+                viewTimeSampler?.clearAccumulator(for: id)
+            } else {
+                try displayCache.setFavourite(id, true)
+            }
             refreshFavourites()
-            Haptics.tap()
+            refreshViewTimes()
+            if wasFilled { Haptics.tap() }
+        } catch {
+            flash("Couldn't save the heart")
+            Haptics.cutTear()
+        }
+    }
+
+    /// Explicitly love a photo without toggling an already-loved one back off. Used by the one-up triage swipe so
+    /// a rightward "Love" verdict is idempotent and shares the same persisted favourite sidecar as a heart tap.
+    func lovePhoto(_ id: BlobID) {
+        guard !effectiveHearted(id) else { return }
+        guard let displayCache else { return }
+        do {
+            try displayCache.setFavourite(id, true)
+            refreshFavourites()
+            refreshViewTimes()
         } catch {
             flash("Couldn't save the heart")
             Haptics.cutTear()
@@ -793,7 +839,10 @@ final class StreamViewModel: ObservableObject {
                 // LIVE REPAINT (Item 1): every ~1 Hz accruing tick re-merges the in-memory accumulator into
                 // the published `viewTimes` so the Spine heatmap AND the per-photo ViewTime labels increment
                 // live while you dwell — decoupled from the ~10 s disk flush (battery: no disk write here).
-                onTick: { [weak self] in self?.refreshViewTimes() })
+                onTick: { [weak self] in self?.refreshViewTimes() },
+                onAccumulatingIDsChange: { [weak self] ids in
+                    self?.viewTimeAccumulatingIDs = ids
+                })
         }
     }
 
@@ -1225,6 +1274,34 @@ final class StreamViewModel: ObservableObject {
         // (`Haptics.boundaryGate()` in StreamView) is a DIFFERENT, wanted signal and is untouched.
     }
 
+    /// Gesture-start anchored grid pinch. `baseScale` is sampled once at finger-down; `magnification` is the
+    /// recognizer's cumulative value. This keeps zoom proportional to finger distance rather than to the number of
+    /// gesture frames the hot device happened to deliver.
+    func applyCumulativePinch(baseScale: CGFloat, magnification: CGFloat) {
+        zoomScale = StreamZoomScale.applyCumulativePinch(base: baseScale, magnification: magnification)
+    }
+
+    // NOTE (F10, 2026-07-03): there is deliberately NO settle that re-applies the `.onEnded` magnification.
+    // `settleCumulativePinch(baseScale:magnification:feedWidth:)` did that and was removed: the ended value
+    // includes the fingers' lift-off roll (~2–7% of travel), which exceeds the ~4%-wide 3-column band, so a
+    // held 3-column release kept kicking into 4. Release is SCREEN TRUTH — the last `.onChanged` tick already
+    // wrote the scale the user is looking at; lift-off calls `settleZoomNoSnap` only (persist + flash).
+
+    /// Clamp/set during a live grid pinch without snapping to a rung. Used for the guarded Feed-floor hard stop.
+    func setZoomScaleDuringPinch(_ scale: CGFloat) {
+        zoomScale = StreamZoomScale.clampScale(scale)
+    }
+
+    func beginGridPinch() {
+        guard !gridPinchActive else { return }
+        gridPinchActive = true
+    }
+
+    func endGridPinch() {
+        guard gridPinchActive else { return }
+        gridPinchActive = false
+    }
+
     /// Settle the scale onto the NEAREST rung when a pinch ends (Item 6) — a gentle animated snap so the feed
     /// rests exactly on a friendly unit, never between two — and persist the nearest coarse level + flash the
     /// resting granularity (once, at lift-off, not mid-gesture). Always persists/flashes even if the scale was
@@ -1260,8 +1337,20 @@ final class StreamViewModel: ObservableObject {
     /// size; a "10m" duration was a vestige of the removed fixed time-windows.
     func zoomReadout(feedWidth: CGFloat) -> String {
         if isFeedLevel { return "Feed — the actual photos" }
-        let cols = StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: visibleRungPosition)
+        let cols = renderedColumns(feedWidth: feedWidth)
         return cols <= 1 ? "1 across" : "\(cols) across"
+    }
+
+    /// The column count the grid actually PACKS at the current zoom (#607 — the readout must describe the
+    /// rendered grid, not a formula the renderer doesn't use). The >=3-column justified zone packs
+    /// `max(3, round(continuousColumns))` (`StreamGridLayout.prepareInterpolatedSquareZone`); the <=2-column
+    /// masonry zone packs the floor. Without this, a 402pt phone at rung 1 flashes "4 across" while the grid
+    /// renders 5 — an oracle lie that broke F10 verification.
+    func renderedColumns(feedWidth: CGFloat) -> Int {
+        let floorCols = StreamLayoutEstimate.columns(feedWidth: feedWidth, rungPosition: visibleRungPosition)
+        guard floorCols >= 3 else { return floorCols }
+        let c = StreamLayoutEstimate.continuousColumns(feedWidth: feedWidth, rungPosition: visibleRungPosition)
+        return max(3, Int(c.rounded()))
     }
 
     /// Step one rung along the ladder (the pill's +/- and the cluster overflow tap). Inward = finer (toward
@@ -1318,9 +1407,24 @@ final class StreamViewModel: ObservableObject {
     /// the `key` is now the head's stable index in the newest-first order, not a clock bucket.
     func clusters() -> [(key: Int, entries: [StreamEntry])] {
         guard !isFeedLevel else { return [] }
-        return StreamGapCluster.cluster(visible, time: { $0.uploadedAt })
+        // MEMOIZED on the visible id ORDER (#608). `clusters()` is read on every SwiftUI render of the spine
+        // (`spineMarks`, twice per body) AND every `updateUIView` section rebuild — during a scroll that is
+        // several gap-clusterings per frame over an unchanged feed. Clustering depends ONLY on the visible
+        // entries + their (immutable per-id) `uploadedAt`s, so the id array IS the complete cache key: any
+        // arrival / retract / filter flip / side switch changes the ids and recomputes; a pure scroll or zoom
+        // tick hits the cache. (Zoom is already decoupled from grouping — gap clustering, 2026-06-30.)
+        let vis = visible
+        let ids = vis.map { $0.id }
+        if let cached = clustersCache, cached.ids == ids { return cached.clusters }
+        let result = StreamGapCluster.cluster(vis, time: { $0.uploadedAt })
             .map { (key: $0.key, entries: $0.elements) }
+        clustersCache = (ids, result)
+        return result
     }
+
+    /// The `clusters()` memo (#608) — the last computed grouping keyed by the exact visible id order it was
+    /// computed from. Pure cache; never read directly.
+    private var clustersCache: (ids: [BlobID], clusters: [(key: Int, entries: [StreamEntry])])?
 
     /// The header label for a gap-cluster — its REAL span + count, e.g. "8:52am–8:59am · 23 photos". The cluster
     /// IS the data now (no fixed window), so its TRUE span is the honest label: a single-photo cluster shows just

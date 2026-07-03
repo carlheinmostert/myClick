@@ -177,6 +177,11 @@ final class ViewTimeSampler {
     /// must never disturb accrual. `nil` = no live repaint (the default, and the mock/test path).
     private let onTick: (() -> Void)?
 
+    /// Live UI hook for the exact set of photos that accrued on the latest eligible tick. This is intentionally
+    /// display-only: it lets the Stream replace the old visible ViewTime timer with a subtle beating heart only
+    /// while seconds are ACTUALLY being added. Empty means no photo is currently earning ViewTime.
+    private let onAccumulatingIDsChange: ((Set<BlobID>) -> Void)?
+
     /// The IN-MEMORY accumulator: seconds accrued since the last successful flush, per photo. Periodically
     /// drained into the on-device store. Never crosses a server boundary.
     private(set) var accumulator: [BlobID: Double] = [:]
@@ -202,13 +207,15 @@ final class ViewTimeSampler {
          flatGravityThreshold: Double = ViewTimeSampler.defaultFlatGravityThreshold,
          areaShares: @escaping () -> [ViewTimeAreaShare],
          flush: @escaping ([BlobID: Double]) throws -> Void,
-         onTick: (() -> Void)? = nil) {
+         onTick: (() -> Void)? = nil,
+         onAccumulatingIDsChange: ((Set<BlobID>) -> Void)? = nil) {
         self.tickInterval = tickInterval
         self.flushEvery = max(1, flushEvery)
         self.flatGravityThreshold = flatGravityThreshold
         self.areaShares = areaShares
         self.flush = flush
         self.onTick = onTick
+        self.onAccumulatingIDsChange = onAccumulatingIDsChange
     }
 
     // MARK: Gate updates (the view + app drive these)
@@ -263,6 +270,7 @@ final class ViewTimeSampler {
         timer?.cancel()
         timer = nil
         lastTickAt = nil
+        onAccumulatingIDsChange?([])
         // Flush whatever is pending so a pause never strands accrued seconds in memory (ADR-0022 §2.6 — the
         // accumulator is the in-memory half; a pause is a natural flush point).
         flushNow()
@@ -316,6 +324,7 @@ final class ViewTimeSampler {
         // relative scale honest if the OS ever fires a long-coalesced tick while still eligible.
         let bounded = min(elapsed, tickInterval * 3)
         let deltas = ViewTimeAccrual.perPhotoSeconds(elapsed: bounded, shares: areaShares())
+        onAccumulatingIDsChange?(Set(deltas.keys))
         guard !deltas.isEmpty else { return }
         for (id, secs) in deltas { accumulator[id, default: 0] += secs }
         // LIVE REPAINT (Item 1): re-merge the in-memory accumulator into the published heatmap EVERY tick,
@@ -365,6 +374,14 @@ final class ViewTimeSampler {
         accumulator.removeAll()
         ticksSinceFlush = 0
         if timer != nil { lastTickAt = Date() }   // re-anchor so the next tick measures from now, not the past
+    }
+
+    /// Drop pending, not-yet-flushed seconds for one photo after its ViewTime has been deliberately reset.
+    /// Re-anchors the elapsed clock so the next tick starts a fresh attention window.
+    func clearAccumulator(for id: BlobID) {
+        accumulator[id] = nil
+        ticksSinceFlush = 0
+        if timer != nil { lastTickAt = Date() }
     }
 
     deinit {

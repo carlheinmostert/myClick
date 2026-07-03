@@ -98,6 +98,11 @@ final class StreamGridLayout: UICollectionViewLayout {
     /// ForItem` O(1); `layoutAttributesForElements(in:)` filters by intersection (fine for the Stream's page-ish
     /// counts — a later optimisation could bucket by row if a very deep feed ever needs it).
     private var itemAttributes: [IndexPath: UICollectionViewLayoutAttributes] = [:]
+    /// Per-SECTION union of the laid-out cell frames (cells only — headers excluded), rebuilt every `prepare()`.
+    /// The scroll-tick spine publish (`publishVisibleBlocks`, #608) reads THIS instead of querying
+    /// `layoutAttributesForItem` for every item in every section on every `scrollViewDidScroll` frame — the
+    /// per-frame cost drops from O(all items) to O(sections). `.null` for an empty section (union identity).
+    private var sectionUnionRects: [CGRect] = []
     /// Section-header attributes keyed by section index. Empty in the Feed zone (no headers there).
     private var headerAttributes: [Int: UICollectionViewLayoutAttributes] = [:]
     /// The total content size computed in `prepare()` — width is the collection view's width, height grows down
@@ -135,6 +140,7 @@ final class StreamGridLayout: UICollectionViewLayout {
         super.prepare()
         itemAttributes.removeAll(keepingCapacity: true)
         headerAttributes.removeAll(keepingCapacity: true)
+        sectionUnionRects.removeAll(keepingCapacity: true)
         guard let collectionView else { computedContentSize = .zero; return }
 
         // The feed content WIDTH the cell ramp + column count read — the collection view's width minus the same
@@ -157,6 +163,15 @@ final class StreamGridLayout: UICollectionViewLayout {
         } else {
             prepareGridZone(itemCounts: itemCounts, feedWidth: feedWidth, hInset: hInset, width: width)
         }
+
+        // Fold the just-computed frames into the per-section unions (#608). Done ONCE per `prepare()` — a
+        // layout pass — so the per-scroll-frame reader (`sectionRect(at:)`) is a plain array lookup. Derived
+        // FROM `itemAttributes` itself, so it can never drift from the frames actually vended.
+        var unions = [CGRect](repeating: .null, count: sectionCount)
+        for (path, attrs) in itemAttributes where unions.indices.contains(path.section) {
+            unions[path.section] = unions[path.section].union(attrs.frame)
+        }
+        sectionUnionRects = unions
 
         // DEBUG fail-loud: every item the data source vends MUST have a computed attribute. If this ever trips,
         // the layout's section/zone derivation has drifted from what the data source vends — exactly the class of
@@ -374,6 +389,15 @@ final class StreamGridLayout: UICollectionViewLayout {
     }
 
     // MARK: Attribute lookups
+
+    /// The union of a section's laid-out CELL frames (headers excluded), or nil for an out-of-range index or a
+    /// section with no laid-out cells. O(1) — computed once per `prepare()`. The scroll-tick spine publish reads
+    /// this (#608) so a 120Hz scroll never re-queries every item's attributes.
+    func sectionRect(at section: Int) -> CGRect? {
+        guard sectionUnionRects.indices.contains(section) else { return nil }
+        let rect = sectionUnionRects[section]
+        return rect.isNull ? nil : rect
+    }
 
     override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {
         var result: [UICollectionViewLayoutAttributes] = []

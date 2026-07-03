@@ -304,13 +304,17 @@ struct SettingsView: View {
                 Toggle("Shutter latency", isOn: $settings.showShutterLatency)
                 devCaption("Appends the capture time to the build readout.")
 
-                // Stream grid rebuild (dev-only). Swaps the Stream's render across the WHOLE zoom range from the
-                // legacy eager LazyVStack of big-photo rows to the new UICollectionView-backed recycling grid
-                // (kills the heat/hang). DEFAULT ON — the new grid is now the Stream. Toggle OFF to fall back to
-                // the legacy eager grid (kept as a one-flip safety net). A pure on-device render choice; takes
-                // effect on the next Stream open.
-                Toggle("Stream grid (UICollectionView)", isOn: $settings.streamUseCollectionViewGrid)
-                devCaption("Renders the whole Stream with a UICollectionView-backed recycling grid (continuous zoom, gap clustering, matrix backdrop, re-hosted spine). Default ON — this is the Stream now; toggle off only to fall back to the legacy eager grid. Takes effect when you next open the Stream.")
+                // Stream zoom-feel gain (#606). The ONE dial on the log-linear pinch ramp: rungs advanced per
+                // finger-distance doubling. Applies LIVE (the next pinch reads it — no Stream re-open).
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Stream zoom gain: \(settings.streamZoomGain, format: .number.precision(.fractionLength(1)))")
+                    Slider(value: $settings.streamZoomGain, in: 1.5...5.0, step: 0.1)
+                    Button("Reset to default (2.0)") {
+                        settings.streamZoomGain = AppSettings.defaultStreamZoomGain
+                    }
+                    .font(.footnote)
+                }
+                devCaption("How fast the Stream pinch zooms: higher = snappier (less finger travel per column change), lower = calmer (wider, easier-to-hold column stops). Applies to the very next pinch.")
 
                 Toggle("Stream beans diagnostic HUD", isOn: $settings.showStreamBeansDiagnostic)
                 devCaption("On-screen badge on the Stream tab: streamBeansHidden, peek, Focus, spine state, grid path, ViewModel id. Logs every flip to Console (subsystem camera.myclick, category stream-beans). For E2/E7/E10 third-failure debug — if badge shows hidden=1 but beans still visible, the render path is wrong, not the state machine.")

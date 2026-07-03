@@ -122,6 +122,22 @@ final class ViewTimeSamplerTests: XCTestCase {
                              "repaint (onTick) is more frequent than persist (flush) — decoupled cadences")
     }
 
+    func test_accumulatingIDs_reportsOnlyPhotosThatActuallyAccrued_andClearsOnPause() async throws {
+        let a = id()
+        var accumulating: [Set<BlobID>] = []
+        let sampler = ViewTimeSampler(tickInterval: 0.02, flushEvery: 10_000,
+                                      areaShares: { [ViewTimeAreaShare(blobID: a, share: 1.0)] },
+                                      flush: { _ in },
+                                      onAccumulatingIDsChange: { accumulating.append($0) })
+        sampler.setStreamOnScreen(true); sampler.setAppActive(true); sampler.setDeviceUnlocked(true)
+        try await Task.sleep(nanoseconds: 90_000_000)
+        XCTAssertTrue(accumulating.contains([a]),
+                      "the UI pulse source reports the id only after a tick actually accrues seconds")
+        sampler.setStreamOnScreen(false)
+        XCTAssertEqual(accumulating.last, [],
+                       "dropping a gate clears the active accumulating set so the pulse stops")
+    }
+
     // MARK: must-fix 1 — no transient DOUBLE-COUNT across a flush boundary
     //
     // Replicates the model's exact wiring: `flush` PERSISTS the deltas to a "disk" dict and does NOTHING else;

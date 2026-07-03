@@ -41,9 +41,10 @@ final class FocusModeLogicTests: XCTestCase {
     func test_zoom_applyPinchInFromZoomedReturnsTowardFit() {
         var s = FocusZoomState(zoom: 4)
         XCTAssertTrue(s.isZoomed)
-        s.applyPinch(factor: 0.5)   // pinch in
+        let reachedFit = s.applyPinch(factor: 0.5)   // pinch in
         XCTAssertEqual(s.zoom, 2, accuracy: 0.0001)
         XCTAssertTrue(s.isZoomed)
+        XCTAssertFalse(reachedFit)
     }
 
     func test_zoom_applyPinchClampsToMax() {
@@ -54,9 +55,10 @@ final class FocusModeLogicTests: XCTestCase {
 
     func test_zoom_applyPinchNeverDropsBelowFit() {
         var s = FocusZoomState(zoom: 1.2)
-        s.applyPinch(factor: 0.01)   // aggressive pinch-in
+        let reachedFit = s.applyPinch(factor: 0.01)   // aggressive pinch-in
         XCTAssertEqual(s.zoom, FocusZoomState.fitZoom, "the photo floor is fit — below it we exit, not shrink")
         XCTAssertTrue(s.isSnapped)
+        XCTAssertTrue(reachedFit, "a fast pinch that lands at fit still reports the boundary snap")
     }
 
     func test_zoom_applyPinchIgnoresNonPositiveFactor() {
@@ -200,6 +202,103 @@ final class FocusModeLogicTests: XCTestCase {
         XCTAssertEqual(FocusBrowse.neighbour(of: a, in: order, direction: .older), b)
         XCTAssertEqual(FocusBrowse.neighbour(of: c, in: order, direction: .newer), b)
         XCTAssertNil(FocusBrowse.neighbour(of: a, in: order, direction: .newer))
+    }
+
+    // MARK: - Horizontal one-up triage
+
+    func test_triage_leftHides_rightLoves_afterThreshold() {
+        XCTAssertEqual(FocusTriage.action(horizontalTranslation: -120), .hide)
+        XCTAssertEqual(FocusTriage.action(horizontalTranslation: 120), .love)
+    }
+
+    func test_triage_belowThresholdSpringsBack() {
+        XCTAssertNil(FocusTriage.action(horizontalTranslation: -40))
+        XCTAssertNil(FocusTriage.action(horizontalTranslation: 40))
+    }
+
+    func test_triage_progressClampsToUnitInterval() {
+        XCTAssertEqual(FocusTriage.progress(horizontalTranslation: 0), 0, accuracy: 0.001)
+        XCTAssertEqual(FocusTriage.progress(horizontalTranslation: 48, threshold: 96), 0.5, accuracy: 0.001)
+        XCTAssertEqual(FocusTriage.progress(horizontalTranslation: 500, threshold: 96), 1, accuracy: 0.001)
+    }
+
+    func test_triage_cardOffsetAddsSuctionNearDropTarget() {
+        XCTAssertEqual(FocusTriage.cardOffset(horizontalTranslation: 40), 40, accuracy: 0.001,
+                       "early drag tracks the finger exactly")
+        XCTAssertGreaterThan(FocusTriage.cardOffset(horizontalTranslation: 96), 96,
+                             "near the verdict target the icon pulls the card in")
+        XCTAssertLessThan(FocusTriage.cardOffset(horizontalTranslation: -96), -96,
+                          "the hide side gets the same suction")
+    }
+
+    func test_triageCarousel_middlePhotoExposesFourNeighbours() {
+        let ids = (0..<7).map { _ in UUID() }
+        let cards = StreamTriageCarousel.cards(focusedID: ids[3], in: ids)
+
+        XCTAssertEqual(cards.map(\.slot), [-2, -1, 1, 2],
+                       "one-up surfaces must show active + four neighbours when the feed has them")
+        XCTAssertEqual(cards.map(\.id), [ids[1], ids[2], ids[4], ids[5]])
+    }
+
+    func test_triageCarousel_nearEdgesReturnsAvailableNeighboursOnly() {
+        let ids = (0..<5).map { _ in UUID() }
+
+        XCTAssertEqual(StreamTriageCarousel.cards(focusedID: ids[0], in: ids).map(\.slot), [1, 2])
+        XCTAssertEqual(StreamTriageCarousel.cards(focusedID: ids[4], in: ids).map(\.slot), [-2, -1])
+    }
+
+    func test_triageCarousel_missingFocusReturnsNoCards() {
+        let ids = (0..<5).map { _ in UUID() }
+        XCTAssertTrue(StreamTriageCarousel.cards(focusedID: UUID(), in: ids).isEmpty)
+    }
+
+    func test_triageCarousel_layoutStacksFarCardsBehindNearerCardsOnBothSides() {
+        let apertureHeight: CGFloat = 844
+        let cardHeight: CGFloat = 170
+
+        for (nearSlot, farSlot) in [(-1, -2), (1, 2)] {
+            let near = StreamTriageCarousel.layout(for: nearSlot, apertureHeight: apertureHeight)
+            let far = StreamTriageCarousel.layout(for: farSlot, apertureHeight: apertureHeight)
+            let centreGap = abs(far.yOffset - near.yOffset)
+
+            XCTAssertGreaterThan(near.zIndex, far.zIndex,
+                                 "the card closer to active must cover the deeper sidecar")
+            XCTAssertLessThan(centreGap, cardHeight * near.scale,
+                              "sidecars on the same side must overlap as a stack, not separate from each other")
+        }
+    }
+
+    func test_triageCarousel_layoutKeepsFarEdgesInsideTheAperture() {
+        let apertureHeight: CGFloat = 844
+        let cardHeight: CGFloat = 190
+
+        let topFar = StreamTriageCarousel.layout(for: -2, apertureHeight: apertureHeight)
+        let bottomFar = StreamTriageCarousel.layout(for: 2, apertureHeight: apertureHeight)
+        let topFarTopEdge = apertureHeight / 2 + topFar.yOffset - (cardHeight * topFar.scale / 2)
+        let bottomFarBottomEdge = apertureHeight / 2 + bottomFar.yOffset + (cardHeight * bottomFar.scale / 2)
+
+        XCTAssertGreaterThan(topFarTopEdge, 0,
+                             "top-side deeper card should not enter from beyond the top screen edge")
+        XCTAssertLessThan(bottomFarBottomEdge, apertureHeight,
+                          "bottom-side deeper card should not enter from beyond the bottom screen edge")
+    }
+
+    func test_triageCarousel_sidecarTreatmentMutesDeeperCardsMoreThanNearCards() {
+        let near = StreamTriageCarousel.sidecarTreatment(for: 1)
+        let far = StreamTriageCarousel.sidecarTreatment(for: 2)
+
+        XCTAssertEqual(StreamTriageCarousel.sidecarTreatment(for: -1), near)
+        XCTAssertEqual(StreamTriageCarousel.sidecarTreatment(for: -2), far)
+        XCTAssertEqual(near.saturation, 0.30, accuracy: 0.001)
+        XCTAssertEqual(far.saturation, 0.08, accuracy: 0.001)
+        XCTAssertEqual(near.tintOpacity, 0.25, accuracy: 0.001)
+        XCTAssertEqual(far.tintOpacity, 0.36, accuracy: 0.001)
+        XCTAssertLessThan(far.saturation, near.saturation,
+                          "deeper sidecars should be close to grayscale while near sidecars still carry some colour")
+        XCTAssertLessThan(far.brightness, near.brightness,
+                          "deeper sidecars should sit visibly dimmer than the nearest sidecars")
+        XCTAssertGreaterThan(far.tintOpacity, near.tintOpacity,
+                             "deeper sidecars should carry the stronger dark tint")
     }
 
     // MARK: - The Feed↔Focus pinch handoff (THE GUARDED GATE)
@@ -389,6 +488,19 @@ final class FocusModeLogicTests: XCTestCase {
             FocusHandoff.streamPinch(factor: 1.2, isAtFeedFloor: false, startZone: .browse)))
         XCTAssertFalse(exitFiresBoundaryHaptic(
             FocusHandoff.focusPinch(factor: 1.2, isSnapped: false, startZone: .focus)))
+    }
+
+    func test_outerStreamPinch_overlayOwnedGestureIsSuppressedUntilFingerUp() {
+        var gate = StreamOuterPinchGate()
+
+        XCTAssertFalse(gate.shouldHandleTick(overlayOwnsPinch: true),
+                       "a tick that begins under Focus/Peek belongs to the overlay, not the Stream")
+        XCTAssertFalse(gate.shouldHandleTick(overlayOwnsPinch: false),
+                       "even after the overlay closes mid-gesture, the Stream must not continue zooming the grid")
+
+        gate.endGesture()
+        XCTAssertTrue(gate.shouldHandleTick(overlayOwnsPinch: false),
+                      "a fresh pinch after lift-off can drive the Stream again")
     }
 
     // MARK: - aspectFitSize (the letterbox-aware fit the pan clamp reads)
