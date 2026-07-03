@@ -115,12 +115,18 @@ targets:
     # route a tapped https://myclick.camera/join?code=… invite link straight to the app
     # when installed (and to the website when not). The matching apple-app-site-association
     # `webcredentials` + `applinks` sections must be hosted at
-    # https://myclick.camera/.well-known/apple-app-site-association (see web/). XcodeGen
-    # writes MyClick/MyClick.entitlements (git-ignored, regenerated) and wires
+    # https://myclick.camera/.well-known/apple-app-site-association (see web/).
+    #
+    # Push Notifications entitlement: Debug uses the `.dev` bundle ID and APNs sandbox;
+    # Release uses the production/TestFlight bundle ID and APNs production. The matching
+    # App IDs must still have Push Notifications enabled in Apple Developer.
+    #
+    # XcodeGen writes MyClick/MyClick.entitlements (git-ignored, regenerated) and wires
     # CODE_SIGN_ENTITLEMENTS automatically.
     entitlements:
       path: MyClick/MyClick.entitlements
       properties:
+        aps-environment: $(APS_ENVIRONMENT)
         com.apple.developer.associated-domains:
           - webcredentials:myclick.camera
           - applinks:myclick.camera
@@ -146,6 +152,7 @@ targets:
         # Developer section are compiled out of a shipped release (privacy posture, ADR-0004).
         Debug:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER"
+          APS_ENVIRONMENT: development
           # Debug device builds ship under a separate .dev bundle + a DEV-badged icon +
           # "myClick dev" name, so they never collide with — or be mistaken for — the
           # production app / its TestFlight builds on the same phone.
@@ -154,6 +161,7 @@ targets:
           APP_DISPLAY_NAME: "myClick dev"
         Release:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MYCLICK_DEVELOPER"
+          APS_ENVIRONMENT: production
           APP_DISPLAY_NAME: "myClick"
     dependencies:
       - package: RecognitionKit
