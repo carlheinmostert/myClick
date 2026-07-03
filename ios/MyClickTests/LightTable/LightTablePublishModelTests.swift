@@ -82,21 +82,88 @@ final class LightTablePublishModelTests: XCTestCase {
         XCTAssertEqual(m.subjectIDs(of: frame, in: streaming), [person])
     }
 
-    func test_validBands_greenCandidatesFollowStreamingListOrder() async {
-        let low = UUID(), high = UUID()
-        let pLow = UUID(), pHigh = UUID()
+    func test_validBands_liveStreamsPromoteAboveCoverageSortedNonLiveRows() async {
+        let liveZero = UUID(), nonLiveHigh = UUID(), nonLiveLow = UUID()
+        let pLow = UUID(), pHighA = UUID(), pHighB = UUID()
+        let m = model(streamingClickIDs: [nonLiveLow, liveZero, nonLiveHigh],
+                      distribute: [
+                        liveZero: [:],
+                        nonLiveLow: [pLow: true],
+                        nonLiveHigh: [pHighA: true, pHighB: true]
+                      ])
+        let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(),
+                                    contributingClickIDs: [nonLiveLow, liveZero, nonLiveHigh],
+                                    faces: [face(personID: pLow), face(personID: pHighA), face(personID: pHighB)])
+        m.setCurrentFrame(frame)
+        await awaitDistributeCache(m, clicks: [nonLiveLow, liveZero, nonLiveHigh])
+        m.toggleArm(liveZero, for: frame)
+
+        let clickBands = m.validBands(for: frame).filter { !$0.isMyPhotos }
+        XCTAssertEqual(clickBands.map(\.id), [liveZero, nonLiveHigh, nonLiveLow])
+    }
+
+    func test_validBands_turningLiveOffDropsStreamBackIntoCoverageOrder() async {
+        let first = UUID(), liveThenOff = UUID(), high = UUID()
+        let pFirst = UUID(), pHighA = UUID(), pHighB = UUID()
+        let m = model(streamingClickIDs: [first, liveThenOff, high],
+                      distribute: [
+                        first: [pFirst: true],
+                        liveThenOff: [:],
+                        high: [pHighA: true, pHighB: true]
+                      ])
+        let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(),
+                                    contributingClickIDs: [first, liveThenOff, high],
+                                    faces: [face(personID: pFirst), face(personID: pHighA), face(personID: pHighB)])
+        m.setCurrentFrame(frame)
+        await awaitDistributeCache(m, clicks: [first, liveThenOff, high])
+
+        m.toggleArm(liveThenOff, for: frame)
+        XCTAssertEqual(m.validBands(for: frame).filter { !$0.isMyPhotos }.map(\.id),
+                       [liveThenOff, high, first])
+
+        m.toggleArm(liveThenOff, for: frame)
+        XCTAssertEqual(m.validBands(for: frame).filter { !$0.isMyPhotos }.map(\.id),
+                       [high, first, liveThenOff])
+    }
+
+    func test_validBands_liveMyPhotosPromotesAboveCoverageSortedNonLiveRows() async {
+        let high = UUID(), low = UUID()
+        let pHighA = UUID(), pHighB = UUID(), pLow = UUID()
         let m = model(streamingClickIDs: [low, high],
-                      distribute: [low: [pLow: true], high: [pHigh: true, UUID(): true]])
+                      distribute: [
+                        low: [pLow: true],
+                        high: [pHighA: true, pHighB: true]
+                      ])
         let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(),
                                     contributingClickIDs: [low, high],
-                                    faces: [face(personID: pLow), face(personID: pHigh)])
+                                    faces: [face(personID: pLow), face(personID: pHighA), face(personID: pHighB)])
         m.setCurrentFrame(frame)
         await awaitDistributeCache(m, clicks: [low, high])
 
-        // ADR-0028: unpinned streams with faces float up as green candidates in streaming list order
-        // (coverage sort applies only to the unpinned zero-face remainder).
-        let clickBands = m.validBands(for: frame).filter { !$0.isMyPhotos }
-        XCTAssertEqual(clickBands.map(\.id), [low, high])
+        m.toggleArm(m.myPhotosID, for: frame)
+
+        XCTAssertEqual(m.validBands(for: frame).map(\.id), [m.myPhotosID, high, low])
+    }
+
+    func test_validBands_turningMyPhotosLiveOffDemotesAfterCoverageSortedRows() async {
+        let high = UUID(), low = UUID()
+        let pHighA = UUID(), pHighB = UUID(), pLow = UUID()
+        let m = model(streamingClickIDs: [low, high],
+                      distribute: [
+                        low: [pLow: true],
+                        high: [pHighA: true, pHighB: true]
+                      ])
+        let frame = LightTableFrame(id: UUID(), thumbnail: tinyImage(),
+                                    contributingClickIDs: [low, high],
+                                    faces: [face(personID: pLow), face(personID: pHighA), face(personID: pHighB)])
+        m.setCurrentFrame(frame)
+        await awaitDistributeCache(m, clicks: [low, high])
+
+        m.toggleArm(m.myPhotosID, for: frame)
+        XCTAssertEqual(m.validBands(for: frame).map(\.id), [m.myPhotosID, high, low])
+
+        m.toggleArm(m.myPhotosID, for: frame)
+        XCTAssertEqual(m.validBands(for: frame).map(\.id), [high, low, m.myPhotosID])
     }
 
     func test_isZeroClick_hidesFamilyStreamingOnly() {

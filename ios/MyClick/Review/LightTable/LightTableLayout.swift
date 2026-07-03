@@ -112,6 +112,52 @@ enum RoomStaging {
     }
 }
 
+// MARK: - Mode B attended import grid
+
+/// Pure state law for ADR-0026's attended Mode B filling grid. The view owns the pictures and animation; this
+/// namespace owns the testable mapping from importer ticks + sealed frames to cell states and edge progress.
+enum ModeBImportGrid {
+    enum CellState: Equatable {
+        case ready
+        case active
+        case queued
+        case failed
+    }
+
+    /// Build exactly one cell per picked item. Sealed frames occupy the front of the grid as real pictures;
+    /// attempted-but-unsealed items become visible failures; the next unattempted item is the active work area.
+    static func cellStates(total: Int, done: Int, failed: Int, sealedCount: Int) -> [CellState] {
+        let total = max(0, total)
+        guard total > 0 else { return [] }
+        let done = min(max(0, done), total)
+        let sealed = min(max(0, sealedCount), done)
+        let failed = min(max(0, failed), max(0, done - sealed))
+        return (0..<total).map { index in
+            if index < sealed { return .ready }
+            if index < sealed + failed { return .failed }
+            if index == done, done < total { return .active }
+            return .queued
+        }
+    }
+
+    /// The cell a long attended import should keep visible: the current active item, or the last item once done.
+    static func activeCellIndex(total: Int, done: Int) -> Int? {
+        guard total > 0 else { return nil }
+        return min(max(0, done), total - 1)
+    }
+
+    /// Split a 0...1 progress value into the four clockwise edge segments used by the import cells.
+    static func edgeFractions(progress: Double) -> (top: Double, right: Double, bottom: Double, left: Double) {
+        let p = min(max(progress, 0), 1)
+        return (
+            top: min(p, 0.25) / 0.25,
+            right: min(max(p - 0.25, 0), 0.25) / 0.25,
+            bottom: min(max(p - 0.5, 0), 0.25) / 0.25,
+            left: min(max(p - 0.75, 0), 0.25) / 0.25
+        )
+    }
+}
+
 // MARK: - the laser feed (geographic cut progress)
 
 /// The laser-curtain cut's GEOGRAPHY — how much of the plate has fed up past the beam, clamped 0…1. Extracted
