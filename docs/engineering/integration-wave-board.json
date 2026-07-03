@@ -396,31 +396,31 @@
           "featureBranch": "feat/app-notifications-foundation",
           "pr": null,
           "intoInteg": "In progress",
-          "notes": "App Notifications Foundation. Spec: docs/superpowers/specs/2026-06-22-drill-down-notifications-design.md. Implementation references: ios/MyClick/MyClickApp.swift app-icon badge lifecycle; ios/MyClick/Clicks/ActionableCountsModel.swift server-blind owed-count model; ios/MyClick/Backend/ApiClient.swift my_actionable_counts RPC seam. v1 is local badge + in-app drill-down only; APNs push remains v2.",
+          "notes": "App Notifications Foundation is the live Apple push/APNs foundation for Stream delivery, not the drill-down/local badge spec. Specs: docs/myclick-live-notifications.md; docs/adr/0029-live-photo-notifications-stream.md; docs/adr/0030-notification-crypto-bridge-cached-group-key.md. Implementation scope: APNs permission + device-token registration, push-token persistence through the RPC/edge boundary, content-free Supabase Edge Function APNs poke path, Notification Service Extension/on-device assembly bridge, and privacy-preserving payload discipline.",
           "tests": [
             {
               "id": "H1",
-              "text": "App icon badge requests local badge-only authorization and writes social + Light Table owed total on background/foreground; no APNs path in v1",
+              "text": "App requests Apple notification permission and registers for remote notifications only after the account/session is ready; denial/simulator/offline paths fail loud or stay visibly non-delivered without crashing",
               "status": "Pending"
             },
             {
               "id": "H2",
-              "text": "Social owed count comes from server-blind my_actionable_counts(): numbers only, per-admin Click, no names/person ids/biometric material",
+              "text": "APNs device token is received, hex encoded with the correct sandbox/prod environment, and persisted via the enumerated upsert_push_token RPC rather than direct table access",
               "status": "Pending"
             },
             {
               "id": "H3",
-              "text": "In-app badges split social and Light Table families so pending approvals/admissions are not hidden behind capture counts",
+              "text": "Server/edge delivery path resolves only entitled recipients and sends a content-free APNs poke through Supabase Edge Functions; missing APNs secrets stop delivery explicitly",
               "status": "Pending"
             },
             {
               "id": "H4",
-              "text": "Badge trail guides to owed actions but never auto-executes; counts decrement only on approve/reject/admit/decline/develop/shred resolution",
+              "text": "APNs payload carries no names, images, thumbnails, person ids, or biometric material; only opaque Click/blob references, signed URL material, wrapped key material, and minimal routing/count fields allowed by ADR-0029/0030",
               "status": "Pending"
             },
             {
               "id": "H5",
-              "text": "Offline/stale social counts stay visibly last-known and never collapse to a false fresh zero; local Light Table count remains live",
+              "text": "A published Stream photo exercises the live push path end-to-end: APNs poke arrives, the Notification Service Extension assembles on device from encrypted material, and absent/unreadable cache falls back to a generic notification",
               "status": "Pending"
             }
           ],
