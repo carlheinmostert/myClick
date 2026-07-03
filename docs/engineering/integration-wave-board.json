@@ -377,6 +377,21 @@
           "prs": []
         },
         {
+          "label": "G",
+          "featureBranch": "feat/lighttable-bulk-import",
+          "pr": null,
+          "intoInteg": "In progress",
+          "notes": "Placeholder row added for Light Table bulk import; PR and detailed test plan TBD.",
+          "tests": [
+            {
+              "id": "G1",
+              "text": "Light Table bulk import flow",
+              "status": "Pending"
+            }
+          ],
+          "onDeviceBuild": "Not merged"
+        },
+        {
           "label": "S",
           "featureBranch": null,
           "pr": null,
