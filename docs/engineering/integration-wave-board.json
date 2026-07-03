@@ -333,14 +333,14 @@
             {
               "id": "F4",
               "text": "View-time accumulation creates the perception of a beating heart: empty heart has white fill/background, then visibly builds/transitions toward love state during accumulation",
-              "status": "Fail",
-              "notes": "Build 1193 target F: requirement not implemented. Approved fix: the existing tappable heart is the only indicator while ViewTime accrues; empty state has a white interior, the heart beats slowly while accumulation is live, and the dark-red fill rises toward loved state with no timer/countdown/progress number."
+              "status": "Pass",
+              "notes": "Latest phone build for target F: approved beating-heart accumulation with white-fill empty state passes."
             },
             {
               "id": "F5",
               "text": "Love moments feel iconic: manual tap, auto-love after sustained view time, and swipe-to-love show noticeable but restrained heart-fill/pulse/glow animation",
-              "status": "Fail",
-              "notes": "Build 1193 target F: implemented correctly and directionally right, but the pulse is too understated. Approved tuning: when manual love, auto-love, or swipe-to-love lands, transition into the same larger loved pulse and peak at about 150% of normal size, with no confetti or extra icon."
+              "status": "Pass",
+              "notes": "Latest phone build for target F: 150% loved pulse passes for manual love, auto-love, and swipe-to-love."
             },
             {
               "id": "F6",
