@@ -71,6 +71,11 @@ secrets.json
 # Node (for any tooling scripts we add later)
 node_modules/
 
+# Python bytecode cache
+__pycache__/
+*.pyc
+*.pyo
+
 # Claude Code workspace artefacts
 .claude/worktrees/
 
