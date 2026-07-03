@@ -57,6 +57,17 @@
       border: 1px solid var(--border);
       margin-bottom: 24px;
     }
+    .wave-table {
+      table-layout: fixed;
+    }
+    .wave-table col.col-label { width: 4%; }
+    .wave-table col.col-feature { width: 12%; }
+    .wave-table col.col-pr { width: 5%; }
+    .wave-table col.col-integ { width: 7%; }
+    .wave-table col.col-device { width: 7%; }
+    .wave-table col.col-test { width: 50%; }
+    .wave-table col.col-status { width: 5%; }
+    .wave-table col.col-notes { width: 10%; }
     th, td {
       text-align: left;
       padding: 10px 12px;
@@ -815,7 +826,17 @@
         </tr>`;
       }).join('');
 
-      return `<table>
+      return `<table class="wave-table">
+        <colgroup>
+          <col class="col-label">
+          <col class="col-feature">
+          <col class="col-pr">
+          <col class="col-integ">
+          <col class="col-device">
+          <col class="col-test">
+          <col class="col-status">
+          <col class="col-notes">
+        </colgroup>
         <tbody>
           <tr class="wave-header"><td colspan="${COLS}">Wave: ${esc(branch)}</td></tr>
           <tr class="wave-meta"><td colspan="${COLS}">${metaParts}</td></tr>
