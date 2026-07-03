@@ -49,3 +49,11 @@ verify_jwt = true
 # credential, so the owner can abort from any device, even signed out. JWT is NOT required.
 [functions.passkey-recovery-cancel]
 verify_jwt = false
+
+# --- App notifications: approval-required APNs dispatcher -------------------------------
+
+# Invoked by an internal scheduler/job with APP_NOTIFICATION_DISPATCH_SECRET, not by a signed-in
+# app user. The function uses the service-role key and the claim/mark RPC boundary to drain the
+# deny-all approval_notification_delivery outbox.
+[functions.send-approval-notifications]
+verify_jwt = false
