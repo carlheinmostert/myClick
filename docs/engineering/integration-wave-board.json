@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-07-03",
+    "updatedAt": "2026-07-02",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -45,10 +45,7 @@
               "notes": "Build 1137. (1) Streaming OFF in hub → Light Table still shows streaming destination band disabled; expected hidden entirely. (2) Streaming ON in hub → band missing until app restart, then appears disabled; expected visible and enabled immediately without restart. Pass on build 1140."
             }
           ],
-          "onDeviceBuild": "On phone",
-          "prs": [
-            572
-          ]
+          "onDeviceBuild": "On phone"
         },
         {
           "label": "B",
@@ -72,10 +69,7 @@
               "notes": "Same issue as A3 — fix tracked there only; do not fix on feat B separately"
             }
           ],
-          "onDeviceBuild": "On phone",
-          "prs": [
-            573
-          ]
+          "onDeviceBuild": "On phone"
         },
         {
           "label": "C",
@@ -150,10 +144,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "Not merged",
-          "prs": [
-            575
-          ]
+          "onDeviceBuild": "Not merged"
         },
         {
           "label": "D",
@@ -203,101 +194,77 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "Not merged",
-          "prs": [
-            574
-          ]
+          "onDeviceBuild": "Not merged"
         },
         {
           "label": "E",
           "featureBranch": "feat/stream-spine-interactions",
           "pr": 577,
-          "prs": [
-            577,
-            582,
-            583,
-            584,
-            585,
-            586,
-            587,
-            588,
-            589,
-            590,
-            591,
-            592,
-            593,
-            594
-          ],
           "intoInteg": "In progress",
-          "notes": "Stream tab left timeline spine — thin/wide modes, edge tap expand, scroll reveal, tap-to-jump, handle drag (regression fix). Split from row D 2026-07-02. Build 1191 (#594): grid pinch-to-zoom fix merged — pinch zoom pending device retest; quick E2/E10 beans sanity check on same build.",
+          "notes": "Stream tab left timeline spine — thin/wide modes, edge tap expand, scroll reveal, tap-to-jump, handle drag (regression fix). Split from row D 2026-07-02. Build 1189: pinch-to-zoom regression on CV grid (pill overlay starved UIKit pinch; fix routes zoom via outer MagnificationGesture). Build 1191: E1 fail — CV grid spine auto-expanded on entry (layout scroll tick); fix seeds first offset without reveal.",
           "tests": [
             {
               "id": "E1",
               "text": "Stream entry — spine stays thin/sliver; no auto full-size expand on open",
-              "status": "Pending",
-              "notes": "Retest on build 1189 (confirmed pass: E2, E7, E9, E10 only)."
+              "status": "Fail",
+              "notes": "Build 1191: spine auto-expands on Stream entry (CV grid layout scroll tick treated as user scroll). Fix pending on feat/stream-spine-interactions."
             },
             {
               "id": "E2",
               "text": "Thin default; left-edge tap expands to wide mode; beans hidden while expanded",
-              "status": "Pass",
-              "notes": "Build 1189: thin default; edge tap expands wide; beans/peanuts hidden; meta+pill OFF (#593)."
+              "status": "Fail",
+              "notes": "Build 1184: #590 epoch ids still insufficient (HUD hidden=1, click+ViewTime capsules still painted). Fix #591: reactive model.streamBeansHidden in grid cell + reloadData on flip. Pending device retest."
             },
             {
               "id": "E3",
               "text": "Vertical scroll reveals spine (wide mode) and re-arms idle collapse",
-              "status": "Pending",
-              "notes": "Retest on build 1189 (confirmed pass: E2, E7, E9, E10 only)."
+              "status": "Pass",
+              "notes": "Build 1191"
             },
             {
               "id": "E4",
               "text": "Wide mode — tap day ticks / track jumps feed to correct cluster",
-              "status": "Pending",
-              "notes": "Retest on build 1189 (confirmed pass: E2, E7, E9, E10 only)."
+              "status": "Pass",
+              "notes": "Build 1191"
             },
             {
               "id": "E5",
               "text": "Wide mode — thumb handle drag scrubs timeline / navigates feed",
-              "status": "Pending",
-              "notes": "Retest on build 1189 (confirmed pass: E2, E7, E9, E10 only)."
+              "status": "Pass",
+              "notes": "Build 1191"
             },
             {
               "id": "E6",
               "text": "Portrait + landscape; spine gestures do not conflict with peanut wrap handle",
-              "status": "Pending",
-              "notes": "Retest on build 1189 (confirmed pass: E2, E7, E9, E10 only)."
+              "status": "Pass",
+              "notes": "Build 1169"
             },
             {
               "id": "E7",
               "text": "Grid — heart HUD top-trailing on photo; 1-up peek/Focus heart right edge centred",
               "status": "Pass",
-              "notes": "Build 1189: heart HUD placement (1169) + no floating toolbar pill in peek/Focus (#593)."
+              "notes": "Build 1169: heart HUD placement pass. Floating toolbar pill still visible in 1-up peek/Focus — fix pending (fix/stream-hide-beans-peek-focus)"
             },
             {
               "id": "E8",
               "text": "1-up peek/Focus — hide icon left edge centred; photo leaves timeline (not deleted)",
-              "status": "Pending",
-              "notes": "Retest on build 1189 (confirmed pass: E2, E7, E9, E10 only)."
+              "status": "Pass",
+              "notes": "Build 1191"
             },
             {
               "id": "E9",
               "text": "Floating toolbar show-hidden toggle — hidden photos reappear dimmed; unhide from grid",
-              "status": "Pass",
-              "notes": "Build 1189: show-hidden toggle unblocked; spine expand retest pass (#593)."
+              "status": "Blocked",
+              "notes": "Build 1175: blocked on peek/Focus toolbar visibility (same bean-hide family as E2/E10). Unblock after #588 retest."
             },
             {
               "id": "E10",
               "text": "Spine + handles OFF in peek, Focus, and 1-up feed floor; ON in multi-photo grid only",
-              "status": "Pass",
-              "notes": "Build 1189: spine + handles OFF in peek/Focus/1-up floor; ON in multi-photo grid (#593)."
+              "status": "Fail",
+              "notes": "Build 1177: same deferred-assign root cause as E2 (#588). Spine/handle OK; beans hide fix pending device retest."
             }
           ],
-          "onDeviceBuild": "Not merged",
-          "deviceBuild": {
-            "number": "1191",
-            "integTip": "0e7a30d0",
-            "installedAt": "2026-07-03"
-          }
+          "onDeviceBuild": "Not merged"
         },
         {
           "label": "S",
