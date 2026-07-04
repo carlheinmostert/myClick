@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-07-02",
+    "updatedAt": "2026-07-04",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "f83ef567",
+      "tip": "25dcfe39",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -286,6 +286,34 @@
           "onDeviceBuild": "Not merged"
         },
         {
+          "label": "I",
+          "featureBranch": "feat/General",
+          "pr": null,
+          "intoInteg": "In progress",
+          "notes": "Cross-wave polish worktree: peanut-handle destination glyph animations (Stream matrix waterfall, Light Table photo shuffle, Camera focus pulse) + refreshed Dev/Release app icons via generate-app-icon script.",
+          "tests": [
+            {
+              "id": "I1",
+              "text": "Peanut handles — animated destination glyphs visible when handle is active on each surface",
+              "status": "Pass",
+              "notes": "Carl sign-off 2026-07-04"
+            },
+            {
+              "id": "I2",
+              "text": "Peanut handles — glyphs inactive/hidden when handle off-screen or streamBeansHidden suppresses handles",
+              "status": "Pass",
+              "notes": "Carl sign-off 2026-07-04"
+            },
+            {
+              "id": "I3",
+              "text": "App icon (Dev + Release) — correct mark on home screen and in Settings",
+              "status": "Pass",
+              "notes": "Carl sign-off 2026-07-04"
+            }
+          ],
+          "onDeviceBuild": "Not merged"
+        },
+        {
           "label": "S",
           "featureBranch": null,
           "pr": null,
@@ -298,7 +326,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "On phone"
+          "onDeviceBuild": "Needs rebuild"
         }
       ]
     }
