@@ -24,6 +24,7 @@
 4. [The solution: a poke, then assemble on the phone](#4-the-solution-a-poke-then-assemble-on-the-phone)
 5. [Three flavors](#5-three-flavors)
 6. [Approval-required workflow notifications](#6-approval-required-workflow-notifications)
+   - [6.1 Request-outcome notifications](#61-request-outcome-notifications)
 7. [How a live event is decided](#7-how-a-live-event-is-decided)
 8. [One tile per Click](#8-one-tile-per-click)
 9. [Mode B rides the same rails](#9-mode-b-rides-the-same-rails)
@@ -137,6 +138,29 @@ Screen.
 Because this lane carries no photo and no encrypted thumbnail, it does **not** use the rich-photo
 Notification Service Extension or the wrapped group-key cache from ADR-0030. It still uses the same APNs
 token foundation and the same privacy discipline: Apple and the server get routing, not names.
+
+### 6.1 Request-outcome notifications
+
+When an admin **approves or rejects** a pending photographer/capturer request or a pending Click member
+admission, the **requester** (not the admin) receives a second, equally content-light APNs nudge. This
+is the mirror of the admin-side approval-required lane above.
+
+Supported outcomes:
+
+- **Member admission approved or rejected** — after `admit_member` or a pending-member `remove_member`.
+- **Photographer/capturer request approved or rejected** — after `approve_capture` or `decline_capture`.
+
+The payload uses the same privacy rules: generic alert text, notification kind, opaque Click id, optional
+opaque request/account id, and a deep-link target such as
+`myclick://approvals/member-request-approved?click_id=…`,
+`myclick://approvals/member-request-rejected?click_id=…`,
+`myclick://approvals/capture-request-approved?click_id=…`, or
+`myclick://approvals/capture-request-rejected?click_id=…`. No readable names, thumbnails, biometric
+material, or approve/reject result in the push itself.
+
+There are still **no notification action buttons**. Tapping opens the authenticated app on the requester's
+Click detail or status surface so they can see the updated membership or photographer-request state after
+the normal local/authenticated fetch.
 
 ## 7. How a live event is decided
 

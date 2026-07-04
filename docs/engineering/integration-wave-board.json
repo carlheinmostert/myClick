@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-07-03",
+    "updatedAt": "2026-07-04",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "e78464ad",
+      "tip": "25dcfe39",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -434,7 +434,7 @@
           "featureBranch": "feat/app-notifications-foundation",
           "pr": null,
           "intoInteg": "In progress",
-          "notes": "App Notifications Foundation is the live Apple push/APNs foundation for Stream delivery plus approval-required workflow notifications, not the drill-down/local badge spec. Specs: docs/myclick-live-notifications.md; docs/adr/0029-live-photo-notifications-stream.md; docs/adr/0030-notification-crypto-bridge-cached-group-key.md. Implementation scope: APNs permission + device-token registration, push-token persistence through the RPC/edge boundary, content-free Supabase Edge Function APNs poke path, approval-required tap-to-open deep links for pending photographer/capturer and Click member requests, Notification Service Extension/on-device assembly bridge, and privacy-preserving payload discipline. Approval notifications are content-light and must not expose readable names or offer Approve/Reject notification actions.",
+          "notes": "App Notifications Foundation is the live Apple push/APNs foundation for Stream delivery plus approval-required workflow notifications, not the drill-down/local badge spec. Specs: docs/myclick-live-notifications.md; docs/adr/0029-live-photo-notifications-stream.md; docs/adr/0030-notification-crypto-bridge-cached-group-key.md. Implementation scope: APNs permission + device-token registration, push-token persistence through the RPC/edge boundary, content-free Supabase Edge Function APNs poke path, approval-required tap-to-open deep links for pending photographer/capturer and Click member requests, request-outcome tap-to-open deep links back to the requester when an admin approves/rejects, Notification Service Extension/on-device assembly bridge, and privacy-preserving payload discipline. Approval and request-outcome notifications are content-light and must not expose readable names or offer Approve/Reject notification actions. Two-phone bench: Phone 1 (admin) approves/rejects; Phone 2 (requester) should receive the outcome push.",
           "tests": [
             {
               "id": "H1",
@@ -470,10 +470,43 @@
               "id": "H7",
               "text": "Tapping an approval-required notification opens the correct in-app approval screen; approve/reject remains available only inside the authenticated app UI, with no notification action buttons",
               "status": "Pending"
+            },
+            {
+              "id": "H8",
+              "text": "Two-phone bench — Phone 1 (admin) approves or rejects a member join or photographer request; Phone 2 (requester) receives a content-light outcome push and tapping opens the requester's Click/status surface (no notification actions)",
+              "status": "Pending"
             }
           ],
           "onDeviceBuild": "Not merged",
           "prs": []
+        },
+        {
+          "label": "I",
+          "featureBranch": "feat/General",
+          "pr": null,
+          "intoInteg": "In progress",
+          "notes": "Cross-wave polish worktree: peanut-handle destination glyph animations (Stream matrix waterfall, Light Table photo shuffle, Camera focus pulse) + refreshed Dev/Release app icons via generate-app-icon script.",
+          "tests": [
+            {
+              "id": "I1",
+              "text": "Peanut handles — animated destination glyphs visible when handle is active on each surface",
+              "status": "Pass",
+              "notes": "Carl sign-off 2026-07-04"
+            },
+            {
+              "id": "I2",
+              "text": "Peanut handles — glyphs inactive/hidden when handle off-screen or streamBeansHidden suppresses handles",
+              "status": "Pass",
+              "notes": "Carl sign-off 2026-07-04"
+            },
+            {
+              "id": "I3",
+              "text": "App icon (Dev + Release) — correct mark on home screen and in Settings",
+              "status": "Pass",
+              "notes": "Carl sign-off 2026-07-04"
+            }
+          ],
+          "onDeviceBuild": "Not merged"
         },
         {
           "label": "S",

@@ -111,6 +111,12 @@ app performs its normal authenticated/local fetch, resolves names on-device wher
 see them, and shows the existing Approve / Reject UI. This keeps the consent boundary deliberate: a locked
 phone may say work is waiting, but it cannot grant biometric-processing authority.
 
+**Request-outcome notifications (2026-07-04).** When an admin approves or rejects one of those requests,
+the **requester** receives a matching content-light push — not the admin. Kinds include
+`member-request-approved`, `member-request-rejected`, `capture-request-approved`, and
+`capture-request-rejected`. Payloads carry the same opaque ids and deep-link discipline; tapping opens the
+requester's Click detail or status surface inside the authenticated app. Still no notification actions.
+
 ## 3. Why derive a live event from cadence
 
 We chose to **derive** the live event from publish cadence rather than make it a **declared** server state, and the reason is the privacy spine.
