@@ -188,13 +188,13 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "25dcfe39",
+      "tip": "b2919cea",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1191",
-        "integTip": "0e7a30d0",
-        "installedAt": "2026-07-03"
+        "number": "1200",
+        "integTip": "b2919cea",
+        "installedAt": "2026-07-04"
       },
       "tier2PR": null,
       "backlog": [],
@@ -479,7 +479,7 @@
               "notes": "Build 1191: spine + handles OFF in peek, Focus, and 1-up feed floor; ON in multi-photo grid only."
             }
           ],
-          "onDeviceBuild": "Needs rebuild",
+          "onDeviceBuild": "On phone",
           "prs": [
             577
           ],
@@ -606,59 +606,68 @@
               "notes": "Pass per Carl sign-off 2026-07-03: feature corrected."
             }
           ],
-          "onDeviceBuild": "Needs rebuild",
+          "onDeviceBuild": "On phone",
           "mergedAtSha": "1290fa73"
         },
         {
           "label": "H",
           "featureBranch": "feat/app-notifications-foundation",
           "pr": null,
-          "intoInteg": "In progress",
-          "notes": "App Notifications Foundation is the live Apple push/APNs foundation for Stream delivery plus approval-required workflow notifications, not the drill-down/local badge spec. Specs: docs/myclick-live-notifications.md; docs/adr/0029-live-photo-notifications-stream.md; docs/adr/0030-notification-crypto-bridge-cached-group-key.md. Implementation scope: APNs permission + device-token registration, push-token persistence through the RPC/edge boundary, content-free Supabase Edge Function APNs poke path, approval-required tap-to-open deep links for pending photographer/capturer and Click member requests, request-outcome tap-to-open deep links back to the requester when an admin approves/rejects, Notification Service Extension/on-device assembly bridge, and privacy-preserving payload discipline. Approval and request-outcome notifications are content-light and must not expose readable names or offer Approve/Reject notification actions. Two-phone bench: Phone 1 (admin) approves/rejects; Phone 2 (requester) should receive the outcome push.",
+          "intoInteg": "Merged",
+          "notes": "App Notifications Foundation — approval + outcome APNs lane landed integ b2919cea; Carl device sign-off build 1200 (2026-07-04). H1–H4, H6–H8 pass on device. H5 Stream/live-photo NSE path is the next slice (ADR-0029/0030). Specs: docs/myclick-live-notifications.md; docs/adr/0029-live-photo-notifications-stream.md; docs/adr/0030-notification-crypto-bridge-cached-group-key.md. #609 closed.",
           "tests": [
             {
               "id": "H1",
               "text": "App requests Apple notification permission and registers for remote notifications only after the account/session is ready; denial/simulator/offline paths fail loud or stay visibly non-delivered without crashing",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Build 1200: permission after session ready; foreground banner via willPresent."
             },
             {
               "id": "H2",
               "text": "APNs device token is received, hex encoded with the correct sandbox/prod environment, and persisted via the enumerated upsert_push_token RPC rather than direct table access",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Build 1200: token hex + sandbox env persisted via upsert_push_token RPC."
             },
             {
               "id": "H3",
               "text": "Server/edge delivery path resolves only entitled recipients and sends a content-free APNs poke through Supabase Edge Functions; missing APNs secrets stop delivery explicitly",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Build 1200: staging gjwsgizrruxhviuffhqj; cron send-approval-notifications-every-minute; Edge Function deployed."
             },
             {
               "id": "H4",
               "text": "APNs payload carries no names, images, thumbnails, person ids, or biometric material; only opaque Click/blob references, signed URL material, wrapped key material, and minimal routing/count fields allowed by ADR-0029/0030",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Build 1200: approval/outcome payloads content-light (opaque ids + deep-link only)."
             },
             {
               "id": "H5",
               "text": "A published Stream photo exercises the live push path end-to-end: APNs poke arrives, the Notification Service Extension assembles on device from encrypted material, and absent/unreadable cache falls back to a generic notification",
-              "status": "Pending"
+              "status": "Pending",
+              "notes": "Stream/live photo NSE assembly — next slice on feat/app-notifications-foundation."
             },
             {
               "id": "H6",
               "text": "Approval-required APNs payloads for pending photographer/capturer requests and pending Click member requests carry only opaque ids plus a deep-link target; no readable Click/member/person names, thumbnails, or biometric material",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Build 1200: admin approval-required pushes verified."
             },
             {
               "id": "H7",
               "text": "Tapping an approval-required notification opens the correct in-app approval screen; approve/reject remains available only inside the authenticated app UI, with no notification action buttons",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Build 1200: deep links open correct approval screens; no notification actions."
             },
             {
               "id": "H8",
               "text": "Two-phone bench — Phone 1 (admin) approves or rejects a member join or photographer request; Phone 2 (requester) receives a content-light outcome push and tapping opens the requester's Click/status surface (no notification actions)",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Build 1200: two-phone bench — outcome push to requester + deep link verified."
             }
           ],
-          "onDeviceBuild": "Not merged",
-          "prs": []
+          "onDeviceBuild": "On phone",
+          "prs": [],
+          "mergedAtSha": "b2919cea"
         },
         {
           "label": "I",
@@ -701,7 +710,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "Needs rebuild"
+          "onDeviceBuild": "On phone"
         }
       ]
     }
