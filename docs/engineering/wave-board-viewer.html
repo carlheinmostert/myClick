@@ -250,85 +250,86 @@
           "label": "C",
           "featureBranch": "feat/click-hub-redsign",
           "pr": 575,
-          "intoInteg": "In progress",
+          "intoInteg": "Merged",
           "notes": "Locked spec workshop 2026-07-02 — see Click Hub redesign doc on branch",
           "tests": [
             {
               "id": "C1",
               "text": "My Family pinned at top — no section header, no eye toggle, tap opens roster",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C2",
               "text": "Everywhere section always visible; empty state shows impact copy when no everywhere Clicks recognizing",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C3",
               "text": "Place sections show triggering place label only; location-gated Clicks appear under correct place when on premises",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C4",
               "text": "Unavailable section — Clicks not at place OR eye-off; reason caption shown; family never in Unavailable",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C5",
               "text": "Waiting to join unchanged (dimmed, no controls)",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C6",
               "text": "Left rail — share top, eye bottom; family has no rail",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C7",
               "text": "Share always visible; admin opens share sheet; non-admin shows toast (contact administrator)",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C8",
               "text": "No Admin pill on rows",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C9",
               "text": "Meta line: N/M face icon · globe (everywhere) or pin (place-gated); no place name on row",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C10",
               "text": "Owed badge left of chevron; matrix rain on streaming rows",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C11",
               "text": "Section headers on frosted backdrop use dark panel grey (readable, not white/washed out)",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C12",
               "text": "Hub list populates immediately from cache (no ~1s blank wait on open)",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C13",
               "text": "Hub open + scroll — device stays cool; backdrop updates at most ~1/sec (not every camera frame)",
-              "status": "Pending"
+              "status": "Pass"
             },
             {
               "id": "C14",
               "text": "Member roster (admin): revoke Admin and Photographer via pill X, Remove from Click; confirmation sheet for each; no revoke/remove on own row",
-              "status": "Fail",
-              "notes": "Build 1220: revoke Photographer failed (staging revoke_capture referenced capture_request_state before migration 0058 landed). Fixed: 0065 migration renumbered + column bootstrap; staging SQL applied; build 1221 @ 89c4769c on phone — retest revoke Photographer."
+              "status": "Pass",
+              "notes": "Photographer revoke fixed build 1221; migration 0065 (revoke_capture depends on capture_request_state)."
             }
           ],
-          "onDeviceBuild": "Not merged",
+          "onDeviceBuild": "On phone",
           "prs": [
             575
-          ]
+          ],
+          "mergedAtSha": "58e3fbf8"
         },
         {
           "label": "D",
