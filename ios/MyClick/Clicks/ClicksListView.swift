@@ -212,8 +212,8 @@ struct ClicksListView: View {
     @ViewBuilder private func pendingClickRow(_ row: MyClickRow) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
-                // The model serves the neutral `Click <id-stub>` for a pending Click (no group key to
-                // decrypt the real name) — never a real name, never another person's name.
+                // Pending Click: link-carried name when stashed at join, else honest kind title — never
+                // a raw id fragment or another person's name.
                 Text(model.displayName(forClick: row.clickID) ?? "")
                     .font(.body)
                     .foregroundStyle(.secondary)

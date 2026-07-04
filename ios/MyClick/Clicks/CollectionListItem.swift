@@ -48,13 +48,13 @@ struct CollectionRow<Destination: View>: View {
                 destination()
             } label: {
                 HStack(spacing: 12) {
-                    // Leading drill-in icon = the app's BLUE action accent (`Color.accentColor`, the same
-                    // system blue the "Add …" buttons use): tapping the row drills in, so the icon is an
-                    // ACTION affordance, not data (house rule: blue = actions, white = data). It previously
-                    // rendered `.secondary` (muted grey/white), reading as data.
+                    // White-on-grey on the card plate: `translucentCardList()` pins `.tint` to
+                    // `CardSurfacePalette.panel`, so `Color.accentColor` and `.borderless` buttons read as
+                    // dark grey on the dark panel. Match the title — `.primary` under the forced dark
+                    // colorScheme renders white.
                     Image(systemName: systemImage)
                         .font(.body)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(.primary)
                         .frame(width: 24)
                     VStack(alignment: .leading, spacing: 3) {
                         HStack(spacing: 6) {
@@ -99,8 +99,8 @@ struct CollectionRow<Destination: View>: View {
 /// description here — that lives only on the call-site row.
 ///
 /// `addAction` is optional: an action-queue collection (Pending members / Pending approvals) passes
-/// `nil` and shows no add affordance. When present, the add row is a single blue `Label` button at the
-/// top (house rule: blue = actions; never-blank-forms — the action mints / opens, it is not a form).
+/// `nil` and shows no add affordance. When present, the add row is a single white `Label` button at the
+/// top (never-blank-forms — the action mints / opens, it is not a form).
 struct CollectionSubscreen<Content: View>: View {
     /// The app-bar title — the entity name.
     let title: String
@@ -115,23 +115,32 @@ struct CollectionSubscreen<Content: View>: View {
 
     var body: some View {
         List {
-            // ADD-AT-TOP (never the bottom): a single blue button. Shown only when an add action exists.
+            // ADD-AT-TOP (never the bottom): a single white-on-grey button. Shown only when an add action exists.
             if let addLabel, let addAction {
-                Button {
-                    addAction()
-                } label: {
-                    Label(addLabel, systemImage: addSystemImage)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                Section {
+                    Button {
+                        addAction()
+                    } label: {
+                        Label(addLabel, systemImage: addSystemImage)
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    // `.plain`, NOT `.borderless`: borderless inherits the nav-bar `.tint`
+                    // (`CardSurfacePalette.panel`) and renders dark grey on the dark panel.
+                    .buttonStyle(.plain)
+                    .disabled(addDisabled)
+                    .padding(.vertical, 2)
                 }
-                .buttonStyle(.borderless)
-                .disabled(addDisabled)
-                .padding(.vertical, 2)
+                .cardSurface()
             }
             content()
         }
         .translucentCardList()
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        // White title on the frosted card backdrop — `.translucentCardList()` pins `.toolbarColorScheme(.light)`
+        // (panel-grey chrome), which reads dark-on-dark when the camera frame hasn't arrived yet.
+        .toolbarColorScheme(.dark, for: .navigationBar)
         // DONE-TO-ROOT (#4): every Click sub-collection (Members, Recognised people, Places) drills in
         // through this one scaffold and so sits two+ levels deep — inherit the express "Done" that pops the
         // whole stack back to the flow root here, so each subscreen gets it without hand-rolling a toolbar.

@@ -172,19 +172,18 @@ final class ClicksListModelTests: XCTestCase {
         XCTAssertEqual(m.activeClicks.first.map { resolvedName(m, $0) }, "Greenfield 3B")
     }
 
-    /// A pending Click holds no group key, so its name can't decrypt — the model serves the neutral,
-    /// non-PII id-stub `Click <first-4-of-id>` rather than a blank or a leaked name (fail-closed).
-    func test_pendingClick_nameResolvesToNeutralIdStub_notALeakedName() async {
+    /// A pending Click holds no group key, so its name can't decrypt — the model serves an honest
+    /// kind title rather than a blank or a leaked name (fail-closed).
+    func test_pendingClick_nameResolvesToKindTitle_notALeakedName() async {
         let api = FakeClicksApi()
-        let pending = pendingRow()
+        let pending = pendingRow(category: .peer)
         api.result = .success([pending])
         // The decrypt seam ALWAYS fails for a pending Click (no group key held).
         let m = ClicksListModel(api: api, decryptName: { _ in nil })
         await m.load()
         let shown = m.displayName(forClick: pending.clickID)
-        let expected = "Click " + pending.clickID.uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(4)
-        XCTAssertEqual(shown, ClicksListModel.idStubPlaceholder(forClick: pending.clickID))
-        XCTAssertEqual(shown, String(expected), "the pending name is the derived id-stub, never a real name")
+        XCTAssertEqual(shown, ClickNameCache.pendingKindTitle(for: .peer),
+                       "the pending name is an honest kind title, never a real name or raw id")
     }
 
     /// ITEM 1 — a pending Click the user joined via a NAMED invite link shows the REAL (link-carried)
@@ -203,17 +202,17 @@ final class ClicksListModelTests: XCTestCase {
                        "a pending Click joined via a named link shows the real name, not the id-stub")
     }
 
-    /// ITEM 1 — with NO stashed link name (an old token-only link), a pending Click still falls back to the
-    /// neutral id-stub, never a blank.
-    func test_pendingClick_noStashedLinkName_fallsBackToIdStub() async {
+    /// ITEM 1 — with NO stashed link name (an old token-only link), a pending Click falls back to the
+    /// honest kind title, never a blank or raw id fragment.
+    func test_pendingClick_noStashedLinkName_fallsBackToKindTitle() async {
         let api = FakeClicksApi()
-        let pending = pendingRow()
+        let pending = pendingRow(category: .school)
         api.result = .success([pending])
         let m = ClicksListModel(api: api, decryptName: { _ in nil }, pendingClickName: { _ in nil })
         await m.load()
         XCTAssertEqual(m.displayName(forClick: pending.clickID),
-                       ClicksListModel.idStubPlaceholder(forClick: pending.clickID),
-                       "no link name → the neutral id-stub fallback, never a blank")
+                       ClickNameCache.pendingKindTitle(for: .school),
+                       "no link name → the honest kind title, never a blank or raw id")
     }
 
     /// ITEM 1 — once a Click's canonical name DECRYPTS (admitted, group key held), the model drops the

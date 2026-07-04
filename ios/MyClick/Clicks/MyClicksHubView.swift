@@ -269,9 +269,10 @@ struct MyClicksHubView: View {
             if newPath.last != .family { familyAutoEnrol = false }
         }
         .task { await reload() }
-        // Freshness (§8): recompute the social counts whenever the hub returns to the foreground.
+        // Freshness (§8): reload list + counts when the hub returns to the foreground (e.g. after the
+        // join sheet dismisses and a new pending row + stashed link name should appear).
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { Task { await counts.load() } }
+            if phase == .active { Task { await reload() } }
         }
         .onChange(of: accountGeneration) { _, _ in Task { await reload() } }
     }
@@ -388,6 +389,7 @@ private struct HubRowList: View, Equatable {
             && lhs.placements == rhs.placements
             && lhs.clicks.clicks == rhs.clicks.clicks
             && lhs.clicks.resolvedNames == rhs.clicks.resolvedNames
+            && lhs.clicks.stashedPendingNames == rhs.clicks.stashedPendingNames
     }
 
     // MARK: - Grouping (Everywhere / place / Unavailable)
@@ -673,16 +675,32 @@ private struct HubRowList: View, Equatable {
                                   : "On. Tap to mute for this session.")
     }
 
-    /// Line 2 for available rows: N/M then face · globe (everywhere) or place icon (place-gated).
+    /// Line 2 for available rows: N/M then face · globe (everywhere) or place icon (place-gated),
+    /// then optional role glyphs (admin · photographer) for the signed-in member on this Click.
     @ViewBuilder private func scopeCaption(for row: MyClickRow) -> some View {
         HStack(spacing: 4) {
             Text(recognisedRatioLabel(for: row))
             Image(systemName: "face.smiling")
             Text("·")
             Image(systemName: isUnrestrictedScope(row) ? "globe" : "mappin.and.ellipse")
+            hubRoleGlyphs(for: row)
         }
         .font(.caption)
         .foregroundStyle(.secondary)
+    }
+
+    /// Compact role indicators on the meta line — `is_admin` then `can_capture`, matching hub card style.
+    @ViewBuilder private func hubRoleGlyphs(for row: MyClickRow) -> some View {
+        if row.isAdmin {
+            Image(systemName: "person.fill.checkmark")
+                .font(.system(size: 10))
+                .accessibilityLabel("Admin")
+        }
+        if row.canCapture {
+            Image(systemName: "viewfinder")
+                .font(.system(size: 10))
+                .accessibilityLabel("Photographer")
+        }
     }
 
     private func recognisedRatioLabel(for row: MyClickRow) -> String {

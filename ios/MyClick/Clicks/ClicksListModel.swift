@@ -94,6 +94,12 @@ final class ClicksListModel: ObservableObject {
     func load() async {
         isLoading = true
         defer { isLoading = false }
+        // Best-effort: seal the viewer's member name into every active Click they hold a group key for.
+        // Covers admission while the app is running — the hub reload after admit is often the joiner's
+        // first fetch, and only their device can write `set_member_name`.
+        if let accountID = await Backend.auth.currentAccountID() {
+            await ProfileNameModel.reconcileMemberName(accountID: accountID)
+        }
         // Delegate the fetch to the shared cache so the Hub and the cache share ONE `list_my_clicks`
         // read (no divergence between the row list and the resolved names). The cache stays fail-soft
         // (keeps last-good `rows` on a blip); we surface the error here from `lastLoadFailed`.
@@ -118,10 +124,9 @@ final class ClicksListModel: ObservableObject {
     /// the caller has only ASKED to join (state `pending`) hasn't admitted them — they hold no group
     /// key, so the name ciphertext can never decrypt. ITEM 1: when the user joined via a NAMED invite
     /// link, the friendly name was stashed locally at join time (server-blind — the link's `&c=` never
-    /// touched our server), so a pending row shows the REAL name. Only when no link name was carried (an
-    /// old token-only link) does the row fall back to the neutral, non-PII id-stub `Click <first-4-of-id>`
-    /// — the same derived handle the server hands non-members elsewhere (migration 0024). Either way it
-    /// leaks nothing and never shows another person's name.
+    /// touched our server), so a pending row shows the REAL name. When no link name was carried (an
+    /// old token-only link), the row falls back to an honest kind title (`Peer Click`, etc.) — never a
+    /// raw id fragment.
     func displayName(forClick clickID: UUID) -> String? {
         cache.displayName(forClick: clickID)
     }
@@ -153,5 +158,11 @@ final class ClicksListModel: ObservableObject {
     /// `activeClicks` so the two slices never overlap.
     var pendingClicks: [MyClickRow] {
         clicks.filter { $0.category != .family && $0.state == .pending }
+    }
+
+    /// Locally-stashed link-carried names for pending Clicks — compared by `HubRowList` so a join-time
+    /// stash repaint reaches an already-open hub without a redundant network fetch.
+    var stashedPendingNames: [UUID: String] {
+        cache.stashedPendingNames(for: pendingClicks.map(\.clickID))
     }
 }

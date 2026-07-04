@@ -377,11 +377,16 @@ struct ClickMembersSubscreen: View {
             // The one governance control: an admin can grant/revoke another member's admin (never their
             // own — a self-revoke could lock the only admin out). A non-admin viewer sees no control.
             if model.viewerIsAdmin && !member.isSelf {
-                Button(member.isAdmin ? "Remove admin" : "Make admin") {
+                Button {
                     Task { await model.setAdmin(member.accountID, to: !member.isAdmin) }
+                } label: {
+                    // Label-scoped `.primary`: `.foregroundStyle` on the `Button` itself is ignored by
+                    // `.plain` on dark card plates — the text inherits `CardSurfacePalette.panel` tint.
+                    Text(member.isAdmin ? "Remove admin" : "Make admin")
+                        .font(.callout)
+                        .foregroundStyle(.primary)
                 }
-                .font(.callout)
-                .buttonStyle(.bordered)
+                .buttonStyle(.plain)
                 .disabled(model.changing != nil)
             }
 
@@ -502,7 +507,8 @@ struct ClickMembersSubscreen: View {
                     Button("Approve") {
                         Task { await model.approveRequest(request.accountID) }
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.primary)
                     .disabled(busy)
                 }
             }

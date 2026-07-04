@@ -479,7 +479,8 @@ struct RingNavShell: View {
                 PeanutHandle(edge: .trailing, destination: .lightTable,
                              count: lightTableReviewCount,
                              label: "Open the Light Table",
-                             identifier: "ring-handle-camera-to-lighttable") { cross(to: .lightTable) },
+                             identifier: "ring-handle-camera-to-lighttable",
+                             active: surface == .camera) { cross(to: .lightTable) },
                 alignment: .trailing,
                 visible: surface == .camera
             )
@@ -487,7 +488,8 @@ struct RingNavShell: View {
             handleOnly(
                 PeanutHandle(edge: .trailing, destination: .camera, count: 0,
                              label: "Back to the camera",
-                             identifier: "ring-handle-stream-to-camera") { cross(to: .camera) },
+                             identifier: "ring-handle-stream-to-camera",
+                             active: streamPeanutHandlesVisible) { cross(to: .camera) },
                 alignment: .trailing,
                 visible: streamPeanutHandlesVisible
             )
@@ -495,7 +497,8 @@ struct RingNavShell: View {
                 PeanutHandle(edge: .leading, destination: .lightTable,
                              count: lightTableReviewCount,
                              label: "Wrap to the Light Table",
-                             identifier: "ring-handle-stream-to-lighttable") { wrap(to: .lightTable) },
+                             identifier: "ring-handle-stream-to-lighttable",
+                             active: streamPeanutHandlesVisible) { wrap(to: .lightTable) },
                 alignment: .leading,
                 visible: streamPeanutHandlesVisible,
                 edgeInset: streamWrapHandleLeadingInset
@@ -504,7 +507,8 @@ struct RingNavShell: View {
             handleOnly(
                 PeanutHandle(edge: .leading, destination: .camera, count: 0,
                              label: "Back to the camera",
-                             identifier: "ring-handle-lighttable-to-camera") { cross(to: .camera) },
+                             identifier: "ring-handle-lighttable-to-camera",
+                             active: surface == .lightTable) { cross(to: .camera) },
                 alignment: .leading,
                 visible: surface == .lightTable
             )
@@ -731,12 +735,15 @@ struct PeanutHandle: View {
     static let contentNudgeX: CGFloat = 0
     static let glyphNudgeY: CGFloat = -2
     static let countNudgeY: CGFloat = 2
-    /// Glyph + count point sizes, fixed in points. Grown with the ~50% wider tab (#15): the destination icon is
-    /// "slightly bigger" (18pt, was 13pt), and the count is sized so a THREE-DIGIT numeral ("999") fits within
-    /// the ~33pt visible reveal — 15pt bold monospaced digits are ~9pt each, so "999" ≈ 27pt < 33pt. Beyond three
-    /// digits the value is capped to "999+" (`countText`), which is intentionally a touch tighter (the rare 1000+
-    /// case), the "+" overhanging toward the off-screen edge.
-    static let glyphPointSize: CGFloat = 18
+    /// Destination glyph canvas. All three destinations now share the same taller rectangular box, so Stream,
+    /// Camera, and Light Table spend the same vertical space in the top lobe instead of mixing a tall Stream mark
+    /// with square SF Symbols. The width still fits within the visible reveal; the height gives each mock
+    /// animation enough room to read on glass.
+    static let glyphCanvasWidth: CGFloat = 22
+    static let glyphCanvasHeight: CGFloat = 38
+    /// Backward-compatible aliases for the DEBUG rig and any local probes that still reference the old names.
+    static let glyphPointSize: CGFloat = glyphCanvasWidth
+    static let streamGlyphHeight: CGFloat = glyphCanvasHeight
     static let countPointSize: CGFloat = 15
 
     private var R: CGFloat { Self.R }
@@ -799,19 +806,22 @@ struct PeanutHandle: View {
         }
     }
 
-    /// The TOP-lobe destination glyph. `.camera` / `.lightTable` render their SF Symbol at `glyphPointSize`;
-    /// `.stream` renders the bespoke `StreamMatrixGlyph` matrix-waterfall (#F11), sized into the SAME glyph
-    /// box so it sits in the lobe exactly where an SF Symbol would. Both edges are mirror images because the
-    /// glyph is positioned via the shared `contentX` above, not by anything inside this view.
+    /// The TOP-lobe destination glyph. Every destination renders inside the same tall rectangle:
+    /// Stream keeps the matrix-waterfall, Light Table shuffles a tiny photo stack, and Camera pulses a calm
+    /// focus/aperture mark. Both edges are mirror images because the glyph is positioned via the shared `contentX`
+    /// above, not by anything inside this view.
     @ViewBuilder
     private var destinationGlyph: some View {
-        if destination == .stream {
+        switch destination {
+        case .stream:
             StreamMatrixGlyph(active: active)
-                .frame(width: Self.glyphPointSize, height: Self.glyphPointSize)
-        } else if let symbol = destination.symbol {
-            Image(systemName: symbol)
-                .font(.system(size: Self.glyphPointSize, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.92))
+                .frame(width: Self.glyphCanvasWidth, height: Self.glyphCanvasHeight)
+        case .lightTable:
+            LightTableStackGlyph(active: active)
+                .frame(width: Self.glyphCanvasWidth, height: Self.glyphCanvasHeight)
+        case .camera:
+            CameraFocusGlyph(active: active)
+                .frame(width: Self.glyphCanvasWidth, height: Self.glyphCanvasHeight)
         }
     }
 
@@ -880,7 +890,7 @@ struct PeanutHandle: View {
 // handle is off-screen (`visible` false) the caller flips `active` false and the whole `TimelineView` tears
 // down, so the animated nav glyph never animates off-screen and never tanks the battery. When inactive a
 // single STATIC frame is drawn (one draw, then nothing) so the layer still occupies its space at zero
-// per-frame cost. The glyph fills whatever square frame it is given.
+// per-frame cost. The glyph fills whatever frame it is given; the ring handle gives it a tall rectangle.
 private struct StreamMatrixGlyph: View {
     /// Whether the waterfall animates. Tie to the handle's `visible` flag at the call site so the
     /// `TimelineView(.animation)` clock only runs while the handle is on-screen. Matches `MatrixBackdrop`'s
@@ -890,15 +900,14 @@ private struct StreamMatrixGlyph: View {
     /// Number of vertical columns. Thinned to 3 at nav size so the falling-glyph shape stays legible in the
     /// small lobe box (the full `MatrixBackdrop` uses ~14 across a whole screen).
     private let columnCount = 3
-    /// Glyph-strokes stacked per column (head + tail). 4 reads as a short comet at this size.
-    private let cellsPerColumn = 4
+    /// Dot cells per column, mirroring the canvas mock's dense rain columns.
+    private let cellsPerColumn = 12
 
-    // Per-column fall params — deterministic, in the same spirit as `MatrixField`'s seeded columns but tiny
-    // and inline (3 columns don't justify the full splitmix field). Periods 2.4–3.8s are SNAPPIER than the
-    // backdrop's 4–10s because this is an 18pt nav mark — a fall has to be visible without staring — but
-    // still calm enough not to distract. Phases stagger so the three columns don't fall in lockstep.
-    private static let periods: [Double] = [3.1, 2.4, 3.8]
-    private static let phases:  [Double] = [0.0, 0.33, 0.18]
+    // The mock's rhythm: three columns starting above the 22x38 canvas, falling 58px every 2.6s with staggered
+    // negative delays. Expressed as ratios so the glyph still scales if the shared canvas size changes later.
+    private static let period: Double = 2.6
+    private static let delayOffsets: [Double] = [0.2, 0.65, 1.0]
+    private static let columnLeftFractions: [CGFloat] = [1 / 22, 8 / 22, 15 / 22]
 
     var body: some View {
         Group {
@@ -919,41 +928,354 @@ private struct StreamMatrixGlyph: View {
     private func canvas(now: Double) -> some View {
         Canvas { context, size in
             guard size.width > 0, size.height > 0 else { return }
-            let columnPitch = size.width / CGFloat(columnCount)
-            let cellPitch = size.height / CGFloat(cellsPerColumn)
-            // A short vertical dash per cell — a glyph-STROKE, not a character, so it stays crisp when tiny.
-            let dashWidth = max(1, size.width * 0.12)
-            let dashHeight = cellPitch * 0.62
-            // The head travels one full height + a cell's worth of lead so cells enter/exit cleanly and the
-            // wrap (modulo) recycles a cell leaving the bottom back to the top — a continuous downward stream.
-            let travel = size.height + cellPitch
+            let dot = max(1.5, size.width * (3 / 22))
+            let gap = size.height * (3 / 38)
+            let step = dot + gap
+            let startY = -size.height * (42 / 38)
+            let travel = size.height * (58 / 38)
+
             for c in 0..<columnCount {
-                let period = Self.periods[c % Self.periods.count]
-                let phase = Self.phases[c % Self.phases.count]
-                // Same fall law as MatrixColumn.headProgress: fractional part of (t/period + phase) in [0, 1).
-                let cycles = now / period + phase
-                let headProgress = cycles - cycles.rounded(.down)
-                let headY = CGFloat(headProgress) * travel
-                let cx = columnPitch * (CGFloat(c) + 0.5)
+                let offset = Self.delayOffsets[c % Self.delayOffsets.count]
+                let cycles = (now + offset) / Self.period
+                let progress = CGFloat(cycles - cycles.rounded(.down))
+                let columnY = startY + progress * travel
+                let x = size.width * Self.columnLeftFractions[c % Self.columnLeftFractions.count]
+
                 for cell in 0..<cellsPerColumn {
-                    // Each trailing cell sits one cellPitch BEHIND the head; the whole column wraps modulo
-                    // travel so a cell leaving the bottom re-enters the top — the comet recycles continuously.
-                    let raw = headY - CGFloat(cell) * cellPitch
-                    let y = (raw.truncatingRemainder(dividingBy: travel) + travel)
-                        .truncatingRemainder(dividingBy: travel) - cellPitch / 2
-                    // Head (cell 0) is brightest; each trailing cell fades linearly toward the tail — the same
-                    // comet fade as MatrixBackdrop, just on strokes instead of characters.
-                    let fade = 1.0 - Double(cell) / Double(cellsPerColumn)
-                    let ink = cell == 0 ? StreamingTheme.Palette.lit : StreamingTheme.Palette.inkFaint
-                    // Skip cells just outside the visible band so edges stay clean during the wrap.
-                    if y < -dashHeight || y > size.height + dashHeight { continue }
-                    let rect = CGRect(x: cx - dashWidth / 2, y: y - dashHeight / 2,
-                                      width: dashWidth, height: dashHeight)
-                    context.fill(Path(roundedRect: rect, cornerRadius: dashWidth / 2),
-                                 with: .color(ink.opacity(0.35 + 0.6 * fade)))
+                    let y = columnY + CGFloat(cell) * step
+                    if y < -dot || y > size.height + dot { continue }
+
+                    // Matches the mock's repeating opacity cadence while keeping the app monochrome.
+                    let ordinal = cell + 1
+                    let opacity: Double = ordinal.isMultiple(of: 3) ? 0.55 : (ordinal.isMultiple(of: 2) ? 0.9 : 0.25)
+                    let ink = opacity > 0.8 ? StreamingTheme.Palette.lit : StreamingTheme.Palette.inkFaint
+                    let rect = CGRect(x: x, y: y, width: dot, height: dot)
+                    context.fill(Path(ellipseIn: rect), with: .color(ink.opacity(opacity)))
                 }
             }
         }
+    }
+}
+
+// MARK: - LightTableStackGlyph - the Light Table destination's animated mini-carousel glyph
+//
+// A small monochrome vertical photo carousel that uses the same tall rectangular nav canvas as the Stream and
+// Camera glyphs. It matches the approved canvas: three tiny photo cards pass through the rectangle, fading in from
+// below, centring briefly, and fading out above. This is intentionally NOT a breathing stack shuffle.
+private struct LightTableStackGlyph: View {
+    var active: Bool = true
+
+    var body: some View {
+        Group {
+            if active {
+                TimelineView(.animation) { timeline in
+                    frame(now: timeline.date.timeIntervalSinceReferenceDate)
+                }
+            } else {
+                frame(now: 0)
+            }
+        }
+        .drawingGroup()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func frame(now: Double) -> some View {
+        Canvas { context, size in
+            guard size.width > 0, size.height > 0 else { return }
+
+            let plate = CGSize(width: size.width * (18 / 22), height: size.height * (20 / 38))
+            let left = size.width * (2 / 22)
+            let radius = max(2, size.width * (4 / 22))
+            let stroke = max(0.85, size.width * (1.5 / 22))
+
+            for phaseOffset in [0.0, 1.4, 2.8] {
+                let phase = positiveRemainder(now - phaseOffset, modulo: 4.2) / 4.2
+                let pose = carouselPose(phase: phase, size: size)
+                let rect = CGRect(x: left + (plate.width * (1 - pose.scale) / 2),
+                                  y: pose.y + (plate.height * (1 - pose.scale) / 2),
+                                  width: plate.width * pose.scale,
+                                  height: plate.height * pose.scale)
+                drawPlate(in: &context, rect: rect, radius: radius * pose.scale,
+                          stroke: stroke, opacity: pose.opacity)
+            }
+        }
+    }
+
+    private func positiveRemainder(_ value: Double, modulo: Double) -> Double {
+        let remainder = value.truncatingRemainder(dividingBy: modulo)
+        return remainder >= 0 ? remainder : remainder + modulo
+    }
+
+    private func carouselPose(phase: Double, size: CGSize) -> (y: CGFloat, scale: CGFloat, opacity: Double) {
+        let frames: [(phase: Double, y: CGFloat, scale: CGFloat, opacity: Double)] = [
+            (0.00, size.height * (38 / 38), 0.82, 0.0),
+            (0.12, size.height * (23 / 38), 0.90, 0.35),
+            (0.34, size.height * (10 / 38), 1.00, 0.95),
+            (0.56, -size.height * (3 / 38), 0.90, 0.35),
+            (0.68, -size.height * (18 / 38), 0.82, 0.0),
+            (1.00, -size.height * (18 / 38), 0.82, 0.0)
+        ]
+
+        for index in 0..<(frames.count - 1) where phase >= frames[index].phase && phase <= frames[index + 1].phase {
+            let start = frames[index]
+            let end = frames[index + 1]
+            let raw = (phase - start.phase) / (end.phase - start.phase)
+            let eased = 0.5 - 0.5 * cos(raw * Double.pi)
+            return (lerp(start.y, end.y, eased),
+                    lerp(start.scale, end.scale, eased),
+                    lerp(start.opacity, end.opacity, eased))
+        }
+
+        return (frames[0].y, frames[0].scale, frames[0].opacity)
+    }
+
+    private func lerp(_ start: CGFloat, _ end: CGFloat, _ phase: Double) -> CGFloat {
+        start + (end - start) * CGFloat(phase)
+    }
+
+    private func lerp(_ start: Double, _ end: Double, _ phase: Double) -> Double {
+        start + (end - start) * phase
+    }
+
+    private func drawPlate(in context: inout GraphicsContext,
+                           rect: CGRect,
+                           radius: CGFloat,
+                           stroke: CGFloat,
+                           opacity: Double) {
+        let path = Path(roundedRect: rect, cornerRadius: radius)
+        context.fill(path, with: .color(Color.black.opacity(0.18)))
+        context.stroke(path, with: .color(Color.white.opacity(opacity)), lineWidth: stroke)
+
+        let topLine = CGRect(x: rect.minX + rect.width * 0.17,
+                             y: rect.minY + rect.height * 0.20,
+                             width: rect.width * 0.66,
+                             height: max(1, rect.height * 0.18))
+        context.fill(Path(roundedRect: topLine, cornerRadius: topLine.height / 2),
+                     with: .color(Color.white.opacity(opacity * 0.35)))
+
+        let bottomLine = CGRect(x: rect.minX + rect.width * 0.17,
+                                y: rect.maxY - rect.height * 0.28,
+                                width: rect.width * 0.56,
+                                height: max(0.75, rect.height * 0.075))
+        context.fill(Path(roundedRect: bottomLine, cornerRadius: bottomLine.height / 2),
+                     with: .color(Color.white.opacity(opacity * 0.55)))
+    }
+}
+
+// MARK: - CameraFocusGlyph - the Camera destination's animated iris-shutter glyph
+//
+// Native SwiftUI translation of origin/main's canonical `iris-shutter-22x38.svg`: six physical blades in a
+// 22x38 crop and the seam-patch repaint that restores the cyclic blade overlap near open. In the bean-handle
+// nav glyph, the dark blade/backplate areas are deliberately translucent so the frosted handle material reads
+// through; only the iris edge detail stays crisp. The host still supplies the same shared taller glyph canvas.
+private struct CameraFocusGlyph: View {
+    var active: Bool = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Horizontal nudge for the iris mechanism centre within the 22 x 38 slot (fraction of
+    /// width). At the rest/open swing pose the aperture opening sits ~1.8 pt right of optical
+    /// centre; shifting left balances left/right margins within the glyph canvas on glass.
+    private static let mechanismCenterOffsetX: CGFloat = -1.8 / 22
+
+    var body: some View {
+        Group {
+            if active && !reduceMotion {
+                TimelineView(.animation) { timeline in
+                    canvas(now: timeline.date.timeIntervalSinceReferenceDate)
+                }
+            } else {
+                canvas(now: 0)
+            }
+        }
+        .drawingGroup()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func canvas(now: Double) -> some View {
+        Canvas { context, size in
+            guard size.width > 0, size.height > 0 else { return }
+
+            let center = CGPoint(x: size.width / 2 + size.width * Self.mechanismCenterOffsetX,
+                                 y: size.height / 2)
+            let scale = 2.6 * size.width / 22
+            let swing = swingAngle(at: now)
+            let seamOpacity = seamPatchOpacity(at: now)
+            let slotRadius = max(2, size.width * (3 / 22))
+            let slot = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: slotRadius)
+
+            context.clip(to: slot)
+
+            let mechanismTransform = CGAffineTransform.identity
+                .translatedBy(x: center.x, y: center.y)
+                .rotated(by: .pi / 6)
+                .scaledBy(x: scale, y: scale)
+
+            for bladeIndex in 0..<6 {
+                drawBlade(in: &context, mechanismTransform: mechanismTransform, bladeIndex: bladeIndex,
+                          swingDegrees: swing, opacity: 1)
+            }
+
+            context.drawLayer { layer in
+                layer.concatenate(mechanismTransform)
+                layer.clip(to: seamPatchPath())
+                drawBlade(in: &layer, mechanismTransform: .identity, bladeIndex: 0,
+                          swingDegrees: swing, opacity: seamOpacity)
+            }
+
+            context.stroke(Path(roundedRect: CGRect(x: 0.25, y: 0.25, width: size.width - 0.5, height: size.height - 0.5),
+                                cornerRadius: max(1, slotRadius - 0.25)),
+                           with: .color(Color(red: 154 / 255, green: 154 / 255, blue: 164 / 255).opacity(0.6)),
+                           lineWidth: max(0.35, size.width * (0.5 / 22)))
+        }
+    }
+
+    private func drawBlade(in context: inout GraphicsContext,
+                           mechanismTransform: CGAffineTransform,
+                           bladeIndex: Int,
+                           swingDegrees: Double,
+                           opacity: Double) {
+        let bladeTransform = mechanismTransform
+            .rotated(by: Double(bladeIndex) * .pi / 3)
+            .translatedBy(x: 9.6, y: 0)
+            .rotated(by: swingDegrees * .pi / 180)
+            .translatedBy(x: -9.6, y: 0)
+        let scale = hypot(bladeTransform.a, bladeTransform.c)
+        let origin = CGPoint.zero.applying(bladeTransform)
+
+        context.fill(bladePath().applying(bladeTransform),
+                     with: .radialGradient(Gradient(stops: [
+                        .init(color: Color.white.opacity(0.03 * opacity), location: 0),
+                        .init(color: Color.white.opacity(0.08 * opacity), location: 0.55),
+                        .init(color: Color(red: 154 / 255, green: 154 / 255, blue: 164 / 255).opacity(0.14 * opacity), location: 1)
+                     ]), center: origin, startRadius: 0, endRadius: 12 * scale))
+
+        let bevel = Color(red: 154 / 255, green: 154 / 255, blue: 164 / 255)
+        let strokeWidth = max(0.25, 0.16 * scale)
+        context.stroke(leadingEdgePath().applying(bladeTransform),
+                       with: .linearGradient(Gradient(stops: [
+                        .init(color: bevel.opacity(0), location: 0),
+                        .init(color: bevel.opacity(0.3 * opacity), location: 0.5),
+                        .init(color: bevel.opacity(0.85 * opacity), location: 0.8),
+                        .init(color: bevel.opacity(0.95 * opacity), location: 1)
+                       ]),
+                       startPoint: CGPoint(x: -2.4, y: -2.42).applying(bladeTransform),
+                       endPoint: CGPoint(x: 2.74, y: 10.24).applying(bladeTransform)),
+                       style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
+
+        context.stroke(cuttingEdgePath().applying(bladeTransform),
+                       with: .linearGradient(Gradient(stops: [
+                        .init(color: bevel.opacity(1 * opacity), location: 0),
+                        .init(color: bevel.opacity(1 * opacity), location: 0.42),
+                        .init(color: bevel.opacity(0.25 * opacity), location: 0.7),
+                        .init(color: bevel.opacity(0), location: 1)
+                       ]),
+                       startPoint: CGPoint(x: 8.38, y: -2.89).applying(bladeTransform),
+                       endPoint: CGPoint(x: -2.4, y: -2.42).applying(bladeTransform)),
+                       style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
+    }
+
+    private func bladePath() -> Path {
+        var path = cuttingEdgePath()
+        path.addQuadCurve(to: CGPoint(x: 2.74, y: 10.24), control: CGPoint(x: -1.87, y: 4.74))
+        path.addArc(center: .zero, radius: 10.6, startAngle: .degrees(75), endAngle: .degrees(-18),
+                    clockwise: true)
+        path.addQuadCurve(to: CGPoint(x: 8.38, y: -2.89), control: CGPoint(x: 9.4, y: -3.6))
+        path.closeSubpath()
+        return path
+    }
+
+    private func cuttingEdgePath() -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: 8.38, y: -2.89))
+        path.addArc(center: CGPoint(x: 2.812, y: -6.788), radius: 6.8,
+                    startAngle: .degrees(35), endAngle: .degrees(140), clockwise: false)
+        return path
+    }
+
+    private func leadingEdgePath() -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: -2.4, y: -2.42))
+        path.addQuadCurve(to: CGPoint(x: 2.74, y: 10.24), control: CGPoint(x: -1.87, y: 4.74))
+        return path
+    }
+
+    private func seamPatchPath() -> Path {
+        var path = Path()
+        path.move(to: .zero)
+        path.addLine(to: CGPoint(x: 12.98, y: -5.25))
+        path.addArc(center: .zero, radius: 14,
+                    startAngle: .degrees(atan2(-5.25, 12.98) * 180 / .pi),
+                    endAngle: .degrees(atan2(9, 10.72) * 180 / .pi),
+                    clockwise: false)
+        path.closeSubpath()
+        return path
+    }
+
+    private func swingAngle(at now: Double) -> Double {
+        let t = positiveRemainder(now, modulo: 3) / 3
+        switch t {
+        case 0..<0.12:
+            return -25.5
+        case 0.12..<0.38:
+            return interpolate(from: -25.5, to: -5.5, phase: (t - 0.12) / 0.26,
+                               c1x: 0.55, c1y: 0, c2x: 0.45, c2y: 1)
+        case 0.38..<0.55:
+            return -5.5
+        case 0.55..<0.85:
+            return interpolate(from: -5.5, to: -25.5, phase: (t - 0.55) / 0.30,
+                               c1x: 0.3, c1y: 0, c2x: 0.25, c2y: 1)
+        default:
+            return -25.5
+        }
+    }
+
+    private func seamPatchOpacity(at now: Double) -> Double {
+        let t = positiveRemainder(now, modulo: 3) / 3
+        switch t {
+        case 0..<0.12:
+            return 1
+        case 0.12..<0.30:
+            return 1 - ((t - 0.12) / 0.18)
+        case 0.30..<0.62:
+            return 0
+        case 0.62..<0.85:
+            return (t - 0.62) / 0.23
+        default:
+            return 1
+        }
+    }
+
+    private func positiveRemainder(_ value: Double, modulo: Double) -> Double {
+        let remainder = value.truncatingRemainder(dividingBy: modulo)
+        return remainder >= 0 ? remainder : remainder + modulo
+    }
+
+    private func interpolate(from start: Double, to end: Double, phase: Double,
+                             c1x: Double, c1y: Double, c2x: Double, c2y: Double) -> Double {
+        start + (end - start) * cubicBezierY(forX: phase, c1x: c1x, c1y: c1y, c2x: c2x, c2y: c2y)
+    }
+
+    private func cubicBezierY(forX x: Double, c1x: Double, c1y: Double, c2x: Double, c2y: Double) -> Double {
+        var lower = 0.0
+        var upper = 1.0
+        var t = x
+        for _ in 0..<8 {
+            let estimate = cubicBezier(t, 0, c1x, c2x, 1)
+            if estimate < x {
+                lower = t
+            } else {
+                upper = t
+            }
+            t = (lower + upper) / 2
+        }
+        return cubicBezier(t, 0, c1y, c2y, 1)
+    }
+
+    private func cubicBezier(_ t: Double, _ p0: Double, _ p1: Double, _ p2: Double, _ p3: Double) -> Double {
+        let u = 1 - t
+        return u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3
     }
 }
 
@@ -1060,15 +1382,15 @@ struct StreamGlyphRig: View {
                     .font(.system(size: 15, weight: .semibold, design: .default))
                     .foregroundStyle(Color.white.opacity(0.7))
 
-                // The glyph at its true nav size (18pt), on the dark ground it reads against in the handle.
+                // The glyph at its true nav size, on the dark ground it reads against in the handle.
                 StreamMatrixGlyph(active: active)
-                    .frame(width: PeanutHandle.glyphPointSize, height: PeanutHandle.glyphPointSize)
+                    .frame(width: PeanutHandle.glyphPointSize, height: PeanutHandle.streamGlyphHeight)
                     .background(Color.black.opacity(0.5))
                     .border(Color.white.opacity(0.15), width: 0.5)
 
                 // A 3× scaled-up copy so the streaming strokes are easy to see in a screenshot.
                 StreamMatrixGlyph(active: active)
-                    .frame(width: 72, height: 72)
+                    .frame(width: 72, height: 144)
                     .background(Color.black.opacity(0.5))
                     .border(Color.white.opacity(0.15), width: 0.5)
 

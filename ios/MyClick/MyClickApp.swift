@@ -290,8 +290,16 @@ struct MyClickApp: App {
                     case .background:
                         Task { await refreshAppIconBadge() }
                     case .active:
-                        // Coming back: recompute so the badge reflects what the user has since resolved.
-                        Task { await refreshAppIconBadge() }
+                        // Coming back: recompute so the badge reflects what the user has since resolved,
+                        // and reconcile member names into any Click admitted while backgrounded (the admin
+                        // distributes the group key at admit, but only this device can seal + write
+                        // `set_member_name` — without this, co-members see "Member <id-stub>" until relaunch).
+                        Task {
+                            await refreshAppIconBadge()
+                            if let accountID = session.accountID {
+                                await ProfileNameModel.reconcileMemberName(accountID: accountID)
+                            }
+                        }
                     default:
                         break
                     }
