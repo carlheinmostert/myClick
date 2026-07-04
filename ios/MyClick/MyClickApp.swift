@@ -7,7 +7,8 @@ import UserNotifications
 //
 // SwiftUI's `App` has no orientation-mask hook, so a thin UIKit AppDelegate is adopted purely to answer iOS's
 // per-frame `supportedInterfaceOrientationsFor` query from the shared `OrientationGate`. It now also owns the
-// small APNs handoff points SwiftUI does not expose: device-token callbacks and notification-tap routing.
+// small APNs handoff points SwiftUI does not expose: device-token callbacks, foreground presentation,
+// and notification-tap routing.
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
@@ -28,6 +29,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication,
                      didFailToRegisterForRemoteNotificationsWithError error: Error) {
         Task { @MainActor in AppNotificationRegistrar.shared.handleRegistrationFailure(error) }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        guard ApprovalDeepLink.parse(userInfo: notification.request.content.userInfo) != nil else {
+            return []
+        }
+        return [.banner, .list, .sound]
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
