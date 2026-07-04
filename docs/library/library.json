@@ -116,6 +116,27 @@
       ]
     },
     {
+      "title": "Design studies",
+      "blurb": "Self-contained design explorations — the asset, the rationale, and the build spec, kept together per study.",
+      "items": [
+        {
+          "file": "docs/design/iris-shutter/iris-shutter-animation.md",
+          "title": "Iris shutter animation",
+          "desc": "Design doc for the 22x38 animated camera iris — frame-native blades over flood light, breathing between a capped opening and a lit pinpoint. Physics model, geometry reference, revision history."
+        },
+        {
+          "file": "docs/design/iris-shutter/iris-shutter-study.html",
+          "title": "Iris shutter — interactive study",
+          "desc": "Live loop with motion, speed, and stage controls, actual-size chips, stop-by-stop filmstrip, and the downloadable SVG source."
+        },
+        {
+          "file": "docs/design/iris-shutter/iris-shutter-swiftui-spec.md",
+          "title": "Iris shutter — SwiftUI spec",
+          "desc": "Build recipe for the native IrisShutterView: blade path table, Canvas assembly, keyframe motion, seam patch, colour tokens, acceptance checks."
+        }
+      ]
+    },
+    {
       "title": "How it works",
       "blurb": "Explainers and diagrams of the on-device pipeline.",
       "items": [

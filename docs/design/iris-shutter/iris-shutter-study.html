@@ -1,0 +1,340 @@
+<title>myClick iris 22x38</title>
+<style>
+  :root{
+    --ground:#101013; --panel:#17171b; --panel-2:#1c1c21; --line:#26262b;
+    --text:#e8e8ec; --muted:#8b8b94; --spec:#c9c9d2; --faint:#55555e;
+  }
+  *{box-sizing:border-box}
+  body{
+    background:var(--ground); color:var(--text);
+    font:15px/1.6 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif;
+    margin:0; padding:0 24px 96px;
+  }
+  .sheet{max-width:940px; margin:0 auto}
+  header{padding:56px 0 40px}
+  .eyebrow{
+    font:600 11px/1 ui-monospace, "SF Mono", Menlo, monospace;
+    letter-spacing:.18em; text-transform:uppercase; color:var(--muted); margin:0 0 14px;
+  }
+  h1{
+    font:200 42px/1.15 -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif;
+    letter-spacing:-.01em; margin:0 0 12px; text-wrap:balance;
+  }
+  .dek{color:var(--muted); max-width:58ch; margin:0}
+  h2{
+    font:500 13px/1 ui-monospace, "SF Mono", Menlo, monospace;
+    letter-spacing:.16em; text-transform:uppercase; color:var(--spec); margin:0 0 20px;
+  }
+  section{margin:56px 0 0}
+  p{max-width:64ch}
+  .stage{
+    background:radial-gradient(120% 90% at 50% 30%, #1b1b20 0%, #121216 55%, #0c0c0f 100%);
+    border:1px solid var(--line); border-radius:14px;
+    display:flex; align-items:center; justify-content:center; padding:44px 24px;
+  }
+  .stage.light{background:radial-gradient(120% 90% at 50% 30%, #f7f7f9 0%, #ececef 60%, #dfdfe4 100%); border-color:#c9c9cf}
+  .stage img{border-radius:6px}
+  .controls{display:flex; flex-wrap:wrap; gap:24px; margin-top:18px}
+  .ctl{display:flex; align-items:center; gap:8px}
+  .ctl-label{
+    font:600 10px/1 ui-monospace, "SF Mono", Menlo, monospace;
+    letter-spacing:.14em; text-transform:uppercase; color:var(--faint); margin-right:2px;
+  }
+  button{
+    background:transparent; color:var(--muted); border:1px solid var(--line);
+    border-radius:999px; padding:5px 13px; font:500 12px/1.4 -apple-system, sans-serif;
+    cursor:pointer;
+  }
+  button:hover{color:var(--text); border-color:var(--faint)}
+  button[aria-pressed="true"]{background:var(--spec); color:#111114; border-color:var(--spec)}
+  button:focus-visible{outline:2px solid var(--spec); outline-offset:2px}
+  .row{display:flex; gap:18px; flex-wrap:wrap; align-items:stretch}
+  .chip{
+    border:1px solid var(--line); border-radius:12px; padding:18px 22px;
+    display:flex; align-items:center; gap:16px; background:var(--panel);
+  }
+  .chip.on-light{background:#f2f2f4; border-color:#d4d4da}
+  .chip small{color:var(--muted); display:block; line-height:1.45}
+  .chip.on-light small{color:#6d6d76}
+  .strip{display:flex; gap:6px; overflow-x:auto; padding:22px 18px 14px; background:var(--panel); border:1px solid var(--line); border-radius:14px}
+  .strip figure{margin:0; text-align:center; flex:0 0 auto}
+  .strip figcaption{
+    font:500 11px/2.4 ui-monospace, "SF Mono", Menlo, monospace;
+    color:var(--muted); font-variant-numeric:tabular-nums;
+  }
+  .lede{color:var(--muted); font-size:14px; margin:20px 0 8px}
+  .physics{display:grid; grid-template-columns:1fr 1fr; gap:14px 40px; margin-top:8px}
+  @media(max-width:760px){.physics{grid-template-columns:1fr}}
+  .fact h3{font:600 14px/1.4 -apple-system, sans-serif; margin:0 0 4px; color:var(--text)}
+  .fact p{color:var(--muted); font-size:14px; margin:0}
+  .num{font-variant-numeric:tabular-nums; color:var(--spec)}
+  .deliver{background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:24px}
+  .path{
+    font:500 13px/1.6 ui-monospace, "SF Mono", Menlo, monospace; color:var(--spec);
+    background:var(--panel-2); border:1px solid var(--line); border-radius:8px;
+    padding:10px 14px; overflow-x:auto; white-space:nowrap;
+  }
+  pre{
+    background:var(--panel-2); border:1px solid var(--line); border-radius:8px;
+    padding:16px; overflow:auto; max-height:340px; margin:16px 0 0;
+    font:12px/1.55 ui-monospace, "SF Mono", Menlo, monospace; color:#b9b9c2;
+    -webkit-user-select:text; user-select:text;
+  }
+  .deliver .actions{display:flex; gap:10px; margin-top:14px}
+  a.btn{
+    display:inline-block; background:var(--spec); color:#111114; border-radius:999px;
+    padding:6px 16px; font:500 12px/1.6 -apple-system, sans-serif; text-decoration:none;
+  }
+  a.btn:focus-visible{outline:2px solid var(--spec); outline-offset:2px}
+  .note{color:var(--muted); font-size:13px; margin-top:14px}
+</style>
+
+<div class="sheet">
+  <header>
+    <p class="eyebrow">myClick &middot; design study &middot; 2026-07-03 &middot; rev 5</p>
+    <h1>A working iris in 22 &times; 38 points</h1>
+    <p class="dek">No barrel &mdash; the rectangle is the viewfinder, cropped over a larger iris with flood light
+    behind it. Six blades slice in from the frame edges and breathe between a bright opening that
+    stops short of the frame and a lit pinpoint &mdash; never fully open, never fully shut. Monochrome by
+    house rule; the signature colour stays open for the brand sprint.</p>
+  </header>
+
+  <section>
+    <div class="stage" id="stage">
+      <img id="hero" width="198" height="342" alt="Animated camera iris filling a tall rectangle, six overlapping blades closing in from the frame edges and reopening">
+    </div>
+    <div class="controls">
+      <div class="ctl"><span class="ctl-label">Motion</span>
+        <button data-set="motion" data-val="loop">Loop</button>
+        <button data-set="motion" data-val="open">Hold open</button>
+        <button data-set="motion" data-val="closed">Hold pinpoint</button>
+      </div>
+      <div class="ctl"><span class="ctl-label">Speed</span>
+        <button data-set="dur" data-val="3s">Demo 3s</button>
+        <button data-set="dur" data-val="1.2s">UI 1.2s</button>
+        <button data-set="dur" data-val="8s">Slow 8s</button>
+      </div>
+      <div class="ctl"><span class="ctl-label">Stage</span>
+        <button data-set="stage" data-val="dark">Dark</button>
+        <button data-set="stage" data-val="light">Light</button>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Actual size</h2>
+    <div class="row">
+      <div class="chip"><img class="act" width="22" height="38" alt="Iris at actual size on dark">
+        <small>22 &times; 38 pt on dark chrome.<br>Flood light behind; a lit pinpoint at full stop-down.</small></div>
+      <div class="chip on-light"><img class="act" width="22" height="38" alt="Iris at actual size on light">
+        <small>Same file on light chrome.<br>The frame carries its own contrast.</small></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>The mechanism</h2>
+    <div class="strip" id="strip"></div>
+    <p class="lede">The window is a crop, not a housing: the mechanism is drawn
+    <span class="num">2.6&times;</span> larger than the frame and turned <span class="num">30&deg;</span>,
+    which puts all six pivot pins outside the visible rectangle &mdash; so every blade enters from an
+    edge. The swing is capped at both ends: even at its widest, the aperture&apos;s farthest reach is
+    <span class="num">9.85</span> pt against the frame&apos;s <span class="num">11</span> pt half-width,
+    so the opening never touches the frame &mdash; the blades keep every edge, always.</p>
+    <div class="physics">
+      <div class="fact"><h3>Fixed pins, one motion</h3>
+        <p>Each blade rides a pivot pin just beyond the frame, one pin every
+        <span class="num">60&deg;</span>. The only motion in the whole mechanism is each blade swinging
+        <span class="num">20&deg;</span> about its own pin &mdash; the single degree of freedom a real
+        actuation ring drives.</p></div>
+      <div class="fact"><h3>Edges that stop at a pinpoint</h3>
+        <p>Every cutting edge is a circular arc. Wide open, the six arcs share one centre and form a
+        perfectly round aperture. As the blades swing, each arc advances on the middle. The swing runs
+        <span class="num">19.5&deg;</span> to <span class="num">39.5&deg;</span>: short of the
+        <span class="num">41.5&deg;</span> where closure would land, so the iris never fully shuts
+        &mdash; it breathes down to a <span class="num">1.6</span> pt pinpoint &mdash; and short of the
+        wide-open pose, so the flood-lit opening stays inside the frame.</p></div>
+      <div class="fact"><h3>Blades sized past the corners</h3>
+        <p>Each blade is drawn in its closed pose, where six of them must tile beyond the frame's far
+        corners (half-diagonal <span class="num">21.95</span> against a covered radius of
+        <span class="num">27.6</span>). Opening rotates them back out; whatever swings past the edges
+        simply leaves the crop.</p></div>
+      <div class="fact"><h3>Overlap that melts at the pin</h3>
+        <p>Blades stack root over tip, each tip sliding under its neighbour, with the bevel highlight
+        fading as it goes. The blade fill is one radial gradient about the mechanism's axis, so the
+        overlap seams are visible while the blades move &mdash; and all but
+        vanish at the pinpoint. Every visible blade boundary is drawn in the same white bevel
+        &mdash; cutting edge, overlap seam, and a hairline where the blades meet the frame &mdash; so
+        the blades stay defined against whatever sits behind the icon.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Deliverable</h2>
+    <div class="deliver">
+      <p style="margin:0 0 12px">One self-contained SVG, no scripts &mdash; the motion is native SMIL,
+      so it plays anywhere an SVG renders (Safari, WebKit views, browsers, this page). Lives in the repo at:</p>
+      <div class="path">docs/design/iris-shutter/iris-shutter-22x38.svg</div>
+      <div class="actions">
+        <a class="btn" id="dl" download="iris-shutter-22x38.svg">Download SVG</a>
+        <button id="copy">Copy source</button>
+      </div>
+      <pre id="srcview"></pre>
+      <p class="note">For the app itself this is the design spec: SwiftUI would re-implement it as one
+      blade <code>Shape</code> instanced six times with a rotation about its pin &mdash; the same
+      numbers carry over directly.</p>
+    </div>
+  </section>
+</div>
+
+<script type="text/plain" id="svgsrc"><svg xmlns="http://www.w3.org/2000/svg" width="22" height="38" viewBox="0 0 22 38">
+  <!--
+    myClick camera-iris animation, 22x38 pt. Frame-native cut: the rectangle is
+    a viewfinder cropped over a larger iris - there is no barrel in view, and
+    behind the blades is flood light, so whatever the blades leave open glows.
+    Physical model: six scimitar blades on fixed pivot pins (r=9.6 in mechanism
+    units, one per 60 degrees). The mechanism is scaled 2.6x and turned 30 so
+    every pivot pin lies outside the frame; blades enter from the edges. Each
+    blade swings about its own pin - the single degree of freedom a real
+    actuation ring drives. Cutting edges are circular arcs (r=6.8). The swing
+    runs 19.5..39.5 degrees: at 19.5 the aperture is a rounded hexagon whose
+    farthest reach (9.85 pt) stays inside the 11 pt half-width, so the opening
+    never touches the frame; geometric closure would land at 41.5, and stopping
+    at 39.5 leaves a ~1.6 pt lit pinpoint - the iris never fully shuts.
+    Closed-pose blades tile past the frame's far corners (half-diagonal 21.95
+    < 10.6 x 2.6). Stacking is root-over-tip; each edge highlight fades toward
+    its tip as it slides under the neighbouring blade, and the blade fill is
+    one radial gradient about the mechanism axis, so overlap seams show while
+    the blades move and all but vanish at the pinpoint. Every visible blade
+    boundary is drawn in the same white bevel - cutting edge, overlap seam
+    (weighted toward the frame), and a hairline where blades meet the frame -
+    so the blades stay defined against any surrounding content.
+  -->
+  <defs>
+    <radialGradient id="mcIrisGrad" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="12">
+      <stop offset="0" stop-color="#1d1d23"/><stop offset="0.5" stop-color="#26262c"/><stop offset="1" stop-color="#3b3b43"/>
+    </radialGradient>
+    <radialGradient id="mcIrisThroat" gradientUnits="userSpaceOnUse" cx="11" cy="19" r="12">
+      <stop offset="0" stop-color="#ffffff"/><stop offset="0.55" stop-color="#f0f0f5"/><stop offset="1" stop-color="#cfcfd8"/>
+    </radialGradient>
+    <linearGradient id="mcIrisEdge" gradientUnits="userSpaceOnUse" x1="8.38" y1="-2.89" x2="-2.4" y2="-2.42">
+      <stop offset="0" stop-color="#9a9aa4" stop-opacity="1"/>
+      <stop offset="0.42" stop-color="#9a9aa4" stop-opacity="1"/>
+      <stop offset="0.7" stop-color="#9a9aa4" stop-opacity="0.25"/>
+      <stop offset="1" stop-color="#9a9aa4" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="mcIrisLead" gradientUnits="userSpaceOnUse" x1="-2.4" y1="-2.42" x2="2.74" y2="10.24">
+      <stop offset="0" stop-color="#9a9aa4" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#9a9aa4" stop-opacity="0.3"/>
+      <stop offset="0.8" stop-color="#9a9aa4" stop-opacity="0.85"/>
+      <stop offset="1" stop-color="#9a9aa4" stop-opacity="0.95"/>
+    </linearGradient>
+    <clipPath id="mcIrisSeam"><path d="M0 0 L12.98 -5.25 A14 14 0 0 1 10.72 9 Z"/></clipPath>
+    <g id="mcIrisBlade">
+      <path d="M8.38 -2.89 A6.8 6.8 0 0 1 -2.4 -2.42 Q-1.87 4.74 2.74 10.24 A10.6 10.6 0 0 0 10.08 -3.28 Q9.4 -3.6 8.38 -2.89 Z" fill="url(#mcIrisGrad)"/>
+      <path d="M-2.4 -2.42 Q-1.87 4.74 2.74 10.24" fill="none" stroke="url(#mcIrisLead)" stroke-width="0.16" stroke-linecap="round"/>
+      <path d="M8.38 -2.89 A6.8 6.8 0 0 1 -2.4 -2.42" fill="none" stroke="url(#mcIrisEdge)" stroke-width="0.16" stroke-linecap="round"/>
+    </g>
+  </defs>
+  <rect width="22" height="38" fill="url(#mcIrisThroat)"/>
+  <g transform="translate(11 19) rotate(30) scale(2.6)">
+    <g transform="rotate(0)"><g><use href="#mcIrisBlade"/><animateTransform attributeName="transform" type="rotate" values="-25.5 9.6 0;-25.5 9.6 0;-5.5 9.6 0;-5.5 9.6 0;-25.5 9.6 0;-25.5 9.6 0" keyTimes="0;0.12;0.38;0.55;0.85;1" calcMode="spline" keySplines="0 0 1 1;0.55 0 0.45 1;0 0 1 1;0.3 0 0.25 1;0 0 1 1" dur="3s" repeatCount="indefinite"/></g></g>
+    <g transform="rotate(60)"><g><use href="#mcIrisBlade"/><animateTransform attributeName="transform" type="rotate" values="-25.5 9.6 0;-25.5 9.6 0;-5.5 9.6 0;-5.5 9.6 0;-25.5 9.6 0;-25.5 9.6 0" keyTimes="0;0.12;0.38;0.55;0.85;1" calcMode="spline" keySplines="0 0 1 1;0.55 0 0.45 1;0 0 1 1;0.3 0 0.25 1;0 0 1 1" dur="3s" repeatCount="indefinite"/></g></g>
+    <g transform="rotate(120)"><g><use href="#mcIrisBlade"/><animateTransform attributeName="transform" type="rotate" values="-25.5 9.6 0;-25.5 9.6 0;-5.5 9.6 0;-5.5 9.6 0;-25.5 9.6 0;-25.5 9.6 0" keyTimes="0;0.12;0.38;0.55;0.85;1" calcMode="spline" keySplines="0 0 1 1;0.55 0 0.45 1;0 0 1 1;0.3 0 0.25 1;0 0 1 1" dur="3s" repeatCount="indefinite"/></g></g>
+    <g transform="rotate(180)"><g><use href="#mcIrisBlade"/><animateTransform attributeName="transform" type="rotate" values="-25.5 9.6 0;-25.5 9.6 0;-5.5 9.6 0;-5.5 9.6 0;-25.5 9.6 0;-25.5 9.6 0" keyTimes="0;0.12;0.38;0.55;0.85;1" calcMode="spline" keySplines="0 0 1 1;0.55 0 0.45 1;0 0 1 1;0.3 0 0.25 1;0 0 1 1" dur="3s" repeatCount="indefinite"/></g></g>
+    <g transform="rotate(240)"><g><use href="#mcIrisBlade"/><animateTransform attributeName="transform" type="rotate" values="-25.5 9.6 0;-25.5 9.6 0;-5.5 9.6 0;-5.5 9.6 0;-25.5 9.6 0;-25.5 9.6 0" keyTimes="0;0.12;0.38;0.55;0.85;1" calcMode="spline" keySplines="0 0 1 1;0.55 0 0.45 1;0 0 1 1;0.3 0 0.25 1;0 0 1 1" dur="3s" repeatCount="indefinite"/></g></g>
+    <g transform="rotate(300)"><g><use href="#mcIrisBlade"/><animateTransform attributeName="transform" type="rotate" values="-25.5 9.6 0;-25.5 9.6 0;-5.5 9.6 0;-5.5 9.6 0;-25.5 9.6 0;-25.5 9.6 0" keyTimes="0;0.12;0.38;0.55;0.85;1" calcMode="spline" keySplines="0 0 1 1;0.55 0 0.45 1;0 0 1 1;0.3 0 0.25 1;0 0 1 1" dur="3s" repeatCount="indefinite"/></g></g>
+    <g clip-path="url(#mcIrisSeam)"><g><use href="#mcIrisBlade"/><animateTransform attributeName="transform" type="rotate" values="-25.5 9.6 0;-25.5 9.6 0;-5.5 9.6 0;-5.5 9.6 0;-25.5 9.6 0;-25.5 9.6 0" keyTimes="0;0.12;0.38;0.55;0.85;1" calcMode="spline" keySplines="0 0 1 1;0.55 0 0.45 1;0 0 1 1;0.3 0 0.25 1;0 0 1 1" dur="3s" repeatCount="indefinite"/><animate attributeName="opacity" values="1;1;0;0;1;1" keyTimes="0;0.12;0.3;0.62;0.85;1" dur="3s" repeatCount="indefinite"/></g></g>
+  </g>
+  <rect x="0.25" y="0.25" width="21.5" height="37.5" fill="none" stroke="#9a9aa4" stroke-width="0.5" stroke-opacity="0.6"/>
+</svg>
+</script>
+
+<script>
+(function(){
+  'use strict';
+
+  function iris(o){
+    var p = o.prefix, rot = o.rot, dur = o.dur || '3s';
+    var anim = rot == null
+      ? '<animateTransform attributeName="transform" type="rotate" values="-25.5 9.6 0;-25.5 9.6 0;-5.5 9.6 0;-5.5 9.6 0;-25.5 9.6 0;-25.5 9.6 0" keyTimes="0;0.12;0.38;0.55;0.85;1" calcMode="spline" keySplines="0 0 1 1;0.55 0 0.45 1;0 0 1 1;0.3 0 0.25 1;0 0 1 1" dur="'+dur+'" repeatCount="indefinite"/>'
+      : '';
+    var st = rot == null ? '' : ' transform="rotate('+(rot-45)+' 9.6 0)"';
+    var blades = '';
+    for (var k=0; k<6; k++){
+      blades += '<g transform="rotate('+(k*60)+')"><g'+st+'><use href="#'+p+'-blade"/>'+anim+'</g></g>';
+    }
+    var seamFade = rot == null
+      ? '<animate attributeName="opacity" values="1;1;0;0;1;1" keyTimes="0;0.12;0.3;0.62;0.85;1" dur="'+dur+'" repeatCount="indefinite"/>'
+      : '';
+    if (rot == null || rot < 26){
+      blades += '<g clip-path="url(#'+p+'-seam)"><g'+st+'><use href="#'+p+'-blade"/>'+anim+seamFade+'</g></g>';
+    }
+    return '<svg xmlns="http://www.w3.org/2000/svg" width="22" height="38" viewBox="0 0 22 38">'
+      + '<defs>'
+      + '<radialGradient id="'+p+'-grad" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="12"><stop offset="0" stop-color="#1d1d23"/><stop offset="0.5" stop-color="#26262c"/><stop offset="1" stop-color="#3b3b43"/></radialGradient>'
+      + '<radialGradient id="'+p+'-throat" gradientUnits="userSpaceOnUse" cx="11" cy="19" r="12"><stop offset="0" stop-color="#ffffff"/><stop offset="0.55" stop-color="#f0f0f5"/><stop offset="1" stop-color="#cfcfd8"/></radialGradient>'
+      + '<linearGradient id="'+p+'-edgehl" gradientUnits="userSpaceOnUse" x1="8.38" y1="-2.89" x2="-2.4" y2="-2.42">'
+      + '<stop offset="0" stop-color="#9a9aa4" stop-opacity="1"/><stop offset="0.42" stop-color="#9a9aa4" stop-opacity="1"/><stop offset="0.7" stop-color="#9a9aa4" stop-opacity="0.25"/><stop offset="1" stop-color="#9a9aa4" stop-opacity="0"/></linearGradient>'
+      + '<linearGradient id="'+p+'-lead" gradientUnits="userSpaceOnUse" x1="-2.4" y1="-2.42" x2="2.74" y2="10.24">'
+      + '<stop offset="0" stop-color="#9a9aa4" stop-opacity="0"/><stop offset="0.5" stop-color="#9a9aa4" stop-opacity="0.3"/><stop offset="0.8" stop-color="#9a9aa4" stop-opacity="0.85"/><stop offset="1" stop-color="#9a9aa4" stop-opacity="0.95"/></linearGradient>'
+      + '<clipPath id="'+p+'-seam"><path d="M0 0 L12.98 -5.25 A14 14 0 0 1 10.72 9 Z"/></clipPath>'
+      + '<g id="'+p+'-blade">'
+      + '<path d="M8.38 -2.89 A6.8 6.8 0 0 1 -2.4 -2.42 Q-1.87 4.74 2.74 10.24 A10.6 10.6 0 0 0 10.08 -3.28 Q9.4 -3.6 8.38 -2.89 Z" fill="url(#'+p+'-grad)"/>'
+      + '<path d="M-2.4 -2.42 Q-1.87 4.74 2.74 10.24" fill="none" stroke="url(#'+p+'-lead)" stroke-width="0.16" stroke-linecap="round"/>'
+      + '<path d="M8.38 -2.89 A6.8 6.8 0 0 1 -2.4 -2.42" fill="none" stroke="url(#'+p+'-edgehl)" stroke-width="0.16" stroke-linecap="round"/>'
+      + '</g></defs>'
+      + '<rect width="22" height="38" fill="url(#'+p+'-throat)"/>'
+      + '<g transform="translate(11 19) rotate(30) scale(2.6)">'+blades+'</g>'
+      + '<rect x="0.25" y="0.25" width="21.5" height="37.5" fill="none" stroke="#9a9aa4" stroke-width="0.5" stroke-opacity="0.6"/>'
+      + '</svg>';
+  }
+  function uri(svg){ return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg); }
+
+  var reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var state = { motion: reduced ? 'open' : 'loop', dur: '3s', stage: 'dark' };
+
+  var hero = document.getElementById('hero');
+  var stage = document.getElementById('stage');
+
+  function render(){
+    var rot = state.motion === 'loop' ? null : (state.motion === 'open' ? 19.5 : 39.5);
+    hero.src = uri(iris({prefix:'h', rot:rot, dur:state.dur}));
+    stage.className = 'stage' + (state.stage === 'light' ? ' light' : '');
+    document.querySelectorAll('button[data-set]').forEach(function(b){
+      b.setAttribute('aria-pressed', String(state[b.dataset.set] === b.dataset.val));
+    });
+  }
+  document.querySelectorAll('button[data-set]').forEach(function(b){
+    b.addEventListener('click', function(){ state[b.dataset.set] = b.dataset.val; render(); });
+  });
+  render();
+
+  document.querySelectorAll('img.act').forEach(function(im){
+    im.src = uri(iris({prefix:'x', dur:'3s'}));
+  });
+
+  var strip = document.getElementById('strip');
+  var frames = [19.5, 23.5, 27.5, 31.5, 35.5, 39.5];
+  strip.innerHTML = frames.map(function(r, i){
+    return '<figure><img width="110" height="190" alt="Iris at '+r+' degrees of blade swing" src="'
+      + uri(iris({prefix:'f'+i, rot:r})) + '"><figcaption>'
+      + (r === 19.5 ? 'open \u00b7 19.5\u00b0' : (r === 39.5 ? 'pin \u00b7 39.5\u00b0' : r + '\u00b0')) + '</figcaption></figure>';
+  }).join('');
+
+  var src = document.getElementById('svgsrc').textContent.trim() + '\n';
+  document.getElementById('srcview').textContent = src;
+  document.getElementById('dl').href = uri(src);
+  var copyBtn = document.getElementById('copy');
+  copyBtn.addEventListener('click', function(){
+    function done(ok){ copyBtn.textContent = ok ? 'Copied' : 'Select the box below and copy'; setTimeout(function(){ copyBtn.textContent = 'Copy source'; }, 2200); }
+    if (navigator.clipboard && navigator.clipboard.writeText){
+      navigator.clipboard.writeText(src).then(function(){ done(true); }, function(){ selectSrc(); done(false); });
+    } else { selectSrc(); done(false); }
+  });
+  function selectSrc(){
+    var range = document.createRange();
+    range.selectNodeContents(document.getElementById('srcview'));
+    var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(range);
+  }
+})();
+</script>
