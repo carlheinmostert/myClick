@@ -1,0 +1,146 @@
+# App Notifications Foundation Handover
+
+## Table of Contents
+
+- [Context](#context)
+- [What was built](#what-was-built)
+- [Staging setup](#staging-setup)
+- [Device test results](#device-test-results)
+- [Files and commits](#files-and-commits)
+- [Wave board status](#wave-board-status)
+- [Open next](#open-next)
+- [Skills for next session](#skills-for-next-session)
+
+## Context
+
+- **Worktree:** `/Users/chm/dev/wt_appnotifications`
+- **Branch:** `feat/app-notifications-foundation` (points at `b2919cea`, same as `origin/integ/light-table-wave-july`)
+- **Integration:** approval + outcome APNs foundation **merged and landed** on `integ/light-table-wave-july` at **`b2919cea`** (fast-forward from `fix/default-profile-name-from-email`)
+- **Device build:** **1200** (`b2919cea`) — Carl signed off 2026-07-04
+- **Issue:** [#609](https://github.com/carlheinmostert/myClick/issues/609) closed (default profile name from email rode the same merge)
+- **Docs:** wave board row H updated on `docs/git-pr-integration-workflow` (commit `a6385d25`); APNs specs live on that docs branch — see references below
+
+This handover covers the **approval-required + request-outcome APNs lane only**. Stream/live-photo rich pushes (Notification Service Extension, group-key cache, ADR-0030 bridge) are **not** built yet — that is the next slice on the same feature branch.
+
+## What was built
+
+**iOS (approval lane)**
+
+- APNs permission + device-token registration after authenticated session (`AppNotificationRegistrar`)
+- Token upsert via enumerated `upsert_push_token` RPC (no direct table access)
+- `AppDelegate` + `UNUserNotificationCenterDelegate`: foreground banners for approval pushes (`willPresent`), tap routing via `ApprovalDeepLink`
+- Deep-link destinations for admin approval screens and requester outcome screens
+- APNs entitlement configured on app target
+
+**Server / edge**
+
+- Migration **0062** — `push_tokens` table + `upsert_push_token` RPC
+- Migration **0063** — approval notification delivery queue + `claim_approval_notification_deliveries` service RPC + Edge Function `send-approval-notifications`
+- Migration **0064** — request-outcome notification enqueue on approve/reject paths
+- Shared APNs sender (`supabase/functions/_shared/app-notifications.ts`) — content-free payloads, sandbox/prod routing from secrets
+- pgTAP tests for 0062–0064
+
+**Explicitly not in this slice**
+
+- Stream photo publish → rich APNs poke → Notification Service Extension assembly (wave board **H5**, ADR-0029/0030)
+- Live Activity / in-app live arrival tiles
+
+## Staging setup
+
+| Item | Value |
+| --- | --- |
+| Supabase project | `gjwsgizrruxhviuffhqj` (staging branch) |
+| Migrations applied | `0062_push_tokens_foundation`, `0063_approval_notification_delivery`, `0064_request_outcome_notifications` |
+| Edge Function | `send-approval-notifications` — deployed |
+| Cron | `send-approval-notifications-every-minute` (claims queue + invokes Edge Function) |
+| Edge secrets | `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_PRIVATE_KEY_P8` (`.p8` PEM; `\n` escapes accepted) |
+| iOS bundle (dev) | `camera.myclick.ios.dev` — sandbox APNs environment |
+
+Redeploy edge function after shared-module changes:
+
+```bash
+cd supabase && supabase functions deploy send-approval-notifications --project-ref gjwsgizrruxhviuffhqj
+```
+
+## Device test results
+
+All **approval-lane** checks **Pass** on build **1200** (`b2919cea`), 2026-07-04:
+
+| Check | Result |
+| --- | --- |
+| Admin receives approval-required push | Pass |
+| Requester receives outcome push after admin approve/reject | Pass |
+| Foreground banner visible while app open (`willPresent`) | Pass |
+| Tap deep links open correct in-app screen (no notification actions) | Pass |
+| Default profile name from email prefix (#609) | Pass |
+
+Wave board row **H**: **H1–H4, H6–H8 Pass**; **H5 Pending** (Stream path).
+
+## Files and commits
+
+**Specs (docs branch `docs/git-pr-integration-workflow`, not in this worktree):**
+
+- `docs/myclick-live-notifications.md` — live notifications + approval lane amendment
+- `docs/adr/0029-live-photo-notifications-stream.md` — APNs foundation ADR (Stream + approval)
+- `docs/adr/0030-notification-crypto-bridge-cached-group-key.md` — NSE group-key cache (next slice)
+- `docs/engineering/integration-wave-board.json` — row **H**
+
+**Implementation commits on integ (`b2919cea` tip):**
+
+| SHA | Summary |
+| --- | --- |
+| `48de36cb` | App notification approval foundation (iOS registrar, deep links, 0062) |
+| `5d94ef38` | Approval notification APNs delivery path |
+| `b862e633` | Harden approval notification dispatcher |
+| `7820a83e` | Configure APNs entitlement |
+| `33bc9dd4` | Request-outcome APNs for approve/reject |
+| `b2919cea` | Foreground approval banners (`willPresent`) |
+| `ab124368` | Default profile name from email (#609) |
+
+**Key paths in this worktree:**
+
+- `ios/MyClick/Notifications/` — registrar, deep links, destination views
+- `ios/MyClick/MyClickApp.swift` — `AppDelegate` APNs hooks
+- `ios/MyClick/Backend/ApiClient.swift` — `upsert_push_token`
+- `supabase/migrations/0062_*.sql` … `0064_*.sql`
+- `supabase/functions/send-approval-notifications/`
+- `supabase/functions/_shared/app-notifications.ts`
+
+## Wave board status
+
+Row **H** (`feat/app-notifications-foundation`) on wave board:
+
+- **intoInteg:** Merged @ `b2919cea`
+- **onDeviceBuild:** On phone (build 1200)
+- **H1–H4, H6–H8:** Pass
+- **H5:** Pending — Stream/live photo NSE path
+
+Docs commit: `a6385d25` on `docs/git-pr-integration-workflow`.
+
+## Open next
+
+**Continue on `feat/app-notifications-foundation` in `/Users/chm/dev/wt_appnotifications`.**
+
+The approval foundation is merged to integ; the feature branch now tracks integ tip so the next session can branch work from the same SHA without re-merging.
+
+**Next slice — Stream/live photo notifications (H5):**
+
+1. Rich APNs poke on Stream publish (content-free server poke; encrypted material in payload envelope per ADR-0029)
+2. Notification Service Extension on-device assembly
+3. ADR-0030 notification group-key cache (App Group + device-local notification keypair)
+4. Generic fallback when cache unreadable
+5. Device retest H5; then consider row H fully complete
+
+Do **not** reopen approval-lane work unless device regression appears.
+
+## Skills for next session
+
+| Skill | When |
+| --- | --- |
+| `wave-board` | Update row H when H5 passes or device feedback arrives |
+| `homefit-ship-to-phone` / `homefit-install-device` | Device install only after Carl approves per-session |
+| `manage-issues-intake` | Park scope expansions (e.g. drill-down badge spec) without derailing Stream slice |
+| `verification-before-completion` | Before marking H5 pass — end-to-end Stream publish on two devices |
+| Protocol-spec-first | Update ADR-0029/0030 + `PROTOCOL.md` before NSE/cache implementation |
+
+**Convention:** Handovers live under `docs/handovers/` and are **not** added to `docs/library/library.json`.
