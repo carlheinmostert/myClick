@@ -169,7 +169,7 @@
 <script type="application/json" id="wave-board-embedded">
 {
   "meta": {
-    "updatedAt": "2026-07-04",
+    "updatedAt": "2026-07-02",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -181,8 +181,8 @@
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1173",
-        "integTip": "f83ef567",
+        "number": "1175",
+        "integTip": "0fe294c8",
         "installedAt": "2026-07-02"
       },
       "tier2PR": null,
@@ -321,8 +321,8 @@
             {
               "id": "C14",
               "text": "Member roster (admin): revoke Admin and Photographer via pill X, Remove from Click; confirmation sheet for each; no revoke/remove on own row",
-              "status": "Pending",
-              "notes": "Mockup: docs/mockups/click-hub-member-revoke.html"
+              "status": "Fail",
+              "notes": "Build 1220: revoke Photographer failed (staging revoke_capture referenced capture_request_state before migration 0058 landed). Fixed: 0065 migration renumbered + column bootstrap; staging SQL applied; build 1221 @ 89c4769c on phone — retest revoke Photographer."
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -387,15 +387,8 @@
           "label": "E",
           "featureBranch": "feat/stream-spine-interactions",
           "pr": 577,
-          "prs": [
-            577,
-            582,
-            583,
-            584,
-            585
-          ],
           "intoInteg": "In progress",
-          "notes": "Stream tab left timeline spine — thin/wide modes, edge tap expand, scroll reveal, tap-to-jump, handle drag (regression fix). Split from row D 2026-07-02.",
+          "notes": "Stream tab left timeline spine — thin/wide modes, edge tap expand, scroll reveal, tap-to-jump, handle drag (regression fix). Split from row D 2026-07-02. Build 1189: pinch-to-zoom regression on CV grid (pill overlay starved UIKit pinch; fix routes zoom via outer MagnificationGesture).",
           "tests": [
             {
               "id": "E1",
@@ -406,8 +399,8 @@
             {
               "id": "E2",
               "text": "Thin default; left-edge tap expands to wide mode; beans hidden while expanded",
-              "status": "Pending",
-              "notes": "Build 1173 after PR #585 merge — retest"
+              "status": "Fail",
+              "notes": "Build 1184: #590 epoch ids still insufficient (HUD hidden=1, click+ViewTime capsules still painted). Fix #591: reactive model.streamBeansHidden in grid cell + reloadData on flip. Pending device retest."
             },
             {
               "id": "E3",
@@ -448,45 +441,20 @@
             {
               "id": "E9",
               "text": "Floating toolbar show-hidden toggle — hidden photos reappear dimmed; unhide from grid",
-              "status": "Pending",
-              "notes": "Build 1173 after PR #585 merge — retest"
+              "status": "Blocked",
+              "notes": "Build 1175: blocked on peek/Focus toolbar visibility (same bean-hide family as E2/E10). Unblock after #588 retest."
             },
             {
               "id": "E10",
               "text": "Spine + handles OFF in peek, Focus, and 1-up feed floor; ON in multi-photo grid only",
-              "status": "Pending",
-              "notes": "Build 1173 after PR #585 merge — retest"
+              "status": "Fail",
+              "notes": "Build 1177: same deferred-assign root cause as E2 (#588). Spine/handle OK; beans hide fix pending device retest."
             }
           ],
-          "onDeviceBuild": "Not merged"
-        },
-        {
-          "label": "I",
-          "featureBranch": "feat/General",
-          "pr": null,
-          "intoInteg": "In progress",
-          "notes": "Cross-wave polish worktree: peanut-handle destination glyph animations (Stream matrix waterfall, Light Table photo shuffle, Camera focus pulse) + refreshed Dev/Release app icons via generate-app-icon script.",
-          "tests": [
-            {
-              "id": "I1",
-              "text": "Peanut handles — animated destination glyphs visible when handle is active on each surface",
-              "status": "Pass",
-              "notes": "Carl sign-off 2026-07-04"
-            },
-            {
-              "id": "I2",
-              "text": "Peanut handles — glyphs inactive/hidden when handle off-screen or streamBeansHidden suppresses handles",
-              "status": "Pass",
-              "notes": "Carl sign-off 2026-07-04"
-            },
-            {
-              "id": "I3",
-              "text": "App icon (Dev + Release) — correct mark on home screen and in Settings",
-              "status": "Pass",
-              "notes": "Carl sign-off 2026-07-04"
-            }
-          ],
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "Not merged",
+          "prs": [
+            577
+          ]
         },
         {
           "label": "S",
@@ -527,17 +495,6 @@
     function prLink(n) {
       if (!n) return '—';
       return `<a href="https://github.com/carlheinmostert/myClick/pull/${n}">#${n}</a>`;
-    }
-
-    function rowPrs(r) {
-      if (Array.isArray(r.prs) && r.prs.length) return r.prs;
-      if (r.pr) return [r.pr];
-      return [];
-    }
-
-    function prLinksList(nums) {
-      if (!nums || !nums.length) return '—';
-      return nums.map(n => prLink(n)).join(', ');
     }
 
     function normalizeDeviceBuild(raw) {
@@ -631,12 +588,9 @@
       return 'Pending';
     }
 
-    function renderTests(tests, testById, prNums) {
+    function renderTests(tests, testById) {
       if (!tests || !tests.length) return '—';
       const byId = testById || {};
-      const prHeader = prNums && prNums.length
-        ? `<li class="muted"><em>PRs:</em> ${prLinksList(prNums)}</li>`
-        : '';
       const items = tests.map(t => {
         const id = t.id ? `<strong>${esc(t.id)}</strong> — ` : '';
         const note = t.notes ? ` <span class="muted">(${esc(t.notes)})</span>` : '';
@@ -646,7 +600,7 @@
         const st = effectiveTestStatus(t, byId);
         return `<li>${id}${esc(t.text)}${note}${linked} · <span class="status-${esc(st)}">${esc(st)}</span></li>`;
       }).join('');
-      return `<ul class="test-list">${prHeader}${items}</ul>`;
+      return `<ul class="test-list">${items}</ul>`;
     }
 
     function normalizeRow(r) {
@@ -696,10 +650,10 @@
         return `<tr>
           <td>${esc(r.label)}</td>
           <td>${fb}</td>
-          <td>${prLinksList(rowPrs(r))}</td>
+          <td>${prLink(r.pr)}</td>
           <td>${intoInteg}</td>
           <td>${deviceStatusCell(r.onDeviceBuild)}</td>
-          <td>${renderTests(r.tests, testById, rowPrs(r))}</td>
+          <td>${renderTests(r.tests, testById)}</td>
           <td class="status-${esc(st)}">${esc(st)}</td>
           <td>${esc(r.notes)}</td>
         </tr>`;
@@ -713,7 +667,7 @@
           <tr>
             <th>Label</th>
             <th>Feature branch</th>
-            <th>PRs</th>
+            <th>Tier-1 PR</th>
             <th>Into integ</th>
             <th>On your phone?</th>
             <th>Test</th>
