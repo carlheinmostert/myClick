@@ -1,13 +1,33 @@
--- 0062_revoke_capture.sql
+-- 0065_revoke_capture.sql
 --
 -- ADMIN REVOKE OF THE PHOTOGRAPHER ROLE (can_capture).
 -- Complements migration 0058 / ADR-0025: approve_capture grants the role on an outstanding request;
 -- revoke_capture is the named admin act that removes an existing grant. Distinct from
 -- decline_capture (turns down a *request*, never touches an existing grant).
 --
+-- Depends on migration 0058 for capture_request_state. Belt below: staging received an early
+-- manual apply of revoke_capture before 0058 landed — ensure the column exists so the UPDATE
+-- cannot fail with "column does not exist".
+--
 -- Conventions (data-model.md §7.1): SECURITY DEFINER, pinned empty search_path, schema-qualified,
 -- EXECUTE granted to authenticated only (revoked from public + anon). Idempotent, state-stamped;
 -- failures fail loud. Additive + idempotent: create or replace only.
+
+alter table public.membership
+    add column if not exists capture_request_state text not null default 'none';
+
+do $$
+begin
+    if not exists (
+        select 1 from pg_constraint
+        where conname = 'membership_capture_request_state_check'
+          and conrelid = 'public.membership'::regclass
+    ) then
+        alter table public.membership
+            add constraint membership_capture_request_state_check
+            check (capture_request_state in ('none', 'requested', 'approved', 'declined'));
+    end if;
+end$$;
 
 -- ===========================================================================
 -- revoke_capture(click_id, account_id) — an ADMIN removes the photographer role. [is_admin]
