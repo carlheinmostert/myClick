@@ -287,6 +287,9 @@ final class AuthSessionModel: ObservableObject {
         provisioning = .provisioning
         do {
             _ = try await provisioner.ensureProvisioned(accountID: accountID, authRef: authRef)
+            // Issue #609: seed a stored display name from the email local-part when unset, so member-name
+            // reconcile has a real name to fan out (the inline "You" default was never persisted).
+            await ProfileNameModel.ensureDefaultDisplayName(accountID: accountID, email: authRef)
             provisioning = .provisioned
             // Root sign-in gate (#14): the account row exists and the identity key is published —
             // enough to let the user into the app. Dismiss the app-level gate HERE (not at
@@ -309,6 +312,9 @@ final class AuthSessionModel: ObservableObject {
             // the stamp against the source of truth instead of trusting it blind.
             _ = try await provisioner.ensureFirstClick(accountID: accountID)
             provisioning = .clickReady
+
+            // Issue #609: fan the stored display name into every active Click (idempotent, fail-soft).
+            await ProfileNameModel.reconcileMemberName(accountID: accountID)
 
             // Item 7: idempotent local-roster back-fill. Enrolment already auto-opts each person into the
             // family Click as it is enrolled, so the only gap is people enrolled while SIGNED OUT (no

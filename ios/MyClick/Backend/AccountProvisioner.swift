@@ -578,4 +578,14 @@ actor AccountProvisioner {
     /// The default display name minted for an account that has not set a "Your name" yet — the
     /// project's "never a blank form" default (a sensible value shown immediately, edited inline).
     static let defaultDisplayName = "You"
+
+    /// Derive a default display name from the registered email — the local-part before `@`, trimmed.
+    /// Falls back to ``defaultDisplayName`` when the email is empty or has no usable local-part.
+    static func defaultDisplayName(fromEmail email: String) -> String {
+        let trimmed = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return defaultDisplayName }
+        guard let at = trimmed.firstIndex(of: "@") else { return trimmed }
+        let local = String(trimmed[..<at]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return local.isEmpty ? defaultDisplayName : local
+    }
 }

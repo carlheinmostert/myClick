@@ -134,6 +134,28 @@ final class ProfileNameModel: ObservableObject {
         }
     }
 
+    /// Seed the account's display name from the signed-in email when none is stored yet (issue #609).
+    /// Persists locally, writes `set_my_display_name` (fail-soft), and is idempotent — a no-op when a
+    /// name was already saved in Settings. Run after key bootstrap so the vault seal succeeds, and
+    /// before the first Click is minted so the creator's member name is not the bare `"You"` default.
+    static func ensureDefaultDisplayName(
+        accountID: UUID,
+        email: String,
+        api: DisplayNameWriteApi = Backend.api,
+        sealer: DisplayNameSealing = Backend.crypto,
+        persistLocal: @escaping (String, UUID) -> Void = { name, id in
+            AppSettings.storeDisplayName(name, forAccount: id)
+        }
+    ) async {
+        guard AppSettings.storedDisplayName(forAccount: accountID) == nil else { return }
+        let name = AccountProvisioner.defaultDisplayName(fromEmail: email)
+        guard !name.isEmpty else { return }
+        persistLocal(name, accountID)
+        // SELF write (fail-soft) — must never block sign-in; local store is the source for reconcile.
+        guard let selfCiphertext = try? sealer.sealOwnDisplayName(name) else { return }
+        try? await api.setMyDisplayName(nameCiphertextBase64: selfCiphertext.base64EncodedString())
+    }
+
     /// Launch-time (and post-admission) reconcile of the account's member name across every Click it
     /// is now an ACTIVE member of (migration 0027 / design §7 item 3). This is the seam that names a
     /// freshly-ADMITTED member to their co-members: at admission the admin distributes the group key
