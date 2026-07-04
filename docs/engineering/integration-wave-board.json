@@ -12,8 +12,8 @@
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1200",
-        "integTip": "b2919cea",
+        "number": "1218",
+        "integTip": "0a788e10",
         "installedAt": "2026-07-04"
       },
       "tier2PR": null,
@@ -434,7 +434,7 @@
           "featureBranch": "feat/app-notifications-foundation",
           "pr": null,
           "intoInteg": "Merged",
-          "notes": "App Notifications Foundation — approval + outcome APNs lane merged integ b2919cea; Carl device sign-off build 1200 (2026-07-04). H1–H4, H6–H8 pass on device. H5 Stream/live-photo push slice in progress on feat/app-notifications-foundation (ADR-0029/0030). Design: Carl — per-member push toggle at Stream engagement (moment B), default on, opt-out. Specs: docs/myclick-live-notifications.md; docs/adr/0029-live-photo-notifications-stream.md; docs/adr/0030-notification-crypto-bridge-cached-group-key.md. #609 closed.",
+          "notes": "App Notifications Foundation — approval + outcome APNs lane merged integ b2919cea; Carl device sign-off build 1200 (2026-07-04). H1–H4, H6–H8 pass on build 1200. H5 Stream/live-photo push: build 1218 @ 0a788e10 on Carl's iPhone (2026-07-04); NSE install unblocked via ASC API provisioning (App Group + NSE profiles). Per-member stream_notifications_enabled toggle shipped. Staging: migration 0065 + send-stream-notifications deployed. H5 pending device retest. Specs: docs/myclick-live-notifications.md; docs/adr/0029-live-photo-notifications-stream.md; docs/adr/0030-notification-crypto-bridge-cached-group-key.md.",
           "tests": [
             {
               "id": "H1",
@@ -464,7 +464,7 @@
               "id": "H5",
               "text": "A published Stream photo exercises the live push path end-to-end: APNs poke arrives, the Notification Service Extension assembles on device from encrypted material, and absent/unreadable cache falls back to a generic notification",
               "status": "Pending",
-              "notes": "In progress: migration 0065 outbox + send-stream-notifications edge fn + per-member stream_notifications_enabled (default on, opt-out); iOS Members toggle wired at Stream engagement (moment B); simulator build passed. Still pending: NSE + NotificationCryptoKit + cache refresher + stream deep links + staging deploy + device retest."
+              "notes": "Build 1218 @ 0a788e10 on phone (2026-07-04). NSE install unblocked via ASC API provisioning (App Group + NSE profiles). Staging: 0065 + send-stream-notifications deployed; per-member stream_notifications_enabled toggle shipped. Pending device retest — not Pass yet."
             },
             {
               "id": "H6",
@@ -530,7 +530,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "On phone"
+          "onDeviceBuild": "Needs rebuild"
         }
       ]
     }
