@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-07-03",
+    "updatedAt": "2026-07-04",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "eb681fc2",
+      "tip": "25dcfe39",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
