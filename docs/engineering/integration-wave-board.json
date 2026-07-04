@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "25dcfe39",
+      "tip": "b2919cea",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -148,6 +148,12 @@
               "id": "C13",
               "text": "Hub open + scroll — device stays cool; backdrop updates at most ~1/sec (not every camera frame)",
               "status": "Pending"
+            },
+            {
+              "id": "C14",
+              "text": "Member roster (admin): revoke Admin and Photographer via pill X, Remove from Click; confirmation sheet for each; no revoke/remove on own row",
+              "status": "Pending",
+              "notes": "Mockup: docs/mockups/click-hub-member-revoke.html"
             }
           ],
           "onDeviceBuild": "Not merged",
