@@ -6,11 +6,10 @@ import Foundation
 /// `MembershipAdminApi` / `OptInApprovalApi`). `ApiClient` already implements all three, so the
 /// conformance adds nothing to its behaviour.
 ///
-/// `setAdmin` is the one governance affordance wired here (grant/revoke admin). `removeMember` is
-/// carried on the seam too — the model exposes it so a later refinement can offer "remove" without a
-/// new seam — but the member-list UI keeps governance minimal for now (admin toggle only). Both
-/// writes are admin-gated server-side; the model also gates the affordance behind the viewer's own
-/// admin flag so a non-admin never sees a control the server would reject.
+/// `setAdmin` is the admin grant/revoke affordance wired here. `revokeCapture` revokes the photographer
+/// role; `removeMember` drops a member from the Click (flip then rotate). All three are admin-gated
+/// server-side; the model also gates the affordance behind the viewer's own admin flag so a non-admin
+/// never sees a control the server would reject.
 protocol ClickMembersApi: Sendable {
     func listClickMembers(clickID: UUID) async throws -> [ClickMemberRow]
     func setAdmin(clickID: UUID, accountID: UUID, isAdmin: Bool) async throws
@@ -31,6 +30,10 @@ protocol ClickMembersApi: Sendable {
     /// An ADMIN turns a photographer request down (`decline_capture`, migration 0058 /
     /// ADR-0025). Admin-gated server-side; does NOT grant `can_capture`. The approve queue uses it.
     func declineCapture(clickID: UUID, accountID: UUID) async throws
+    /// An ADMIN revokes an existing photographer grant (`revoke_capture`, migration 0062 /
+    /// ADR-0025). Admin-gated server-side; flips `can_capture = false`. Distinct from
+    /// `decline_capture` (turns down a request, never touches an existing grant).
+    func revokeCapture(clickID: UUID, accountID: UUID) async throws
     /// List the members with an OUTSTANDING photographer request, for the admin's approve/decline queue
     /// (`list_pending_capture_requests`, migration 0058 / ADR-0025). Admin-gated inside the query —
     /// a non-admin gets an empty list. Each row carries the member name ciphertext (decrypted on-device).
@@ -449,6 +452,29 @@ final class ClickMembersModel: ObservableObject {
             Haptics.tap()
         } catch {
             decisionFailure = "Couldn't make them a photographer right now. Their request is still waiting — try again in a moment."
+        }
+    }
+
+    /// An ADMIN revokes another member's existing photographer grant (`revoke_capture`, migration
+    /// 0062). One at a time; fail-loud — a failed revoke leaves the flag unchanged and surfaces a
+    /// message. Refuses to touch the viewer's OWN row (self-revoke is not offered here).
+    func revokeCapture(_ accountID: UUID) async {
+        guard viewerIsAdmin else { return }
+        guard accountID != selfAccountID else { return }
+        guard changing == nil else { return }
+        changing = accountID
+        defer { changing = nil }
+        do {
+            try await api.revokeCapture(clickID: clickID, accountID: accountID)
+            if case .loaded(var members) = state,
+               let idx = members.firstIndex(where: { $0.accountID == accountID }) {
+                members[idx].canCapture = false
+                members[idx].captureRequestState = .none
+                state = .loaded(Self.sorted(members))
+            }
+            Haptics.tap()
+        } catch {
+            changeFailure = "Couldn't remove their photographer role right now. Try again in a moment."
         }
     }
 

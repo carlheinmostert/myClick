@@ -232,6 +232,15 @@ final class ApiClient {
             params: CaptureDecisionParams(clickID: clickID, accountID: accountID))
     }
 
+    /// An ADMIN revokes an existing photographer grant. Admin-gated; flips `can_capture = false` and
+    /// resets `capture_request_state = none` so the member may request again. Idempotent no-op when
+    /// the target is not currently a photographer. Does NOT remove the member from the Click.
+    func revokeCapture(clickID: UUID, accountID: UUID) async throws {
+        try await callVoid(
+            "revoke_capture",
+            params: CaptureDecisionParams(clickID: clickID, accountID: accountID))
+    }
+
     /// List the members with an OUTSTANDING photographer request for the admin's approve/decline queue.
     /// Admin-gated *inside the query* — a non-admin caller gets an empty result (the queue is invisible
     /// to non-admins), not an error. Each row carries the member name as BASE64 CIPHERTEXT (sealed under

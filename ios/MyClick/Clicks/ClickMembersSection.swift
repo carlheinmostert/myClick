@@ -10,7 +10,8 @@ import SwiftUI
 ///   * `ClickMembersSubscreen` — the subscreen: "Create an Invite" at the TOP (that IS how you add a
 ///     member — the old standalone Invite section folds in here), then any accounts WAITING to be let in
 ///     (each a row with Approve / Reject — the old "Pending members" queue folded in here), then the
-///     active members. An admin viewer sees each other member's "Make / Remove admin" toggle inline.
+///     active members. An admin viewer sees each other member's role pills with inline revoke (X on
+///     Admin / Photographer), a plain "Make admin" grant when absent, and "Remove from Click" below.
 ///
 /// Each row shows the member's decrypted name (E2EE at rest, migration 0027 — fail-closed to a neutral
 /// "Member <id-stub>"); compact monochrome rights tags (Admin / Capturer). Monochrome (blue = the invite
@@ -130,6 +131,9 @@ struct ClickMembersSubscreen: View {
     @State private var inviteFailure: String?
     @State private var confirmRevoke = false
     @State private var isCreatingInvite = false
+    /// Which member governance action is awaiting confirmation (admin revoke, photographer revoke,
+    /// or remove from Click). Nil when no sheet is open.
+    @State private var pendingMemberAction: PendingMemberAction?
 
     init(clickID: UUID, category: ClickCategory, viewerIsAdmin: Bool, clickName: String,
          inviterDisplayName: String?, sealInviterName: @escaping () async -> String?,
@@ -351,12 +355,39 @@ struct ClickMembersSubscreen: View {
         } message: {
             Text(inviteFailure ?? "")
         }
+        // A failed member removal fails loud; the row stays and the admin can retry.
+        .alert("Couldn't remove them",
+               isPresented: Binding(get: { model.removeFailure != nil },
+                                    set: { if !$0 { model.removeFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.removeFailure ?? "")
+        }
+        // Member governance confirmations — admin revoke, photographer revoke, remove from Click.
+        .confirmationDialog(
+            pendingMemberAction?.title ?? "",
+            isPresented: Binding(get: { pendingMemberAction != nil },
+                                 set: { if !$0 { pendingMemberAction = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let action = pendingMemberAction {
+                Button(action.confirmLabel, role: action.isDestructive ? .destructive : nil) {
+                    runConfirmedMemberAction(action)
+                }
+                Button("Cancel", role: .cancel) { pendingMemberAction = nil }
+            }
+        } message: {
+            if let action = pendingMemberAction {
+                Text(action.message)
+            }
+        }
     }
 
-    /// One member: name + "(you)" marker, the rights tags, and (for an admin viewer, on another member's
-    /// row) the admin toggle with a spinner while its own change is in flight.
+    /// One member: name + "(you)" marker, the rights tags (revocable by an admin on another member's
+    /// row), governance actions, and receive-scope controls.
     @ViewBuilder private func memberRow(_ member: ClickMembersModel.Member) -> some View {
-        let isChangingThis = model.changing == member.accountID
+        let isBusy = model.changing == member.accountID || model.removing == member.accountID
+        let canGovern = model.viewerIsAdmin && !member.isSelf
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(member.displayName).font(.body)
@@ -364,16 +395,24 @@ struct ClickMembersSubscreen: View {
                     Text("(you)").font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 8)
-                if isChangingThis { ProgressView() }
+                if isBusy { ProgressView() }
             }
             HStack(spacing: 6) {
-                ForEach(rightsTags(member), id: \.self) { tag in
-                    RightsTag(text: tag)
+                if member.isAdmin {
+                    RightsTag(text: "Admin", revocable: canGovern) {
+                        pendingMemberAction = .revokeAdmin(member)
+                    }
                 }
-                if rightsTags(member).isEmpty {
+                if member.canCapture {
+                    RightsTag(text: "Photographer", revocable: canGovern) {
+                        pendingMemberAction = .revokePhotographer(member)
+                    }
+                }
+                if !member.isAdmin && !member.canCapture {
                     Text("Member").font(.caption2).foregroundStyle(.secondary)
                 }
             }
+<<<<<<< HEAD
             // The one governance control: an admin can grant/revoke another member's admin (never their
             // own — a self-revoke could lock the only admin out). A non-admin viewer sees no control.
             if model.viewerIsAdmin && !member.isSelf {
@@ -385,9 +424,40 @@ struct ClickMembersSubscreen: View {
                     Text(member.isAdmin ? "Remove admin" : "Make admin")
                         .font(.callout)
                         .foregroundStyle(.primary)
+||||||| parent of da19b873 (feat(clicks): admin revoke photographer, admin role, and remove member)
+            // The one governance control: an admin can grant/revoke another member's admin (never their
+            // own — a self-revoke could lock the only admin out). A non-admin viewer sees no control.
+            if model.viewerIsAdmin && !member.isSelf {
+                Button(member.isAdmin ? "Remove admin" : "Make admin") {
+                    Task { await model.setAdmin(member.accountID, to: !member.isAdmin) }
+=======
+            // Grant admin when absent — explicit text action (revoke stays on the pill X).
+            if canGovern && !member.isAdmin {
+                Button("Make admin") {
+                    Task { await model.setAdmin(member.accountID, to: true) }
+>>>>>>> da19b873 (feat(clicks): admin revoke photographer, admin role, and remove member)
                 }
+<<<<<<< HEAD
                 .buttonStyle(.plain)
                 .disabled(model.changing != nil)
+||||||| parent of da19b873 (feat(clicks): admin revoke photographer, admin role, and remove member)
+                .font(.callout)
+                .buttonStyle(.bordered)
+                .disabled(model.changing != nil)
+=======
+                .font(.callout)
+                .buttonStyle(.borderless)
+                .disabled(model.changing != nil || model.removing != nil)
+            }
+            // Remove from Click — destructive text action below the tags, not on the pills.
+            if canGovern {
+                Button("Remove from Click", role: .destructive) {
+                    pendingMemberAction = .removeFromClick(member)
+                }
+                .font(.callout)
+                .buttonStyle(.borderless)
+                .disabled(model.changing != nil || model.removing != nil)
+>>>>>>> da19b873 (feat(clicks): admin revoke photographer, admin role, and remove member)
             }
 
             // PHOTOGRAPHER ROLE — request-and-approve (ADR-0025). On the viewer's OWN row, when they're not
@@ -516,14 +586,20 @@ struct ClickMembersSubscreen: View {
         .padding(.vertical, 2)
     }
 
-    /// The member's rights as short text tags, in a stable order. "Enrolled" is out of scope for now.
-    /// The capture right reads "Photographer" to the user (the canCapture identifier is unchanged) —
-    /// it's the plainer, warmer word for "this person takes the photos under this Click".
-    private func rightsTags(_ member: ClickMembersModel.Member) -> [String] {
-        var tags: [String] = []
-        if member.isAdmin { tags.append("Admin") }
-        if member.canCapture { tags.append("Photographer") }
-        return tags
+    /// Run the confirmed member governance action after the admin confirms in the sheet.
+    private func runConfirmedMemberAction(_ action: PendingMemberAction) {
+        pendingMemberAction = nil
+        switch action {
+        case .revokeAdmin(let member):
+            Task { await model.setAdmin(member.accountID, to: false) }
+        case .revokePhotographer(let member):
+            Task { await model.revokeCapture(member.accountID) }
+        case .removeFromClick(let member):
+            Task {
+                await model.removeMember(member.accountID)
+                onChanged()
+            }
+        }
     }
 
     // MARK: - Invite actions (folded in from the old standalone Invite section)
@@ -563,15 +639,79 @@ struct ClickMembersSubscreen: View {
     }
 }
 
-/// A small monochrome rights tag — a stroked capsule around short text, no colour (house rule: state via
-/// shape + weight, never hue). Mirrors the `ExposurePill` "admin" marker so the surfaces read as one family.
+/// A member governance action awaiting admin confirmation before it runs.
+private enum PendingMemberAction {
+    case revokeAdmin(ClickMembersModel.Member)
+    case revokePhotographer(ClickMembersModel.Member)
+    case removeFromClick(ClickMembersModel.Member)
+
+    var title: String {
+        switch self {
+        case .revokeAdmin:       return "Remove admin rights?"
+        case .revokePhotographer: return "Remove photographer role?"
+        case .removeFromClick:   return "Remove from Click?"
+        }
+    }
+
+    var message: String {
+        let name = member.displayName
+        switch self {
+        case .revokeAdmin:
+            return "\(name) will no longer be able to manage this Click. They stay a member unless you remove them."
+        case .revokePhotographer:
+            return "\(name) won't be able to take photos under this Click anymore. Photos they already took stay where they are."
+        case .removeFromClick:
+            return "\(name) will lose access to this Click's roster and future photos. Revocation is forward-only — we can't reach into photos already in their library."
+        }
+    }
+
+    var confirmLabel: String {
+        switch self {
+        case .revokeAdmin:       return "Remove admin"
+        case .revokePhotographer: return "Remove photographer"
+        case .removeFromClick:   return "Remove from Click"
+        }
+    }
+
+    var isDestructive: Bool {
+        if case .removeFromClick = self { return true }
+        return false
+    }
+
+    private var member: ClickMembersModel.Member {
+        switch self {
+        case .revokeAdmin(let m), .revokePhotographer(let m), .removeFromClick(let m): return m
+        }
+    }
+}
+
+/// A small monochrome rights tag — a stroked capsule around short text, optionally with an inline X for
+/// admin revoke. No colour (house rule: state via shape + weight, never hue). Mirrors the `ExposurePill`
+/// "admin" marker so the surfaces read as one family.
 struct RightsTag: View {
     let text: String
+    var revocable: Bool = false
+    var onRevoke: (() -> Void)? = nil
+
     var body: some View {
-        Text(text)
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .overlay(Capsule().stroke(.secondary, lineWidth: 0.75))
+        HStack(spacing: 4) {
+            Text(text)
+            if revocable, let onRevoke {
+                Button(action: onRevoke) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 18, height: 18)
+                        .background(Circle().fill(Color(.systemGray5)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove \(text.lowercased()) role")
+            }
+        }
+        .font(.caption2.weight(.semibold))
+        .padding(.leading, 8)
+        .padding(.trailing, revocable ? 4 : 8)
+        .padding(.vertical, 3)
+        .overlay(Capsule().stroke(.secondary, lineWidth: 0.75))
     }
 }

@@ -203,6 +203,7 @@ private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unche
     func requestCapture(clickID: UUID) async throws {}
     func approveCapture(clickID: UUID, accountID: UUID) async throws {}
     func declineCapture(clickID: UUID, accountID: UUID) async throws {}
+    func revokeCapture(clickID: UUID, accountID: UUID) async throws {}
     func listPendingCaptureRequests(clickID: UUID) async throws -> [CaptureRequestRow] { [] }
 
     func listClickRecognisedPeople(clickID: UUID) async throws -> [RecognisedPersonRow] {
