@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Generate the myClick app icon master (1024x1024, opaque, no alpha).
 
-The mark: an all-black camera aperture (the iris read carried by pronounced
-seam lines) with a round white opening that frames a face built ENTIRELY from a
-topographic fingerprint. The eyes, a straight vertical nose, and a smile are
-formed only by the same ridge lines turning dark -- the face emerges from the
-print; nothing is drawn on top.
+The mark: accurate six-blade camera iris mechanics (from docs/design/iris-shutter)
+around the ORIGINAL round opening whose face is built ENTIRELY from a topographic
+fingerprint field. The eyes, straight vertical nose, and smile are formed only by
+the same ridge lines turning dark -- the face emerges from the print; nothing is
+drawn on top. The centre art is the committed 2026-06-22 procedural fingerprint;
+only the outer shutter was upgraded to the physical six-blade iris.
 
 Designed with Carl, 2026-06-22. Deliberately GRAYSCALE: it commits no signature
 colour ahead of the brand sprint with Cat. To recolour after the sprint, change
@@ -19,27 +20,33 @@ Writes:   ios/MyClick/Assets.xcassets/AppIcon.appiconset/icon-1024.png
 import math
 import os
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 
 # ---- COLOURS (grayscale; change here to recolour for the brand sprint) -------
-BG          = (0, 0, 0)        # aperture base (pitch black)
-SEAM        = (150, 150, 154)  # iris blade seam lines
-FACE        = (255, 255, 255)  # the round opening / skin
-RIDGE_GRAY  = (200, 201, 210)  # subtle fingerprint ridges
+BG          = (17, 17, 22)     # dark mechanical ground (iris shutter)
+BLADE       = (42, 42, 50)     # iris blade body
+BLADE_ALT   = (61, 61, 70)     # subtle blade overlay
+BEVEL       = (154, 154, 164)  # iris blade seam / cutting edge lines
+FACE        = (255, 255, 255)  # the round opening / skin (original icon)
+RIDGE_GRAY  = (200, 201, 210)  # subtle fingerprint ridges (original icon)
 RIDGE_DARK  = (34, 34, 42)     # ridges darkened to form the facial features
+BORDER      = (120, 120, 130)  # app-icon card hairline
 DEV_BAND    = (214, 40, 40)    # red DEV banner (the .dev build only) — deliberately
                                # off-brand so a dev build is unmistakable on the phone
 
 # ---- GEOMETRY (fractions of the canvas / opening radius R) -------------------
 SS       = 3      # supersample factor (render at SIZE*SS, downscale for AA)
-RF       = 0.37   # opening radius as a fraction of canvas
-NBLADES  = 10     # aperture blades (seam lines)
-SEAM_W   = 0.013  # seam stroke width (fraction of canvas)
+RF       = 0.37   # opening radius as a fraction of canvas (original icon)
 DUTY     = 0.24   # ridge line thickness (fraction of one period)
 PERIOD   = 0.060  # ridge spacing (fraction of R)
-FACE_S   = 1.5    # overall face scale within the opening
+FACE_S   = 1.5    # overall face scale within the opening (original icon)
 # inverted loop field (a valley) so the lower contours sag into a smile
 CORE_DY, B_AMP, SX, SY = -0.02, 1.10, 0.82, 0.84
+BLADE_SCALE = 76  # approved iris-shutter mechanism scale in a 1024x1024 viewBox
+SWING_DEG   = -25.5
+CLIP_INSET  = 56
+CLIP_RADIUS = 214
+BORDER_W    = 5
 
 
 def _qbez(p0, p1, p2, n=100):
@@ -59,25 +66,51 @@ def _segdist(px, py, ax, ay, bx, by):
     return np.sqrt((px - (ax + t * vx)) ** 2 + (py - (ay + t * vy)) ** 2)
 
 
-def render(size):
-    N = size * SS
+def _arc(cx, cy, r, start_deg, end_deg, n=80):
+    return [
+        (cx + r * math.cos(math.radians(start_deg + (end_deg - start_deg) * i / n)),
+         cy + r * math.sin(math.radians(start_deg + (end_deg - start_deg) * i / n)))
+        for i in range(n + 1)
+    ]
+
+
+def _transform_point(p, scale=1.0, rotate_deg=0.0, translate=(0, 0), pivot=None):
+    x, y = p
+    if pivot is not None:
+        x -= pivot[0]
+        y -= pivot[1]
+    a = math.radians(rotate_deg)
+    xr = x * math.cos(a) - y * math.sin(a)
+    yr = x * math.sin(a) + y * math.cos(a)
+    if pivot is not None:
+        xr += pivot[0]
+        yr += pivot[1]
+    return (xr * scale + translate[0], yr * scale + translate[1])
+
+
+def _transform_points(points, scale=1.0, rotate_deg=0.0, translate=(0, 0), pivot=None):
+    return [_transform_point(p, scale, rotate_deg, translate, pivot) for p in points]
+
+
+def _rounded_mask(size):
+    mask = Image.new("L", (size, size), 0)
+    d = ImageDraw.Draw(mask)
+    inset = CLIP_INSET * size / 1024
+    radius = CLIP_RADIUS * size / 1024
+    d.rounded_rectangle([inset, inset, size - inset, size - inset], radius=radius, fill=255)
+    return mask
+
+
+def _draw_polyline(draw, points, fill, width):
+    if len(points) > 1:
+        draw.line(points, fill=fill, width=max(1, int(width)), joint="curve")
+
+
+def _draw_fingerprint_face(img, N):
+    """Original procedural fingerprint face (2026-06-22 icon centre art)."""
     cx = cy = N / 2
     R = RF * N
-    img = Image.new("RGB", (N, N), BG)
     d = ImageDraw.Draw(img)
-
-    # aperture blade seam lines, spiralling from the opening rim outward
-    step = 360.0 / NBLADES
-    for k in range(NBLADES):
-        a0 = math.radians(k * step - 90)
-        a1 = math.radians(k * step - 90 + step * 0.96)
-        am = math.radians(k * step - 90 + step * 0.48)
-        p0 = (cx + R * math.cos(a0), cy + R * math.sin(a0))
-        pm = (cx + N * 0.49 * math.cos(am), cy + N * 0.49 * math.sin(am))
-        p2 = (cx + N * 0.80 * math.cos(a1), cy + N * 0.80 * math.sin(a1))
-        d.line(_qbez(p0, pm, p2), fill=SEAM, width=max(1, int(N * SEAM_W)), joint="curve")
-
-    # round opening (the face)
     d.ellipse([cx - R, cy - R, cx + R, cy + R], fill=FACE)
 
     arr = np.array(img)
@@ -94,9 +127,7 @@ def render(size):
     eX, eY, eR = 0.30 * S * R, 0.20 * S * R, 0.10 * S * R
     feat = ((xs - (cx - eX)) ** 2 + (ys - (cy - eY)) ** 2 < eR * eR) \
         | ((xs - (cx + eX)) ** 2 + (ys - (cy - eY)) ** 2 < eR * eR)
-    # straight vertical nose (no foot)
     feat |= _segdist(xs, ys, cx, cy - 0.06 * S * R, cx, cy + 0.17 * S * R) < 0.052 * S * R
-    # gentle smile (rides a sagging contour)
     span, base, dep, band = 0.19 * S * R, cy + 0.31 * S * R, 0.065 * S * R, 0.052 * S * R
     u = (xs - cx) / span
     ym = base + dep * (1 - u * u)
@@ -104,7 +135,84 @@ def render(size):
 
     arr[disc & ridge & ~feat] = RIDGE_GRAY
     arr[disc & ridge & feat] = RIDGE_DARK
-    return Image.fromarray(arr, "RGB").resize((size, size), Image.LANCZOS)
+    img.paste(Image.fromarray(arr, "RGB"))
+
+
+def _blade_path():
+    points = []
+    points.extend(_arc(2.812, -6.788, 6.8, 35, 140, 42))
+    points.extend(_qbez((-2.4, -2.42), (-1.87, 4.74), (2.74, 10.24), 36)[1:])
+    points.extend(_arc(0, 0, 10.6, 75, -18, 42)[1:])
+    points.extend(_qbez((10.08, -3.28), (9.4, -3.6), (8.38, -2.89), 18)[1:])
+    return points
+
+
+def _cutting_edge():
+    return _arc(2.812, -6.788, 6.8, 35, 140, 42)
+
+
+def _leading_edge():
+    return _qbez((-2.4, -2.42), (-1.87, 4.74), (2.74, 10.24), 42)
+
+
+def _blade_transform(points, N, blade_index=0, swing=SWING_DEG):
+    scale = BLADE_SCALE * N / 1024
+    rotated_about_pin = _transform_points(points, rotate_deg=swing, pivot=(9.6, 0))
+    blade_rotated = _transform_points(rotated_about_pin, rotate_deg=blade_index * 60)
+    mechanism_rotated = _transform_points(blade_rotated, rotate_deg=30)
+    return _transform_points(mechanism_rotated, scale=scale, translate=(N / 2, N / 2))
+
+
+def _draw_blade(draw, N, blade_index=0, opacity=1.0):
+    def blend(color, alpha):
+        return tuple(int(BG[i] * (1 - alpha) + color[i] * alpha) for i in range(3))
+
+    body = _blade_transform(_blade_path(), N, blade_index)
+    draw.polygon(body, fill=blend(BLADE, opacity))
+    draw.polygon(body, fill=blend(BLADE_ALT, 0.28 * opacity))
+
+    width = 0.22 * BLADE_SCALE * N / 1024
+    _draw_polyline(draw, _blade_transform(_leading_edge(), N, blade_index),
+                   fill=blend(BEVEL, 0.72 * opacity), width=width)
+    _draw_polyline(draw, _blade_transform(_cutting_edge(), N, blade_index),
+                   fill=blend(BEVEL, 0.95 * opacity), width=width)
+
+
+def _draw_iris(img, draw, N):
+    for blade_index in range(6):
+        _draw_blade(draw, N, blade_index)
+
+    scale = BLADE_SCALE * N / 1024
+    patch = [(0, 0), (12.98, -5.25)]
+    patch.extend(_arc(0, 0, 14, math.degrees(math.atan2(-5.25, 12.98)),
+                      math.degrees(math.atan2(9, 10.72)), 30)[1:])
+    patch = _transform_points(_transform_points(patch, rotate_deg=30), scale=scale, translate=(N / 2, N / 2))
+
+    layer = Image.new("RGBA", (N, N), (0, 0, 0, 0))
+    layer_draw = ImageDraw.Draw(layer)
+    _draw_blade(layer_draw, N, 0, opacity=0.88)
+    mask = Image.new("L", (N, N), 0)
+    ImageDraw.Draw(mask).polygon(patch, fill=255)
+    alpha = ImageChops.multiply(layer.getchannel("A"), mask)
+    img.paste(layer.convert("RGB"), (0, 0), alpha)
+
+
+def render(size):
+    N = size * SS
+    img = Image.new("RGB", (N, N), BG)
+    _draw_fingerprint_face(img, N)
+    d = ImageDraw.Draw(img)
+    _draw_iris(img, d, N)
+
+    inset = CLIP_INSET * N / 1024
+    radius = CLIP_RADIUS * N / 1024
+    d.rounded_rectangle([inset + BORDER_W * SS / 2, inset + BORDER_W * SS / 2,
+                         N - inset - BORDER_W * SS / 2, N - inset - BORDER_W * SS / 2],
+                        radius=radius, outline=BORDER, width=BORDER_W * SS)
+
+    card = Image.new("RGB", (N, N), BG)
+    card.paste(img, (0, 0), _rounded_mask(N))
+    return card.resize((size, size), Image.LANCZOS)
 
 
 def _load_font(px):
@@ -153,8 +261,8 @@ def _write_set(set_name, image):
 
 
 def main():
-    _write_set("AppIcon.appiconset", render(1024))           # production / TestFlight
-    _write_set("AppIcon-Dev.appiconset", render_dev(1024))   # Debug .dev build
+    _write_set("AppIcon.appiconset", render(1024))
+    _write_set("AppIcon-Dev.appiconset", render_dev(1024))
 
 
 if __name__ == "__main__":

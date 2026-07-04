@@ -107,9 +107,16 @@ final class ClickMembersModel: ObservableObject {
 
         /// The name to display: the decrypted name, or a neutral, non-PII id-stub placeholder. NEVER a
         /// leaked plaintext or another member's name. Matches the "Member <stub>" shape the pending
-        /// queue uses, so an undecryptable member reads consistently across surfaces.
+        /// queue uses, so an undecryptable member reads consistently across surfaces. On the viewer's
+        /// OWN row, when the server-side member name isn't sealed yet (freshly admitted — only this
+        /// device can write it), fall back to the local "Your name" source so the joiner never reads
+        /// their own id-stub while reconcile is in flight.
         var displayName: String {
             if let name, !name.isEmpty { return name }
+            if isSelf,
+               let local = AppSettings.storedDisplayName(forAccount: accountID), !local.isEmpty {
+                return local
+            }
             return "Member \(String(accountID.uuidString.prefix(8)))"
         }
     }
@@ -224,6 +231,12 @@ final class ClickMembersModel: ObservableObject {
     /// then decrypt each member's name on-device. Fails loud into `.failed`.
     func load() async {
         state = .loading
+        // Best-effort: seal the viewer's own member name under this Click's group key before listing,
+        // so a freshly-admitted member writes `member_name_ciphertext` as soon as they open Members
+        // (the admin distributed the key at admit, but only this device can call `set_member_name`).
+        if let selfAccountID {
+            await ProfileNameModel.reconcileMemberName(forClick: clickID, accountID: selfAccountID)
+        }
         do {
             let rows = try await api.listClickMembers(clickID: clickID)
             var members: [Member] = []

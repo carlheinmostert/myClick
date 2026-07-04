@@ -62,7 +62,10 @@ struct PendingMemberApprovalRow: View {
                     Button("Approve") {
                         Task { await model.admit(member.accountID); if model.admitFailure == nil { onChanged() } }
                     }
-                    .buttonStyle(.borderless)
+                    // `.plain` + `.primary`: `.borderless` inherits `CardSurfacePalette.panel` tint and
+                    // renders dark-on-dark on the card plate.
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.primary)
                     .disabled(busy)
                 }
             }

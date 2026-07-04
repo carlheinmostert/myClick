@@ -105,9 +105,11 @@ struct SignInView: View {
             } label: {
                 actionLabel("Sign in")
             }
+            .buttonStyle(.plain)
             .disabled(!canSubmit)
         } header: {
             Text("Sign in")
+                .onFrostedBackdrop(.header)
         } footer: {
             statusFooter(
                 signInStatus,
@@ -123,9 +125,11 @@ struct SignInView: View {
             } label: {
                 actionLabel("Use email instead")
             }
+            .buttonStyle(.plain)
             .disabled(!canSubmit)
         } footer: {
             Text("New here, or no passkey on this device? We'll email a one-time sign-in link. Tap it on this device to finish — then you can set up a passkey for next time.")
+                .onFrostedBackdrop()
         }
         .cardSurface()
     }
@@ -170,11 +174,14 @@ struct SignInView: View {
             } label: {
                 actionLabel("Sign out")
             }
+            .buttonStyle(.plain)
             .disabled(isWorking)
         } header: {
             Text("Signed in")
+                .onFrostedBackdrop(.header)
         } footer: {
             Text("Signing out clears the session on this device.")
+                .onFrostedBackdrop()
         }
         .cardSurface()
     }
@@ -256,6 +263,7 @@ struct SignInView: View {
             } label: {
                 actionLabel("Set up a passkey")
             }
+            .buttonStyle(.plain)
             .disabled(isWorking)
 
             // Manage existing passkeys (spec §5.5): list / add / remove, with the last-passkey
@@ -264,6 +272,7 @@ struct SignInView: View {
                 PasskeyManagementView(session: session)
             } label: {
                 Text("Passkeys")
+                    .foregroundStyle(.primary)
             }
 
             // Recovery cooldown banner (spec §5.4). Only appears after register-begin refused
@@ -273,6 +282,7 @@ struct SignInView: View {
             }
         } header: {
             Text("Passkey")
+                .onFrostedBackdrop(.header)
         } footer: {
             statusFooter(
                 accountStatus,
@@ -324,6 +334,8 @@ struct SignInView: View {
                 ProgressView()
             }
         }
+        .foregroundStyle(.primary)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// The footer shows the given outcome line if there is one, otherwise the default
@@ -331,10 +343,16 @@ struct SignInView: View {
     /// OWN status, so a message only ever appears in the context that produced it.
     @ViewBuilder private func statusFooter(_ status: StatusLine?, default defaultText: String) -> some View {
         if let status {
-            Text(status.text)
-                .foregroundStyle(status.isError ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+            if status.isError {
+                Text(status.text)
+                    .foregroundStyle(.red)
+            } else {
+                Text(status.text)
+                    .onFrostedBackdrop()
+            }
         } else {
             Text(defaultText)
+                .onFrostedBackdrop()
         }
     }
 

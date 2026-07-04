@@ -168,7 +168,7 @@ final class ClickNameCache: ObservableObject {
 
     /// The resolved (decrypted-or-family) display name for a Click, or `nil` when none could be
     /// resolved (fail-closed). The surface reads this; an absent name shows no name text — EXCEPT
-    /// a pending Click, which falls back to the link-carried name (if any) or the neutral id-stub.
+    /// a pending Click, which falls back to the link-carried name (if any) or an honest kind title.
     ///
     /// This is the resolver the Light Table stream chip and the RingNav host now call instead of
     /// the live-union-only lookup (F9b): a frame's contributing Click that's no longer in the live
@@ -178,9 +178,18 @@ final class ClickNameCache: ObservableObject {
         if let resolved = resolvedNames[clickID] { return resolved }
         if let row = rows.first(where: { $0.clickID == clickID }), row.state == .pending {
             if let stashed = pendingClickName(clickID) { return stashed }
-            return Self.idStubPlaceholder(forClick: clickID)
+            return Self.pendingKindTitle(for: row.category)
         }
         return nil
+    }
+
+    /// Snapshot of locally-stashed link-carried names for pending Clicks — lets list equality detect a
+    /// stash write (UserDefaults) that didn't also change `rows` or `resolvedNames` (e.g. join sheet
+    /// dismissed over an open hub).
+    func stashedPendingNames(for clickIDs: [UUID]) -> [UUID: String] {
+        clickIDs.reduce(into: [:]) { dict, id in
+            if let name = pendingClickName(id) { dict[id] = name }
+        }
     }
 
     // MARK: - Shared constants (re-exported by ClicksListModel for back-compat)
@@ -190,11 +199,21 @@ final class ClickNameCache: ObservableObject {
     static let familyClickDisplayName = "My Family"
 
     /// The neutral, non-PII placeholder for a Click whose real name the caller can't see yet:
-    /// `Click <first-4-of-id>`, matching the server's derived id-stub (migration 0024). Used for a
-    /// pending Click the caller has asked to join but isn't admitted to (no group key) — it leaks
-    /// nothing and is never a real name. Static + pure so the view and tests agree on one format.
+    /// `Click <first-4-of-id>`, matching the server's derived id-stub (migration 0024). Kept for
+    /// callers that need the server's handle shape; pending hub rows prefer `pendingKindTitle` instead.
     static func idStubPlaceholder(forClick clickID: UUID) -> String {
         let hex = clickID.uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         return "Click \(hex.prefix(4))"
+    }
+
+    /// Honest, name-free title for a pending Click when the invite link carried no Click name — mirrors
+    /// `JoinView.kindPhrase` but shaped for a list row (no leading article, no full sentence). Never a
+    /// raw id fragment; the real name appears once admitted and the group key decrypts it.
+    static func pendingKindTitle(for category: ClickCategory) -> String {
+        switch category {
+        case .family: return "Family Click"
+        case .school: return "School Click"
+        case .peer:   return "Peer Click"
+        }
     }
 }

@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-07-03",
+    "updatedAt": "2026-07-04",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "a9d266c8",
+      "tip": "25dcfe39",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -302,6 +302,61 @@
               "text": "Cancel remains main chrome; completion enters normal populated Light Table review grid",
               "status": "Pass",
               "notes": "Pass per Carl sign-off 2026-07-03."
+            }
+          ],
+          "onDeviceBuild": "Not merged"
+        },
+        {
+          "label": "H",
+          "featureBranch": "feat/app-notifications-foundation",
+          "pr": null,
+          "intoInteg": "In progress",
+          "notes": "APNs entitlement + push-token foundation; approval-required notification delivery via Supabase edge function; deep-link into in-app approval destination. No notification action buttons (Approve/Reject) — tap opens app.",
+          "tests": [
+            {
+              "id": "H1",
+              "text": "Signed-in account — APNs permission prompt; device token registers with backend",
+              "status": "Pending"
+            },
+            {
+              "id": "H2",
+              "text": "Pending approval (capturer grant / invite) — push notification delivered to device",
+              "status": "Pending"
+            },
+            {
+              "id": "H3",
+              "text": "Tap notification — opens correct in-app approval destination (deep link)",
+              "status": "Pending"
+            },
+            {
+              "id": "H4",
+              "text": "Notification has no Approve/Reject action buttons — intentional; user acts in-app only",
+              "status": "Pending"
+            }
+          ],
+          "onDeviceBuild": "Not merged"
+        },
+        {
+          "label": "I",
+          "featureBranch": "feat/General",
+          "pr": null,
+          "intoInteg": "In progress",
+          "notes": "Cross-wave polish worktree: peanut-handle destination glyph animations (Stream matrix waterfall, Light Table photo shuffle, Camera focus pulse) + refreshed Dev/Release app icons via generate-app-icon script.",
+          "tests": [
+            {
+              "id": "I1",
+              "text": "Peanut handles — animated destination glyphs visible when handle is active on each surface",
+              "status": "Pending"
+            },
+            {
+              "id": "I2",
+              "text": "Peanut handles — glyphs inactive/hidden when handle off-screen or streamBeansHidden suppresses handles",
+              "status": "Pending"
+            },
+            {
+              "id": "I3",
+              "text": "App icon (Dev + Release) — correct mark on home screen and in Settings",
+              "status": "Pending"
             }
           ],
           "onDeviceBuild": "Not merged"

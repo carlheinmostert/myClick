@@ -101,30 +101,40 @@ struct JoinView: View {
         }
     }
 
-    /// The one prominent action per state. Monochrome by construction: a filled capsule in the
-    /// label-primary colour (black on light, white on dark) so it reads clearly without depending
-    /// on the pending accent — and never relies on a tint that the sheet (or a rig) may set white.
+    /// The one prominent action per state. On the frosted invite sheet the system
+    /// `.borderedProminent` + `.tint(.primary)` renders white label on white fill — invisible.
+    /// Use a steady white capsule with panel-grey label (same legibility rule as on-backdrop copy).
     @ViewBuilder
     private func primaryButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.body.weight(.semibold))
+                .foregroundStyle(CardSurfacePalette.panel)
                 .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.white)
+                )
         }
-        .buttonStyle(.borderedProminent)
-        .tint(.primary)
-        .controlSize(.large)
+        .buttonStyle(.plain)
     }
 
-    /// A quieter action (Close). A bordered outline, again accent-independent.
+    /// A quieter action (Close). Outlined panel-grey on the frosted backdrop — accent-independent.
     @ViewBuilder
     private func secondaryButton(_ title: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title).frame(maxWidth: .infinity)
+            Text(title)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(CardSurfacePalette.panel)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(CardSurfacePalette.panel, lineWidth: 1)
+                )
         }
-        .buttonStyle(.bordered)
-        .tint(.primary)
-        .controlSize(.large)
+        .buttonStyle(.plain)
     }
 
     /// Plain pluralisation for the member count. (A `^[…](inflect:)` markdown token only inflects
@@ -174,10 +184,11 @@ struct JoinView: View {
         VStack(spacing: 16) {
             Text(title)
                 .font(.title2.weight(.semibold))
+                .foregroundStyle(CardSurfacePalette.panel)
                 .multilineTextAlignment(.center)
             Text(body)
                 .font(.body)
-                .foregroundStyle(.secondary)
+                .onFrostedBackdrop()
                 .multilineTextAlignment(.center)
             VStack(spacing: 8) { actions() }
                 .padding(.top, 8)
