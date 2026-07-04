@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "25dcfe39",
+      "tip": "6c0813fe",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
