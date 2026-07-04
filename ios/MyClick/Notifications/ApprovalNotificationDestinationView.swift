@@ -64,6 +64,9 @@ struct ApprovalNotificationDestinationView: View {
         switch route.kind {
         case .captureRequest: return "Photographer request"
         case .memberRequest: return "Member request"
+        case .captureRequestApproved, .captureRequestRejected,
+             .memberRequestApproved, .memberRequestRejected:
+            return "Request update"
         }
     }
 

@@ -7,6 +7,7 @@ import {
   buildApprovalDeepLink,
   buildApprovalPayload,
   classifyApnsFailure,
+  isRequestOutcomeKind,
 } from "./app-notifications-core.mjs";
 
 const delivery = {
@@ -38,6 +39,35 @@ test("buildApprovalDeepLink matches the iOS approval route", () => {
   assert.equal(
     deepLink,
     "myclick://approvals/member-request?click_id=11111111-1111-4111-8111-111111111111",
+  );
+});
+
+test("buildApprovalPayload keeps request-outcome notifications content-light", () => {
+  const payload = buildApprovalPayload({
+    kind: "capture-request-approved",
+    click_id: "11111111-1111-4111-8111-111111111111",
+    request_id: "22222222-2222-4222-8222-222222222222",
+  });
+  const encoded = JSON.stringify(payload);
+
+  assert.match(encoded, /capture-request-approved/);
+  assert.match(encoded, /Request update/);
+  assert.doesNotMatch(encoded, /(name|photo|person|child)/i);
+  assert.doesNotMatch(payload.aps.alert.body, /approved|rejected/i);
+  assert.equal(isRequestOutcomeKind("capture-request-approved"), true);
+  assert.equal(isRequestOutcomeKind("member-request"), false);
+});
+
+test("buildApprovalDeepLink matches request-outcome routes", () => {
+  const deepLink = buildApprovalDeepLink({
+    kind: "member-request-rejected",
+    click_id: "11111111-1111-4111-8111-111111111111",
+    request_id: null,
+  });
+
+  assert.equal(
+    deepLink,
+    "myclick://approvals/member-request-rejected?click_id=11111111-1111-4111-8111-111111111111",
   );
 });
 

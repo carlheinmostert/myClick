@@ -6,6 +6,22 @@ struct ApprovalDeepLink: Identifiable, Equatable {
     enum Kind: String, Equatable {
         case captureRequest = "capture-request"
         case memberRequest = "member-request"
+        case captureRequestApproved = "capture-request-approved"
+        case captureRequestRejected = "capture-request-rejected"
+        case memberRequestApproved = "member-request-approved"
+        case memberRequestRejected = "member-request-rejected"
+    }
+
+    /// Admin-side approval queue notifications route to the approval surface; request-outcome
+    /// notifications route to the requester's Click/status view.
+    var isRequesterOutcome: Bool {
+        switch kind {
+        case .captureRequestApproved, .captureRequestRejected,
+             .memberRequestApproved, .memberRequestRejected:
+            return true
+        case .captureRequest, .memberRequest:
+            return false
+        }
     }
 
     let kind: Kind

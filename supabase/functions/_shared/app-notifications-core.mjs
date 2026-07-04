@@ -3,6 +3,17 @@
 // Keep this module free of Deno/Supabase/APNs side effects so payload and request
 // construction can be verified without live Apple credentials.
 
+const REQUEST_OUTCOME_KINDS = new Set([
+  "member-request-approved",
+  "member-request-rejected",
+  "capture-request-approved",
+  "capture-request-rejected",
+]);
+
+export function isRequestOutcomeKind(kind) {
+  return REQUEST_OUTCOME_KINDS.has(kind);
+}
+
 export function buildApprovalDeepLink(delivery) {
   const params = new URLSearchParams({ click_id: delivery.click_id });
   if (delivery.request_id) params.set("request_id", delivery.request_id);
@@ -10,11 +21,14 @@ export function buildApprovalDeepLink(delivery) {
 }
 
 export function buildApprovalPayload(delivery) {
+  const isOutcome = isRequestOutcomeKind(delivery.kind);
   const payload = {
     aps: {
       alert: {
-        title: "Approval needed",
-        body: "Open myClick to review a request.",
+        title: isOutcome ? "Request update" : "Approval needed",
+        body: isOutcome
+          ? "Open myClick to see your request status."
+          : "Open myClick to review a request.",
       },
       sound: "default",
     },

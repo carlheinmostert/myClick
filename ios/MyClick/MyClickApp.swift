@@ -370,8 +370,13 @@ struct MyClickApp: App {
                         .environmentObject(session)
                 }
                 .sheet(item: $pendingApprovalRoute) { route in
-                    ApprovalNotificationDestinationView(route: route)
-                        .environmentObject(session)
+                    if route.isRequesterOutcome {
+                        RequestOutcomeNotificationDestinationView(route: route)
+                            .environmentObject(session)
+                    } else {
+                        ApprovalNotificationDestinationView(route: route)
+                            .environmentObject(session)
+                    }
                 }
         }
     }

@@ -4,7 +4,13 @@
 // alert plus opaque route identifiers. Names/photos/biometrics are resolved, if
 // allowed, inside the authenticated app after the user taps the notification.
 
-export type ApprovalNotificationKind = "member-request" | "capture-request";
+export type ApprovalNotificationKind =
+  | "member-request"
+  | "capture-request"
+  | "member-request-approved"
+  | "member-request-rejected"
+  | "capture-request-approved"
+  | "capture-request-rejected";
 export type ApnsEnvironment = "sandbox" | "production";
 
 export interface ApprovalDelivery {

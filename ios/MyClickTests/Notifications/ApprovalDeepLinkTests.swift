@@ -25,6 +25,35 @@ final class ApprovalDeepLinkTests: XCTestCase {
         XCTAssertEqual(route?.kind, .memberRequest)
         XCTAssertEqual(route?.clickID, clickID)
         XCTAssertNil(route?.requestID)
+        XCTAssertFalse(route?.isRequesterOutcome ?? true)
+    }
+
+    func test_parseCaptureRequestApprovedOutcomeURL() throws {
+        let clickID = UUID()
+        let requestID = UUID()
+        let url = URL(string: "myclick://approvals/capture-request-approved?click_id=\(clickID.uuidString)&request_id=\(requestID.uuidString)")!
+
+        let route = ApprovalDeepLink.parse(url)
+
+        XCTAssertEqual(route?.kind, .captureRequestApproved)
+        XCTAssertEqual(route?.clickID, clickID)
+        XCTAssertEqual(route?.requestID, requestID)
+        XCTAssertTrue(route?.isRequesterOutcome ?? false)
+    }
+
+    func test_parseMemberRequestRejectedUserInfo() throws {
+        let clickID = UUID()
+        let userInfo: [AnyHashable: Any] = [
+            "kind": "member-request-rejected",
+            "click_id": clickID.uuidString,
+            "deep_link": "myclick://approvals/member-request-rejected?click_id=\(clickID.uuidString)"
+        ]
+
+        let route = ApprovalDeepLink.parse(userInfo: userInfo)
+
+        XCTAssertEqual(route?.kind, .memberRequestRejected)
+        XCTAssertEqual(route?.clickID, clickID)
+        XCTAssertTrue(route?.isRequesterOutcome ?? false)
     }
 
     func test_parseUserInfoRejectsPayloadWithoutClickID() {
