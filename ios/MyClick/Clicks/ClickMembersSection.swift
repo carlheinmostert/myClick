@@ -412,39 +412,11 @@ struct ClickMembersSubscreen: View {
                     Text("Member").font(.caption2).foregroundStyle(.secondary)
                 }
             }
-<<<<<<< HEAD
-            // The one governance control: an admin can grant/revoke another member's admin (never their
-            // own — a self-revoke could lock the only admin out). A non-admin viewer sees no control.
-            if model.viewerIsAdmin && !member.isSelf {
-                Button {
-                    Task { await model.setAdmin(member.accountID, to: !member.isAdmin) }
-                } label: {
-                    // Label-scoped `.primary`: `.foregroundStyle` on the `Button` itself is ignored by
-                    // `.plain` on dark card plates — the text inherits `CardSurfacePalette.panel` tint.
-                    Text(member.isAdmin ? "Remove admin" : "Make admin")
-                        .font(.callout)
-                        .foregroundStyle(.primary)
-||||||| parent of da19b873 (feat(clicks): admin revoke photographer, admin role, and remove member)
-            // The one governance control: an admin can grant/revoke another member's admin (never their
-            // own — a self-revoke could lock the only admin out). A non-admin viewer sees no control.
-            if model.viewerIsAdmin && !member.isSelf {
-                Button(member.isAdmin ? "Remove admin" : "Make admin") {
-                    Task { await model.setAdmin(member.accountID, to: !member.isAdmin) }
-=======
             // Grant admin when absent — explicit text action (revoke stays on the pill X).
             if canGovern && !member.isAdmin {
                 Button("Make admin") {
                     Task { await model.setAdmin(member.accountID, to: true) }
->>>>>>> da19b873 (feat(clicks): admin revoke photographer, admin role, and remove member)
                 }
-<<<<<<< HEAD
-                .buttonStyle(.plain)
-                .disabled(model.changing != nil)
-||||||| parent of da19b873 (feat(clicks): admin revoke photographer, admin role, and remove member)
-                .font(.callout)
-                .buttonStyle(.bordered)
-                .disabled(model.changing != nil)
-=======
                 .font(.callout)
                 .buttonStyle(.borderless)
                 .disabled(model.changing != nil || model.removing != nil)
@@ -457,7 +429,6 @@ struct ClickMembersSubscreen: View {
                 .font(.callout)
                 .buttonStyle(.borderless)
                 .disabled(model.changing != nil || model.removing != nil)
->>>>>>> da19b873 (feat(clicks): admin revoke photographer, admin role, and remove member)
             }
 
             // PHOTOGRAPHER ROLE — request-and-approve (ADR-0025). On the viewer's OWN row, when they're not
