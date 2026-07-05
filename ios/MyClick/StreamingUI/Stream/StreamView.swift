@@ -394,9 +394,9 @@ struct StreamView: View {
             // (Stream-speed full-feed warming). The visible rows already decrypted at .userInitiated render
             // first; warming trickles in the rest behind them.
             .task {
-                await NotifKeyCacheRefresher.warmCacheForStreamClicks()
                 await model.loadIfNeeded()
                 model.warmEntireFeed()
+                await NotifKeyCacheRefresher.warmCacheForStreamClicks()
             }
             // ViewTime gating (ADR-0022 Slice B). The Stream's on-screen gate tracks this view's lifetime;
             // the active gate tracks scenePhase; the unlocked gate tracks protected-data availability. The

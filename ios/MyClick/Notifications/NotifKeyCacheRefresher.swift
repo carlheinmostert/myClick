@@ -14,6 +14,8 @@ struct NSEWarmOutcome: Sendable {
     var entryCount: Int = 0
     var succeeded: Bool = false
     var errorMessage: String?
+    /// Transient URLSession blip (-1001 timeout, -1005 connection lost, -1009 offline).
+    var failureIsTransient: Bool = false
 
     var settingsSummary: String {
         var parts = [
@@ -147,7 +149,7 @@ final class NotifKeyCacheRefresher {
             return
         }
         var warmed = 0
-        var lastFailure: String?
+        var lastHardFailure: String?
         for row in targets {
             let outcome = await warmCacheForClick(
                 row.clickID,
@@ -156,45 +158,79 @@ final class NotifKeyCacheRefresher {
                 crypto: crypto)
             if outcome.succeeded {
                 warmed += 1
-            } else if let err = outcome.errorMessage {
-                lastFailure = err
+            } else if let err = outcome.errorMessage, !outcome.failureIsTransient {
+                lastHardFailure = err
             }
         }
         if warmed > 0 {
             await recordSuccess(clickCount: warmed, probeOK: probeOK)
-        } else {
+        } else if let lastHardFailure {
             await recordFailure(
-                lastFailure ?? "warmCacheForStreamClicks: zero clicks warmed of \(targets.count) streaming target(s)")
+                "warmCacheForStreamClicks: \(lastHardFailure)")
+        } else {
+            Self.log.notice(
+                "warmCacheForStreamClicks: transient network only — NSE warm deferred (\(targets.count, privacy: .public) target(s))"
+            )
+            let cachedEntries = NotifCache.read().entries.count
+            if NotifCache.fileExistsOnDisk(), cachedEntries > 0 {
+                await recordSuccess(clickCount: cachedEntries, probeOK: probeOK)
+            }
         }
     }
 
-    /// One retry on transient iOS URLSession blips (-1005 connection lost, -1009 offline). RPC POSTs do
-    /// not get supabase-swift's GET retry, and cold-launch Stream entry can overlap several hub reads.
+    /// One retry on transient iOS URLSession blips (-1001 timeout, -1005 connection lost, -1009 offline).
+    /// RPC POSTs do not get supabase-swift's GET retry, and cold-launch Stream entry can overlap hub reads.
     nonisolated private static func listMyClicksWithTransientRetry(
         api: ApiClient,
         maxAttempts: Int = 2
     ) async throws -> [MyClickRow] {
+        try await withTransientRetry(label: "listMyClicks", maxAttempts: maxAttempts) {
+            try await api.listMyClicks()
+        }
+    }
+
+    nonisolated private static func fetchMyGroupKeyWrapsWithTransientRetry(
+        api: ApiClient,
+        clickID: UUID,
+        maxAttempts: Int = 2
+    ) async throws -> [GroupKeyWrapRow] {
+        try await withTransientRetry(label: "fetch_my_group_key_wraps", maxAttempts: maxAttempts) {
+            try await api.fetchMyGroupKeyWraps(clickID: clickID)
+        }
+    }
+
+    nonisolated private static func withTransientRetry<T>(
+        label: String,
+        maxAttempts: Int = 2,
+        operation: () async throws -> T
+    ) async throws -> T {
         var lastError: Error?
         for attempt in 0..<maxAttempts {
             do {
-                return try await api.listMyClicks()
+                return try await operation()
             } catch {
                 lastError = error
                 guard attempt < maxAttempts - 1, isTransientURLSessionError(error) else { throw error }
                 Self.log.notice(
-                    "listMyClicks transient failure (attempt \(attempt + 1, privacy: .public)/\(maxAttempts, privacy: .public)); retrying: \(String(describing: error), privacy: .public)"
+                    "\(label, privacy: .public) transient failure (attempt \(attempt + 1, privacy: .public)/\(maxAttempts, privacy: .public)); retrying: \(String(describing: error), privacy: .public)"
                 )
                 try? await Task.sleep(nanoseconds: 350_000_000 * UInt64(attempt + 1))
             }
         }
-        throw lastError ?? RpcError(rpc: "list_my_clicks", underlying: URLError(.unknown))
+        throw lastError ?? URLError(.unknown)
+    }
+
+    nonisolated private static func hasCachedEntries(for clickID: UUID) -> Bool {
+        NotifCache.read().entries.contains { $0.clickID == clickID }
     }
 
     nonisolated private static func isTransientURLSessionError(_ error: Error) -> Bool {
         func matches(_ err: Error) -> Bool {
             let ns = err as NSError
             if ns.domain == NSURLErrorDomain,
-               ns.code == NSURLErrorNetworkConnectionLost || ns.code == NSURLErrorNotConnectedToInternet {
+               ns.code == NSURLErrorTimedOut
+                   || ns.code == NSURLErrorNetworkConnectionLost
+                   || ns.code == NSURLErrorNotConnectedToInternet {
                 return true
             }
             if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error, matches(underlying) {
@@ -238,7 +274,7 @@ final class NotifKeyCacheRefresher {
 
         let wrapRows: [GroupKeyWrapRow]
         do {
-            wrapRows = try await api.fetchMyGroupKeyWraps(clickID: clickID)
+            wrapRows = try await fetchMyGroupKeyWrapsWithTransientRetry(api: api, clickID: clickID)
             outcome.wrapsFetched = wrapRows.count
             Self.log.notice(
                 "warmCacheForClick: fetch_my_group_key_wraps click=\(clickID.uuidString, privacy: .public) rows=\(wrapRows.count, privacy: .public)"
@@ -246,6 +282,20 @@ final class NotifKeyCacheRefresher {
         } catch {
             outcome.errorMessage = "fetch_my_group_key_wraps failed: \(error)"
             let msg = "warmCacheForClick: \(outcome.errorMessage!) click=\(clickID.uuidString)"
+            if isTransientURLSessionError(error) {
+                outcome.failureIsTransient = true
+                if hasCachedEntries(for: clickID) {
+                    outcome.succeeded = true
+                    outcome.fileExists = NotifCache.fileExistsOnDisk()
+                    outcome.entryCount = NotifCache.read().entries.filter { $0.clickID == clickID }.count
+                    Self.log.notice(
+                        "\(msg) — transient; reusing \(outcome.entryCount, privacy: .public) cached entr(ies) click=\(clickID.uuidString, privacy: .public)"
+                    )
+                } else {
+                    Self.log.notice("\(msg) — transient; no cached entries yet click=\(clickID.uuidString, privacy: .public)")
+                }
+                return outcome
+            }
             Self.log.error("\(msg, privacy: .public)")
             await recordFailure(msg)
             return outcome
@@ -498,7 +548,7 @@ final class NotifKeyCacheRefresher {
         for row in activeRows {
             let wrapRows: [GroupKeyWrapRow]
             do {
-                wrapRows = try await api.fetchMyGroupKeyWraps(clickID: row.clickID)
+                wrapRows = try await Self.fetchMyGroupKeyWrapsWithTransientRetry(api: api, clickID: row.clickID)
             } catch {
                 Self.log.notice("refresh: fetch_my_group_key_wraps failed click=\(row.clickID, privacy: .public): \(String(describing: error), privacy: .public)")
                 continue
