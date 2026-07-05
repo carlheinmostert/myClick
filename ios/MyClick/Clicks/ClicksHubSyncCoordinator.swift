@@ -15,15 +15,20 @@ final class ClicksHubSyncCoordinator: ObservableObject {
     /// When the snapshot was last successfully refreshed (nil until first success).
     @Published private(set) var lastSyncedAt: Date?
 
-    private let api: ClicksReadApi & PremisesListing & ActionableCountsApi & KeyDistributionApi
+    /// True when there is no persisted hub bundle and live sync has not succeeded — show connect copy.
+    @Published private(set) var needsConnectToLoad = false
+
+    private let api: ClicksReadApi & PremisesListing & ActionableCountsApi & KeyDistributionApi & ClicksHubRevisionApi
     private let storagePort: StoragePort
     private let snapshotStore: ClicksHubSnapshotStore
     private let accountIDs: AccountIDProviding
     private let nameCache: ClickNameCache
     private let decryptName: (MyClickRow) async -> String?
     private let backfillName: (MyClickRow) async -> String?
+    /// The account whose snapshot this coordinator last hydrated or synced.
+    private var activeAccountID: UUID?
 
-    init(api: ClicksReadApi & PremisesListing & ActionableCountsApi & KeyDistributionApi = Backend.api,
+    init(api: ClicksReadApi & PremisesListing & ActionableCountsApi & KeyDistributionApi & ClicksHubRevisionApi = Backend.api,
          storagePort: StoragePort = Backend.storagePort,
          snapshotStore: ClicksHubSnapshotStore = .shared,
          accountIDs: AccountIDProviding = AuthServiceAccountIDProvider(),
@@ -61,16 +66,26 @@ final class ClicksHubSyncCoordinator: ObservableObject {
 
     private static let log = Logger(subsystem: "camera.myclick", category: "ClicksHubSync")
 
+    /// Governance RPCs (admit/remove/rotate/approve) require a fresh hub sync within the 24h window.
+    var adminActionsAllowed: Bool {
+        guard let activeAccountID,
+              let snapshot = snapshotStore.load(accountID: activeAccountID) else { return false }
+        return snapshot.isFresh && !isStale
+    }
+
     /// Load persisted snapshot into memory caches synchronously on cold launch — hub paints immediately.
     func hydrateFromDisk(accountID: UUID) {
+        activeAccountID = accountID
         guard let snapshot = snapshotStore.load(accountID: accountID) else {
             isStale = false
             lastSyncedAt = nil
+            needsConnectToLoad = true
             return
         }
         nameCache.hydrate(from: snapshot)
         lastSyncedAt = snapshot.fetchedAt
         isStale = !snapshot.isFresh
+        needsConnectToLoad = false
     }
 
     /// Full bundle refresh from the server. Fail-soft: keeps last snapshot + stale flag on error.
@@ -86,12 +101,25 @@ final class ClicksHubSyncCoordinator: ObservableObject {
             resolvedAccountID = await accountIDs.currentAccountID()
         }
         guard let resolvedAccountID else { return }
+        activeAccountID = resolvedAccountID
+
+        if let existing = snapshotStore.load(accountID: resolvedAccountID),
+           let bumped = await extendSnapshotIfRevisionUnchanged(existing: existing, accountID: resolvedAccountID) {
+            try? snapshotStore.save(bumped)
+            nameCache.hydrate(from: bumped)
+            lastSyncedAt = bumped.fetchedAt
+            isStale = false
+            needsConnectToLoad = false
+            return
+        }
+
         do {
             let snapshot = try await fetchBundle(accountID: resolvedAccountID)
             try snapshotStore.save(snapshot)
             nameCache.hydrate(from: snapshot)
             lastSyncedAt = snapshot.fetchedAt
             isStale = false
+            needsConnectToLoad = false
         } catch {
             Self.log.error(
                 "clicks hub sync failed (keeping last snapshot): \(String(describing: error), privacy: .public)")
@@ -99,22 +127,43 @@ final class ClicksHubSyncCoordinator: ObservableObject {
                 nameCache.hydrate(from: existing)
                 lastSyncedAt = existing.fetchedAt
                 isStale = true
+                needsConnectToLoad = false
             } else {
                 isStale = true
+                needsConnectToLoad = true
             }
         }
     }
 
     // MARK: - Bundle fetch
 
+    private func extendSnapshotIfRevisionUnchanged(existing: ClicksHubSnapshot,
+                                                   accountID: UUID) async -> ClicksHubSnapshot? {
+        guard let revisionRow = try? await api.getMyClicksHubRevision() else { return nil }
+        guard revisionRow.revision == existing.serverRevision else { return nil }
+        let now = Date()
+        return ClicksHubSnapshot(
+            accountID: accountID,
+            fetchedAt: now,
+            serverRevision: existing.serverRevision,
+            clicks: existing.clicks,
+            resolvedClickNames: existing.resolvedClickNames,
+            premises: existing.premises,
+            actionableCounts: existing.actionableCounts,
+            perClickCapture: existing.perClickCapture,
+            personNames: existing.personNames)
+    }
+
     private func fetchBundle(accountID: UUID) async throws -> ClicksHubSnapshot {
         async let clicksTask = api.listMyClicks()
         async let premisesTask = api.listMyPremises()
         async let countsTask = api.myActionableCounts()
+        async let revisionTask = api.getMyClicksHubRevision()
 
         let clicks = try await clicksTask
         let premises = try await premisesTask
         let countsRows = try await countsTask
+        let revisionRow = try await revisionTask
         let actionableCounts = Dictionary(countsRows.map { ($0.clickID, $0.total) }, uniquingKeysWith: { _, last in last })
 
         let resolvedNames = await resolveClickNames(for: clicks)
@@ -133,10 +182,9 @@ final class ClicksHubSyncCoordinator: ObservableObject {
             }
         }
 
-        let revision = Self.clientRevision(clicks: clicks, premises: premises, capture: perClickCapture)
         return ClicksHubSnapshot(
             accountID: accountID,
-            serverRevision: revision,
+            serverRevision: revisionRow.revision,
             clicks: clicks,
             resolvedClickNames: resolvedNames,
             premises: premises,
@@ -162,27 +210,21 @@ final class ClicksHubSyncCoordinator: ObservableObject {
         }
         return resolved
     }
+}
 
-    /// Client-side revision until `get_my_clicks_hub_revision` lands server-side (slice 6).
-    private static func clientRevision(clicks: [MyClickRow],
-                                       premises: [PremisesRow],
-                                       capture: [UUID: ClickCaptureCache]) -> String {
-        var hasher = Hasher()
-        hasher.combine(clicks.count)
-        for click in clicks {
-            hasher.combine(click.clickID)
-            hasher.combine(click.canCapture)
-            hasher.combine(click.state.rawValue)
-            hasher.combine(click.memberCount)
+/// Client-side gate for admin governance actions when the hub bundle is stale (handover slice 9).
+@MainActor
+enum ClicksHubFreshnessGate {
+    struct Blocked: LocalizedError {
+        let action: String
+        var errorDescription: String? {
+            "Connect and refresh your Clicks before you \(action). Admin changes need a recent sync."
         }
-        hasher.combine(premises.count)
-        for row in premises { hasher.combine(row.premisesID) }
-        hasher.combine(capture.count)
-        for (clickID, cache) in capture {
-            hasher.combine(clickID)
-            hasher.combine(cache.groupKeyWraps.count)
-            hasher.combine(cache.rosterCiphertext.count)
+    }
+
+    static func requireFreshForAdmin(action: String) throws {
+        guard ClicksHubSyncCoordinator.shared.adminActionsAllowed else {
+            throw Blocked(action: action)
         }
-        return "client-\(hasher.finalize())"
     }
 }

@@ -673,6 +673,17 @@ struct MyClickRow: Decodable, Sendable, Identifiable, Equatable {
 
 extension MyClickRow: Encodable {}
 
+/// One row of `get_my_clicks_hub_revision()` (0070) — opaque hub-bundle revision for offline sync.
+struct ClicksHubRevisionRow: Decodable, Sendable, Equatable {
+    let revision: String
+    let changedAt: Date
+
+    enum CodingKeys: String, CodingKey {
+        case revision
+        case changedAt = "changed_at"
+    }
+}
+
 /// One row of `peek_invite(token)` (0016) — the unauthenticated preview of an invite before
 /// joining (Plan 3 consumes it). Bare column names. An empty result = an invalid / expired /
 /// revoked invite (the wrapper returns `nil`).

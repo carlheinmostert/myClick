@@ -386,6 +386,12 @@ final class ClickMembersModel: ObservableObject {
         guard viewerIsAdmin else { return }              // non-admins have no governance affordance
         guard accountID != selfAccountID else { return } // never remove yourself from this surface
         guard removing == nil else { return }            // one removal at a time keeps the ordering simple
+        do {
+            try ClicksHubFreshnessGate.requireFreshForAdmin(action: "remove a member")
+        } catch {
+            removeFailure = error.localizedDescription
+            return
+        }
         removing = accountID
         defer { removing = nil }
         // 1. FLIP FIRST: drop the target from the active roster (`remove_member`). If this throws,
@@ -485,6 +491,12 @@ final class ClickMembersModel: ObservableObject {
     func approveRequest(_ accountID: UUID) async {
         guard viewerIsAdmin else { return }                // non-admins have no governance affordance
         guard decidingRequest == nil else { return }       // one decision at a time
+        do {
+            try ClicksHubFreshnessGate.requireFreshForAdmin(action: "approve a photographer request")
+        } catch {
+            decisionFailure = error.localizedDescription
+            return
+        }
         decidingRequest = accountID
         defer { decidingRequest = nil }
         do {
@@ -510,6 +522,12 @@ final class ClickMembersModel: ObservableObject {
         guard viewerIsAdmin else { return }
         guard accountID != selfAccountID else { return }
         guard changing == nil else { return }
+        do {
+            try ClicksHubFreshnessGate.requireFreshForAdmin(action: "revoke photographer access")
+        } catch {
+            changeFailure = error.localizedDescription
+            return
+        }
         changing = accountID
         defer { changing = nil }
         do {

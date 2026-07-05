@@ -279,6 +279,15 @@ final class ApiClient {
         try await callTableNoParams("list_my_clicks")
     }
 
+    /// Cheap hub-bundle revision stamp (migration 0070). Membership-scoped; no ciphertext.
+    func getMyClicksHubRevision() async throws -> ClicksHubRevisionRow {
+        let rows: [ClicksHubRevisionRow] = try await callTableNoParams("get_my_clicks_hub_revision")
+        guard let row = rows.first else {
+            throw RpcError(rpc: "get_my_clicks_hub_revision", underlying: EmptyHubRevisionResponse())
+        }
+        return row
+    }
+
     /// Map the caller's OWN guarded people to the REAL (non-family) Clicks they're opted into, with
     /// the opt-in state and whether the caller administers each Click (migration 0018). One flat read
     /// the two exposure-pill surfaces (Clicks UX pass items 4/5) slice differently — by person for the
@@ -979,6 +988,8 @@ final class ApiClient {
 
 // MARK: - RpcError
 
+private struct EmptyHubRevisionResponse: Error {}
+
 /// An error from a backend RPC call, annotated with the failing RPC's name.
 ///
 /// `ApiClient`'s plumbing rethrows the raw Supabase/PostgREST/decoding error wrapped in this type so a
@@ -1013,6 +1024,13 @@ protocol ClicksReadApi: Sendable {
 }
 
 extension ApiClient: ClicksReadApi {}
+
+/// Hub-bundle revision read for offline sync (migration 0070 / docs/protocol/clicks-hub-offline-sync.md).
+protocol ClicksHubRevisionApi: Sendable {
+    func getMyClicksHubRevision() async throws -> ClicksHubRevisionRow
+}
+
+extension ApiClient: ClicksHubRevisionApi {}
 
 // MARK: - ActionableCountsApi seam (drill-down notifications design §5.2)
 
