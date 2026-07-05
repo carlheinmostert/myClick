@@ -3,9 +3,13 @@ import Foundation
 import NotificationCryptoKit
 import UIKit
 
-/// Best-effort Click name from the wrapped group-key cache (extension-safe, ADR-0030).
+/// Best-effort Click name for Live Activity surfaces. Prefers the App Group plaintext cache
+/// (lock-screen safe); falls back to decrypting from NotifCache when the notification key is available.
 enum StreamLiveActivityNameResolver {
     static func resolve(clickID: UUID, groupKeyVersionID: UUID? = nil) -> String? {
+        if let cached = LiveActivityClickNameCache.name(for: clickID) {
+            return cached
+        }
         let read = NotifCache.readWithDiagnostics()
         let entry: NotifCacheEntry?
         if let gkv = groupKeyVersionID {
@@ -24,7 +28,14 @@ enum StreamLiveActivityNameResolver {
               !name.isEmpty else {
             return nil
         }
+        LiveActivityClickNameCache.remember(clickID: clickID, name: name)
         return name
+    }
+
+    /// Last-resort label when no name is cached or decryptable — never the generic "Photos arriving" copy.
+    static func idStub(for clickID: UUID) -> String {
+        let hex = clickID.uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        return "Click \(hex.prefix(4))"
     }
 }
 

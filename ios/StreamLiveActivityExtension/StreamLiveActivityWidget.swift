@@ -52,7 +52,10 @@ struct StreamLiveActivityWidget: Widget {
            let resolved = StreamLiveActivityNameResolver.resolve(clickID: clickID) {
             return resolved
         }
-        return "Photos arriving"
+        if let clickID = UUID(uuidString: context.attributes.clickID) {
+            return StreamLiveActivityNameResolver.idStub(for: clickID)
+        }
+        return "Click"
     }
 
     private func newPhotosLabel(_ count: Int) -> String {
@@ -80,7 +83,7 @@ private struct StreamLiveActivityLockScreenView: View {
         }
     }
 
-    /// Panel 1 — device locked: name + count + generic icon only.
+    /// Panel 1 — device locked: Click name + count + bundled app icon only.
     private var lockedTextLayout: some View {
         HStack(spacing: 12) {
             StreamLiveActivityBrandIcon(size: 40, cornerRadius: 10)
@@ -131,7 +134,10 @@ private struct StreamLiveActivityLockScreenView: View {
            let resolved = StreamLiveActivityNameResolver.resolve(clickID: clickID) {
             return resolved
         }
-        return "Photos arriving"
+        if let clickID = UUID(uuidString: context.attributes.clickID) {
+            return StreamLiveActivityNameResolver.idStub(for: clickID)
+        }
+        return "Click"
     }
 
     private var newPhotosLabel: String {
@@ -155,15 +161,20 @@ private struct StreamLiveActivityBrandIcon: View {
     let size: CGFloat
     let cornerRadius: CGFloat
 
+    private var assetName: String {
+        #if DEBUG
+        "BrandIcon-Dev"
+        #else
+        "BrandIcon"
+        #endif
+    }
+
     var body: some View {
-        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .fill(StreamLiveActivityStyle.accentMuted)
+        Image(assetName)
+            .resizable()
+            .scaledToFill()
             .frame(width: size, height: size)
-            .overlay {
-                Image(systemName: "photo.on.rectangle.angled")
-                    .font(.system(size: size * 0.55))
-                    .foregroundStyle(StreamLiveActivityStyle.accent)
-            }
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
 

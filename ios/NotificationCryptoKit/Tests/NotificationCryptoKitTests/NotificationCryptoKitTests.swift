@@ -107,4 +107,13 @@ final class NotificationCryptoKitTests: XCTestCase {
         let decoded = try JSONDecoder().decode(NotifCacheFile.self, from: encoded)
         XCTAssertEqual(decoded.entries.first?.wrappedGroupKeyB64, entry.wrappedGroupKeyB64)
     }
+
+    func testLiveActivityClickNameCacheRoundTrip() {
+        let clickID = UUID()
+        XCTAssertNil(LiveActivityClickNameCache.name(for: clickID))
+        XCTAssertTrue(LiveActivityClickNameCache.remember(clickID: clickID, name: "Greenfield 3B"))
+        XCTAssertEqual(LiveActivityClickNameCache.name(for: clickID), "Greenfield 3B")
+        XCTAssertTrue(LiveActivityClickNameCache.rememberAll([clickID: "Renamed Click"]))
+        XCTAssertEqual(LiveActivityClickNameCache.name(for: clickID), "Renamed Click")
+    }
 }

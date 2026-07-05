@@ -1,5 +1,6 @@
 import Foundation
 import Combine
+import NotificationCryptoKit
 
 /// THE SHARED CLICK NAME CACHE — one on-device name source for every surface that shows a Click name
 /// (the My Clicks Hub, the Light Table publish stream chip, the RingNav Light Table host, and any
@@ -139,6 +140,7 @@ final class ClickNameCache: ObservableObject {
         resolvedNames = snapshot.resolvedClickNames.filter { key, _ in
             snapshot.clicks.contains { $0.clickID == key }
         }
+        LiveActivityClickNameCache.rememberAll(resolvedNames)
         lastLoadFailed = false
     }
 
@@ -171,6 +173,7 @@ final class ClickNameCache: ObservableObject {
         }
         let liveIDs = Set(rows.map(\.clickID))
         resolvedNames = resolved.filter { liveIDs.contains($0.key) }
+        LiveActivityClickNameCache.rememberAll(resolvedNames)
     }
 
     // MARK: - Display name (lifted from ClicksListModel.displayName — unchanged semantics)
