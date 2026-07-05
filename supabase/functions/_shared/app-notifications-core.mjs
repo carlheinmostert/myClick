@@ -208,7 +208,12 @@ export function resolveLiveActivityEvent({
   if (sessionEvent === "update" && recentCount === LIVE_ACTIVITY_BURST_THRESHOLD) {
     return "start";
   }
-  if (hasUpdateToken) return "update";
+  // Locked phone often has no per-activity update token yet after push-to-start. ActivityKit
+  // rejects update on push_to_start, but event "start" on push_to_start refreshes photoCount
+  // on the existing tile (same attributes) until the device registers an update token.
+  if (sessionEvent === "update" && !hasUpdateToken) {
+    return "start";
+  }
   return "update";
 }
 
@@ -225,10 +230,12 @@ export function shouldSuppressStreamPokeForLiveActivity(
   liveActivityTargets,
   { sessionEvent = null, windowActive = false, burstActiveInBatch = false } = {},
 ) {
+  // Only skip Flavor A when a Live Activity APNs push will actually be delivered.
+  if (liveActivityTargets.length === 0) return false;
   if (burstActiveInBatch) return true;
   if (windowActive) return true;
   if (sessionEvent === "update") return true;
-  return shouldSendLiveActivityUpdate(recentCount) && liveActivityTargets.length > 0;
+  return shouldSendLiveActivityUpdate(recentCount);
 }
 
 /** Group key for coalescing Stream deliveries in one dispatcher batch. */
@@ -274,7 +281,7 @@ export function planLiveActivityPush({ tokens, clickId, sessionEvent, recentCoun
 
 /** Token rows to receive one Live Activity push for this event. */
 export function selectLiveActivityDeliveryTargets(tokens, clickId, event) {
-  const updateRow = tokens.find(
+  const updateRows = tokens.filter(
     (row) => row.token_role === "update" && row.click_id === clickId,
   );
 
@@ -283,8 +290,7 @@ export function selectLiveActivityDeliveryTargets(tokens, clickId, event) {
   }
 
   // ActivityKit accepts update/end only on the per-activity push token — never push_to_start.
-  // When the device has not yet registered an update token (common right after push-to-start
-  // on a locked phone), skip the liveactivity push; the iOS client registers the token on wake.
-  if (updateRow) return [updateRow];
+  // list_live_activity_tokens_for_recipient orders update rows by last_seen_at desc.
+  if (updateRows.length > 0) return [updateRows[0]];
   return [];
 }
