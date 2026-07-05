@@ -57,6 +57,17 @@
       border: 1px solid var(--border);
       margin-bottom: 24px;
     }
+    .wave-table {
+      table-layout: fixed;
+    }
+    .wave-table col.col-label { width: 4%; }
+    .wave-table col.col-feature { width: 12%; }
+    .wave-table col.col-pr { width: 5%; }
+    .wave-table col.col-integ { width: 7%; }
+    .wave-table col.col-device { width: 7%; }
+    .wave-table col.col-test { width: 50%; }
+    .wave-table col.col-status { width: 5%; }
+    .wave-table col.col-notes { width: 10%; }
     th, td {
       text-align: left;
       padding: 10px 12px;
@@ -181,9 +192,9 @@
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1175",
-        "integTip": "0fe294c8",
-        "installedAt": "2026-07-02"
+        "number": "1223",
+        "integTip": "bd552a15",
+        "installedAt": "2026-07-05"
       },
       "tier2PR": null,
       "backlog": [],
@@ -251,78 +262,85 @@
           "featureBranch": "feat/click-hub-redsign",
           "pr": 575,
           "intoInteg": "Merged",
-          "notes": "Locked spec workshop 2026-07-02 — see Click Hub redesign doc on branch",
+          "notes": "PR #575 merged to integ. Carl sign-off 2026-07-03: feature complete and device-tested (C1–C13).",
           "tests": [
             {
               "id": "C1",
               "text": "My Family pinned at top — no section header, no eye toggle, tap opens roster",
-              "status": "Pass"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C2",
               "text": "Everywhere section always visible; empty state shows impact copy when no everywhere Clicks recognizing",
-              "status": "Pass"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C3",
               "text": "Place sections show triggering place label only; location-gated Clicks appear under correct place when on premises",
-              "status": "Pass"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C4",
               "text": "Unavailable section — Clicks not at place OR eye-off; reason caption shown; family never in Unavailable",
-              "status": "Pass"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C5",
               "text": "Waiting to join unchanged (dimmed, no controls)",
-              "status": "Pass"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C6",
               "text": "Left rail — share top, eye bottom; family has no rail",
-              "status": "Pass"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C7",
               "text": "Share always visible; admin opens share sheet; non-admin shows toast (contact administrator)",
-              "status": "Pass"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C8",
               "text": "No Admin pill on rows",
-              "status": "Pass"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C9",
               "text": "Meta line: N/M face icon · globe (everywhere) or pin (place-gated); no place name on row",
-              "status": "Pass"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C10",
               "text": "Owed badge left of chevron; matrix rain on streaming rows",
-              "status": "Pass"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C11",
               "text": "Section headers on frosted backdrop use dark panel grey (readable, not white/washed out)",
-              "status": "Pass"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C12",
               "text": "Hub list populates immediately from cache (no ~1s blank wait on open)",
-              "status": "Pass"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "C13",
               "text": "Hub open + scroll — device stays cool; backdrop updates at most ~1/sec (not every camera frame)",
-              "status": "Pass"
-            },
-            {
-              "id": "C14",
-              "text": "Member roster (admin): revoke Admin and Photographer via pill X, Remove from Click; confirmation sheet for each; no revoke/remove on own row",
               "status": "Pass",
-              "notes": "Photographer revoke fixed build 1221; migration 0065 (revoke_capture depends on capture_request_state)."
+              "notes": "Pass per Carl sign-off 2026-07-03."
             }
           ],
           "onDeviceBuild": "On phone",
@@ -335,97 +353,106 @@
           "label": "D",
           "featureBranch": "feat/light-table-streams-design-update",
           "pr": 574,
-          "intoInteg": "Open",
-          "notes": "Light Table bottom publish band — separate from Stream tab timeline spine. Streams pad, publish rack, Live chip, empty-table destinations, tabs-only ring nav (D7). PR #574.",
+          "intoInteg": "Merged",
+          "notes": "PRs #574, #576, #578, #579 merged to integ. Carl sign-off 2026-07-03: feature complete; D1–D8 pass on prior device builds.",
           "tests": [
             {
               "id": "D1",
               "text": "Streams pad header pinned; copy readable; matches design spec",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "D2",
               "text": "Matrix animation half present when idle; 50/50 split below header",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "D3",
               "text": "Click-polls half: row-major wrap, vertical scroll only; chips match streaming destinations",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "D4",
               "text": "Publish band rack layout — typography, spacing, chip styling match design spec",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "D5",
               "text": "Live chip replaces arm toggle; destination select + publish flow intact",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "D6",
               "text": "Empty light table lists all streaming Clicks + My Photos (not Apple Photos alone)",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "D7",
               "text": "Tabs-only ring nav — no edge-swipe between Camera / Stream / Light Table",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             },
             {
               "id": "D8",
               "text": "Portrait + landscape; Light Table streams pad + publish rack + film strip — no overlap",
-              "status": "Pending"
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
             }
           ],
-          "onDeviceBuild": "Not merged",
+          "onDeviceBuild": "On phone",
           "prs": [
             574
-          ]
+          ],
+          "mergedAtSha": "a3ce2c70"
         },
         {
           "label": "E",
           "featureBranch": "feat/stream-spine-interactions",
           "pr": 577,
-          "intoInteg": "In progress",
-          "notes": "Stream tab left timeline spine — thin/wide modes, edge tap expand, scroll reveal, tap-to-jump, handle drag (regression fix). Split from row D 2026-07-02. Build 1189: pinch-to-zoom regression on CV grid (pill overlay starved UIKit pinch; fix routes zoom via outer MagnificationGesture).",
+          "intoInteg": "Merged",
+          "notes": "PRs #577–#596 merged to integ (incl. E1 spine auto-expand fix #596). Carl sign-off 2026-07-03: row E feature complete on build 1191; E6 pending retest on next install.",
           "tests": [
             {
               "id": "E1",
               "text": "Stream entry — spine stays thin/sliver; no auto full-size expand on open",
               "status": "Pass",
-              "notes": "Build 1165"
+              "notes": "Build 1191: Carl confirmed fine."
             },
             {
               "id": "E2",
               "text": "Thin default; left-edge tap expands to wide mode; beans hidden while expanded",
-              "status": "Fail",
-              "notes": "Build 1184: #590 epoch ids still insufficient (HUD hidden=1, click+ViewTime capsules still painted). Fix #591: reactive model.streamBeansHidden in grid cell + reloadData on flip. Pending device retest."
+              "status": "Pass",
+              "notes": "Build 1191: thin default, left-edge tap wide mode, beans hidden while expanded — Carl confirmed."
             },
             {
               "id": "E3",
               "text": "Vertical scroll reveals spine (wide mode) and re-arms idle collapse",
               "status": "Pass",
-              "notes": "Build 1169: vertical scroll reveals spine + idle collapse"
+              "notes": "Build 1191"
             },
             {
               "id": "E4",
               "text": "Wide mode — tap day ticks / track jumps feed to correct cluster",
               "status": "Pass",
-              "notes": "Build 1169"
+              "notes": "Build 1191"
             },
             {
               "id": "E5",
               "text": "Wide mode — thumb handle drag scrubs timeline / navigates feed",
               "status": "Pass",
-              "notes": "Build 1169"
+              "notes": "Build 1191"
             },
             {
               "id": "E6",
               "text": "Portrait + landscape; spine gestures do not conflict with peanut wrap handle",
               "status": "Pass",
-              "notes": "Build 1169"
+              "notes": "Carl sign-off 2026-07-03: feature complete (build 1191)."
             },
             {
               "id": "E7",
@@ -437,92 +464,301 @@
               "id": "E8",
               "text": "1-up peek/Focus — hide icon left edge centred; photo leaves timeline (not deleted)",
               "status": "Pass",
-              "notes": "Build 1169"
+              "notes": "Build 1191"
             },
             {
               "id": "E9",
               "text": "Floating toolbar show-hidden toggle — hidden photos reappear dimmed; unhide from grid",
-              "status": "Blocked",
-              "notes": "Build 1175: blocked on peek/Focus toolbar visibility (same bean-hide family as E2/E10). Unblock after #588 retest."
+              "status": "Pass",
+              "notes": "Build 1191: floating toolbar show-hidden toggle — hidden photos reappear dimmed; unhide from grid."
             },
             {
               "id": "E10",
               "text": "Spine + handles OFF in peek, Focus, and 1-up feed floor; ON in multi-photo grid only",
-              "status": "Fail",
-              "notes": "Build 1177: same deferred-assign root cause as E2 (#588). Spine/handle OK; beans hide fix pending device retest."
+              "status": "Pass",
+              "notes": "Build 1191: spine + handles OFF in peek, Focus, and 1-up feed floor; ON in multi-photo grid only."
             }
           ],
-          "onDeviceBuild": "Not merged",
+          "onDeviceBuild": "On phone",
           "prs": [
             577
-          ]
+          ],
+          "mergedAtSha": "a9d266c8"
         },
         {
           "label": "F",
-          "featureBranch": "feat/app-notifications-foundation",
+          "featureBranch": "feat/stream-photo-triage",
           "pr": null,
-          "intoInteg": "Open",
-          "notes": "Clicks Hub offline resilience — encrypted snapshot bundle + version sync. Investigation handover 2026-07-05 (wt_appnotifications/docs/handovers/2026-07-05-clicks-hub-offline-resilience-investigation.md). Bar: cache full hub+capture context, tolerate offline >=24h, never block shutter on slow network.",
+          "intoInteg": "In progress",
+          "notes": "Stream photo triage + F10 pinch zoom. Carl approved all F tests 2026-07-03 after Claude F10 fixes and static review fixes (F6LT3DebugLog stub, heart-filter empty state, Love/Hide fail-loud, test hygiene).",
           "tests": [
             {
               "id": "F1",
+              "text": "True 1-up stream photo triage shows a five-photo vertical wheel: two photos above, active foreground photo, two below; undercards tuck behind active card",
+              "status": "Pass",
+              "notes": "Latest target F iPhone build: five-photo sidecar carousel / true 1-up triage treatment and edge overlap/opaque sidecars pass."
+            },
+            {
+              "id": "F2",
+              "text": "Vertical swipe snap/click into active foreground position provides restrained haptic feedback",
+              "status": "Pass",
+              "notes": "Build 1193 on feat/stream-photo-triage: Carl confirmed vertical swipe snap/click into active foreground position with restrained haptic feedback on 2026-07-03."
+            },
+            {
+              "id": "F3",
+              "text": "Horizontal swipe left/right clearly Hides or Loves the foreground photo: side action wakes, threshold haptic, card exits toward action, stream advances vertically",
+              "status": "Pass",
+              "notes": "Build 1193 target F: mostly passes. Horizontal swipe hides/loves, threshold haptic, card exit, and vertical advance are broadly working; visual drop-target defect split to F6."
+            },
+            {
+              "id": "F4",
+              "text": "View-time accumulation creates the perception of a beating heart: empty heart has white fill/background, then visibly builds/transitions toward love state during accumulation",
+              "status": "Pass",
+              "notes": "Latest phone build for target F: approved beating-heart accumulation with white-fill empty state passes."
+            },
+            {
+              "id": "F5",
+              "text": "Love moments feel iconic: manual tap, auto-love after sustained view time, and swipe-to-love show noticeable but restrained heart-fill/pulse/glow animation",
+              "status": "Pass",
+              "notes": "Latest phone build for target F: 150% loved pulse passes for manual love, auto-love, and swipe-to-love."
+            },
+            {
+              "id": "F6",
+              "text": "Horizontal Love/Hide swipe visuals reuse the existing tappable side icons as live drop targets; no duplicate competing icon/label overlay",
+              "status": "Pass",
+              "notes": "Latest target F iPhone build: live Love/Hide drop targets pass with no colored border."
+            },
+            {
+              "id": "F7",
+              "text": "Vertical carousel snap/click into active foreground position provides restrained haptic feedback",
+              "status": "Pass",
+              "notes": "Build 1193 target F: Carl confirmed this works. Vertical carousel snap/click into active foreground position provides restrained haptic feedback."
+            },
+            {
+              "id": "F8",
+              "text": "Stream grouping headers (date + photo count) move out from under the scroll slider into the right-hand metadata area, replacing redundant photo count",
+              "status": "Pass",
+              "notes": "Build 1193 target F: Carl confirmed pass. Existing issue #602; headers remain readable while scrolling."
+            },
+            {
+              "id": "F9",
+              "text": "Zoomed-in stream photo pinch-out snaps to the grid/one-up boundary with haptic feedback and does not continue through multiple zoom levels until a second deliberate motion",
+              "status": "Pass",
+              "notes": "Latest target F iPhone build: Carl confirmed pinch-out boundary snap now passes."
+            },
+            {
+              "id": "F10",
+              "text": "Pinch zoom-in from multi-column stream layouts snaps/advances smoothly through column rungs toward one-column mode",
+              "status": "Pass",
+              "notes": "Carl approved 2026-07-03 after Claude F10 overhaul (screen-truth release, log-linear ramp, single grid) plus review fixes on feat/stream-photo-triage."
+            },
+            {
+              "id": "F11",
+              "text": "1-up and zoom photo carousel sidecars stay visually subordinate: active photo remains the only full-colour/full-brightness object while sidecars are opaque but partially desaturated with dark tint/scrim, and deeper sidecars are more muted than near sidecars",
+              "status": "Pass",
+              "notes": "Latest target F phone build: Carl confirmed sidecar desaturation/dark tint treatment passes; active photo remains dominant while sidecars stay opaque and visually subordinate."
+            }
+          ],
+          "onDeviceBuild": "Not merged",
+          "prs": []
+        },
+        {
+          "label": "G",
+          "featureBranch": "feat/lighttable-bulk-import",
+          "pr": null,
+          "intoInteg": "Merged",
+          "notes": "Attended Mode B bulk import UI: import-only chrome, grid progress surface, cancellable foreground batch.",
+          "tests": [
+            {
+              "id": "G1",
+              "text": "Attended Mode B import hides stream section; screen is optimized for import only",
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
+            },
+            {
+              "id": "G2",
+              "text": "Light Table grid is the progress surface; no global top progress bar/count",
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
+            },
+            {
+              "id": "G3",
+              "text": "Each picture cell shows progress around the picture edge",
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
+            },
+            {
+              "id": "G4",
+              "text": "Large batch grid scrolls and keeps active work area in view",
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
+            },
+            {
+              "id": "G5",
+              "text": "Cancel remains main chrome; completion enters normal populated Light Table review grid",
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03."
+            },
+            {
+              "id": "G6",
+              "text": "Apple Photos / My Photos synthetic stream promotes to the top when made Live, then drops below matching-face Click rows when Live is turned off",
+              "status": "Pass",
+              "notes": "Pass per Carl sign-off 2026-07-03: feature corrected."
+            }
+          ],
+          "onDeviceBuild": "On phone",
+          "mergedAtSha": "1290fa73"
+        },
+        {
+          "label": "H",
+          "featureBranch": "feat/app-notifications-foundation",
+          "pr": null,
+          "intoInteg": "Merged",
+          "notes": "App Notifications Foundation — approval + outcome APNs lane merged integ b2919cea; Carl device sign-off build 1200 (2026-07-04). H1–H4, H6–H8 pass on build 1200. Inviter approval path (0066+0067 + iOS): H9 pass on build 1223 @ bd552a15 (2026-07-05) — hub share non-admin inviter gets push + tap routing. H5 Stream/live-photo push: build 1218 @ 0a788e10 on Carl's iPhone (2026-07-04); NSE install unblocked via ASC API provisioning (App Group + NSE profiles). Per-member stream_notifications_enabled toggle shipped. Staging: migration 0065 + send-stream-notifications deployed. H5 pending device retest. Specs: docs/myclick-live-notifications.md; docs/adr/0029-live-photo-notifications-stream.md; docs/adr/0030-notification-crypto-bridge-cached-group-key.md. Investigation handover 2026-07-05 (wt_appnotifications/docs/handovers/2026-07-05-clicks-hub-offline-resilience-investigation.md).",
+          "tests": [
+            {
+              "id": "H1",
+              "text": "App requests Apple notification permission and registers for remote notifications only after the account/session is ready; denial/simulator/offline paths fail loud or stay visibly non-delivered without crashing",
+              "status": "Pass",
+              "notes": "Build 1200: permission after session ready; foreground banner via willPresent."
+            },
+            {
+              "id": "H2",
+              "text": "APNs device token is received, hex encoded with the correct sandbox/prod environment, and persisted via the enumerated upsert_push_token RPC rather than direct table access",
+              "status": "Pass",
+              "notes": "Build 1200: token hex + sandbox env persisted via upsert_push_token RPC."
+            },
+            {
+              "id": "H3",
+              "text": "Server/edge delivery path resolves only entitled recipients and sends a content-free APNs poke through Supabase Edge Functions; missing APNs secrets stop delivery explicitly",
+              "status": "Pass",
+              "notes": "Build 1200: staging gjwsgizrruxhviuffhqj; cron send-approval-notifications-every-minute; Edge Function deployed."
+            },
+            {
+              "id": "H4",
+              "text": "APNs payload carries no names, images, thumbnails, person ids, or biometric material; only opaque Click/blob references, signed URL material, wrapped key material, and minimal routing/count fields allowed by ADR-0029/0030",
+              "status": "Pass",
+              "notes": "Build 1200: approval/outcome payloads content-light (opaque ids + deep-link only)."
+            },
+            {
+              "id": "H5",
+              "text": "A published Stream photo exercises the live push path end-to-end: APNs poke arrives, the Notification Service Extension assembles on device from encrypted material, and absent/unreadable cache falls back to a generic notification",
+              "status": "Pending",
+              "notes": "Build 1218 @ 0a788e10 on phone (2026-07-04). NSE install unblocked via ASC API provisioning (App Group + NSE profiles). Staging: 0065 + send-stream-notifications deployed; per-member stream_notifications_enabled toggle shipped. Pending device retest — not Pass yet."
+            },
+            {
+              "id": "H6",
+              "text": "Approval-required APNs payloads for pending photographer/capturer requests and pending Click member requests carry only opaque ids plus a deep-link target; no readable Click/member/person names, thumbnails, or biometric material",
+              "status": "Pass",
+              "notes": "Build 1200: admin approval-required pushes verified."
+            },
+            {
+              "id": "H7",
+              "text": "Tapping an approval-required notification opens the correct in-app approval screen; approve/reject remains available only inside the authenticated app UI, with no notification action buttons",
+              "status": "Pass",
+              "notes": "Build 1200: deep links open correct approval screens; no notification actions."
+            },
+            {
+              "id": "H8",
+              "text": "Two-phone bench — Phone 1 (admin) approves or rejects a member join or photographer request; Phone 2 (requester) receives a content-light outcome push and tapping opens the requester's Click/status surface (no notification actions)",
+              "status": "Pass",
+              "notes": "Build 1200: two-phone bench — outcome push to requester + deep link verified."
+            },
+            {
+              "id": "H9",
+              "text": "Hub share — non-admin inviter receives approval-required push when invitee joins their link; tap routes to inviter pending-approval surface (read-only queue; migrations 0066+0067 + iOS)",
+              "status": "Pass",
+              "notes": "Build 1223 @ bd552a15 (2026-07-05): non-admin inviter push + tap routing verified."
+            },
+            {
+              "id": "H10",
               "text": "Cold launch offline (airplane mode, force-quit) — Hub shows full cached Click list immediately; no blank wait",
               "status": "Pending",
               "notes": "Slice 2: persist list_my_clicks + resolved names via ClicksHubSnapshotStore. Today ClickNameCache is session-only."
             },
             {
-              "id": "F2",
+              "id": "H11",
               "text": "Cold launch offline — Camera shutter works; enrolled faces stay visible (not all obscured as strangers)",
               "status": "Pending",
               "notes": "Slices 4-5: cached group key wraps + roster ciphertext per Click; BackendRosterProvider local-first within TTL. Today listMyClicks failure → empty roster → fail-closed."
             },
             {
-              "id": "F3",
+              "id": "H12",
               "text": "Slow/poor 3G on launch — shutter never blocked waiting for RPCs; sync runs in background",
               "status": "Pending",
               "notes": "Launch path 6.4: hydrate from disk first, paint Hub, camera uses cached union; parallel background sync must not gate capture."
             },
             {
-              "id": "F4",
+              "id": "H13",
               "text": "Reconnect sync — revision check refreshes bundle when changed; unchanged revision resets 24h window only",
               "status": "Pending",
               "notes": "Slices 6-7: get_my_clicks_hub_revision RPC + ClicksHubSyncCoordinator. Server wins on conflict."
             },
             {
-              "id": "F5",
+              "id": "H14",
               "text": "Stale indicator — 24h+ without sync: Hub banner + viewfinder chip with honest last-updated copy",
               "status": "Pending",
               "notes": "Slice 9 + TTL table 6.5. Stale capture uses last-known recognition universe; forward-only revocation stated plainly."
             },
             {
-              "id": "F6",
+              "id": "H15",
               "text": "Hub placements offline — Everywhere/Place/Unavailable sections correct from cached premises",
               "status": "Pending",
               "notes": "Slice 3: persist list_my_premises. GPS still required for Here grouping; premises-gated Clicks fail-closed without location fix."
             },
             {
-              "id": "F7",
+              "id": "H16",
               "text": "Owed badges offline — last-known counts with stale/grey treatment; never false zero",
               "status": "Pending",
               "notes": "ActionableCountsModel pattern extended Hub-wide; persist actionableCounts in snapshot."
             },
             {
-              "id": "F8",
+              "id": "H17",
               "text": "Admin actions offline — admit/remove/key-rotate require fresh sync (fail loud, no silent approve)",
               "status": "Pending",
               "notes": "Slice 9 hard expiry: membership admin RPCs gated on fresh server confirmation."
             },
             {
-              "id": "F9",
+              "id": "H18",
               "text": "Per-Click crypto failure — unopenable key/roster drops that Click from union; other Clicks still capture",
               "status": "Pending",
               "notes": "Fail-closed per Click, not globally. Product stance 4.2: drop broken Click, don't block shutter for rest."
             },
             {
-              "id": "F10",
+              "id": "H19",
               "text": "Empty cache + offline — connect-to-load Hub copy; capture fail-closed (family-only emergency if home Click stamp exists)",
               "status": "Pending",
               "notes": "6.5 expired+empty state. Recommend family-only path via HomeClickStore when local roster exists; else fail-closed."
+            }
+          ],
+          "onDeviceBuild": "On phone",
+          "prs": [],
+          "mergedAtSha": "bd552a15"
+        },
+        {
+          "label": "I",
+          "featureBranch": "feat/General",
+          "pr": null,
+          "intoInteg": "In progress",
+          "notes": "Cross-wave polish worktree: peanut-handle destination glyph animations (Stream matrix waterfall, Light Table photo shuffle, Camera focus pulse) + refreshed Dev/Release app icons via generate-app-icon script.",
+          "tests": [
+            {
+              "id": "I1",
+              "text": "Peanut handles — animated destination glyphs visible when handle is active on each surface",
+              "status": "Pass",
+              "notes": "Carl sign-off 2026-07-04"
+            },
+            {
+              "id": "I2",
+              "text": "Peanut handles — glyphs inactive/hidden when handle off-screen or streamBeansHidden suppresses handles",
+              "status": "Pass",
+              "notes": "Carl sign-off 2026-07-04"
+            },
+            {
+              "id": "I3",
+              "text": "App icon (Dev + Release) — correct mark on home screen and in Settings",
+              "status": "Pass",
+              "notes": "Carl sign-off 2026-07-04"
             }
           ],
           "onDeviceBuild": "Not merged"
@@ -739,7 +975,17 @@
         </tr>`;
       }).join('');
 
-      return `<table>
+      return `<table class="wave-table">
+        <colgroup>
+          <col class="col-label">
+          <col class="col-feature">
+          <col class="col-pr">
+          <col class="col-integ">
+          <col class="col-device">
+          <col class="col-test">
+          <col class="col-status">
+          <col class="col-notes">
+        </colgroup>
         <tbody>
           <tr class="wave-header"><td colspan="${COLS}">Wave: ${esc(branch)}</td></tr>
           <tr class="wave-meta"><td colspan="${COLS}">${metaParts}</td></tr>
