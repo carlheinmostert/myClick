@@ -313,11 +313,15 @@ struct RingNavShell: View {
             // own). This is separate from `model.physicalOrientation`, the shutter-anchor signal: the mask
             // decides whether landscape is even PERMITTED for this surface; `physicalOrientation` reacts to the
             // device within what's allowed. Seeded on appear so a remount re-syncs to the current surface.
-            .onAppear { applyOrientationGate(for: surface) }
+            .onAppear { applyOrientationGate(for: surface)
+                if surface == .stream {
+                    Task { await NotifKeyCacheRefresher.warmCacheForStreamClicks() }
+                }
+            }
             .onChange(of: surface) { _, newSurface in
                 applyOrientationGate(for: newSurface)
                 if newSurface == .stream {
-                    Task { await NotifKeyCacheRefresher.awaitRefresh() }
+                    Task { await NotifKeyCacheRefresher.warmCacheForStreamClicks() }
                 }
             }
             .onChange(of: pendingStreamRoute?.clickID) { _, _ in

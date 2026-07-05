@@ -387,7 +387,11 @@ struct StreamView: View {
             // (bounded, .utility) so a later cold relaunch renders entirely from cache with no network
             // (Stream-speed full-feed warming). The visible rows already decrypted at .userInitiated render
             // first; warming trickles in the rest behind them.
-            .task { await model.loadIfNeeded(); model.warmEntireFeed() }
+            .task {
+                await NotifKeyCacheRefresher.warmCacheForStreamClicks()
+                await model.loadIfNeeded()
+                model.warmEntireFeed()
+            }
             // ViewTime gating (ADR-0022 Slice B). The Stream's on-screen gate tracks this view's lifetime;
             // the active gate tracks scenePhase; the unlocked gate tracks protected-data availability. The
             // sampler accrues ONLY while all three hold and pauses instantly the moment any drops.

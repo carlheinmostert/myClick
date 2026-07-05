@@ -34,6 +34,96 @@ final class NotifKeyCacheRefresher {
         await coalescedRefresh()
     }
 
+    /// Warm the NSE cache for every active streaming Click — blocks until each Click is written or fails
+    /// loud. Use on Stream `.task` before display-cache-only warming (which never unwraps group keys).
+    nonisolated static func warmCacheForStreamClicks(
+        api: ApiClient = Backend.api,
+        crypto: CryptoCore = Backend.crypto
+    ) async {
+        guard crypto.isBootstrapped else {
+            Self.log.error("warmCacheForStreamClicks: crypto not bootstrapped")
+            return
+        }
+        guard NotifCache.fileURL() != nil else {
+            Self.log.error("warmCacheForStreamClicks: app group container unavailable")
+            return
+        }
+        let rows: [MyClickRow]
+        do {
+            rows = try await api.listMyClicks()
+        } catch {
+            Self.log.error(
+                "warmCacheForStreamClicks: listMyClicks failed: \(String(describing: error), privacy: .public)"
+            )
+            return
+        }
+        let targets = rows.filter { $0.state == .active && $0.streamingEnabled }
+        guard !targets.isEmpty else {
+            Self.log.notice("warmCacheForStreamClicks: no active streaming clicks")
+            return
+        }
+        for row in targets {
+            _ = await warmCacheForClick(
+                row.clickID,
+                clickNameCiphertextBase64: row.nameCiphertextBase64,
+                crypto: crypto)
+        }
+    }
+
+    /// Fetch held group-key versions for one Click, persist wrapped keys, and verify the App Group file
+    /// contains them. Returns `true` only when the on-disk cache exists and every held version is present.
+    @discardableResult
+    nonisolated static func warmCacheForClick(
+        _ clickID: UUID,
+        clickNameCiphertextBase64: String? = nil,
+        crypto: CryptoCore = Backend.crypto
+    ) async -> Bool {
+        guard crypto.isBootstrapped else {
+            Self.log.error("warmCacheForClick: crypto not bootstrapped click=\(clickID.uuidString, privacy: .public)")
+            return false
+        }
+        guard NotifCache.fileURL() != nil else {
+            Self.log.error(
+                "warmCacheForClick: app group container unavailable click=\(clickID.uuidString, privacy: .public)"
+            )
+            return false
+        }
+        NotificationKey.ensureAccessibleAfterFirstUnlock()
+        _ = NotifCache.reapplyProtectionIfPresent()
+
+        let heldVersions: [GroupKeyVersionRef]
+        do {
+            heldVersions = try await crypto.allHeldGroupKeyVersions(forClick: clickID)
+        } catch {
+            Self.log.error(
+                "warmCacheForClick: fetch held versions failed click=\(clickID.uuidString, privacy: .public): \(String(describing: error), privacy: .public)"
+            )
+            return false
+        }
+        guard !heldVersions.isEmpty else {
+            Self.log.error(
+                "warmCacheForClick: zero held versions click=\(clickID.uuidString, privacy: .public)"
+            )
+            return false
+        }
+        persistHeldVersions(heldVersions, clickID: clickID, clickNameCiphertextBase64: clickNameCiphertextBase64)
+
+        let exists = NotifCache.fileExistsOnDisk()
+        let cached = heldVersions.allSatisfy {
+            NotifCache.entry(clickID: clickID, groupKeyVersionID: $0.versionID) != nil
+        }
+        if !exists || !cached {
+            Self.log.error(
+                "warmCacheForClick: verify FAILED click=\(clickID.uuidString, privacy: .public) exists=\(exists, privacy: .public) cached=\(cached, privacy: .public) path=\(NotifCache.pathFingerprint(), privacy: .public)"
+            )
+            return false
+        }
+        Self.log.notice(
+            "warmCacheForClick: ok click=\(clickID.uuidString, privacy: .public) versions=\(heldVersions.count, privacy: .public) path=\(NotifCache.pathFingerprint(), privacy: .public)"
+        )
+        return true
+    }
+
     /// Eagerly cache one or more held group-key versions immediately after a successful unwrap (Stream,
     /// roster decrypt, etc.). Writes synchronously on the caller's thread so the App Group file exists
     /// before the user can background or lock the device.
@@ -75,7 +165,18 @@ final class NotifKeyCacheRefresher {
         clickID: UUID,
         clickNameCiphertextBase64: String?
     ) {
-        guard Backend.crypto.isBootstrapped else { return }
+        guard Backend.crypto.isBootstrapped else {
+            Self.log.error(
+                "persistHeldVersions: crypto not bootstrapped — skip click=\(clickID.uuidString, privacy: .public)"
+            )
+            return
+        }
+        guard NotifCache.fileURL() != nil else {
+            Self.log.error(
+                "persistHeldVersions: app group container unavailable — skip click=\(clickID.uuidString, privacy: .public)"
+            )
+            return
+        }
         NotificationKey.ensureAccessibleAfterFirstUnlock()
         _ = NotifCache.reapplyProtectionIfPresent()
 
@@ -84,7 +185,7 @@ final class NotifKeyCacheRefresher {
             notifPublicKey = try NotificationKey.loadOrCreatePublicKey()
         } catch {
             Self.log.error(
-                "cacheHeldVersions: notification key load/create failed: \(String(describing: error), privacy: .public)"
+                "persistHeldVersions: notification key load/create failed: \(String(describing: error), privacy: .public)"
             )
             return
         }
@@ -100,12 +201,22 @@ final class NotifKeyCacheRefresher {
                     clickNameCiphertextB64: clickNameCiphertextBase64))
             } catch {
                 Self.log.notice(
-                    "cacheHeldVersions: wrap failed for click \(clickID, privacy: .public) gkv \(gkv.versionID, privacy: .public): \(String(describing: error), privacy: .public)"
+                    "persistHeldVersions: wrap failed for click \(clickID, privacy: .public) gkv \(gkv.versionID, privacy: .public): \(String(describing: error), privacy: .public)"
                 )
             }
         }
-        guard !entries.isEmpty else { return }
+        guard !entries.isEmpty else {
+            Self.log.error(
+                "persistHeldVersions: zero entries after wrap click=\(clickID.uuidString, privacy: .public)"
+            )
+            return
+        }
         let wrote = NotifCache.upsert(entries)
+        if !wrote {
+            Self.log.error(
+                "persistHeldVersions: upsert FAILED click=\(clickID.uuidString, privacy: .public) path=\(NotifCache.pathFingerprint(), privacy: .public)"
+            )
+        }
         let total = NotifCache.read().entries.count
         Self.log.notice(
             "cacheHeldVersions: upserted \(entries.count, privacy: .public) for click \(clickID.uuidString, privacy: .public); write \(wrote ? "ok" : "FAILED", privacy: .public); total=\(total, privacy: .public) path=\(NotifCache.pathFingerprint(), privacy: .public)"
@@ -160,8 +271,14 @@ final class NotifKeyCacheRefresher {
         if entries.isEmpty, !activeRows.isEmpty {
             // Bootstrap race or transient unwrap failure — never wipe a good cache another refresh wrote.
             Self.log.notice(
-                "refresh: zero cache entries for \(activeRows.count, privacy: .public) active click(s) — leaving cache as-is"
+                "refresh: zero cache entries for \(activeRows.count, privacy: .public) active click(s) — leaving cache as-is; path=\(NotifCache.pathFingerprint(), privacy: .public) exists=\(NotifCache.fileExistsOnDisk(), privacy: .public)"
             )
+            for row in activeRows where row.streamingEnabled {
+                _ = await Self.warmCacheForClick(
+                    row.clickID,
+                    clickNameCiphertextBase64: row.nameCiphertextBase64,
+                    crypto: crypto)
+            }
             return
         }
 

@@ -234,6 +234,9 @@ struct MyClickApp: App {
                             await viewfinder.refreshRoster()
                             await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
                         await NotifKeyCacheRefresher().refresh()
+                        if !NotifCache.fileExistsOnDisk() {
+                            await NotifKeyCacheRefresher.warmCacheForStreamClicks()
+                        }
                         } catch {
                             // Fail loud: the provisioning failure is already published to
                             // `session.provisioning` (mapped to a public message in SignInView);
@@ -320,6 +323,9 @@ struct MyClickApp: App {
                             await ClicksHubSyncCoordinator.shared.sync(accountID: accountID)
                         }
                         await NotifKeyCacheRefresher().refresh()
+                        if !NotifCache.fileExistsOnDisk() {
+                            await NotifKeyCacheRefresher.warmCacheForStreamClicks()
+                        }
                         // Server-blind member name (migration 0027 / design §7 item 3): now that the
                         // account is provisioned and the crypto is bootstrapped, reconcile the account's
                         // stored display name into every Click it is now an ACTIVE member of. This is the
@@ -363,6 +369,9 @@ struct MyClickApp: App {
                                 }
                             }
                             await NotifKeyCacheRefresher.awaitRefresh()
+                            if !NotifCache.fileExistsOnDisk() {
+                                await NotifKeyCacheRefresher.warmCacheForStreamClicks()
+                            }
                             await refreshAppIconBadge()
                             if bgTask != .invalid {
                                 UIApplication.shared.endBackgroundTask(bgTask)
@@ -383,6 +392,9 @@ struct MyClickApp: App {
                             }
                             await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
                         await NotifKeyCacheRefresher().refresh()
+                        if !NotifCache.fileExistsOnDisk() {
+                            await NotifKeyCacheRefresher.warmCacheForStreamClicks()
+                        }
                         }
                     default:
                         break
