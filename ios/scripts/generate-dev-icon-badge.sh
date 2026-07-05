@@ -65,6 +65,6 @@ if [ -f "$STAMP_FILE" ] && [ "$(cat "$STAMP_FILE")" = "$BUILD_NUMBER" ]; then
 fi
 
 mkdir -p "$(dirname "$STAMP_FILE")"
-/usr/bin/swift "$SWIFT" "$BASE_ICON" "$BUILD_NUMBER" "$APP_ICON_OUT" "$BRAND_ICON_OUT"
+xcrun --sdk macosx swift "$SWIFT" "$BASE_ICON" "$BUILD_NUMBER" "$APP_ICON_OUT" "$BRAND_ICON_OUT"
 printf '%s\n' "$BUILD_NUMBER" > "$STAMP_FILE"
 echo "generate-dev-icon-badge: stamped build $BUILD_NUMBER"
