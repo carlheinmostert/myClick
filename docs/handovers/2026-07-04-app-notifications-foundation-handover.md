@@ -16,7 +16,7 @@
 - **Worktree:** `/Users/chm/dev/wt_appnotifications`
 - **Branch:** `feat/app-notifications-foundation` — merged to **`integ/light-table-wave-july`** 2026-07-05
 - **Integration tip:** `9ac2f4a8` (after merge of full notifications foundation slice)
-- **Device build:** **1264** — Flavor C visual polish (2×2 collage, island strip, rolling last-4 thumbs)
+- **Device build:** **1269** — Flavor C visual polish (2×2 collage, island strip, rolling last-4 thumbs)
 - **Prior build:** **1260** — Carl signed off Flavor C foundation (tile + count update on locked phone) 2026-07-05
 - **Issue:** [#609](https://github.com/carlheinmostert/myClick/issues/609) closed (default profile name from email rode an earlier merge)
 - **Docs:** wave board row H updated on `docs/git-pr-integration-workflow`; APNs specs live on that docs branch
@@ -91,9 +91,9 @@ cd supabase && supabase functions deploy send-stream-notifications --project-ref
 | H5 Stream poke + NSE thumbnail + tap-through | Pass | 1250 |
 | Flavor B in-app live reload | Pass (built) | 4ee40c69 |
 | Flavor C Live Activity tile + count update | Pass | 1260 |
-| Flavor C visual polish (collage + island strip) | On build — not re-tested | 1264 |
+| Flavor C visual polish (collage + island strip) | On build — not re-tested | 1269 |
 
-Carl confirmed build **1260**: Live Activity tile appears on burst and count updates on locked phone. Build **1264** ships the workshop-locked Flavor C UI spec (locked text-only, unlocked 2×2 collage, Dynamic Island compact/expanded layouts, rolling last-4 App Group thumbs).
+Carl confirmed build **1260**: Live Activity tile appears on burst and count updates on locked phone. Build **1269** ships the workshop-locked Flavor C UI spec (locked text-only, unlocked 2×2 collage, Dynamic Island compact/expanded layouts, rolling last-4 App Group thumbs).
 
 ## Files and commits
 
@@ -134,7 +134,7 @@ Row **H** (`feat/app-notifications-foundation`):
 
 **Foundation slice merged and device-complete.** Do not reopen approval-lane, H5 Stream, Flavor B, or Flavor C work unless device regression appears.
 
-**Polish (2026-07-05 — visual spec implemented @ build 1264):**
+**Polish (2026-07-05 — visual spec implemented @ build 1269):**
 
 - Flavor C Live Activity UI per `docs/mockups/live-activity-flavor-c-spec.html` — locked text-only, unlocked 2×2 collage, island compact/expanded, rolling last-4 local thumbs
 - Per-Click notification mute UI (ADR-0029 gap)

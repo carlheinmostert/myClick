@@ -1,7 +1,7 @@
 # Device test script — ADR-0029 Flavor C Live Activity (foundation slice)
 
 **Branch:** `feat/app-notifications-foundation` (merged to `integ/light-table-wave-july` @ `9ac2f4a8`)  
-**Build:** **1264** — Flavor C visual polish (2×2 collage, island strip, rolling last-4 thumbs)  
+**Build:** **1269** — Flavor C visual polish (2×2 collage, island strip, rolling last-4 thumbs)  
 **Prior build:** **1260** — Carl sign-off 2026-07-05 (tile + count update on locked phone)  
 **Requires:** physical device (Live Activity Lock Screen / Dynamic Island; simulator partial only)
 
