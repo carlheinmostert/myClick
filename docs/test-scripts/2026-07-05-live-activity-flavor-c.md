@@ -1,7 +1,7 @@
 # Device test script — ADR-0029 Flavor C Live Activity (foundation slice)
 
 **Branch:** `feat/app-notifications-foundation` (merged to `integ/light-table-wave-july`)  
-**Build:** **1284+** — Live Activity polish retest (app icon, banner suppression, unlock collage) @ 2026-07-05  
+**Build:** **1287** — Live Activity polish retest (app icon, banner suppression, unlock collage) @ 2026-07-05  
 **Prior build:** **1283** — device feedback: gray icon, redundant Flavor A during burst, no unlock collage  
 **Requires:** physical device (Live Activity Lock Screen / Dynamic Island; simulator partial only)
 
