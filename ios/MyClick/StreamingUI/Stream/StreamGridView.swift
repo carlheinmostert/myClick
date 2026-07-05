@@ -3,10 +3,10 @@ import UIKit
 
 // MARK: - StreamGridView — the UICollectionView-backed Stream grid (Stream grid rebuild, Slices 0 + 1)
 //
-// A `UIViewRepresentable` hosting a `UICollectionView` — the Stream's ONE photo render path across the whole
-// zoom range. (Built behind a dev flag during the grid rebuild; the flag and the legacy eager grid were retired
-// 2026-07-03 — the eager branch survives only to render the entitlement-gate / heart-empty states, where no
-// photo grid mounts.)
+// A `UIViewRepresentable` hosting a `UICollectionView` that REPLACES the Stream's render, behind a DEV flag
+// (`StreamViewModel.useCollectionViewGrid`, default OFF). With the flag OFF the Stream behaves EXACTLY as the
+// wave ships today (peek / select / drag / spine / heart all unchanged — `StreamView` mounts the eager
+// `LazyVStack`). With it ON, `StreamView` mounts THIS for the WHOLE zoom range (Slice 1).
 //
 // SLICE 0 proved: cell RECYCLING + our E2EE image supply feeding recycled cells + a FLICKER-FREE swap, at the
 // Feed level only. SLICE 1 (this) adds the rest of the zoom range — the slice that KILLS THE THERMAL BUG:
@@ -44,9 +44,6 @@ struct StreamGridView: UIViewRepresentable {
     /// DOUBLE-TAP (or a spread past the Feed floor) — fall into Focus Mode on this photo (raises the existing
     /// `FocusModeView`). `StreamView` passes its real `enterFocus(on:)`.
     var onFocus: (BlobID) -> Void = { _ in }
-    /// PULL-TO-REFRESH — the UICollectionView analogue of the legacy SwiftUI `.refreshable` on the eager scroll
-    /// path. `StreamView` passes `{ await model.refresh() }` so the grid gets the same fail-loud reload contract.
-    var onRefresh: () async -> Void = {}
 
     // MARK: Diffable section / item
 
@@ -72,9 +69,7 @@ struct StreamGridView: UIViewRepresentable {
         let beansHidden: Bool
     }
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(model: model, onPeek: onPeek, onFocus: onFocus, onRefresh: onRefresh)
-    }
+    func makeCoordinator() -> Coordinator { Coordinator(model: model, onPeek: onPeek, onFocus: onFocus) }
 
     func makeUIView(context: Context) -> UICollectionView {
         let layout = StreamGridLayout()
@@ -91,11 +86,6 @@ struct StreamGridView: UIViewRepresentable {
         collectionView.prefetchDataSource = context.coordinator
         collectionView.isPrefetchingEnabled = true
         context.coordinator.attach(collectionView: collectionView)
-        let refreshControl = UIRefreshControl()
-        refreshControl.addTarget(context.coordinator,
-                                 action: #selector(Coordinator.handleRefresh(_:)),
-                                 for: .valueChanged)
-        collectionView.refreshControl = refreshControl
         context.coordinator.makeDataSource(for: collectionView)
         // Install the per-photo aspect provider (true-aspect crop-relax) so the <=2-column zones read each
         // photo's persisted display-cache aspect. ON-DEVICE ONLY — sourced from the encrypted sidecar.
@@ -107,10 +97,6 @@ struct StreamGridView: UIViewRepresentable {
         let pinch = UIPinchGestureRecognizer(target: context.coordinator,
                                              action: #selector(Coordinator.handlePinch(_:)))
         pinch.delegate = context.coordinator
-        // DISABLED (build 1189 pinch regression): the full-screen pill overlay starved UIKit pinch delivery;
-        // StreamView's outer `MagnificationGesture` drives `model.applyPinch` and the grid reflows via
-        // `updateUIView` → `syncLayoutRungPosition`. Kept installed so `handlePinch` / gate unit tests stay wired.
-        pinch.isEnabled = false
         collectionView.addGestureRecognizer(pinch)
 
         // TAP ROUTING (peek / Focus re-host). Two `UITapGestureRecognizer`s, clean UIKit arbitration:
@@ -170,7 +156,7 @@ struct StreamGridView: UIViewRepresentable {
         // visible-block share/height once the first layout settles, so the re-hosted spine is correct BEFORE the
         // first scroll (the eager path got this from its layout-driven preferences for free).
         model.attachGridScroller(context.coordinator)
-        context.coordinator.schedulePublishSpineState()
+        DispatchQueue.main.async { context.coordinator.publishSpineState() }
         return collectionView
     }
 
@@ -184,11 +170,7 @@ struct StreamGridView: UIViewRepresentable {
         // live ViewTime label) need no re-apply; the cell bodies observing the model already re-render them.
         // A real change — a new arrival / retract, or a rung crossing driven elsewhere (the pill +/-) — shifts the
         // fingerprint and animates in WITHOUT a teardown.
-        context.coordinator.update(model: model, onPeek: onPeek, onFocus: onFocus, onRefresh: onRefresh)
-        if model.gridPinchActive {
-            context.coordinator.syncForExternalLivePinch()
-            return
-        }
+        context.coordinator.update(model: model, onPeek: onPeek, onFocus: onFocus)
         context.coordinator.syncLayoutRungPosition()
         // TRUE-ASPECT crop-relax: a NEW per-photo aspect landing (a never-yet-cached photo's first decrypt
         // recorded its real shape) must reshape just that <=2-column cell in place — invalidate the layout when
@@ -210,10 +192,8 @@ struct StreamGridView: UIViewRepresentable {
         // resized, so the content height + each section's masonry extent moved) and an arrival / rung crossing
         // (the section set + heights changed). Re-publishing here keeps the spine's thumb proportion + the heatmap
         // mark heights in lock-step with the live layout WITHOUT waiting for the next scroll. Deferred to the next
-        // runloop so it reads the SETTLED layout (the snapshot apply + the layout invalidate above commit first) —
-        // and COALESCED (#608): during a scroll this update runs every frame, and one pending deferred publish
-        // per runloop turn is enough.
-        context.coordinator.schedulePublishSpineState()
+        // runloop so it reads the SETTLED layout (the snapshot apply + the layout invalidate above commit first).
+        DispatchQueue.main.async { context.coordinator.publishSpineState() }
     }
 
     /// Tear down any live paint auto-scroll timer when SwiftUI removes the representable (the Stream surface left,
@@ -232,7 +212,6 @@ struct StreamGridView: UIViewRepresentable {
         private(set) var model: StreamViewModel
         private var onPeek: (BlobID) -> Void
         private var onFocus: (BlobID) -> Void
-        private var onRefresh: () async -> Void
         private var dataSource: UICollectionViewDiffableDataSource<Section, Item>?
         private weak var collectionView: UICollectionView?
 
@@ -282,39 +261,20 @@ struct StreamGridView: UIViewRepresentable {
         /// never reads it.
         private(set) var lastBeansHiddenReconfiguredCount: Int = 0
 
-        init(model: StreamViewModel,
-             onPeek: @escaping (BlobID) -> Void,
-             onFocus: @escaping (BlobID) -> Void,
-             onRefresh: @escaping () async -> Void = {}) {
+        init(model: StreamViewModel, onPeek: @escaping (BlobID) -> Void, onFocus: @escaping (BlobID) -> Void) {
             self.model = model
             self.onPeek = onPeek
             self.onFocus = onFocus
-            self.onRefresh = onRefresh
-            // Seed the latch so the first `updateUIView` does not fire a spurious beans-epoch reload.
-            self.lastStreamBeansHidden = model.streamBeansHidden
         }
 
         func attach(collectionView: UICollectionView) { self.collectionView = collectionView }
 
         /// Refresh the model reference + the closures from the latest `updateUIView` so a SwiftUI re-init that
         /// handed new values doesn't strand the cells on stale ones. Cheap; called every update tick.
-        func update(model: StreamViewModel,
-                    onPeek: @escaping (BlobID) -> Void,
-                    onFocus: @escaping (BlobID) -> Void,
-                    onRefresh: @escaping () async -> Void) {
+        func update(model: StreamViewModel, onPeek: @escaping (BlobID) -> Void, onFocus: @escaping (BlobID) -> Void) {
             self.model = model
             self.onPeek = onPeek
             self.onFocus = onFocus
-            self.onRefresh = onRefresh
-        }
-
-        /// PULL-TO-REFRESH — standard iOS spinner on the grid's own scroll view; ends when `onRefresh` returns
-        /// (success or fail-loud status flash both live in `StreamViewModel.refresh()`).
-        @objc func handleRefresh(_ sender: UIRefreshControl) {
-            Task { @MainActor in
-                await onRefresh()
-                sender.endRefreshing()
-            }
         }
 
         /// Our custom layout (the only kind this view installs). nil-guarded so a future swap to the measured
@@ -325,17 +285,6 @@ struct StreamGridView: UIViewRepresentable {
         /// invalidates only when it actually changed, so this is cheap to call every update tick.
         func syncLayoutRungPosition() {
             gridLayout?.rungPosition = model.visibleRungPosition
-        }
-
-        /// The active device path for grid pinch is StreamView's outer SwiftUI `MagnificationGesture` (the UIKit
-        /// pinch recognizer is disabled). During that gesture, every `zoomScale` publish re-enters `updateUIView`.
-        /// Keep those ticks lean: the gesture only needs the layout scalar and a structural Feed<->grid snapshot
-        /// when the boundary is crossed. Full aspect/beans/spine maintenance runs when the pinch ends.
-        func syncForExternalLivePinch() {
-            syncLayoutRungPosition()
-            guard gridLayout?.appliedIsFeedZone != model.isFeedLevel else { return }
-            rebuildSnapshot(animatingDifferences: false)
-            refreshVisibleCellShapesIfZoneChanged()
         }
 
         /// Install the per-photo ASPECT PROVIDER onto the layout (true-aspect crop-relax). It resolves an
@@ -362,6 +311,7 @@ struct StreamGridView: UIViewRepresentable {
         /// unchanged (pure churn) or the zone is >=3 columns (square grid never reads aspect). Driven from
         /// `updateUIView`, which re-runs on the `@Published displayAspects` mutation.
         func invalidateLayoutIfAspectsChanged() {
+            guard model.useCollectionViewGrid else { return }
             let now = model.displayAspects
             guard now != lastAspectFingerprint else { return }
             lastAspectFingerprint = now
@@ -746,7 +696,8 @@ struct StreamGridView: UIViewRepresentable {
         /// section by its true variable-aspect column height, not the square-grid estimate.
         private func publishVisibleBlocks(_ scrollView: UIScrollView) {
             let viewport = scrollView.bounds.height
-            guard viewport > 0, collectionView != nil else { model.setVisibleBlocks([]); return }
+            guard viewport > 0, let cv = collectionView else { model.setVisibleBlocks([]); return }
+            let layout = cv.collectionViewLayout
             // The visible window in CONTENT space (what the area share intersects against).
             let visibleTop = scrollView.contentOffset.y + scrollView.adjustedContentInset.top
             let visibleBottom = visibleTop + viewport
@@ -755,11 +706,16 @@ struct StreamGridView: UIViewRepresentable {
             blocks.reserveCapacity(appliedSections.count)
             for (sectionIndex, applied) in appliedSections.enumerated() {
                 guard !applied.items.isEmpty else { continue }
-                // The section's full rendered extent — the per-section union the layout folded in `prepare()`
-                // (#608: reading it here is O(1) per section, so a 120Hz scroll never walks every item's
-                // attributes). A section not yet laid out (mid re-grain) has no rect and is skipped this tick;
-                // the next scroll tick measures it — same semantics as the old per-item walk.
-                guard let rect = gridLayout?.sectionRect(at: sectionIndex) else { continue }
+                // Union the section's cell frames into one rect — its full rendered extent (the masonry's tallest
+                // column falls straight out of the cells' max-Y). A section whose cells are not yet laid out (just
+                // scrolled into existence) is skipped this tick; the next scroll tick measures it.
+                var sectionRect: CGRect?
+                for item in applied.items.indices {
+                    let path = IndexPath(item: item, section: sectionIndex)
+                    guard let attrs = layout.layoutAttributesForItem(at: path) else { continue }
+                    sectionRect = sectionRect.map { $0.union(attrs.frame) } ?? attrs.frame
+                }
+                guard let rect = sectionRect else { continue }
                 // Visible-area share = the section's on-screen vertical fraction of the viewport (the same area
                 // weighting the eager `blockAreaReporter` emits — a full-bleed section ~1.0, a half-scrolled one
                 // by its visible height, an off-screen one 0).
@@ -782,26 +738,10 @@ struct StreamGridView: UIViewRepresentable {
         /// settle so the cell frames + content size are real, not stale. A no-op-safe wrapper over the two scroll
         /// publishers, driven from `updateUIView` + post-apply.
         func publishSpineState() {
-            guard let cv = collectionView else { return }
+            guard model.useCollectionViewGrid, let cv = collectionView else { return }
             cv.layoutIfNeeded()
             publishAutoTrack(cv)
             publishVisibleBlocks(cv)
-        }
-
-        /// COALESCED deferred spine publish (#608). `updateUIView` re-runs on EVERY `@Published` model mutation —
-        /// during a scroll that is every frame — and used to schedule a fresh `DispatchQueue.main.async`
-        /// `publishSpineState` each time, each one forcing a `layoutIfNeeded` + re-publishing (which itself
-        /// re-entered `updateUIView`: the publish echo). One pending publish per runloop turn is enough — the
-        /// deferred read wants only the SETTLED layout, and the last state wins anyway.
-        private var spinePublishPending = false
-        func schedulePublishSpineState() {
-            guard !spinePublishPending else { return }
-            spinePublishPending = true
-            DispatchQueue.main.async { [weak self] in
-                guard let self else { return }
-                self.spinePublishPending = false
-                self.publishSpineState()
-            }
         }
 
         // MARK: StreamGridScrolling — DRAG → FEED (the spine thumb drag / tap-to-jump scrolls the grid)
@@ -1417,13 +1357,12 @@ struct StreamGridBucketHeader: View {
     let text: String
     var body: some View {
         HStack {
-            Spacer(minLength: 0)
             Text(text)
                 .font(.system(size: 10.5, weight: .semibold)).tracking(0.3)
                 .foregroundStyle(StreamingTheme.Palette.inkFaint)
-                .multilineTextAlignment(.trailing)
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, alignment: .trailing)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("stream-grid-bucket-header")
     }
 }
@@ -1488,8 +1427,7 @@ struct StreamGridCellCore: View {
 
             if isFeed {
                 HeartButton(filled: model.effectiveHearted(entry.id),
-                            fillFraction: model.heartFillFraction(entry.id),
-                            isAccumulating: model.isAutoLoveAccumulating(entry.id)) {
+                            fillFraction: model.heartFillFraction(entry.id)) {
                     model.toggleFavourite(entry.id)
                 }
                 .padding(8)
@@ -1532,6 +1470,12 @@ private struct StreamGridCellMetadataBean: View {
                     .padding(.horizontal, 6).padding(.vertical, 1)
                     .background(Capsule().fill(Color.black.opacity(0.4))
                         .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
+                Text(model.viewTimeLabel(entry.id)).font(.system(size: 10))
+                    .monospacedDigit()
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(Capsule().fill(Color.black.opacity(0.4))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
+                    .accessibilityIdentifier("stream-viewtime-\(entry.id.uuidString.prefix(4))")
                 if model.readState.isDownloaded(entry.id) {
                     Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
                         .foregroundStyle(.white)
