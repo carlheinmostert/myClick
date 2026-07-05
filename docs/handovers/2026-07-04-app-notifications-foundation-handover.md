@@ -135,6 +135,8 @@ Docs commit: `a6385d25` on `docs/git-pr-integration-workflow`.
 - **Dedup:** App Group in-flight manifest avoids duplicate app-side prefetches; display-cache presence skips re-download.
 - **Server:** `buildStreamPokePayload` adds `deep_link` with `blob_id` only (no `content-available`). **Redeploy `send-stream-notifications` to staging** after this fix.
 
+**Build 1244 retest (2026-07-05):** Two failures on `b8be6b4e` — (1) text-only poke, NSE thumbnail missing; (2) tap-through spinner despite prefetch. Root cause: `content-available: 1` on the alert payload suppressed NSE; tap prefetch ran before crypto bootstrap on cold launch. Fixed @ **`20b0be54`** build **1245**.
+
 **Key paths:** `ios/MyClick/Notifications/StreamPokePrefetcher.swift`, `StreamDeepLink.swift`, `MyClickApp.swift` (`AppDelegate`), `StreamViewModel.swift`, `supabase/functions/_shared/app-notifications-core.mjs`.
 
 The approval foundation is merged to integ; the feature branch now tracks integ tip so the next session can branch work from the same SHA without re-merging.
