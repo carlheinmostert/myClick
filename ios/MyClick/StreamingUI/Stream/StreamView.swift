@@ -351,12 +351,6 @@ struct StreamView: View {
                 model.setStreamOnScreen(true)
                 model.setAppActive(scenePhase == .active)
                 model.setDeviceUnlocked(UIApplication.shared.isProtectedDataAvailable)
-                // DEV GRID (Slice 0) — re-seed the model's render-path mirror from the persisted flag on every
-                // Stream open. The model is hoisted (it survives surface switches), so a flip of the Settings
-                // toggle while away from the Stream wouldn't otherwise reach the live mirror; reading it here
-                // means the next Stream open picks up the change. A no-op when unchanged (the `@Published` only
-                // notifies on a real value change). Default OFF, so this is inert on the wave's stock path.
-                model.useCollectionViewGrid = AppSettings.storedStreamUseCollectionViewGrid()
                 // The live backdrop animates only while the Stream is on-screen AND the app is active — same
                 // gating as ViewTime accrual, so the rain never runs off-screen or in the background.
                 backdropActive = scenePhase == .active
@@ -440,7 +434,7 @@ struct StreamView: View {
     /// inside the eager feed's content, and `model.visible` is empty in those states anyway (an empty snapshot),
     /// so the eager feed's gates still show via the flag-OFF path.
     private var useGridFeed: Bool {
-        model.useCollectionViewGrid && !model.entitlementGated && !model.heartFilterEmpty
+        !model.entitlementGated && !model.heartFilterEmpty
     }
 
     /// Spine is hidden only during the unified 1-up overlay — NOT at the Feed floor.
@@ -1358,7 +1352,6 @@ struct StreamViewHosting: View {
         // clear is repopulated.
         .task {
             guard ProcessInfo.processInfo.arguments.contains("-StreamingUIGridAspectSeed") else { return }
-            model.useCollectionViewGrid = true
             await model.loadIfNeeded()
             model.seedMixedAspectImagesForSim()
             // Optionally PARK at a specific continuous rung position so the bench can screenshot the 2-up masonry
