@@ -15,8 +15,11 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
   type StreamPokeDelivery,
+  type LiveActivityTokenRow,
   apnsProviderToken,
+  sendStreamLiveActivityApns,
   sendStreamPokeApns,
+  shouldSendLiveActivityUpdate,
 } from "../_shared/app-notifications.ts";
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -45,7 +48,7 @@ Deno.serve(async (req) => {
   if (error) return json({ error: "claim failed" }, 500);
 
   const deliveries = (data ?? []) as StreamPokeDelivery[];
-  const summary = { claimed: deliveries.length, sent: 0, failed: 0, retried: 0 };
+  const summary = { claimed: deliveries.length, sent: 0, failed: 0, retried: 0, liveActivitySent: 0, liveActivityFailed: 0 };
 
   // Mint one APNs provider JWT for the whole batch — Apple 429s per-token refresh storms.
   let providerToken: string | null = null;
@@ -79,6 +82,7 @@ Deno.serve(async (req) => {
       if (result.ok) {
         await mark(svc, delivery.delivery_id, "sent", null);
         summary.sent += 1;
+        await sendLiveActivityUpdatesForDelivery(svc, delivery, providerToken!, summary);
       } else if (result.retry) {
         const finalState = await mark(
           svc,
@@ -101,6 +105,45 @@ Deno.serve(async (req) => {
 
   return json(summary);
 });
+
+// deno-lint-ignore no-explicit-any
+async function sendLiveActivityUpdatesForDelivery(
+  svc: any,
+  delivery: StreamPokeDelivery,
+  providerToken: string,
+  summary: { liveActivitySent: number; liveActivityFailed: number },
+) {
+  if (!delivery.target_account_id || !shouldSendLiveActivityUpdate(delivery.recent_count)) {
+    return;
+  }
+
+  const { data, error } = await svc.rpc("list_live_activity_tokens_for_recipient", {
+    p_account_id: delivery.target_account_id,
+    p_click_id: delivery.click_id,
+  });
+  if (error || !data?.length) return;
+
+  const tokens = data as LiveActivityTokenRow[];
+  const hasUpdateToken = tokens.some((row) => row.token_role === "update");
+  const event = hasUpdateToken ? "update" : "start";
+
+  for (const row of tokens) {
+    if (row.token_role === "push_to_start" && hasUpdateToken) continue;
+    if (row.token_role === "update" && row.click_id !== delivery.click_id) continue;
+
+    const liveDelivery: StreamPokeDelivery = {
+      ...delivery,
+      token_hex: row.token_hex,
+      environment: row.environment,
+      bundle_id: row.bundle_id,
+      live_activity_event: event,
+    };
+
+    const result = await sendStreamLiveActivityApns(liveDelivery, providerToken);
+    if (result.ok) summary.liveActivitySent += 1;
+    else summary.liveActivityFailed += 1;
+  }
+}
 
 function dispatchSecret(req: Request): string | null {
   const header = req.headers.get("x-dispatch-secret");

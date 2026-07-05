@@ -25,6 +25,7 @@ export interface ApprovalDelivery {
 
 export interface StreamPokeDelivery {
   delivery_id: string;
+  target_account_id?: string;
   token_hex: string;
   environment: ApnsEnvironment;
   bundle_id: string;
@@ -35,6 +36,16 @@ export interface StreamPokeDelivery {
   wrapped_blob_key_b64: string;
   recent_count: number;
   signed_url?: string;
+  live_activity_event?: "start" | "update" | "end";
+}
+
+export interface LiveActivityTokenRow {
+  token_hex: string;
+  environment: ApnsEnvironment;
+  bundle_id: string;
+  token_role: "push_to_start" | "update";
+  click_id: string | null;
+  activity_id: string | null;
 }
 
 export interface ApnsSendResult {
@@ -51,14 +62,19 @@ export {
   buildApprovalPayload,
   buildStreamApnsRequest,
   buildStreamDeepLink,
+  buildStreamLiveActivityApnsRequest,
+  buildStreamLiveActivityUpdatePayload,
   buildStreamPokePayload,
   classifyApnsFailure,
   isRetryableApnsStatus,
+  LIVE_ACTIVITY_BURST_THRESHOLD,
+  shouldSendLiveActivityUpdate,
 } from "./app-notifications-core.mjs";
 
 import {
   buildApprovalApnsRequest,
   buildStreamApnsRequest,
+  buildStreamLiveActivityApnsRequest,
   classifyApnsFailure,
 } from "./app-notifications-core.mjs";
 
@@ -90,6 +106,27 @@ export async function sendStreamPokeApns(
 
   const token = providerToken ?? await apnsProviderToken();
   const request = buildStreamApnsRequest(delivery, token);
+  const response = await fetch(request.url, request.init);
+
+  if (response.ok) return { ok: true, status: response.status, retry: false };
+
+  let reason = response.statusText;
+  try {
+    const body = await response.json();
+    if (typeof body?.reason === "string") reason = body.reason;
+  } catch {
+    // APNs usually returns JSON errors, but statusText is enough if it does not.
+  }
+
+  return classifyApnsFailure(response.status, reason);
+}
+
+export async function sendStreamLiveActivityApns(
+  delivery: StreamPokeDelivery,
+  providerToken?: string,
+): Promise<ApnsSendResult> {
+  const token = providerToken ?? await apnsProviderToken();
+  const request = buildStreamLiveActivityApnsRequest(delivery, token);
   const response = await fetch(request.url, request.init);
 
   if (response.ok) return { ok: true, status: response.status, retry: false };

@@ -8,9 +8,13 @@ import {
   buildApprovalPayload,
   buildStreamApnsRequest,
   buildStreamDeepLink,
+  buildStreamLiveActivityApnsRequest,
+  buildStreamLiveActivityUpdatePayload,
   buildStreamPokePayload,
   classifyApnsFailure,
   isRequestOutcomeKind,
+  LIVE_ACTIVITY_BURST_THRESHOLD,
+  shouldSendLiveActivityUpdate,
 } from "./app-notifications-core.mjs";
 
 const delivery = {
@@ -153,4 +157,37 @@ test("buildStreamApnsRequest constructs mutable-content alert requests", () => {
   const body = JSON.parse(request.init.body);
   assert.equal(body.aps["mutable-content"], 1);
   assert.equal(body.signed_url, streamDelivery.signed_url);
+});
+
+test("buildStreamLiveActivityUpdatePayload keeps Live Activity content opaque", () => {
+  const payload = buildStreamLiveActivityUpdatePayload({
+    ...streamDelivery,
+    live_activity_event: "update",
+  });
+  const encoded = JSON.stringify(payload);
+
+  assert.equal(payload.aps.event, "update");
+  assert.equal(payload.aps["content-state"].photoCount, 3);
+  assert.equal(payload.aps["content-state"].clickName, "");
+  assert.equal(payload.aps["content-state"].showThumbnail, false);
+  assert.equal(payload.aps.attributes.clickID, streamDelivery.click_id);
+  assert.doesNotMatch(encoded, /(person|child|biometric)/i);
+  assert.doesNotMatch(payload.aps["content-state"].clickName, /.+/);
+});
+
+test("buildStreamLiveActivityApnsRequest uses liveactivity push type", () => {
+  const request = buildStreamLiveActivityApnsRequest(streamDelivery, "provider.jwt");
+
+  assert.match(request.url, /001122aabbcc$/);
+  assert.equal(request.init.headers["apns-push-type"], "liveactivity");
+  assert.equal(
+    request.init.headers["apns-topic"],
+    "camera.myclick.ios.dev.push-type.liveactivity",
+  );
+});
+
+test("shouldSendLiveActivityUpdate respects burst threshold", () => {
+  assert.equal(LIVE_ACTIVITY_BURST_THRESHOLD, 3);
+  assert.equal(shouldSendLiveActivityUpdate(2), false);
+  assert.equal(shouldSendLiveActivityUpdate(3), true);
 });

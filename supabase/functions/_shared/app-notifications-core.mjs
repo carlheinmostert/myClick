@@ -124,3 +124,53 @@ export function buildStreamApnsRequest(delivery, providerToken) {
     },
   };
 }
+
+/** ADR-0029 Flavor C — content-free Live Activity update (opaque click_id + count only). */
+export function buildStreamLiveActivityUpdatePayload(delivery) {
+  const count = delivery.recent_count ?? 1;
+  return {
+    aps: {
+      timestamp: Math.floor(Date.now() / 1000),
+      event: delivery.live_activity_event ?? "update",
+      "content-state": {
+        photoCount: count,
+        clickName: "",
+        showThumbnail: false,
+        latestBlobID: null,
+      },
+      "attributes-type": "StreamLiveActivityAttributes",
+      attributes: {
+        clickID: delivery.click_id,
+      },
+    },
+    click_id: delivery.click_id,
+    blob_id: delivery.blob_id,
+    gkv_id: delivery.group_key_version_id,
+    count,
+  };
+}
+
+export function buildStreamLiveActivityApnsRequest(delivery, providerToken) {
+  return {
+    url: `${apnsHost(delivery.environment)}/3/device/${delivery.token_hex}`,
+    init: {
+      method: "POST",
+      headers: {
+        authorization: `bearer ${providerToken}`,
+        "apns-topic": `${delivery.bundle_id}.push-type.liveactivity`,
+        "apns-push-type": "liveactivity",
+        "apns-priority": "10",
+        "apns-expiration": "0",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(buildStreamLiveActivityUpdatePayload(delivery)),
+    },
+  };
+}
+
+/** Default burst threshold — tunable dial (ADR-0029 §13 OPEN). */
+export const LIVE_ACTIVITY_BURST_THRESHOLD = 3;
+
+export function shouldSendLiveActivityUpdate(recentCount) {
+  return (recentCount ?? 1) >= LIVE_ACTIVITY_BURST_THRESHOLD;
+}
