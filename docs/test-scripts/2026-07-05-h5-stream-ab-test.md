@@ -6,8 +6,8 @@ Two phones, one streaming Click, Stream poke end-to-end. Carl picks which physic
 
 - **App:** myClick dev (`camera.myclick.ios.dev`) — red **DEV** badge on the home screen
 - **Staging:** Supabase `gjwsgizrruxhviuffhqj` (migration 0065 + `send-stream-notifications` cron)
-- **Build:** **1245** (branch `feat/app-notifications-foundation`) — NSE + tap-prefetch fix after 1244 regression
-- **Confirm on both phones:** Settings → About (or dev footer) shows **1245**
+- **Build:** **1250** (branch `feat/app-notifications-foundation` @ `e385b978`) — tap-through prefetch + NSE thumbnail verified; includes grid refresh 1249, warm-cache hardening
+- **Confirm on both phones:** Settings → About (or dev footer) shows **1250**
 
 Replaces the earlier **1238** script — same H5 slice, nuclear NSE cache warm fix.
 

@@ -74,7 +74,7 @@ All **approval-lane** checks **Pass** on build **1200** (`b2919cea`), 2026-07-04
 | Tap deep links open correct in-app screen (no notification actions) | Pass |
 | Default profile name from email prefix (#609) | Pass |
 
-Wave board row **H**: **H1–H4, H6–H8 Pass** (build 1200); **H9 Pass** (build 1223 @ `bd552a15`, 2026-07-05 — inviter approval path, migrations 0066+0067); **H5 Pending** (Stream path).
+Wave board row **H**: **H1–H4, H6–H8 Pass** (build 1200); **H9 Pass** (build 1223 @ `bd552a15`, 2026-07-05 — inviter approval path, migrations 0066+0067); **H5 Pass** (build 1250 @ `e385b978`, 2026-07-05 — tap-through prefetch + NSE thumbnail path; Carl confirmed click-through fast with minimal delay).
 
 ## Files and commits
 
@@ -113,13 +113,15 @@ Row **H** (`feat/app-notifications-foundation`) on wave board:
 - **intoInteg:** Merged @ `b2919cea`
 - **onDeviceBuild:** On phone (build 1200)
 - **H1–H4, H6–H8:** Pass
-- **H5:** Pending — Stream/live photo NSE path
+- **H5:** Pass — Stream/live photo NSE path (build 1250 @ `e385b978`, 2026-07-05)
 
 Docs commit: `a6385d25` on `docs/git-pr-integration-workflow`.
 
 ## Open next
 
-**2026-07-05 device retest (build 1223 @ `bd552a15`):** Inviter approval path **Pass** — hub share non-admin inviter receives approval-required push when invitee joins; tap routes to inviter pending-approval surface (migrations 0066+0067 + iOS). H1–H4, H6–H8 remain Pass from build 1200. **H5 Stream path still Pending** device retest.
+**2026-07-05 device retest (build 1223 @ `bd552a15`):** Inviter approval path **Pass** — hub share non-admin inviter receives approval-required push when invitee joins; tap routes to inviter pending-approval surface (migrations 0066+0067 + iOS). H1–H4, H6–H8 remain Pass from build 1200.
+
+**2026-07-05 H5 tap-through retest (build 1250 @ `e385b978`):** **Pass** — Carl confirmed click-through works fast with minimal delay. Tap-through prefetch + NSE thumbnail path verified (includes grid refresh build 1249, warm-cache hardening). Row H Stream slice device-complete pending H10–H19 offline-resilience tests only.
 
 **Continue on `feat/app-notifications-foundation` in `/Users/chm/dev/wt_appnotifications`.**
 
@@ -137,19 +139,13 @@ Docs commit: `a6385d25` on `docs/git-pr-integration-workflow`.
 
 **Build 1244 retest (2026-07-05):** Two failures on `b8be6b4e` — (1) text-only poke, NSE thumbnail missing; (2) tap-through spinner despite prefetch. Root cause: `content-available: 1` on the alert payload suppressed NSE; tap prefetch ran before crypto bootstrap on cold launch. Fixed @ **`20b0be54`** build **1245**.
 
+**Build 1250 retest (2026-07-05):** **Pass** @ **`e385b978`** — tap-through prefetch + NSE thumbnail path verified; Carl confirmed click-through fast with minimal delay (includes grid refresh build 1249, warm-cache hardening).
+
 **Key paths:** `ios/MyClick/Notifications/StreamPokePrefetcher.swift`, `StreamDeepLink.swift`, `MyClickApp.swift` (`AppDelegate`), `StreamViewModel.swift`, `supabase/functions/_shared/app-notifications-core.mjs`.
 
 The approval foundation is merged to integ; the feature branch now tracks integ tip so the next session can branch work from the same SHA without re-merging.
 
-**Next slice — Stream/live photo notifications (H5):**
-
-1. Rich APNs poke on Stream publish (content-free server poke; encrypted material in payload envelope per ADR-0029)
-2. Notification Service Extension on-device assembly
-3. ADR-0030 notification group-key cache (App Group + device-local notification keypair)
-4. Generic fallback when cache unreadable
-5. Device retest H5; then consider row H fully complete
-
-Do **not** reopen approval-lane work unless device regression appears.
+**H5 Stream/live photo notifications — device Pass (build 1250).** Row H approval + Stream push slice complete on device. **Next:** H10–H19 offline-resilience tests (Clicks Hub snapshot); do **not** reopen approval-lane or H5 Stream work unless device regression appears.
 
 ## Skills for next session
 
