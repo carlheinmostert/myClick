@@ -133,6 +133,15 @@ final class ClickNameCache: ObservableObject {
         }
     }
 
+    /// Hydrate from a persisted snapshot without a network round-trip (cold launch / post-sync).
+    func hydrate(from snapshot: ClicksHubSnapshot) {
+        rows = snapshot.clicks
+        resolvedNames = snapshot.resolvedClickNames.filter { key, _ in
+            snapshot.clicks.contains { $0.clickID == key }
+        }
+        lastLoadFailed = false
+    }
+
     // MARK: - Name resolution (lifted from ClicksListModel.resolveNames — unchanged semantics)
 
     /// Resolve every Click's display name on-device: the fixed family string for a family Click,

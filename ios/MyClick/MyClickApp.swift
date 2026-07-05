@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import RecognitionKit
 import UserNotifications
+import NotificationCryptoKit
 
 // MARK: - AppDelegate — the supported-orientation seam (#F19)
 //
@@ -33,19 +34,26 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        guard ApprovalDeepLink.parse(userInfo: notification.request.content.userInfo) != nil else {
-            return []
+        let userInfo = notification.request.content.userInfo
+        if ApprovalDeepLink.parse(userInfo: userInfo) != nil || StreamDeepLink.parse(userInfo: userInfo) != nil {
+            return [.banner, .list, .sound]
         }
-        return [.banner, .list, .sound]
+        return []
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse) async {
-        guard let route = ApprovalDeepLink.parse(userInfo: response.notification.request.content.userInfo) else {
+        let userInfo = response.notification.request.content.userInfo
+        if let route = ApprovalDeepLink.parse(userInfo: userInfo) {
+            await MainActor.run {
+                NotificationCenter.default.post(name: .approvalDeepLinkReceived, object: route)
+            }
             return
         }
-        await MainActor.run {
-            NotificationCenter.default.post(name: .approvalDeepLinkReceived, object: route)
+        if let route = StreamDeepLink.parse(userInfo: userInfo) {
+            await MainActor.run {
+                NotificationCenter.default.post(name: .streamDeepLinkReceived, object: route)
+            }
         }
     }
 }
@@ -97,6 +105,8 @@ struct MyClickApp: App {
     /// Set by approval-required APNs taps or `myclick://approvals/...` URLs. Presented as an
     /// authenticated in-app sheet; the notification itself never carries Approve/Reject actions.
     @State private var pendingApprovalRoute: ApprovalDeepLink?
+    /// Set by Stream publish APNs taps or `myclick://stream?click_id=...` URLs. Routed to RingNavShell.
+    @State private var pendingStreamRoute: StreamDeepLink?
 
     #if DEBUG
     /// The TRUE GLASS WIDTH for the `-RingNav` prototype mount, measured at the app ROOT (above the
@@ -191,6 +201,10 @@ struct MyClickApp: App {
                         pendingApprovalRoute = approvalRoute
                         return
                     }
+                    if let streamRoute = StreamDeepLink.parse(url) {
+                        pendingStreamRoute = streamRoute
+                        return
+                    }
                     Task {
                         do {
                             _ = try await Backend.auth.handle(url: url)
@@ -219,6 +233,7 @@ struct MyClickApp: App {
                             // camera's recognition set up to date. Fail-closed — never reads the local roster.
                             await viewfinder.refreshRoster()
                             await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
+                        await NotifKeyCacheRefresher().refresh()
                         } catch {
                             // Fail loud: the provisioning failure is already published to
                             // `session.provisioning` (mapped to a public message in SignInView);
@@ -288,14 +303,24 @@ struct MyClickApp: App {
                         // ONLY place the gate is opened; a later sign-in from Settings (gate already
                         // dismissed) never re-raises it.
                         await session.beginLaunchGate()
+                        // Offline hub resilience: paint from persisted snapshot before network provisioning
+                        // completes so a cold launch without signal still shows Clicks + capture context.
+                        if let accountID = await Backend.auth.currentAccountID() {
+                            ClicksHubSyncCoordinator.shared.hydrateFromDisk(accountID: accountID)
+                        }
                         try await session.refreshAndProvision()
                         // Slice 3 refresh trigger (cold-launch sign-in): once the restored session is
                         // provisioned and the crypto is bootstrapped, re-decrypt the backend roster so the
-                        // camera recognises the active Click from launch. The model's own init fetch may have
-                        // run before this completed (landing fail-closed); this catches it up. Fail-closed —
-                        // never reads the local plaintext roster.
+                        // camera recognises the active Click from launch. Uses cached snapshot when offline.
                         await viewfinder.refreshRoster()
                         await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
+                        await NotifKeyCacheRefresher().refresh()
+                        // Background hub bundle sync — never gates the shutter (handover §6.4).
+                        if let accountID = session.accountID {
+                            Task.detached {
+                                await ClicksHubSyncCoordinator.shared.sync(accountID: accountID)
+                            }
+                        }
                         // Server-blind member name (migration 0027 / design §7 item 3): now that the
                         // account is provisioned and the crypto is bootstrapped, reconcile the account's
                         // stored display name into every Click it is now an ACTIVE member of. This is the
@@ -341,20 +366,33 @@ struct MyClickApp: App {
                             await refreshAppIconBadge()
                             if let accountID = session.accountID {
                                 await ProfileNameModel.reconcileMemberName(accountID: accountID)
+                                await ClicksHubSyncCoordinator.shared.sync(accountID: accountID)
                             }
                             await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
+                        await NotifKeyCacheRefresher().refresh()
                         }
                     default:
                         break
                     }
                 }
                 .onChange(of: session.accountID) { _, accountID in
-                    guard accountID != nil else { return }
-                    Task { await AppNotificationRegistrar.shared.ensureRegisteredIfPossible() }
+                    if accountID == nil {
+                        _ = NotifCache.clear()
+                        return
+                    }
+                    Task {
+                        await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
+                        NotifKeyCacheRefresher.scheduleRefresh()
+                    }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .approvalDeepLinkReceived)) { note in
                     if let route = note.object as? ApprovalDeepLink {
                         pendingApprovalRoute = route
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .streamDeepLinkReceived)) { note in
+                    if let route = note.object as? StreamDeepLink {
+                        pendingStreamRoute = route
                     }
                 }
                 // Plan 3 — present the Click-invite join sheet when a `myclick://join?code=…` link
@@ -559,7 +597,8 @@ struct MyClickApp: App {
                 // camera sizes itself and full-bleeds exactly like the direct mount; the overlays measure their own
                 // width for the off-screen offset, so no injected glass width is needed.
                 NavigationStack {
-                    RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
+                    RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings,
+                             pendingStreamRoute: $pendingStreamRoute)
                         .toolbar(.hidden, for: .navigationBar)
                 }
                 .environmentObject(settings)
@@ -592,7 +631,8 @@ struct MyClickApp: App {
                 // the portrait value; fixed in CameraSession.orientation(for:position:)). This replaces the bare
                 // `ViewfinderView` mount that the peer-nav revert had restored; the ring graduated from the
                 // `-RingNav` dev gate to the default once it was proven on glass. docs/myclick-streaming.md §15.
-                RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
+                RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings,
+                             pendingStreamRoute: $pendingStreamRoute)
                     // No coral anywhere (issue #135). The viewfinder's People / Clicks / Settings glyphs are
                     // tinted plain white to match the rest of the viewfinder chrome — but that tint is scoped
                     // INSIDE ViewfinderView (on the floating nav-chip cluster, see `navChips`), NOT applied here

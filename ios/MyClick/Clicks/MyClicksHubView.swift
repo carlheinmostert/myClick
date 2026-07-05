@@ -36,6 +36,8 @@ struct MyClicksHubView: View {
     /// and passed in, so the "My Clicks" BUTTON badge (the summed total) and the hub's per-row badges read
     /// ONE source — they can never disagree, and a decrement after acting updates both at once.
     @ObservedObject private var counts: ActionableCountsModel
+    /// Stale-state for the persisted hub bundle (offline tolerance / last sync age).
+    @ObservedObject private var hubSync: ClicksHubSyncCoordinator
 
     /// The enrolment-side match threshold the family row's `RosterListView` uses, threaded from the
     /// viewfinder so enrolment matching tracks the camera (dev override in developer builds, the
@@ -77,10 +79,12 @@ struct MyClicksHubView: View {
          session: AuthSessionModel,
          counts: ActionableCountsModel,
          rosterMatchThreshold: Double,
-         accountGeneration: Int = 0) {
+         accountGeneration: Int = 0,
+         hubSync: ClicksHubSyncCoordinator = .shared) {
         self.model = model
         self.session = session
         self.counts = counts
+        self.hubSync = hubSync
         self.rosterMatchThreshold = rosterMatchThreshold
         self.accountGeneration = accountGeneration
     }
@@ -101,6 +105,13 @@ struct MyClicksHubView: View {
 
     /// The account's enrolled people count — the family row's "people count" (item 19).
     private var enrolledPeopleCount: Int { model.store.all().count }
+
+    static func staleHubCopy(lastSynced: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .full
+        let relative = formatter.localizedString(for: lastSynced, relativeTo: Date())
+        return "Clicks list last updated \(relative). Recognition uses your last-known people until we sync again — revocations apply on the next sync."
+    }
 
     var body: some View {
         // PERF (HIGH-1 + MED-1): take VALUE snapshots of the live recognition state ONCE here, then hand
@@ -189,7 +200,9 @@ struct MyClicksHubView: View {
                     // the armed-enrolment state the "Enrol someone new" link sets, so clear it first.
                     familyAutoEnrol = false
                     path.append(.family)
-                })
+                },
+                hubIsStale: hubSync.isStale,
+                hubLastSyncedAt: hubSync.lastSyncedAt)
             .equatable()
             // DONE-TO-ROOT (#4) + in-app enrol route (F6): install BOTH environment actions on the stack's
             // ROOT CONTENT, INSIDE the NavigationStack — NOT on the stack itself. A `.navigationDestination`
@@ -378,6 +391,8 @@ private struct HubRowList: View, Equatable {
     let onToggleMute: (UUID) -> Void
     let onOpenClick: (UUID) -> Void
     let onOpenFamily: () -> Void
+    let hubIsStale: Bool
+    let hubLastSyncedAt: Date?
 
     static func == (lhs: HubRowList, rhs: HubRowList) -> Bool {
         lhs.clicks === rhs.clicks
@@ -387,6 +402,8 @@ private struct HubRowList: View, Equatable {
             && lhs.mutedClickIDs == rhs.mutedClickIDs
             && lhs.recognisingIDs == rhs.recognisingIDs
             && lhs.placements == rhs.placements
+            && lhs.hubIsStale == rhs.hubIsStale
+            && lhs.hubLastSyncedAt == rhs.hubLastSyncedAt
             && lhs.clicks.clicks == rhs.clicks.clicks
             && lhs.clicks.resolvedNames == rhs.clicks.resolvedNames
             && lhs.clicks.stashedPendingNames == rhs.clicks.stashedPendingNames
@@ -503,7 +520,9 @@ private struct HubRowList: View, Equatable {
                 Text("Everywhere")
                     .onFrostedBackdrop(.header)
             } footer: {
-                if let errorMessage = clicks.errorMessage {
+                if hubIsStale, let synced = hubLastSyncedAt {
+                    Text(MyClicksHubView.staleHubCopy(lastSynced: synced)).onFrostedBackdrop()
+                } else if let errorMessage = clicks.errorMessage {
                     Text(errorMessage).onFrostedBackdrop()
                 }
             }

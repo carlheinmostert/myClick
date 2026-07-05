@@ -31,11 +31,18 @@ enum Backend {
     /// The typed RPC gateway. Every app-domain read/write goes through here.
     static let api = ApiClient(client: client)
 
-    /// The owner-path crypto composition root (PROTOCOL.md §3/§4/§10), wired to the real
+    /// The RPC-backed Storage Port, wrapped to serve cached group-key wraps + roster ciphertext offline.
+    static let storagePort: StoragePort = CachingStoragePort(live: ApiClientStoragePort(api: api))
+
+    /// Cached membership + premises listings for the recognition union (offline hub resilience).
+    static let cachedMemberships = CachedMembershipListing(live: api)
+    static let cachedPremises = CachedPremisesListing(live: api)
+
+    /// The owner-path crypto composition root (PROTOCOL.md §3/§4/§10), wired to the caching
     /// RPC-backed Storage Port. This is the one place `CryptoCore` is constructed for app
     /// code: it mints/loads the Secure-Enclave identity key + iCloud-escrowed vault key and
-    /// pushes only opaque ciphertext across the port (`ApiClientStoragePort` → family-6 RPCs).
-    static let crypto = CryptoCore(storagePort: ApiClientStoragePort(api: api))
+    /// pushes only opaque ciphertext across the port (`CachingStoragePort` → family-6 RPCs).
+    static let crypto = CryptoCore(storagePort: storagePort)
 
     /// Provisions the backend account after sign-in (data-model.md §7.2 + §7.4). Ties
     /// `crypto.bootstrap()` (mint/load keys, get the identity public key) to

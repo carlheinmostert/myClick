@@ -384,8 +384,8 @@ struct BackendRosterProvider {
             accountIDs: AuthServiceAccountIDProvider(),
             crypto: Backend.crypto,
             clickNames: Backend.crypto,
-            memberships: Backend.api,
-            premises: Backend.api,
+            memberships: Backend.cachedMemberships,
+            premises: Backend.cachedPremises,
             location: location,
             // #473: names are SERVER-sourced (and reinstall-surviving), not read from the wiped-on-
             // uninstall local roster. The server source seeds its cache from `store` (so a just-enrolled
