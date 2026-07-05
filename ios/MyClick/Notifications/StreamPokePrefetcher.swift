@@ -5,25 +5,32 @@ import os
 import UIKit
 
 /// Option A — parallel prefetch of a Stream poke blob into `StreamDisplayCacheStore` when the push arrives
-/// (foreground banner or background `content-available` wake), so a tap opens with the photo already cached.
+/// (foreground banner or notification tap), so Stream opens with the photo already cached.
 enum StreamPokePrefetcher {
 
     private static let log = Logger(subsystem: "camera.myclick", category: "stream-poke-prefetch")
 
-    /// Fire-and-forget prefetch from a push `userInfo` dictionary.
+    /// Fire-and-forget prefetch from a push `userInfo` dictionary (foreground delivery).
     nonisolated static func schedulePrefetch(userInfo: [AnyHashable: Any]) {
         guard StreamPokePayload(userInfo: userInfo) != nil else { return }
         Task { @MainActor in
-            guard let poke = StreamPokePayload(userInfo: userInfo) else { return }
-            _ = await prefetch(poke: poke)
+            _ = await prefetchFromPush(userInfo: userInfo)
         }
+    }
+
+    /// Awaitable prefetch for notification taps — waits for launch-time crypto bootstrap when cold-started.
+    @MainActor
+    static func prefetchFromPush(userInfo: [AnyHashable: Any]) async -> Bool {
+        guard let poke = StreamPokePayload(userInfo: userInfo) else { return false }
+        await waitForCryptoBootstrap()
+        return await prefetch(poke: poke)
     }
 
     /// Background remote-notification handler — returns `.newData` when a display-cache entry was written.
     @MainActor
     static func handleRemoteNotification(userInfo: [AnyHashable: Any]) async -> UIBackgroundFetchResult {
-        guard let poke = StreamPokePayload(userInfo: userInfo) else { return .noData }
-        return await prefetch(poke: poke) ? .newData : .noData
+        let wrote = await prefetchFromPush(userInfo: userInfo)
+        return wrote ? .newData : .noData
     }
 
     @MainActor
@@ -137,6 +144,18 @@ enum StreamPokePrefetcher {
     private static func inflightManifestURL() -> URL? {
         NotifCache.appGroupContainerURL()?
             .appendingPathComponent(NotifIdentifiers.streamPokePrefetchManifestFileName)
+    }
+
+    /// Cold-launch tap can arrive before `refreshAndProvision()` finishes; wait briefly so group-key unwrap works.
+    @MainActor
+    private static func waitForCryptoBootstrap(maxAttempts: Int = 100) async {
+        for attempt in 0..<maxAttempts where !Backend.crypto.isBootstrapped {
+            if attempt == maxAttempts - 1 {
+                log.notice("prefetch: crypto still not bootstrapped after \(maxAttempts * 100, privacy: .public)ms")
+                return
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
     }
 }
 

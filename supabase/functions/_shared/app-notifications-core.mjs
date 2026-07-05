@@ -91,7 +91,6 @@ export function buildStreamPokePayload(delivery) {
   return {
     aps: {
       "mutable-content": 1,
-      "content-available": 1,
       alert: {
         title: "New photos",
         body: `${count} new`,

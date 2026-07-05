@@ -62,6 +62,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
             }
             return
         }
+        if StreamPokePayload(userInfo: userInfo) != nil {
+            _ = await StreamPokePrefetcher.prefetchFromPush(userInfo: userInfo)
+        }
         if let route = StreamDeepLink.parse(userInfo: userInfo) {
             await MainActor.run {
                 NotificationCenter.default.post(name: .streamDeepLinkReceived, object: route)

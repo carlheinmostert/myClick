@@ -125,7 +125,7 @@ test("buildStreamPokePayload carries mutable-content poke metadata only", () => 
   const encoded = JSON.stringify(payload);
 
   assert.equal(payload.aps["mutable-content"], 1);
-  assert.equal(payload.aps["content-available"], 1);
+  assert.equal(payload.aps["content-available"], undefined);
   assert.equal(payload.blob_id, streamDelivery.blob_id);
   assert.equal(payload.signed_url, streamDelivery.signed_url);
   assert.equal(payload.wrapped_blob_key, streamDelivery.wrapped_blob_key_b64);

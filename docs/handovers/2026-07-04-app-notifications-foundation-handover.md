@@ -127,12 +127,13 @@ Docs commit: `a6385d25` on `docs/git-pr-integration-workflow`.
 
 **Problem:** NSE decrypts one blob for the Lock Screen thumbnail into a separate App Group cache; Stream grid reads `StreamDisplayCacheStore` in Application Support. Tap opened Stream before that cache was populated — spinner on the new photo.
 
-**Fix (Option A + B):**
+**Fix (Option A + B) — updated 2026-07-05 after build 1244 retest:**
 
-- **Option A — parallel prefetch:** On Stream poke delivery, the main app downloads/decrypts the poke blob into `StreamDisplayCacheStore` in parallel with NSE work — foreground (`willPresent`) and background (`didReceiveRemoteNotification` + `content-available: 1` in APNs payload).
-- **Option B — deep link priority:** `StreamDeepLink` now carries optional `blob_id`; tap routes call `StreamViewModel.prioritizeDisplayBlob` at `.userInitiated` before feed reload.
+- **Option A — parallel prefetch:** On Stream poke delivery, the main app downloads/decrypts the poke blob into `StreamDisplayCacheStore` — foreground (`willPresent`) and **on notification tap** (await prefetch before routing to Stream). Background wake via `content-available` was **removed** — it conflicted with `mutable-content` and broke NSE thumbnails (text-only pokes).
+- **Option B — deep link priority:** `StreamDeepLink` carries optional `blob_id`; tap routes call `StreamViewModel.prioritizeDisplayBlob` at `.userInitiated` before feed reload.
+- **Cold-launch tap:** `StreamPokePrefetcher.prefetchFromPush` waits up to ~10s for crypto bootstrap before decrypting.
 - **Dedup:** App Group in-flight manifest avoids duplicate app-side prefetches; display-cache presence skips re-download.
-- **Server:** `buildStreamPokePayload` adds `content-available: 1`, `deep_link` with `blob_id`. Redeploy `send-stream-notifications` to staging.
+- **Server:** `buildStreamPokePayload` adds `deep_link` with `blob_id` only (no `content-available`). **Redeploy `send-stream-notifications` to staging** after this fix.
 
 **Key paths:** `ios/MyClick/Notifications/StreamPokePrefetcher.swift`, `StreamDeepLink.swift`, `MyClickApp.swift` (`AppDelegate`), `StreamViewModel.swift`, `supabase/functions/_shared/app-notifications-core.mjs`.
 
