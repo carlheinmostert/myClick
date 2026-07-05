@@ -38,6 +38,19 @@ enum StreamLiveActivityThumbnailStore {
         return UIImage(data: data)
     }
 
+    /// Loads thumbnails for the given blob ids (newest-first order preserved; skips missing files).
+    static func loadImages(blobIDs: [String]) -> [UIImage] {
+        blobIDs.compactMap { load(blobID: $0) }
+    }
+
+    /// Returns blob ids from `candidateIDs` that still have a JPEG on disk (order preserved).
+    static func availableBlobIDs(from candidateIDs: [String]) -> [String] {
+        candidateIDs.filter { blobID in
+            guard let url = thumbnailURL(blobID: blobID) else { return false }
+            return FileManager.default.fileExists(atPath: url.path)
+        }
+    }
+
     static func thumbnailURL(blobID: String) -> URL? {
         guard let container = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: NotifIdentifiers.appGroup) else {

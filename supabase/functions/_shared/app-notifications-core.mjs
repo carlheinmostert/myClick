@@ -136,7 +136,7 @@ export function buildStreamLiveActivityUpdatePayload(delivery) {
       photoCount: count,
       clickName: "",
       showThumbnail: false,
-      latestBlobID: null,
+      recentBlobIDs: [],
     },
   };
 
