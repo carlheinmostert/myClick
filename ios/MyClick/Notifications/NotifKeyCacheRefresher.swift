@@ -35,16 +35,15 @@ final class NotifKeyCacheRefresher {
     }
 
     /// Eagerly cache one or more held group-key versions immediately after a successful unwrap (Stream,
-    /// roster decrypt, etc.). Upserts without wiping unrelated entries.
+    /// roster decrypt, etc.). Writes synchronously on the caller's thread so the App Group file exists
+    /// before the user can background or lock the device.
     nonisolated static func cacheHeldVersions(
         _ versions: [GroupKeyVersionRef],
         clickID: UUID,
         clickNameCiphertextBase64: String? = nil
     ) {
         guard !versions.isEmpty else { return }
-        Task { @MainActor in
-            await cacheHeldVersionsOnMain(versions, clickID: clickID, clickNameCiphertextBase64: clickNameCiphertextBase64)
-        }
+        persistHeldVersions(versions, clickID: clickID, clickNameCiphertextBase64: clickNameCiphertextBase64)
     }
 
     private static func coalescedRefresh() async {
@@ -70,11 +69,12 @@ final class NotifKeyCacheRefresher {
         }
     }
 
-    private static func cacheHeldVersionsOnMain(
+    /// Synchronous App Group write — safe from Stream decrypt threads; must not hop through MainActor.
+    nonisolated private static func persistHeldVersions(
         _ versions: [GroupKeyVersionRef],
         clickID: UUID,
         clickNameCiphertextBase64: String?
-    ) async {
+    ) {
         guard Backend.crypto.isBootstrapped else { return }
         NotificationKey.ensureAccessibleAfterFirstUnlock()
         _ = NotifCache.reapplyProtectionIfPresent()
@@ -106,11 +106,10 @@ final class NotifKeyCacheRefresher {
         }
         guard !entries.isEmpty else { return }
         let wrote = NotifCache.upsert(entries)
-        #if DEBUG
+        let total = NotifCache.read().entries.count
         Self.log.notice(
-            "cacheHeldVersions: upserted \(entries.count, privacy: .public) entry(ies) for click \(clickID.uuidString, privacy: .public); write \(wrote ? "ok" : "FAILED", privacy: .public); cache now \(NotifCache.read().entries.count, privacy: .public) total"
+            "cacheHeldVersions: upserted \(entries.count, privacy: .public) for click \(clickID.uuidString, privacy: .public); write \(wrote ? "ok" : "FAILED", privacy: .public); total=\(total, privacy: .public) path=\(NotifCache.pathFingerprint(), privacy: .public)"
         )
-        #endif
     }
 
     func refresh() async {
@@ -167,14 +166,17 @@ final class NotifKeyCacheRefresher {
         }
 
         let wrote = NotifCache.upsert(entries)
+        let total = NotifCache.read().entries.count
         #if DEBUG
         let gkvSummary = entries.map { "\($0.clickID.uuidString)/\($0.groupKeyVersionID.uuidString)" }
             .joined(separator: ", ")
         Self.log.notice(
-            "refresh: cached \(entries.count, privacy: .public) entry(ies) [\(gkvSummary, privacy: .public)]; write \(wrote ? "ok" : "FAILED", privacy: .public); cache now \(NotifCache.read().entries.count, privacy: .public) total"
+            "refresh: cached \(entries.count, privacy: .public) entry(ies) [\(gkvSummary, privacy: .public)]; write \(wrote ? "ok" : "FAILED", privacy: .public); total=\(total, privacy: .public) path=\(NotifCache.pathFingerprint(), privacy: .public)"
         )
         #else
-        Self.log.notice("refresh: cached \(entries.count, privacy: .public) click key(s); write \(wrote ? "ok" : "FAILED", privacy: .public)")
+        Self.log.notice(
+            "refresh: cached \(entries.count, privacy: .public) click key(s); write \(wrote ? "ok" : "FAILED", privacy: .public); total=\(total, privacy: .public) path=\(NotifCache.pathFingerprint(), privacy: .public)"
+        )
         #endif
     }
 }

@@ -62,6 +62,8 @@ final class NotificationCryptoKitTests: XCTestCase {
         let file = NotifCacheFile(schemaVersion: 1, entries: entries)
         let decoded = try JSONDecoder().decode(NotifCacheFile.self, from: JSONEncoder().encode(file))
         XCTAssertEqual(decoded.entries.count, 2)
+    }
+
     func testNotifCacheUpsertMergesWithoutDroppingOtherClicks() throws {
         let clickA = UUID()
         let clickB = UUID()

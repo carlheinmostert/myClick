@@ -355,8 +355,19 @@ struct MyClickApp: App {
                     switch phase {
                     case .background:
                         Task {
+                            var bgTask = UIBackgroundTaskIdentifier.invalid
+                            bgTask = UIApplication.shared.beginBackgroundTask(withName: "NotifKeyCacheRefresh") {
+                                if bgTask != .invalid {
+                                    UIApplication.shared.endBackgroundTask(bgTask)
+                                    bgTask = .invalid
+                                }
+                            }
                             await NotifKeyCacheRefresher.awaitRefresh()
                             await refreshAppIconBadge()
+                            if bgTask != .invalid {
+                                UIApplication.shared.endBackgroundTask(bgTask)
+                                bgTask = .invalid
+                            }
                         }
                     case .active:
                         // Coming back: recompute so the badge reflects what the user has since resolved,

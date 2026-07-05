@@ -51,11 +51,13 @@ final class NotificationService: UNNotificationServiceExtension {
                 .filter { $0.clickID == poke.clickID }
                 .map(\.groupKeyVersionID.uuidString)
                 .joined(separator: ",")
+            let pathFP = NotifCache.pathFingerprint()
+            let exists = NotifCache.fileExistsOnDisk()
             let reason: String
             if let readError = cacheRead.readError {
-                reason = readError
+                reason = "total=\(cacheRead.file.entries.count) path=\(pathFP) exists=\(exists) \(readError)"
             } else {
-                reason = "no cache entry click=\(poke.clickID.uuidString) gkv=\(poke.gkvID.uuidString) cached=\(cachedGKV.isEmpty ? "none" : cachedGKV) total=\(cacheRead.file.entries.count)"
+                reason = "total=\(cacheRead.file.entries.count) path=\(pathFP) exists=\(exists) no entry click=\(poke.clickID.uuidString) gkv=\(poke.gkvID.uuidString) cached=\(cachedGKV.isEmpty ? "none" : cachedGKV)"
             }
             Self.log.notice(
                 "enrich: \(reason, privacy: .public); delivering generic"

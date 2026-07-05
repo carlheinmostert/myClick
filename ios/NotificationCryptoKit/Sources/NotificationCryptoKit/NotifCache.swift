@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 public struct NotifCacheEntry: Codable, Equatable, Sendable {
@@ -40,6 +41,18 @@ public enum NotifCache {
         FileManager.default
             .containerURL(forSecurityApplicationGroupIdentifier: NotifIdentifiers.appGroup)?
             .appendingPathComponent(NotifIdentifiers.cacheFileName)
+    }
+
+    /// Short stable fingerprint of the cache path for cross-process DEBUG (app vs NSE).
+    public static func pathFingerprint() -> String {
+        guard let path = fileURL()?.path else { return "no-container" }
+        let digest = SHA256.hash(data: Data(path.utf8))
+        return digest.prefix(4).map { String(format: "%02x", $0) }.joined()
+    }
+
+    public static func fileExistsOnDisk() -> Bool {
+        guard let url = fileURL() else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
     }
 
     public static func read() -> NotifCacheFile {
@@ -100,14 +113,23 @@ public enum NotifCache {
         let file = NotifCacheFile(schemaVersion: 1, entries: entries)
         guard let data = try? JSONEncoder().encode(file) else { return false }
         do {
+            let directory = url.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             // Until-first-unlock (not Complete): the NSE must read this while the device is locked
             // after the user's first unlock of the day (ADR-0030). Payload is wrapped group keys only.
             try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try fsync(at: url)
             excludeFromBackup(url)
             return true
         } catch {
             return false
         }
+    }
+
+    private static func fsync(at url: URL) throws {
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.synchronize()
     }
 
     @discardableResult
