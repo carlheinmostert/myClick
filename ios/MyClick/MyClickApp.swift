@@ -14,6 +14,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        Task { @MainActor in
+            _ = StreamLiveActivityManager.shared
+        }
         return true
     }
 
@@ -37,6 +40,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let userInfo = notification.request.content.userInfo
         if let poke = StreamPokePayload(userInfo: userInfo) {
             StreamPokePrefetcher.schedulePrefetch(userInfo: userInfo)
+            await StreamLiveActivityManager.shared.handleStreamPoke(poke)
             await MainActor.run {
                 NotificationCenter.default.post(name: .streamPokeReceived, object: poke)
             }
@@ -52,6 +56,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                      fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
         Task {
             let result = await StreamPokePrefetcher.handleRemoteNotification(userInfo: userInfo)
+            if let poke = StreamPokePayload(userInfo: userInfo) {
+                await StreamLiveActivityManager.shared.handleStreamPoke(poke)
+            }
             completionHandler(result)
         }
     }

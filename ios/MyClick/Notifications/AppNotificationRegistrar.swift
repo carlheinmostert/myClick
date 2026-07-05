@@ -31,6 +31,7 @@ final class AppNotificationRegistrar {
                 return
             }
             UIApplication.shared.registerForRemoteNotifications()
+            await LiveActivityTokenRegistrar.shared.ensureRegisteredIfPossible()
         } catch {
             AuthDiagnostics.log.error("APNs permission request failed: \(error.localizedDescription, privacy: .private)")
         }
@@ -61,6 +62,7 @@ final class AppNotificationRegistrar {
                 tokenHex: tokenHex,
                 environment: storedEnvironment,
                 bundleID: UserDefaults.standard.string(forKey: bundleKey) ?? bundleID)
+            await LiveActivityTokenRegistrar.shared.ensureRegisteredIfPossible()
         } catch {
             AuthDiagnostics.log.error("APNs token persistence failed: \(error.localizedDescription, privacy: .private)")
         }

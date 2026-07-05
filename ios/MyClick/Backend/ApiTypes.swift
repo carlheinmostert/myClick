@@ -136,6 +136,31 @@ struct UpsertPushTokenParams: Encodable, Sendable {
     }
 }
 
+enum LiveActivityPushTokenRole: String, Codable, Sendable {
+    case pushToStart = "push_to_start"
+    case update = "update"
+}
+
+struct UpsertLiveActivityPushTokenParams: Encodable, Sendable {
+    var tokenHex: String
+    var environment: PushTokenEnvironment
+    var bundleID: String
+    var tokenRole: LiveActivityPushTokenRole
+    var clickID: UUID?
+    var activityID: String?
+    var platform: String = "ios"
+
+    enum CodingKeys: String, CodingKey {
+        case tokenHex = "p_token_hex"
+        case environment = "p_environment"
+        case bundleID = "p_bundle_id"
+        case tokenRole = "p_token_role"
+        case clickID = "p_click_id"
+        case activityID = "p_activity_id"
+        case platform = "p_platform"
+    }
+}
+
 // MARK: - Family 2: Person and enrolment
 
 struct CreatePersonParams: Encodable, Sendable {
