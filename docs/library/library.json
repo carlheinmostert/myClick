@@ -174,6 +174,11 @@
           "badge": "research"
         },
         {
+          "file": "docs/research/2026-07-05-person-removal-ondevice-inpainting.md",
+          "title": "Person removal research",
+          "desc": "Deep-research report (2026-07-05): removing a blurred person entirely with on-device AI background fill — three approaches scored, staged recommendation, fail-closed quality gate."
+        },
+        {
           "file": "docs/diagrams/post-shutter-pipeline.html",
           "title": "Post-shutter pipeline",
           "desc": "Interactive walkthrough of everything after the shutter press — the numbered activity flow colour-split into the synchronous/instant path (gold: cue + tray placeholder + compressed capture) and the asynchronous heavy path (blue: decode, recognise on the serial Neural-Engine actor, obscure ONCE and reuse the render for both pocket and thumbnail), with the permit gate as the backpressure boundary now capped at 3 concurrent captures. The green write path persists per-item sealed sidecars (ADR-0008: orig/render/thumb blobs + a meta.enc commit marker) off the main actor and concurrently — the old serial single-writer is gone — then frees the original. Three destinations: on-screen, encrypted disk, Apple Photos (the one thing that leaves the device). Hover any step or connector for a plain-English explanation with every acronym spelled out."
