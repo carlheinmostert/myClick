@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "89c4769c",
+      "tip": "da8f0c63",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -521,6 +521,15 @@
               "notes": "Carl sign-off 2026-07-04"
             }
           ],
+          "onDeviceBuild": "Not merged"
+        },
+        {
+          "label": "J",
+          "featureBranch": "feature/remove_people",
+          "pr": null,
+          "intoInteg": "Open",
+          "notes": "Visual pipeline — remove people. Worktree wt_VisualPipeline (.claude/worktrees/wt_VisualPipeline), branched off staging 554a232d on 2026-07-05.",
+          "tests": [],
           "onDeviceBuild": "Not merged"
         },
         {
