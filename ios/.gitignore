@@ -4,6 +4,8 @@
 .generated/
 MyClick/Assets.xcassets/AppIcon-Dev.appiconset/icon-1024.png
 StreamLiveActivityExtension/Assets.xcassets/BrandIcon-Dev.imageset/brand-icon-dev-1024.png
+StreamLiveActivityExtension/Resources/BrandIcon-Dev-120.png
+StreamLiveActivityExtension/Resources/BrandIcon-120.png
 xcuserdata/
 *.xcuserstate
 DerivedData/

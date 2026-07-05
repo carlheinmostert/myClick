@@ -100,30 +100,50 @@ private struct StreamLiveActivityLockScreenView: View {
         .padding(.horizontal, 4)
     }
 
-    /// Panel 2 — device unlocked: 2×2 collage + name/count overlay.
+    /// Panel 2 — device unlocked: collage clipped inside the card + bottom overlay (Flavor C mockup).
     private var unlockedCollageLayout: some View {
-        VStack(spacing: 0) {
+        ZStack(alignment: .bottom) {
             StreamLiveActivityCollageGrid(blobIDs: visibleBlobIDs)
-            HStack(alignment: .center) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(displayName)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    Text(newPhotosLabel)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 8)
-                Text("Live")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(StreamLiveActivityStyle.accent)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(StreamLiveActivityStyle.accentMuted)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .frame(height: StreamLiveActivityLayout.collageHeight)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .clipped()
+
+            VStack(spacing: 0) {
+                LinearGradient(
+                    colors: [.clear, Color.black.opacity(0.72)],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                .frame(height: StreamLiveActivityLayout.overlayScrimHeight)
+
+                unlockedOverlayBar
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(Color.black.opacity(0.58))
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+        }
+        .frame(height: StreamLiveActivityLayout.lockScreenCardHeight)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    private var unlockedOverlayBar: some View {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(displayName)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Text(newPhotosLabel)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Text("Live")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(StreamLiveActivityStyle.accent)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(StreamLiveActivityStyle.accentMuted)
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
     }
 
@@ -151,6 +171,14 @@ private struct StreamLiveActivityLockScreenView: View {
 
 // MARK: - Shared components
 
+private enum StreamLiveActivityLayout {
+    /// Typical Lock Screen Live Activity content band (~90–110pt).
+    static let lockScreenCardHeight: CGFloat = 100
+    static let overlayBarHeight: CGFloat = 38
+    static let overlayScrimHeight: CGFloat = 18
+    static var collageHeight: CGFloat { lockScreenCardHeight - overlayBarHeight }
+}
+
 private enum StreamLiveActivityStyle {
     /// Placeholder accent pending brand sprint (#64d2ff).
     static let accent = Color(red: 0.39, green: 0.82, blue: 1.0)
@@ -163,31 +191,58 @@ private struct StreamLiveActivityBrandIcon: View {
 
     var body: some View {
         Group {
-            if let uiImage = Self.loadBrandUIImage() {
+            if let uiImage = Self.loadBrandUIImage(displaySize: size) {
                 Image(uiImage: uiImage)
                     .resizable()
-                    .scaledToFill()
+                    .interpolation(.high)
+                    .antialiased(true)
             } else {
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(Color(white: 0.35))
+                catalogIcon
+                    .resizable()
+                    .interpolation(.high)
+                    .antialiased(true)
             }
         }
+        .scaledToFill()
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 
-    /// ActivityKit runs in the extension bundle — load explicitly from `Bundle.main` (the appex), not SwiftUI's
-    /// default asset lookup (which can miss @3x slots and show the system gray placeholder on device).
-    private static func loadBrandUIImage() -> UIImage? {
+    private var catalogIcon: Image {
         #if MYCLICK_DEVELOPER
-        let candidates = ["BrandIcon-Dev", "BrandIcon"]
+        Image("BrandIcon-Dev", bundle: .main)
         #else
-        let candidates = ["BrandIcon", "BrandIcon-Dev"]
+        Image("BrandIcon", bundle: .main)
         #endif
-        for name in candidates {
-            if let image = UIImage(named: name, in: .main, compatibleWith: nil) {
+    }
+
+    /// ActivityKit runs in the extension bundle. Prefer pre-sized bundle PNGs (120px, build-stamped);
+    /// fall back to asset catalog with downscale — 1024px decode often fails on device in LA extension.
+    private static func loadBrandUIImage(displaySize: CGFloat) -> UIImage? {
+        let pixelSide = max(displaySize * 3, 36)
+        let target = CGSize(width: pixelSide, height: pixelSide)
+        #if MYCLICK_DEVELOPER
+        let bundleNames = ["BrandIcon-Dev-120", "BrandIcon-120"]
+        let catalogNames = ["BrandIcon-Dev", "BrandIcon"]
+        #else
+        let bundleNames = ["BrandIcon-120", "BrandIcon-Dev-120"]
+        let catalogNames = ["BrandIcon", "BrandIcon-Dev"]
+        #endif
+        for name in bundleNames {
+            if let url = Bundle.main.url(forResource: name, withExtension: "png"),
+               let data = try? Data(contentsOf: url),
+               let image = UIImage(data: data) {
                 return image
             }
+        }
+        for name in catalogNames {
+            guard let source = UIImage(named: name, in: .main, compatibleWith: nil) else { continue }
+            if source.size.width > target.width * 1.25 {
+                if let thumb = source.preparingThumbnail(of: target) {
+                    return thumb
+                }
+            }
+            return source
         }
         return nil
     }
@@ -207,9 +262,8 @@ private struct StreamLiveActivityCollageGrid: View {
                 StreamLiveActivityThumbCell(blobID: index < blobIDs.count ? blobIDs[index] : nil)
             }
         }
-        .aspectRatio(2, contentMode: .fit)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 

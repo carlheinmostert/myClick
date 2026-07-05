@@ -6,24 +6,25 @@
 // build number (same layout as the old "DEV" badge). Writes AppIcon-Dev and
 // BrandIcon-Dev PNGs. Uses AppKit only — no pip deps, runs under xcodebuild.
 //
-// Usage: overlay-dev-icon-badge.swift <base-icon.png> <build-number> <out-app-icon> <out-brand-icon>
+// Usage: overlay-dev-icon-badge.swift <base-icon.png> <build-number> <out-app-icon> <out-brand-icon> [<out-brand-icon-120>]
 
 import AppKit
 import Foundation
 
 func usage() -> Never {
     fputs(
-        "usage: overlay-dev-icon-badge.swift <base-icon.png> <build-number> <out-app-icon> <out-brand-icon>\n",
+        "usage: overlay-dev-icon-badge.swift <base-icon.png> <build-number> <out-app-icon> <out-brand-icon> [<out-brand-icon-120>]\n",
         stderr
     )
     exit(1)
 }
 
-guard CommandLine.arguments.count == 5 else { usage() }
+guard CommandLine.arguments.count >= 5 else { usage() }
 
 let basePath = CommandLine.arguments[1]
 let label = CommandLine.arguments[2].trimmingCharacters(in: .whitespacesAndNewlines)
-let outputPaths = [CommandLine.arguments[3], CommandLine.arguments[4]]
+let outputPaths = Array(CommandLine.arguments[3...4])
+let laIconPath = CommandLine.arguments.count > 5 ? CommandLine.arguments[5] : nil
 
 guard !label.isEmpty, label.allSatisfy(\.isNumber) else {
     fputs("error: build number must be non-empty digits\n", stderr)
@@ -117,6 +118,44 @@ for path in outputPaths {
         try pngData.write(to: url, options: .atomic)
     } catch {
         fputs("error: could not write \(path): \(error)\n", stderr)
+        exit(1)
+    }
+}
+
+if let laIconPath {
+    let laSide = 120
+    guard let laContext = CGContext(
+        data: nil,
+        width: laSide,
+        height: laSide,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: colorSpace,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    ) else {
+        fputs("error: could not allocate LA icon bitmap context\n", stderr)
+        exit(1)
+    }
+    laContext.interpolationQuality = .high
+    laContext.draw(cgImage, in: CGRect(x: 0, y: 0, width: laSide, height: laSide))
+    guard let laCGImage = laContext.makeImage() else {
+        fputs("error: could not finalize LA icon bitmap\n", stderr)
+        exit(1)
+    }
+    let laRep = NSBitmapImageRep(cgImage: laCGImage)
+    guard let laPNG = laRep.representation(using: .png, properties: [:]) else {
+        fputs("error: could not encode LA icon PNG\n", stderr)
+        exit(1)
+    }
+    let laURL = URL(fileURLWithPath: laIconPath)
+    try? FileManager.default.createDirectory(
+        at: laURL.deletingLastPathComponent(),
+        withIntermediateDirectories: true
+    )
+    do {
+        try laPNG.write(to: laURL, options: .atomic)
+    } catch {
+        fputs("error: could not write \(laIconPath): \(error)\n", stderr)
         exit(1)
     }
 }
