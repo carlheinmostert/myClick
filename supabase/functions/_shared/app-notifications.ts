@@ -69,9 +69,11 @@ export {
   isRetryableApnsStatus,
   LIVE_ACTIVITY_BURST_THRESHOLD,
   LIVE_ACTIVITY_QUIET_GAP_SECONDS,
+  planLiveActivityPush,
   resolveLiveActivityEvent,
   selectLiveActivityDeliveryTargets,
   shouldSendLiveActivityUpdate,
+  shouldSuppressStreamPokeForLiveActivity,
 } from "./app-notifications-core.mjs";
 
 import {

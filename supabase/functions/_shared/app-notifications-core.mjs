@@ -212,6 +212,24 @@ export function resolveLiveActivityEvent({
   return "update";
 }
 
+/**
+ * When Flavor C Live Activity will fire for this poke, skip redundant Flavor A alert APNs
+ * for the same burst window (ADR-0029 — Carl 2026-07-05 device feedback build 1269).
+ */
+export function shouldSuppressStreamPokeForLiveActivity(recentCount, liveActivityTargets) {
+  return shouldSendLiveActivityUpdate(recentCount) && liveActivityTargets.length > 0;
+}
+
+/** Resolve start|update event and token targets for one Live Activity push. */
+export function planLiveActivityPush({ tokens, clickId, sessionEvent, recentCount }) {
+  const hasUpdateToken = tokens.some(
+    (row) => row.token_role === "update" && row.click_id === clickId,
+  );
+  const event = resolveLiveActivityEvent({ hasUpdateToken, sessionEvent, recentCount });
+  const targets = selectLiveActivityDeliveryTargets(tokens, clickId, event);
+  return { event, targets };
+}
+
 /** Token rows to receive one Live Activity push for this event. */
 export function selectLiveActivityDeliveryTargets(tokens, clickId, event) {
   const updateRow = tokens.find(

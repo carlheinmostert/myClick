@@ -20,9 +20,9 @@ import {
   sendStreamLiveActivityApns,
   sendStreamPokeApns,
   LIVE_ACTIVITY_QUIET_GAP_SECONDS,
-  resolveLiveActivityEvent,
-  selectLiveActivityDeliveryTargets,
+  planLiveActivityPush,
   shouldSendLiveActivityUpdate,
+  shouldSuppressStreamPokeForLiveActivity,
 } from "../_shared/app-notifications.ts";
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -51,7 +51,15 @@ Deno.serve(async (req) => {
   if (error) return json({ error: "claim failed" }, 500);
 
   const deliveries = (data ?? []) as StreamPokeDelivery[];
-  const summary = { claimed: deliveries.length, sent: 0, failed: 0, retried: 0, liveActivitySent: 0, liveActivityFailed: 0 };
+  const summary = {
+    claimed: deliveries.length,
+    sent: 0,
+    failed: 0,
+    retried: 0,
+    streamPokeSuppressed: 0,
+    liveActivitySent: 0,
+    liveActivityFailed: 0,
+  };
 
   // Mint one APNs provider JWT for the whole batch — Apple 429s per-token refresh storms.
   let providerToken: string | null = null;
@@ -65,6 +73,27 @@ Deno.serve(async (req) => {
 
   for (const delivery of deliveries) {
     try {
+      const liveActivityPlan = await resolveLiveActivityPlan(svc, delivery);
+      const suppressStreamPoke = liveActivityPlan
+        ? shouldSuppressStreamPokeForLiveActivity(delivery.recent_count, liveActivityPlan.targets)
+        : false;
+
+      if (suppressStreamPoke && liveActivityPlan) {
+        summary.streamPokeSuppressed += 1;
+        const liveSent = await sendLiveActivityFromPlan(
+          delivery,
+          liveActivityPlan,
+          providerToken!,
+          summary,
+        );
+        if (liveSent) {
+          await mark(svc, delivery.delivery_id, "sent", null);
+          summary.sent += 1;
+          continue;
+        }
+        // Live Activity failed after suppression — fall through to Flavor A so the poke is not lost.
+      }
+
       const signedUrl = await mintSignedUrl(svc, delivery.storage_path);
       if (!signedUrl) {
         const finalState = await mark(
@@ -85,7 +114,9 @@ Deno.serve(async (req) => {
       if (result.ok) {
         await mark(svc, delivery.delivery_id, "sent", null);
         summary.sent += 1;
-        await sendLiveActivityUpdatesForDelivery(svc, delivery, providerToken!, summary);
+        if (liveActivityPlan && !suppressStreamPoke) {
+          await sendLiveActivityFromPlan(delivery, liveActivityPlan, providerToken!, summary);
+        }
       } else if (result.retry) {
         const finalState = await mark(
           svc,
@@ -109,22 +140,25 @@ Deno.serve(async (req) => {
   return json(summary);
 });
 
+interface LiveActivityPlan {
+  event: "start" | "update";
+  targets: LiveActivityTokenRow[];
+}
+
 // deno-lint-ignore no-explicit-any
-async function sendLiveActivityUpdatesForDelivery(
+async function resolveLiveActivityPlan(
   svc: any,
   delivery: StreamPokeDelivery,
-  providerToken: string,
-  summary: { liveActivitySent: number; liveActivityFailed: number },
-) {
+): Promise<LiveActivityPlan | null> {
   if (!delivery.target_account_id || !shouldSendLiveActivityUpdate(delivery.recent_count)) {
-    return;
+    return null;
   }
 
   const { data, error } = await svc.rpc("list_live_activity_tokens_for_recipient", {
     p_account_id: delivery.target_account_id,
     p_click_id: delivery.click_id,
   });
-  if (error || !data?.length) return;
+  if (error || !data?.length) return null;
 
   const tokens = data as LiveActivityTokenRow[];
 
@@ -141,18 +175,16 @@ async function sendLiveActivityUpdatesForDelivery(
       `live activity session resolve failed for ${delivery.target_account_id}/${delivery.click_id}: ` +
         sessionError.message,
     );
-    return;
+    return null;
   }
 
-  const hasUpdateToken = tokens.some(
-    (row) => row.token_role === "update" && row.click_id === delivery.click_id,
-  );
-  const event = resolveLiveActivityEvent({
-    hasUpdateToken,
+  const { event, targets } = planLiveActivityPush({
+    tokens,
+    clickId: delivery.click_id,
     sessionEvent: sessionEvent as string,
     recentCount: delivery.recent_count,
   });
-  const targets = selectLiveActivityDeliveryTargets(tokens, delivery.click_id, event);
+
   if (targets.length === 0) {
     if (event === "update") {
       console.warn(
@@ -160,29 +192,43 @@ async function sendLiveActivityUpdatesForDelivery(
           "no per-activity update token registered yet",
       );
     }
-    return;
+    return { event, targets: [] };
   }
 
-  for (const row of targets) {
+  return { event, targets };
+}
+
+async function sendLiveActivityFromPlan(
+  delivery: StreamPokeDelivery,
+  plan: LiveActivityPlan,
+  providerToken: string,
+  summary: { liveActivitySent: number; liveActivityFailed: number },
+): Promise<boolean> {
+  if (plan.targets.length === 0) return false;
+
+  let anySent = false;
+  for (const row of plan.targets) {
     const liveDelivery: StreamPokeDelivery = {
       ...delivery,
       token_hex: row.token_hex,
       environment: row.environment,
       bundle_id: row.bundle_id,
-      live_activity_event: event,
+      live_activity_event: plan.event,
     };
 
     const result = await sendStreamLiveActivityApns(liveDelivery, providerToken);
     if (result.ok) {
       summary.liveActivitySent += 1;
+      anySent = true;
     } else {
       summary.liveActivityFailed += 1;
       console.error(
-        `live activity APNs failed (${event}, ${row.token_role}): ` +
+        `live activity APNs failed (${plan.event}, ${row.token_role}): ` +
           `${result.status}${result.reason ? ` ${result.reason}` : ""}`,
       );
     }
   }
+  return anySent;
 }
 
 function dispatchSecret(req: Request): string | null {
