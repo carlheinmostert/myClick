@@ -18,6 +18,10 @@ public enum NotifIdentifiers {
     /// when a name is known; read by the widget extension without keychain access while locked.
     public static let liveActivityClickNamesFileName = "live-activity-click-names.json"
 
+    /// Pre-rendered 120px app icon for Live Activity tiles. Written by the main app on launch;
+    /// read by the widget extension when bundle PNG decode fails on device.
+    public static let liveActivityBrandIconFileName = "live-activity-brand-icon.png"
+
     /// App Group manifest of blob ids the main app is prefetching into StreamDisplayCacheStore (dedupes
     /// concurrent foreground + background prefetch tasks; the NSE does not write here).
     public static let streamPokePrefetchManifestFileName = "stream-poke-prefetch-inflight.json"

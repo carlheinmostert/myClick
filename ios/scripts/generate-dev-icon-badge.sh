@@ -30,6 +30,8 @@ BRAND_ICON_LA_OUT="$IOS_DIR/StreamLiveActivityExtension/Resources/BrandIcon-Dev-
 BRAND_ICON_PROD_LA_OUT="$IOS_DIR/StreamLiveActivityExtension/Resources/BrandIcon-120.png"
 PROD_ICON="$IOS_DIR/StreamLiveActivityExtension/Assets.xcassets/BrandIcon.imageset/brand-icon-1024.png"
 
+mkdir -p "$(dirname "$BRAND_ICON_LA_OUT")"
+
 # Release / TestFlight uses the production AppIcon — no dev badge work.
 case "${CONFIGURATION:-Debug}" in
     Debug) ;;

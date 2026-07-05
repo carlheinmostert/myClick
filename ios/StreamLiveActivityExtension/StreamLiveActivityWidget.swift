@@ -2,6 +2,7 @@ import ActivityKit
 import SwiftUI
 import UIKit
 import WidgetKit
+import NotificationCryptoKit
 
 /// Lock Screen + Dynamic Island UI for Stream live events (ADR-0029 Flavor C).
 struct StreamLiveActivityWidget: Widget {
@@ -193,11 +194,13 @@ private struct StreamLiveActivityBrandIcon: View {
         Group {
             if let uiImage = Self.loadBrandUIImage(displaySize: size) {
                 Image(uiImage: uiImage)
+                    .renderingMode(.original)
                     .resizable()
                     .interpolation(.high)
                     .antialiased(true)
             } else {
                 catalogIcon
+                    .renderingMode(.original)
                     .resizable()
                     .interpolation(.high)
                     .antialiased(true)
@@ -216,10 +219,12 @@ private struct StreamLiveActivityBrandIcon: View {
         #endif
     }
 
-    /// ActivityKit runs in the extension bundle. Prefer pre-sized bundle PNGs (120px, build-stamped);
-    /// fall back to asset catalog with downscale — 1024px decode often fails on device in LA extension.
+    /// ActivityKit runs in the extension bundle. Prefer pre-sized bundle PNGs (120px, build-stamped),
+    /// then the App Group copy the main app writes on launch, then asset catalog with downscale —
+    /// 1024px decode often fails on device in the LA extension process.
     private static func loadBrandUIImage(displaySize: CGFloat) -> UIImage? {
-        let pixelSide = max(displaySize * 3, 36)
+        let scale: CGFloat = 3.0
+        let pixelSide = max(displaySize * scale, 36)
         let target = CGSize(width: pixelSide, height: pixelSide)
         #if MYCLICK_DEVELOPER
         let bundleNames = ["BrandIcon-Dev-120", "BrandIcon-120"]
@@ -229,11 +234,12 @@ private struct StreamLiveActivityBrandIcon: View {
         let catalogNames = ["BrandIcon", "BrandIcon-Dev"]
         #endif
         for name in bundleNames {
-            if let url = Bundle.main.url(forResource: name, withExtension: "png"),
-               let data = try? Data(contentsOf: url),
-               let image = UIImage(data: data) {
+            if let image = loadBundledPNG(named: name) {
                 return image
             }
+        }
+        if let cached = LiveActivityBrandIconCache.loadImage() {
+            return cached
         }
         for name in catalogNames {
             guard let source = UIImage(named: name, in: .main, compatibleWith: nil) else { continue }
@@ -245,6 +251,14 @@ private struct StreamLiveActivityBrandIcon: View {
             return source
         }
         return nil
+    }
+
+    private static func loadBundledPNG(named name: String) -> UIImage? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "png"),
+              let data = try? Data(contentsOf: url) else {
+            return nil
+        }
+        return UIImage(data: data, scale: 3.0)
     }
 }
 
