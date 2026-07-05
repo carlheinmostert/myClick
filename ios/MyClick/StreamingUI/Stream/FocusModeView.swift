@@ -64,11 +64,6 @@ struct FocusModeView: View {
     /// (pan only exists when zoomed).
     @State private var dismissDrag: CGFloat = 0
 
-    /// Horizontal one-up triage drag. While snapped to fit, dragging right wakes Love; dragging left wakes Hide.
-    /// The committed action exits the card horizontally, applies the existing model verb, then advances vertically.
-    @State private var horizontalDrag: CGFloat = 0
-    @State private var triageThresholdCrossed = false
-
     /// Guards the one-shot per-drag browse so a single long swipe doesn't page multiple photos.
     @State private var browsedThisDrag = false
 
@@ -98,21 +93,14 @@ struct FocusModeView: View {
                 MatrixBackdrop(active: active, ink: .light)
                     .opacity(1.0 - dismissDrag)
 
-                fivePhotoWheel(aperture: aperture)
-                    .opacity((zoomState.isSnapped ? 1.0 : 0.0) * (1.0 - dismissDrag))
-
                 photoLayer(aperture: aperture)
                     .scaleEffect(1.0 - dismissDrag * 0.12)
                     .opacity(1.0 - dismissDrag * 0.35)
-                    .offset(x: displayedHorizontalDrag)
-                    .rotationEffect(.degrees(Double(displayedHorizontalDrag / max(aperture.width, 1)) * 4))
                     .id(focusedID)
                     .transition(slide)
 
                 StreamHeartHUD(filled: model.effectiveHearted(focusedID),
                                fillFraction: model.heartFillFraction(focusedID),
-                               isAccumulating: model.isAutoLoveAccumulating(focusedID),
-                               activationProgress: loveDropTargetProgress,
                                placement: .screenTrailingCenter(trailingInset: 14),
                                onTap: { model.toggleFavourite(focusedID) })
                     .id(focusedID)
@@ -120,8 +108,7 @@ struct FocusModeView: View {
                     .accessibilityIdentifier("focus-heart")
 
                 StreamHideHUD(hidden: model.isPhotoHidden(focusedID),
-                              placement: .screenLeadingCenter(leadingInset: 14),
-                              activationProgress: hideDropTargetProgress) {
+                              placement: .screenLeadingCenter(leadingInset: 14)) {
                     if model.isPhotoHidden(focusedID) {
                         model.unhidePhoto(focusedID)
                     } else {
@@ -148,15 +135,9 @@ struct FocusModeView: View {
             zoomState.snapToFit()
             pan = .zero
             dismissDrag = 0
-            horizontalDrag = 0
-            triageThresholdCrossed = false
             model.ensureDecryptedForDisplay(focusedID)
-            warmWheelNeighbours()
         }
-        .onAppear {
-            model.ensureDecryptedForDisplay(focusedID)
-            warmWheelNeighbours()
-        }
+        .onAppear { model.ensureDecryptedForDisplay(focusedID) }
     }
 
     // MARK: - The photo
@@ -181,56 +162,6 @@ struct FocusModeView: View {
             // Not yet decoded — show the encrypted placeholder full-bleed while the high-res decode lands.
             EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(focusedID))
                 .frame(width: aperture.width, height: aperture.height)
-        }
-    }
-
-    /// The approved true 1-up wheel: two newer cards above, the active full-size card in front, and two older
-    /// cards below. These are undercards only; the foreground photo keeps its existing size and layout.
-    private func fivePhotoWheel(aperture: CGSize) -> some View {
-        ZStack {
-            ForEach(wheelCards()) { card in
-                adjacentCard(id: card.id, slot: card.slot, aperture: aperture)
-            }
-        }
-        .allowsHitTesting(false)
-        .animation(.easeInOut(duration: 0.22), value: focusedID)
-    }
-
-    private func adjacentCard(id: BlobID, slot: Int, aperture: CGSize) -> some View {
-        let layout = StreamTriageCarousel.layout(for: slot, apertureHeight: aperture.height)
-        let treatment = StreamTriageCarousel.sidecarTreatment(for: slot)
-        return Group {
-            if let img = model.decryptedImage(id) {
-                Image(uiImage: img).resizable().scaledToFill()
-            } else if model.bytesEncrypted {
-                EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(id))
-            } else if let entry = model.visible.first(where: { $0.id == id }) {
-                ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
-            } else {
-                EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(id))
-            }
-        }
-        .frame(width: aperture.width * 0.86, height: min(190, aperture.height * 0.22))
-        .background(Color.black)
-        .saturation(treatment.saturation)
-        .brightness(treatment.brightness)
-        .clipped()
-        .overlay(Rectangle()
-            .fill(Color.black.opacity(treatment.tintOpacity)))
-        .overlay(Rectangle()
-            .strokeBorder(StreamingTheme.Palette.hairline2, lineWidth: 1))
-        .scaleEffect(layout.scale)
-        .offset(y: layout.yOffset)
-        .zIndex(layout.zIndex)
-    }
-
-    private func wheelCards() -> [StreamTriageCarousel.Card] {
-        StreamTriageCarousel.cards(focusedID: focusedID, in: model.visible.map(\.id))
-    }
-
-    private func warmWheelNeighbours() {
-        for card in wheelCards() {
-            model.ensureDecryptedForDisplay(card.id, priority: .utility)
         }
     }
 
@@ -271,11 +202,7 @@ struct FocusModeView: View {
                     zoomState.applyPinch(factor: factor)   // stays clamped at fit
                     reclampPan(aperture: aperture)
                 case .zoomPhoto:
-                    let reachedFit = zoomState.applyPinch(factor: factor)
-                    if reachedFit && zone == .focus && !firedBoundaryHaptic {
-                        firedBoundaryHaptic = true
-                        Haptics.boundaryGate()
-                    }
+                    zoomState.applyPinch(factor: factor)
                     reclampPan(aperture: aperture)
                 }
             }
@@ -299,10 +226,6 @@ struct FocusModeView: View {
                                      height: panAtDragStart.height + value.translation.height)
                     pan = clampPan(raw, aperture: aperture)
                 } else {
-                    if abs(value.translation.width) > abs(value.translation.height) {
-                        handleTriageDrag(value.translation.width)
-                        return
-                    }
                     // SNAPPED: a downward sustained pull tracks the dismiss; a sharp vertical flick browses.
                     let dy = value.translation.height
                     if dy > 0 { dismissDrag = min(1, dy / Self.dismissReleaseDistance) }
@@ -325,9 +248,7 @@ struct FocusModeView: View {
             .onEnded { _ in
                 panAtDragStart = pan
                 if zoomState.isSnapped {
-                    if abs(horizontalDrag) > 0 {
-                        finishTriageDrag(aperture: aperture)
-                    } else if dismissDrag * Self.dismissReleaseDistance >= Self.dismissReleaseDistance * 0.85 {
+                    if dismissDrag * Self.dismissReleaseDistance >= Self.dismissReleaseDistance * 0.85 {
                         dismiss()
                     } else {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { dismissDrag = 0 }
@@ -358,7 +279,7 @@ struct FocusModeView: View {
     private func browse(direction: FocusBrowse.BrowseDirection) -> Bool {
         let order = model.visible.map(\.id)
         guard let next = FocusBrowse.neighbour(of: focusedID, in: order, direction: direction) else { return false }
-        Haptics.selectionTick()
+        Haptics.tap()
         // Record the direction BEFORE the id swap so the keyed `.transition(slide)` reads the right edges, then
         // animate the swap so the current photo slides out and the next slides in (item 4).
         lastBrowse = direction
@@ -367,77 +288,6 @@ struct FocusModeView: View {
         }
         model.select(next)   // keep the Stream's selection + seen state in step with what you're viewing
         return true
-    }
-
-    private var loveDropTargetProgress: CGFloat {
-        horizontalDrag > 0 ? FocusTriage.progress(horizontalTranslation: horizontalDrag) : 0
-    }
-
-    private var hideDropTargetProgress: CGFloat {
-        horizontalDrag < 0 ? FocusTriage.progress(horizontalTranslation: horizontalDrag) : 0
-    }
-
-    private var displayedHorizontalDrag: CGFloat {
-        FocusTriage.cardOffset(horizontalTranslation: horizontalDrag)
-    }
-
-    private func handleTriageDrag(_ dx: CGFloat) {
-        dismissDrag = 0
-        horizontalDrag = dx
-        let crossed = FocusTriage.action(horizontalTranslation: dx) != nil
-        if crossed && !triageThresholdCrossed { Haptics.selectionTick() }
-        triageThresholdCrossed = crossed
-    }
-
-    private func finishTriageDrag(aperture: CGSize) {
-        guard let action = FocusTriage.action(horizontalTranslation: horizontalDrag) else {
-            withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) { horizontalDrag = 0 }
-            triageThresholdCrossed = false
-            return
-        }
-        let current = focusedID
-        let next = nextTriageTarget()
-        withAnimation(.easeIn(duration: 0.16)) {
-            horizontalDrag = action.sign * (aperture.width + 140)
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16) {
-            applyTriage(action, to: current)
-            triageThresholdCrossed = false
-            horizontalDrag = 0
-            guard let next else {
-                dismiss()
-                return
-            }
-            lastBrowse = browseDirection(from: current, to: next) ?? .older
-            withAnimation(.easeInOut(duration: 0.22)) {
-                focusedID = next
-            }
-            model.select(next)
-        }
-    }
-
-    private func applyTriage(_ action: FocusTriage.Action, to id: BlobID) {
-        switch action {
-        case .hide:
-            model.hidePhoto(id)
-        case .love:
-            model.lovePhoto(id)
-        }
-    }
-
-    private func adjacentID(_ direction: FocusBrowse.BrowseDirection) -> BlobID? {
-        FocusBrowse.neighbour(of: focusedID, in: model.visible.map(\.id), direction: direction)
-    }
-
-    private func nextTriageTarget() -> BlobID? {
-        adjacentID(.older) ?? adjacentID(.newer)
-    }
-
-    private func browseDirection(from current: BlobID, to target: BlobID) -> FocusBrowse.BrowseDirection? {
-        let order = model.visible.map(\.id)
-        guard let currentIndex = order.firstIndex(of: current),
-              let targetIndex = order.firstIndex(of: target) else { return nil }
-        return targetIndex > currentIndex ? .older : .newer
     }
 
     private func dismiss() {
