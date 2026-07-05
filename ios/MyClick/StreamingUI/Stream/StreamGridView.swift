@@ -44,6 +44,9 @@ struct StreamGridView: UIViewRepresentable {
     /// DOUBLE-TAP (or a spread past the Feed floor) — fall into Focus Mode on this photo (raises the existing
     /// `FocusModeView`). `StreamView` passes its real `enterFocus(on:)`.
     var onFocus: (BlobID) -> Void = { _ in }
+    /// PULL-TO-REFRESH — the UICollectionView analogue of the legacy SwiftUI `.refreshable` on the eager scroll
+    /// path. `StreamView` passes `{ await model.refresh() }` so the grid gets the same fail-loud reload contract.
+    var onRefresh: () async -> Void = {}
 
     // MARK: Diffable section / item
 
@@ -69,7 +72,9 @@ struct StreamGridView: UIViewRepresentable {
         let beansHidden: Bool
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(model: model, onPeek: onPeek, onFocus: onFocus) }
+    func makeCoordinator() -> Coordinator {
+        Coordinator(model: model, onPeek: onPeek, onFocus: onFocus, onRefresh: onRefresh)
+    }
 
     func makeUIView(context: Context) -> UICollectionView {
         let layout = StreamGridLayout()
@@ -86,6 +91,11 @@ struct StreamGridView: UIViewRepresentable {
         collectionView.prefetchDataSource = context.coordinator
         collectionView.isPrefetchingEnabled = true
         context.coordinator.attach(collectionView: collectionView)
+        let refreshControl = UIRefreshControl()
+        refreshControl.addTarget(context.coordinator,
+                                 action: #selector(Coordinator.handleRefresh(_:)),
+                                 for: .valueChanged)
+        collectionView.refreshControl = refreshControl
         context.coordinator.makeDataSource(for: collectionView)
         // Install the per-photo aspect provider (true-aspect crop-relax) so the <=2-column zones read each
         // photo's persisted display-cache aspect. ON-DEVICE ONLY — sourced from the encrypted sidecar.
@@ -174,7 +184,7 @@ struct StreamGridView: UIViewRepresentable {
         // live ViewTime label) need no re-apply; the cell bodies observing the model already re-render them.
         // A real change — a new arrival / retract, or a rung crossing driven elsewhere (the pill +/-) — shifts the
         // fingerprint and animates in WITHOUT a teardown.
-        context.coordinator.update(model: model, onPeek: onPeek, onFocus: onFocus)
+        context.coordinator.update(model: model, onPeek: onPeek, onFocus: onFocus, onRefresh: onRefresh)
         if model.gridPinchActive {
             context.coordinator.syncForExternalLivePinch()
             return
@@ -222,6 +232,7 @@ struct StreamGridView: UIViewRepresentable {
         private(set) var model: StreamViewModel
         private var onPeek: (BlobID) -> Void
         private var onFocus: (BlobID) -> Void
+        private var onRefresh: () async -> Void
         private var dataSource: UICollectionViewDiffableDataSource<Section, Item>?
         private weak var collectionView: UICollectionView?
 
@@ -271,10 +282,14 @@ struct StreamGridView: UIViewRepresentable {
         /// never reads it.
         private(set) var lastBeansHiddenReconfiguredCount: Int = 0
 
-        init(model: StreamViewModel, onPeek: @escaping (BlobID) -> Void, onFocus: @escaping (BlobID) -> Void) {
+        init(model: StreamViewModel,
+             onPeek: @escaping (BlobID) -> Void,
+             onFocus: @escaping (BlobID) -> Void,
+             onRefresh: @escaping () async -> Void = {}) {
             self.model = model
             self.onPeek = onPeek
             self.onFocus = onFocus
+            self.onRefresh = onRefresh
             // Seed the latch so the first `updateUIView` does not fire a spurious beans-epoch reload.
             self.lastStreamBeansHidden = model.streamBeansHidden
         }
@@ -283,10 +298,23 @@ struct StreamGridView: UIViewRepresentable {
 
         /// Refresh the model reference + the closures from the latest `updateUIView` so a SwiftUI re-init that
         /// handed new values doesn't strand the cells on stale ones. Cheap; called every update tick.
-        func update(model: StreamViewModel, onPeek: @escaping (BlobID) -> Void, onFocus: @escaping (BlobID) -> Void) {
+        func update(model: StreamViewModel,
+                    onPeek: @escaping (BlobID) -> Void,
+                    onFocus: @escaping (BlobID) -> Void,
+                    onRefresh: @escaping () async -> Void) {
             self.model = model
             self.onPeek = onPeek
             self.onFocus = onFocus
+            self.onRefresh = onRefresh
+        }
+
+        /// PULL-TO-REFRESH — standard iOS spinner on the grid's own scroll view; ends when `onRefresh` returns
+        /// (success or fail-loud status flash both live in `StreamViewModel.refresh()`).
+        @objc func handleRefresh(_ sender: UIRefreshControl) {
+            Task { @MainActor in
+                await onRefresh()
+                sender.endRefreshing()
+            }
         }
 
         /// Our custom layout (the only kind this view installs). nil-guarded so a future swap to the measured

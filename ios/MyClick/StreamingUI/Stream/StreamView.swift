@@ -728,7 +728,8 @@ struct StreamView: View {
             if useGridFeed {
                 StreamGridView(model: model,
                                onPeek: { enterPeek(on: $0) },
-                               onFocus: { enterFocus(on: $0) })
+                               onFocus: { enterFocus(on: $0) },
+                               onRefresh: { await model.refresh() })
                     .padding(.top, 8)
                     .accessibilityIdentifier("stream-collectionview-grid")
                     .overlay(alignment: .leading) {

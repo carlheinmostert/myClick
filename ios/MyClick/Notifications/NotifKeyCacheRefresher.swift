@@ -38,6 +38,10 @@ final class NotifKeyCacheRefresher {
     private static var inFlightRefresh: Task<Void, Never>?
     private static var needsFollowUpRefresh = false
 
+    /// Coalesces concurrent Stream-entry warm passes (RingNavShell + StreamView `.task` + launch).
+    private static var inFlightWarm: Task<Void, Never>?
+    private static var needsFollowUpWarm = false
+
     private let api: ApiClient
     private let crypto: CryptoCore
 
@@ -61,10 +65,48 @@ final class NotifKeyCacheRefresher {
 
     /// Warm the NSE cache for every active streaming Click — blocks until each Click is written or fails
     /// loud. Use on Stream `.task` before display-cache-only warming (which never unwraps group keys).
+    /// Concurrent callers coalesce into one in-flight pass (cold-launch notification tap can hit this from
+    /// launch, RingNavShell, and StreamView at once).
     nonisolated static func warmCacheForStreamClicks(
         api: ApiClient = Backend.api,
         crypto: CryptoCore = Backend.crypto,
         syncHubFirst: Bool = true
+    ) async {
+        await coalescedWarm(api: api, crypto: crypto, syncHubFirst: syncHubFirst)
+    }
+
+    @MainActor
+    private static func coalescedWarm(
+        api: ApiClient,
+        crypto: CryptoCore,
+        syncHubFirst: Bool
+    ) async {
+        if inFlightWarm != nil {
+            needsFollowUpWarm = true
+            await inFlightWarm?.value
+            if needsFollowUpWarm {
+                needsFollowUpWarm = false
+                await coalescedWarm(api: api, crypto: crypto, syncHubFirst: syncHubFirst)
+            }
+            return
+        }
+        needsFollowUpWarm = false
+        let task = Task {
+            await performWarmCacheForStreamClicks(api: api, crypto: crypto, syncHubFirst: syncHubFirst)
+        }
+        inFlightWarm = task
+        await task.value
+        inFlightWarm = nil
+        if needsFollowUpWarm {
+            needsFollowUpWarm = false
+            await coalescedWarm(api: api, crypto: crypto, syncHubFirst: syncHubFirst)
+        }
+    }
+
+    nonisolated private static func performWarmCacheForStreamClicks(
+        api: ApiClient,
+        crypto: CryptoCore,
+        syncHubFirst: Bool
     ) async {
         await waitForBootstrap(crypto: crypto, label: "warmCacheForStreamClicks")
         guard crypto.isBootstrapped else {
@@ -84,13 +126,18 @@ final class NotifKeyCacheRefresher {
             await ClicksHubSyncCoordinator.shared.sync(accountID: accountID)
         }
         let rows: [MyClickRow]
-        do {
-            rows = try await api.listMyClicks()
-        } catch {
-            let msg = "warmCacheForStreamClicks: listMyClicks failed: \(error)"
-            Self.log.error("\(msg, privacy: .public)")
-            await recordFailure(msg)
-            return
+        let cachedRows = await MainActor.run { ClickNameCache.shared.rows }
+        if !cachedRows.isEmpty {
+            rows = cachedRows
+        } else {
+            do {
+                rows = try await listMyClicksWithTransientRetry(api: api)
+            } catch {
+                let msg = "warmCacheForStreamClicks: listMyClicks failed: \(error)"
+                Self.log.error("\(msg, privacy: .public)")
+                await recordFailure(msg)
+                return
+            }
         }
         let targets = rows.filter { $0.state == .active && $0.streamingEnabled }
         guard !targets.isEmpty else {
@@ -119,6 +166,46 @@ final class NotifKeyCacheRefresher {
             await recordFailure(
                 lastFailure ?? "warmCacheForStreamClicks: zero clicks warmed of \(targets.count) streaming target(s)")
         }
+    }
+
+    /// One retry on transient iOS URLSession blips (-1005 connection lost, -1009 offline). RPC POSTs do
+    /// not get supabase-swift's GET retry, and cold-launch Stream entry can overlap several hub reads.
+    nonisolated private static func listMyClicksWithTransientRetry(
+        api: ApiClient,
+        maxAttempts: Int = 2
+    ) async throws -> [MyClickRow] {
+        var lastError: Error?
+        for attempt in 0..<maxAttempts {
+            do {
+                return try await api.listMyClicks()
+            } catch {
+                lastError = error
+                guard attempt < maxAttempts - 1, isTransientURLSessionError(error) else { throw error }
+                Self.log.notice(
+                    "listMyClicks transient failure (attempt \(attempt + 1, privacy: .public)/\(maxAttempts, privacy: .public)); retrying: \(String(describing: error), privacy: .public)"
+                )
+                try? await Task.sleep(nanoseconds: 350_000_000 * UInt64(attempt + 1))
+            }
+        }
+        throw lastError ?? RpcError(rpc: "list_my_clicks", underlying: URLError(.unknown))
+    }
+
+    nonisolated private static func isTransientURLSessionError(_ error: Error) -> Bool {
+        func matches(_ err: Error) -> Bool {
+            let ns = err as NSError
+            if ns.domain == NSURLErrorDomain,
+               ns.code == NSURLErrorNetworkConnectionLost || ns.code == NSURLErrorNotConnectedToInternet {
+                return true
+            }
+            if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error, matches(underlying) {
+                return true
+            }
+            if let rpc = err as? RpcError, matches(rpc.underlying) {
+                return true
+            }
+            return false
+        }
+        return matches(error)
     }
 
     /// Fetch group-key wraps via RPC, unwrap with the identity key, persist wrapped keys for the NSE, and
