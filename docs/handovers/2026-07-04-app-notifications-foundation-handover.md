@@ -43,7 +43,9 @@ This handover covers the **approval-required + request-outcome APNs lane only**.
 **Explicitly not in this slice**
 
 - Stream photo publish → rich APNs poke → Notification Service Extension assembly (wave board **H5**, ADR-0029/0030)
-- Live Activity / in-app live arrival tiles
+**Explicitly not in this slice (was)**
+
+- Live Activity / in-app live arrival tiles — **Flavor B done** (`4ee40c69`); **Flavor C foundation started** 2026-07-05 (see test script `2026-07-05-live-activity-flavor-c.md`)
 
 ## Staging setup
 
@@ -122,6 +124,8 @@ Docs commit: `a6385d25` on `docs/git-pr-integration-workflow`.
 **2026-07-05 device retest (build 1223 @ `bd552a15`):** Inviter approval path **Pass** — hub share non-admin inviter receives approval-required push when invitee joins; tap routes to inviter pending-approval surface (migrations 0066+0067 + iOS). H1–H4, H6–H8 remain Pass from build 1200.
 
 **2026-07-05 H5 tap-through retest (build 1250 @ `e385b978`):** **Pass** — Carl confirmed click-through works fast with minimal delay. Tap-through prefetch + NSE thumbnail path verified (includes grid refresh build 1249, warm-cache hardening). Row H Stream slice device-complete pending H10–H19 offline-resilience tests only.
+
+**2026-07-05 Flavor C foundation (Live Activity):** Started on `feat/app-notifications-foundation` — ActivityKit widget extension, local start/update on Stream poke (burst >= 3), push-to-start + update token RPC (`0068`), server liveactivity push alongside stream poke. Device sign-off pending; see `docs/test-scripts/2026-07-05-live-activity-flavor-c.md`.
 
 **Continue on `feat/app-notifications-foundation` in `/Users/chm/dev/wt_appnotifications`.**
 

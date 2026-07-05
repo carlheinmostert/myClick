@@ -1,0 +1,44 @@
+# Device test script — ADR-0029 Flavor C Live Activity (foundation slice)
+
+**Branch:** `feat/app-notifications-foundation`  
+**Build:** after migration `0068_live_activity_push_tokens` + edge redeploy  
+**Requires:** physical device (Live Activity Lock Screen / Dynamic Island; simulator partial only)
+
+## Prerequisites
+
+1. Staging migration `0068_live_activity_push_tokens.sql` applied.
+2. Edge function `send-stream-notifications` redeployed (Live Activity push path).
+3. Dev app installed with **Live Activities** enabled in iOS Settings > myClick dev.
+4. Two accounts in the same Click; recipient has NSE cache warm (open Stream once).
+5. Photographer publishes **3+ photos within 5 minutes** to the same Click (burst threshold = 3).
+
+## Tests
+
+1. **Token registration** — Sign in on recipient device; confirm no RPC error in logs for `upsert_live_activity_push_token` (push-to-start on launch; update token after first activity starts).
+
+2. **Tile appears on burst** — After the 3rd publish, recipient Lock Screen shows **one tile** for that Click: **Click name + count only** while locked (no face/thumbnail).
+
+3. **Count ticks up** — Publish a 4th photo within the live window; tile count increments without opening the app.
+
+4. **Unlock reveals thumbnail** — Unlock the phone; tile may show obscured thumbnail (if prefetch succeeded). Lock again; thumbnail must disappear (name + count only).
+
+5. **Tap opens Stream** — Tap the tile; app opens to that Click's Stream deep link.
+
+6. **One tile per Click** — Two photographers publish to the same Click; still **one** tile, merged count.
+
+7. **Quiet gap end** — Stop publishing for **15+ minutes**; tile winds down / ends (client-side timer in foundation slice).
+
+8. **Remote update path (optional)** — Kill app on recipient; publish 3+ photos; push-to-start should light tile if server holds push-to-start token (may need device-only verify).
+
+## Known gaps (foundation — not Fail)
+
+- Photographer **"go live"** control + inline event rename (ADR-0029 §2.3 override).
+- Server-driven **end** push after quiet gap (client ends locally today).
+- Mode B **"156 of 240"** import progress copy.
+- Per-Click notification **mute** UI.
+- Apple Developer: register **StreamLiveActivityExtension** App ID + provisioning profile before TestFlight.
+
+## Simulator (smoke)
+
+- `xcodebuild -scheme MyClick -destination 'platform=iOS Simulator,name=iPhone 17' build` — compiles extension + app.
+- Live Activity UI on Lock Screen is **not** reliable in Simulator; use device for sign-off.
