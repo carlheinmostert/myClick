@@ -560,7 +560,7 @@
           "featureBranch": "feat/General",
           "pr": null,
           "intoInteg": "In progress",
-          "notes": "Cross-wave polish worktree: peanut-handle destination glyph animations (Stream matrix waterfall, Light Table photo shuffle, Camera focus pulse) + refreshed Dev/Release app icons via generate-app-icon script.",
+          "notes": "Cross-wave polish worktree: peanut-handle destination glyph animations (Stream matrix waterfall, Light Table photo shuffle, Camera focus pulse) + refreshed Dev/Release app icons via generate-app-icon script. 2026-07-05: Stream unified 1-up viewer — one overlay for grid tap / double-tap / pinch-at-feed-floor; continuous pinch zoom from feed-scale (no peek→Focus handoff); tap-outside dismisses at any zoom; pinch-in past feed-scale secondary exit.",
           "tests": [
             {
               "id": "I1",
@@ -579,6 +579,36 @@
               "text": "App icon (Dev + Release) — correct mark on home screen and in Settings",
               "status": "Pass",
               "notes": "Carl sign-off 2026-07-04"
+            },
+            {
+              "id": "I4",
+              "text": "Stream 1-up — single tap opens unified overlay at feed-scale (no separate peek vs Focus)",
+              "status": "Pending",
+              "notes": "Carl direction 2026-07-05"
+            },
+            {
+              "id": "I5",
+              "text": "Stream 1-up — pinch from feed-scale continues zooming on same surface (no scale reset / handoff)",
+              "status": "Pending",
+              "notes": "Carl direction 2026-07-05"
+            },
+            {
+              "id": "I6",
+              "text": "Stream 1-up — tap outside photo dismisses to grid at any zoom level",
+              "status": "Pending",
+              "notes": "Carl direction 2026-07-05; primary exit"
+            },
+            {
+              "id": "I7",
+              "text": "Stream 1-up — pinch-in past feed-scale dismisses to grid (secondary exit)",
+              "status": "Pending",
+              "notes": "Carl direction 2026-07-05"
+            },
+            {
+              "id": "I8",
+              "text": "Stream 1-up — double-tap zoom shortcut + vertical swipe between photos at feed-scale",
+              "status": "Pending",
+              "notes": "Carl direction 2026-07-05"
             }
           ],
           "onDeviceBuild": "Not merged"
