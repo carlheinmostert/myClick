@@ -229,7 +229,7 @@ test("resolveLiveActivityEvent uses session start even with stale update token",
   );
   assert.equal(
     resolveLiveActivityEvent({ hasUpdateToken: false, sessionEvent: "update" }),
-    "update",
+    "start",
   );
 });
 
@@ -256,7 +256,26 @@ test("resolveLiveActivityEvent re-starts at burst threshold on in-window retest"
       sessionEvent: "update",
       recentCount: LIVE_ACTIVITY_BURST_THRESHOLD + 1,
     }),
+    "start",
+  );
+  assert.equal(
+    resolveLiveActivityEvent({
+      hasUpdateToken: true,
+      sessionEvent: "update",
+      recentCount: LIVE_ACTIVITY_BURST_THRESHOLD + 1,
+    }),
     "update",
+  );
+});
+
+test("resolveLiveActivityEvent refreshes via push-to-start when update token missing", () => {
+  assert.equal(
+    resolveLiveActivityEvent({
+      hasUpdateToken: false,
+      sessionEvent: "update",
+      recentCount: 5,
+    }),
+    "start",
   );
 });
 
@@ -359,17 +378,36 @@ test("shouldSuppressStreamPokeForLiveActivity skips Flavor A when Live Activity 
 });
 
 test("shouldSuppressStreamPokeForLiveActivity skips Flavor A during active burst window", () => {
+  const pushToStartTarget = [
+    {
+      token_hex: "aa",
+      environment: "sandbox",
+      bundle_id: "camera.myclick.ios.dev",
+      token_role: "push_to_start",
+      click_id: null,
+      activity_id: null,
+    },
+  ];
+
   assert.equal(
-    shouldSuppressStreamPokeForLiveActivity(2, [], { sessionEvent: "update" }),
+    shouldSuppressStreamPokeForLiveActivity(2, pushToStartTarget, { sessionEvent: "update" }),
     true,
   );
   assert.equal(
-    shouldSuppressStreamPokeForLiveActivity(1, [], { windowActive: true }),
+    shouldSuppressStreamPokeForLiveActivity(1, pushToStartTarget, { windowActive: true }),
     true,
   );
   assert.equal(
-    shouldSuppressStreamPokeForLiveActivity(2, [], { burstActiveInBatch: true }),
+    shouldSuppressStreamPokeForLiveActivity(2, pushToStartTarget, { burstActiveInBatch: true }),
     true,
+  );
+  assert.equal(
+    shouldSuppressStreamPokeForLiveActivity(4, [], { sessionEvent: "update" }),
+    false,
+  );
+  assert.equal(
+    shouldSuppressStreamPokeForLiveActivity(4, [], { windowActive: true }),
+    false,
   );
 });
 
@@ -388,6 +426,29 @@ test("orderStreamDeliveriesForLiveActivity processes higher recent_count first p
     ["d3", "d2", "d1"],
   );
   assert.equal(isBurstActiveInBatch(deliveries, deliveries[0]), true);
+});
+
+test("planLiveActivityPush uses push-to-start refresh when update token missing in-window", () => {
+  const tokens = [
+    {
+      token_hex: "aa",
+      environment: "sandbox",
+      bundle_id: "camera.myclick.ios.dev",
+      token_role: "push_to_start",
+      click_id: null,
+      activity_id: null,
+    },
+  ];
+
+  const refreshPlan = planLiveActivityPush({
+    tokens,
+    clickId: streamDelivery.click_id,
+    sessionEvent: "update",
+    recentCount: 5,
+  });
+  assert.equal(refreshPlan.event, "start");
+  assert.equal(refreshPlan.targets.length, 1);
+  assert.equal(refreshPlan.targets[0].token_role, "push_to_start");
 });
 
 test("planLiveActivityPush combines session routing with token targets", () => {

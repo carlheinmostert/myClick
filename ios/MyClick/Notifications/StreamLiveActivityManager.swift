@@ -29,7 +29,7 @@ final class StreamLiveActivityManager {
         observeDeviceLock()
         startPushToStartTokenObserver()
         startActivityUpdatesObserver()
-        resumeExistingActivities()
+        Task { await resumeExistingActivities() }
     }
 
     func handleStreamPoke(_ poke: StreamPokePayload) async {
@@ -43,7 +43,7 @@ final class StreamLiveActivityManager {
         }
 
         // Push-to-start may have created the tile while we were backgrounded; adopt it before update/start.
-        resumeExistingActivities()
+        await resumeExistingActivities()
 
         let clickName = Self.resolveClickName(clickID: poke.clickID, gkvID: poke.gkvID) ?? ""
         if !clickName.isEmpty {
@@ -113,7 +113,7 @@ final class StreamLiveActivityManager {
             queue: .main) { [weak self] _ in
                 Task { @MainActor in
                     self?.isDeviceLocked = false
-                    self?.resumeExistingActivities()
+                    await self?.resumeExistingActivities()
                     await self?.backfillThumbnailsForUnlock()
                 }
             }
@@ -205,9 +205,9 @@ final class StreamLiveActivityManager {
     }
 
     /// Adopt any running Live Activity the app did not start locally (push-to-start path).
-    private func resumeExistingActivities() {
+    private func resumeExistingActivities() async {
         for activity in Activity<StreamLiveActivityAttributes>.activities {
-            Task { await adoptPushStartedActivity(activity) }
+            await adoptPushStartedActivity(activity)
         }
     }
 

@@ -110,11 +110,14 @@ Deno.serve(async (req) => {
             continue;
           }
           // Live Activity failed after suppression — fall through to Flavor A so the poke is not lost.
-        } else {
+        } else if (!shouldSendLiveActivityUpdate(delivery.recent_count)) {
+          // Sub-burst poke (count 1–2) during an active burst window — nothing to deliver.
           await mark(svc, delivery.delivery_id, "sent", null);
           summary.sent += 1;
           continue;
         }
+        // Burst-threshold poke but no Live Activity plan (missing tokens / session error) —
+        // fall through to Flavor A so the tile can still advance on-device.
       }
 
       const signedUrl = await mintSignedUrl(svc, delivery.storage_path);
