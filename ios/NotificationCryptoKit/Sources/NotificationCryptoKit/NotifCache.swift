@@ -48,7 +48,9 @@ public enum NotifCache {
         let file = NotifCacheFile(schemaVersion: 1, entries: entries)
         guard let data = try? JSONEncoder().encode(file) else { return false }
         do {
-            try data.write(to: url, options: [.atomic, .completeFileProtection])
+            // Until-first-unlock (not Complete): the NSE must read this while the device is locked
+            // after the user's first unlock of the day (ADR-0030). Payload is wrapped group keys only.
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             excludeFromBackup(url)
             return true
         } catch {

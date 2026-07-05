@@ -44,13 +44,23 @@ final class NotificationService: UNNotificationServiceExtension {
 
     private func enrichAndDeliver(_ content: UNMutableNotificationContent, poke: Poke) async {
         guard let entry = NotifCache.entry(clickID: poke.clickID, groupKeyVersionID: poke.gkvID) else {
-            Self.log.notice("enrich: no cache entry for click/gkv — delivering generic")
+            let cachedGKV = NotifCache.read().entries
+                .filter { $0.clickID == poke.clickID }
+                .map(\.groupKeyVersionID.uuidString)
+                .joined(separator: ",")
+            Self.log.notice(
+                "enrich: no cache entry for click \(poke.clickID, privacy: .public) gkv \(poke.gkvID, privacy: .public) — cached gkv(s): \(cachedGKV.isEmpty ? "none" : cachedGKV, privacy: .public); delivering generic"
+            )
             deliverGeneric(content, count: poke.count)
             return
         }
 
-        guard let notifPriv = NotificationKey.privateKeyIfPresent(),
-              let wrappedGroupKey = Data(base64Encoded: entry.wrappedGroupKeyB64, options: .ignoreUnknownCharacters),
+        guard let notifPriv = NotificationKey.privateKeyIfPresent() else {
+            Self.log.notice("enrich: notification private key missing in keychain — delivering generic")
+            deliverGeneric(content, count: poke.count)
+            return
+        }
+        guard let wrappedGroupKey = Data(base64Encoded: entry.wrappedGroupKeyB64, options: .ignoreUnknownCharacters),
               let groupKey = try? KeyWrap.unwrap(wrappedGroupKey, with: notifPriv) else {
             Self.log.notice("enrich: group-key unwrap failed — delivering generic")
             deliverGeneric(content, count: poke.count)
@@ -117,6 +127,7 @@ final class NotificationService: UNNotificationServiceExtension {
                                         groupKey: SymmetricKey) async -> Data? {
         guard let url = URL(string: signedURL),
               let wrapped = Data(base64Encoded: wrappedBlobKeyB64, options: .ignoreUnknownCharacters) else {
+            log.notice("downloadAndOpen: invalid signed URL or wrapped_blob_key")
             return nil
         }
         do {
@@ -128,6 +139,7 @@ final class NotificationService: UNNotificationServiceExtension {
             let contentKey = try BlobCrypto.unwrap(wrapped, under: groupKey)
             return try BlobCrypto.open(ciphertext, with: contentKey)
         } catch {
+            log.notice("downloadAndOpen: decrypt failed — \(String(describing: error), privacy: .public)")
             return nil
         }
     }
