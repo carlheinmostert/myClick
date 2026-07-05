@@ -202,20 +202,20 @@ final class NotifKeyCacheRefresher {
             return outcome
         }
 
-        let wrote = writeWrappedKeysToNotifCache(
+        let cacheWrite = writeWrappedKeysToNotifCache(
             unwrapped,
             clickID: clickID,
             clickNameCiphertextBase64: clickNameCiphertextBase64)
 
-        outcome.fileExists = NotifCache.fileExistsOnDisk()
+        outcome.fileExists = cacheWrite.fileExists
         outcome.entryCount = NotifCache.read().entries.count
         let cached = unwrapped.allSatisfy {
             NotifCache.entry(clickID: clickID, groupKeyVersionID: $0.versionID) != nil
         }
 
-        guard wrote, outcome.fileExists, cached else {
+        guard cacheWrite.ok, outcome.fileExists, cached else {
             outcome.errorMessage =
-                "verify FAILED wrote=\(wrote) exists=\(outcome.fileExists) cached=\(cached) path=\(NotifCache.pathFingerprint())"
+                "verify FAILED \(cacheWrite.summary) cached=\(cached) path=\(NotifCache.pathFingerprint())"
             let msg = "warmCacheForClick: \(outcome.errorMessage!) click=\(clickID.uuidString)"
             Self.log.error("\(msg, privacy: .public)")
             await recordFailure(msg)
@@ -298,12 +298,13 @@ final class NotifKeyCacheRefresher {
         _ versions: [GroupKeyVersionRef],
         clickID: UUID,
         clickNameCiphertextBase64: String?
-    ) -> Bool {
+    ) -> NotifCache.WriteOutcome {
         guard NotifCache.appGroupContainerURL() != nil else {
+            let msg = "app group container unavailable"
             Self.log.error(
-                "writeWrappedKeysToNotifCache: app group container unavailable click=\(clickID.uuidString, privacy: .public)"
+                "writeWrappedKeysToNotifCache: \(msg, privacy: .public) click=\(clickID.uuidString, privacy: .public)"
             )
-            return false
+            return NotifCache.WriteOutcome(ok: false, stage: "container", errorMessage: msg)
         }
         NotificationKey.ensureAccessibleAfterFirstUnlock()
         _ = NotifCache.reapplyProtectionIfPresent()
@@ -312,13 +313,16 @@ final class NotifKeyCacheRefresher {
         do {
             notifPublicKey = try NotificationKey.loadOrCreatePublicKey()
         } catch {
+            let ns = error as NSError
+            let msg = "notification key load/create failed: \(ns.domain) code=\(ns.code) \(ns.localizedDescription)"
             Self.log.error(
-                "writeWrappedKeysToNotifCache: notification key load/create failed: \(String(describing: error), privacy: .public)"
+                "writeWrappedKeysToNotifCache: \(msg, privacy: .public) click=\(clickID.uuidString, privacy: .public)"
             )
-            return false
+            return NotifCache.WriteOutcome(ok: false, stage: "notificationKey", errorMessage: msg)
         }
 
         var entries: [NotifCacheEntry] = []
+        var wrapFailures: [String] = []
         for gkv in versions {
             do {
                 let wrapped = try KeyWrap.wrap(gkv.key.symmetricKey, under: notifPublicKey)
@@ -328,30 +332,36 @@ final class NotifKeyCacheRefresher {
                     wrappedGroupKeyB64: wrapped.base64EncodedString(),
                     clickNameCiphertextB64: clickNameCiphertextBase64))
             } catch {
+                let ns = error as NSError
+                let detail = "\(gkv.versionID.uuidString.prefix(8)): \(ns.domain) code=\(ns.code) \(ns.localizedDescription)"
+                wrapFailures.append(detail)
                 Self.log.error(
-                    "writeWrappedKeysToNotifCache: notification wrap failed click=\(clickID.uuidString, privacy: .public) gkv=\(gkv.versionID.uuidString, privacy: .public): \(String(describing: error), privacy: .public)"
+                    "writeWrappedKeysToNotifCache: notification wrap failed click=\(clickID.uuidString, privacy: .public) \(detail, privacy: .public)"
                 )
             }
         }
         guard !entries.isEmpty else {
+            let msg = wrapFailures.isEmpty
+                ? "zero entries after wrap (\(versions.count) version(s))"
+                : "zero entries after wrap; failures: \(wrapFailures.joined(separator: "; "))"
             Self.log.error(
-                "writeWrappedKeysToNotifCache: zero entries after wrap click=\(clickID.uuidString, privacy: .public)"
+                "writeWrappedKeysToNotifCache: \(msg, privacy: .public) click=\(clickID.uuidString, privacy: .public)"
             )
-            return false
+            return NotifCache.WriteOutcome(ok: false, stage: "wrap", errorMessage: msg)
         }
-        let wrote = NotifCache.upsert(entries)
-        let exists = NotifCache.fileExistsOnDisk()
+
+        let outcome = NotifCache.upsertWithOutcome(entries)
         let total = NotifCache.read().entries.count
-        if wrote && exists {
+        if outcome.ok {
             Self.log.notice(
                 "writeWrappedKeysToNotifCache: upserted \(entries.count, privacy: .public) click=\(clickID.uuidString, privacy: .public) total=\(total, privacy: .public) path=\(NotifCache.pathFingerprint(), privacy: .public)"
             )
         } else {
             Self.log.error(
-                "writeWrappedKeysToNotifCache: FAILED wrote=\(wrote, privacy: .public) exists=\(exists, privacy: .public) click=\(clickID.uuidString, privacy: .public) total=\(total, privacy: .public) path=\(NotifCache.pathFingerprint(), privacy: .public)"
+                "writeWrappedKeysToNotifCache: FAILED \(outcome.summary, privacy: .public) click=\(clickID.uuidString, privacy: .public) total=\(total, privacy: .public) path=\(NotifCache.pathFingerprint(), privacy: .public)"
             )
         }
-        return wrote && exists
+        return outcome
     }
 
     nonisolated private static func waitForBootstrap(crypto: CryptoCore, label: String, maxAttempts: Int = 100) async {
@@ -453,17 +463,17 @@ final class NotifKeyCacheRefresher {
             return
         }
 
-        let wrote = NotifCache.upsert(entries)
+        let writeOutcome = NotifCache.upsertWithOutcome(entries)
         let total = NotifCache.read().entries.count
         #if DEBUG
         let gkvSummary = entries.map { "\($0.clickID.uuidString)/\($0.groupKeyVersionID.uuidString)" }
             .joined(separator: ", ")
         Self.log.notice(
-            "refresh: cached \(entries.count, privacy: .public) entry(ies) [\(gkvSummary, privacy: .public)]; write \(wrote ? "ok" : "FAILED", privacy: .public); total=\(total, privacy: .public) path=\(NotifCache.pathFingerprint(), privacy: .public)"
+            "refresh: cached \(entries.count, privacy: .public) entry(ies) [\(gkvSummary, privacy: .public)]; write \(writeOutcome.ok ? "ok" : "FAILED", privacy: .public) \(writeOutcome.summary, privacy: .public); total=\(total, privacy: .public) path=\(NotifCache.pathFingerprint(), privacy: .public)"
         )
         #else
         Self.log.notice(
-            "refresh: cached \(entries.count, privacy: .public) click key(s); write \(wrote ? "ok" : "FAILED", privacy: .public); total=\(total, privacy: .public) path=\(NotifCache.pathFingerprint(), privacy: .public)"
+            "refresh: cached \(entries.count, privacy: .public) click key(s); write \(writeOutcome.ok ? "ok" : "FAILED", privacy: .public) \(writeOutcome.summary, privacy: .public); total=\(total, privacy: .public) path=\(NotifCache.pathFingerprint(), privacy: .public)"
         )
         #endif
     }
