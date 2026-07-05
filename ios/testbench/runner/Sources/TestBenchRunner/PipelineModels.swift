@@ -93,6 +93,10 @@ struct PhotoSidecar: Codable {
     let hash: String
     let viewfinder: [FaceResult]
     let postshutter: [FaceResult]
+    /// Optional Stage 0 inpaint telemetry (only when the batch ran `--inpaint`).
+    /// Optional-with-default so sidecars written before the field existed still
+    /// decode, and normal runs encode byte-identical sidecars (nil is omitted).
+    var inpaint: InpaintRecord? = nil
 }
 
 struct ManifestEntry: Codable {
@@ -101,6 +105,12 @@ struct ManifestEntry: Codable {
     let sidecarPath: String
     let viewfinderImagePath: String
     let postshutterImagePath: String
+    // Stage 0 inpaint outputs — present only when the batch ran `--inpaint` and
+    // the photo produced the corresponding image. Optional-with-default so older
+    // manifests still decode and non-inpaint manifests are unchanged.
+    var inpaintMaskPath: String? = nil
+    var inpaintLamaPath: String? = nil
+    var inpaintMiganPath: String? = nil
 }
 
 struct Manifest: Codable {

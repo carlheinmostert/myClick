@@ -5,9 +5,12 @@ import RecognitionKit
 
 final class BatchRunner {
     let testbenchRoot: URL
+    /// Non-nil when the batch was started with `--inpaint` (Stage 0 stage).
+    let inpaintOptions: InpaintOptions?
 
-    init(testbenchRoot: URL) {
+    init(testbenchRoot: URL, inpaintOptions: InpaintOptions? = nil) {
         self.testbenchRoot = testbenchRoot
+        self.inpaintOptions = inpaintOptions
     }
 
     func run() {
@@ -80,6 +83,12 @@ final class BatchRunner {
         print("[TestBench] Run: \(timestamp)")
         print("[TestBench] Processing \(allItems.count) photo(s)...")
 
+        // Stage 0 inpaint stage (opt-in via --inpaint; nil = normal run, unchanged).
+        let inpaintStage = inpaintOptions.map { InpaintStage(testbenchRoot: testbenchRoot, options: $0) }
+        if let options = inpaintOptions {
+            print("[TestBench] Inpaint stage ON (dilate \(options.dilatePx)px @512, compute \(options.computeUnitsLabel))")
+        }
+
         var manifestEntries: [ManifestEntry] = []
         // Per-test-case pipeline results, kept so the threshold sweep can join them against ground
         // truth after the batch loop. Detection + embedding run ONCE here; the sweep replays the
@@ -89,6 +98,13 @@ final class BatchRunner {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
 
         for photoURL in allItems {
+            // Drain each photo's transient CoreML/CGImage/pixel-buffer objects at the
+            // end of the iteration. A command-line Swift tool has no run loop draining
+            // the top-level autorelease pool, so without this the full-res fp32 LaMa
+            // buffers accumulate across all photos until jetsam SIGKILLs the process
+            // mid-batch (observed on the --inpaint run). `return` ends this iteration,
+            // equivalent to the `continue`s this body used before it was wrapped.
+            autoreleasepool {
             let photoName = photoURL.deletingPathExtension().lastPathComponent
             print("  -> \(photoURL.lastPathComponent)")
 
@@ -96,7 +112,7 @@ final class BatchRunner {
             guard let hash = hashForURL[photoURL],
                   let testCaseNumber = numberForHash[hash] else {
                 fputs("    [WARN] No registry entry for \(photoURL.lastPathComponent) — skipping\n", stderr)
-                continue
+                return
             }
 
             // Run viewfinder pipeline.
@@ -108,7 +124,7 @@ final class BatchRunner {
                 )
             } catch {
                 fputs("    [WARN] Viewfinder pipeline failed: \(error)\n", stderr)
-                continue
+                return
             }
 
             // Run post-shutter pipeline.
@@ -120,7 +136,7 @@ final class BatchRunner {
                 )
             } catch {
                 fputs("    [WARN] Post-shutter pipeline failed: \(error)\n", stderr)
-                continue
+                return
             }
 
             func describe(_ faces: [FaceResult]) -> String {
@@ -158,16 +174,28 @@ final class BatchRunner {
                 try saveJPEG(psImage, to: postShutterImageURL)
             } catch {
                 fputs("    [WARN] Image render failed: \(error)\n", stderr)
-                continue
+                return
+            }
+
+            // Stage 0 inpaint stage (opt-in). Runs off the POST-SHUTTER stranger
+            // decisions; every failure mode lands in the sidecar record, never a
+            // silent skip.
+            var inpaintOutcome: InpaintStage.Outcome? = nil
+            if let stage = inpaintStage {
+                let outcome = stage.process(photoURL: photoURL, faces: postShutterResults,
+                                            runDir: runDir, photoName: photoName)
+                inpaintOutcome = outcome
+                print("    inpaint: \(describeInpaint(outcome.record))")
             }
 
             // Write JSON sidecar.
-            let sidecar = PhotoSidecar(
+            var sidecar = PhotoSidecar(
                 photo: photoURL.lastPathComponent,
                 hash: hash,
                 viewfinder: viewfinderResults,
                 postshutter: postShutterResults
             )
+            sidecar.inpaint = inpaintOutcome?.record
             let sidecarName = "\(photoName).json"
             let sidecarURL = runDir.appendingPathComponent(sidecarName)
             do {
@@ -175,7 +203,7 @@ final class BatchRunner {
                 try sidecarData.write(to: sidecarURL)
             } catch {
                 fputs("    [WARN] Could not write sidecar: \(error)\n", stderr)
-                continue
+                return
             }
 
             manifestEntries.append(ManifestEntry(
@@ -183,8 +211,12 @@ final class BatchRunner {
                 photo: photoURL.lastPathComponent,
                 sidecarPath: sidecarName,
                 viewfinderImagePath: viewfinderImageName,
-                postshutterImagePath: postShutterImageName
+                postshutterImagePath: postShutterImageName,
+                inpaintMaskPath: inpaintOutcome?.maskImagePath,
+                inpaintLamaPath: inpaintOutcome?.lamaImagePath,
+                inpaintMiganPath: inpaintOutcome?.miganImagePath
             ))
+            }
         }
 
         // Write manifest.
@@ -210,6 +242,37 @@ final class BatchRunner {
         emitThresholdSweep(runDir: runDir, resultsByCase: resultsByCase, encoder: encoder)
 
         print("[TestBench] Done. Output: \(runDir.path)")
+    }
+
+    /// One console line summarising a photo's inpaint outcome (timings are the
+    /// Stage 0 findings, so they go to stdout, not just the sidecar).
+    private func describeInpaint(_ record: InpaintRecord) -> String {
+        if record.skipped == true {
+            return "skipped — \(record.reason ?? "unknown reason")"
+        }
+        var parts: [String] = []
+        parts.append("\(record.strangerCount) stranger(s) -> \(record.matchedInstances) instance(s)")
+        if let unmatched = record.unmatchedStrangerIndices, !unmatched.isEmpty {
+            parts.append("UNMATCHED faces \(unmatched)")
+        }
+        if record.instanceLimitHit == true { parts.append("INSTANCE LIMIT HIT (4)") }
+        if let fraction = record.maskAreaFraction {
+            parts.append("mask \(String(format: "%.1f", fraction * 100))% of crop")
+        }
+        if let timings = record.timings {
+            parts.append("seg \(String(format: "%.0f", timings.segmentationMs))ms")
+            parts.append("prep \(String(format: "%.0f", timings.maskPrepMs))ms")
+        }
+        func describeModel(_ label: String, _ result: InpaintModelResult?) -> String {
+            guard let result else { return "\(label) n/a" }
+            guard result.ok else { return "\(label) FAILED (\(result.reason ?? "?"))" }
+            var s = "\(label) \(String(format: "%.0f", result.predictMs ?? -1))ms"
+            if let composite = result.compositeMs { s += "+\(String(format: "%.0f", composite))ms comp" }
+            return s
+        }
+        parts.append(describeModel("lama", record.results?.lama))
+        parts.append(describeModel("migan", record.results?.migan))
+        return parts.joined(separator: ", ")
     }
 
     // MARK: - Threshold sweep emission
