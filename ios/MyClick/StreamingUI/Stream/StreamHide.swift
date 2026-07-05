@@ -37,7 +37,6 @@ enum StreamHideHUDPlacement {
 struct StreamHideHUD: View {
     let hidden: Bool
     let placement: StreamHideHUDPlacement
-    var activationProgress: CGFloat = 0
     let onTap: () -> Void
 
     var body: some View {
@@ -46,11 +45,7 @@ struct StreamHideHUD: View {
             HideButton(hidden: hidden, onTap: onTap)
         case .screenLeadingCenter(let inset):
             HStack(spacing: 0) {
-                SideDropTargetChrome(label: "Hide",
-                                     progress: activationProgress,
-                                     tint: .white) {
-                    HideButton(hidden: hidden, onTap: onTap)
-                }
+                HideButton(hidden: hidden, onTap: onTap)
                     .padding(.leading, inset)
                 Spacer(minLength: 0)
             }
@@ -68,72 +63,19 @@ enum StreamHeartHUDPlacement {
 struct StreamHeartHUD: View {
     let filled: Bool
     let fillFraction: Double
-    var isAccumulating: Bool = false
-    var activationProgress: CGFloat = 0
     let placement: StreamHeartHUDPlacement
     let onTap: () -> Void
 
     var body: some View {
         switch placement {
         case .photoTopTrailing:
-            HeartButton(filled: filled, fillFraction: fillFraction,
-                        isAccumulating: isAccumulating, onTap: onTap)
+            HeartButton(filled: filled, fillFraction: fillFraction, onTap: onTap)
         case .screenTrailingCenter(let inset):
             HStack(spacing: 0) {
                 Spacer(minLength: 0)
-                SideDropTargetChrome(label: "Love",
-                                     progress: activationProgress,
-                                     tint: StreamHeart.fillColour) {
-                    HeartButton(filled: filled, fillFraction: fillFraction,
-                                isAccumulating: isAccumulating, onTap: onTap)
-                }
+                HeartButton(filled: filled, fillFraction: fillFraction, onTap: onTap)
                     .padding(.trailing, inset)
             }
-        }
-    }
-}
-
-private struct SideDropTargetChrome<Content: View>: View {
-    let label: String
-    let progress: CGFloat
-    let tint: Color
-    let content: Content
-
-    init(label: String, progress: CGFloat, tint: Color, @ViewBuilder content: () -> Content) {
-        self.label = label
-        self.progress = progress
-        self.tint = tint
-        self.content = content()
-    }
-
-    private var clampedProgress: CGFloat { min(1, max(0, progress)) }
-
-    var body: some View {
-        let p = clampedProgress
-        if p > 0.001 {
-            ZStack {
-                content
-                    .scaleEffect(1 + p * 0.38)
-                    .shadow(color: tint.opacity(0.38 * Double(p)), radius: 12 * p)
-
-                Text(label)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(tint)
-                    .shadow(color: .black.opacity(0.5), radius: 2, x: 0, y: 1)
-                    .opacity(0.2 + Double(p) * 0.8)
-                    .offset(y: 28 + p * 5)
-            }
-            .padding(.horizontal, 8)
-            .padding(.top, 8)
-            .padding(.bottom, 26)
-            .background {
-                Capsule()
-                    .fill(.ultraThinMaterial)
-                    .opacity(Double(p) * 0.75)
-            }
-            .animation(.spring(response: 0.22, dampingFraction: 0.78), value: p)
-        } else {
-            content
         }
     }
 }
