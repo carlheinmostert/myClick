@@ -104,6 +104,9 @@ final class CryptoCore {
         return identityKey.publicKey
     }
 
+    /// True once `bootstrap()` has loaded or minted the account identity key.
+    var isBootstrapped: Bool { identityKey != nil }
+
     /// Enrol an owned person: seal their whole template set under ONE fresh content key
     /// (§4.3, §6.3), wrap that content key under the vault key, and push the opaque
     /// ciphertexts + the single wrap across the Storage Port (§4.1 steps 7–8). The
@@ -301,6 +304,14 @@ final class CryptoCore {
         let held = try await groupKeyService().fetchHeldGroupKeys(clickID: clickID, identity: identityKey)
         // Prefer the newest generation the member holds (the live one; §7.3 / §9.1).
         return held.values.max { $0.version < $1.version }
+    }
+
+    /// Every group-key version this account currently holds for `clickID`, oldest first. The NSE cache
+    /// stores one wrapped entry per version so a poke naming any held generation can decrypt.
+    func allHeldGroupKeyVersions(forClick clickID: UUID) async throws -> [GroupKeyVersionRef] {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        let held = try await groupKeyService().fetchHeldGroupKeys(clickID: clickID, identity: identityKey)
+        return held.values.sorted { $0.version < $1.version }
     }
 
     /// The SPECIFIC group-key version this account holds for `clickID`, by version id — or `nil` when it

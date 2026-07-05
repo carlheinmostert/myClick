@@ -50,4 +50,18 @@ final class NotificationCryptoKitTests: XCTestCase {
         XCTAssertEqual(decoded, file)
         XCTAssertEqual(decoded.entries.first?.clickID, entry.clickID)
     }
+
+    func testNotifCacheFileSupportsMultipleVersionsPerClick() throws {
+        let clickID = UUID()
+        let entries = [
+            NotifCacheEntry(clickID: clickID, groupKeyVersionID: UUID(),
+                            wrappedGroupKeyB64: "a", clickNameCiphertextB64: nil),
+            NotifCacheEntry(clickID: clickID, groupKeyVersionID: UUID(),
+                            wrappedGroupKeyB64: "b", clickNameCiphertextB64: nil),
+        ]
+        let file = NotifCacheFile(schemaVersion: 1, entries: entries)
+        let decoded = try JSONDecoder().decode(NotifCacheFile.self, from: JSONEncoder().encode(file))
+        XCTAssertEqual(decoded.entries.count, 2)
+        XCTAssertEqual(Set(decoded.entries.map(\.clickID)), [clickID])
+    }
 }

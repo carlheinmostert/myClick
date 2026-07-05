@@ -314,13 +314,12 @@ struct MyClickApp: App {
                         // camera recognises the active Click from launch. Uses cached snapshot when offline.
                         await viewfinder.refreshRoster()
                         await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
-                        await NotifKeyCacheRefresher().refresh()
-                        // Background hub bundle sync — never gates the shutter (handover §6.4).
+                        // Hub sync before the NSE cache refresh so group-key wraps are local before we wrap
+                        // them for the extension (launch used to refresh first, then sync in background).
                         if let accountID = session.accountID {
-                            Task.detached {
-                                await ClicksHubSyncCoordinator.shared.sync(accountID: accountID)
-                            }
+                            await ClicksHubSyncCoordinator.shared.sync(accountID: accountID)
                         }
+                        await NotifKeyCacheRefresher().refresh()
                         // Server-blind member name (migration 0027 / design §7 item 3): now that the
                         // account is provisioned and the crypto is bootstrapped, reconcile the account's
                         // stored display name into every Click it is now an ACTIVE member of. This is the
@@ -380,9 +379,12 @@ struct MyClickApp: App {
                         _ = NotifCache.clear()
                         return
                     }
+                    // Do not scheduleRefresh here — accountID is published at the START of
+                    // refreshAndProvision(), before crypto bootstrap, and a fire-and-forget refresh
+                    // can finish late with zero entries and wipe a good cache. Launch, foreground,
+                    // Stream/Click entry, and explicit post-key-change hooks refresh instead.
                     Task {
                         await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
-                        NotifKeyCacheRefresher.scheduleRefresh()
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .approvalDeepLinkReceived)) { note in

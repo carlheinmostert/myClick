@@ -314,7 +314,12 @@ struct RingNavShell: View {
             // decides whether landscape is even PERMITTED for this surface; `physicalOrientation` reacts to the
             // device within what's allowed. Seeded on appear so a remount re-syncs to the current surface.
             .onAppear { applyOrientationGate(for: surface) }
-            .onChange(of: surface) { _, newSurface in applyOrientationGate(for: newSurface) }
+            .onChange(of: surface) { _, newSurface in
+                applyOrientationGate(for: newSurface)
+                if newSurface == .stream {
+                    NotifKeyCacheRefresher.scheduleRefresh()
+                }
+            }
             .onChange(of: pendingStreamRoute?.clickID) { _, _ in
                 guard let route = pendingStreamRoute else { return }
                 openStream(for: route.clickID)
