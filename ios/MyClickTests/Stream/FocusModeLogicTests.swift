@@ -395,14 +395,14 @@ final class FocusModeLogicTests: XCTestCase {
 
     func test_aspectFit_wideImageLetterboxesVertically() {
         // 4:3 image into a square aperture: width fills, height letterboxes.
-        let fit = FocusModeView.aspectFitSize(imageSize: CGSize(width: 400, height: 300),
+        let fit = FocusGeometry.aspectFitSize(imageSize: CGSize(width: 400, height: 300),
                                               in: CGSize(width: 200, height: 200))
         XCTAssertEqual(fit.width, 200, accuracy: 0.001)
         XCTAssertEqual(fit.height, 150, accuracy: 0.001, "the short axis letterboxes")
     }
 
     func test_aspectFit_tallImageLetterboxesHorizontally() {
-        let fit = FocusModeView.aspectFitSize(imageSize: CGSize(width: 300, height: 400),
+        let fit = FocusGeometry.aspectFitSize(imageSize: CGSize(width: 300, height: 400),
                                               in: CGSize(width: 200, height: 200))
         XCTAssertEqual(fit.height, 200, accuracy: 0.001)
         XCTAssertEqual(fit.width, 150, accuracy: 0.001)
@@ -410,7 +410,7 @@ final class FocusModeLogicTests: XCTestCase {
 
     func test_aspectFit_degenerateInputsReturnBounds() {
         let bounds = CGSize(width: 200, height: 300)
-        XCTAssertEqual(FocusModeView.aspectFitSize(imageSize: .zero, in: bounds), bounds)
-        XCTAssertEqual(FocusModeView.aspectFitSize(imageSize: bounds, in: .zero), .zero)
+        XCTAssertEqual(FocusGeometry.aspectFitSize(imageSize: .zero, in: bounds), bounds)
+        XCTAssertEqual(FocusGeometry.aspectFitSize(imageSize: bounds, in: .zero), .zero)
     }
 }

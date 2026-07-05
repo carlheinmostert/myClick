@@ -41,8 +41,8 @@ struct StreamGridView: UIViewRepresentable {
     /// SINGLE-TAP with select mode OFF — PEEK this photo (raises the existing `StreamPeekOverlay`). Also the
     /// gate's Focus-crossing target id source. `StreamView` passes its real `enterPeek(on:)`.
     var onPeek: (BlobID) -> Void = { _ in }
-    /// DOUBLE-TAP (or a spread past the Feed floor) — fall into Focus Mode on this photo (raises the existing
-    /// `FocusModeView`). `StreamView` passes its real `enterFocus(on:)`.
+    /// DOUBLE-TAP (or a spread past the Feed floor) — open the unified 1-up viewer on this photo (raises
+    /// `StreamPeekOverlay`). `StreamView` passes its real `enterPeek(on:)`.
     var onFocus: (BlobID) -> Void = { _ in }
 
     // MARK: Diffable section / item
@@ -927,7 +927,7 @@ struct StreamGridView: UIViewRepresentable {
                 // under the fingers (the pinch is on the whole feed), so Focus opens on the SELECTED photo if
                 // there is one, else the newest visible (top of the feed) — the same target the eager no-arg
                 // `enterFocus()` resolves. The boundary haptic marks the crossing (the rung-detent tick stays OFF,
-                // Carl removed it). The `onFocus` closure raises the existing `FocusModeView` (same overlay the
+                // Carl removed it). The `onFocus` closure raises the unified 1-up overlay (same surface the
                 // eager path + the double-tap use). One-shot per gesture via the `crossedToFocusThisGesture` latch
                 // inside `enterFocusFromPinch`: the gate keeps routing `.enterFocus` every `.changed` tick while the
                 // fingers stay spread past the floor — Focus is a SwiftUI OVERLAY that does NOT cancel this live
@@ -1081,7 +1081,7 @@ struct StreamGridView: UIViewRepresentable {
         }
 
         /// DOUBLE-TAP a cell -> Focus DIRECTLY on it (Carl's locked rule: a grid double-tap falls straight into
-        /// Focus, bypassing peek). Raises the existing `FocusModeView` via the `onFocus` closure. Suppressed in
+        /// Focus, bypassing peek). Opens the unified 1-up overlay via the `onFocus` closure. Suppressed in
         /// select mode (locked UX — a tap there only ever toggles selection, never opens Focus), matching the eager
         /// grid's `StreamCellTapGesture`, which attaches no count:2 recognizer when select is on.
         @objc func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {

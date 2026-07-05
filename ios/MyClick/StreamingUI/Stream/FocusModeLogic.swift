@@ -259,3 +259,15 @@ enum FocusBrowse {
         return order[j]
     }
 }
+
+// MARK: - Focus geometry
+
+enum FocusGeometry {
+    /// The aspect-fit size of `imageSize` inside `bounds` (letterboxed on the short axis). The pan clamp needs
+    /// this real content extent, not the aperture, so a tall/wide photo docks on its letterboxed axis.
+    static func aspectFitSize(imageSize: CGSize, in bounds: CGSize) -> CGSize {
+        guard imageSize.width > 0, imageSize.height > 0, bounds.width > 0, bounds.height > 0 else { return bounds }
+        let scale = min(bounds.width / imageSize.width, bounds.height / imageSize.height)
+        return CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+    }
+}
