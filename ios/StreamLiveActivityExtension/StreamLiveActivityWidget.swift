@@ -101,29 +101,17 @@ private struct StreamLiveActivityLockScreenView: View {
         .padding(.horizontal, 4)
     }
 
-    /// Panel 2 — device unlocked: collage clipped inside the card + bottom overlay (Flavor C mockup).
+    /// Panel 2 — device unlocked: collage band on top, full-width overlay bar below (Flavor C mockup).
     private var unlockedCollageLayout: some View {
-        ZStack(alignment: .bottom) {
+        VStack(spacing: 0) {
             StreamLiveActivityCollageGrid(blobIDs: visibleBlobIDs)
-                .frame(height: StreamLiveActivityLayout.collageHeight)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .clipped()
+                .aspectRatio(2, contentMode: .fit)
+                .frame(maxWidth: .infinity)
 
-            VStack(spacing: 0) {
-                LinearGradient(
-                    colors: [.clear, Color.black.opacity(0.72)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .frame(height: StreamLiveActivityLayout.overlayScrimHeight)
-
-                unlockedOverlayBar
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(Color.black.opacity(0.58))
-            }
+            unlockedOverlayBar
+                .padding(.horizontal, StreamLiveActivityLayout.overlayBarHorizontalPadding)
+                .padding(.vertical, StreamLiveActivityLayout.overlayBarVerticalPadding)
         }
-        .frame(height: StreamLiveActivityLayout.lockScreenCardHeight)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
     }
 
@@ -173,11 +161,9 @@ private struct StreamLiveActivityLockScreenView: View {
 // MARK: - Shared components
 
 private enum StreamLiveActivityLayout {
-    /// Typical Lock Screen Live Activity content band (~90–110pt).
-    static let lockScreenCardHeight: CGFloat = 100
-    static let overlayBarHeight: CGFloat = 38
-    static let overlayScrimHeight: CGFloat = 18
-    static var collageHeight: CGFloat { lockScreenCardHeight - overlayBarHeight }
+    static let overlayBarHorizontalPadding: CGFloat = 14
+    static let overlayBarVerticalPadding: CGFloat = 10
+    static let collageGap: CGFloat = 2
 }
 
 private enum StreamLiveActivityStyle {
@@ -262,42 +248,99 @@ private struct StreamLiveActivityBrandIcon: View {
     }
 }
 
-/// 2×2 grid for Lock Screen unlocked collage.
+/// Lock Screen unlocked collage — renders only cached thumbs (never pads to four).
+///
+/// Layout by count: 1 = full band; 2 = side-by-side; 3 = 2+1 (two top, one centered bottom);
+/// 4+ = equal 2×2 of the newest four. Chose 2+1 over a gray placeholder slot so partial
+/// bursts never look like a fourth photo.
 private struct StreamLiveActivityCollageGrid: View {
     let blobIDs: [String]
-    private let slotCount = StreamLiveActivityConstants.maxRecentThumbnails
+
+    private var displayIDs: [String] {
+        Array(blobIDs.prefix(StreamLiveActivityConstants.maxRecentThumbnails))
+    }
 
     var body: some View {
-        LazyVGrid(
-            columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 2),
-            spacing: 2)
-        {
-            ForEach(0..<slotCount, id: \.self) { index in
-                StreamLiveActivityThumbCell(blobID: index < blobIDs.count ? blobIDs[index] : nil)
+        GeometryReader { geo in
+            let width = geo.size.width
+            let height = geo.size.height
+            let gap = StreamLiveActivityLayout.collageGap
+            let rowHeight = (height - gap) / 2
+            let cellWidth = (width - gap) / 2
+
+            switch displayIDs.count {
+            case 1:
+                thumbCell(displayIDs[0])
+                    .frame(width: width, height: height)
+            case 2:
+                HStack(spacing: gap) {
+                    thumbCell(displayIDs[0])
+                    thumbCell(displayIDs[1])
+                }
+                .frame(width: width, height: height)
+            case 3:
+                VStack(spacing: gap) {
+                    HStack(spacing: gap) {
+                        thumbCell(displayIDs[0])
+                            .frame(width: cellWidth, height: rowHeight)
+                        thumbCell(displayIDs[1])
+                            .frame(width: cellWidth, height: rowHeight)
+                    }
+                    HStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                        thumbCell(displayIDs[2])
+                            .frame(width: cellWidth, height: rowHeight)
+                        Spacer(minLength: 0)
+                    }
+                }
+                .frame(width: width, height: height)
+            default:
+                let ids = Array(displayIDs.prefix(4))
+                VStack(spacing: gap) {
+                    HStack(spacing: gap) {
+                        thumbCell(ids[0])
+                            .frame(width: cellWidth, height: rowHeight)
+                        thumbCell(ids[1])
+                            .frame(width: cellWidth, height: rowHeight)
+                    }
+                    HStack(spacing: gap) {
+                        thumbCell(ids[2])
+                            .frame(width: cellWidth, height: rowHeight)
+                        thumbCell(ids[3])
+                            .frame(width: cellWidth, height: rowHeight)
+                    }
+                }
+                .frame(width: width, height: height)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black)
+    }
+
+    private func thumbCell(_ blobID: String) -> some View {
+        StreamLiveActivityThumbCell(blobID: blobID)
     }
 }
 
-/// Horizontal 4-thumb strip for Dynamic Island expanded.
+/// Horizontal thumb strip for Dynamic Island expanded — actual blobs only, up to four.
 private struct StreamLiveActivityThumbStrip: View {
     let blobIDs: [String]
-    private let slotCount = StreamLiveActivityConstants.maxRecentThumbnails
 
     var body: some View {
         if blobIDs.isEmpty {
             EmptyView()
         } else {
             HStack(spacing: 3) {
-                ForEach(0..<slotCount, id: \.self) { index in
-                    StreamLiveActivityThumbCell(blobID: index < blobIDs.count ? blobIDs[index] : nil)
+                ForEach(displayIDs, id: \.self) { blobID in
+                    StreamLiveActivityThumbCell(blobID: blobID)
                         .aspectRatio(1, contentMode: .fit)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
+    }
+
+    private var displayIDs: [String] {
+        Array(blobIDs.prefix(StreamLiveActivityConstants.maxRecentThumbnails))
     }
 }
 
