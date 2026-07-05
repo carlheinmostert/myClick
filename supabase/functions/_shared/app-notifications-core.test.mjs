@@ -229,10 +229,18 @@ test("resolveLiveActivityEvent uses session start even with stale update token",
   );
 });
 
-test("resolveLiveActivityEvent re-starts at burst threshold without update token", () => {
+test("resolveLiveActivityEvent re-starts at burst threshold on in-window retest", () => {
   assert.equal(
     resolveLiveActivityEvent({
       hasUpdateToken: false,
+      sessionEvent: "update",
+      recentCount: LIVE_ACTIVITY_BURST_THRESHOLD,
+    }),
+    "start",
+  );
+  assert.equal(
+    resolveLiveActivityEvent({
+      hasUpdateToken: true,
       sessionEvent: "update",
       recentCount: LIVE_ACTIVITY_BURST_THRESHOLD,
     }),

@@ -203,8 +203,12 @@ export function resolveLiveActivityEvent({
   recentCount = null,
 }) {
   if (sessionEvent === "start") return "start";
+  // Normal bursts hit the server first at count=3 with session "start". In-window + count 3
+  // only happens on a quick retest — always re-start; stale update tokens must not block it.
+  if (sessionEvent === "update" && recentCount === LIVE_ACTIVITY_BURST_THRESHOLD) {
+    return "start";
+  }
   if (hasUpdateToken) return "update";
-  if (recentCount === LIVE_ACTIVITY_BURST_THRESHOLD) return "start";
   return "update";
 }
 
