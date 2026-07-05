@@ -63,6 +63,8 @@
 
     .run-item:hover { background: #252525; color: #ddd; }
     .run-item.active { border-left-color: #4a9eff; background: #1e2a38; color: #fff; }
+    .run-item.overview { color: #cfe2ff; font-weight: 600; border-bottom: 1px solid #2a2a2a; margin-bottom: 6px; }
+    .run-item.pair-tag { color:#666; font-size:0.66rem; cursor:default; padding-top:0; }
 
     /* Main content */
     .main {
@@ -84,155 +86,134 @@
     .empty-state p { font-size: 0.9rem; }
     .empty-state code { font-size: 0.8rem; background: #222; padding: 2px 6px; border-radius: 4px; }
 
-    /* Photo cards */
-    .photo-grid {
-      display: flex;
-      flex-direction: column;
-      gap: 32px;
+    /* ---- Overview table ---- */
+    .ov-intro { font-size: 0.8rem; color: #888; margin-bottom: 14px; }
+    .ov-intro b { color: #cfe2ff; font-weight: 600; }
+    .ov-intro .parked { color: #d6bd6a; }
+    table.ov { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+    table.ov th {
+      text-align: left; color: #777; font-size: 0.64rem; text-transform: uppercase;
+      letter-spacing: 0.06em; font-weight: 600; padding: 8px 10px; border-bottom: 1px solid #333;
+      position: sticky; top: -24px; background: #111;
     }
+    table.ov td { padding: 8px 10px; border-bottom: 1px solid #202020; vertical-align: middle; }
+    tr.ov-row { cursor: pointer; }
+    tr.ov-row:hover td { background: #181818; }
+    tr.ov-row.open td { background: #1a2230; }
+    .caret { display: inline-block; width: 14px; color: #777; transition: transform 0.12s; }
+    tr.ov-row.open .caret { transform: rotate(90deg); color: #cfe2ff; }
+    .thumb { height: 38px; width: 52px; object-fit: cover; border-radius: 3px; background:#222; display:block; }
+    .cell-photo { color: #888; font-family: monospace; font-size: 0.72rem; }
+    .cell-names b { color: #cfe2ff; font-weight: 600; }
+    .cell-num { color: #999; }
+    .cell-on-na { color: #555; }
 
-    .photo-card {
-      background: #1a1a1a;
-      border: 1px solid #2a2a2a;
-      border-radius: 8px;
-      overflow: hidden;
+    .badge {
+      display: inline-block; font-size: 0.62rem; font-weight: 600; padding: 2px 7px;
+      border-radius: 10px; margin: 1px 2px 1px 0; white-space: nowrap;
     }
+    .badge.pass { background:#16271c; color:#8bd9aa; border:1px solid #2a4a36; }
+    .badge.miss { background:#2a2410; color:#d6bd6a; border:1px solid #4a4020; }
+    .badge.fp   { background:#2a1818; color:#e0a0a0; border:1px solid #4a2a2a; }
+    .badge.fa   { background:#3a1530; color:#e8a0d0; border:1px solid #5a2a4a; }
+    .badge.unl  { background:#1c1c1c; color:#777;   border:1px solid #2a2a2a; }
 
-    .photo-card-header {
-      padding: 10px 16px;
-      background: #222;
-      border-bottom: 1px solid #2a2a2a;
-      display: flex;
-      align-items: center;
-      gap: 12px;
+    .cmt-pill {
+      display:inline-block; font-size:0.66rem; padding:2px 8px; border-radius:10px;
+      background:#1c1c1c; color:#777; border:1px solid #2a2a2a;
     }
+    .cmt-pill.open { background:#2a2410; color:#e0c870; border:1px solid #4a4020; }
 
+    /* At-a-glance inpaint hint in the Overview row: "-" no strangers,
+       "skip" honest-skip, "L/M" per-model fills present. */
+    .ip-hint { font-family: monospace; font-size: 0.72rem; color: #999; white-space: nowrap; }
+    .ip-hint.na   { color: #555; }
+    .ip-hint.skip { color: #d6bd6a; }
+    .ip-hint.fill { color: #b98bff; }
+
+    tr.ov-detail > td { background:#141414; padding: 0; border-bottom: 1px solid #303030; }
+    .detail-inner { padding: 16px; }
+
+    /* Photo cards (reused in detail + single-run browse) */
+    .photo-grid { display: flex; flex-direction: column; gap: 32px; }
+    .photo-card { background: #1a1a1a; border: 1px solid #2a2a2a; border-radius: 8px; overflow: hidden; }
+    .photo-card-header { padding: 10px 16px; background: #222; border-bottom: 1px solid #2a2a2a; display: flex; align-items: center; gap: 12px; }
     .photo-card-header h3 { font-size: 0.85rem; color: #ccc; font-weight: 500; }
     .photo-card-header .hash { font-size: 0.7rem; color: #555; font-family: monospace; }
 
-    .pipelines {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 1px;
-      background: #2a2a2a;
-    }
+    .run-band { font-size:0.7rem; text-transform:uppercase; letter-spacing:0.08em; color:#789; margin: 14px 0 6px; }
+    .run-band.on { color:#c8a; }
 
-    .pipeline-pane {
-      background: #111;
-      padding: 12px;
-    }
-
-    .pipeline-label {
-      font-size: 0.7rem;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: #666;
-      margin-bottom: 8px;
-    }
-
-    .image-wrapper {
-      position: relative;
-      display: inline-block;
-      max-width: 100%;
-    }
-
-    .image-wrapper img {
-      display: block;
-      max-width: 100%;
-      border-radius: 4px;
-    }
+    .pipelines { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; background: #2a2a2a; border-radius:6px; overflow:hidden; }
+    .pipeline-pane { background: #111; padding: 12px; }
+    .pipeline-label { font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.08em; color: #666; margin-bottom: 8px; }
+    .image-wrapper { position: relative; display: inline-block; max-width: 100%; }
+    .image-wrapper img { display: block; max-width: 100%; border-radius: 4px; }
 
     /* Face tags (overlay) */
-    .face-tag {
-      position: absolute;
-      border: 2px solid;
-      cursor: pointer;
-      transition: opacity 0.15s;
-    }
-
+    .face-tag { position: absolute; border: 2px solid; cursor: pointer; transition: opacity 0.15s; }
     .face-tag:hover { opacity: 0.8; }
-
     .face-tag.recognised { border-color: #2ecc71; }
     .face-tag.stranger   { border-color: #e74c3c; }
-
-    .face-tag-label {
-      position: absolute;
-      top: -22px;
-      left: 0;
-      font-size: 10px;
-      font-family: monospace;
-      white-space: nowrap;
-      padding: 2px 5px;
-      border-radius: 3px;
-      font-weight: 600;
-      pointer-events: none;
-    }
-
+    .face-tag-label { position: absolute; top: -22px; left: 0; font-size: 10px; font-family: monospace; white-space: nowrap; padding: 2px 5px; border-radius: 3px; font-weight: 600; pointer-events: none; }
     .face-tag.recognised .face-tag-label { background: #2ecc71; color: #000; }
     .face-tag.stranger   .face-tag-label { background: #e74c3c; color: #fff; }
-
-    .face-tag-actions {
-      position: absolute;
-      bottom: -26px;
-      left: 0;
-      display: none;
-      gap: 4px;
-    }
-
-    .face-tag:hover .face-tag-actions,
-    .face-tag:focus-within .face-tag-actions { display: flex; }
-
-    .verdict-btn {
-      font-size: 14px;
-      border: none;
-      border-radius: 3px;
-      cursor: pointer;
-      padding: 2px 6px;
-      line-height: 1.4;
-      font-weight: bold;
-    }
-
+    .face-tag-actions { position: absolute; bottom: -26px; left: 0; display: none; gap: 4px; }
+    .face-tag:hover .face-tag-actions, .face-tag:focus-within .face-tag-actions { display: flex; }
+    .verdict-btn { font-size: 14px; border: none; border-radius: 3px; cursor: pointer; padding: 2px 6px; line-height: 1.4; font-weight: bold; }
     .verdict-btn.approve { background: #27ae60; color: #fff; }
     .verdict-btn.correct { background: #c0392b; color: #fff; }
     .verdict-btn:hover { filter: brightness(1.2); }
-
-    .verdict-saved {
-      position: absolute;
-      bottom: 2px;
-      left: 2px;
-      font-size: 10px;
-      background: #444;
-      color: #ddd;
-      padding: 2px 6px;
-      border-radius: 3px;
-      white-space: nowrap;
-      pointer-events: none;
-      display: none;
-    }
-
+    .verdict-saved { position: absolute; bottom: 2px; left: 2px; font-size: 10px; background: #444; color: #ddd; padding: 2px 6px; border-radius: 3px; white-space: nowrap; pointer-events: none; display: none; }
     .verdict-saved.visible { display: block; }
 
-    /* Toast notifications */
-    #toast {
-      position: fixed;
-      bottom: 24px;
-      right: 24px;
-      background: #333;
-      color: #fff;
-      padding: 10px 18px;
-      border-radius: 6px;
-      font-size: 0.82rem;
-      opacity: 0;
-      transition: opacity 0.2s;
-      pointer-events: none;
-      z-index: 999;
-    }
-
+    #toast { position: fixed; bottom: 24px; right: 24px; background: #333; color: #fff; padding: 10px 18px; border-radius: 6px; font-size: 0.82rem; opacity: 0; transition: opacity 0.2s; pointer-events: none; z-index: 999; }
     #toast.visible { opacity: 1; }
 
     .face-should-be, .face-note { font-size: 11px; margin-left: 4px; }
-    .composition-note { display:block; width:100%; margin:8px 0 0; padding:6px 8px;
-      background:#161616; border:1px solid #333; color:#ddd; border-radius:4px; font-size:0.8rem; }
+    .composition-note { display:block; width:100%; margin:8px 0 0; padding:6px 8px; background:#161616; border:1px solid #333; color:#ddd; border-radius:4px; font-size:0.8rem; }
+
+    /* Ground-truth counts panel */
+    .counts-panel { margin: 10px 0 0; padding: 10px 12px; background: #161616; border: 1px solid #2a2a2a; border-radius: 6px; display: flex; flex-direction: column; gap: 8px; }
+    .counts-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 0.78rem; }
+    .counts-tag { font-size: 0.62rem; letter-spacing: 0.08em; text-transform: uppercase; color: #888; background: #222; border: 1px solid #333; padding: 2px 7px; border-radius: 3px; flex-shrink: 0; min-width: 70px; text-align: center; }
+    .counts-tag.detected { color: #aaa; }
+    .counts-badge { font-size: 0.62rem; padding: 2px 7px; border-radius: 10px; flex-shrink: 0; }
+    .counts-badge.confirmed { background: #1e3a2a; color: #7fd1a0; border: 1px solid #2e5a40; }
+    .counts-badge.seeded    { background: #2a2410; color: #d6bd6a; border: 1px solid #4a4020; }
+    .counts-recog-input { flex: 1 1 220px; min-width: 160px; padding: 5px 8px; background: #111; border: 1px solid #333; color: #e0e0e0; border-radius: 4px; font-size: 0.78rem; }
+    .counts-mini-label { color: #777; font-size: 0.72rem; }
+    .counts-stranger-input { width: 56px; padding: 5px 6px; background: #111; border: 1px solid #333; color: #e0e0e0; border-radius: 4px; font-size: 0.78rem; }
+    .counts-save-btn { padding: 5px 12px; background: #2a3a4a; border: 1px solid #3a5570; color: #cfe2ff; border-radius: 4px; cursor: pointer; font-size: 0.76rem; flex-shrink: 0; }
+    .counts-save-btn:hover { filter: brightness(1.2); }
+    .counts-detected { color: #bbb; }
+    .counts-detected.dim { color: #777; }
+    .counts-detected b { color: #999; font-weight: 600; }
+    .counts-match { font-size: 0.76rem; padding: 6px 10px; border-radius: 4px; background: #1c1c1c; color: #999; border: 1px solid #2a2a2a; }
+    .counts-match.ok  { background: #16271c; color: #8bd9aa; border-color: #2a4a36; }
+    .counts-match.bad { background: #2a1818; color: #e0a0a0; border-color: #4a2a2a; }
+
+    /* Comments thread */
+    .cmt-thread { margin-top: 16px; background:#161616; border:1px solid #2a2a2a; border-radius:6px; padding:12px; }
+    .cmt-thread h4 { font-size:0.72rem; text-transform:uppercase; letter-spacing:0.06em; color:#789; margin-bottom:10px; }
+    .cmt-item { padding:8px 10px; border-radius:5px; background:#1b1b1b; border:1px solid #262626; margin-bottom:8px; }
+    .cmt-item.resolved { opacity:0.55; }
+    .cmt-item.author-claude { border-left:3px solid #4a9eff; }
+    .cmt-item.author-carl   { border-left:3px solid #2ecc71; }
+    .cmt-meta { display:flex; align-items:center; gap:8px; margin-bottom:4px; }
+    .cmt-author { font-size:0.72rem; font-weight:700; }
+    .cmt-item.author-claude .cmt-author { color:#7fb8ff; }
+    .cmt-item.author-carl   .cmt-author { color:#8bd9aa; }
+    .cmt-ts { font-size:0.66rem; color:#666; }
+    .cmt-resolve { margin-left:auto; font-size:0.64rem; padding:2px 8px; border-radius:10px; cursor:pointer; background:#222; border:1px solid #333; color:#aaa; }
+    .cmt-resolve.is-resolved { background:#1e3a2a; color:#7fd1a0; border-color:#2e5a40; }
+    .cmt-text { font-size:0.8rem; color:#ddd; line-height:1.45; white-space:pre-wrap; }
+    .cmt-item.resolved .cmt-text { text-decoration: line-through; text-decoration-color:#555; }
+    .cmt-reply { display:flex; gap:8px; margin-top:8px; }
+    .cmt-reply textarea { flex:1; min-height:38px; padding:6px 8px; background:#111; border:1px solid #333; color:#e0e0e0; border-radius:4px; font-size:0.8rem; font-family:inherit; resize:vertical; }
+    .cmt-reply button { align-self:flex-end; padding:6px 12px; background:#2a3a4a; border:1px solid #3a5570; color:#cfe2ff; border-radius:4px; cursor:pointer; font-size:0.76rem; }
+    .cmt-reply button:hover { filter:brightness(1.2); }
+    .cmt-empty { font-size:0.76rem; color:#666; }
 
     /* Inpaint (Stage 0) — person-removal fill comparison */
     .inpaint-section { border-top: 1px solid #2a2a2a; background: #141414; padding: 14px 16px; }
@@ -269,28 +250,27 @@
       font-size: 0.72rem; flex: 1; min-width: 90px; background: #161616;
       border: 1px solid #333; color: #ddd; border-radius: 4px; padding: 3px 6px;
     }
-  </style>
+</style>
 </head>
 <body>
 
 <header>
   <div>
     <h1>myClick — Face Detection Test Bench</h1>
-    <p>Browse pipeline runs, approve or correct face decisions, build ground-truth.</p>
+    <p>Overview table of detection + recognition per case. Click a row for detail, inpaint fills, comments, and verdicts.</p>
   </div>
 </header>
 
 <div class="layout">
   <nav class="sidebar">
-    <h2>Runs</h2>
+    <h2>View</h2>
     <div id="run-list"></div>
   </nav>
   <main class="main" id="main">
     <div class="empty-state" id="empty-state">
-      <p>Select a run from the sidebar.</p>
-      <p>No runs yet? Run the batch runner first:</p>
-      <code>cd ios/testbench/runner && swift run TestBenchRunner ..</code>
+      <p>Loading…</p>
     </div>
+    <div id="overview" style="display:none"></div>
     <div class="photo-grid" id="photo-grid" style="display:none"></div>
   </main>
 </div>
@@ -305,7 +285,6 @@
 // both ::1 (IPv6) and 127.0.0.1 (IPv4); some browsers try IPv6 first and don't fall
 // back, so an ambiguous `localhost` can read as unreachable. 127.0.0.1 is deterministic.
 const VERDICT_SERVER = 'http://127.0.0.1:8081';
-// Runs are located relative to this page: ../runs/<timestamp>/manifest.json
 const RUNS_BASE = '../runs';
 
 // ---------------------------------------------------------------------------
@@ -317,8 +296,8 @@ function showToast(msg, durationMs = 2200) {
   el.classList.add('visible');
   setTimeout(() => el.classList.remove('visible'), durationMs);
 }
-
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 
 // ---------------------------------------------------------------------------
 // Run discovery
@@ -353,80 +332,83 @@ async function discoverRuns() {
       'open the served bench instead: http://localhost:8080/web/ (spin it with ios/testbench/scripts/spin-inpaint-bench.sh)' };
   }
 }
-
-// ---------------------------------------------------------------------------
-// Run loading
-// ---------------------------------------------------------------------------
+// Designated base/compare pair for the overview table. Hand-written (runs/ is
+// gitignored): {"base": "<ts>", "compare": "<ts>"}. The legacy YuNet-era keys
+// {"off", "on"} still work. Falls back to newest=base, none=compare.
+async function loadPair(allRuns) {
+  try {
+    const res = await fetch(`${RUNS_BASE}/pair.json`, { cache: 'no-store' });
+    if (res.ok) {
+      const p = await res.json();
+      const baseKey = p.base || p.off;
+      const cmpKey  = p.compare || p.on;
+      const base    = (baseKey && allRuns.includes(baseKey)) ? baseKey : (allRuns[0] || null);
+      const compare = (cmpKey  && allRuns.includes(cmpKey))  ? cmpKey  : null;
+      return { base, compare };
+    }
+  } catch (_) {}
+  return { base: allRuns[0] || null, compare: null };
+}
 async function loadRun(timestamp) {
-  const manifestURL = `${RUNS_BASE}/${timestamp}/manifest.json`;
-  const res = await fetch(manifestURL);
-  if (!res.ok) throw new Error(`Could not fetch ${manifestURL}`);
+  const res = await fetch(`${RUNS_BASE}/${timestamp}/manifest.json`);
+  if (!res.ok) throw new Error(`Could not fetch manifest for ${timestamp}`);
   return await res.json();
 }
-
 async function loadSidecar(timestamp, sidecarPath) {
-  const url = `${RUNS_BASE}/${timestamp}/${sidecarPath}`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Could not fetch sidecar: ${url}`);
+  const res = await fetch(`${RUNS_BASE}/${timestamp}/${sidecarPath}`);
+  if (!res.ok) throw new Error(`Could not fetch sidecar: ${sidecarPath}`);
   return await res.json();
 }
-
 async function loadFeedback(testCase) {
-  if (testCase === undefined || testCase === null) return null;
+  if (testCase == null) return null;
   try { const r = await fetch(`../feedback/${testCase}.json`, { cache: 'no-store' }); return r.ok ? await r.json() : null; } catch (_) { return null; }
 }
-
 async function loadGroundTruth(testCase) {
-  if (testCase === undefined || testCase === null) return null;
+  if (testCase == null) return null;
   try { const r = await fetch(`../ground-truth/${testCase}.json`, { cache: 'no-store' }); return r.ok ? await r.json() : null; } catch (_) { return null; }
 }
+async function loadComments(testCase) {
+  if (testCase == null) return null;
+  try { const r = await fetch(`../comments/${testCase}.json`, { cache: 'no-store' }); return r.ok ? await r.json() : null; } catch (_) { return null; }
+}
 
 // ---------------------------------------------------------------------------
-// Verdict submission
+// Verdict / note / counts / comment / inpaint submission
 // ---------------------------------------------------------------------------
 async function submitVerdict(photoHash, faceIndex, verdict, correctedLabel, expectedPerson) {
-  const payload = {
-    photo_hash: photoHash,
-    face_index: faceIndex,
-    verdict: verdict,
-    corrected_label: correctedLabel
-  };
+  const payload = { photo_hash: photoHash, face_index: faceIndex, verdict, corrected_label: correctedLabel };
   if (expectedPerson) payload.expected_person = expectedPerson;
   try {
-    const res = await fetch(`${VERDICT_SERVER}/verdict`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
+    const res = await fetch(`${VERDICT_SERVER}/verdict`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     if (!res.ok) throw new Error(`Server responded ${res.status}`);
     showToast(`Verdict saved: face[${faceIndex}] = ${correctedLabel}`);
-  } catch (err) {
-    // Report the actual failure rather than always blaming a stopped server. A
-    // "Failed to fetch" means the request never reached the server (is the runner
-    // started with --server?); a "Server responded 4xx" means it got there but
-    // rejected the payload. Full error in the console either way.
-    showToast(`Couldn't save verdict: ${err.message} — see console`, 4000);
-    console.error('Verdict POST failed:', err);
-  }
+  } catch (err) { showToast(`Couldn't save verdict: ${err.message} — see console`, 4000); console.error('Verdict POST failed:', err); }
 }
-
 async function submitNote(photoHash, faceIndex, note) {
-  const payload = { photo_hash: photoHash, note: note };
-  if (faceIndex !== null && faceIndex !== undefined) payload.face_index = faceIndex;
+  const payload = { photo_hash: photoHash, note };
+  if (faceIndex != null) payload.face_index = faceIndex;
   try {
-    const res = await fetch(`${VERDICT_SERVER}/note`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
+    const res = await fetch(`${VERDICT_SERVER}/note`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
     if (!res.ok) throw new Error(`Server responded ${res.status}`);
     showToast('Note saved');
-  } catch (err) {
-    showToast(`Couldn't save note: ${err.message} — see console`, 4000);
-    console.error('Note POST failed:', err);
-  }
+  } catch (err) { showToast(`Couldn't save note: ${err.message} — see console`, 4000); console.error('Note POST failed:', err); }
 }
-
+async function submitCounts(photoHash, recognised, strangerCount) {
+  const payload = { photo_hash: photoHash, recognised, stranger_count: strangerCount };
+  try {
+    const res = await fetch(`${VERDICT_SERVER}/counts`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+    if (!res.ok) throw new Error(`Server responded ${res.status}`);
+    showToast(`Counts saved: ${recognised.length} recognised + ${strangerCount} stranger(s)`);
+  } catch (err) { showToast(`Couldn't save counts: ${err.message} — see console`, 4000); console.error('Counts POST failed:', err); }
+}
+async function submitComment(photoHash, author, text) {
+  const res = await fetch(`${VERDICT_SERVER}/comment`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ photo_hash: photoHash, author, text }) });
+  if (!res.ok) throw new Error(`Server responded ${res.status}`);
+}
+async function resolveComment(photoHash, commentId, resolved) {
+  const res = await fetch(`${VERDICT_SERVER}/comment/resolve`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ photo_hash: photoHash, comment_id: commentId, resolved }) });
+  if (!res.ok) throw new Error(`Server responded ${res.status}`);
+}
 async function submitInpaintVerdict(photoHash, model, verdict, note) {
   const payload = { photo_hash: photoHash, model: model, verdict: verdict };
   if (note && note.trim()) payload.note = note.trim();
@@ -445,142 +427,223 @@ async function submitInpaintVerdict(photoHash, model, verdict, note) {
 }
 
 // ---------------------------------------------------------------------------
-// DOM rendering
+// Detected-counts + status (shared)
+// ---------------------------------------------------------------------------
+function detectedFor(sidecar, pipeline) {
+  const faces = (sidecar && sidecar[pipeline]) || [];
+  // `recognised` is a SET of distinct people (for the identity comparison), but the
+  // total counts recognised BOXES, not unique names — so two boxes matched to the
+  // same person aren't silently undercounted (which would mask a duplicate FP).
+  const recognised = [...new Set(faces.filter(f => f.decision === 'recognised' && f.name).map(f => f.name))].sort();
+  const recognisedBoxes = faces.filter(f => f.decision === 'recognised').length;
+  const strangerCount = faces.filter(f => f.decision === 'stranger').length;
+  return { recognised, strangerCount, total: recognisedBoxes + strangerCount };
+}
+// Compare expected_counts vs a run's post-shutter detection -> {ok, badges:[{cls,text}]}.
+function computeStatus(groundTruth, detPost) {
+  const ec = groundTruth && groundTruth.expected_counts;
+  if (!ec) return { ok: false, badges: [{ cls: 'unl', text: 'unlabelled' }] };
+  const expSet = new Set(ec.recognised || []);
+  const expStr = ec.stranger_count || 0;
+  const expTotal = expSet.size + expStr;
+  const detSet = new Set(detPost.recognised);
+  const missed = [...expSet].filter(n => !detSet.has(n));
+  const falseAccept = [...detSet].filter(n => !expSet.has(n));
+  const fp = Math.max(0, detPost.total - expTotal);
+  const missing = Math.max(0, expTotal - detPost.total);
+  const badges = [];
+  if (missed.length) badges.push({ cls: 'miss', text: `MISS ${missed.join(',')}` });
+  if (falseAccept.length) badges.push({ cls: 'fa', text: `FALSE-ACCEPT ${falseAccept.join(',')}` });
+  if (fp) badges.push({ cls: 'fp', text: `FP +${fp}` });
+  if (missing) badges.push({ cls: 'miss', text: `MISSING ${missing}` });
+  const ok = badges.length === 0;
+  if (ok) badges.push({ cls: 'pass', text: 'PASS' });
+  return { ok, badges };
+}
+function fmtDet(d) { return `${d.recognised.length ? d.recognised.join(', ') : '—'} / ${d.strangerCount}s / ${d.total}`; }
+
+// At-a-glance inpaint hint for the Overview row. Text-based on purpose:
+// "-" = no strangers to fill, "skip" = honest-skip (reason on hover),
+// "L/M" = which model fills exist, "fail" = stage ran but neither model filled.
+function inpaintHint(sidecar) {
+  const ip = sidecar && sidecar.inpaint;
+  if (!ip) return { text: '', cls: 'na', title: 'run predates --inpaint' };
+  if (ip.skipped || !ip.results) {
+    if ((ip.strangerCount || 0) === 0) return { text: '-', cls: 'na', title: 'no strangers' };
+    return { text: 'skip', cls: 'skip', title: ip.reason || 'skipped (no reason recorded)' };
+  }
+  const bits = [];
+  if (ip.results.lama && ip.results.lama.ok) bits.push('L');
+  if (ip.results.migan && ip.results.migan.ok) bits.push('M');
+  if (!bits.length) return { text: 'fail', cls: 'skip', title: 'stage ran but neither model produced a fill' };
+  return { text: bits.join('/'), cls: 'fill', title: `fills: ${bits.join(' + ')} (open the row for the three-up)` };
+}
+
+// ---------------------------------------------------------------------------
+// Face overlay (verbatim behaviour from the card view)
 // ---------------------------------------------------------------------------
 function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterNames, feedback, groundTruth) {
-  // Wait for the image to have layout dimensions.
-  function place() {
-    faces.forEach((face, i) => {
-      const [nx, ny, nw, nh] = face.box;
-      // Vision coordinate origin is bottom-left; CSS origin is top-left.
-      // Position as PERCENTAGES of the image wrapper so placement never depends on
-      // the image's measured pixel size (offsetWidth) — which is 0 when a cached
-      // image's load has already fired before layout, the cause of overlays
-      // jumping to the top-left corner on refresh.
-      const leftPct   = nx * 100;
-      const widthPct  = nw * 100;
-      const heightPct = nh * 100;
-      const topPct    = (1 - ny - nh) * 100;
+  faces.forEach((face, i) => {
+    const [nx, ny, nw, nh] = face.box;
+    const leftPct = nx * 100, widthPct = nw * 100, heightPct = nh * 100, topPct = (1 - ny - nh) * 100;
+    const tag = document.createElement('div');
+    tag.className = `face-tag ${face.decision}`;
+    tag.style.left = `${leftPct}%`; tag.style.top = `${topPct}%`; tag.style.width = `${widthPct}%`; tag.style.height = `${heightPct}%`;
 
-      const tag = document.createElement('div');
-      tag.className = `face-tag ${face.decision}`;
-      tag.style.left   = `${leftPct}%`;
-      tag.style.top    = `${topPct}%`;
-      tag.style.width  = `${widthPct}%`;
-      tag.style.height = `${heightPct}%`;
+    const label = document.createElement('div');
+    label.className = 'face-tag-label';
+    const tagName = (face.decision === 'recognised' && face.name) ? face.name : 'stranger';
+    label.textContent = `${tagName} ${face.score.toFixed(2)}`;
+    tag.appendChild(label);
 
-      const label = document.createElement('div');
-      label.className = 'face-tag-label';
-      // Recognised faces show the matched person's name; strangers stay "stranger".
-      const tagName = (face.decision === 'recognised' && face.name) ? face.name : 'stranger';
-      label.textContent = `${tagName} ${face.score.toFixed(2)}`;
-      tag.appendChild(label);
+    const actions = document.createElement('div');
+    actions.className = 'face-tag-actions';
 
-      const actions = document.createElement('div');
-      actions.className = 'face-tag-actions';
-
-      const approveBtn = document.createElement('button');
-      approveBtn.className = 'verdict-btn approve';
-      approveBtn.title = 'Approve — pipeline was correct';
-      approveBtn.textContent = '+';
-      approveBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        submitVerdict(photoHash, i, 'correct', face.decision);
-        savedEl.classList.add('visible');
-        savedEl.textContent = 'recorded: ' + face.decision;
-        // Approve = no correction: re-hide and reset the should-be dropdown + note.
-        select.selectedIndex = 0;
-        select.style.display = 'none';
-        noteInput.style.display = 'none';
-      });
-
-      const correctBtn = document.createElement('button');
-      correctBtn.className = 'verdict-btn correct';
-      correctBtn.title = 'Correct — pipeline was wrong';
-      correctBtn.textContent = 'x';
-      correctBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const opposite = face.decision === 'recognised' ? 'stranger' : 'recognised';
-        submitVerdict(photoHash, i, 'wrong', opposite);
-        savedEl.classList.add('visible');
-        savedEl.textContent = 'recorded: ' + opposite;
-        select.style.display = '';
-        noteInput.style.display = '';
-      });
-
-      actions.appendChild(approveBtn);
-      actions.appendChild(correctBtn);
-
-      // "Should be" dropdown — roster names + stranger + not a face.
-      const select = document.createElement('select');
-      select.className = 'face-should-be';
-      ['(should be…)', ...(rosterNames || []), 'stranger', 'not a face'].forEach((opt, oi) => {
-        const o = document.createElement('option');
-        o.value = oi === 0 ? '' : opt;
-        o.textContent = opt;
-        select.appendChild(o);
-      });
-      select.addEventListener('change', (e) => {
-        e.stopPropagation();
-        const v = select.value;
-        if (!v) return;
-        if (v === 'stranger' || v === 'not a face') {
-          // "not a face" is recorded as stranger; no third decision value exists yet
-          submitVerdict(photoHash, i, 'wrong', 'stranger');
-        } else {
-          submitVerdict(photoHash, i, 'wrong', 'recognised', v);
-        }
-        savedEl.classList.add('visible');
-        savedEl.textContent = 'recorded: ' + ((v === 'stranger' || v === 'not a face') ? 'stranger' : v);
-      });
-      select.style.display = 'none';
-      actions.appendChild(select);
-
-      // Free-text per-face note, auto-saving on blur.
-      const noteInput = document.createElement('input');
-      noteInput.type = 'text';
-      noteInput.className = 'face-note';
-      noteInput.placeholder = 'note…';
-      noteInput.addEventListener('click', (e) => e.stopPropagation());
-      noteInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); noteInput.blur(); } });
-      noteInput.addEventListener('blur', () => {
-        if (noteInput.value.trim()) submitNote(photoHash, i, noteInput.value.trim());
-      });
-      noteInput.style.display = 'none';
-      actions.appendChild(noteInput);
-
-      tag.appendChild(actions);
-
-      const savedEl = document.createElement('div');
-      savedEl.className = 'verdict-saved';
-      tag.appendChild(savedEl);
-
-      // Rehydrate saved per-face note.
-      const fbNote = feedback && feedback.faces && feedback.faces.find(f => f.index === i);
-      if (fbNote && fbNote.note) noteInput.value = fbNote.note;
-
-      // Rehydrate ground-truth verdict (shown persistently).
-      const gt = groundTruth && groundTruth.faces && groundTruth.faces.find(f => f.index === i);
-      if (gt) {
-        savedEl.classList.add('visible');
-        savedEl.textContent = 'recorded: ' + (gt.expected_person || gt.expected_decision || '?');
-        select.value = gt.expected_person ? gt.expected_person
-                      : (gt.expected_decision === 'stranger' ? 'stranger' : '');
-      }
-
-      // Reveal dropdown + note if correction data already exists.
-      if ((fbNote && fbNote.note) || (gt && gt.expected_person)) {
-        select.style.display = '';
-        noteInput.style.display = '';
-      }
-
-      container.appendChild(tag);
+    const approveBtn = document.createElement('button');
+    approveBtn.className = 'verdict-btn approve'; approveBtn.title = 'Approve — pipeline was correct'; approveBtn.textContent = '+';
+    approveBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      submitVerdict(photoHash, i, 'correct', face.decision);
+      savedEl.classList.add('visible'); savedEl.textContent = 'recorded: ' + face.decision;
+      select.selectedIndex = 0; select.style.display = 'none'; noteInput.style.display = 'none';
     });
-  }
 
-  // Percentage positioning is independent of image load/layout timing, so place
-  // immediately — no need to wait for (or race) the image's load event.
-  place();
+    const correctBtn = document.createElement('button');
+    correctBtn.className = 'verdict-btn correct'; correctBtn.title = 'Correct — pipeline was wrong'; correctBtn.textContent = 'x';
+    correctBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const opposite = face.decision === 'recognised' ? 'stranger' : 'recognised';
+      submitVerdict(photoHash, i, 'wrong', opposite);
+      savedEl.classList.add('visible'); savedEl.textContent = 'recorded: ' + opposite;
+      select.style.display = ''; noteInput.style.display = '';
+    });
+
+    actions.appendChild(approveBtn); actions.appendChild(correctBtn);
+
+    const select = document.createElement('select');
+    select.className = 'face-should-be';
+    ['(should be…)', ...(rosterNames || []), 'stranger', 'not a face'].forEach((opt, oi) => {
+      const o = document.createElement('option'); o.value = oi === 0 ? '' : opt; o.textContent = opt; select.appendChild(o);
+    });
+    select.addEventListener('change', (e) => {
+      e.stopPropagation();
+      const v = select.value; if (!v) return;
+      if (v === 'stranger' || v === 'not a face') submitVerdict(photoHash, i, 'wrong', 'stranger');
+      else submitVerdict(photoHash, i, 'wrong', 'recognised', v);
+      savedEl.classList.add('visible');
+      savedEl.textContent = 'recorded: ' + ((v === 'stranger' || v === 'not a face') ? 'stranger' : v);
+    });
+    select.style.display = 'none'; actions.appendChild(select);
+
+    const noteInput = document.createElement('input');
+    noteInput.type = 'text'; noteInput.className = 'face-note'; noteInput.placeholder = 'note…';
+    noteInput.addEventListener('click', (e) => e.stopPropagation());
+    noteInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); noteInput.blur(); } });
+    noteInput.addEventListener('blur', () => { if (noteInput.value.trim()) submitNote(photoHash, i, noteInput.value.trim()); });
+    noteInput.style.display = 'none'; actions.appendChild(noteInput);
+    tag.appendChild(actions);
+
+    const savedEl = document.createElement('div'); savedEl.className = 'verdict-saved'; tag.appendChild(savedEl);
+
+    const fbNote = feedback && feedback.faces && feedback.faces.find(f => f.index === i);
+    if (fbNote && fbNote.note) noteInput.value = fbNote.note;
+    const gt = groundTruth && groundTruth.faces && groundTruth.faces.find(f => f.index === i);
+    if (gt) {
+      savedEl.classList.add('visible');
+      savedEl.textContent = 'recorded: ' + (gt.expected_person || gt.expected_decision || '?');
+      select.value = gt.expected_person ? gt.expected_person : (gt.expected_decision === 'stranger' ? 'stranger' : '');
+    }
+    if ((fbNote && fbNote.note) || (gt && gt.expected_person)) { select.style.display = ''; noteInput.style.display = ''; }
+
+    container.appendChild(tag);
+  });
+}
+
+// Counts panel (expected vs detected) — same as the card view.
+function renderCountsPanel(sidecar, rosterNames, groundTruth) {
+  const expected = groundTruth && groundTruth.expected_counts;
+  const detPost = detectedFor(sidecar, 'postshutter');
+  const detView = detectedFor(sidecar, 'viewfinder');
+
+  const panel = document.createElement('div'); panel.className = 'counts-panel';
+  const expRow = document.createElement('div'); expRow.className = 'counts-row';
+  const expLabel = document.createElement('span'); expLabel.className = 'counts-tag'; expLabel.textContent = 'EXPECTED'; expRow.appendChild(expLabel);
+  const confirmBadge = document.createElement('span');
+  confirmBadge.className = 'counts-badge ' + (expected && expected.confirmed ? 'confirmed' : 'seeded');
+  confirmBadge.textContent = expected ? (expected.confirmed ? 'confirmed' : 'seeded (unconfirmed)') : 'not set';
+  expRow.appendChild(confirmBadge);
+
+  const recogInput = document.createElement('input'); recogInput.type = 'text'; recogInput.className = 'counts-recog-input';
+  recogInput.placeholder = 'recognised names (comma-separated)';
+  const datalistId = `roster-datalist-${sidecar.hash.slice(0, 8)}`;
+  recogInput.setAttribute('list', datalistId);
+  recogInput.value = expected ? (expected.recognised || []).join(', ') : '';
+  expRow.appendChild(recogInput);
+  const datalist = document.createElement('datalist'); datalist.id = datalistId;
+  (rosterNames || []).forEach(n => { const o = document.createElement('option'); o.value = n; datalist.appendChild(o); });
+  expRow.appendChild(datalist);
+
+  const strangerLabel = document.createElement('span'); strangerLabel.className = 'counts-mini-label'; strangerLabel.textContent = 'strangers'; expRow.appendChild(strangerLabel);
+  const strangerInput = document.createElement('input'); strangerInput.type = 'number'; strangerInput.min = '0'; strangerInput.className = 'counts-stranger-input';
+  strangerInput.value = expected ? (expected.stranger_count ?? 0) : 0; expRow.appendChild(strangerInput);
+
+  const parseRecog = () => recogInput.value.split(',').map(s => s.trim()).filter(s => s.length > 0);
+  const parseStrangers = () => { const n = parseInt(strangerInput.value, 10); return Number.isFinite(n) && n >= 0 ? n : 0; };
+
+  const saveBtn = document.createElement('button'); saveBtn.className = 'counts-save-btn'; saveBtn.textContent = 'Save counts';
+  saveBtn.addEventListener('click', (e) => { e.stopPropagation(); submitCounts(sidecar.hash, parseRecog(), parseStrangers()); confirmBadge.className = 'counts-badge confirmed'; confirmBadge.textContent = 'confirmed'; updateMatch(); });
+  expRow.appendChild(saveBtn);
+  panel.appendChild(expRow);
+
+  const detRow = document.createElement('div'); detRow.className = 'counts-row';
+  const fmt = (d) => `${d.recognised.length ? d.recognised.join(', ') : '—'} · ${d.strangerCount} stranger(s) · total ${d.total}`;
+  detRow.innerHTML = `<span class="counts-tag detected">DETECTED</span><span class="counts-detected"><b>post-shutter:</b> ${esc(fmt(detPost))}</span><span class="counts-detected dim"><b>viewfinder:</b> ${esc(fmt(detView))}</span>`;
+  panel.appendChild(detRow);
+
+  const matchRow = document.createElement('div'); matchRow.className = 'counts-match'; panel.appendChild(matchRow);
+  function updateMatch() {
+    const expRecog = parseRecog(); const expStrangers = parseStrangers();
+    const hasExpected = expected || recogInput.value.trim() || strangerInput.value !== '';
+    if (!hasExpected) { matchRow.className = 'counts-match'; matchRow.textContent = 'No expected counts yet — fill in EXPECTED and Save.'; return; }
+    const expSet = new Set(expRecog); const detSet = new Set(detPost.recognised);
+    const expTotal = expSet.size + expStrangers; const detTotal = detPost.total;
+    const missedRecognised = [...expSet].filter(n => !detSet.has(n));
+    const falseAccept = [...detSet].filter(n => !expSet.has(n));
+    const falsePositive = Math.max(0, detTotal - expTotal);
+    const missingBoxes = Math.max(0, expTotal - detTotal);
+    const ok = missedRecognised.length === 0 && detTotal === expTotal;
+    if (ok) { matchRow.className = 'counts-match ok'; matchRow.textContent = `OK — post-shutter matches expected (${expSet.size} recognised + ${expStrangers} stranger(s)).`; }
+    else {
+      const parts = [];
+      if (missedRecognised.length) parts.push(`missed recognised: ${missedRecognised.join(', ')}`);
+      if (falseAccept.length) parts.push(`false-accept (unexpected recognised): ${falseAccept.join(', ')}`);
+      if (falsePositive) parts.push(`extra boxes (false-positive): ${falsePositive}`);
+      if (missingBoxes) parts.push(`missing boxes: ${missingBoxes}`);
+      matchRow.className = 'counts-match bad'; matchRow.textContent = 'Mismatch — ' + parts.join('; ');
+    }
+  }
+  recogInput.addEventListener('input', updateMatch); strangerInput.addEventListener('input', updateMatch); updateMatch();
+  return panel;
+}
+
+// One run's two pipeline panes (viewfinder + post-shutter) with overlays.
+function renderPipelines(manifest, sidecar, timestamp, feedback, groundTruth) {
+  const entry = manifest.entries.find(e => e.photo === sidecar.photo);
+  const pipelines = document.createElement('div'); pipelines.className = 'pipelines';
+  ['viewfinder', 'postshutter'].forEach(pipeline => {
+    const imgPath = pipeline === 'viewfinder' ? entry?.viewfinderImagePath : entry?.postshutterImagePath;
+    const faces = sidecar[pipeline] || [];
+    const pane = document.createElement('div'); pane.className = 'pipeline-pane';
+    const lbl = document.createElement('div'); lbl.className = 'pipeline-label';
+    lbl.textContent = pipeline === 'viewfinder' ? 'Viewfinder (realtime)' : 'Post-shutter (precise)';
+    pane.appendChild(lbl);
+    const wrapper = document.createElement('div'); wrapper.className = 'image-wrapper';
+    const img = document.createElement('img'); img.src = `${RUNS_BASE}/${timestamp}/${imgPath}`; img.alt = `${pipeline} — ${sidecar.photo}`;
+    wrapper.appendChild(img);
+    renderFaceOverlay(wrapper, img, faces, sidecar.hash, pipeline, manifest.rosterNames, feedback, groundTruth);
+    pane.appendChild(wrapper); pipelines.appendChild(pane);
+  });
+  return pipelines;
 }
 
 // Stage 0 inpaint: three-up mask | LaMa | MI-GAN comparison + per-model verdicts.
@@ -714,6 +777,7 @@ function makeInpaintPane({ label, imgPath, base, result, model, photoHash, saved
       row.appendChild(b);
     });
 
+    noteInput.addEventListener('click', e => e.stopPropagation());
     noteInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); noteInput.blur(); } });
     noteInput.addEventListener('blur', () => {
       // Persist an edited note against the currently-selected verdict.
@@ -734,128 +798,229 @@ function makeInpaintPane({ label, imgPath, base, result, model, photoHash, saved
   return pane;
 }
 
-function renderPhotoCard(manifest, sidecar, timestamp, feedback, groundTruth) {
-  const card = document.createElement('div');
-  card.className = 'photo-card';
-
-  const entry = manifest.entries.find(e => e.photo === sidecar.photo);
-  const caseNo = entry ? entry.testCase : '?';
-
-  const header = document.createElement('div');
-  header.className = 'photo-card-header';
-  header.innerHTML = `
-    <h3>Test case ${caseNo} — ${sidecar.photo}</h3>
-    <span class="hash">${sidecar.hash.slice(0, 16)}...</span>
-  `;
-  card.appendChild(header);
-
-  const comp = document.createElement('input');
-  comp.type = 'text';
-  comp.className = 'composition-note';
-  comp.placeholder = 'composition note for the whole picture…';
-  comp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); comp.blur(); } });
-  comp.addEventListener('blur', () => {
-    if (comp.value.trim()) submitNote(sidecar.hash, null, comp.value.trim());
+// Comments thread for a case. `hash` is the photo hash used by the verdict server.
+function renderCommentsThread(testCase, hash, comments, onChange) {
+  const wrap = document.createElement('div'); wrap.className = 'cmt-thread';
+  const h = document.createElement('h4'); h.textContent = 'Comments'; wrap.appendChild(h);
+  const items = (comments && comments.items) || [];
+  if (!items.length) { const e = document.createElement('div'); e.className = 'cmt-empty'; e.textContent = 'No comments yet.'; wrap.appendChild(e); }
+  items.forEach(it => {
+    const row = document.createElement('div');
+    row.className = `cmt-item author-${it.author === 'carl' ? 'carl' : 'claude'}` + (it.resolved ? ' resolved' : '');
+    const meta = document.createElement('div'); meta.className = 'cmt-meta';
+    meta.innerHTML = `<span class="cmt-author">${esc(it.author === 'carl' ? 'Carl' : 'Claude')}</span><span class="cmt-ts">${esc(it.ts || '')}</span>`;
+    const resolveBtn = document.createElement('button');
+    resolveBtn.className = 'cmt-resolve' + (it.resolved ? ' is-resolved' : '');
+    resolveBtn.textContent = it.resolved ? 'resolved ✓' : 'resolve';
+    resolveBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      try { await resolveComment(hash, it.id, !it.resolved); showToast('Comment ' + (!it.resolved ? 'resolved' : 'reopened')); onChange && onChange(); }
+      catch (err) { showToast(`Couldn't update comment: ${err.message}`, 4000); console.error(err); }
+    });
+    meta.appendChild(resolveBtn);
+    row.appendChild(meta);
+    const txt = document.createElement('div'); txt.className = 'cmt-text'; txt.textContent = it.text || ''; row.appendChild(txt);
+    wrap.appendChild(row);
   });
-  comp.value = (feedback && feedback.composition_note) || '';
-  card.appendChild(comp);
-
-  const pipelines = document.createElement('div');
-  pipelines.className = 'pipelines';
-
-  ['viewfinder', 'postshutter'].forEach(pipeline => {
-    const imgPath = pipeline === 'viewfinder'
-      ? entry?.viewfinderImagePath
-      : entry?.postshutterImagePath;
-    const imgURL = `${RUNS_BASE}/${timestamp}/${imgPath}`;
-    const faces  = sidecar[pipeline] || [];
-
-    const pane = document.createElement('div');
-    pane.className = 'pipeline-pane';
-
-    const lbl = document.createElement('div');
-    lbl.className = 'pipeline-label';
-    lbl.textContent = pipeline === 'viewfinder' ? 'Viewfinder (realtime)' : 'Post-shutter (precise)';
-    pane.appendChild(lbl);
-
-    const wrapper = document.createElement('div');
-    wrapper.className = 'image-wrapper';
-    wrapper.style.position = 'relative';
-
-    const img = document.createElement('img');
-    img.src = imgURL;
-    img.alt = `${pipeline} — ${sidecar.photo}`;
-    wrapper.appendChild(img);
-
-    renderFaceOverlay(wrapper, img, faces, sidecar.hash, pipeline, manifest.rosterNames, feedback, groundTruth);
-
-    pane.appendChild(wrapper);
-    pipelines.appendChild(pane);
+  const reply = document.createElement('div'); reply.className = 'cmt-reply';
+  const ta = document.createElement('textarea'); ta.placeholder = 'Reply as Carl…';
+  ta.addEventListener('click', e => e.stopPropagation());
+  const btn = document.createElement('button'); btn.textContent = 'Post reply';
+  btn.addEventListener('click', async (e) => {
+    e.stopPropagation();
+    const text = ta.value.trim(); if (!text) return;
+    try { await submitComment(hash, 'carl', text); ta.value = ''; showToast('Reply posted'); onChange && onChange(); }
+    catch (err) { showToast(`Couldn't post reply: ${err.message}`, 4000); console.error(err); }
   });
-
-  card.appendChild(pipelines);
-
-  // Stage 0 inpaint comparison (only present when the batch ran --inpaint).
-  // Reuses `entry` declared at the top of this function.
-  const inpaintSection = renderInpaintSection(sidecar, entry, timestamp, feedback);
-  if (inpaintSection) card.appendChild(inpaintSection);
-
-  return card;
+  reply.appendChild(ta); reply.appendChild(btn); wrap.appendChild(reply);
+  return wrap;
 }
 
 // ---------------------------------------------------------------------------
-// App init
+// Overview table
 // ---------------------------------------------------------------------------
-let currentTimestamp = null;
+// The Overview compares a designated BASE run against an optional COMPARE run.
+// This generalises the June-9 "YuNet OFF vs ON" A/B (any two runs now qualify);
+// with no pair.json the compare column reads "—" and the intro says so loudly.
+let PAIR = { base: null, compare: null };
+let BASE_MANIFEST = null, CMP_MANIFEST = null;
 
-async function selectRun(timestamp) {
-  currentTimestamp = timestamp;
-
-  // Highlight sidebar item.
-  document.querySelectorAll('.run-item').forEach(el => {
-    el.classList.toggle('active', el.dataset.ts === timestamp);
-  });
-
+async function buildOverview(allRuns) {
+  if (!allRuns) { const d = await discoverRuns(); allRuns = d.runs; }   // init passes the list it already fetched
+  PAIR = await loadPair(allRuns);
+  const ov = document.getElementById('overview');
+  const empty = document.getElementById('empty-state');
   const grid = document.getElementById('photo-grid');
-  const emptyState = document.getElementById('empty-state');
-  grid.style.display = 'none';
-  emptyState.style.display = 'flex';
-  grid.innerHTML = '';
+  grid.style.display = 'none'; ov.innerHTML = '';
+  if (!PAIR.base) {
+    empty.style.display = 'flex';
+    empty.innerHTML = '<p>No runs yet. Spin the bench: <code>ios/testbench/scripts/spin-inpaint-bench.sh</code></p>';
+    return;
+  }
 
+  BASE_MANIFEST = await loadRun(PAIR.base);
+  CMP_MANIFEST = PAIR.compare ? await loadRun(PAIR.compare).catch(() => null) : null;
+  empty.style.display = 'none'; ov.style.display = 'block';
+
+  const intro = document.createElement('div'); intro.className = 'ov-intro';
+  const cmpText = PAIR.compare
+    ? `<b>Compare</b> = ${esc(PAIR.compare)}`
+    : '<b>Compare</b> = — <span class="parked">(run comparison parked: no second run designated — write runs/pair.json {"base": "&lt;ts&gt;", "compare": "&lt;ts&gt;"} to A/B two runs)</span>';
+  intro.innerHTML = `<b>Base</b> = ${esc(PAIR.base)} &nbsp;·&nbsp; ${cmpText} &nbsp;·&nbsp; threshold 0.40. Click a row for detail + inpaint + comments + verdicts.`;
+  ov.appendChild(intro);
+
+  const table = document.createElement('table'); table.className = 'ov';
+  table.innerHTML = `<thead><tr>
+    <th></th><th>Case</th><th>Photo</th><th>Expected (recog / str)</th>
+    <th>Base (recog / s / total)</th><th>Compare</th><th>Inpaint</th><th>Status (base vs expected)</th><th>Comments</th>
+  </tr></thead>`;
+  const tbody = document.createElement('tbody'); table.appendChild(tbody);
+  ov.appendChild(table);
+
+  const entries = [...BASE_MANIFEST.entries].sort((a, b) => (a.testCase || 0) - (b.testCase || 0));
+  for (const entry of entries) {
+    const tc = entry.testCase;
+    let baseSide = null, cmpSide = null, gt = null, fb = null, comments = null;
+    try { baseSide = await loadSidecar(PAIR.base, entry.sidecarPath); } catch (_) {}
+    if (CMP_MANIFEST) {
+      const cmpEntry = CMP_MANIFEST.entries.find(e => e.testCase === tc);
+      if (cmpEntry) { try { cmpSide = await loadSidecar(PAIR.compare, cmpEntry.sidecarPath); } catch (_) {} }
+    }
+    [gt, fb, comments] = await Promise.all([loadGroundTruth(tc), loadFeedback(tc), loadComments(tc)]);
+
+    const detBase = baseSide ? detectedFor(baseSide, 'postshutter') : { recognised: [], strangerCount: 0, total: 0 };
+    const detCmp = cmpSide ? detectedFor(cmpSide, 'postshutter') : null;
+    const ec = gt && gt.expected_counts;
+    const status = computeStatus(gt, detBase);
+    const hint = inpaintHint(baseSide);
+    const cItems = (comments && comments.items) || [];
+    const openCount = cItems.filter(c => !c.resolved).length;
+
+    const row = document.createElement('tr'); row.className = 'ov-row';
+    const thumbURL = `${RUNS_BASE}/${PAIR.base}/${entry.postshutterImagePath}`;
+    const expText = ec ? `${esc((ec.recognised || []).join(', ') || '—')} / ${esc(String(ec.stranger_count || 0))}` : '<span class="cell-on-na">unlabelled</span>';
+    row.innerHTML =
+      `<td><span class="caret">▶</span></td>` +
+      `<td class="cell-num">${tc}</td>` +
+      `<td><img class="thumb" src="${esc(thumbURL)}" alt="" onerror="this.style.visibility='hidden'"><div class="cell-photo">${esc(entry.photo)}</div></td>` +
+      `<td class="cell-names">${expText}</td>` +
+      `<td>${esc(fmtDet(detBase))}</td>` +
+      `<td>${detCmp ? esc(fmtDet(detCmp)) : '<span class="cell-on-na">—</span>'}</td>` +
+      `<td><span class="ip-hint ${esc(hint.cls)}" title="${esc(hint.title)}">${esc(hint.text)}</span></td>` +
+      `<td>${status.badges.map(b => `<span class="badge ${b.cls}">${esc(b.text)}</span>`).join('')}</td>` +
+      `<td><span class="cmt-pill ${openCount ? 'open' : ''}">${openCount ? openCount + ' open' : (cItems.length ? cItems.length + ' done' : '0')}</span></td>`;
+    tbody.appendChild(row);
+
+    const detail = document.createElement('tr'); detail.className = 'ov-detail'; detail.style.display = 'none';
+    const dtd = document.createElement('td'); dtd.colSpan = 9; detail.appendChild(dtd);
+    tbody.appendChild(detail);
+
+    // Keep the comment-count pill live when a reply/resolve happens in the detail row.
+    const pillEl = row.querySelector('.cmt-pill');
+    const updatePill = (fresh) => {
+      const its = (fresh && fresh.items) || [];
+      const open = its.filter(c => !c.resolved).length;
+      pillEl.className = 'cmt-pill' + (open ? ' open' : '');
+      pillEl.textContent = open ? open + ' open' : (its.length ? its.length + ' done' : '0');
+    };
+
+    const caseData = { tc, entry, baseSide, cmpSide, gt, fb, comments };
+    let built = false;
+    row.addEventListener('click', () => {
+      const isOpen = detail.style.display !== 'none';
+      detail.style.display = isOpen ? 'none' : 'table-row';
+      row.classList.toggle('open', !isOpen);
+      if (!isOpen && !built) { buildDetail(dtd, caseData, updatePill); built = true; }
+    });
+  }
+}
+
+function buildDetail(container, caseData, onCommentsChanged) {
+  const { tc, entry, baseSide, cmpSide, gt, fb } = caseData;
+  const inner = document.createElement('div'); inner.className = 'detail-inner';
+
+  if (baseSide) inner.appendChild(renderCountsPanel(baseSide, BASE_MANIFEST.rosterNames, gt));
+
+  if (baseSide) {
+    const b = document.createElement('div'); b.className = 'run-band'; b.textContent = `Base run — ${PAIR.base}`; inner.appendChild(b);
+    inner.appendChild(renderPipelines(BASE_MANIFEST, baseSide, PAIR.base, fb, gt));
+    // Stage 0 inpaint three-up (mask | LaMa | MI-GAN) below the recognition panes.
+    const inpaintSection = renderInpaintSection(baseSide, entry, PAIR.base, fb);
+    if (inpaintSection) inner.appendChild(inpaintSection);
+  }
+  if (cmpSide && CMP_MANIFEST) {
+    const b = document.createElement('div'); b.className = 'run-band on'; b.textContent = `Compare run — ${PAIR.compare}`; inner.appendChild(b);
+    inner.appendChild(renderPipelines(CMP_MANIFEST, cmpSide, PAIR.compare, fb, gt));
+  }
+
+  // Composition note (whole picture).
+  const comp = document.createElement('input'); comp.type = 'text'; comp.className = 'composition-note';
+  comp.placeholder = 'composition note for the whole picture…';
+  comp.value = (fb && fb.composition_note) || '';
+  comp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); comp.blur(); } });
+  comp.addEventListener('blur', () => { if (comp.value.trim() && baseSide) submitNote(baseSide.hash, null, comp.value.trim()); });
+  inner.appendChild(comp);
+
+  // Comments thread (re-fetches + re-renders itself on change). Needs the photo
+  // hash (from the base sidecar) to attach/resolve comments; if that sidecar failed
+  // to load there's nothing to key on, so show an unavailable note instead of a
+  // reply box that would POST an undefined hash.
+  const hash = baseSide && baseSide.hash;
+  const threadHost = document.createElement('div'); inner.appendChild(threadHost);
+  if (!hash) {
+    threadHost.className = 'cmt-thread';
+    threadHost.innerHTML = '<h4>Comments</h4><div class="cmt-empty">Unavailable — this case\'s sidecar failed to load (no photo hash to attach a comment to).</div>';
+  } else {
+    const refreshThread = async () => {
+      const fresh = await loadComments(tc);
+      threadHost.innerHTML = '';
+      threadHost.appendChild(renderCommentsThread(tc, hash, fresh, refreshThread));
+      if (onCommentsChanged) onCommentsChanged(fresh);   // keep the row's pill live
+    };
+    threadHost.appendChild(renderCommentsThread(tc, hash, caseData.comments, refreshThread));
+  }
+
+  container.innerHTML = ''; container.appendChild(inner);
+}
+
+// ---------------------------------------------------------------------------
+// Single-run browse (sidebar fallback)
+// ---------------------------------------------------------------------------
+async function selectRun(timestamp) {
+  document.querySelectorAll('.run-item').forEach(el => el.classList.toggle('active', el.dataset.ts === timestamp));
+  const ov = document.getElementById('overview'); const grid = document.getElementById('photo-grid'); const empty = document.getElementById('empty-state');
+  ov.style.display = 'none'; empty.style.display = 'none'; grid.style.display = 'flex'; grid.innerHTML = '';
   let manifest;
-  try {
-    manifest = await loadRun(timestamp);
-  } catch (err) {
-    emptyState.innerHTML = `<p>Could not load run: ${err.message}</p>`;
-    return;
-  }
-
-  if (!manifest.entries || manifest.entries.length === 0) {
-    emptyState.innerHTML = '<p>This run has no photos.</p>';
-    return;
-  }
-
-  emptyState.style.display = 'none';
-  grid.style.display = 'flex';
-
+  try { manifest = await loadRun(timestamp); } catch (err) { grid.innerHTML = `<div class="photo-card"><div class="photo-card-header"><h3>Could not load run</h3><span style="color:#e74c3c">${esc(err.message)}</span></div></div>`; return; }
   for (const entry of manifest.entries) {
     try {
       const sidecar = await loadSidecar(timestamp, entry.sidecarPath);
-      const [feedback, groundTruth] = await Promise.all([
-        loadFeedback(entry.testCase),
-        loadGroundTruth(entry.testCase)
-      ]);
-      const card = renderPhotoCard(manifest, sidecar, timestamp, feedback, groundTruth);
+      const [feedback, groundTruth] = await Promise.all([loadFeedback(entry.testCase), loadGroundTruth(entry.testCase)]);
+      const card = document.createElement('div'); card.className = 'photo-card';
+      card.innerHTML = `<div class="photo-card-header"><h3>Test case ${entry.testCase} — ${esc(sidecar.photo)}</h3><span class="hash">${esc(sidecar.hash.slice(0,16))}...</span></div>`;
+      card.appendChild(renderCountsPanel(sidecar, manifest.rosterNames, groundTruth));
+      card.appendChild(renderPipelines(manifest, sidecar, timestamp, feedback, groundTruth));
+      const inpaintSection = renderInpaintSection(sidecar, entry, timestamp, feedback);
+      if (inpaintSection) card.appendChild(inpaintSection);
       grid.appendChild(card);
     } catch (err) {
-      const errCard = document.createElement('div');
-      errCard.className = 'photo-card';
-      errCard.innerHTML = `<div class="photo-card-header"><h3>${entry.photo}</h3><span style="color:#e74c3c;font-size:0.75rem">${err.message}</span></div>`;
+      const errCard = document.createElement('div'); errCard.className = 'photo-card';
+      errCard.innerHTML = `<div class="photo-card-header"><h3>${esc(entry.photo)}</h3><span style="color:#e74c3c;font-size:0.75rem">${esc(err.message)}</span></div>`;
       grid.appendChild(errCard);
     }
   }
 }
 
+function showOverview() {
+  document.querySelectorAll('.run-item').forEach(el => el.classList.remove('active'));
+  document.querySelector('.run-item.overview')?.classList.add('active');
+  document.getElementById('photo-grid').style.display = 'none';
+  document.getElementById('overview').style.display = 'block';
+}
+
+// ---------------------------------------------------------------------------
+// Init
+// ---------------------------------------------------------------------------
 async function init() {
   const { runs, error } = await discoverRuns();
   const runList = document.getElementById('run-list');
@@ -877,23 +1042,24 @@ async function init() {
     return;
   }
 
-  if (runs.length === 0) {
-    runList.innerHTML = '<div class="run-item" style="color:#555;cursor:default">No runs yet — run the batch first (spin-inpaint-bench.sh)</div>';
-    return;
-  }
+  runList.innerHTML = '';
+
+  const ovItem = document.createElement('div');
+  ovItem.className = 'run-item overview active';
+  ovItem.textContent = '◧ Overview table';
+  ovItem.addEventListener('click', showOverview);
+  runList.appendChild(ovItem);
+
+  const tag = document.createElement('div'); tag.className = 'run-item pair-tag'; tag.textContent = 'browse a single run:'; runList.appendChild(tag);
 
   runs.forEach(ts => {
-    const item = document.createElement('div');
-    item.className = 'run-item';
-    item.dataset.ts = ts;
-    // Format timestamp for display: 2026-06-03T10-30-00Z -> 2026-06-03 10:30
+    const item = document.createElement('div'); item.className = 'run-item'; item.dataset.ts = ts;
     item.textContent = ts.replace('T', ' ').replace(/-([0-9]{2})-([0-9]{2})Z?$/, ':$1');
     item.addEventListener('click', () => selectRun(ts));
     runList.appendChild(item);
   });
 
-  // Auto-select the most recent run.
-  selectRun(runs[0]);
+  await buildOverview(runs);
 }
 
 init();
