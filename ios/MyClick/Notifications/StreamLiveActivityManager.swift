@@ -46,6 +46,9 @@ final class StreamLiveActivityManager {
         resumeExistingActivities()
 
         let clickName = Self.resolveClickName(clickID: poke.clickID, gkvID: poke.gkvID) ?? ""
+        if !clickName.isEmpty {
+            LiveActivityClickNameCache.remember(clickID: poke.clickID, name: clickName)
+        }
         let blobID = poke.blobID.uuidString
         if await Self.storeThumbnailIfPossible(poke: poke) != nil {
             appendRecentBlob(blobID, for: poke.clickID)
@@ -217,8 +220,27 @@ final class StreamLiveActivityManager {
         tracked.updateTokenTask = observeUpdateToken(activity: activity, clickID: clickID)
         trackedByClick[clickID] = tracked
         scheduleQuietEnd(for: clickID)
+        await backfillClickNameIfNeeded(for: clickID, activity: activity)
         Self.log.notice(
             "adopted push-started Live Activity for click \(clickID.uuidString, privacy: .public)")
+    }
+
+    /// Push-to-start leaves `clickName` empty in content-state; hydrate from the App Group cache.
+    private func backfillClickNameIfNeeded(
+        for clickID: UUID,
+        activity: Activity<StreamLiveActivityAttributes>
+    ) async {
+        var state = activity.content.state
+        guard state.clickName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard let resolved = Self.resolveClickName(clickID: clickID, gkvID: nil), !resolved.isEmpty else {
+            return
+        }
+        state.clickName = resolved
+        await activity.update(ActivityContent(state: state, staleDate: nil))
+        if var tracked = trackedByClick[clickID] {
+            tracked.activity = activity
+            trackedByClick[clickID] = tracked
+        }
     }
 
     @discardableResult
@@ -245,8 +267,12 @@ final class StreamLiveActivityManager {
         }
     }
 
-    private static func resolveClickName(clickID: UUID, gkvID: UUID) -> String? {
-        StreamLiveActivityNameResolver.resolve(clickID: clickID, groupKeyVersionID: gkvID)
+    private static func resolveClickName(clickID: UUID, gkvID: UUID?) -> String? {
+        let resolved = StreamLiveActivityNameResolver.resolve(clickID: clickID, groupKeyVersionID: gkvID)
+        if let resolved, !resolved.isEmpty {
+            LiveActivityClickNameCache.remember(clickID: clickID, name: resolved)
+        }
+        return resolved
     }
 
     private static func storeThumbnailIfPossible(poke: StreamPokePayload) async -> String? {

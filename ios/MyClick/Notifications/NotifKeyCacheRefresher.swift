@@ -490,6 +490,7 @@ final class NotifKeyCacheRefresher {
         let outcome = NotifCache.upsertWithOutcome(entries)
         let total = NotifCache.read().entries.count
         if outcome.ok {
+            Self.rememberClickNameIfDecryptable(clickID: clickID, clickNameCiphertextBase64: clickNameCiphertextBase64)
             Self.log.notice(
                 "writeWrappedKeysToNotifCache: upserted \(entries.count, privacy: .public) click=\(clickID.uuidString, privacy: .public) total=\(total, privacy: .public) path=\(NotifCache.pathFingerprint(), privacy: .public)"
             )
@@ -499,6 +500,25 @@ final class NotifKeyCacheRefresher {
             )
         }
         return outcome
+    }
+
+    /// When the app warms NotifCache, also seed the plaintext Live Activity name store if decryptable.
+    nonisolated private static func rememberClickNameIfDecryptable(
+        clickID: UUID,
+        clickNameCiphertextBase64: String?
+    ) {
+        guard let ciphertextB64 = clickNameCiphertextBase64,
+              let ciphertext = Data(base64Encoded: ciphertextB64, options: .ignoreUnknownCharacters),
+              let notifPriv = NotificationKey.privateKeyIfPresent(),
+              let entry = NotifCache.read().entries.first(where: { $0.clickID == clickID }),
+              let wrappedGroupKey = Data(base64Encoded: entry.wrappedGroupKeyB64, options: .ignoreUnknownCharacters),
+              let groupKey = try? NotificationCryptoKit.KeyWrap.unwrap(wrappedGroupKey, with: notifPriv),
+              let plaintext = try? NotificationCryptoKit.BlobCrypto.open(ciphertext, with: groupKey),
+              let name = String(data: plaintext, encoding: .utf8),
+              !name.isEmpty else {
+            return
+        }
+        LiveActivityClickNameCache.remember(clickID: clickID, name: name)
     }
 
     nonisolated private static func waitForBootstrap(crypto: CryptoCore, label: String, maxAttempts: Int = 100) async {
