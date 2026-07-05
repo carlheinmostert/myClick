@@ -6,10 +6,10 @@ Two phones, one streaming Click, Stream poke end-to-end. Carl picks which physic
 
 - **App:** myClick dev (`camera.myclick.ios.dev`) — red **DEV** badge on the home screen
 - **Staging:** Supabase `gjwsgizrruxhviuffhqj` (migration 0065 + `send-stream-notifications` cron)
-- **Build:** **1226** @ **`29b121af`** (branch `feat/app-notifications-foundation`)
-- **Confirm on both phones:** Settings → About (or dev footer) shows **1226**
+- **Build:** **1239** @ **`f20fb4f2`** (branch `feat/app-notifications-foundation`)
+- **Confirm on both phones:** Settings → About (or dev footer) shows **1239**
 
-Replaces the earlier **1218** script — same H5 slice, newer build.
+Replaces the earlier **1238** script — same H5 slice, nuclear NSE cache warm fix.
 
 ## One-time setup
 
@@ -40,5 +40,5 @@ Mark **Pass** or **Fail** in the last column.
 ## If something fails
 
 - **No push:** check iOS notification permission and that the receiver opened myClick after install (token registration).
-- **Push, no thumbnail:** NSE or App Group key cache — reopen app on receiver, republish.
-- **Wrong screen on tap:** note which phone and whether the app was cold-started; keep the build label (**1226**).
+- **Push, no thumbnail:** Settings → triple-tap Build → **Warm NSE cache now** — alert should show `wraps=N unwrapped=N exists=true entries=N`. If `unwrapped=0`, the red Stream banner shows the exact unwrap error.
+- **Wrong screen on tap:** note which phone and whether the app was cold-started; keep the build label (**1239**).
