@@ -909,4 +909,38 @@ final class BackendRosterProviderTests: XCTestCase {
             XCTFail("expected ready from cached membership, got \(snapshotResult.outcome)")
         }
     }
+
+    func test_union_membershipFailsWithNoSnapshot_usesFamilyEmergencyLocalRoster() async {
+        let familyClickID = UUID()
+        let personID = UUID()
+        let embedding = try! Embedding(values: (0..<512).map { _ in Float(0.7) })
+        let enrolled = EnrolledPerson(
+            id: personID,
+            name: "Sam",
+            captures: [QualityCapture(pose: "straight", embedding: embedding, score: -1, yaw: 0, pitch: 0)])
+        struct FakeHomeClick: HomeClickStore {
+            let id: UUID
+            func homeClickID(forAccount accountID: UUID) -> UUID? { id }
+            func setHomeClickID(_ clickID: UUID, forAccount accountID: UUID) {}
+        }
+
+        let provider = BackendRosterProvider(
+            accountIDs: FakeAccountIDs(id: accountID),
+            crypto: FakeDecrypt(result: .success([:])),
+            clickNames: FakeClickNames(),
+            memberships: FakeMemberships(failure: FakeMemberships.ListFailed()),
+            premises: FakePremises([]),
+            location: FakeLocation(coordinate: nil),
+            names: FakeNames(map: [personID: "Sam"]),
+            homeClick: FakeHomeClick(id: familyClickID),
+            localRoster: { [enrolled] },
+            now: { self.fixedNow })
+
+        let snapshot = await provider.currentRoster()
+        guard case .ready(let contributing) = snapshot.outcome else {
+            return XCTFail("expected family emergency .ready, got \(snapshot.outcome)")
+        }
+        XCTAssertEqual(snapshot.roster.count, 1)
+        XCTAssertEqual(contributing.map(\.clickID), [familyClickID])
+    }
 }

@@ -113,6 +113,9 @@ struct MyClicksHubView: View {
         return "Clicks list last updated \(relative). Recognition uses your last-known people until we sync again — revocations apply on the next sync."
     }
 
+    static let connectToLoadCopy =
+        "Connect to load your Clicks. We need one online refresh before this list can appear offline."
+
     var body: some View {
         // PERF (HIGH-1 + MED-1): take VALUE snapshots of the live recognition state ONCE here, then hand
         // them to an `.equatable()` child row list. `displayImage` republishes per camera frame (~15–30 Hz)
@@ -202,7 +205,8 @@ struct MyClicksHubView: View {
                     path.append(.family)
                 },
                 hubIsStale: hubSync.isStale,
-                hubLastSyncedAt: hubSync.lastSyncedAt)
+                hubLastSyncedAt: hubSync.lastSyncedAt,
+                hubNeedsConnect: hubSync.needsConnectToLoad)
             .equatable()
             // DONE-TO-ROOT (#4) + in-app enrol route (F6): install BOTH environment actions on the stack's
             // ROOT CONTENT, INSIDE the NavigationStack — NOT on the stack itself. A `.navigationDestination`
@@ -419,6 +423,7 @@ private struct HubRowList: View, Equatable {
     let onOpenFamily: () -> Void
     let hubIsStale: Bool
     let hubLastSyncedAt: Date?
+    let hubNeedsConnect: Bool
 
     static func == (lhs: HubRowList, rhs: HubRowList) -> Bool {
         lhs.clicks === rhs.clicks
@@ -430,6 +435,7 @@ private struct HubRowList: View, Equatable {
             && lhs.placements == rhs.placements
             && lhs.hubIsStale == rhs.hubIsStale
             && lhs.hubLastSyncedAt == rhs.hubLastSyncedAt
+            && lhs.hubNeedsConnect == rhs.hubNeedsConnect
             && lhs.clicks.clicks == rhs.clicks.clicks
             && lhs.clicks.resolvedNames == rhs.clicks.resolvedNames
             && lhs.clicks.stashedPendingNames == rhs.clicks.stashedPendingNames
@@ -526,6 +532,15 @@ private struct HubRowList: View, Equatable {
     @ViewBuilder
     private func listBody(rainNow: TimeInterval) -> some View {
         List {
+            if hubNeedsConnect {
+                Section {
+                    Text(MyClicksHubView.connectToLoadCopy)
+                        .font(.footnote)
+                        .onFrostedBackdrop()
+                }
+                .cardSurface()
+            }
+
             if let family = familyRow {
                 Section {
                     familyRowView(family)

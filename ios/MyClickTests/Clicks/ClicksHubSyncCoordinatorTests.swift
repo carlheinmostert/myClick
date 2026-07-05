@@ -2,9 +2,11 @@ import XCTest
 @testable import MyClick
 
 /// Programmable hub-bundle API — adds an optional delay so `isSyncing` can be observed mid-flight.
-private final class SlowHubBundleApi: ClicksReadApi, PremisesListing, ActionableCountsApi, @unchecked Sendable {
+private final class SlowHubBundleApi: ClicksReadApi, PremisesListing, ActionableCountsApi, ClicksHubRevisionApi, @unchecked Sendable {
     var delayNanoseconds: UInt64 = 50_000_000
+    var revision: ClicksHubRevisionRow = ClicksHubRevisionRow(revision: "test-rev", changedAt: Date())
     private(set) var listMyClicksCount = 0
+    private(set) var revisionFetchCount = 0
 
     func listMyClicks() async throws -> [MyClickRow] {
         listMyClicksCount += 1
@@ -27,6 +29,12 @@ private final class SlowHubBundleApi: ClicksReadApi, PremisesListing, Actionable
     func myActionableCounts() async throws -> [ActionableCountRow] {
         try await Task.sleep(nanoseconds: delayNanoseconds)
         return []
+    }
+
+    func getMyClicksHubRevision() async throws -> ClicksHubRevisionRow {
+        revisionFetchCount += 1
+        try await Task.sleep(nanoseconds: delayNanoseconds)
+        return revision
     }
 }
 
@@ -113,5 +121,48 @@ final class ClicksHubSyncCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(api.listMyClicksCount, 1)
         XCTAssertFalse(coordinator.isSyncing)
+    }
+
+    func test_sync_skipsFullFetchWhenRevisionUnchanged() async throws {
+        let accountID = UUID()
+        let clickID = UUID()
+        let row = MyClickRow(clickID: clickID,
+                             nameCiphertextBase64: nil,
+                             nameNeedsBackfill: false,
+                             category: .peer,
+                             canCapture: true,
+                             isAdmin: true,
+                             state: .active,
+                             memberCount: 2)
+        let existing = ClicksHubSnapshot(
+            accountID: accountID,
+            fetchedAt: Date().addingTimeInterval(-3600),
+            serverRevision: "stable-rev",
+            clicks: [row],
+            resolvedClickNames: [clickID: "Test"],
+            premises: [],
+            actionableCounts: [:],
+            perClickCapture: [:])
+        let key = RosterCryptoKey(account: "test.hub.sync.rev." + UUID().uuidString, forceBareKey: true)
+        defer { key.deleteStoredKey() }
+        let snapshotStore = ClicksHubSnapshotStore(cryptoKey: key)
+        try snapshotStore.save(existing)
+
+        let api = SlowHubBundleApi()
+        api.revision = ClicksHubRevisionRow(revision: "stable-rev", changedAt: Date())
+        let coordinator = ClicksHubSyncCoordinator(
+            api: api,
+            snapshotStore: snapshotStore,
+            accountIDs: FakeAccountIDs(id: accountID),
+            nameCache: ClickNameCache())
+
+        await coordinator.sync(accountID: accountID)
+
+        XCTAssertEqual(api.revisionFetchCount, 1)
+        XCTAssertEqual(api.listMyClicksCount, 0)
+        XCTAssertFalse(coordinator.isStale)
+        let reloaded = snapshotStore.load(accountID: accountID)
+        XCTAssertEqual(reloaded?.serverRevision, "stable-rev")
+        XCTAssertTrue(reloaded?.isFresh ?? false)
     }
 }

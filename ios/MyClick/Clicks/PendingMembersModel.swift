@@ -130,6 +130,12 @@ final class PendingMembersModel: ObservableObject {
     /// caller's `onChange` if it wants the authoritative count.
     func admit(_ accountID: UUID) async {
         guard admitting == nil, rejecting == nil else { return }   // one action at a time
+        do {
+            try ClicksHubFreshnessGate.requireFreshForAdmin(action: "admit a member")
+        } catch {
+            admitFailure = error.localizedDescription
+            return
+        }
         admitting = accountID
         defer { admitting = nil }
         do {

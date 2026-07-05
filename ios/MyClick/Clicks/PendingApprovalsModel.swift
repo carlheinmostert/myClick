@@ -138,6 +138,12 @@ final class PendingApprovalsModel: ObservableObject {
     /// approve no longer appears to "do nothing".
     private func run(_ optinID: UUID, confirmation: String, _ action: @escaping () async throws -> Void) async {
         guard working == nil else { return }
+        do {
+            try ClicksHubFreshnessGate.requireFreshForAdmin(action: "approve or reject a recognition request")
+        } catch {
+            actionFailure = error.localizedDescription
+            return
+        }
         working = optinID
         actionConfirmation = nil   // clear any prior confirmation while this action is in flight
         defer { working = nil }
