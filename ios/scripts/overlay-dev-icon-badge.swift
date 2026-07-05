@@ -84,7 +84,9 @@ NSGraphicsContext.saveGraphicsState()
 NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
 
 let drawRect = NSRect(origin: .zero, size: canvasSize)
-baseImage.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
+// Single-argument draw preserves PNG orientation; `from: .zero` (empty source rect)
+// mis-draws the bitmap when compositing into a manually flipped CGContext.
+baseImage.draw(in: drawRect)
 
 devBand.setFill()
 NSBezierPath(rect: NSRect(x: 0, y: canvasSize.height - bandHeight, width: canvasSize.width, height: bandHeight)).fill()
