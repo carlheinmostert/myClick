@@ -16,8 +16,8 @@
 - **Worktree:** `/Users/chm/dev/wt_appnotifications`
 - **Branch:** `feat/app-notifications-foundation` — merged to **`integ/light-table-wave-july`** 2026-07-05
 - **Integration tip:** `9ac2f4a8` (after merge of full notifications foundation slice)
-- **Device build:** **1266+** — locked Live Activity tile shows myClick app icon (not SF Symbol); Click name cache + Flavor A suppression during burst
-- **Prior build:** **1269** — Carl device-tested Flavor C polish; server suppresses redundant Flavor A during Live Activity burst (deployed staging 2026-07-05)
+- **Device build:** **1318+** — Live Activity dispatch fallback (push-to-start retry + stale token purge) @ 2026-07-05
+- **Prior build:** **1313** — Live Activity unlock speed + newest-first collage/Island polish (client-only; LA trigger regression was server-side, not this commit)
 - **Prior build:** **1264** — Flavor C visual polish (2×2 collage, island strip, rolling last-4 thumbs)
 - **Issue:** [#609](https://github.com/carlheinmostert/myClick/issues/609) closed (default profile name from email rode an earlier merge)
 - **Docs:** wave board row H updated on `docs/git-pr-integration-workflow`; APNs specs live on that docs branch
@@ -147,6 +147,7 @@ Row **H** (`feat/app-notifications-foundation`):
 - ~~Unlock collage slow / never after background suspend~~ — **fix @ build 1313** — App Group `live-activity-recent-blob-ids.json` persists poke order while locked; unlock fast-path pushes ids to widget before JPEG fetch; `beginBackgroundTask` + high-priority unlock handler
 - ~~Dynamic Island strip not newest-first~~ — **fix @ build 1313** — `makeContentState` no longer drops newest id when JPEG still loading; remote LA pushes that cleared `recentBlobIDs` restored from persisted cache on poke/unlock
 - ~~Redundant Flavor A alerts during Flavor C burst~~ — **fixed @ build 1287** — batch ordering (count desc), active burst-window suppression, in-batch coalescing (`shouldSuppressStreamPokeForLiveActivity` + `live_activity_push_session` peek)
+- ~~Live Activity tile missing @ build 1317 (Flavor A only)~~ — **fixed @ build 1318** — root cause: stale per-activity update token routed in-window LA to dead APNs token; server fell back to Flavor A with no push-to-start retry. Also confirmed staging needed redeploy of `1d7aceab` peek-session fix (session must advance only after LA APNs success). Fix: `buildLiveActivitySendAttempts` push-to-start fallback + purge invalid tokens on 410 + dispatch summary `liveActivitySkipReasons`.
 - Locked push-to-start Click name on tile — **by design** until unlock (see device test results); no server-side name in Live Activity payload
 - Per-Click notification mute UI (ADR-0029 gap)
 - Photographer "go live" control + server-driven end push (foundation gaps documented in test script)

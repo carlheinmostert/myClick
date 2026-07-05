@@ -71,6 +71,8 @@ export {
   LIVE_ACTIVITY_QUIET_GAP_SECONDS,
   peekLiveActivityPushEvent,
   planLiveActivityPush,
+  buildLiveActivitySendAttempts,
+  isInvalidApnsDeviceToken,
   resolveLiveActivityEvent,
   selectLiveActivityDeliveryTargets,
   shouldSendLiveActivityUpdate,
