@@ -79,13 +79,16 @@ export async function sendApprovalApns(delivery: ApprovalDelivery): Promise<Apns
   return classifyApnsFailure(response.status, reason);
 }
 
-export async function sendStreamPokeApns(delivery: StreamPokeDelivery): Promise<ApnsSendResult> {
+export async function sendStreamPokeApns(
+  delivery: StreamPokeDelivery,
+  providerToken?: string,
+): Promise<ApnsSendResult> {
   if (!delivery.signed_url) {
     throw new Error("app-notifications: stream poke requires signed_url at dispatch time");
   }
 
-  const providerToken = await apnsProviderToken();
-  const request = buildStreamApnsRequest(delivery, providerToken);
+  const token = providerToken ?? await apnsProviderToken();
+  const request = buildStreamApnsRequest(delivery, token);
   const response = await fetch(request.url, request.init);
 
   if (response.ok) return { ok: true, status: response.status, retry: false };
@@ -101,7 +104,18 @@ export async function sendStreamPokeApns(delivery: StreamPokeDelivery): Promise<
   return classifyApnsFailure(response.status, reason);
 }
 
-async function apnsProviderToken(): Promise<string> {
+// Apple accepts a provider JWT for up to 60 minutes but rate-limits how often a new
+// token may be minted (429 TooManyProviderTokenUpdates). Reuse one JWT per worker.
+const APNS_PROVIDER_TOKEN_TTL_SECONDS = 50 * 60;
+let cachedApnsProviderToken: { token: string; expiresAt: number } | null = null;
+let importedApnsPrivateKey: CryptoKey | null = null;
+
+export async function apnsProviderToken(): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  if (cachedApnsProviderToken && cachedApnsProviderToken.expiresAt > now) {
+    return cachedApnsProviderToken.token;
+  }
+
   const keyId = requiredEnv("APNS_KEY_ID");
   const teamId = requiredEnv("APNS_TEAM_ID");
   const privateKey = requiredEnv("APNS_PRIVATE_KEY_P8");
@@ -109,24 +123,28 @@ async function apnsProviderToken(): Promise<string> {
   const header = base64urlJson({ alg: "ES256", kid: keyId });
   const claims = base64urlJson({
     iss: teamId,
-    iat: Math.floor(Date.now() / 1000),
+    iat: now,
   });
   const signingInput = `${header}.${claims}`;
 
-  const key = await crypto.subtle.importKey(
-    "pkcs8",
-    pemToDer(privateKey),
-    { name: "ECDSA", namedCurve: "P-256" },
-    false,
-    ["sign"],
-  );
+  if (!importedApnsPrivateKey) {
+    importedApnsPrivateKey = await crypto.subtle.importKey(
+      "pkcs8",
+      pemToDer(privateKey),
+      { name: "ECDSA", namedCurve: "P-256" },
+      false,
+      ["sign"],
+    );
+  }
   const signature = await crypto.subtle.sign(
     { name: "ECDSA", hash: "SHA-256" },
-    key,
+    importedApnsPrivateKey,
     new TextEncoder().encode(signingInput),
   );
 
-  return `${signingInput}.${base64urlBytes(new Uint8Array(signature))}`;
+  const token = `${signingInput}.${base64urlBytes(new Uint8Array(signature))}`;
+  cachedApnsProviderToken = { token, expiresAt: now + APNS_PROVIDER_TOKEN_TTL_SECONDS };
+  return token;
 }
 
 function requiredEnv(name: string): string {

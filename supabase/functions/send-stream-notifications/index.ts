@@ -15,6 +15,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 import {
   type StreamPokeDelivery,
+  apnsProviderToken,
   sendStreamPokeApns,
 } from "../_shared/app-notifications.ts";
 
@@ -46,6 +47,16 @@ Deno.serve(async (req) => {
   const deliveries = (data ?? []) as StreamPokeDelivery[];
   const summary = { claimed: deliveries.length, sent: 0, failed: 0, retried: 0 };
 
+  // Mint one APNs provider JWT for the whole batch — Apple 429s per-token refresh storms.
+  let providerToken: string | null = null;
+  if (deliveries.length > 0) {
+    try {
+      providerToken = await apnsProviderToken();
+    } catch (error) {
+      return json({ error: `apns provider token: ${error}` }, 500);
+    }
+  }
+
   for (const delivery of deliveries) {
     try {
       const signedUrl = await mintSignedUrl(svc, delivery.storage_path);
@@ -61,7 +72,10 @@ Deno.serve(async (req) => {
         continue;
       }
 
-      const result = await sendStreamPokeApns({ ...delivery, signed_url: signedUrl });
+      const result = await sendStreamPokeApns(
+        { ...delivery, signed_url: signedUrl },
+        providerToken!,
+      );
       if (result.ok) {
         await mark(svc, delivery.delivery_id, "sent", null);
         summary.sent += 1;
