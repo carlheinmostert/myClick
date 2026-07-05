@@ -1,7 +1,7 @@
 # Device test script — ADR-0029 Flavor C Live Activity (foundation slice)
 
-**Branch:** `feat/app-notifications-foundation`  
-**Build:** after migration `0068_live_activity_push_tokens` + edge redeploy  
+**Branch:** `feat/app-notifications-foundation` (merged to `integ/light-table-wave-july` @ `9ac2f4a8`)  
+**Build:** **1260** — Carl sign-off 2026-07-05 (tile + count update on locked phone)  
 **Requires:** physical device (Live Activity Lock Screen / Dynamic Island; simulator partial only)
 
 ## Prerequisites
