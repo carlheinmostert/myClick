@@ -19,6 +19,9 @@ import {
   apnsProviderToken,
   sendStreamLiveActivityApns,
   sendStreamPokeApns,
+  LIVE_ACTIVITY_QUIET_GAP_SECONDS,
+  resolveLiveActivityEvent,
+  selectLiveActivityDeliveryTargets,
   shouldSendLiveActivityUpdate,
 } from "../_shared/app-notifications.ts";
 
@@ -124,13 +127,33 @@ async function sendLiveActivityUpdatesForDelivery(
   if (error || !data?.length) return;
 
   const tokens = data as LiveActivityTokenRow[];
-  const hasUpdateToken = tokens.some((row) => row.token_role === "update");
-  const event = hasUpdateToken ? "update" : "start";
 
-  for (const row of tokens) {
-    if (row.token_role === "push_to_start" && hasUpdateToken) continue;
-    if (row.token_role === "update" && row.click_id !== delivery.click_id) continue;
+  const { data: sessionEvent, error: sessionError } = await svc.rpc(
+    "resolve_live_activity_push_event",
+    {
+      p_account_id: delivery.target_account_id,
+      p_click_id: delivery.click_id,
+      p_quiet_gap_seconds: LIVE_ACTIVITY_QUIET_GAP_SECONDS,
+    },
+  );
+  if (sessionError) {
+    console.error(
+      `live activity session resolve failed for ${delivery.target_account_id}/${delivery.click_id}: ` +
+        sessionError.message,
+    );
+    return;
+  }
 
+  const hasUpdateToken = tokens.some(
+    (row) => row.token_role === "update" && row.click_id === delivery.click_id,
+  );
+  const event = resolveLiveActivityEvent({
+    hasUpdateToken,
+    sessionEvent: sessionEvent as string,
+  });
+  const targets = selectLiveActivityDeliveryTargets(tokens, delivery.click_id, event);
+
+  for (const row of targets) {
     const liveDelivery: StreamPokeDelivery = {
       ...delivery,
       token_hex: row.token_hex,

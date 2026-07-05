@@ -183,6 +183,33 @@ export function buildStreamLiveActivityApnsRequest(delivery, providerToken) {
 /** Default burst threshold — tunable dial (ADR-0029 §13 OPEN). */
 export const LIVE_ACTIVITY_BURST_THRESHOLD = 3;
 
+/** Quiet gap before a new push-to-start window (matches iOS StreamLiveActivityConstants). */
+export const LIVE_ACTIVITY_QUIET_GAP_SECONDS = 15 * 60;
+
 export function shouldSendLiveActivityUpdate(recentCount) {
   return (recentCount ?? 1) >= LIVE_ACTIVITY_BURST_THRESHOLD;
+}
+
+/**
+ * Pick start vs update for the next Live Activity APNs push.
+ * When the device registered an update token, always update. Otherwise follow the
+ * server burst-window event (start on first poke in window, update within gap).
+ */
+export function resolveLiveActivityEvent({ hasUpdateToken, sessionEvent }) {
+  if (hasUpdateToken) return "update";
+  return sessionEvent === "update" ? "update" : "start";
+}
+
+/** Token rows to receive one Live Activity push for this event. */
+export function selectLiveActivityDeliveryTargets(tokens, clickId, event) {
+  const updateRow = tokens.find(
+    (row) => row.token_role === "update" && row.click_id === clickId,
+  );
+
+  if (event === "start") {
+    return tokens.filter((row) => row.token_role === "push_to_start");
+  }
+
+  if (updateRow) return [updateRow];
+  return tokens.filter((row) => row.token_role === "push_to_start");
 }

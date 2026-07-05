@@ -68,6 +68,9 @@ export {
   classifyApnsFailure,
   isRetryableApnsStatus,
   LIVE_ACTIVITY_BURST_THRESHOLD,
+  LIVE_ACTIVITY_QUIET_GAP_SECONDS,
+  resolveLiveActivityEvent,
+  selectLiveActivityDeliveryTargets,
   shouldSendLiveActivityUpdate,
 } from "./app-notifications-core.mjs";
 
