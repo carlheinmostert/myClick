@@ -6,11 +6,10 @@ import Foundation
 /// `MembershipAdminApi` / `OptInApprovalApi`). `ApiClient` already implements all three, so the
 /// conformance adds nothing to its behaviour.
 ///
-/// `setAdmin` is the one governance affordance wired here (grant/revoke admin). `removeMember` is
-/// carried on the seam too — the model exposes it so a later refinement can offer "remove" without a
-/// new seam — but the member-list UI keeps governance minimal for now (admin toggle only). Both
-/// writes are admin-gated server-side; the model also gates the affordance behind the viewer's own
-/// admin flag so a non-admin never sees a control the server would reject.
+/// `setAdmin` is the admin grant/revoke affordance wired here. `revokeCapture` revokes the photographer
+/// role; `removeMember` drops a member from the Click (flip then rotate). All three are admin-gated
+/// server-side; the model also gates the affordance behind the viewer's own admin flag so a non-admin
+/// never sees a control the server would reject.
 protocol ClickMembersApi: Sendable {
     func listClickMembers(clickID: UUID) async throws -> [ClickMemberRow]
     func setAdmin(clickID: UUID, accountID: UUID, isAdmin: Bool) async throws
@@ -19,6 +18,10 @@ protocol ClickMembersApi: Sendable {
     /// and member-gated server-side; the RPC rejects `all` for an ordinary member of a school Click. The
     /// member-list surface uses it to change the viewer's own receive preference inline.
     func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws
+    /// Set the CALLER's OWN per-Click Stream push-poke preference (`set_stream_notifications_enabled`,
+    /// migration 0065). Caller-scoped and member-gated server-side; orthogonal to receive scope — gates
+    /// APNs pokes only, not in-app stream delivery. The member-list surface uses it on the viewer's own row.
+    func setStreamNotificationsEnabled(clickID: UUID, enabled: Bool) async throws
     /// The VIEWER asks to become a photographer in this Click (`request_capture`, migration
     /// 0058 / ADR-0025). Self-scoped + member-gated server-side; stamps the request `requested`. Does NOT
     /// flip `can_capture` — only an admin's approval does. The member-list surface offers it on the
@@ -31,6 +34,10 @@ protocol ClickMembersApi: Sendable {
     /// An ADMIN turns a photographer request down (`decline_capture`, migration 0058 /
     /// ADR-0025). Admin-gated server-side; does NOT grant `can_capture`. The approve queue uses it.
     func declineCapture(clickID: UUID, accountID: UUID) async throws
+    /// An ADMIN revokes an existing photographer grant (`revoke_capture`, migration 0062 /
+    /// ADR-0025). Admin-gated server-side; flips `can_capture = false`. Distinct from
+    /// `decline_capture` (turns down a request, never touches an existing grant).
+    func revokeCapture(clickID: UUID, accountID: UUID) async throws
     /// List the members with an OUTSTANDING photographer request, for the admin's approve/decline queue
     /// (`list_pending_capture_requests`, migration 0058 / ADR-0025). Admin-gated inside the query —
     /// a non-admin gets an empty list. Each row carries the member name ciphertext (decrypted on-device).
@@ -102,6 +109,12 @@ final class ClickMembersModel: ObservableObject {
         /// `setReceiveScope`); on another member's row an admin viewer sees it read-only. Mutable so the
         /// optimistic local update flips it before the write confirms.
         var receiveScope: ReceiveScope
+        /// This member's durable per-Click Stream push-poke preference (`membership.stream_notifications_enabled`,
+        /// migration 0065): when false, they still receive in-app stream content per `receiveScope` but get
+        /// no APNs pokes. On the viewer's OWN row it's editable (a toggle bound to
+        /// `setStreamNotificationsEnabled`). Mutable so the optimistic local update flips it before the
+        /// write confirms.
+        var streamNotificationsEnabled: Bool
 
         var id: UUID { accountID }
 
@@ -139,6 +152,12 @@ final class ClickMembersModel: ObservableObject {
     /// A failed receive-scope change fails loud here — surfaced as an alert by the view, cleared on
     /// dismiss. The optimistic local flip is reverted before this is set.
     @Published var scopeFailure: String?
+    /// True while the viewer's OWN Stream push-poke write is in flight (the toggle disables to avoid a race).
+    /// One at a time, mirroring `changingScope`.
+    @Published private(set) var changingNotifications: Bool = false
+    /// A failed Stream push-poke change fails loud here — surfaced as an alert by the view, cleared on
+    /// dismiss. The optimistic local flip is reverted before this is set.
+    @Published var notificationsFailure: String?
     /// The account currently being removed (its row shows a spinner + disables its control), or `nil`
     /// when no removal is in flight. One at a time keeps the flip → rotate ordering simple.
     @Published private(set) var removing: UUID?
@@ -248,7 +267,8 @@ final class ClickMembersModel: ObservableObject {
                                       name: name,
                                       isSelf: row.accountID == selfAccountID,
                                       captureRequestState: row.captureRequestState,
-                                      receiveScope: row.receiveScope))
+                                      receiveScope: row.receiveScope,
+                                      streamNotificationsEnabled: row.streamNotificationsEnabled))
             }
             state = .loaded(Self.sorted(members))
         } catch {
@@ -273,7 +293,8 @@ final class ClickMembersModel: ObservableObject {
                 let m = members[idx]
                 members[idx] = Member(accountID: m.accountID, isAdmin: newValue, canCapture: m.canCapture,
                                       name: m.name, isSelf: m.isSelf,
-                                      captureRequestState: m.captureRequestState, receiveScope: m.receiveScope)
+                                      captureRequestState: m.captureRequestState, receiveScope: m.receiveScope,
+                                      streamNotificationsEnabled: m.streamNotificationsEnabled)
                 state = .loaded(Self.sorted(members))
             }
             Haptics.tap()
@@ -312,7 +333,37 @@ final class ClickMembersModel: ObservableObject {
                 reverted[ridx].receiveScope = prior
                 state = .loaded(reverted)
             }
-            scopeFailure = "Couldn't change what you receive here right now. Try again in a moment."
+            scopeFailure = "Couldn't change that right now. Try again in a moment."
+        }
+    }
+
+    /// Set the VIEWER's OWN Stream push-poke preference (`set_stream_notifications_enabled`, caller-scoped,
+    /// migration 0065). Optimistic local flip + fail-loud revert, mirroring `setReceiveScope`: we flip the
+    /// viewer's own `Member.streamNotificationsEnabled` immediately so the toggle responds, then write; on
+    /// failure we revert to the prior value and surface a message (never a silent fallback). Only the
+    /// viewer's own row carries an editable toggle, so this targets `selfAccountID`.
+    func setStreamNotificationsEnabled(_ newValue: Bool) async {
+        guard let selfAccountID else { return }                 // no self row → nothing to set
+        guard changingNotifications == false else { return }    // one notification change at a time
+        guard case .loaded(var members) = state,
+              let idx = members.firstIndex(where: { $0.accountID == selfAccountID }) else { return }
+        let prior = members[idx].streamNotificationsEnabled
+        guard newValue != prior else { return }                  // no-op
+        changingNotifications = true
+        defer { changingNotifications = false }
+        // Optimistic local flip so the toggle moves at once.
+        members[idx].streamNotificationsEnabled = newValue
+        state = .loaded(members)
+        do {
+            try await api.setStreamNotificationsEnabled(clickID: clickID, enabled: newValue)
+            Haptics.tap()
+        } catch {
+            if case .loaded(var reverted) = state,
+               let ridx = reverted.firstIndex(where: { $0.accountID == selfAccountID }) {
+                reverted[ridx].streamNotificationsEnabled = prior
+                state = .loaded(reverted)
+            }
+            notificationsFailure = "Couldn't change notifications right now. Try again in a moment."
         }
     }
 
@@ -452,6 +503,29 @@ final class ClickMembersModel: ObservableObject {
         }
     }
 
+    /// An ADMIN revokes another member's existing photographer grant (`revoke_capture`, migration
+    /// 0062). One at a time; fail-loud — a failed revoke leaves the flag unchanged and surfaces a
+    /// message. Refuses to touch the viewer's OWN row (self-revoke is not offered here).
+    func revokeCapture(_ accountID: UUID) async {
+        guard viewerIsAdmin else { return }
+        guard accountID != selfAccountID else { return }
+        guard changing == nil else { return }
+        changing = accountID
+        defer { changing = nil }
+        do {
+            try await api.revokeCapture(clickID: clickID, accountID: accountID)
+            if case .loaded(var members) = state,
+               let idx = members.firstIndex(where: { $0.accountID == accountID }) {
+                members[idx].canCapture = false
+                members[idx].captureRequestState = .none
+                state = .loaded(Self.sorted(members))
+            }
+            Haptics.tap()
+        } catch {
+            changeFailure = "Couldn't remove their photographer role right now. Try again in a moment."
+        }
+    }
+
     /// An ADMIN turns a member's photographer request down (`decline_capture`): drops them from
     /// the queue WITHOUT granting `can_capture`. One at a time; fail-loud. The member may ask again later.
     func declineRequest(_ accountID: UUID) async {
@@ -471,6 +545,22 @@ final class ClickMembersModel: ObservableObject {
             Haptics.tap()
         } catch {
             decisionFailure = "Couldn't turn down this request right now. It's still waiting — try again in a moment."
+        }
+    }
+
+    /// The viewer's own membership row once the list has loaded, or `nil` before load / when unsigned-in.
+    var viewerMember: Member? {
+        guard let selfAccountID,
+              case .loaded(let members) = state else { return nil }
+        return members.first { $0.accountID == selfAccountID }
+    }
+
+    /// A receive scope as a short read-only label (admin view of another member's row).
+    static func receiveScopeLabel(_ scope: ReceiveScope) -> String {
+        switch scope {
+        case .off:  return "Off"
+        case .mine: return "My family"
+        case .all:  return "Everything"
         }
     }
 

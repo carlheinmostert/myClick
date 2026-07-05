@@ -437,6 +437,11 @@ struct ClickMemberRow: Decodable, Sendable, Identifiable, Equatable {
     /// init's parameter so existing fakes/rigs/test helpers keep compiling. Distinct from `canCapture`:
     /// `canCapture` is the granted role, this is where the member's *request* for it stands.
     var captureRequestState: CaptureRequestState = .none
+    /// This member's durable per-Click Stream push-poke preference (`membership.stream_notifications_enabled`,
+    /// migration 0065): when false, the member still receives in-app stream content per `receiveScope` but
+    /// gets no APNs pokes. DECODE-OPTIONAL with a `true` default — the column is ABSENT from
+    /// `list_click_members()` until 0065 lands.
+    var streamNotificationsEnabled: Bool = true
 
     var id: UUID { accountID }
 
@@ -448,6 +453,7 @@ struct ClickMemberRow: Decodable, Sendable, Identifiable, Equatable {
         case memberNameVersion = "member_name_version"
         case receiveScope = "receive_scope"
         case captureRequestState = "capture_request_state"
+        case streamNotificationsEnabled = "stream_notifications_enabled"
     }
 }
 
@@ -467,6 +473,7 @@ extension ClickMemberRow {
         // capture_request_state is absent until migration 0058 lands; decode-optional with `.none` so
         // BOTH the pre-migration response (column absent) and the post-migration response decode cleanly.
         self.captureRequestState = try c.decodeIfPresent(CaptureRequestState.self, forKey: .captureRequestState) ?? .none
+        self.streamNotificationsEnabled = try c.decodeIfPresent(Bool.self, forKey: .streamNotificationsEnabled) ?? true
     }
 }
 
@@ -1200,6 +1207,16 @@ struct SetMemberReceiveScopeParams: Encodable, Sendable {
     enum CodingKeys: String, CodingKey {
         case clickID = "p_click_id"
         case scope = "p_scope"
+    }
+}
+
+struct SetStreamNotificationsEnabledParams: Encodable, Sendable {
+    var clickID: UUID
+    var enabled: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case clickID = "p_click_id"
+        case enabled = "p_enabled"
     }
 }
 

@@ -336,16 +336,16 @@ final class StreamWave2Tests: XCTestCase {
         // `.stream`) even when the gesture starts ON the Feed floor — the case that WOULD enter Focus. Mirror that
         // routing decision here so the locked "select mode never focuses" contract is unit-pinned.
         let zone = FocusHandoff.entryStartZone(isAtFeedFloor: true)   // a gesture that began on the floor
-        // Without select mode a floor-started spread enters Focus.
+        // Without select mode a floor-started spread opens the unified 1-up viewer.
         XCTAssertEqual(
             FocusHandoff.streamPinch(factor: 1.6, isAtFeedFloor: true, startZone: zone),
-            .enterFocus, "a floor-started spread enters Focus when select mode is OFF")
+            .enterFocus, "a floor-started spread opens 1-up when select mode is OFF")
         // The view replaces that with `.stream` when select mode is on (the gate in StreamView's pinch onChanged).
         let selectModeOn = true
         let routed: FocusHandoff.StreamPinchOutcome = selectModeOn
             ? .stream
             : FocusHandoff.streamPinch(factor: 1.6, isAtFeedFloor: true, startZone: zone)
-        XCTAssertEqual(routed, .stream, "select mode forces the grid ramp arm — never Focus")
+        XCTAssertEqual(routed, .stream, "select mode forces the grid ramp arm — never 1-up viewer")
     }
 
     func test_selectMode_doubleTapDoesNotFocus() {
@@ -365,28 +365,22 @@ final class StreamWave2Tests: XCTestCase {
         XCTAssertNil(vm.peekedID, "select mode never peeks")
     }
 
-    // MARK: - Polish 1 — tap the peeked photo -> Focus; tap the backdrop -> dismiss
+    // MARK: - Unified 1-up viewer — backdrop tap dismisses; photo tap is a no-op
 
-    func test_peek_photoTap_entersFocus_backdropTap_dismisses() {
-        // The peek overlay routes a tap on the PHOTO to `onFocus` (which closes the peek + raises Focus) and a tap
-        // on the BACKDROP to `onDismiss`. Model-level: focusing closes the peek; dismissing closes the peek. Both
-        // leave `peekedID` nil, but only focus selects the photo as the Focus target.
+    func test_peek_backdropTap_dismisses_photoTap_staysOpen() {
+        // The unified overlay dismisses on BACKDROP tap only. A tap on the photo does not dismiss or re-open
+        // another surface — pinch/double-tap handle zoom on the same overlay.
         let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
         let a = UUID()
 
-        // PHOTO TAP -> Focus: the view calls model.endPeek() then enters Focus on the same id (selecting it).
         vm.peek(a)
         XCTAssertEqual(vm.peekedID, a)
-        vm.endPeek()            // the onFocus closure closes the peek first
-        vm.select(a)            // then Focus selects the photo
-        XCTAssertNil(vm.peekedID, "tapping the peeked photo leaves peek (handed up to Focus)")
-        XCTAssertEqual(vm.selectedID, a, "the focused photo is the peeked one")
 
-        // BACKDROP TAP -> dismiss: back to the grid, no Focus target change beyond the peek's own selection.
+        vm.endPeek()
+        XCTAssertNil(vm.peekedID, "tapping the hazy backdrop dismisses back to the grid")
+
         vm.peek(a)
-        XCTAssertEqual(vm.peekedID, a)
-        vm.endPeek()            // the backdrop's onDismiss closes the peek
-        XCTAssertNil(vm.peekedID, "tapping the hazy backdrop dismisses peek back to the grid")
+        XCTAssertEqual(vm.peekedID, a, "photo surface stays open — no handoff on photo tap")
     }
 
     // MARK: - Polish b — peek is dropped on select-mode-enter and on a direction change

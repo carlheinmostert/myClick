@@ -31,6 +31,7 @@ private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws {
         setScopeCalls.append(scope); try setScopeResult.get()
     }
+    func setStreamNotificationsEnabled(clickID: UUID, enabled: Bool) async throws {}
     func requestCapture(clickID: UUID) async throws {
         requestedRole.append(clickID); try requestRoleResult.get()
     }
@@ -40,6 +41,7 @@ private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     func declineCapture(clickID: UUID, accountID: UUID) async throws {
         declinedRole.append(accountID); try declineRoleResult.get()
     }
+    func revokeCapture(clickID: UUID, accountID: UUID) async throws {}
     func listPendingCaptureRequests(clickID: UUID) async throws -> [CaptureRequestRow] {
         try captureRequests.get()
     }

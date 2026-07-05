@@ -307,15 +307,6 @@ struct ClickMembersSubscreen: View {
         } message: {
             Text(model.changeFailure ?? "")
         }
-        // A failed receive-scope change fails loud; the picker reverts to the prior value (the model did
-        // that already) and we say so — e.g. the server rejected "Everything" for an ordinary member.
-        .alert("Couldn't change that",
-               isPresented: Binding(get: { model.scopeFailure != nil },
-                                    set: { if !$0 { model.scopeFailure = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.scopeFailure ?? "")
-        }
         // A failed "request to be a photographer" fails loud; the viewer's own row reverts (the model did
         // that already) and we say so.
         .alert("Couldn't do that",
@@ -354,7 +345,8 @@ struct ClickMembersSubscreen: View {
     }
 
     /// One member: name + "(you)" marker, the rights tags, and (for an admin viewer, on another member's
-    /// row) the admin toggle with a spinner while its own change is in flight.
+    /// row) the admin toggle with a spinner while its own change is in flight. Personal streaming prefs
+    /// live on Click detail's Streaming section.
     @ViewBuilder private func memberRow(_ member: ClickMembersModel.Member) -> some View {
         let isChangingThis = model.changing == member.accountID
         VStack(alignment: .leading, spacing: 6) {
@@ -397,62 +389,17 @@ struct ClickMembersSubscreen: View {
                 captureRequestAffordance(member)
             }
 
-            // RECEIVE SCOPE (migration 0052). The viewer's OWN row gets an editable segmented picker —
-            // what they want to receive from this Click's stream. Another member's row, to an admin viewer,
-            // shows their scope read-only (no control — receive scope is a self-only choice, set_receive_scope
-            // is caller-scoped). A non-admin viewer sees only their own row's picker.
-            if member.isSelf {
-                receiveScopeControl(member)
-            } else if model.viewerIsAdmin {
+            // RECEIVE SCOPE — read-only on another member's row for an admin viewer only.
+            // The viewer's own receive scope + notifications live under Streaming on Click detail.
+            if !member.isSelf && model.viewerIsAdmin {
                 HStack(spacing: 6) {
                     Text("Receives").font(.caption).foregroundStyle(.secondary)
-                    Text(Self.receiveScopeLabel(member.receiveScope))
+                    Text(ClickMembersModel.receiveScopeLabel(member.receiveScope))
                         .font(.caption.weight(.medium))
                 }
             }
         }
         .padding(.vertical, 2)
-    }
-
-    /// The viewer's own editable receive-scope picker. A segmented control over Off / MyFamily /
-    /// Everything; the "Everything" segment appears only when this viewer may pick it (`allowsEverything`),
-    /// mirroring `StreamClick.allowsEverythingScope` — a non-staff member of a school Click never sees it
-    /// (the server also rejects it). The binding writes through `model.setReceiveScope` (optimistic +
-    /// fail-loud revert); the picker disables while a write is in flight.
-    @ViewBuilder private func receiveScopeControl(_ member: ClickMembersModel.Member) -> some View {
-        // The "Everything" segment shows when this viewer may pick it (mirrors `allowsEverythingScope`):
-        // any non-school Click, or — in a school Click — a staff/admin or a capturer. It also stays shown
-        // when the current scope IS already `.all` (a stale grant after a demotion), so the segmented
-        // picker always has a tag matching the selection rather than rendering nothing-selected.
-        let allowsEverything = (category != .school) || viewerIsAdmin || member.canCapture
-        let showsEverything = allowsEverything || member.receiveScope == .all
-        let binding = Binding<ReceiveScope>(
-            get: { member.receiveScope },
-            set: { newScope in Task { await model.setReceiveScope(newScope) } }
-        )
-        VStack(alignment: .leading, spacing: 4) {
-            Text("What you receive here").font(.caption).foregroundStyle(.secondary)
-            Picker("What you receive here", selection: binding) {
-                Text("Off").tag(ReceiveScope.off)
-                Text("My family").tag(ReceiveScope.mine)
-                if showsEverything {
-                    Text("Everything").tag(ReceiveScope.all)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .disabled(model.changingScope)
-        }
-        .padding(.top, 2)
-    }
-
-    /// A receive scope as a short read-only label (the other-member admin view).
-    private static func receiveScopeLabel(_ scope: ReceiveScope) -> String {
-        switch scope {
-        case .off:  return "Off"
-        case .mine: return "My family"
-        case .all:  return "Everything"
-        }
     }
 
     /// The viewer's OWN photographer-role affordance (ADR-0025). When they haven't asked yet, a plain text
