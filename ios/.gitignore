@@ -1,4 +1,9 @@
 .DS_Store
+
+# Dev icon PNGs are generated at build time with the git commit count badge.
+.generated/
+MyClick/Assets.xcassets/AppIcon-Dev.appiconset/icon-1024.png
+StreamLiveActivityExtension/Assets.xcassets/BrandIcon-Dev.imageset/brand-icon-dev-1024.png
 xcuserdata/
 *.xcuserstate
 DerivedData/

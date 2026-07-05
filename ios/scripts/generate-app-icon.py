@@ -226,19 +226,41 @@ def _load_font(px):
     return ImageFont.load_default()
 
 
-def render_dev(size):
-    """The .dev build's icon: the production mark with a red DEV banner across the
-    bottom, so a development build is unmistakable next to the real app."""
+def _dev_badge_font_size(band_h, label):
+    """Pick a font size so the build number stays readable in the red banner."""
+    length = len(label)
+    if length <= 4:
+        return int(band_h * 0.60)
+    if length <= 5:
+        return int(band_h * 0.52)
+    if length <= 6:
+        return int(band_h * 0.44)
+    return max(int(band_h * 0.36), int(band_h * 0.60 - 0.06 * band_h * (length - 4)))
+
+
+def render_dev_badge(size, label):
+    """The .dev build icon: production mark + red banner showing CFBundleVersion.
+
+    Dev installs stamp the git commit count here (via generate-dev-icon-badge.sh)
+    so Carl can tell builds apart on the home screen without opening the app."""
+    text = str(label).strip()
+    if not text:
+        raise ValueError("dev badge label must be non-empty")
     img = render(size).convert("RGB")
     d = ImageDraw.Draw(img)
     band_h = int(size * 0.20)
     d.rectangle([0, size - band_h, size, size], fill=DEV_BAND)
-    font = _load_font(int(band_h * 0.60))
-    tb = d.textbbox((0, 0), "DEV", font=font)
+    font = _load_font(_dev_badge_font_size(band_h, text))
+    tb = d.textbbox((0, 0), text, font=font)
     tw, th = tb[2] - tb[0], tb[3] - tb[1]
     d.text(((size - tw) / 2 - tb[0], size - band_h + (band_h - th) / 2 - tb[1]),
-           "DEV", fill=(255, 255, 255), font=font)
+           text, fill=(255, 255, 255), font=font)
     return img
+
+
+def render_dev(size):
+    """Legacy static DEV banner — kept for manual icon art regen only."""
+    return render_dev_badge(size, "DEV")
 
 
 CONTENTS_JSON = (
@@ -260,10 +282,38 @@ def _write_set(set_name, image):
     print(f"wrote {set_name}/icon-1024.png (1024x1024, RGB)")
 
 
+def write_dev_badge_icons(label):
+    """Write AppIcon-Dev + BrandIcon-Dev PNGs for the given build number."""
+    img = render_dev_badge(1024, label)
+    here = os.path.dirname(os.path.abspath(__file__))
+    ios_dir = os.path.normpath(os.path.join(here, ".."))
+
+    app_icon_dir = os.path.join(ios_dir, "MyClick", "Assets.xcassets", "AppIcon-Dev.appiconset")
+    brand_icon_dir = os.path.join(
+        ios_dir, "StreamLiveActivityExtension", "Assets.xcassets", "BrandIcon-Dev.imageset"
+    )
+    os.makedirs(app_icon_dir, exist_ok=True)
+    os.makedirs(brand_icon_dir, exist_ok=True)
+
+    app_icon_path = os.path.join(app_icon_dir, "icon-1024.png")
+    brand_icon_path = os.path.join(brand_icon_dir, "brand-icon-dev-1024.png")
+    assert img.mode == "RGB", f"icon must be opaque RGB, got {img.mode}"
+    img.save(app_icon_path)
+    img.save(brand_icon_path)
+    print(f"wrote dev badge icons for build {label}")
+    print(f"  {app_icon_path}")
+    print(f"  {brand_icon_path}")
+
+
 def main():
     _write_set("AppIcon.appiconset", render(1024))
-    _write_set("AppIcon-Dev.appiconset", render_dev(1024))
+    print("AppIcon-Dev is generated at build time — see ios/scripts/generate-dev-icon-badge.sh")
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+
+    if len(sys.argv) >= 3 and sys.argv[1] == "--dev-badge":
+        write_dev_badge_icons(sys.argv[2])
+    else:
+        main()

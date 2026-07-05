@@ -51,7 +51,7 @@ This handover covers the **full notifications foundation slice**: approval + out
 - Local start/update on Stream poke (burst >= 3); push-to-start + update token RPC (`0068`)
 - Live Activity push alongside stream poke; locked-phone duplicate-tile + count-update fixes through build 1260
 - **Flavor A suppression during Flavor C burst (Carl 2026-07-05, build 1269):** when `send-stream-notifications` will deliver a Live Activity push for a poke (`recent_count >= 3` + registered token targets), skip the redundant Flavor A mutable-content alert for that delivery. Flavor A still sends for sub-burst pokes (count 1–2) and as fallback if Live Activity APNs fail after suppression.
-- **Locked tile app icon (build 1266+):** Lock Screen tile (device locked) shows bundled myClick app icon via `StreamLiveActivityExtension/Assets.xcassets` (`BrandIcon` / `BrandIcon-Dev` imagesets) — not the generic SF Symbol. Dynamic Island compact/expanded use the same asset for consistency.
+- **Locked tile app icon (build 1266+):** Lock Screen tile (device locked) shows bundled myClick app icon via `StreamLiveActivityExtension/Assets.xcassets` (`BrandIcon` / `BrandIcon-Dev` imagesets) — not the generic SF Symbol. Dynamic Island compact/expanded use the same asset for consistency. **Dev badge (build 1271+):** Debug `.dev` installs stamp **CFBundleVersion** (git commit count) on the home-screen icon and Live Activity brand icon — red banner, same style as the old "DEV" text. Generated at build time by `ios/scripts/generate-dev-icon-badge.sh`; iOS may cache the home-screen icon until reinstall.
 
 **Server / edge**
 
