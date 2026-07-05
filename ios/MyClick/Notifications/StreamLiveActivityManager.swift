@@ -29,7 +29,10 @@ final class StreamLiveActivityManager {
         observeDeviceLock()
         startPushToStartTokenObserver()
         startActivityUpdatesObserver()
-        Task { await resumeExistingActivities() }
+        Task {
+            await resumeExistingActivities()
+            await LiveActivityTokenRegistrar.shared.ensureRegisteredIfPossible()
+        }
     }
 
     func handleStreamPoke(_ poke: StreamPokePayload) async {
