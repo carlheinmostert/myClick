@@ -303,7 +303,9 @@ final class CryptoCore {
         guard let identityKey else { throw CryptoCoreError.notBootstrapped }
         let held = try await groupKeyService().fetchHeldGroupKeys(clickID: clickID, identity: identityKey)
         // Prefer the newest generation the member holds (the live one; §7.3 / §9.1).
-        return held.values.max { $0.version < $1.version }
+        guard let newest = held.values.max(by: { $0.version < $1.version }) else { return nil }
+        NotifKeyCacheRefresher.cacheHeldVersions(Array(held.values), clickID: clickID)
+        return newest
     }
 
     /// Every group-key version this account currently holds for `clickID`, oldest first. The NSE cache
@@ -311,7 +313,9 @@ final class CryptoCore {
     func allHeldGroupKeyVersions(forClick clickID: UUID) async throws -> [GroupKeyVersionRef] {
         guard let identityKey else { throw CryptoCoreError.notBootstrapped }
         let held = try await groupKeyService().fetchHeldGroupKeys(clickID: clickID, identity: identityKey)
-        return held.values.sorted { $0.version < $1.version }
+        let versions = held.values.sorted { $0.version < $1.version }
+        NotifKeyCacheRefresher.cacheHeldVersions(versions, clickID: clickID)
+        return versions
     }
 
     /// The SPECIFIC group-key version this account holds for `clickID`, by version id — or `nil` when it
@@ -330,6 +334,7 @@ final class CryptoCore {
     func heldGroupKey(forClick clickID: UUID, versionID: UUID) async throws -> SymmetricKey? {
         guard let identityKey else { throw CryptoCoreError.notBootstrapped }
         let held = try await groupKeyService().fetchHeldGroupKeys(clickID: clickID, identity: identityKey)
+        NotifKeyCacheRefresher.cacheHeldVersions(Array(held.values), clickID: clickID)
         return held[versionID]?.key.symmetricKey
     }
 

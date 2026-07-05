@@ -317,7 +317,7 @@ struct RingNavShell: View {
             .onChange(of: surface) { _, newSurface in
                 applyOrientationGate(for: newSurface)
                 if newSurface == .stream {
-                    NotifKeyCacheRefresher.scheduleRefresh()
+                    Task { await NotifKeyCacheRefresher.awaitRefresh() }
                 }
             }
             .onChange(of: pendingStreamRoute?.clickID) { _, _ in

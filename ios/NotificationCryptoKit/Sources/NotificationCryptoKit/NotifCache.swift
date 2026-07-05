@@ -77,6 +77,23 @@ public enum NotifCache {
         return replaceAll(with: file.entries)
     }
 
+    /// Merge `newEntries` into the on-disk cache by `(clickID, groupKeyVersionID)`; existing keys are replaced.
+    @discardableResult
+    public static func upsert(_ newEntries: [NotifCacheEntry]) -> Bool {
+        guard !newEntries.isEmpty else { return true }
+        var merged = read().entries
+        for entry in newEntries {
+            if let idx = merged.firstIndex(where: {
+                $0.clickID == entry.clickID && $0.groupKeyVersionID == entry.groupKeyVersionID
+            }) {
+                merged[idx] = entry
+            } else {
+                merged.append(entry)
+            }
+        }
+        return replaceAll(with: merged)
+    }
+
     @discardableResult
     public static func replaceAll(with entries: [NotifCacheEntry]) -> Bool {
         guard let url = fileURL() else { return false }

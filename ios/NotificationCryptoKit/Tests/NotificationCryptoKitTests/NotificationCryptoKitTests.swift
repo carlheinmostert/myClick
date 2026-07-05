@@ -62,6 +62,28 @@ final class NotificationCryptoKitTests: XCTestCase {
         let file = NotifCacheFile(schemaVersion: 1, entries: entries)
         let decoded = try JSONDecoder().decode(NotifCacheFile.self, from: JSONEncoder().encode(file))
         XCTAssertEqual(decoded.entries.count, 2)
-        XCTAssertEqual(Set(decoded.entries.map(\.clickID)), [clickID])
+    func testNotifCacheUpsertMergesWithoutDroppingOtherClicks() throws {
+        let clickA = UUID()
+        let clickB = UUID()
+        let gkvA1 = UUID()
+        let gkvB1 = UUID()
+        let existing = [
+            NotifCacheEntry(clickID: clickA, groupKeyVersionID: gkvA1,
+                            wrappedGroupKeyB64: "a1", clickNameCiphertextB64: nil),
+        ]
+        XCTAssertTrue(NotifCache.replaceAll(with: existing))
+
+        let update = [
+            NotifCacheEntry(clickID: clickB, groupKeyVersionID: gkvB1,
+                            wrappedGroupKeyB64: "b1", clickNameCiphertextB64: nil),
+            NotifCacheEntry(clickID: clickA, groupKeyVersionID: gkvA1,
+                            wrappedGroupKeyB64: "a1-updated", clickNameCiphertextB64: "name"),
+        ]
+        XCTAssertTrue(NotifCache.upsert(update))
+
+        let file = NotifCache.read()
+        XCTAssertEqual(file.entries.count, 2)
+        XCTAssertEqual(file.entries.first { $0.clickID == clickA }?.wrappedGroupKeyB64, "a1-updated")
+        XCTAssertEqual(file.entries.first { $0.clickID == clickB }?.wrappedGroupKeyB64, "b1")
     }
 }

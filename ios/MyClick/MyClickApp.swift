@@ -354,7 +354,10 @@ struct MyClickApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .background:
-                        Task { await refreshAppIconBadge() }
+                        Task {
+                            await NotifKeyCacheRefresher.awaitRefresh()
+                            await refreshAppIconBadge()
+                        }
                     case .active:
                         // Coming back: recompute so the badge reflects what the user has since resolved,
                         // reconcile member names into any Click admitted while backgrounded (the admin
