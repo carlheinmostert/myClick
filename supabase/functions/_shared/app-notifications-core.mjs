@@ -210,6 +210,9 @@ export function selectLiveActivityDeliveryTargets(tokens, clickId, event) {
     return tokens.filter((row) => row.token_role === "push_to_start");
   }
 
+  // ActivityKit accepts update/end only on the per-activity push token — never push_to_start.
+  // When the device has not yet registered an update token (common right after push-to-start
+  // on a locked phone), skip the liveactivity push; the iOS client registers the token on wake.
   if (updateRow) return [updateRow];
-  return tokens.filter((row) => row.token_role === "push_to_start");
+  return [];
 }

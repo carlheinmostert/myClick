@@ -152,6 +152,15 @@ async function sendLiveActivityUpdatesForDelivery(
     sessionEvent: sessionEvent as string,
   });
   const targets = selectLiveActivityDeliveryTargets(tokens, delivery.click_id, event);
+  if (targets.length === 0) {
+    if (event === "update") {
+      console.warn(
+        `live activity update skipped for ${delivery.target_account_id}/${delivery.click_id}: ` +
+          "no per-activity update token registered yet",
+      );
+    }
+    return;
+  }
 
   for (const row of targets) {
     const liveDelivery: StreamPokeDelivery = {

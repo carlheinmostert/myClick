@@ -21,10 +21,13 @@ final class StreamLiveActivityManager {
     private var trackedByClick: [UUID: TrackedActivity] = [:]
     private var isDeviceLocked = false
     private var pushToStartObserver: Task<Void, Never>?
+    private var activityUpdatesObserver: Task<Void, Never>?
 
     private init() {
         observeDeviceLock()
         startPushToStartTokenObserver()
+        startActivityUpdatesObserver()
+        resumeExistingActivities()
     }
 
     func handleStreamPoke(_ poke: StreamPokePayload) async {
@@ -36,6 +39,9 @@ final class StreamLiveActivityManager {
             Self.log.debug("handleStreamPoke: count \(poke.count, privacy: .public) below burst threshold")
             return
         }
+
+        // Push-to-start may have created the tile while we were backgrounded; adopt it before update/start.
+        resumeExistingActivities()
 
         let clickName = Self.resolveClickName(clickID: poke.clickID, gkvID: poke.gkvID) ?? ""
         var thumbnailBlobID: String?
@@ -86,15 +92,6 @@ final class StreamLiveActivityManager {
             dismissalPolicy: .default)
     }
 
-    private func scheduleQuietEnd(for clickID: UUID) {
-        trackedByClick[clickID]?.quietEndTask?.cancel()
-        trackedByClick[clickID]?.quietEndTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(StreamLiveActivityConstants.quietGapSeconds * 1_000_000_000))
-            guard !Task.isCancelled else { return }
-            await self?.endActivity(clickID: clickID)
-        }
-    }
-
     private func observeDeviceLock() {
         isDeviceLocked = !UIApplication.shared.isProtectedDataAvailable
         NotificationCenter.default.addObserver(
@@ -112,6 +109,7 @@ final class StreamLiveActivityManager {
             queue: .main) { [weak self] _ in
                 Task { @MainActor in
                     self?.isDeviceLocked = false
+                    self?.resumeExistingActivities()
                 }
             }
     }
@@ -136,6 +134,54 @@ final class StreamLiveActivityManager {
                 await LiveActivityTokenRegistrar.shared.handlePushToStartToken(tokenHex)
             }
         }
+    }
+
+    /// Observe Live Activities started remotely (push-to-start) so we can register update tokens.
+    private func startActivityUpdatesObserver() {
+        activityUpdatesObserver?.cancel()
+        activityUpdatesObserver = Task { [weak self] in
+            for await activity in Activity<StreamLiveActivityAttributes>.activityUpdates {
+                await self?.adoptPushStartedActivity(activity)
+            }
+        }
+    }
+
+    /// Adopt any running Live Activity the app did not start locally (push-to-start path).
+    private func resumeExistingActivities() {
+        for activity in Activity<StreamLiveActivityAttributes>.activities {
+            Task { await adoptPushStartedActivity(activity) }
+        }
+    }
+
+    private func adoptPushStartedActivity(_ activity: Activity<StreamLiveActivityAttributes>) async {
+        guard let clickID = UUID(uuidString: activity.attributes.clickID) else { return }
+
+        if var tracked = trackedByClick[clickID] {
+            if tracked.updateTokenTask == nil {
+                tracked.updateTokenTask = observeUpdateToken(activity: activity, clickID: clickID)
+                trackedByClick[clickID] = tracked
+            }
+            return
+        }
+
+        var tracked = TrackedActivity(activity: activity, quietEndTask: nil, updateTokenTask: nil)
+        tracked.updateTokenTask = observeUpdateToken(activity: activity, clickID: clickID)
+        trackedByClick[clickID] = tracked
+        scheduleQuietEnd(for: clickID)
+        Self.log.notice(
+            "adopted push-started Live Activity for click \(clickID.uuidString, privacy: .public)")
+    }
+
+    @discardableResult
+    private func scheduleQuietEnd(for clickID: UUID) -> Task<Void, Never> {
+        trackedByClick[clickID]?.quietEndTask?.cancel()
+        let task = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(StreamLiveActivityConstants.quietGapSeconds * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            await self?.endActivity(clickID: clickID)
+        }
+        trackedByClick[clickID]?.quietEndTask = task
+        return task
     }
 
     private func observeUpdateToken(activity: Activity<StreamLiveActivityAttributes>, clickID: UUID) -> Task<Void, Never> {

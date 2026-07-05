@@ -276,7 +276,7 @@ test("selectLiveActivityDeliveryTargets routes update to update token when prese
   assert.equal(targets[0].token_hex, "bb");
 });
 
-test("selectLiveActivityDeliveryTargets falls back to push-to-start for in-window update", () => {
+test("selectLiveActivityDeliveryTargets skips update when no per-activity token", () => {
   const tokens = [
     {
       token_hex: "aa",
@@ -289,8 +289,7 @@ test("selectLiveActivityDeliveryTargets falls back to push-to-start for in-windo
   ];
 
   const targets = selectLiveActivityDeliveryTargets(tokens, streamDelivery.click_id, "update");
-  assert.equal(targets.length, 1);
-  assert.equal(targets[0].token_role, "push_to_start");
+  assert.equal(targets.length, 0);
 });
 
 test("LIVE_ACTIVITY_QUIET_GAP_SECONDS matches iOS client default", () => {
