@@ -434,7 +434,7 @@
           "featureBranch": "feat/app-notifications-foundation",
           "pr": null,
           "intoInteg": "Merged",
-          "notes": "App Notifications Foundation — approval + outcome APNs lane merged integ b2919cea; Carl device sign-off build 1200 (2026-07-04). H1–H4, H6–H8 pass on build 1200. Inviter approval path (0066+0067 + iOS): H9 pass on build 1223 @ bd552a15 (2026-07-05) — hub share non-admin inviter gets push + tap routing. H5 Stream/live-photo push: Pass build 1250 @ e385b978 (2026-07-05) — tap-through prefetch + NSE thumbnail path verified (includes grid refresh 1249, warm-cache hardening). Specs: docs/myclick-live-notifications.md; docs/adr/0029-live-photo-notifications-stream.md; docs/adr/0030-notification-crypto-bridge-cached-group-key.md. Investigation handover 2026-07-05 (wt_appnotifications/docs/handovers/2026-07-05-clicks-hub-offline-resilience-investigation.md).",
+          "notes": "App Notifications Foundation slice device-complete (2026-07-05). Approval + outcome APNs (H1–H4, H6–H9) pass build 1200/1223. H5 Stream/live-photo push Pass build 1250 @ e385b978 — tap-through prefetch + NSE thumbnail. ADR-0029 Flavor B (in-app live feed reload) built @ 4ee40c69. Flavor C Live Activity Pass build 1260 @ 9ac2f4a8 — tile + count update on locked phone (Carl sign-off). H10–H19 offline-resilience deferred to follow-on slice. Specs: docs/myclick-live-notifications.md; docs/adr/0029-live-photo-notifications-stream.md; docs/adr/0030-notification-crypto-bridge-cached-group-key.md. Handover: wt_appnotifications/docs/handovers/2026-07-04-app-notifications-foundation-handover.md.",
           "tests": [
             {
               "id": "H1",
@@ -489,6 +489,18 @@
               "text": "Hub share — non-admin inviter receives approval-required push when invitee joins their link; tap routes to inviter pending-approval surface (read-only queue; migrations 0066+0067 + iOS)",
               "status": "Pass",
               "notes": "Build 1223 @ bd552a15 (2026-07-05): non-admin inviter push + tap routing verified."
+            },
+            {
+              "id": "H20",
+              "text": "ADR-0029 Flavor B — Stream poke triggers in-app live feed reload without opening Stream manually",
+              "status": "Pass",
+              "notes": "Built @ 4ee40c69 (2026-07-05): StreamViewModel live reload wired to poke delivery."
+            },
+            {
+              "id": "H21",
+              "text": "ADR-0029 Flavor C — Live Activity tile on Stream burst (push-to-start + count update on locked phone)",
+              "status": "Pass",
+              "notes": "Build 1260 @ 9ac2f4a8 (2026-07-05): Carl confirmed tile appears + count updates on locked phone (ActivityKit extension + server liveactivity push path)."
             },
             {
               "id": "H10",
@@ -551,9 +563,9 @@
               "notes": "6.5 expired+empty state. Recommend family-only path via HomeClickStore when local roster exists; else fail-closed."
             }
           ],
-          "onDeviceBuild": "On phone",
+          "onDeviceBuild": "Needs rebuild",
           "prs": [],
-          "mergedAtSha": "bd552a15"
+          "mergedAtSha": "9ac2f4a8"
         },
         {
           "label": "I",
