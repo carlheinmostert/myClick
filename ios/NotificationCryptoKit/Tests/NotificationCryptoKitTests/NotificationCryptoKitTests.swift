@@ -50,4 +50,61 @@ final class NotificationCryptoKitTests: XCTestCase {
         XCTAssertEqual(decoded, file)
         XCTAssertEqual(decoded.entries.first?.clickID, entry.clickID)
     }
+
+    func testNotifCacheFileSupportsMultipleVersionsPerClick() throws {
+        let clickID = UUID()
+        let entries = [
+            NotifCacheEntry(clickID: clickID, groupKeyVersionID: UUID(),
+                            wrappedGroupKeyB64: "a", clickNameCiphertextB64: nil),
+            NotifCacheEntry(clickID: clickID, groupKeyVersionID: UUID(),
+                            wrappedGroupKeyB64: "b", clickNameCiphertextB64: nil),
+        ]
+        let file = NotifCacheFile(schemaVersion: 1, entries: entries)
+        let decoded = try JSONDecoder().decode(NotifCacheFile.self, from: JSONEncoder().encode(file))
+        XCTAssertEqual(decoded.entries.count, 2)
+    }
+
+    func testNotifCacheUpsertMergesWithoutDroppingOtherClicks() throws {
+        let clickA = UUID()
+        let clickB = UUID()
+        let gkvA1 = UUID()
+        let gkvB1 = UUID()
+        let existing = [
+            NotifCacheEntry(clickID: clickA, groupKeyVersionID: gkvA1,
+                            wrappedGroupKeyB64: "a1", clickNameCiphertextB64: nil),
+        ]
+        let initial = NotifCache.replaceAll(with: existing)
+        XCTAssertTrue(initial.ok, initial.summary)
+
+        let update = [
+            NotifCacheEntry(clickID: clickB, groupKeyVersionID: gkvB1,
+                            wrappedGroupKeyB64: "b1", clickNameCiphertextB64: nil),
+            NotifCacheEntry(clickID: clickA, groupKeyVersionID: gkvA1,
+                            wrappedGroupKeyB64: "a1-updated", clickNameCiphertextB64: "name"),
+        ]
+        let upserted = NotifCache.upsertWithOutcome(update)
+        XCTAssertTrue(upserted.ok, upserted.summary)
+        XCTAssertEqual(upserted.expectedEntryCount, 2)
+        XCTAssertEqual(upserted.readBackEntryCount, 2)
+
+        let file = NotifCache.read()
+        XCTAssertEqual(file.entries.count, 2)
+        XCTAssertEqual(file.entries.first { $0.clickID == clickA }?.wrappedGroupKeyB64, "a1-updated")
+        XCTAssertEqual(file.entries.first { $0.clickID == clickB }?.wrappedGroupKeyB64, "b1")
+    }
+
+    func testNotifCacheWrapProducesEncodableEntry() throws {
+        let notifKey = P256.KeyAgreement.PrivateKey()
+        let groupKey = SymmetricKey(size: .bits256)
+        let wrapped = try KeyWrap.wrap(groupKey, under: notifKey.publicKey)
+        let entry = NotifCacheEntry(
+            clickID: UUID(),
+            groupKeyVersionID: UUID(),
+            wrappedGroupKeyB64: wrapped.base64EncodedString(),
+            clickNameCiphertextB64: Data("cipher".utf8).base64EncodedString())
+        let encoded = try JSONEncoder().encode(NotifCacheFile(schemaVersion: 1, entries: [entry]))
+        XCTAssertFalse(encoded.isEmpty)
+        let decoded = try JSONDecoder().decode(NotifCacheFile.self, from: encoded)
+        XCTAssertEqual(decoded.entries.first?.wrappedGroupKeyB64, entry.wrappedGroupKeyB64)
+    }
 }

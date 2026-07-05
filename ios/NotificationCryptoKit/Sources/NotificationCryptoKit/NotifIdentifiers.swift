@@ -13,4 +13,8 @@ public enum NotifIdentifiers {
     public static let notificationKeyAccount = "notification-key.v1"
 
     public static let cacheFileName = "notif-key-cache.json"
+
+    /// App Group manifest of blob ids the main app is prefetching into StreamDisplayCacheStore (dedupes
+    /// concurrent foreground + background prefetch tasks; the NSE does not write here).
+    public static let streamPokePrefetchManifestFileName = "stream-poke-prefetch-inflight.json"
 }

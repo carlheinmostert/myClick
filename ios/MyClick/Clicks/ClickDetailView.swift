@@ -352,6 +352,9 @@ struct ClickDetailView: View {
                                           "isActiveMember": isActiveMember,
                                           "isJustCreated": F6LT3DebugLog.lastCreatedClickID == clickID])
             // #endregion
+            if isActiveMember {
+                Task { await NotifKeyCacheRefresher.warmCacheForClick(clickID) }
+            }
         }
     }
 

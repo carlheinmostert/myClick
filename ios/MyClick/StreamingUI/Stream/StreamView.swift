@@ -237,6 +237,12 @@ struct StreamView: View {
                     )
                 }
             }
+#if MYCLICK_DEVELOPER || DEBUG
+            .overlay(alignment: .top) {
+                NotifCacheWarmBanner()
+                    .padding(.top, 6)
+            }
+#endif
             .animation(.easeInOut(duration: 0.2), value: model.status)
             // CONTINUOUS ZOOM (Item 6) — the pinch drives the continuous scale the WHOLE gesture, not just at
             // discrete >1.25/<0.8 thresholds. `MagnificationGesture.value` is cumulative from the gesture's
@@ -387,7 +393,11 @@ struct StreamView: View {
             // (bounded, .utility) so a later cold relaunch renders entirely from cache with no network
             // (Stream-speed full-feed warming). The visible rows already decrypted at .userInitiated render
             // first; warming trickles in the rest behind them.
-            .task { await model.loadIfNeeded(); model.warmEntireFeed() }
+            .task {
+                await model.loadIfNeeded()
+                model.warmEntireFeed()
+                await NotifKeyCacheRefresher.warmCacheForStreamClicks()
+            }
             // ViewTime gating (ADR-0022 Slice B). The Stream's on-screen gate tracks this view's lifetime;
             // the active gate tracks scenePhase; the unlocked gate tracks protected-data availability. The
             // sampler accrues ONLY while all three hold and pauses instantly the moment any drops.
@@ -718,7 +728,8 @@ struct StreamView: View {
             if useGridFeed {
                 StreamGridView(model: model,
                                onPeek: { enterPeek(on: $0) },
-                               onFocus: { enterFocus(on: $0) })
+                               onFocus: { enterFocus(on: $0) },
+                               onRefresh: { await model.refresh() })
                     .padding(.top, 8)
                     .accessibilityIdentifier("stream-collectionview-grid")
                     .overlay(alignment: .leading) {

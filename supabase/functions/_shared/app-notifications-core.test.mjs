@@ -7,9 +7,17 @@ import {
   buildApprovalDeepLink,
   buildApprovalPayload,
   buildStreamApnsRequest,
+  buildStreamDeepLink,
+  buildStreamLiveActivityApnsRequest,
+  buildStreamLiveActivityUpdatePayload,
   buildStreamPokePayload,
   classifyApnsFailure,
   isRequestOutcomeKind,
+  LIVE_ACTIVITY_BURST_THRESHOLD,
+  LIVE_ACTIVITY_QUIET_GAP_SECONDS,
+  resolveLiveActivityEvent,
+  selectLiveActivityDeliveryTargets,
+  shouldSendLiveActivityUpdate,
 } from "./app-notifications-core.mjs";
 
 const delivery = {
@@ -124,11 +132,16 @@ test("buildStreamPokePayload carries mutable-content poke metadata only", () => 
   const encoded = JSON.stringify(payload);
 
   assert.equal(payload.aps["mutable-content"], 1);
+  assert.equal(payload.aps["content-available"], undefined);
   assert.equal(payload.blob_id, streamDelivery.blob_id);
   assert.equal(payload.signed_url, streamDelivery.signed_url);
   assert.equal(payload.wrapped_blob_key, streamDelivery.wrapped_blob_key_b64);
   assert.equal(payload.gkv_id, streamDelivery.group_key_version_id);
   assert.equal(payload.count, 3);
+  assert.equal(
+    payload.deep_link,
+    "myclick://stream?click_id=11111111-1111-4111-8111-111111111111&blob_id=55555555-5555-4555-8555-555555555555",
+  );
   assert.match(encoded, /New photos/);
   assert.doesNotMatch(encoded, /(person|child|thumbnail|biometric)/i);
 });
@@ -147,4 +160,169 @@ test("buildStreamApnsRequest constructs mutable-content alert requests", () => {
   const body = JSON.parse(request.init.body);
   assert.equal(body.aps["mutable-content"], 1);
   assert.equal(body.signed_url, streamDelivery.signed_url);
+});
+
+test("buildStreamLiveActivityUpdatePayload keeps Live Activity content opaque", () => {
+  const payload = buildStreamLiveActivityUpdatePayload({
+    ...streamDelivery,
+    live_activity_event: "update",
+  });
+  const encoded = JSON.stringify(payload);
+
+  assert.equal(payload.aps.event, "update");
+  assert.equal(payload.aps["content-state"].photoCount, 3);
+  assert.equal(payload.aps["content-state"].clickName, "");
+  assert.equal(payload.aps["content-state"].showThumbnail, false);
+  assert.equal(payload.aps["attributes-type"], undefined);
+  assert.equal(payload.aps.attributes, undefined);
+  assert.equal(payload.aps.alert, undefined);
+  assert.doesNotMatch(encoded, /(person|child|biometric)/i);
+  assert.doesNotMatch(payload.aps["content-state"].clickName, /.+/);
+});
+
+test("buildStreamLiveActivityUpdatePayload includes alert for push-to-start", () => {
+  const payload = buildStreamLiveActivityUpdatePayload({
+    ...streamDelivery,
+    live_activity_event: "start",
+  });
+
+  assert.equal(payload.aps.event, "start");
+  assert.equal(payload.aps["attributes-type"], "StreamLiveActivityAttributes");
+  assert.equal(payload.aps.attributes.clickID, streamDelivery.click_id);
+  assert.equal(payload.aps.alert.title, "Photos arriving");
+  assert.equal(payload.aps.alert.body, "3 new photos");
+});
+
+test("buildStreamLiveActivityApnsRequest uses liveactivity push type", () => {
+  const request = buildStreamLiveActivityApnsRequest(streamDelivery, "provider.jwt");
+
+  assert.match(request.url, /001122aabbcc$/);
+  assert.equal(request.init.headers["apns-push-type"], "liveactivity");
+  assert.equal(
+    request.init.headers["apns-topic"],
+    "camera.myclick.ios.dev.push-type.liveactivity",
+  );
+});
+
+test("shouldSendLiveActivityUpdate respects burst threshold", () => {
+  assert.equal(LIVE_ACTIVITY_BURST_THRESHOLD, 3);
+  assert.equal(shouldSendLiveActivityUpdate(2), false);
+  assert.equal(shouldSendLiveActivityUpdate(3), true);
+});
+
+test("resolveLiveActivityEvent uses session start even with stale update token", () => {
+  assert.equal(
+    resolveLiveActivityEvent({ hasUpdateToken: true, sessionEvent: "start" }),
+    "start",
+  );
+  assert.equal(
+    resolveLiveActivityEvent({ hasUpdateToken: false, sessionEvent: "start" }),
+    "start",
+  );
+  assert.equal(
+    resolveLiveActivityEvent({ hasUpdateToken: true, sessionEvent: "update" }),
+    "update",
+  );
+  assert.equal(
+    resolveLiveActivityEvent({ hasUpdateToken: false, sessionEvent: "update" }),
+    "update",
+  );
+});
+
+test("resolveLiveActivityEvent re-starts at burst threshold on in-window retest", () => {
+  assert.equal(
+    resolveLiveActivityEvent({
+      hasUpdateToken: false,
+      sessionEvent: "update",
+      recentCount: LIVE_ACTIVITY_BURST_THRESHOLD,
+    }),
+    "start",
+  );
+  assert.equal(
+    resolveLiveActivityEvent({
+      hasUpdateToken: true,
+      sessionEvent: "update",
+      recentCount: LIVE_ACTIVITY_BURST_THRESHOLD,
+    }),
+    "start",
+  );
+  assert.equal(
+    resolveLiveActivityEvent({
+      hasUpdateToken: false,
+      sessionEvent: "update",
+      recentCount: LIVE_ACTIVITY_BURST_THRESHOLD + 1,
+    }),
+    "update",
+  );
+});
+
+test("selectLiveActivityDeliveryTargets routes start to push-to-start only", () => {
+  const tokens = [
+    {
+      token_hex: "aa",
+      environment: "sandbox",
+      bundle_id: "camera.myclick.ios.dev",
+      token_role: "push_to_start",
+      click_id: null,
+      activity_id: null,
+    },
+    {
+      token_hex: "bb",
+      environment: "sandbox",
+      bundle_id: "camera.myclick.ios.dev",
+      token_role: "update",
+      click_id: streamDelivery.click_id,
+      activity_id: "act-1",
+    },
+  ];
+
+  const targets = selectLiveActivityDeliveryTargets(tokens, streamDelivery.click_id, "start");
+  assert.equal(targets.length, 1);
+  assert.equal(targets[0].token_role, "push_to_start");
+});
+
+test("selectLiveActivityDeliveryTargets routes update to update token when present", () => {
+  const tokens = [
+    {
+      token_hex: "aa",
+      environment: "sandbox",
+      bundle_id: "camera.myclick.ios.dev",
+      token_role: "push_to_start",
+      click_id: null,
+      activity_id: null,
+    },
+    {
+      token_hex: "bb",
+      environment: "sandbox",
+      bundle_id: "camera.myclick.ios.dev",
+      token_role: "update",
+      click_id: streamDelivery.click_id,
+      activity_id: "act-1",
+    },
+  ];
+
+  const targets = selectLiveActivityDeliveryTargets(tokens, streamDelivery.click_id, "update");
+  assert.equal(targets.length, 1);
+  assert.equal(targets[0].token_role, "update");
+  assert.equal(targets[0].token_hex, "bb");
+});
+
+test("selectLiveActivityDeliveryTargets skips update when no per-activity token", () => {
+  const tokens = [
+    {
+      token_hex: "aa",
+      environment: "sandbox",
+      bundle_id: "camera.myclick.ios.dev",
+      token_role: "push_to_start",
+      click_id: null,
+      activity_id: null,
+    },
+  ];
+
+  const targets = selectLiveActivityDeliveryTargets(tokens, streamDelivery.click_id, "update");
+  assert.equal(targets.length, 0);
+});
+
+test("LIVE_ACTIVITY_QUIET_GAP_SECONDS matches iOS client default", () => {
+  assert.equal(LIVE_ACTIVITY_QUIET_GAP_SECONDS, 15 * 60);
 });

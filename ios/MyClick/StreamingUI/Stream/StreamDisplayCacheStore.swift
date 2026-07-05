@@ -338,6 +338,27 @@ final class StreamDisplayCacheStore {
         try enforceSizeCap()
     }
 
+    /// Open the production display cache at `<ApplicationSupport>/displaycache` (same path/key as StreamHolder).
+    /// Returns nil fail-soft when Application Support or the Keychain store key is unavailable.
+    static func openDefault() -> StreamDisplayCacheStore? {
+        do {
+            let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                   appropriateFor: nil, create: true)
+            let dir = base.appendingPathComponent("displaycache", isDirectory: true)
+            let keyProvider: StoreKeyProviding = {
+                #if targetEnvironment(simulator)
+                if SimulatorDevStoreKeys.isActive {
+                    return InMemoryStoreKeyProvider(key: SimulatorDevStoreKeys.displayCache)
+                }
+                #endif
+                return KeychainStoreKeyProvider(service: "com.myclick.displaycache", account: "device-store-key")
+            }()
+            return try StreamDisplayCacheStore(directory: dir, keyProvider: keyProvider)
+        } catch {
+            return nil
+        }
+    }
+
     // MARK: Crypto-shred (KEY-FIRST — must-fix 2)
 
     /// Crypto-shred one cached entry. KEY-FIRST: delete the `.meta.enc` sidecar FIRST (it holds the only

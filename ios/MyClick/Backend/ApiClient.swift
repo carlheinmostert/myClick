@@ -56,6 +56,27 @@ final class ApiClient {
             params: UpsertPushTokenParams(tokenHex: tokenHex, environment: environment, bundleID: bundleID))
     }
 
+    /// Store ActivityKit push-to-start or per-activity update tokens (ADR-0029 Flavor C).
+    @discardableResult
+    func upsertLiveActivityPushToken(
+        tokenHex: String,
+        environment: PushTokenEnvironment,
+        bundleID: String,
+        tokenRole: LiveActivityPushTokenRole,
+        clickID: UUID?,
+        activityID: String?
+    ) async throws -> UUID {
+        try await callReturning(
+            "upsert_live_activity_push_token",
+            params: UpsertLiveActivityPushTokenParams(
+                tokenHex: tokenHex,
+                environment: environment,
+                bundleID: bundleID,
+                tokenRole: tokenRole,
+                clickID: clickID,
+                activityID: activityID))
+    }
+
     /// Soft-delete the caller's account (30-day grace, then hard delete). Self-scoped;
     /// no params.
     func closeAccount() async throws {

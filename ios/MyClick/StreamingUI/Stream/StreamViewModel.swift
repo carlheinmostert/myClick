@@ -163,6 +163,13 @@ final class StreamViewModel: ObservableObject {
     /// a duplicate fetch.
     @Published private(set) var displayDecrypting: Set<BlobID> = []
 
+    /// Set by Stream poke deep link; cleared after a prioritized decrypt is kicked off post-reload.
+    private var priorityDisplayBlobID: BlobID?
+
+    /// Flavor B gates — true while the Stream surface is mounted and the app is foreground-active.
+    private(set) var isStreamOnScreen = false
+    private(set) var isAppActive = false
+
     /// Decrypt a blob's bytes FOR DISPLAY ONLY — cache the UIImage so the feed renders the real photo instead
     /// of the "Encrypted" placeholder. NO save to Apple Photos and NO downloaded mark (that is the gated
     /// leak-boundary `download(_:)` act). Lazy: the view calls this as a row appears (and `prefetchAround`
@@ -250,6 +257,13 @@ final class StreamViewModel: ObservableObject {
         for j in lower...upper {
             ensureDecryptedForDisplay(snap[j].id, priority: .utility)
         }
+    }
+
+    /// Option B — Stream poke tap: decrypt this blob at user-initiated priority before the rest of the feed.
+    /// Safe to call before `reload()`; `reload()` re-invokes if the blob is still pending.
+    func prioritizeDisplayBlob(_ id: BlobID) {
+        priorityDisplayBlobID = id
+        ensureDecryptedForDisplay(id, priority: .userInitiated)
     }
 
     /// The longest-side pixel cap for the DISPLAY decrypt cache (Task B). The feed never shows more than a
@@ -770,12 +784,16 @@ final class StreamViewModel: ObservableObject {
     /// Drive the ViewTime sampler's "Stream on-screen" gate (Slice B). The Stream view sets `true` on appear
     /// and `false` on disappear; the sampler pauses instantly when it drops. A no-op on the mock path.
     func setStreamOnScreen(_ on: Bool) {
+        isStreamOnScreen = on
         if !on { currentAreaShares = [] }   // off-screen earns nothing
         viewTimeSampler?.setStreamOnScreen(on)
     }
 
     /// Drive the ViewTime sampler's "app active" gate (Slice B) — `scenePhase == .active`. A no-op on mock.
-    func setAppActive(_ active: Bool) { viewTimeSampler?.setAppActive(active) }
+    func setAppActive(_ active: Bool) {
+        isAppActive = active
+        viewTimeSampler?.setAppActive(active)
+    }
 
     /// Drive the ViewTime sampler's "device unlocked" gate (Slice B) — protected-data availability. A no-op
     /// on the mock path. The view seeds it from `UIApplication.isProtectedDataAvailable` and updates it on
@@ -819,6 +837,12 @@ final class StreamViewModel: ObservableObject {
             .sink { [weak self] _ in self?.syncStreamBeansHidden() }
             .store(in: &cancellables)
         syncStreamBeansHidden()
+        NotificationCenter.default.publisher(for: .streamPokeReceived)
+            .compactMap { $0.object as? StreamPokePayload }
+            .sink { [weak self] poke in
+                Task { await self?.handleLivePoke(poke) }
+            }
+            .store(in: &cancellables)
         // Build the ViewTime sampler (Slice B) only where there's a display cache to flush into (the live
         // encrypted path). The flush ADDS the accumulated per-photo seconds to the on-disk sidecars; after a
         // flush we re-read so the heatmap reflects the just-persisted attention. ON-DEVICE ONLY — the flush
@@ -985,6 +1009,10 @@ final class StreamViewModel: ObservableObject {
         // the SAME encrypted sidecars, so the masonry (<=2 cols) paints true-aspect on the FIRST frame after a
         // relaunch (a cached photo's aspect is known before its first decrypt). ON-DEVICE ONLY.
         refreshDisplayAspects()
+        if let priority = priorityDisplayBlobID {
+            ensureDecryptedForDisplay(priority, priority: .userInitiated)
+            priorityDisplayBlobID = nil
+        }
     }
 
     /// FULL-FEED WARMING (Stream-speed): decrypt + cache EVERY listed entry (bounded by the limiter, at
@@ -1624,6 +1652,23 @@ final class StreamViewModel: ObservableObject {
     }
 
     // MARK: New arrival (anchor-preserving — the view keeps its scroll position)
+
+    /// Flavor B (ADR-0029): a Stream poke arrived while this surface is open — reload the feed so the new
+    /// photo slides in at the top without pull-to-refresh. No-op when the Stream is off-screen, backgrounded,
+    /// or the poke is for a Click this device does not subscribe to.
+    func handleLivePoke(_ poke: StreamPokePayload) async {
+        guard isStreamOnScreen, isAppActive, loadedOnce else { return }
+        guard clicks.contains(where: { $0.id == poke.clickID }) else { return }
+        if hiddenClicks.contains(poke.clickID) {
+            hiddenClicks.remove(poke.clickID)
+            AppSettings.storeStreamHiddenClicks(hiddenClicks)
+        }
+        if side == .outbound {
+            side = .inbound
+        }
+        priorityDisplayBlobID = poke.blobID
+        await reload()
+    }
 
     func injectArrival() {
         // Dev-only: a synthetic arrival, available solely when the bound client is the Mock.

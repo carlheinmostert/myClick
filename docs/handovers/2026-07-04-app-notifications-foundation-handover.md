@@ -14,13 +14,13 @@
 ## Context
 
 - **Worktree:** `/Users/chm/dev/wt_appnotifications`
-- **Branch:** `feat/app-notifications-foundation` (points at `b2919cea`, same as `origin/integ/light-table-wave-july`)
-- **Integration:** approval + outcome APNs foundation **merged and landed** on `integ/light-table-wave-july` at **`b2919cea`** (fast-forward from `fix/default-profile-name-from-email`)
-- **Device build:** **1200** (`b2919cea`) — Carl signed off 2026-07-04
-- **Issue:** [#609](https://github.com/carlheinmostert/myClick/issues/609) closed (default profile name from email rode the same merge)
-- **Docs:** wave board row H updated on `docs/git-pr-integration-workflow` (commit `a6385d25`); APNs specs live on that docs branch — see references below
+- **Branch:** `feat/app-notifications-foundation` — merged to **`integ/light-table-wave-july`** 2026-07-05
+- **Integration tip:** `9ac2f4a8` (after merge of full notifications foundation slice)
+- **Device build:** **1260** — Carl signed off Flavor C Live Activity (tile + count update on locked phone) 2026-07-05
+- **Issue:** [#609](https://github.com/carlheinmostert/myClick/issues/609) closed (default profile name from email rode an earlier merge)
+- **Docs:** wave board row H updated on `docs/git-pr-integration-workflow`; APNs specs live on that docs branch
 
-This handover covers the **approval-required + request-outcome APNs lane only**. Stream/live-photo rich pushes (Notification Service Extension, group-key cache, ADR-0030 bridge) are **not** built yet — that is the next slice on the same feature branch.
+This handover covers the **full notifications foundation slice**: approval + outcome APNs, Stream/live-photo rich pushes (NSE), Flavor B in-app live reload, and Flavor C Live Activity foundation. **H10–H19 offline-resilience tests remain open** on a follow-on slice.
 
 ## What was built
 
@@ -32,117 +32,123 @@ This handover covers the **approval-required + request-outcome APNs lane only**.
 - Deep-link destinations for admin approval screens and requester outcome screens
 - APNs entitlement configured on app target
 
+**iOS (Stream / NSE lane — H5)**
+
+- Notification Service Extension for on-device thumbnail assembly from encrypted poke material
+- NSE group-key cache bridge (ADR-0030); warm-cache hardening + synchronous write on unwrap
+- Stream poke prefetch into `StreamDisplayCacheStore` on tap + foreground delivery
+- Stream grid pull-to-refresh; deep-link priority via `StreamDeepLink.blob_id`
+
+**iOS (Flavor B — ADR-0029)**
+
+- Stream poke wires to in-app live feed reload (`StreamViewModel`) without manual Stream open
+
+**iOS (Flavor C — ADR-0029 foundation)**
+
+- ActivityKit Live Activity extension + client manager
+- Local start/update on Stream poke (burst >= 3); push-to-start + update token RPC (`0068`)
+- Live Activity push alongside stream poke; locked-phone duplicate-tile + count-update fixes through build 1260
+
 **Server / edge**
 
 - Migration **0062** — `push_tokens` table + `upsert_push_token` RPC
-- Migration **0063** — approval notification delivery queue + `claim_approval_notification_deliveries` service RPC + Edge Function `send-approval-notifications`
+- Migration **0063** — approval notification delivery queue + Edge Function `send-approval-notifications`
 - Migration **0064** — request-outcome notification enqueue on approve/reject paths
-- Shared APNs sender (`supabase/functions/_shared/app-notifications.ts`) — content-free payloads, sandbox/prod routing from secrets
+- Migrations **0066+0067** — inviter approval path (hub share non-admin inviter)
+- Migration **0068** — live activity push tokens + `upsert_live_activity_push_token` RPC
+- Shared APNs sender (`supabase/functions/_shared/app-notifications.ts` / `app-notifications-core.mjs`)
+- Live Activity push routing in `send-stream-notifications` (update-token path + push-to-start retest fix @ `9ac2f4a8`)
 - pgTAP tests for 0062–0064
-
-**Explicitly not in this slice**
-
-- Stream photo publish → rich APNs poke → Notification Service Extension assembly (wave board **H5**, ADR-0029/0030)
-- Live Activity / in-app live arrival tiles
 
 ## Staging setup
 
 | Item | Value |
 | --- | --- |
 | Supabase project | `gjwsgizrruxhviuffhqj` (staging branch) |
-| Migrations applied | `0062_push_tokens_foundation`, `0063_approval_notification_delivery`, `0064_request_outcome_notifications` |
-| Edge Function | `send-approval-notifications` — deployed |
-| Cron | `send-approval-notifications-every-minute` (claims queue + invokes Edge Function) |
-| Edge secrets | `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_PRIVATE_KEY_P8` (`.p8` PEM; `\n` escapes accepted) |
+| Migrations applied | `0062`–`0064`, `0066`, `0067`, `0068` |
+| Edge Functions | `send-approval-notifications`, `send-stream-notifications` — redeploy after shared-module changes |
+| Cron | `send-approval-notifications-every-minute` |
+| Edge secrets | `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_PRIVATE_KEY_P8` |
 | iOS bundle (dev) | `camera.myclick.ios.dev` — sandbox APNs environment |
 
-Redeploy edge function after shared-module changes:
+Redeploy edge functions after shared-module changes:
 
 ```bash
 cd supabase && supabase functions deploy send-approval-notifications --project-ref gjwsgizrruxhviuffhqj
+cd supabase && supabase functions deploy send-stream-notifications --project-ref gjwsgizrruxhviuffhqj
 ```
 
 ## Device test results
 
-All **approval-lane** checks **Pass** on build **1200** (`b2919cea`), 2026-07-04:
+| Check | Result | Build |
+| --- | --- | --- |
+| Admin approval-required push | Pass | 1200 |
+| Requester outcome push | Pass | 1200 |
+| Foreground banner (`willPresent`) | Pass | 1200 |
+| Tap deep links (no notification actions) | Pass | 1200 |
+| Inviter approval path (H9) | Pass | 1223 |
+| H5 Stream poke + NSE thumbnail + tap-through | Pass | 1250 |
+| Flavor B in-app live reload | Pass (built) | 4ee40c69 |
+| Flavor C Live Activity tile + count update | Pass | 1260 |
 
-| Check | Result |
-| --- | --- |
-| Admin receives approval-required push | Pass |
-| Requester receives outcome push after admin approve/reject | Pass |
-| Foreground banner visible while app open (`willPresent`) | Pass |
-| Tap deep links open correct in-app screen (no notification actions) | Pass |
-| Default profile name from email prefix (#609) | Pass |
-
-Wave board row **H**: **H1–H4, H6–H8 Pass** (build 1200); **H9 Pass** (build 1223 @ `bd552a15`, 2026-07-05 — inviter approval path, migrations 0066+0067); **H5 Pending** (Stream path).
+Carl confirmed build **1260**: Live Activity tile appears on burst and count updates on locked phone.
 
 ## Files and commits
 
-**Specs (docs branch `docs/git-pr-integration-workflow`, not in this worktree):**
-
-- `docs/myclick-live-notifications.md` — live notifications + approval lane amendment
-- `docs/adr/0029-live-photo-notifications-stream.md` — APNs foundation ADR (Stream + approval)
-- `docs/adr/0030-notification-crypto-bridge-cached-group-key.md` — NSE group-key cache (next slice)
-- `docs/engineering/integration-wave-board.json` — row **H**
-
-**Implementation commits on integ (`b2919cea` tip):**
+**Implementation commits (feat → integ merge tip `9ac2f4a8`):**
 
 | SHA | Summary |
 | --- | --- |
-| `48de36cb` | App notification approval foundation (iOS registrar, deep links, 0062) |
-| `5d94ef38` | Approval notification APNs delivery path |
-| `b862e633` | Harden approval notification dispatcher |
-| `7820a83e` | Configure APNs entitlement |
-| `33bc9dd4` | Request-outcome APNs for approve/reject |
-| `b2919cea` | Foreground approval banners (`willPresent`) |
-| `ab124368` | Default profile name from email (#609) |
+| `48de36cb` … `b2919cea` | Approval + outcome APNs foundation |
+| `4ee40c69` | Flavor B — Stream poke → live in-app feed reload |
+| `0e04745a` | ActivityKit Live Activity extension + client manager |
+| `2749cb79` | Live Activity push tokens + server update path (0068) |
+| `20b0be54` | Restore NSE thumbnails + tap prefetch |
+| `e385b978` | NSE warm-cache hardening |
+| `03381cb1` | Fix Live Activity count stuck after push-to-start |
+| `926d4dc4` | Fix locked-phone duplicate Live Activity tiles |
+| `1173addc` | Restore push-to-start after update-token routing regression |
+| `9ac2f4a8` | Force push-to-start on in-window retest at count 3 |
 
-**Key paths in this worktree:**
+**Key paths:**
 
-- `ios/MyClick/Notifications/` — registrar, deep links, destination views
-- `ios/MyClick/MyClickApp.swift` — `AppDelegate` APNs hooks
-- `ios/MyClick/Backend/ApiClient.swift` — `upsert_push_token`
-- `supabase/migrations/0062_*.sql` … `0064_*.sql`
-- `supabase/functions/send-approval-notifications/`
-- `supabase/functions/_shared/app-notifications.ts`
+- `ios/MyClick/Notifications/` — registrar, deep links, Stream prefetch, Live Activity manager
+- `ios/StreamLiveActivityExtension/` — ActivityKit widget
+- `supabase/migrations/0062_*.sql` … `0068_*.sql`
+- `supabase/functions/send-stream-notifications/`, `send-approval-notifications/`
 
 ## Wave board status
 
-Row **H** (`feat/app-notifications-foundation`) on wave board:
+Row **H** (`feat/app-notifications-foundation`):
 
-- **intoInteg:** Merged @ `b2919cea`
-- **onDeviceBuild:** On phone (build 1200)
-- **H1–H4, H6–H8:** Pass
-- **H5:** Pending — Stream/live photo NSE path
-
-Docs commit: `a6385d25` on `docs/git-pr-integration-workflow`.
+- **intoInteg:** Merged @ `9ac2f4a8`
+- **H1–H9, H20, H21:** Pass (foundation slice device-complete)
+- **H5:** Pass — build 1250 @ `e385b978`
+- **H20 (Flavor B):** Pass — built @ `4ee40c69`
+- **H21 (Flavor C):** Pass — build 1260 @ `9ac2f4a8`
+- **H10–H19:** Pending — offline-resilience follow-on
 
 ## Open next
 
-**2026-07-05 device retest (build 1223 @ `bd552a15`):** Inviter approval path **Pass** — hub share non-admin inviter receives approval-required push when invitee joins; tap routes to inviter pending-approval surface (migrations 0066+0067 + iOS). H1–H4, H6–H8 remain Pass from build 1200. **H5 Stream path still Pending** device retest.
+**Foundation slice merged and device-complete.** Do not reopen approval-lane, H5 Stream, Flavor B, or Flavor C work unless device regression appears.
 
-**Continue on `feat/app-notifications-foundation` in `/Users/chm/dev/wt_appnotifications`.**
+**Polish (next session — visual spec workshop):**
 
-The approval foundation is merged to integ; the feature branch now tracks integ tip so the next session can branch work from the same SHA without re-merging.
+- Live Activity / notification banner UI spec (coalesce rules, copy, thumbnail-on-unlock behaviour)
+- Per-Click notification mute UI (ADR-0029 gap)
+- Photographer "go live" control + server-driven end push (foundation gaps documented in test script)
 
-**Next slice — Stream/live photo notifications (H5):**
+**Offline resilience (H10–H19):** separate slice — see `docs/handovers/2026-07-05-clicks-hub-offline-resilience-investigation.md`.
 
-1. Rich APNs poke on Stream publish (content-free server poke; encrypted material in payload envelope per ADR-0029)
-2. Notification Service Extension on-device assembly
-3. ADR-0030 notification group-key cache (App Group + device-local notification keypair)
-4. Generic fallback when cache unreadable
-5. Device retest H5; then consider row H fully complete
-
-Do **not** reopen approval-lane work unless device regression appears.
+**Merge note:** integ also carries streaming prefs move from parallel work — no conflict on notifications paths; verify streaming dev entry still works after merge if needed.
 
 ## Skills for next session
 
 | Skill | When |
 | --- | --- |
-| `wave-board` | Update row H when H5 passes or device feedback arrives |
+| `wave-board` | Update row H if device feedback arrives |
 | `homefit-ship-to-phone` / `homefit-install-device` | Device install only after Carl approves per-session |
-| `manage-issues-intake` | Park scope expansions (e.g. drill-down badge spec) without derailing Stream slice |
-| `verification-before-completion` | Before marking H5 pass — end-to-end Stream publish on two devices |
-| Protocol-spec-first | Update ADR-0029/0030 + `PROTOCOL.md` before NSE/cache implementation |
+| `manage-issues-intake` | Park scope expansions without derailing polish slice |
+| Protocol-spec-first | Update ADR-0029/0030 before visual-spec changes that affect payload contracts |
 
 **Convention:** Handovers live under `docs/handovers/` and are **not** added to `docs/library/library.json`.

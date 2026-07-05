@@ -20,7 +20,12 @@ final class AppNotificationRegistrar {
         guard await Backend.auth.currentAccountID() != nil else { return }
         await persistStoredTokenIfPossible()
 
-        guard !isRequesting else { return }
+        guard !isRequesting else {
+            // Another registration pass is in flight; still re-upsert the push-to-start
+            // token in case it arrived after the in-flight pass started.
+            await LiveActivityTokenRegistrar.shared.ensureRegisteredIfPossible()
+            return
+        }
         isRequesting = true
         defer { isRequesting = false }
 
@@ -31,6 +36,7 @@ final class AppNotificationRegistrar {
                 return
             }
             UIApplication.shared.registerForRemoteNotifications()
+            await LiveActivityTokenRegistrar.shared.ensureRegisteredIfPossible()
         } catch {
             AuthDiagnostics.log.error("APNs permission request failed: \(error.localizedDescription, privacy: .private)")
         }
@@ -61,6 +67,7 @@ final class AppNotificationRegistrar {
                 tokenHex: tokenHex,
                 environment: storedEnvironment,
                 bundleID: UserDefaults.standard.string(forKey: bundleKey) ?? bundleID)
+            await LiveActivityTokenRegistrar.shared.ensureRegisteredIfPossible()
         } catch {
             AuthDiagnostics.log.error("APNs token persistence failed: \(error.localizedDescription, privacy: .private)")
         }

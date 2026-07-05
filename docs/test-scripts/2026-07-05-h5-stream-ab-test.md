@@ -6,10 +6,10 @@ Two phones, one streaming Click, Stream poke end-to-end. Carl picks which physic
 
 - **App:** myClick dev (`camera.myclick.ios.dev`) — red **DEV** badge on the home screen
 - **Staging:** Supabase `gjwsgizrruxhviuffhqj` (migration 0065 + `send-stream-notifications` cron)
-- **Build:** **1226** @ **`29b121af`** (branch `feat/app-notifications-foundation`)
-- **Confirm on both phones:** Settings → About (or dev footer) shows **1226**
+- **Build:** **1250** (branch `feat/app-notifications-foundation` @ `e385b978`) — tap-through prefetch + NSE thumbnail verified; includes grid refresh 1249, warm-cache hardening
+- **Confirm on both phones:** Settings → About (or dev footer) shows **1250**
 
-Replaces the earlier **1218** script — same H5 slice, newer build.
+Replaces the earlier **1238** script — same H5 slice, nuclear NSE cache warm fix.
 
 ## One-time setup
 
@@ -33,12 +33,13 @@ Mark **Pass** or **Fail** in the last column.
 | 2 | **A publishes → B gets poke (background)** — Background or lock **Phone B**. On **Phone A**, publish a new Stream photo to the shared Click. Within ~1 minute, **Phone B** gets an APNs notification. **Pass:** poke appears; title/body match Stream poke copy (no photo in the payload itself). | |
 | 3 | **NSE thumbnail** — On that notification (or publish again while **B** is still backgrounded), expand the banner or check the Lock Screen. **Pass:** thumbnail of the obscured Stream image appears. **Fail:** text-only — reopen myClick on B once, republish, retry. | |
 | 4 | **Toggle off blocks poke** — On **Phone B**, turn **Push notifications** **Off** (same Members row). **Phone A** publishes again. **Pass:** **no** poke within the cron window. Turn **On** again; next publish **does** notify (proves the preference is live). | |
-| 5 | **Tap opens Stream** — With a Stream poke on **Phone B**, tap it. **Pass:** myClick opens to **Stream** for that Click (not hub, not wrong Click). Optional: force-quit first, tap again — still lands on Stream. | |
-| 6 | **Foreground banner** — **Phone B** opens myClick and leaves it in the foreground. **Phone A** publishes again. **Pass:** banner still appears while the app is open. | |
+| 5 | **Tap opens Stream** — With a Stream poke on **Phone B**, tap it. **Pass:** myClick opens to **Stream** for that Click; the **new photo renders without a long spinner** (tap-time prefetch + priority load). Optional: force-quit first, tap again — still lands on Stream with photo visible. | |
+| 6 | **Foreground banner** — **Phone B** opens myClick and leaves it in the foreground. **Phone A** publishes again. **Pass:** banner still appears while the app is open (with NSE thumbnail if expanded). | |
 | 7 | **Swap roles** — **Phone B** publishes; **Phone A** is receiver (backgrounded, push toggle **On** on A). **Pass:** **Phone A** gets the Stream poke within ~1 minute. | |
 
 ## If something fails
 
 - **No push:** check iOS notification permission and that the receiver opened myClick after install (token registration).
-- **Push, no thumbnail:** NSE or App Group key cache — reopen app on receiver, republish.
-- **Wrong screen on tap:** note which phone and whether the app was cold-started; keep the build label (**1226**).
+- **Push, no thumbnail:** Settings → triple-tap Build → **Warm NSE cache now** — alert should show `wraps=N unwrapped=N exists=true entries=N`. If `unwrapped=0`, the red Stream banner shows the exact unwrap error.
+- **Wrong screen on tap:** note which phone and whether the app was cold-started; keep the build label (**1239**).
+- **Stream opens but photo spins:** confirm staging has redeployed `send-stream-notifications` **without** `content-available` (1245 fix); receiver must have opened myClick once (crypto bootstrapped). Tap-time prefetch runs before Stream opens — no lock-screen wait needed.

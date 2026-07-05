@@ -14,6 +14,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        Task { @MainActor in
+            _ = StreamLiveActivityManager.shared
+        }
         return true
     }
 
@@ -35,10 +38,29 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         let userInfo = notification.request.content.userInfo
+        if let poke = StreamPokePayload(userInfo: userInfo) {
+            StreamPokePrefetcher.schedulePrefetch(userInfo: userInfo)
+            await StreamLiveActivityManager.shared.handleStreamPoke(poke)
+            await MainActor.run {
+                NotificationCenter.default.post(name: .streamPokeReceived, object: poke)
+            }
+        }
         if ApprovalDeepLink.parse(userInfo: userInfo) != nil || StreamDeepLink.parse(userInfo: userInfo) != nil {
             return [.banner, .list, .sound]
         }
         return []
+    }
+
+    func application(_ application: UIApplication,
+                     didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        Task {
+            let result = await StreamPokePrefetcher.handleRemoteNotification(userInfo: userInfo)
+            if let poke = StreamPokePayload(userInfo: userInfo) {
+                await StreamLiveActivityManager.shared.handleStreamPoke(poke)
+            }
+            completionHandler(result)
+        }
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
@@ -49,6 +71,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
                 NotificationCenter.default.post(name: .approvalDeepLinkReceived, object: route)
             }
             return
+        }
+        if StreamPokePayload(userInfo: userInfo) != nil {
+            _ = await StreamPokePrefetcher.prefetchFromPush(userInfo: userInfo)
         }
         if let route = StreamDeepLink.parse(userInfo: userInfo) {
             await MainActor.run {
@@ -234,6 +259,9 @@ struct MyClickApp: App {
                             await viewfinder.refreshRoster()
                             await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
                         await NotifKeyCacheRefresher().refresh()
+                        if !NotifCache.fileExistsOnDisk() {
+                            await NotifKeyCacheRefresher.warmCacheForStreamClicks()
+                        }
                         } catch {
                             // Fail loud: the provisioning failure is already published to
                             // `session.provisioning` (mapped to a public message in SignInView);
@@ -314,12 +342,14 @@ struct MyClickApp: App {
                         // camera recognises the active Click from launch. Uses cached snapshot when offline.
                         await viewfinder.refreshRoster()
                         await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
-                        await NotifKeyCacheRefresher().refresh()
-                        // Background hub bundle sync — never gates the shutter (handover §6.4).
+                        // Hub sync before the NSE cache refresh so group-key wraps are local before we wrap
+                        // them for the extension (launch used to refresh first, then sync in background).
                         if let accountID = session.accountID {
-                            Task.detached {
-                                await ClicksHubSyncCoordinator.shared.sync(accountID: accountID)
-                            }
+                            await ClicksHubSyncCoordinator.shared.sync(accountID: accountID)
+                        }
+                        await NotifKeyCacheRefresher().refresh()
+                        if !NotifCache.fileExistsOnDisk() {
+                            await NotifKeyCacheRefresher.warmCacheForStreamClicks()
                         }
                         // Server-blind member name (migration 0027 / design §7 item 3): now that the
                         // account is provisioned and the crypto is bootstrapped, reconcile the account's
@@ -355,7 +385,24 @@ struct MyClickApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .background:
-                        Task { await refreshAppIconBadge() }
+                        Task {
+                            var bgTask = UIBackgroundTaskIdentifier.invalid
+                            bgTask = UIApplication.shared.beginBackgroundTask(withName: "NotifKeyCacheRefresh") {
+                                if bgTask != .invalid {
+                                    UIApplication.shared.endBackgroundTask(bgTask)
+                                    bgTask = .invalid
+                                }
+                            }
+                            await NotifKeyCacheRefresher.awaitRefresh()
+                            if !NotifCache.fileExistsOnDisk() {
+                                await NotifKeyCacheRefresher.warmCacheForStreamClicks()
+                            }
+                            await refreshAppIconBadge()
+                            if bgTask != .invalid {
+                                UIApplication.shared.endBackgroundTask(bgTask)
+                                bgTask = .invalid
+                            }
+                        }
                     case .active:
                         // Coming back: recompute so the badge reflects what the user has since resolved,
                         // reconcile member names into any Click admitted while backgrounded (the admin
@@ -370,6 +417,9 @@ struct MyClickApp: App {
                             }
                             await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
                         await NotifKeyCacheRefresher().refresh()
+                        if !NotifCache.fileExistsOnDisk() {
+                            await NotifKeyCacheRefresher.warmCacheForStreamClicks()
+                        }
                         }
                     default:
                         break
@@ -380,9 +430,12 @@ struct MyClickApp: App {
                         _ = NotifCache.clear()
                         return
                     }
+                    // Do not scheduleRefresh here — accountID is published at the START of
+                    // refreshAndProvision(), before crypto bootstrap, and a fire-and-forget refresh
+                    // can finish late with zero entries and wipe a good cache. Launch, foreground,
+                    // Stream/Click entry, and explicit post-key-change hooks refresh instead.
                     Task {
                         await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
-                        NotifKeyCacheRefresher.scheduleRefresh()
                     }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .approvalDeepLinkReceived)) { note in

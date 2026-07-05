@@ -109,7 +109,7 @@ final class StreamHolder: ObservableObject {
         // (liveBlobIDs: nil => "live set not known yet" => drop only expired / orphan-key / orphan-blob
         // entries and KEEP the rest; the first `reload` then reconciles against the real live listing).
         // `nil` cache if it can't open — the feed simply runs cache-less (fail-soft; non-load-bearing).
-        let cache = StreamHolder.makeDisplayCache()
+        let cache = StreamDisplayCacheStore.openDefault()
         if let cache {
             // Launch reconcile: sweep expired / orphan-key / orphan-blob entries up front. Pass nil (NOT [])
             // so the cache is PRESERVED across relaunch — an empty Set would mean "nothing is live" and nuke
@@ -128,34 +128,6 @@ final class StreamHolder: ObservableObject {
     }
 
     private static let cacheLog = Logger(subsystem: "camera.myclick", category: "stream-display-cache")
-
-    /// Build the encrypted on-disk display cache at <ApplicationSupport>/displaycache with the DISTINCT
-    /// display-cache device key. Returns nil (fail-soft) if Application Support / the Keychain key is
-    /// unavailable — the feed then runs cache-less.
-    @MainActor
-    private static func makeDisplayCache() -> StreamDisplayCacheStore? {
-        do {
-            let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                   appropriateFor: nil, create: true)
-            let dir = base.appendingPathComponent("displaycache", isDirectory: true)
-            // DISTINCT service/account from the pocket's `com.myclick.pocket` so the cache key (and thus the
-            // whole cache) can drop without touching the pocket. Device-bound, non-synchronizable (free from
-            // KeychainStoreKeyProvider's defaults). On the simulator use the dev key so a seeded cache
-            // survives relaunch the same way the pocket does.
-            let keyProvider: StoreKeyProviding = {
-                #if targetEnvironment(simulator)
-                if SimulatorDevStoreKeys.isActive {
-                    return InMemoryStoreKeyProvider(key: SimulatorDevStoreKeys.displayCache)
-                }
-                #endif
-                return KeychainStoreKeyProvider(service: "com.myclick.displaycache", account: "device-store-key")
-            }()
-            return try StreamDisplayCacheStore(directory: dir, keyProvider: keyProvider)
-        } catch {
-            cacheLog.error("display-cache open failed (running cache-less): \(String(describing: error), privacy: .public)")
-            return nil
-        }
-    }
 }
 
 struct RingNavShell: View {
@@ -313,11 +285,20 @@ struct RingNavShell: View {
             // own). This is separate from `model.physicalOrientation`, the shutter-anchor signal: the mask
             // decides whether landscape is even PERMITTED for this surface; `physicalOrientation` reacts to the
             // device within what's allowed. Seeded on appear so a remount re-syncs to the current surface.
-            .onAppear { applyOrientationGate(for: surface) }
-            .onChange(of: surface) { _, newSurface in applyOrientationGate(for: newSurface) }
-            .onChange(of: pendingStreamRoute?.clickID) { _, _ in
-                guard let route = pendingStreamRoute else { return }
-                openStream(for: route.clickID)
+            .onAppear { applyOrientationGate(for: surface)
+                if surface == .stream {
+                    Task { await NotifKeyCacheRefresher.warmCacheForStreamClicks() }
+                }
+            }
+            .onChange(of: surface) { _, newSurface in
+                applyOrientationGate(for: newSurface)
+                if newSurface == .stream {
+                    Task { await NotifKeyCacheRefresher.warmCacheForStreamClicks() }
+                }
+            }
+            .onChange(of: pendingStreamRoute) { _, route in
+                guard let route else { return }
+                openStream(for: route)
                 pendingStreamRoute = nil
             }
     }
@@ -343,10 +324,13 @@ struct RingNavShell: View {
     }
 
     /// Open the Stream surface for a Click (Stream APNs tap / deep link). Unhides the Click filter if needed.
-    private func openStream(for clickID: UUID) {
-        if streamHolder.model.isHidden(clickID) {
-            streamHolder.model.hiddenClicks.remove(clickID)
+    private func openStream(for route: StreamDeepLink) {
+        if streamHolder.model.isHidden(route.clickID) {
+            streamHolder.model.hiddenClicks.remove(route.clickID)
             AppSettings.storeStreamHiddenClicks(streamHolder.model.hiddenClicks)
+        }
+        if let blobID = route.blobID {
+            streamHolder.model.prioritizeDisplayBlob(blobID)
         }
         streamHolder.model.side = .inbound
         withAnimation(crossAnimation) {

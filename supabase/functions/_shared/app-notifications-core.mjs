@@ -78,6 +78,14 @@ export function classifyApnsFailure(status, reason) {
   };
 }
 
+export function buildStreamDeepLink(delivery) {
+  const params = new URLSearchParams({
+    click_id: delivery.click_id,
+    blob_id: delivery.blob_id,
+  });
+  return `myclick://stream?${params.toString()}`;
+}
+
 export function buildStreamPokePayload(delivery) {
   const count = delivery.recent_count ?? 1;
   return {
@@ -95,6 +103,7 @@ export function buildStreamPokePayload(delivery) {
     wrapped_blob_key: delivery.wrapped_blob_key_b64,
     gkv_id: delivery.group_key_version_id,
     count,
+    deep_link: buildStreamDeepLink(delivery),
   };
 }
 
@@ -114,4 +123,108 @@ export function buildStreamApnsRequest(delivery, providerToken) {
       body: JSON.stringify(buildStreamPokePayload(delivery)),
     },
   };
+}
+
+/** ADR-0029 Flavor C — content-free Live Activity update (opaque click_id + count only). */
+export function buildStreamLiveActivityUpdatePayload(delivery) {
+  const count = delivery.recent_count ?? 1;
+  const event = delivery.live_activity_event ?? "update";
+  const aps = {
+    timestamp: Math.floor(Date.now() / 1000),
+    event,
+    "content-state": {
+      photoCount: count,
+      clickName: "",
+      showThumbnail: false,
+      latestBlobID: null,
+    },
+  };
+
+  // Push-to-start requires immutable attributes plus a visible alert; without alert iOS
+  // silently drops the start event (ActivityKit push-to-start, iOS 17.2+).
+  if (event === "start") {
+    aps["attributes-type"] = "StreamLiveActivityAttributes";
+    aps.attributes = {
+      clickID: delivery.click_id,
+    };
+    aps.alert = {
+      title: "Photos arriving",
+      body: count === 1 ? "1 new photo" : `${count} new photos`,
+    };
+  }
+
+  return {
+    aps,
+    click_id: delivery.click_id,
+    blob_id: delivery.blob_id,
+    gkv_id: delivery.group_key_version_id,
+    count,
+  };
+}
+
+export function buildStreamLiveActivityApnsRequest(delivery, providerToken) {
+  return {
+    url: `${apnsHost(delivery.environment)}/3/device/${delivery.token_hex}`,
+    init: {
+      method: "POST",
+      headers: {
+        authorization: `bearer ${providerToken}`,
+        "apns-topic": `${delivery.bundle_id}.push-type.liveactivity`,
+        "apns-push-type": "liveactivity",
+        "apns-priority": "10",
+        "apns-expiration": "0",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(buildStreamLiveActivityUpdatePayload(delivery)),
+    },
+  };
+}
+
+/** Default burst threshold — tunable dial (ADR-0029 §13 OPEN). */
+export const LIVE_ACTIVITY_BURST_THRESHOLD = 3;
+
+/** Quiet gap before a new push-to-start window (matches iOS StreamLiveActivityConstants). */
+export const LIVE_ACTIVITY_QUIET_GAP_SECONDS = 15 * 60;
+
+export function shouldSendLiveActivityUpdate(recentCount) {
+  return (recentCount ?? 1) >= LIVE_ACTIVITY_BURST_THRESHOLD;
+}
+
+/**
+ * Pick start vs update for the next Live Activity APNs push.
+ * Session "start" always uses push-to-start (new burst window — stale update tokens
+ * must not block a fresh tile). In-window updates use the per-activity token when
+ * registered; without one, re-start at the burst threshold so a retest or locked-phone
+ * gap still lights the tile (ActivityKit rejects update on push_to_start).
+ */
+export function resolveLiveActivityEvent({
+  hasUpdateToken,
+  sessionEvent,
+  recentCount = null,
+}) {
+  if (sessionEvent === "start") return "start";
+  // Normal bursts hit the server first at count=3 with session "start". In-window + count 3
+  // only happens on a quick retest — always re-start; stale update tokens must not block it.
+  if (sessionEvent === "update" && recentCount === LIVE_ACTIVITY_BURST_THRESHOLD) {
+    return "start";
+  }
+  if (hasUpdateToken) return "update";
+  return "update";
+}
+
+/** Token rows to receive one Live Activity push for this event. */
+export function selectLiveActivityDeliveryTargets(tokens, clickId, event) {
+  const updateRow = tokens.find(
+    (row) => row.token_role === "update" && row.click_id === clickId,
+  );
+
+  if (event === "start") {
+    return tokens.filter((row) => row.token_role === "push_to_start");
+  }
+
+  // ActivityKit accepts update/end only on the per-activity push token — never push_to_start.
+  // When the device has not yet registered an update token (common right after push-to-start
+  // on a locked phone), skip the liveactivity push; the iOS client registers the token on wake.
+  if (updateRow) return [updateRow];
+  return [];
 }
