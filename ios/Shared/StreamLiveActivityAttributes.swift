@@ -18,7 +18,8 @@ struct StreamLiveActivityAttributes: ActivityAttributes {
         /// ADR-0029 §2.6: never true while the device is locked.
         var showThumbnail: Bool
         /// Up to four most-recent blob ids with JPEGs in App Group `live-activity-thumbs/`.
-        /// Newest first. Empty while locked (privacy) even though files may remain on disk.
+        /// **Sort contract:** index 0 = newest arrival (collage top-left / Island strip left).
+        /// Empty while locked (privacy) even though ids may remain in App Group JSON.
         var recentBlobIDs: [String]
     }
 }

@@ -19,13 +19,14 @@ final class StreamLiveActivityManager {
     }
 
     private var trackedByClick: [UUID: TrackedActivity] = [:]
-    /// Rolling newest-first blob ids per Click — survives lock/unlock; not sent to widget while locked.
+    /// Rolling newest-first blob ids per Click — mirrored to App Group JSON; not sent to widget while locked.
     private var recentBlobIDsByClick: [UUID: [String]] = [:]
     private var isDeviceLocked = false
     private var pushToStartObserver: Task<Void, Never>?
     private var activityUpdatesObserver: Task<Void, Never>?
 
     private init() {
+        recentBlobIDsByClick = LiveActivityRecentBlobCache.loadAllByClick()
         observeDeviceLock()
         startPushToStartTokenObserver()
         startActivityUpdatesObserver()
@@ -33,6 +34,12 @@ final class StreamLiveActivityManager {
             await resumeExistingActivities()
             await LiveActivityTokenRegistrar.shared.ensureRegisteredIfPossible()
         }
+    }
+
+    /// Persist poke blob id (newest-first) even when Live Activity update is deferred — e.g. locked
+    /// background fetch before burst threshold or before ActivityKit adopts push-to-start.
+    func recordStreamPokeMetadata(_ poke: StreamPokePayload) {
+        appendRecentBlob(poke.blobID.uuidString, for: poke.clickID)
     }
 
     func handleStreamPoke(_ poke: StreamPokePayload) async {
@@ -52,10 +59,12 @@ final class StreamLiveActivityManager {
         if !clickName.isEmpty {
             LiveActivityClickNameCache.remember(clickID: poke.clickID, name: clickName)
         }
+
+        // Record newest blob id even while locked (ids only) so unlock backfill + Island order survive suspension.
         let blobID = poke.blobID.uuidString
-        if await Self.storeThumbnailIfPossible(poke: poke) != nil {
-            appendRecentBlob(blobID, for: poke.clickID)
-        }
+        appendRecentBlob(blobID, for: poke.clickID)
+        _ = await Self.storeThumbnailIfPossible(poke: poke)
+
         let content = makeContentState(
             photoCount: poke.count,
             clickName: clickName,
@@ -87,6 +96,7 @@ final class StreamLiveActivityManager {
     func endActivity(clickID: UUID) async {
         guard let tracked = trackedByClick.removeValue(forKey: clickID) else { return }
         recentBlobIDsByClick.removeValue(forKey: clickID)
+        LiveActivityRecentBlobCache.remove(clickID: clickID)
         tracked.quietEndTask?.cancel()
         tracked.updateTokenTask?.cancel()
         let final = StreamLiveActivityAttributes.ContentState(
@@ -114,12 +124,28 @@ final class StreamLiveActivityManager {
             forName: UIApplication.protectedDataDidBecomeAvailableNotification,
             object: nil,
             queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    self?.isDeviceLocked = false
-                    await self?.resumeExistingActivities()
-                    await self?.backfillThumbnailsForUnlock()
+                Task(priority: .userInitiated) { @MainActor in
+                    await self?.handleProtectedDataBecameAvailable()
                 }
             }
+    }
+
+    private func handleProtectedDataBecameAvailable() async {
+        isDeviceLocked = false
+        var bgTask = UIBackgroundTaskIdentifier.invalid
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "LAUnlockBackfill") {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+                bgTask = .invalid
+            }
+        }
+        defer {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+            }
+        }
+        await resumeExistingActivities()
+        await backfillThumbnailsForUnlock(fastPathOnly: false)
     }
 
     private func makeContentState(
@@ -127,7 +153,7 @@ final class StreamLiveActivityManager {
         clickName: String,
         clickID: UUID
     ) -> StreamLiveActivityAttributes.ContentState {
-        let recentIDs = availableRecentBlobIDs(for: clickID)
+        let recentIDs = orderedRecentBlobIDs(for: clickID)
         let mayShowThumbs = !isDeviceLocked && !recentIDs.isEmpty
         return StreamLiveActivityAttributes.ContentState(
             photoCount: photoCount,
@@ -136,23 +162,29 @@ final class StreamLiveActivityManager {
             recentBlobIDs: mayShowThumbs ? recentIDs : [])
     }
 
-    private func availableRecentBlobIDs(for clickID: UUID) -> [String] {
-        let candidates = recentBlobIDsByClick[clickID] ?? []
-        let available = StreamLiveActivityThumbnailStore.availableBlobIDs(from: candidates)
-        if available != candidates {
-            recentBlobIDsByClick[clickID] = available
+    /// Newest-first ids for widget content state. Preserves order even when JPEGs are still loading
+    /// (placeholders render in collage / Island until files land).
+    private func orderedRecentBlobIDs(for clickID: UUID) -> [String] {
+        if recentBlobIDsByClick[clickID] == nil {
+            recentBlobIDsByClick[clickID] = LiveActivityRecentBlobCache.recentBlobIDs(for: clickID)
         }
-        return Array(available.prefix(StreamLiveActivityConstants.maxRecentThumbnails))
+        let list = recentBlobIDsByClick[clickID] ?? []
+        return Array(list.prefix(StreamLiveActivityConstants.maxRecentThumbnails))
+    }
+
+    /// Blob ids with JPEGs on disk — used to decide whether unlock backfill must fetch.
+    private func missingThumbnailBlobIDs(for clickID: UUID) -> [String] {
+        let candidates = orderedRecentBlobIDs(for: clickID)
+        let onDisk = Set(StreamLiveActivityThumbnailStore.availableBlobIDs(from: candidates))
+        return candidates.filter { !onDisk.contains($0) }
     }
 
     @discardableResult
     private func appendRecentBlob(_ blobID: String, for clickID: UUID) -> [String] {
-        var list = recentBlobIDsByClick[clickID] ?? []
-        list.removeAll { $0 == blobID }
-        list.insert(blobID, at: 0)
-        if list.count > StreamLiveActivityConstants.maxRecentThumbnails {
-            list = Array(list.prefix(StreamLiveActivityConstants.maxRecentThumbnails))
-        }
+        let list = LiveActivityRecentBlobCache.prepend(
+            blobID: blobID,
+            for: clickID,
+            maxCount: StreamLiveActivityConstants.maxRecentThumbnails)
         recentBlobIDsByClick[clickID] = list
         return list
     }
@@ -168,21 +200,46 @@ final class StreamLiveActivityManager {
         }
     }
 
-    private func backfillThumbnailsForUnlock() async {
-        for (clickID, tracked) in trackedByClick {
-            var recentIDs = availableRecentBlobIDs(for: clickID)
-            if recentIDs.isEmpty {
-                recentIDs = await Self.fetchAndStoreRecentThumbnails(for: clickID)
-                if !recentIDs.isEmpty {
-                    recentBlobIDsByClick[clickID] = recentIDs
+    private func applyUnlockedThumbnailState(
+        clickID: UUID,
+        tracked: inout TrackedActivity,
+        recentIDs: [String]
+    ) async {
+        guard !recentIDs.isEmpty else { return }
+        var state = tracked.activity.content.state
+        state.showThumbnail = true
+        state.recentBlobIDs = recentIDs
+        await tracked.activity.update(ActivityContent(state: state, staleDate: nil))
+        trackedByClick[clickID] = tracked
+    }
+
+    private func backfillThumbnailsForUnlock(fastPathOnly: Bool) async {
+        for (clickID, var tracked) in trackedByClick {
+            var recentIDs = orderedRecentBlobIDs(for: clickID)
+
+            // Fast path: push known ids to the widget immediately (placeholders OK) so collage / Island
+            // flip within ~1s of Face ID even when JPEG fetch continues in the background.
+            if !recentIDs.isEmpty {
+                await applyUnlockedThumbnailState(clickID: clickID, tracked: &tracked, recentIDs: recentIDs)
+            }
+
+            if fastPathOnly { continue }
+
+            let missing = missingThumbnailBlobIDs(for: clickID)
+            if !missing.isEmpty || recentIDs.isEmpty {
+                let fetched = await Self.fetchAndStoreRecentThumbnails(
+                    for: clickID,
+                    preferredBlobIDs: recentIDs)
+                if !fetched.isEmpty {
+                    recentBlobIDsByClick[clickID] = fetched
+                    LiveActivityRecentBlobCache.replace(
+                        blobIDs: fetched,
+                        for: clickID,
+                        maxCount: StreamLiveActivityConstants.maxRecentThumbnails)
+                    recentIDs = fetched
+                    await applyUnlockedThumbnailState(clickID: clickID, tracked: &tracked, recentIDs: recentIDs)
                 }
             }
-            guard !recentIDs.isEmpty else { continue }
-            var state = tracked.activity.content.state
-            state.showThumbnail = true
-            state.recentBlobIDs = recentIDs
-            await tracked.activity.update(ActivityContent(state: state, staleDate: nil))
-            trackedByClick[clickID] = tracked
         }
     }
 
@@ -217,6 +274,10 @@ final class StreamLiveActivityManager {
     private func adoptPushStartedActivity(_ activity: Activity<StreamLiveActivityAttributes>) async {
         guard let clickID = UUID(uuidString: activity.attributes.clickID) else { return }
 
+        if recentBlobIDsByClick[clickID] == nil {
+            recentBlobIDsByClick[clickID] = LiveActivityRecentBlobCache.recentBlobIDs(for: clickID)
+        }
+
         if var tracked = trackedByClick[clickID] {
             if tracked.updateTokenTask == nil {
                 tracked.updateTokenTask = observeUpdateToken(activity: activity, clickID: clickID)
@@ -231,7 +292,7 @@ final class StreamLiveActivityManager {
         scheduleQuietEnd(for: clickID)
         await backfillClickNameIfNeeded(for: clickID, activity: activity)
         if !isDeviceLocked {
-            await backfillThumbnailsForUnlock()
+            await backfillThumbnailsForUnlock(fastPathOnly: false)
         }
         Self.log.notice(
             "adopted push-started Live Activity for click \(clickID.uuidString, privacy: .public)")
@@ -333,8 +394,12 @@ final class StreamLiveActivityManager {
 
     /// Push-to-start on a locked phone suppresses Flavor A, so no local thumbs exist until unlock.
     /// List the inbound stream window, reuse the display cache when warm, and write collage JPEGs.
-    private static func fetchAndStoreRecentThumbnails(for clickID: UUID) async -> [String] {
-        guard Backend.crypto.isBootstrapped else { return [] }
+    /// Returns blob ids **newest-first** (matches `LiveActivityRecentBlobCache.newestFirstContract`).
+    private static func fetchAndStoreRecentThumbnails(
+        for clickID: UUID,
+        preferredBlobIDs: [String] = []
+    ) async -> [String] {
+        guard Backend.crypto.isBootstrapped else { return preferredBlobIDs }
 
         let client = SupabaseStreamRelayApiClient(
             clickWorld: [],
@@ -342,31 +407,51 @@ final class StreamLiveActivityManager {
             currentGroupKeyVersionID: { _ in nil },
             crypto: Backend.crypto)
         guard let page = try? await client.listStream(clickID: clickID, side: .inbound, cursor: nil) else {
-            return []
+            return preferredBlobIDs
         }
+
+        // listStream sorts uploadedAt descending (newest first). Merge with persisted poke order so a
+        // just-arrived blob stays at index 0 even if list_stream lags by one publish.
+        var orderedIDs: [String] = []
+        var seen = Set<String>()
+        for id in preferredBlobIDs {
+            guard seen.insert(id).inserted else { continue }
+            orderedIDs.append(id)
+        }
+        for entry in page.entries {
+            let id = entry.id.uuidString
+            guard seen.insert(id).inserted else { continue }
+            orderedIDs.append(id)
+            if orderedIDs.count >= StreamLiveActivityConstants.maxRecentThumbnails { break }
+        }
+        orderedIDs = Array(orderedIDs.prefix(StreamLiveActivityConstants.maxRecentThumbnails))
 
         let displayCache = StreamDisplayCacheStore.openDefault()
         var stored: [String] = []
         let thumbMaxPixel = 512
 
-        for entry in page.entries.prefix(StreamLiveActivityConstants.maxRecentThumbnails) {
-            let blobID = entry.id.uuidString
+        for blobID in orderedIDs {
             if StreamLiveActivityThumbnailStore.availableBlobIDs(from: [blobID]).contains(blobID) {
                 stored.append(blobID)
                 continue
             }
 
+            guard let blobUUID = UUID(uuidString: blobID) else { continue }
+            let entry = page.entries.first { $0.id == blobUUID }
+
             var jpeg: Data?
-            if let displayCache,
-               let cached = try? displayCache.read(entry.id, now: Date(), liveVersion: entry.version) {
+            if let entry,
+               let displayCache,
+               let cached = try? displayCache.read(blobUUID, now: Date(), liveVersion: entry.version) {
                 jpeg = cached
-            } else if let ref = try? await client.fetchStreamBlobCiphertext(blobID: entry.id),
+            } else if let ref = try? await client.fetchStreamBlobCiphertext(blobID: blobUUID),
                       let decrypted = ref.decryptedJPEG {
                 jpeg = decrypted
             }
 
             guard var jpeg,
                   let url = StreamLiveActivityThumbnailStore.thumbnailURL(blobID: blobID) else {
+                stored.append(blobID)
                 continue
             }
 
@@ -389,6 +474,7 @@ final class StreamLiveActivityManager {
                 stored.append(blobID)
             } catch {
                 log.notice("unlock thumb write failed: \(error.localizedDescription, privacy: .public)")
+                stored.append(blobID)
             }
         }
 

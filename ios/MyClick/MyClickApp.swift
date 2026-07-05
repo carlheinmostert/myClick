@@ -41,6 +41,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         let userInfo = notification.request.content.userInfo
         if let poke = StreamPokePayload(userInfo: userInfo) {
             StreamPokePrefetcher.schedulePrefetch(userInfo: userInfo)
+            StreamLiveActivityManager.shared.recordStreamPokeMetadata(poke)
             await StreamLiveActivityManager.shared.handleStreamPoke(poke)
             await MainActor.run {
                 NotificationCenter.default.post(name: .streamPokeReceived, object: poke)
@@ -58,6 +59,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         Task {
             let result = await StreamPokePrefetcher.handleRemoteNotification(userInfo: userInfo)
             if let poke = StreamPokePayload(userInfo: userInfo) {
+                StreamLiveActivityManager.shared.recordStreamPokeMetadata(poke)
                 await StreamLiveActivityManager.shared.handleStreamPoke(poke)
             }
             completionHandler(result)

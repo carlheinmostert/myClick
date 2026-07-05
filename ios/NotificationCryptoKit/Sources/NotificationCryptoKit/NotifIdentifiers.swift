@@ -22,6 +22,9 @@ public enum NotifIdentifiers {
     /// read by the widget extension when bundle PNG decode fails on device.
     public static let liveActivityBrandIconFileName = "live-activity-brand-icon.png"
 
+    /// Rolling newest-first blob ids per Click for Live Activity collage / Island (ids only, no JPEGs).
+    public static let liveActivityRecentBlobIDsFileName = "live-activity-recent-blob-ids.json"
+
     /// App Group manifest of blob ids the main app is prefetching into StreamDisplayCacheStore (dedupes
     /// concurrent foreground + background prefetch tasks; the NSE does not write here).
     public static let streamPokePrefetchManifestFileName = "stream-poke-prefetch-inflight.json"

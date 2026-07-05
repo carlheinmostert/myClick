@@ -1,8 +1,8 @@
 # Device test script — ADR-0029 Flavor C Live Activity (foundation slice)
 
 **Branch:** `feat/app-notifications-foundation` (merged to `integ/light-table-wave-july`)  
-**Build:** **1287** — Live Activity polish retest (app icon, banner suppression, unlock collage) @ 2026-07-05  
-**Prior build:** **1283** — device feedback: gray icon, redundant Flavor A during burst, no unlock collage  
+**Build:** **1288+** — Live Activity unlock speed + newest-first collage/Island polish @ 2026-07-05  
+**Prior build:** **1287** — Live Activity polish retest (app icon, banner suppression, unlock collage) @ 2026-07-05  
 **Requires:** physical device (Live Activity Lock Screen / Dynamic Island; simulator partial only)
 
 ## Prerequisites
@@ -21,19 +21,21 @@
 
 3. **Count ticks up** — Publish a 4th photo within the live window; tile count increments without opening the app.
 
-4. **Unlock reveals collage** — With phone **locked** during push-to-start burst, unlock after tile appears; within a few seconds tile must switch to **2×2 collage** of last four obscured thumbs (fetched via list_stream on unlock) with name/count overlay and "Live" badge. Lock again; collage must disappear (name + count + app icon only).
+4. **Unlock reveals collage (~1s)** — With phone **locked** during push-to-start burst, unlock after tile appears (Face ID); within **~1 second** tile must switch to **2×2 collage** (newest top-left) of last four obscured thumbs with name/count overlay and "Live" badge. Background myClick during burst must still collage on unlock (not only when foreground). Lock again; collage must disappear (name + count + app icon only).
 
-5. **Dynamic Island expanded strip** — On iPhone with Dynamic Island, long-press the compact pill; expanded view shows Click name, count, and horizontal strip of up to four obscured thumbs.
+5. **Newest-first collage + Island** — With tile already unlocked showing three thumbs, publish a **4th photo** while recipient app is open or backgrounded (not killed). Newest photo must appear **first** (collage top-left; Dynamic Island expanded strip **leftmost**). Count increments without opening Stream.
 
-6. **Tap opens Stream** — Tap the tile; app opens to that Click's Stream deep link.
+6. **Dynamic Island expanded strip** — On iPhone with Dynamic Island, long-press the compact pill; expanded view shows Click name, count, and horizontal strip of up to four obscured thumbs (**left = newest**).
 
-7. **One tile per Click** — Two photographers publish to the same Click; still **one** tile, merged count.
+7. **Tap opens Stream** — Tap the tile; app opens to that Click's Stream deep link.
 
-8. **Quiet gap end** — Stop publishing for **15+ minutes**; tile winds down / ends (client-side timer in foundation slice).
+8. **One tile per Click** — Two photographers publish to the same Click; still **one** tile, merged count.
 
-9. **Remote update path (optional)** — Kill app on recipient; publish 3+ photos; push-to-start should light tile if server holds push-to-start token (may need device-only verify).
+9. **Quiet gap end** — Stop publishing for **15+ minutes**; tile winds down / ends (client-side timer in foundation slice).
 
-10. **No redundant Flavor A during burst (1284+)** — Lock recipient phone; publish 3+ photos within 5 minutes. Expect **one Live Activity tile only** — **no** grouped "New photos" NSE alerts below it (including no stale count=2 alert alongside count=3 tile). Publishes 1–2 **outside** an active burst window should still show individual Flavor A alerts.
+10. **Remote update path (optional)** — Kill app on recipient; publish 3+ photos; push-to-start should light tile if server holds push-to-start token (may need device-only verify).
+
+11. **No redundant Flavor A during burst (1284+)** — Lock recipient phone; publish 3+ photos within 5 minutes. Expect **one Live Activity tile only** — **no** grouped "New photos" NSE alerts below it (including no stale count=2 alert alongside count=3 tile). Publishes 1–2 **outside** an active burst window should still show individual Flavor A alerts.
 
 ## Known gaps (foundation — not Fail)
 
