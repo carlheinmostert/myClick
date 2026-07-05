@@ -204,6 +204,9 @@ targets:
       - path: StreamLiveActivityExtension
       - path: Shared
         name: SharedLiveActivity
+    resources:
+      - path: StreamLiveActivityExtension/Resources
+        optional: true
     preBuildScripts:
       - name: Stamp build number from git commit count
         basedOnDependencyAnalysis: false
@@ -243,6 +246,7 @@ targets:
       configs:
         Debug:
           PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.dev.StreamLiveActivity
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER"
         Release:
           PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.StreamLiveActivity
     dependencies:

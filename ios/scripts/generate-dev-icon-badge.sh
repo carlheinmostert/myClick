@@ -26,6 +26,9 @@ SWIFT="$SCRIPT_DIR/overlay-dev-icon-badge.swift"
 BASE_ICON="$IOS_DIR/MyClick/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
 APP_ICON_OUT="$IOS_DIR/MyClick/Assets.xcassets/AppIcon-Dev.appiconset/icon-1024.png"
 BRAND_ICON_OUT="$IOS_DIR/StreamLiveActivityExtension/Assets.xcassets/BrandIcon-Dev.imageset/brand-icon-dev-1024.png"
+BRAND_ICON_LA_OUT="$IOS_DIR/StreamLiveActivityExtension/Resources/BrandIcon-Dev-120.png"
+BRAND_ICON_PROD_LA_OUT="$IOS_DIR/StreamLiveActivityExtension/Resources/BrandIcon-120.png"
+PROD_ICON="$IOS_DIR/StreamLiveActivityExtension/Assets.xcassets/BrandIcon.imageset/brand-icon-1024.png"
 
 # Release / TestFlight uses the production AppIcon — no dev badge work.
 case "${CONFIGURATION:-Debug}" in
@@ -59,12 +62,18 @@ case "$BUILD_NUMBER" in
         ;;
 esac
 
-if [ -f "$STAMP_FILE" ] && [ "$(cat "$STAMP_FILE")" = "$BUILD_NUMBER" ]; then
+if [ -f "$STAMP_FILE" ] && [ "$(cat "$STAMP_FILE")" = "$BUILD_NUMBER" ] \
+    && [ -f "$BRAND_ICON_LA_OUT" ] && [ -f "$BRAND_ICON_PROD_LA_OUT" ]; then
     echo "generate-dev-icon-badge: unchanged (build $BUILD_NUMBER)"
     exit 0
 fi
 
 mkdir -p "$(dirname "$STAMP_FILE")"
-xcrun --sdk macosx swift "$SWIFT" "$BASE_ICON" "$BUILD_NUMBER" "$APP_ICON_OUT" "$BRAND_ICON_OUT"
+xcrun --sdk macosx swift "$SWIFT" "$BASE_ICON" "$BUILD_NUMBER" "$APP_ICON_OUT" "$BRAND_ICON_OUT" "$BRAND_ICON_LA_OUT"
+
+# Production LA icon — resize committed master once per build (no badge).
+mkdir -p "$(dirname "$BRAND_ICON_PROD_LA_OUT")"
+sips -z 120 120 "$PROD_ICON" --out "$BRAND_ICON_PROD_LA_OUT" >/dev/null
+
 printf '%s\n' "$BUILD_NUMBER" > "$STAMP_FILE"
 echo "generate-dev-icon-badge: stamped build $BUILD_NUMBER"
