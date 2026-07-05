@@ -299,17 +299,24 @@ nav.toc a:hover { text-decoration: underline; }
     gap: 12px;
     margin-top: auto;
 }
-.la-icon-generic {
+.la-app-icon {
     width: 40px;
     height: 40px;
     border-radius: 10px;
-    background: var(--accent-muted);
-    display: flex;
-    align-items: center;
-    justify-content: center;
+    object-fit: cover;
     flex-shrink: 0;
+    box-shadow: 0 0 0 1px rgba(255,255,255,0.08) inset;
 }
-.la-icon-generic svg { width: 22px; height: 22px; }
+.la-app-icon-sm {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+}
+.la-app-icon-mini {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+}
 .la-text-block { flex: 1; min-width: 0; }
 .la-click-name {
     font-size: 15px;
@@ -461,12 +468,9 @@ nav.toc a:hover { text-decoration: underline; }
     width: 18px;
     height: 18px;
     border-radius: 4px;
-    background: var(--accent-muted);
-    display: flex;
-    align-items: center;
-    justify-content: center;
+    object-fit: cover;
+    box-shadow: 0 0 0 1px rgba(255,255,255,0.08) inset;
 }
-.island-compact-content .mini-icon svg { width: 11px; height: 11px; }
 .island-compact-content .mini-count {
     font-size: 13px;
     font-weight: 600;
@@ -494,12 +498,6 @@ nav.toc a:hover { text-decoration: underline; }
     gap: 10px;
     margin-bottom: 10px;
 }
-.island-expanded-header .la-icon-generic {
-    width: 32px;
-    height: 32px;
-    border-radius: 8px;
-}
-.island-expanded-header .la-icon-generic svg { width: 18px; height: 18px; }
 .island-expanded-header .la-text-block .la-click-name { font-size: 14px; }
 .island-expanded-header .la-text-block .la-count { font-size: 12px; }
 .island-strip {
@@ -556,7 +554,7 @@ footer.page-footer {
     <div class="meta-row">
         <span><span class="meta-dot"></span> Flavor C</span>
         <span>2026-07-05</span>
-        <span>Status: implemented (build 1264)</span>
+        <span>Status: implemented (build 1266+)</span>
         <span>Accent: soft blue placeholder</span>
     </div>
 </header>
@@ -582,7 +580,7 @@ footer.page-footer {
                 <ul>
                     <li>Click name (e.g. "Greenfield 3B")</li>
                     <li>Count only (e.g. "7 new photos")</li>
-                    <li>Optional local generic photo icon — no server art</li>
+                    <li><strong>myClick app icon</strong> — bundled asset (dev icon in dev builds), never fetched from server</li>
                 </ul>
             </div>
             <div class="legend-item">
@@ -626,13 +624,7 @@ footer.page-footer {
                             <div class="time-large">9:41</div>
                         </div>
                         <div class="la-tile-locked">
-                            <div class="la-icon-generic" aria-hidden="true">
-                                <svg viewBox="0 0 24 24" fill="none" stroke="#64d2ff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                                    <rect x="3" y="3" width="18" height="18" rx="3"/>
-                                    <circle cx="8.5" cy="8.5" r="2"/>
-                                    <path d="M21 15l-5-5L5 21"/>
-                                </svg>
-                            </div>
+                            <img class="la-app-icon" src="assets/myclick-dev-app-icon.png" alt="myClick app icon" />
                             <div class="la-text-block">
                                 <div class="la-click-name">Greenfield 3B</div>
                                 <div class="la-count">7 new photos</div>
@@ -643,7 +635,7 @@ footer.page-footer {
                 </div>
             </div>
         </div>
-        <div class="callout"><strong>Rule:</strong> Count from server push. Generic icon is bundled asset — never fetched from server.</div>
+        <div class="callout"><strong>Rule:</strong> Count from server push. App icon is a bundled extension asset — never fetched from server.</div>
     </section>
 
     <!-- Panel 2: Lock Screen unlocked -->
@@ -697,20 +689,14 @@ footer.page-footer {
         <div class="panel-header">
             <div class="panel-id">Panel 3</div>
             <h2>Dynamic Island — compact</h2>
-            <p>Minimal pill: generic icon + count.</p>
+            <p>Minimal pill: app icon + count.</p>
         </div>
         <div class="phone-frame island-phone">
             <div class="phone-bezel">
                 <div class="phone-screen">
                     <div class="island-stage">
                         <div class="island-compact-content">
-                            <div class="mini-icon" aria-hidden="true">
-                                <svg viewBox="0 0 24 24" fill="none" stroke="#64d2ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                    <rect x="3" y="3" width="18" height="18" rx="3"/>
-                                    <circle cx="8.5" cy="8.5" r="2"/>
-                                    <path d="M21 15l-5-5L5 21"/>
-                                </svg>
-                            </div>
+                            <img class="mini-icon" src="assets/myclick-dev-app-icon.png" alt="myClick app icon" />
                             <span class="mini-count">7</span>
                         </div>
                     </div>
@@ -733,13 +719,7 @@ footer.page-footer {
                     <div class="island-stage">
                         <div class="island-expanded">
                             <div class="island-expanded-header">
-                                <div class="la-icon-generic" aria-hidden="true">
-                                    <svg viewBox="0 0 24 24" fill="none" stroke="#64d2ff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                                        <rect x="3" y="3" width="18" height="18" rx="3"/>
-                                        <circle cx="8.5" cy="8.5" r="2"/>
-                                        <path d="M21 15l-5-5L5 21"/>
-                                    </svg>
-                                </div>
+                                <img class="la-app-icon la-app-icon-sm" src="assets/myclick-dev-app-icon.png" alt="myClick app icon" />
                                 <div class="la-text-block">
                                     <div class="la-click-name">Greenfield 3B</div>
                                     <div class="la-count">7 new photos</div>
@@ -762,7 +742,7 @@ footer.page-footer {
 </main>
 
 <footer class="page-footer">
-    myClick — Live Activity Flavor C spec mockup. Implemented in build 1264 (feat/app-notifications-foundation). Placeholder accent (#64d2ff) pending brand sprint.
+    myClick — Live Activity Flavor C spec mockup. Locked tile: Click name + count + app icon (not SF Symbol). Placeholder accent (#64d2ff) pending brand sprint.
 </footer>
 
 </body>

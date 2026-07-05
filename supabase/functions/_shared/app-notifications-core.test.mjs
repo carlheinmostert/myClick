@@ -15,9 +15,11 @@ import {
   isRequestOutcomeKind,
   LIVE_ACTIVITY_BURST_THRESHOLD,
   LIVE_ACTIVITY_QUIET_GAP_SECONDS,
+  planLiveActivityPush,
   resolveLiveActivityEvent,
   selectLiveActivityDeliveryTargets,
   shouldSendLiveActivityUpdate,
+  shouldSuppressStreamPokeForLiveActivity,
 } from "./app-notifications-core.mjs";
 
 const delivery = {
@@ -325,4 +327,63 @@ test("selectLiveActivityDeliveryTargets skips update when no per-activity token"
 
 test("LIVE_ACTIVITY_QUIET_GAP_SECONDS matches iOS client default", () => {
   assert.equal(LIVE_ACTIVITY_QUIET_GAP_SECONDS, 15 * 60);
+});
+
+test("shouldSuppressStreamPokeForLiveActivity skips Flavor A when Live Activity will fire", () => {
+  const pushToStartTarget = [
+    {
+      token_hex: "aa",
+      environment: "sandbox",
+      bundle_id: "camera.myclick.ios.dev",
+      token_role: "push_to_start",
+      click_id: null,
+      activity_id: null,
+    },
+  ];
+
+  assert.equal(shouldSuppressStreamPokeForLiveActivity(2, pushToStartTarget), false);
+  assert.equal(shouldSuppressStreamPokeForLiveActivity(3, []), false);
+  assert.equal(shouldSuppressStreamPokeForLiveActivity(3, pushToStartTarget), true);
+  assert.equal(shouldSuppressStreamPokeForLiveActivity(4, pushToStartTarget), true);
+});
+
+test("planLiveActivityPush combines session routing with token targets", () => {
+  const tokens = [
+    {
+      token_hex: "aa",
+      environment: "sandbox",
+      bundle_id: "camera.myclick.ios.dev",
+      token_role: "push_to_start",
+      click_id: null,
+      activity_id: null,
+    },
+    {
+      token_hex: "bb",
+      environment: "sandbox",
+      bundle_id: "camera.myclick.ios.dev",
+      token_role: "update",
+      click_id: streamDelivery.click_id,
+      activity_id: "act-1",
+    },
+  ];
+
+  const startPlan = planLiveActivityPush({
+    tokens,
+    clickId: streamDelivery.click_id,
+    sessionEvent: "start",
+    recentCount: 3,
+  });
+  assert.equal(startPlan.event, "start");
+  assert.equal(startPlan.targets.length, 1);
+  assert.equal(startPlan.targets[0].token_role, "push_to_start");
+
+  const updatePlan = planLiveActivityPush({
+    tokens,
+    clickId: streamDelivery.click_id,
+    sessionEvent: "update",
+    recentCount: 4,
+  });
+  assert.equal(updatePlan.event, "update");
+  assert.equal(updatePlan.targets.length, 1);
+  assert.equal(updatePlan.targets[0].token_role, "update");
 });
