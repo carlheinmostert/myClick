@@ -210,17 +210,40 @@ test("shouldSendLiveActivityUpdate respects burst threshold", () => {
   assert.equal(shouldSendLiveActivityUpdate(3), true);
 });
 
-test("resolveLiveActivityEvent prefers update token over session start", () => {
+test("resolveLiveActivityEvent uses session start even with stale update token", () => {
   assert.equal(
     resolveLiveActivityEvent({ hasUpdateToken: true, sessionEvent: "start" }),
-    "update",
+    "start",
   );
   assert.equal(
     resolveLiveActivityEvent({ hasUpdateToken: false, sessionEvent: "start" }),
     "start",
   );
   assert.equal(
+    resolveLiveActivityEvent({ hasUpdateToken: true, sessionEvent: "update" }),
+    "update",
+  );
+  assert.equal(
     resolveLiveActivityEvent({ hasUpdateToken: false, sessionEvent: "update" }),
+    "update",
+  );
+});
+
+test("resolveLiveActivityEvent re-starts at burst threshold without update token", () => {
+  assert.equal(
+    resolveLiveActivityEvent({
+      hasUpdateToken: false,
+      sessionEvent: "update",
+      recentCount: LIVE_ACTIVITY_BURST_THRESHOLD,
+    }),
+    "start",
+  );
+  assert.equal(
+    resolveLiveActivityEvent({
+      hasUpdateToken: false,
+      sessionEvent: "update",
+      recentCount: LIVE_ACTIVITY_BURST_THRESHOLD + 1,
+    }),
     "update",
   );
 });

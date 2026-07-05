@@ -192,12 +192,20 @@ export function shouldSendLiveActivityUpdate(recentCount) {
 
 /**
  * Pick start vs update for the next Live Activity APNs push.
- * When the device registered an update token, always update. Otherwise follow the
- * server burst-window event (start on first poke in window, update within gap).
+ * Session "start" always uses push-to-start (new burst window — stale update tokens
+ * must not block a fresh tile). In-window updates use the per-activity token when
+ * registered; without one, re-start at the burst threshold so a retest or locked-phone
+ * gap still lights the tile (ActivityKit rejects update on push_to_start).
  */
-export function resolveLiveActivityEvent({ hasUpdateToken, sessionEvent }) {
+export function resolveLiveActivityEvent({
+  hasUpdateToken,
+  sessionEvent,
+  recentCount = null,
+}) {
+  if (sessionEvent === "start") return "start";
   if (hasUpdateToken) return "update";
-  return sessionEvent === "update" ? "update" : "start";
+  if (recentCount === LIVE_ACTIVITY_BURST_THRESHOLD) return "start";
+  return "update";
 }
 
 /** Token rows to receive one Live Activity push for this event. */

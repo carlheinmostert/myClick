@@ -150,6 +150,7 @@ async function sendLiveActivityUpdatesForDelivery(
   const event = resolveLiveActivityEvent({
     hasUpdateToken,
     sessionEvent: sessionEvent as string,
+    recentCount: delivery.recent_count,
   });
   const targets = selectLiveActivityDeliveryTargets(tokens, delivery.click_id, event);
   if (targets.length === 0) {
