@@ -80,6 +80,7 @@ struct SettingsView: View {
     @State private var breakdownLines: [(name: String, mb: Double)] = []
     /// false = showing the at-peak breakdown (matches the peak number); true = showing a live walk of now.
     @State private var breakdownIsLive = false
+    @State private var nseWarmResult: String?
     #endif
     #endif
 
@@ -220,6 +221,21 @@ struct SettingsView: View {
                 }
                 .font(.footnote)
                 devCaption("Peak memory is the highest process footprint seen this session — the metric the system uses to decide a memory kill — and it survives a kill, so the value is still there after a crash. Reset clears it to the current footprint.")
+
+                // NSE key-cache warm (live notifications) — manual trigger for device verify when push
+                // enrichment shows `exists=false` in NSE logs. Syncs hub wraps, unwraps held group keys,
+                // writes notif-key-cache.json + warm.ok probe into the App Group.
+                Button("Warm NSE cache now") {
+                    Task {
+                        nseWarmResult = await NotifKeyCacheRefresher.warmNowForSettings()
+                    }
+                }
+                if let nseWarmResult {
+                    Text(nseWarmResult)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                devCaption("Fetches held group keys for every streaming Click and writes the wrapped-key cache the Notification Service Extension reads. Check Settings after tapping — entries should be >0 and warm.ok=true.")
 
                 // VM-category breakdown (wave-membreakdown — the leak-locator). Splits the resident footprint
                 // by the kernel's VM user-tag (the same breakdown Instruments' VM Tracker shows) so the leak's

@@ -237,6 +237,12 @@ struct StreamView: View {
                     )
                 }
             }
+#if DEBUG
+            .overlay(alignment: .top) {
+                NotifCacheWarmBanner()
+                    .padding(.top, 6)
+            }
+#endif
             .animation(.easeInOut(duration: 0.2), value: model.status)
             // CONTINUOUS ZOOM (Item 6) — the pinch drives the continuous scale the WHOLE gesture, not just at
             // discrete >1.25/<0.8 thresholds. `MagnificationGesture.value` is cumulative from the gesture's

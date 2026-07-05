@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 
 public struct NotifCacheEntry: Codable, Equatable, Sendable {
     public let clickID: UUID
@@ -26,6 +27,10 @@ public struct NotifCacheFile: Codable, Equatable, Sendable {
 }
 
 public enum NotifCache {
+    private static let log = Logger(subsystem: "camera.myclick", category: "notif-cache-file")
+
+    public static let probeFileName = "warm.ok"
+
     public struct ReadDiagnostics: Sendable {
         public let file: NotifCacheFile
         /// Non-nil when the cache file exists but could not be read/decoded (e.g. stale file protection).
@@ -37,10 +42,36 @@ public enum NotifCache {
         }
     }
 
+    public static func appGroupContainerURL() -> URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: NotifIdentifiers.appGroup)
+    }
+
     public static func fileURL() -> URL? {
-        FileManager.default
-            .containerURL(forSecurityApplicationGroupIdentifier: NotifIdentifiers.appGroup)?
-            .appendingPathComponent(NotifIdentifiers.cacheFileName)
+        appGroupContainerURL()?.appendingPathComponent(NotifIdentifiers.cacheFileName)
+    }
+
+    public static func probeFileURL() -> URL? {
+        appGroupContainerURL()?.appendingPathComponent(probeFileName)
+    }
+
+    /// Writes a tiny probe file so Stream entry can verify the App Group is writable from the app process.
+    @discardableResult
+    public static func writeProbeFile() -> Bool {
+        guard let url = probeFileURL() else {
+            log.error("writeProbeFile: app group container unavailable")
+            return false
+        }
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        guard let data = stamp.data(using: .utf8) else { return false }
+        do {
+            let directory = url.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            return true
+        } catch {
+            log.error("writeProbeFile failed: \(String(describing: error), privacy: .public)")
+            return false
+        }
     }
 
     /// Short stable fingerprint of the cache path for cross-process DEBUG (app vs NSE).
@@ -122,6 +153,7 @@ public enum NotifCache {
             excludeFromBackup(url)
             return true
         } catch {
+            log.error("replaceAll write failed path=\(pathFingerprint(), privacy: .public): \(String(describing: error), privacy: .public)")
             return false
         }
     }
