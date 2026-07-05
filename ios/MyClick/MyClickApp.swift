@@ -35,8 +35,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         let userInfo = notification.request.content.userInfo
-        if StreamPokePayload(userInfo: userInfo) != nil {
+        if let poke = StreamPokePayload(userInfo: userInfo) {
             StreamPokePrefetcher.schedulePrefetch(userInfo: userInfo)
+            await MainActor.run {
+                NotificationCenter.default.post(name: .streamPokeReceived, object: poke)
+            }
         }
         if ApprovalDeepLink.parse(userInfo: userInfo) != nil || StreamDeepLink.parse(userInfo: userInfo) != nil {
             return [.banner, .list, .sound]

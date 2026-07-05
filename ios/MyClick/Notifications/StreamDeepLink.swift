@@ -48,6 +48,8 @@ struct StreamDeepLink: Identifiable, Equatable {
 
 extension Notification.Name {
     static let streamDeepLinkReceived = Notification.Name("StreamDeepLinkReceived")
+    /// Flavor B (ADR-0029): a Stream poke arrived while the app is foreground — the open Stream reloads.
+    static let streamPokeReceived = Notification.Name("StreamPokeReceived")
 }
 
 private extension Array where Element == URLQueryItem {
