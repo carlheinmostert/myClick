@@ -25,6 +25,9 @@ final class NotifKeyCacheRefresher {
     }
 
     func refresh() async {
+        NotificationKey.ensureAccessibleAfterFirstUnlock()
+        _ = NotifCache.reapplyProtectionIfPresent()
+
         let notifPublicKey: P256.KeyAgreement.PublicKey
         do {
             notifPublicKey = try NotificationKey.loadOrCreatePublicKey()

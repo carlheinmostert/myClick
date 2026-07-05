@@ -26,7 +26,7 @@ final class NotificationService: UNNotificationServiceExtension {
 
         guard let poke = Poke(userInfo: content.userInfo) else {
             Self.log.notice("didReceive: poke parse failed — delivering generic")
-            deliverGeneric(content, count: Self.countHint(content.userInfo))
+            deliverGeneric(content, count: Self.countHint(content.userInfo), debugReason: "poke parse failed")
             return
         }
 
@@ -43,27 +43,31 @@ final class NotificationService: UNNotificationServiceExtension {
     }
 
     private func enrichAndDeliver(_ content: UNMutableNotificationContent, poke: Poke) async {
-        guard let entry = NotifCache.entry(clickID: poke.clickID, groupKeyVersionID: poke.gkvID) else {
-            let cachedGKV = NotifCache.read().entries
+        let cacheRead = NotifCache.readWithDiagnostics()
+        guard let entry = cacheRead.file.entries.first(where: {
+            $0.clickID == poke.clickID && $0.groupKeyVersionID == poke.gkvID
+        }) else {
+            let cachedGKV = cacheRead.file.entries
                 .filter { $0.clickID == poke.clickID }
                 .map(\.groupKeyVersionID.uuidString)
                 .joined(separator: ",")
+            let reason = cacheRead.readError ?? "no cache entry for click/gkv"
             Self.log.notice(
-                "enrich: no cache entry for click \(poke.clickID, privacy: .public) gkv \(poke.gkvID, privacy: .public) — cached gkv(s): \(cachedGKV.isEmpty ? "none" : cachedGKV, privacy: .public); delivering generic"
+                "enrich: \(reason, privacy: .public) click \(poke.clickID, privacy: .public) gkv \(poke.gkvID, privacy: .public) — cached gkv(s): \(cachedGKV.isEmpty ? "none" : cachedGKV, privacy: .public); delivering generic"
             )
-            deliverGeneric(content, count: poke.count)
+            deliverGeneric(content, count: poke.count, debugReason: reason)
             return
         }
 
         guard let notifPriv = NotificationKey.privateKeyIfPresent() else {
             Self.log.notice("enrich: notification private key missing in keychain — delivering generic")
-            deliverGeneric(content, count: poke.count)
+            deliverGeneric(content, count: poke.count, debugReason: "notification key missing")
             return
         }
         guard let wrappedGroupKey = Data(base64Encoded: entry.wrappedGroupKeyB64, options: .ignoreUnknownCharacters),
               let groupKey = try? KeyWrap.unwrap(wrappedGroupKey, with: notifPriv) else {
             Self.log.notice("enrich: group-key unwrap failed — delivering generic")
-            deliverGeneric(content, count: poke.count)
+            deliverGeneric(content, count: poke.count, debugReason: "group-key unwrap failed")
             return
         }
 
@@ -102,8 +106,13 @@ final class NotificationService: UNNotificationServiceExtension {
         }
     }
 
-    private func deliverGeneric(_ content: UNMutableNotificationContent, count: Int) {
+    private func deliverGeneric(_ content: UNMutableNotificationContent, count: Int, debugReason: String? = nil) {
         setText(content, count: count, clickName: nil)
+        #if DEBUG
+        if let debugReason {
+            content.body = "\(content.body) [\(debugReason)]"
+        }
+        #endif
         content.attachments = []
         finish(content)
     }
@@ -154,9 +163,12 @@ final class NotificationService: UNNotificationServiceExtension {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let fileURL = dir.appendingPathComponent("\(blobID.uuidString).jpg")
         do {
-            try thumbData.write(to: fileURL, options: [.atomic, .completeFileProtection])
+            // Until-first-unlock: lock-screen/banner must read the attachment while the device is locked
+            // (after first unlock of the day). Complete protection hides the thumbnail from the NSE path.
+            try thumbData.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             return try UNNotificationAttachment(identifier: blobID.uuidString, url: fileURL, options: nil)
         } catch {
+            log.notice("makeThumbnailAttachment: write/attach failed — \(String(describing: error), privacy: .public)")
             return nil
         }
     }

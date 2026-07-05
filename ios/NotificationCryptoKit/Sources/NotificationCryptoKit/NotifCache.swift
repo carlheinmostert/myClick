@@ -25,6 +25,17 @@ public struct NotifCacheFile: Codable, Equatable, Sendable {
 }
 
 public enum NotifCache {
+    public struct ReadDiagnostics: Sendable {
+        public let file: NotifCacheFile
+        /// Non-nil when the cache file exists but could not be read/decoded (e.g. stale file protection).
+        public let readError: String?
+
+        public init(file: NotifCacheFile, readError: String? = nil) {
+            self.file = file
+            self.readError = readError
+        }
+    }
+
     public static func fileURL() -> URL? {
         FileManager.default
             .containerURL(forSecurityApplicationGroupIdentifier: NotifIdentifiers.appGroup)?
@@ -32,14 +43,38 @@ public enum NotifCache {
     }
 
     public static func read() -> NotifCacheFile {
-        guard let url = fileURL(), let data = try? Data(contentsOf: url) else {
-            return NotifCacheFile()
+        readWithDiagnostics().file
+    }
+
+    public static func readWithDiagnostics() -> ReadDiagnostics {
+        guard let url = fileURL() else {
+            return ReadDiagnostics(file: NotifCacheFile(), readError: "app group container unavailable")
         }
-        return (try? JSONDecoder().decode(NotifCacheFile.self, from: data)) ?? NotifCacheFile()
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            return ReadDiagnostics(file: NotifCacheFile())
+        }
+        do {
+            let data = try Data(contentsOf: url)
+            let file = try JSONDecoder().decode(NotifCacheFile.self, from: data)
+            return ReadDiagnostics(file: file)
+        } catch {
+            return ReadDiagnostics(file: NotifCacheFile(), readError: "cache read failed: \(error)")
+        }
     }
 
     public static func entry(clickID: UUID, groupKeyVersionID: UUID) -> NotifCacheEntry? {
         read().entries.first { $0.clickID == clickID && $0.groupKeyVersionID == groupKeyVersionID }
+    }
+
+    /// Re-write an on-disk cache that still carries Complete protection from an older build.
+    @discardableResult
+    public static func reapplyProtectionIfPresent() -> Bool {
+        guard let url = fileURL(), FileManager.default.fileExists(atPath: url.path) else { return true }
+        guard let data = try? Data(contentsOf: url),
+              let file = try? JSONDecoder().decode(NotifCacheFile.self, from: data) else {
+            return false
+        }
+        return replaceAll(with: file.entries)
     }
 
     @discardableResult

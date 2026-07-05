@@ -28,10 +28,34 @@ public enum NotificationKey {
     }
 
     public static func loadOrCreate() throws -> P256.KeyAgreement.PrivateKey {
-        if let existing = try read() { return existing }
+        if let existing = try read() {
+            try ensureAccessibleAfterFirstUnlock(existing)
+            return existing
+        }
         let key = P256.KeyAgreement.PrivateKey()
         try persist(key)
         return key
+    }
+
+    /// Re-persist an existing key with after-first-unlock accessibility (older builds may have used WhenUnlocked).
+    public static func ensureAccessibleAfterFirstUnlock() {
+        guard let key = try? read() else { return }
+        try? ensureAccessibleAfterFirstUnlock(key)
+    }
+
+    private static func ensureAccessibleAfterFirstUnlock(_ key: P256.KeyAgreement.PrivateKey) throws {
+        var query = baseQuery()
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess,
+              let attrs = item as? [String: Any],
+              let accessible = attrs[kSecAttrAccessible as String] as? String else {
+            return
+        }
+        if accessible == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String { return }
+        try persist(key)
     }
 
     private static func persist(_ key: P256.KeyAgreement.PrivateKey) throws {
