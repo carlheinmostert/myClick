@@ -116,4 +116,19 @@ final class NotificationCryptoKitTests: XCTestCase {
         XCTAssertTrue(LiveActivityClickNameCache.rememberAll([clickID: "Renamed Click"]))
         XCTAssertEqual(LiveActivityClickNameCache.name(for: clickID), "Renamed Click")
     }
+
+    func testLiveActivityRecentBlobCacheNewestFirstContract() {
+        let clickID = UUID()
+        let oldest = UUID().uuidString
+        let middle = UUID().uuidString
+        let newest = UUID().uuidString
+
+        _ = LiveActivityRecentBlobCache.replace(blobIDs: [oldest], for: clickID, maxCount: 4)
+        _ = LiveActivityRecentBlobCache.prepend(blobID: middle, for: clickID, maxCount: 4)
+        let list = LiveActivityRecentBlobCache.prepend(blobID: newest, for: clickID, maxCount: 4)
+
+        XCTAssertEqual(list, [newest, middle, oldest], LiveActivityRecentBlobCache.newestFirstContract)
+        XCTAssertEqual(LiveActivityRecentBlobCache.recentBlobIDs(for: clickID), list)
+        XCTAssertEqual(LiveActivityRecentBlobCache.loadAllByClick()[clickID], list)
+    }
 }

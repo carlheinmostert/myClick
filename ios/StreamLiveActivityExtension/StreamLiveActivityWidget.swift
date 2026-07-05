@@ -322,6 +322,7 @@ private struct StreamLiveActivityCollageGrid: View {
 }
 
 /// Horizontal thumb strip for Dynamic Island expanded — actual blobs only, up to four.
+/// `blobIDs` must be newest-first (index 0 leftmost in the strip).
 private struct StreamLiveActivityThumbStrip: View {
     let blobIDs: [String]
 
