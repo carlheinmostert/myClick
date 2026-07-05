@@ -9,7 +9,7 @@ import AppKit
 
 let args = CommandLine.arguments
 guard args.count >= 2 else {
-    fputs("Usage: TestBenchRunner <testbench-root> [--server] [--ci] [--inpaint] [--inpaint-dilate <px-at-512>] [--inpaint-compute all|cpugpu]\n", stderr)
+    fputs("Usage: TestBenchRunner <testbench-root> [--server] [--serve-only] [--ci] [--inpaint] [--inpaint-dilate <px-at-512>] [--inpaint-compute all|cpugpu]\n", stderr)
     exit(1)
 }
 
@@ -51,9 +51,14 @@ if runCI {
     let passed = reporter.run()
     exit(passed ? 0 : 1)
 } else if runServer {
-    // Run a batch pass first, then start the verdict server.
-    let runner = BatchRunner(testbenchRoot: testbenchRoot, inpaintOptions: inpaintOptions)
-    runner.run()
+    // Normally run a fresh batch, then serve. With --serve-only, skip the batch and
+    // just serve the existing runs — used to restart the server after new cases were
+    // added by a separate batch (so it re-reads testcases.json) without paying for a
+    // full re-run.
+    if !args.contains("--serve-only") {
+        let runner = BatchRunner(testbenchRoot: testbenchRoot, inpaintOptions: inpaintOptions)
+        runner.run()
+    }
     let server = VerdictServer(testbenchRoot: testbenchRoot, port: 8081)
     server.start()
     print("Verdict server listening on http://localhost:8081 — press Ctrl-C to stop")

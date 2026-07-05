@@ -187,6 +187,17 @@ final class VerdictServer: NSObject {
         print("[VerdictServer] Indexed \(hashToNumber.count) test-case number(s) from testcases.json")
     }
 
+    /// Resolve a photo hash to its permanent test-case number. testcases.json is
+    /// appended to by every batch run, so a server that started before a later
+    /// batch would otherwise 400 every verdict on the newly-added cases ("unknown
+    /// photo hash"). On a cache miss we reload the (tiny) registry once and retry,
+    /// so recording verdicts never requires restarting the server after a re-run.
+    private func resolveNumber(for hash: String) -> Int? {
+        if let n = hashToNumber[hash] { return n }
+        loadNumberIndex()
+        return hashToNumber[hash]
+    }
+
     // MARK: - HTTP server (using POSIX sockets + CFSocket)
 
     func start() {
@@ -417,7 +428,7 @@ final class VerdictServer: NSObject {
         let gtDir = testbenchRoot.appendingPathComponent("ground-truth")
         try FileManager.default.createDirectory(at: gtDir, withIntermediateDirectories: true)
 
-        guard let number = hashToNumber[verdict.photoHash] else {
+        guard let number = resolveNumber(for: verdict.photoHash) else {
             throw NSError(domain: "VerdictServer", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "unknown photo hash (not in testcases.json) — run a batch, then restart the server"])
         }
@@ -472,7 +483,7 @@ final class VerdictServer: NSObject {
         let gtDir = testbenchRoot.appendingPathComponent("ground-truth")
         try FileManager.default.createDirectory(at: gtDir, withIntermediateDirectories: true)
 
-        guard let number = hashToNumber[req.photoHash] else {
+        guard let number = resolveNumber(for: req.photoHash) else {
             throw NSError(domain: "VerdictServer", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "unknown photo hash (not in testcases.json) — run a batch, then restart the server"])
         }
@@ -506,7 +517,7 @@ final class VerdictServer: NSObject {
         let fbDir = testbenchRoot.appendingPathComponent("feedback")
         try FileManager.default.createDirectory(at: fbDir, withIntermediateDirectories: true)
 
-        guard let number = hashToNumber[req.photoHash] else {
+        guard let number = resolveNumber(for: req.photoHash) else {
             throw NSError(domain: "VerdictServer", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "unknown photo hash (not in testcases.json) — run a batch, then restart the server"])
         }
@@ -558,7 +569,7 @@ final class VerdictServer: NSObject {
         let fbDir = testbenchRoot.appendingPathComponent("feedback")
         try FileManager.default.createDirectory(at: fbDir, withIntermediateDirectories: true)
 
-        guard let number = hashToNumber[req.photoHash] else {
+        guard let number = resolveNumber(for: req.photoHash) else {
             throw NSError(domain: "VerdictServer", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "unknown photo hash (not in testcases.json) — run a batch, then restart the server"])
         }
@@ -596,7 +607,7 @@ final class VerdictServer: NSObject {
         let commentsDir = testbenchRoot.appendingPathComponent("comments")
         try FileManager.default.createDirectory(at: commentsDir, withIntermediateDirectories: true)
 
-        guard let number = hashToNumber[req.photoHash] else {
+        guard let number = resolveNumber(for: req.photoHash) else {
             throw NSError(domain: "VerdictServer", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "unknown photo hash (not in testcases.json) — run a batch, then restart the server"])
         }
@@ -628,7 +639,7 @@ final class VerdictServer: NSObject {
     private func persistCommentResolve(_ req: CommentResolveRequest) throws {
         let commentsDir = testbenchRoot.appendingPathComponent("comments")
 
-        guard let number = hashToNumber[req.photoHash] else {
+        guard let number = resolveNumber(for: req.photoHash) else {
             throw NSError(domain: "VerdictServer", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "unknown photo hash (not in testcases.json) — run a batch, then restart the server"])
         }
