@@ -59,6 +59,12 @@ enum SubscriptionProvider: String, Codable, Sendable {
     case invoice
 }
 
+/// APNs environment for a stored routing token. The server accepts only these values.
+enum PushTokenEnvironment: String, Codable, Sendable {
+    case sandbox
+    case production
+}
+
 // MARK: - GeoJSON polygon (opaque-ish jsonb the premises RPCs carry)
 
 /// A GeoJSON Polygon, the jsonb shape `premises.polygon` holds (0003 / 0008).
@@ -112,6 +118,46 @@ struct PublishIdentityKeyParams: Encodable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case pubkeyBase64 = "p_pubkey"
+    }
+}
+
+struct UpsertPushTokenParams: Encodable, Sendable {
+    /// The APNs device token as lowercase hex. It is routing only, not content.
+    var tokenHex: String
+    var environment: PushTokenEnvironment
+    var bundleID: String
+    var platform: String = "ios"
+
+    enum CodingKeys: String, CodingKey {
+        case tokenHex = "p_token_hex"
+        case environment = "p_environment"
+        case bundleID = "p_bundle_id"
+        case platform = "p_platform"
+    }
+}
+
+enum LiveActivityPushTokenRole: String, Codable, Sendable {
+    case pushToStart = "push_to_start"
+    case update = "update"
+}
+
+struct UpsertLiveActivityPushTokenParams: Encodable, Sendable {
+    var tokenHex: String
+    var environment: PushTokenEnvironment
+    var bundleID: String
+    var tokenRole: LiveActivityPushTokenRole
+    var clickID: UUID?
+    var activityID: String?
+    var platform: String = "ios"
+
+    enum CodingKeys: String, CodingKey {
+        case tokenHex = "p_token_hex"
+        case environment = "p_environment"
+        case bundleID = "p_bundle_id"
+        case tokenRole = "p_token_role"
+        case clickID = "p_click_id"
+        case activityID = "p_activity_id"
+        case platform = "p_platform"
     }
 }
 
@@ -440,7 +486,9 @@ struct ClickMemberRow: Decodable, Sendable, Identifiable, Equatable {
     /// This member's durable per-Click Stream push-poke preference (`membership.stream_notifications_enabled`,
     /// migration 0065): when false, the member still receives in-app stream content per `receiveScope` but
     /// gets no APNs pokes. DECODE-OPTIONAL with a `true` default — the column is ABSENT from
-    /// `list_click_members()` until 0065 lands.
+    /// `list_click_members()` until 0065 lands, so the deployed app must keep decoding the pre-migration
+    /// shape; the default also defaults the synthesized memberwise init's parameter so existing fakes/rigs/
+    /// test helpers keep compiling.
     var streamNotificationsEnabled: Bool = true
 
     var id: UUID { accountID }
@@ -473,6 +521,7 @@ extension ClickMemberRow {
         // capture_request_state is absent until migration 0058 lands; decode-optional with `.none` so
         // BOTH the pre-migration response (column absent) and the post-migration response decode cleanly.
         self.captureRequestState = try c.decodeIfPresent(CaptureRequestState.self, forKey: .captureRequestState) ?? .none
+        // stream_notifications_enabled is absent until migration 0065 lands; decode-optional with `true`.
         self.streamNotificationsEnabled = try c.decodeIfPresent(Bool.self, forKey: .streamNotificationsEnabled) ?? true
     }
 }
@@ -603,7 +652,26 @@ struct MyClickRow: Decodable, Sendable, Identifiable, Equatable {
         self.recognisedTotal = try c.decodeIfPresent(Int.self, forKey: .recognisedTotal)
         self.myRecognised = try c.decodeIfPresent(Int.self, forKey: .myRecognised) ?? 0
     }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(clickID, forKey: .clickID)
+        try c.encodeIfPresent(nameCiphertextBase64, forKey: .nameCiphertextBase64)
+        try c.encode(nameNeedsBackfill, forKey: .nameNeedsBackfill)
+        try c.encodeIfPresent(namePlaintextForBackfill, forKey: .namePlaintextForBackfill)
+        try c.encode(category, forKey: .category)
+        try c.encode(canCapture, forKey: .canCapture)
+        try c.encode(isAdmin, forKey: .isAdmin)
+        try c.encode(state, forKey: .state)
+        try c.encode(memberCount, forKey: .memberCount)
+        try c.encode(streamingEnabled, forKey: .streamingEnabled)
+        try c.encode(streamTtlDays, forKey: .streamTtlDays)
+        try c.encodeIfPresent(recognisedTotal, forKey: .recognisedTotal)
+        try c.encode(myRecognised, forKey: .myRecognised)
+    }
 }
+
+extension MyClickRow: Encodable {}
 
 /// One row of `peek_invite(token)` (0016) — the unauthenticated preview of an invite before
 /// joining (Plan 3 consumes it). Bare column names. An empty result = an invalid / expired /
@@ -1210,6 +1278,10 @@ struct SetMemberReceiveScopeParams: Encodable, Sendable {
     }
 }
 
+/// `set_stream_notifications_enabled(p_click_id, p_enabled)` — a member toggles their OWN per-Click Stream
+/// push-poke preference. Caller-scoped (sets the caller's own `membership.stream_notifications_enabled`),
+/// member-gated; orthogonal to `receive_scope` (in-app delivery vs APNs pokes). The lightweight
+/// `ApiClient` wrapper the Clicks member surface uses.
 struct SetStreamNotificationsEnabledParams: Encodable, Sendable {
     var clickID: UUID
     var enabled: Bool
@@ -1337,7 +1409,31 @@ struct PremisesRow: Decodable, Sendable, Identifiable, Equatable {
         case startAt = "start_at"
         case endAt = "end_at"
     }
+
+    init(premisesID: UUID, clickID: UUID, kind: PremisesKind, label: String,
+         polygon: GeoJSONPolygon, startAt: Date?, endAt: Date?) {
+        self.premisesID = premisesID
+        self.clickID = clickID
+        self.kind = kind
+        self.label = label
+        self.polygon = polygon
+        self.startAt = startAt
+        self.endAt = endAt
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(premisesID, forKey: .premisesID)
+        try c.encode(clickID, forKey: .clickID)
+        try c.encode(kind, forKey: .kind)
+        try c.encode(label, forKey: .label)
+        try c.encode(polygon, forKey: .polygon)
+        try c.encodeIfPresent(startAt, forKey: .startAt)
+        try c.encodeIfPresent(endAt, forKey: .endAt)
+    }
 }
+
+extension PremisesRow: Encodable {}
 
 struct AddPremisesParams: Encodable, Sendable {
     var clickID: UUID

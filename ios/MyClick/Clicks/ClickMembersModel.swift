@@ -367,36 +367,6 @@ final class ClickMembersModel: ObservableObject {
         }
     }
 
-    /// Set the VIEWER's OWN Stream push-poke preference (`set_stream_notifications_enabled`, caller-scoped,
-    /// migration 0065). Optimistic local flip + fail-loud revert, mirroring `setReceiveScope`: we flip the
-    /// viewer's own `Member.streamNotificationsEnabled` immediately so the toggle responds, then write; on
-    /// failure we revert to the prior value and surface a message (never a silent fallback). Only the
-    /// viewer's own row carries an editable toggle, so this targets `selfAccountID`.
-    func setStreamNotificationsEnabled(_ newValue: Bool) async {
-        guard let selfAccountID else { return }                 // no self row → nothing to set
-        guard changingNotifications == false else { return }    // one notification change at a time
-        guard case .loaded(var members) = state,
-              let idx = members.firstIndex(where: { $0.accountID == selfAccountID }) else { return }
-        let prior = members[idx].streamNotificationsEnabled
-        guard newValue != prior else { return }                  // no-op
-        changingNotifications = true
-        defer { changingNotifications = false }
-        // Optimistic local flip so the toggle moves at once.
-        members[idx].streamNotificationsEnabled = newValue
-        state = .loaded(members)
-        do {
-            try await api.setStreamNotificationsEnabled(clickID: clickID, enabled: newValue)
-            Haptics.tap()
-        } catch {
-            if case .loaded(var reverted) = state,
-               let ridx = reverted.firstIndex(where: { $0.accountID == selfAccountID }) {
-                reverted[ridx].streamNotificationsEnabled = prior
-                state = .loaded(reverted)
-            }
-            notificationsFailure = "Couldn't change push notifications right now. Try again in a moment."
-        }
-    }
-
     /// Remove a member, then ROTATE the group key — **flip the membership 'removed' first, rotate
     /// second** (PROTOCOL.md §6.4, §9), in exactly that order, the inverse of admit's "crypto first".
     /// The flip drops the target from the active member set so the rotation's re-seal read

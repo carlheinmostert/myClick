@@ -47,6 +47,36 @@ final class ApiClient {
         try await callVoid("publish_identity_key", params: PublishIdentityKeyParams(pubkeyBase64: pubkeyBase64))
     }
 
+    /// Store this device's APNs routing token for the signed-in account. Self-scoped via auth.uid()
+    /// inside `upsert_push_token`; the token is an Apple address only, never content.
+    @discardableResult
+    func upsertPushToken(tokenHex: String, environment: PushTokenEnvironment, bundleID: String) async throws -> UUID {
+        try await callReturning(
+            "upsert_push_token",
+            params: UpsertPushTokenParams(tokenHex: tokenHex, environment: environment, bundleID: bundleID))
+    }
+
+    /// Store ActivityKit push-to-start or per-activity update tokens (ADR-0029 Flavor C).
+    @discardableResult
+    func upsertLiveActivityPushToken(
+        tokenHex: String,
+        environment: PushTokenEnvironment,
+        bundleID: String,
+        tokenRole: LiveActivityPushTokenRole,
+        clickID: UUID?,
+        activityID: String?
+    ) async throws -> UUID {
+        try await callReturning(
+            "upsert_live_activity_push_token",
+            params: UpsertLiveActivityPushTokenParams(
+                tokenHex: tokenHex,
+                environment: environment,
+                bundleID: bundleID,
+                tokenRole: tokenRole,
+                clickID: clickID,
+                activityID: activityID))
+    }
+
     /// Soft-delete the caller's account (30-day grace, then hard delete). Self-scoped;
     /// no params.
     func closeAccount() async throws {
@@ -223,7 +253,9 @@ final class ApiClient {
             params: CaptureDecisionParams(clickID: clickID, accountID: accountID))
     }
 
-    /// An ADMIN revokes an existing photographer grant. Admin-gated; flips `can_capture = false`.
+    /// An ADMIN revokes an existing photographer grant. Admin-gated; flips `can_capture = false` and
+    /// resets `capture_request_state = none` so the member may request again. Idempotent no-op when
+    /// the target is not currently a photographer. Does NOT remove the member from the Click.
     func revokeCapture(clickID: UUID, accountID: UUID) async throws {
         try await callVoid(
             "revoke_capture",
@@ -553,6 +585,8 @@ final class ApiClient {
     }
 
     /// Set the CALLER's OWN per-Click Stream push-poke preference (`set_stream_notifications_enabled`).
+    /// Caller-scoped + member-gated server-side; orthogonal to `receive_scope` — this gates APNs pokes
+    /// only, not in-app stream delivery. The lightweight `ApiClient` wrapper the Clicks member surface uses.
     func setStreamNotificationsEnabled(clickID: UUID, enabled: Bool) async throws {
         try await callVoid(
             "set_stream_notifications_enabled",
