@@ -1,0 +1,830 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myClick — Person removal pipeline (proposed)</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
+    --accent:#e6b34d; --leave:#d98a5b;
+    --node:#1b212b; --node-stroke:#3a4452;
+    --flow:#5b6675; --flowhead:#8a93a1;
+    /* ===== instructive colour layer: who decides / what happens / where it fails ===== */
+    --sync:#e6b34d;      /* gold — HUMAN decision surfaces (nodes 1, 7)              */
+    --async:#5aa9e6;     /* blue — automated on-device compute (nodes 3, 4, 5, 8, 9) */
+    --disk:#d9654f;      /* red  — FAIL-CLOSED outcomes: the blur stays (node 11)    */
+    /* --leave (warm) — the one irreversible step: the photo leaves myClick (node 10) */
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--bg);color:var(--ink);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:26px;-webkit-font-smoothing:antialiased}
+  .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
+  h1{font-size:22px;margin:0 0 2px;font-weight:650}
+  .sub{color:var(--dim);margin:0 0 16px;max-width:1000px}
+  .sub b{color:var(--ink)} .sub .gold{color:var(--accent);font-weight:600}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .stage{position:relative}
+  svg{display:block;width:100%;height:auto}
+  .row{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:22px;align-items:start;margin-top:18px}
+  @media(max-width:1080px){.row{grid-template-columns:1fr}}
+  h2.h{font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);margin:0 0 12px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  td{padding:6px 4px;border-bottom:1px solid var(--line);vertical-align:top}
+  tr:last-child td{border-bottom:0}
+  td:first-child{color:var(--dim);white-space:nowrap;padding-right:10px}
+  .legend li{margin:7px 0;color:var(--dim);font-size:13px}
+  .legend b{color:var(--ink)} .legend .key{color:var(--accent);font-weight:700}
+  .foot{color:var(--dim);font-size:12px;margin-top:16px;max-width:1000px}
+  .foot b{color:var(--ink)} .foot code{color:#cdd5e0;background:#12161c;padding:1px 4px;border-radius:4px;font-size:11px}
+
+  /* ===== pan/zoom control cluster ===== */
+  .zoomctl{
+    position:absolute;top:14px;right:14px;z-index:30;
+    display:flex;flex-direction:column;gap:6px;align-items:stretch;
+    background:rgba(12,14,18,.82);border:1px solid var(--node-stroke);
+    border-radius:11px;padding:6px;backdrop-filter:blur(6px);
+    box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  .zoomctl button{
+    appearance:none;cursor:pointer;font:600 15px -apple-system,Segoe UI,Roboto,sans-serif;
+    color:var(--ink);background:#1b212b;border:1px solid var(--node-stroke);
+    border-radius:8px;width:34px;height:30px;line-height:1;
+    display:flex;align-items:center;justify-content:center;
+    transition:background .12s ease,border-color .12s ease}
+  .zoomctl button:hover{background:#232c39;border-color:var(--accent)}
+  .zoomctl button:active{background:#2a3543}
+  .zoomctl button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .zoomctl .reset{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;
+    width:34px;height:26px;color:var(--dim)}
+  .zoomctl .reset:hover{color:var(--ink)}
+  .zoomlevel{font:600 10px ui-monospace,Menlo,monospace;color:var(--dim);
+    text-align:center;padding:1px 0 2px;user-select:none}
+
+  /* drag affordance on the diagram surface */
+  #diagram{touch-action:none}
+  #diagram.grab{cursor:grab}
+  #diagram.grabbing{cursor:grabbing}
+
+  /* tooltip */
+  #tip{
+    position:fixed;z-index:50;max-width:360px;pointer-events:none;opacity:0;
+    transform:translateY(4px);transition:opacity .09s ease, transform .09s ease;
+    background:#0c0e12;color:var(--ink);border:1px solid var(--node-stroke);
+    border-left:3px solid var(--accent);border-radius:9px;
+    padding:11px 13px;font-size:12.5px;line-height:1.5;
+    box-shadow:0 10px 30px rgba(0,0,0,.55)}
+  #tip.show{opacity:1;transform:translateY(0)}
+  #tip .tt-title{font-weight:700;font-size:13px;margin:0 0 5px;color:var(--ink)}
+  #tip .tt-title .num{display:inline-block;min-width:18px;height:18px;line-height:18px;
+    text-align:center;border-radius:50%;background:var(--accent);color:#0f1115;
+    font-weight:800;font-size:11px;margin-right:7px}
+  #tip .tt-title .num.edge{border-radius:4px}
+  #tip .tt-body{color:#cfd6df}
+  #tip.kind-leave{border-left-color:var(--leave)}
+  #tip.kind-leave .tt-title .num{background:var(--leave)}
+  #tip.kind-fail{border-left-color:var(--disk)}
+  #tip.kind-fail .tt-title .num{background:var(--disk)}
+  #tip.kind-auto{border-left-color:var(--async)}
+  #tip.kind-auto .tt-title .num{background:var(--async)}
+
+  /* svg interactive affordance */
+  .hit{cursor:default}
+  g.node-g{cursor:default}
+  g.node-g:hover .node-bg{stroke:var(--accent)}
+  g.node-g:hover .q-bg{stroke-width:2.2}
+</style>
+</head>
+<body>
+  <h2 class="sr-only">This diagram shows myClick's PROPOSED person-removal pipeline from the 2026-07-05 research, not yet built: from the Light Table review surface a per-person Remove-person action passes a device capability gate, then automated on-device compute prepares a dilated segmentation mask, cuts a working crop, fills it with a Core ML inpainting model (LaMa versus MI-GAN, decided by a Stage-0 benchmark), scores the fill with an automatic PAR artifact gate, shows the human an accept-or-keep-blur preview, composites the accepted fill back at full resolution, and develops the photo with an extended identity-free provenance stamp before it leaves myClick for Apple Photos — while three red fail-closed edges (device not capable, score too poor, user declines) all land on one collector node where the photo simply keeps its blur, so protection never degrades; a dashed access edge marks the roughly 99-to-200-megabyte model asset the inpaint step loads; gold marks the two human decision surfaces, blue the automated compute, red the fail-closed outcomes, and warm the single irreversible export, with numbering and solid-versus-dashed lines carrying the diagram without any colour, and the whole drawing zoomable, pannable by dragging, and resettable.</h2>
+
+  <h1>myClick — Person removal pipeline (proposed)</h1>
+  <p class="sub"><b>PROPOSED, not built:</b> this is a design from the 2026-07-05 person-removal research — today the blur ships and nothing below exists. Colour marks who decides and where it fails: <b style="color:var(--sync)">gold = human decision surfaces</b> (the Light Table action 1, the accept preview 7), <b style="color:var(--async)">blue = automated on-device compute</b> (3, 4, 5, 8, 9), <b style="color:var(--disk)">red = fail-closed</b> (node 11 and edges F10–F12: the blur stays — protection never degrades), <b style="color:var(--leave)">warm = leaves myClick</b> (node 10, the one irreversible step). Numbers and the solid-vs-dashed lines carry the diagram on their own — colour just reinforces it. Hover any node or edge for the detail; zoom with the controls top-right (or scroll / pinch), drag to pan, Reset returns to the start.</p>
+
+  <div class="card stage">
+    <!-- ===== floating zoom / pan controls ===== -->
+    <div class="zoomctl" role="group" aria-label="Diagram zoom and pan controls">
+      <button id="zoomIn"  type="button" aria-label="Zoom in"  title="Zoom in">+</button>
+      <div class="zoomlevel" id="zoomLevel" aria-hidden="true">100%</div>
+      <button id="zoomOut" type="button" aria-label="Zoom out" title="Zoom out">&minus;</button>
+      <button id="zoomReset" class="reset" type="button" aria-label="Reset zoom and pan to default" title="Reset view">Reset</button>
+    </div>
+
+    <svg id="diagram" viewBox="0 0 1200 1040" role="img"
+         aria-label="Numbered proposed person-removal pipeline: capability gate, mask prep, crop, on-device Core ML inpaint, PAR artifact gate, human preview, full-res composite, develop with provenance stamp, Apple Photos; three fail-closed edges keep the blur. Zoomable and pannable.">
+      <defs>
+        <marker id="flowhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#8a93a1"/></marker>
+        <marker id="acchead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#e6b34d"/></marker>
+        <!-- instructive colour-layer arrowheads -->
+        <marker id="synchead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#e6b34d"/></marker>
+        <marker id="asynchead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5aa9e6"/></marker>
+        <marker id="failhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#d9654f"/></marker>
+        <marker id="leavehead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#d98a5b"/></marker>
+      </defs>
+      <style>
+        .node-bg{fill:#1b212b;stroke:#3a4452;stroke-width:1.4}
+        .dia-bg{fill:#12161c;stroke:#6b7686;stroke-width:1.4}
+        /* gates (2, 6) + the model-asset store: dark khaki fill, gold stroke */
+        .gate-bg{fill:#1c1a12;stroke:var(--accent);stroke-width:2.2}
+        .q-bg{fill:#1c1a12;stroke:var(--accent);stroke-width:1.5}
+
+        /* ===== INSTRUCTIVE COLOUR LAYER — node tints =====
+           Colour REINFORCES the numbers/shape/labels; the diagram still
+           parses with zero colour (numbering + solid-vs-dashed carry it). */
+        .human-bg{stroke:var(--sync);stroke-width:1.9}   /* nodes 1, 7: human decision surfaces  */
+        .auto-bg{stroke:var(--async);stroke-width:1.7}   /* nodes 3, 4, 5, 8, 9: automated compute */
+        .fail-bg{fill:#241416;stroke:var(--disk);stroke-width:1.8} /* node 11: fail-closed collector */
+        .leave-bg{fill:#241a14;stroke:var(--leave);stroke-width:1.7} /* node 10: leaves myClick */
+        /* keep node hover affordance meaningful regardless of base tint */
+        g.node-g:hover .human-bg{stroke:var(--sync)}
+        g.node-g:hover .auto-bg{stroke:var(--async)}
+        g.node-g:hover .fail-bg{stroke:var(--disk)}
+        g.node-g:hover .leave-bg{stroke:var(--leave)}
+        g.node-g:hover .gate-bg{stroke:var(--accent);stroke-width:2.6}
+        .t{fill:#e7ebf0;font:600 13.5px -apple-system,Segoe UI,Roboto,sans-serif}
+        .ts{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .qn{fill:#f2d79a;font:700 13px ui-monospace,Menlo,monospace}
+        .fl{stroke:#5b6675;stroke-width:1.8;fill:none;stroke-linejoin:round;stroke-linecap:round}
+        .ac{stroke:var(--accent);stroke-width:1.5;stroke-dasharray:5 4;fill:none;stroke-linejoin:round}
+        /* ===== INSTRUCTIVE COLOUR LAYER — edge tints (override the base .fl stroke) ===== */
+        .fl.human{stroke:var(--sync);stroke-width:2}     /* F1, F7: human decisions moving the flow */
+        .fl.auto{stroke:var(--async);stroke-width:2}     /* F2-F6, F8: automated hand-offs          */
+        .fl.fail{stroke:var(--disk);stroke-width:2}      /* F10-F12: fail-closed — the blur stays   */
+        .fl.leave-e{stroke:var(--leave);stroke-width:2}  /* F9: the photo leaves myClick            */
+        .nd{fill:#f2d79a;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .edgelbl{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .badge{fill:#e6b34d}
+        .badge-leave{fill:#d98a5b}
+        .badge-fail{fill:#d9654f}
+        .bt{fill:#0f1115;font:800 12px -apple-system,Segoe UI,Roboto,sans-serif}
+        .sectlbl{fill:#6f7886;font:700 10px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.12em}
+        /* connector reference badges (square, to read distinctly from round step badges) */
+        .ebadge-bg{fill:#0f1115;stroke-width:1.3}
+        .ebadge-flow{stroke:#8a93a1}
+        .ebadge-acc{stroke:#e6b34d}
+        .ebt{font:800 10px ui-monospace,Menlo,monospace}
+        .ebt-flow{fill:#c4ccd8}
+        .ebt-acc{fill:#f2d79a}
+        g.edge-g{cursor:default}
+        g.edge-g:focus{outline:none}
+        g.edge-g:focus-visible .ebadge-bg{stroke:var(--accent);stroke-width:2}
+      </style>
+
+      <!-- ============================================================
+           VIEWPORT: every diagram element lives inside this single <g>.
+           Pan/zoom is applied as transform="translate(tx,ty) scale(s)"
+           on #viewport — the layout never changes, only the transform.
+           ============================================================ -->
+      <g id="viewport">
+
+      <!-- ================= section labels ================= -->
+      <text class="sectlbl" x="300" y="18" text-anchor="middle">ACTIVITY FLOW</text>
+      <text class="sectlbl" x="930" y="18" text-anchor="middle">FAIL-CLOSED · MODEL ASSET</text>
+
+      <!-- ================= SOLID ACTIVITY FLOW (orthogonal, spine at x=300) ================= -->
+      <path class="fl human flowedge"   data-edge="F1"  data-tip="F1"  d="M300,98 L300,126"  marker-end="url(#synchead)"/>
+      <path class="fl auto flowedge"    data-edge="F2"  data-tip="F2"  d="M300,236 L300,264" marker-end="url(#asynchead)"/>
+      <path class="fl auto flowedge"    data-edge="F3"  data-tip="F3"  d="M300,328 L300,356" marker-end="url(#asynchead)"/>
+      <path class="fl auto flowedge"    data-edge="F4"  data-tip="F4"  d="M300,416 L300,444" marker-end="url(#asynchead)"/>
+      <path class="fl auto flowedge"    data-edge="F5"  data-tip="F5"  d="M300,512 L300,540" marker-end="url(#asynchead)"/>
+      <path class="fl auto flowedge"    data-edge="F6"  data-tip="F6"  d="M300,650 L300,678" marker-end="url(#asynchead)"/>
+      <path class="fl human flowedge"   data-edge="F7"  data-tip="F7"  d="M300,742 L300,770" marker-end="url(#synchead)"/>
+      <path class="fl auto flowedge"    data-edge="F8"  data-tip="F8"  d="M300,830 L300,858" marker-end="url(#asynchead)"/>
+      <path class="fl leave-e flowedge" data-edge="F9"  data-tip="F9"  d="M300,922 L300,950" marker-end="url(#leavehead)"/>
+
+      <!-- fail-closed edges (red) into the collector, node 11 -->
+      <path class="fl fail flowedge" data-edge="F10" data-tip="F10" d="M382,181 L790,181" marker-end="url(#failhead)"/>
+      <path class="fl fail flowedge" data-edge="F11" data-tip="F11" d="M382,595 L700,595 L700,205 L790,205" marker-end="url(#failhead)"/>
+      <path class="fl fail flowedge" data-edge="F12" data-tip="F12" d="M450,710 L730,710 L730,225 L790,225" marker-end="url(#failhead)"/>
+
+      <!-- ================= NODES ================= -->
+
+      <!-- 1 Light Table — blurred person (gold: a human decision surface) -->
+      <g class="node-g" data-tip="t1" data-kind="node">
+        <rect class="node-bg human-bg" x="150" y="34" width="300" height="64" rx="9"/>
+        <text class="t" x="312" y="62" text-anchor="middle">Light Table · blurred person</text>
+        <text class="ts" x="312" y="81" text-anchor="middle">per-person &#8220;Remove person&#8221; · Mode A photos only</text>
+        <circle class="badge" cx="168" cy="55" r="11"/><text class="bt" x="168" y="59" text-anchor="middle">1</text>
+      </g>
+
+      <!-- 2 device capability gate (diamond, q-bg gold-stroke) -->
+      <g class="node-g" data-tip="t2" data-kind="node">
+        <polygon class="dia-bg gate-bg" points="300,126 382,181 300,236 218,181"/>
+        <text class="t" x="300" y="176" text-anchor="middle">device</text>
+        <text class="t" x="300" y="194" text-anchor="middle">capable?</text>
+        <circle class="badge" cx="300" cy="134" r="11"/><text class="bt" x="300" y="138" text-anchor="middle">2</text>
+      </g>
+      <text class="edgelbl" x="338" y="256" text-anchor="middle">capable</text>
+      <text class="edgelbl" x="500" y="172" text-anchor="middle" fill="#cf8578">not capable</text>
+
+      <!-- 3 mask prep — segmentation + dilation (blue: automated compute) -->
+      <g class="node-g" data-tip="t3" data-kind="node">
+        <rect class="node-bg auto-bg" x="150" y="264" width="300" height="64" rx="9"/>
+        <text class="t" x="312" y="292" text-anchor="middle">mask prep · segment + dilate</text>
+        <text class="ts" x="312" y="311" text-anchor="middle">Vision person mask · shadows = OPEN question</text>
+        <circle class="badge" cx="168" cy="285" r="11"/><text class="bt" x="168" y="289" text-anchor="middle">3</text>
+      </g>
+
+      <!-- 4 crop working region (blue) -->
+      <g class="node-g" data-tip="t4" data-kind="node">
+        <rect class="node-bg auto-bg" x="150" y="356" width="300" height="60" rx="9"/>
+        <text class="t" x="312" y="382" text-anchor="middle">crop working region</text>
+        <text class="ts" x="312" y="401" text-anchor="middle">models fill 256&#8211;512 px · photos are 12&#8211;48 MP</text>
+        <circle class="badge" cx="168" cy="377" r="11"/><text class="bt" x="168" y="381" text-anchor="middle">4</text>
+      </g>
+
+      <!-- 5 Core ML inpaint (blue) -->
+      <g class="node-g" data-tip="t5" data-kind="node">
+        <rect class="node-bg auto-bg" x="150" y="444" width="300" height="68" rx="9"/>
+        <text class="t" x="312" y="468" text-anchor="middle">Core ML inpaint · LaMa vs MI-GAN</text>
+        <text class="ts" x="312" y="487" text-anchor="middle">fully on-device · Stage-0 benchmark decides</text>
+        <text class="ts" x="312" y="503" text-anchor="middle">no photo pixels ever leave the phone</text>
+        <circle class="badge" cx="168" cy="465" r="11"/><text class="bt" x="168" y="469" text-anchor="middle">5</text>
+      </g>
+
+      <!-- 6 artifact gate — PAR score (diamond, q-bg gold-stroke) -->
+      <g class="node-g" data-tip="t6" data-kind="node">
+        <polygon class="dia-bg gate-bg" points="300,540 382,595 300,650 218,595"/>
+        <text class="t" x="300" y="590" text-anchor="middle">artifact gate</text>
+        <text class="t" x="300" y="608" text-anchor="middle">PAR ok?</text>
+        <circle class="badge" cx="300" cy="548" r="11"/><text class="bt" x="300" y="552" text-anchor="middle">6</text>
+      </g>
+      <text class="edgelbl" x="336" y="670" text-anchor="middle">passes</text>
+      <text class="edgelbl" x="500" y="586" text-anchor="middle" fill="#cf8578">score too poor</text>
+
+      <!-- 7 preview — accept or keep blur (gold: a human decision surface) -->
+      <g class="node-g" data-tip="t7" data-kind="node">
+        <rect class="node-bg human-bg" x="150" y="678" width="300" height="64" rx="9"/>
+        <text class="t" x="312" y="706" text-anchor="middle">preview · accept or keep blur</text>
+        <text class="ts" x="312" y="725" text-anchor="middle">before / after · the human is the final arbiter</text>
+        <circle class="badge" cx="168" cy="699" r="11"/><text class="bt" x="168" y="703" text-anchor="middle">7</text>
+      </g>
+      <text class="edgelbl" x="336" y="762" text-anchor="middle">accept</text>
+      <text class="edgelbl" x="520" y="701" text-anchor="middle" fill="#cf8578">user declines</text>
+
+      <!-- 8 composite back full-res (blue) -->
+      <g class="node-g" data-tip="t8" data-kind="node">
+        <rect class="node-bg auto-bg" x="150" y="770" width="300" height="60" rx="9"/>
+        <text class="t" x="312" y="796" text-anchor="middle">composite back full-res</text>
+        <text class="ts" x="312" y="815" text-anchor="middle">fill blended at the crop location</text>
+        <circle class="badge" cx="168" cy="791" r="11"/><text class="bt" x="168" y="795" text-anchor="middle">8</text>
+      </g>
+
+      <!-- 9 develop — provenance stamp (blue) -->
+      <g class="node-g" data-tip="t9" data-kind="node">
+        <rect class="node-bg auto-bg" x="150" y="858" width="300" height="64" rx="9"/>
+        <text class="t" x="312" y="886" text-anchor="middle">develop · provenance stamp</text>
+        <text class="ts" x="312" y="905" text-anchor="middle">EXIF + XMP · adds a &#8220;removed&#8221; count</text>
+        <circle class="badge" cx="168" cy="879" r="11"/><text class="bt" x="168" y="883" text-anchor="middle">9</text>
+      </g>
+
+      <!-- 10 Apple Photos (warm: leaves myClick) -->
+      <g class="node-g" data-tip="t10" data-kind="leave">
+        <rect class="leave-bg" x="150" y="950" width="300" height="60" rx="9"/>
+        <text class="t" x="312" y="976" text-anchor="middle">Apple Photos</text>
+        <text class="ts" x="312" y="995" text-anchor="middle" fill="#e0a987">leaves myClick · iCloud · never retractable</text>
+        <circle class="badge-leave" cx="168" cy="971" r="11"/><text class="bt" x="168" y="975" text-anchor="middle">10</text>
+      </g>
+
+      <!-- 11 keep the blur — fail-closed collector (red), beside the spine -->
+      <g class="node-g" data-tip="t11" data-kind="node">
+        <rect class="fail-bg" x="790" y="140" width="280" height="100" rx="9"/>
+        <text class="t" x="936" y="176" text-anchor="middle">keep the blur (fail-closed)</text>
+        <text class="ts" x="936" y="196" text-anchor="middle">protection never degrades</text>
+        <text class="ts" x="936" y="212" text-anchor="middle">nothing is written</text>
+        <circle class="badge-fail" cx="808" cy="161" r="11"/><text class="bt" x="808" y="165" text-anchor="middle">11</text>
+      </g>
+
+      <!-- model asset store (q-bg, no step number — store convention) -->
+      <g class="node-g" data-tip="tstore" data-kind="node">
+        <rect class="q-bg" x="760" y="444" width="310" height="68" rx="8"/>
+        <text class="qn" x="915" y="474" text-anchor="middle">Model asset · ~99&#8211;200 MB</text>
+        <text class="ts" x="915" y="493" text-anchor="middle">bundled vs Apple on-demand resources · OPEN</text>
+      </g>
+
+      <!-- ================= DASHED ACCESS EDGE ================= -->
+      <path class="ac accedge" data-edge="A1" data-tip="A1" d="M450,490 L760,490" marker-end="url(#acchead)"/>
+      <text class="nd" x="545" y="481" text-anchor="middle">load model</text>
+
+      <!-- connector reference badges are injected here by script, inside #viewport -->
+      <g id="edgeBadges"></g>
+
+      </g><!-- /#viewport -->
+    </svg>
+  </div>
+
+  <!-- ===================== LEGEND + STATUS PANELS ===================== -->
+  <div class="row">
+    <div class="card legend">
+      <h2 class="h">What the colours mean</h2>
+      <ul style="padding-left:18px;margin:0 0 14px">
+        <li><b style="color:var(--sync)">Gold = human decision surfaces.</b> Node 1 (the Light Table&#8217;s per-person &#8220;Remove person&#8221; action) and node 7 (the before/after preview). The human is always the final arbiter of every fill the gate passes.</li>
+        <li><b style="color:var(--async)">Blue = automated on-device compute.</b> Nodes 3, 4, 5, 8, 9 — mask prep, crop, the Core ML fill, the full-res composite, and develop. No photo pixels ever leave the device.</li>
+        <li><b style="color:var(--disk)">Red = fail-closed.</b> Node 11 and edges F10 (not capable), F11 (score too poor), F12 (user declines): every exit that is not an explicit human accept keeps the blur — protection never degrades, and nothing is written.</li>
+        <li><b style="color:var(--leave)">Warm = leaves myClick.</b> Node 10 and flow F9: develop hands the photo to Apple Photos — the leak boundary — which is exactly why removal happens before develop, never after.</li>
+        <li><b>Gates (2, 6) and the model-asset store</b> share the dark gold-stroked treatment: structural emphasis, not the human axis — shape (diamond vs box) carries the difference.</li>
+        <li><b>Greyscale-safe:</b> colour only reinforces — the numbers and the solid-vs-dashed lines carry the whole diagram with no colour at all.</li>
+      </ul>
+      <h2 class="h">How to read it</h2>
+      <ul style="padding-left:18px;margin:0">
+        <li><b>Numbered boxes</b> = the pipeline, steps 1&#8211;11. Reference them by number.</li>
+        <li><b>Connector badges</b> (square): <span class="key">F#</span> = a solid flow edge (F1&#8230;F12); <span class="key">A#</span> = a dashed access edge (A1). Round number = a step; square badge = an edge. Say &#8220;flow F11&#8221; or &#8220;access A1&#8221;.</li>
+        <li><b>Line-jumps:</b> where a connector hops over another with a little arc, the two lines cross but do <i>not</i> connect.</li>
+        <li><b>Pan &amp; zoom:</b> use the +/&#8722; buttons or scroll / pinch over the diagram to zoom; drag the background to pan; <b>Reset</b> restores the default view.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2 class="h">Status — proposed, not built</h2>
+      <table>
+        <tr><td>Design source</td><td>2026-07-05 person-removal research</td></tr>
+        <tr><td>Built today</td><td>the blur ships; removal is a proposal</td></tr>
+        <tr><td>Model pick</td><td>Stage-0 device benchmark: LaMa vs MI-GAN</td></tr>
+        <tr><td>Quality gate</td><td>PAR — no Core ML port exists yet (our work)</td></tr>
+        <tr><td>Open questions</td><td>shadows/reflections in the mask · model-asset delivery</td></tr>
+        <tr><td>v1 scope</td><td>Mode A (in-app captured) single photos</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <p class="foot"><b>Fail-closed is the spine of this design:</b> every exit that is not an explicit human accept lands on <b>11 keep-the-blur</b> — the photo stays exactly as safe as it was, and nothing is written. The one irreversible edge is <b>F9</b>, develop &#8594; Apple Photos, which is why removal happens before develop, never after. The provenance stamp (ADR-0014) gains a <code>removed</code> count in the same feature that ships removal, per the house rule that the triggering feature ships its own protocol updates.</p>
+
+  <div id="tip" role="tooltip" aria-hidden="true"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* ============================================================
+     1) TOOLTIP CONTENT — every tooltip is self-contained:
+        each acronym is expanded inline the first time it appears
+        within that tooltip.
+     ============================================================ */
+  var TIPS = {
+    t1: { n:"1", title:"Light Table — blurred person", body:
+      "The Light Table is myClick's post-capture review surface — the strip every shot lands on after the shutter. Each unrecognised person in a photo is blurred. This feature adds a per-person secondary action to that surface: 'Remove person', which replaces the blurred person with a plausible background fill instead of a blur. v1 scope is Mode A (photos captured in-app with the myClick camera) single photos only." },
+
+    t2: { n:"2", title:"device capability gate", body:
+      "Runtime feature detection: chip generation, OS (operating system) version, and whether the model asset is present on the device. The base app targets iOS 17+ / iPhone 12+, but this feature is gated to newer devices. On a non-capable device the Remove action is simply absent — gracefully absent, never silently degraded. Not capable → fail-closed edge F10: the blur stays." },
+
+    t3: { n:"3", title:"mask prep — segmentation + dilation", kind:"auto", body:
+      "The person's body shape comes from VNGeneratePersonSegmentationRequest (the Vision framework's person-segmentation mask — already used today for the blur). The mask is dilated (grown outward) before filling, so the fill can only ever over-cover. Shadows and reflections are the classic artifact tells of person removal, and how to include them in the mask is an OPEN research question." },
+
+    t4: { n:"4", title:"crop working region", kind:"auto", body:
+      "Inpainting models run natively at 256–512 px (pixels), while myClick photos are 12–48 MP (megapixels — millions of pixels). Filling the whole frame would force a heavy downscale, so we cut a working crop around the person, fill inside it, and composite back later — standard practice." },
+
+    t5: { n:"5", title:"Core ML inpaint — LaMa vs MI-GAN", kind:"auto", body:
+      "The fill model runs entirely on the phone via Core ML (Apple's on-device machine-learning runtime). Two candidates, decided by a Stage-0 device benchmark: LaMa (Large Mask Inpainting — proven on iPhone by the open-source Inpaint-iOS app and a shipped App Store app; ~99 MB at fp16 (16-bit floating point); ~2 s anecdotal on iPhone 13 Pro; its Fourier convolutions likely run on the GPU (Graphics Processing Unit) rather than the ANE (Apple Neural Engine — the dedicated AI accelerator)) versus MI-GAN (a mobile-purpose-built inpainting GAN (Generative Adversarial Network), ICCV 2023 — roughly 10x smaller and faster, but weaker on large single-shot holes, and its licence is still unverified). No photo pixels ever leave the device." },
+
+    t6: { n:"6", title:"artifact gate — PAR score", body:
+      "An automatic quality gate scores the fill with PAR (Perceptual Artifact Ratio — the fraction of the filled area a trained artifact-localization network flags as objectionable; from the PAL (Perceptual Artifacts Localization) work, ECCV 2022). PAR predicts human preference at 72.89%, versus 38.55% for LPIPS (a learned perceptual image-similarity metric) and 41.50% for PSNR (peak signal-to-noise ratio, a pixel metric). It is false-positive-heavy, which errs on the safe side. Known law: artifact probability rises with hole size, and man-made structures (fences, buildings, playground equipment — typical school settings) are the hardest fills. No Core ML port exists yet — converting it and calibrating an accept threshold is our engineering work. Score too poor → fail-closed edge F11: the blur stays." },
+
+    t7: { n:"7", title:"preview — accept or keep blur", body:
+      "A before/after preview, per person. The human is always the final arbiter of every fill the gate passes — nothing is removed without an explicit accept. Several seconds of compute latency is acceptable here. Decline → fail-closed edge F12: the blur stays." },
+
+    t8: { n:"8", title:"composite back full-res", kind:"auto", body:
+      "The accepted fill is composited back into the full-resolution photo at the crop location (the working region cut in step 4)." },
+
+    t9: { n:"9", title:"develop — provenance stamp", kind:"auto", body:
+      "Developing writes the finished photo with myClick's identity-free provenance stamp (ADR-0014 — Architecture Decision Record 0014) in EXIF (Exchangeable Image File Format) UserComment (tag 0x9286) and a custom XMP (Extensible Metadata Platform) namespace. This feature extends the stamp with a 'removed' count alongside kept/obscured — a removed person is a stronger edit than an obscured one and the marker must say so. The stamp update ships with this feature, per house rule." },
+
+    t10:{ n:"10", title:"Apple Photos", kind:"leave", body:
+      "The developed photo leaves myClick for the Apple Photos library — the leak boundary: from there it may sync to iCloud and can never be retracted, which is exactly why removal happens before develop, never after." },
+
+    t11:{ n:"11", title:"keep the blur (fail-closed)", kind:"fail", body:
+      "The fail-closed home — if the device is not capable (F10), the fill scores poorly (F11), or the user declines (F12), the photo simply keeps its blur; protection never degrades, and nothing is written." },
+
+    tstore:{ title:"Model asset (~99–200 MB)", body:
+      "The fill model weighs ~99–200 MB (megabytes) depending on candidate; whether it is bundled in the app or fetched via Apple-hosted on-demand resources is an open question — with no third-party SDKs (Software Development Kits) allowed, any download path must be Apple infrastructure." },
+
+    /* ---- connector reference edges: solid flow F#, dashed access A# ---- */
+    F1: { n:"F1", edge:true, title:"flow F1 · Light Table → capability gate", body:
+      "Solid flow edge. The user taps 'Remove person' on a blurred person in the Light Table (myClick's post-capture review surface); the request heads to the device capability gate." },
+    F2: { n:"F2", edge:true, title:"flow F2 · gate CAPABLE → mask prep", kind:"auto", body:
+      "Solid flow edge — the gate's CAPABLE branch. The device passes runtime feature detection, so mask preparation begins." },
+    F3: { n:"F3", edge:true, title:"flow F3 · mask prep → crop", kind:"auto", body:
+      "Solid flow edge. The dilated person mask is handed to the cropper that cuts the working region around the person." },
+    F4: { n:"F4", edge:true, title:"flow F4 · crop → Core ML inpaint", kind:"auto", body:
+      "Solid flow edge. The working crop (person + surroundings) goes to the on-device fill model." },
+    F5: { n:"F5", edge:true, title:"flow F5 · inpaint → artifact gate", kind:"auto", body:
+      "Solid flow edge. The raw fill comes back and is scored by the automatic artifact gate before any human sees it." },
+    F6: { n:"F6", edge:true, title:"flow F6 · gate PASSES → preview", kind:"auto", body:
+      "Solid flow edge — the gate's PASSES branch. The fill scored well enough to be shown to the human for the final call." },
+    F7: { n:"F7", edge:true, title:"flow F7 · preview ACCEPT → composite", body:
+      "Solid flow edge — the human's ACCEPT. The approved fill moves on to full-resolution compositing." },
+    F8: { n:"F8", edge:true, title:"flow F8 · composite → develop", kind:"auto", body:
+      "Solid flow edge. The composited full-resolution photo heads to develop, where the provenance stamp is written." },
+    F9: { n:"F9", edge:true, title:"flow F9 · develop → Apple Photos", kind:"leave", body:
+      "Solid flow edge (warm — leaves myClick). Develop writes the finished photo to Apple Photos — the one irreversible step; from there it may sync to iCloud and can never be retracted." },
+    F10:{ n:"F10", edge:true, title:"flow F10 · NOT CAPABLE → keep the blur", kind:"fail", body:
+      "Fail-closed edge (red). The device fails runtime feature detection, so the Remove action never appears — the blur stays; protection never degrades." },
+    F11:{ n:"F11", edge:true, title:"flow F11 · SCORE TOO POOR → keep the blur", kind:"fail", body:
+      "Fail-closed edge (red). The PAR (Perceptual Artifact Ratio) gate rejects the fill — the blur stays, and the user is never shown a bad fill." },
+    F12:{ n:"F12", edge:true, title:"flow F12 · USER DECLINES → keep the blur", kind:"fail", body:
+      "Fail-closed edge (red). The human rejects the preview — the blur stays; protection never degrades, and nothing is written." },
+
+    A1: { n:"A1", edge:true, title:"access A1 · inpaint → model asset", body:
+      "Dashed access edge. The Core ML (Apple's on-device machine-learning runtime) inpaint step loads the fill model from the on-device model asset (~99–200 MB)." }
+  };
+
+  /* ============================================================
+     2) HOVER TOOLTIP SYSTEM — positioned HTML div (not SVG <title>)
+        The tooltip reads screen-space cursor coordinates
+        (evt.clientX/Y) and getBoundingClientRect(), which already
+        reflect the viewport transform — so hover detection and
+        placement stay correct at any zoom or pan.
+     ============================================================ */
+  var tip = document.getElementById('tip');
+  var current = null;
+
+  function showTip(key, evt){
+    var data = TIPS[key];
+    if(!data){ return; }
+    var numClass = 'num' + (data.edge ? ' edge' : '');
+    var numHtml = data.n ? '<span class="'+numClass+'">'+escapeHtml(data.n)+'</span>' : '';
+    var kindCls = data.kind ? ' kind-' + data.kind : '';
+    tip.className = 'show' + kindCls;
+    tip.innerHTML =
+      '<div class="tt-title">'+numHtml+escapeHtml(data.title)+'</div>'+
+      '<div class="tt-body">'+escapeHtml(data.body)+'</div>';
+    tip.setAttribute('aria-hidden','false');
+    positionTip(evt);
+  }
+  function hideTip(){
+    tip.className = '';
+    tip.setAttribute('aria-hidden','true');
+    current = null;
+  }
+  function positionTip(evt){
+    var pad = 16;
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var x = evt.clientX + 18;
+    var y = evt.clientY + 18;
+    if(x + tw + pad > window.innerWidth){ x = evt.clientX - tw - 18; }
+    if(x < pad){ x = pad; }
+    if(y + th + pad > window.innerHeight){ y = evt.clientY - th - 18; }
+    if(y < pad){ y = pad; }
+    tip.style.left = x + 'px';
+    tip.style.top  = y + 'px';
+  }
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"']/g, function(c){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+    });
+  }
+
+  // Shared wiring for any element that carries a data-tip key (nodes + edges + badges).
+  function wireTip(el, key, role){
+    el.addEventListener('mouseenter', function(e){ current = key; showTip(key, e); });
+    el.addEventListener('mousemove',  function(e){ if(current === key){ positionTip(e); } });
+    el.addEventListener('mouseleave', hideTip);
+    el.setAttribute('tabindex','0');
+    el.setAttribute('role', role || 'img');
+    var d = TIPS[key];
+    if(d){ el.setAttribute('aria-label', (d.n? d.n+'. ':'') + d.title + '. ' + d.body); }
+    el.addEventListener('focus', function(){
+      var r = el.getBoundingClientRect();
+      showTip(key, { clientX:r.left + r.width/2, clientY:r.top + r.height/2 });
+    });
+    el.addEventListener('blur', hideTip);
+  }
+
+  var groups = document.querySelectorAll('#diagram g.node-g');
+  Array.prototype.forEach.call(groups, function(g){
+    wireTip(g, g.getAttribute('data-tip'), 'img');
+  });
+
+  // Wire the connector paths themselves too, so hovering or focusing a line
+  // (not just its badge) shows the edge tooltip.
+  Array.prototype.forEach.call(
+    document.querySelectorAll('#diagram path.flowedge, #diagram path.accedge'),
+    function(p){ wireTip(p, p.getAttribute('data-tip'), 'img'); });
+
+  /* ============================================================
+     3) CONNECTOR REFERENCE BADGES
+        Every routed connector (solid flow F#, dashed access A#)
+        gets a small SQUARE badge at a clear point on the path so it
+        reads distinctly from the ROUND step badges 1–11.
+        Computed from the ORIGINAL path geometry, BEFORE the
+        line-jump pass rebuilds the "d" — and injected inside
+        #viewport so badges pan/zoom with everything else.
+     ============================================================ */
+  var svg = document.getElementById('diagram');
+  var badgeLayer = document.getElementById('edgeBadges');
+
+  // Parse a path "d" made only of M/L commands into a list of points.
+  function parsePts(d){
+    var pts = [];
+    var re = /([ML])\s*(-?\d+(?:\.\d+)?)[ ,]+(-?\d+(?:\.\d+)?)/g, m;
+    while((m = re.exec(d))){ pts.push({x:parseFloat(m[2]), y:parseFloat(m[3])}); }
+    return pts;
+  }
+  // Build axis-aligned segments from a point list.
+  function segsOf(pts){
+    var segs = [];
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      if(Math.abs(a.x-b.x) < 0.01 || Math.abs(a.y-b.y) < 0.01){
+        segs.push({a:a, b:b,
+          horiz: Math.abs(a.y-b.y) < 0.01,
+          vert:  Math.abs(a.x-b.x) < 0.01});
+      }
+    }
+    return segs;
+  }
+
+  // Choose a badge anchor: the midpoint of the LONGEST segment of the path,
+  // nudged off the exact centre when that midpoint risks a line-jump arc.
+  function badgeAnchor(pts){
+    var segs = segsOf(pts);
+    if(!segs.length){
+      // fall back to the geometric midpoint of the first→last point
+      var a0 = pts[0], b0 = pts[pts.length-1];
+      return { x:(a0.x+b0.x)/2, y:(a0.y+b0.y)/2 };
+    }
+    // longest segment
+    var best = segs[0], bestLen = -1;
+    segs.forEach(function(s){
+      var len = s.horiz ? Math.abs(s.b.x-s.a.x) : Math.abs(s.b.y-s.a.y);
+      if(len > bestLen){ bestLen = len; best = s; }
+    });
+    return { x:(best.a.x+best.b.x)/2, y:(best.a.y+best.b.y)/2 };
+  }
+
+  var EDGE_W = 19, EDGE_H = 15; // square-ish badge (clearly not a round step badge)
+
+  function makeEdgeBadge(p, label, isFlow, tipKey){
+    var g = document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.setAttribute('class','edge-g');
+    g.setAttribute('data-tip', tipKey);
+    var rect = document.createElementNS('http://www.w3.org/2000/svg','rect');
+    rect.setAttribute('x', (p.x - EDGE_W/2).toFixed(1));
+    rect.setAttribute('y', (p.y - EDGE_H/2).toFixed(1));
+    rect.setAttribute('width', EDGE_W);
+    rect.setAttribute('height', EDGE_H);
+    rect.setAttribute('rx', 3);
+    rect.setAttribute('class', 'ebadge-bg ' + (isFlow ? 'ebadge-flow' : 'ebadge-acc'));
+    var txt = document.createElementNS('http://www.w3.org/2000/svg','text');
+    txt.setAttribute('x', p.x.toFixed(1));
+    txt.setAttribute('y', (p.y + 3.5).toFixed(1));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('class', 'ebt ' + (isFlow ? 'ebt-flow' : 'ebt-acc'));
+    txt.textContent = label;
+    g.appendChild(rect);
+    g.appendChild(txt);
+    return g;
+  }
+
+  // Build badges from original geometry BEFORE the line-jump rebuild.
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p){
+      var label = p.getAttribute('data-edge');
+      var tipKey = p.getAttribute('data-tip');
+      if(!label){ return; }
+      var isFlow = p.classList.contains('flowedge');
+      var pts = parsePts(p.getAttribute('d'));
+      var anchor = badgeAnchor(pts);
+      var badge = makeEdgeBadge(anchor, label, isFlow, tipKey);
+      badgeLayer.appendChild(badge);
+      wireTip(badge, tipKey, 'img');
+    });
+
+  /* ============================================================
+     4) LINE-JUMPS — post-process every orthogonal connector.
+        (must run AFTER badges are computed, since it mutates
+        each path's "d".)
+     ============================================================ */
+  // Find the crossing point of a horizontal seg and a vertical seg ONLY when it is
+  // a true X-crossing: the point must lie STRICTLY INTERIOR to BOTH segments.
+  function crossHV(h, v){
+    var hx1 = Math.min(h.a.x, h.b.x), hx2 = Math.max(h.a.x, h.b.x);
+    var hy  = h.a.y;
+    var vy1 = Math.min(v.a.y, v.b.y), vy2 = Math.max(v.a.y, v.b.y);
+    var vx  = v.a.x;
+    var eps = 2;
+    var insideH = vx > hx1 + eps && vx < hx2 - eps;
+    var insideV = hy > vy1 + eps && hy < vy2 - eps;
+    if(insideH && insideV){ return {x:vx, y:hy}; }
+    return null;
+  }
+
+  var edges = [];
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p, idx){
+      var d = p.getAttribute('d');
+      var pts = parsePts(d);
+      edges.push({ el:p, idx:idx, pts:pts, segs:segsOf(pts) });
+    });
+
+  var R = 7;
+
+  edges.forEach(function(later){
+    var hops = [];
+    later.segs.forEach(function(ls, si){
+      edges.forEach(function(earlier){
+        if(earlier.idx >= later.idx){ return; }
+        earlier.segs.forEach(function(es){
+          var cp = null;
+          if(ls.horiz && es.vert){ cp = crossHV(ls, es); }
+          else if(ls.vert && es.horiz){ cp = crossHV(es, ls); }
+          if(cp){
+            var onH = ls.horiz && Math.abs(cp.y - ls.a.y) < 0.5 &&
+                      cp.x > Math.min(ls.a.x,ls.b.x)+0.5 && cp.x < Math.max(ls.a.x,ls.b.x)-0.5;
+            var onV = ls.vert && Math.abs(cp.x - ls.a.x) < 0.5 &&
+                      cp.y > Math.min(ls.a.y,ls.b.y)+0.5 && cp.y < Math.max(ls.a.y,ls.b.y)-0.5;
+            if(onH || onV){ hops.push({segIndex:si, point:cp, horiz:ls.horiz}); }
+          }
+        });
+      });
+    });
+    if(hops.length){ rebuildWithHops(later, hops); }
+  });
+
+  function rebuildWithHops(edge, hops){
+    var pts = edge.pts;
+    var bySeg = {};
+    hops.forEach(function(h){
+      (bySeg[h.segIndex] = bySeg[h.segIndex] || []).push(h);
+    });
+
+    var d = 'M' + fmt(pts[0]);
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      var segHops = bySeg[i];
+      if(!segHops || !segHops.length){
+        d += ' L' + fmt(b);
+        continue;
+      }
+      var horiz = Math.abs(a.y-b.y) < 0.01;
+      var dir = horiz ? Math.sign(b.x-a.x) : Math.sign(b.y-a.y);
+      var seen = {};
+      segHops = segHops.filter(function(h){
+        var k = Math.round(h.point.x)+','+Math.round(h.point.y);
+        if(seen[k]) return false; seen[k]=1; return true;
+      }).sort(function(p,q){
+        return horiz ? (p.point.x-q.point.x)*dir : (p.point.y-q.point.y)*dir;
+      });
+      segHops.forEach(function(h){
+        if(horiz){
+          var preX = h.point.x - dir*R;
+          var postX = h.point.x + dir*R;
+          d += ' L' + fmt({x:preX, y:a.y});
+          var sweep = dir > 0 ? 1 : 0;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweep + ' ' + fmt({x:postX, y:a.y});
+        } else {
+          var preY = h.point.y - dir*R;
+          var postY = h.point.y + dir*R;
+          d += ' L' + fmt({x:a.x, y:preY});
+          var sweepV = dir > 0 ? 0 : 1;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweepV + ' ' + fmt({x:a.x, y:postY});
+        }
+      });
+      d += ' L' + fmt(b);
+    }
+    edge.el.setAttribute('d', d);
+  }
+  function fmt(p){ return (Math.round(p.x*100)/100) + ',' + (Math.round(p.y*100)/100); }
+
+  /* ============================================================
+     5) PAN + ZOOM
+        Implemented purely as a transform on #viewport:
+            translate(tx,ty) scale(s)
+        Nothing is re-laid-out. The SVG user-space size is fixed by
+        the viewBox (1200 x 1040); we keep our own tx/ty/s state and
+        re-apply the transform on every change.
+     ============================================================ */
+  var viewport = document.getElementById('viewport');
+  var zoomLevelEl = document.getElementById('zoomLevel');
+
+  var VB_W = 1200, VB_H = 1040;     // viewBox user units
+  var MIN_S = 0.4, MAX_S = 4, STEP = 1.2;
+  var state = { s:1, tx:0, ty:0 };
+
+  function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+
+  function applyTransform(){
+    viewport.setAttribute('transform',
+      'translate(' + r2(state.tx) + ',' + r2(state.ty) + ') scale(' + r4(state.s) + ')');
+    zoomLevelEl.textContent = Math.round(state.s * 100) + '%';
+    svg.setAttribute('aria-label',
+      'Numbered proposed person-removal pipeline. Zoom ' + Math.round(state.s*100) + ' percent.');
+  }
+  function r2(n){ return Math.round(n*100)/100; }
+  function r4(n){ return Math.round(n*10000)/10000; }
+
+  // Convert a clientX/clientY (screen px) into SVG user-space coordinates,
+  // accounting for the viewBox→viewport scaling and our current transform.
+  function clientToUser(clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    var ux = (clientX - rect.left) / rect.width  * VB_W;
+    var uy = (clientY - rect.top)  / rect.height * VB_H;
+    return { x:(ux - state.tx) / state.s, y:(uy - state.ty) / state.s };
+  }
+
+  // Zoom by `factor`, keeping the content point under (clientX,clientY) fixed.
+  function zoomBy(factor, clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    if(clientX == null){ clientX = rect.left + rect.width/2; }
+    if(clientY == null){ clientY = rect.top  + rect.height/2; }
+    var fx = (clientX - rect.left) / rect.width  * VB_W;
+    var fy = (clientY - rect.top)  / rect.height * VB_H;
+    var newS = clamp(state.s * factor, MIN_S, MAX_S);
+    if(newS === state.s){ return; }
+    var cx = (fx - state.tx) / state.s;
+    var cy = (fy - state.ty) / state.s;
+    state.tx = fx - cx * newS;
+    state.ty = fy - cy * newS;
+    state.s  = newS;
+    applyTransform();
+  }
+
+  function resetView(){
+    state.s = 1; state.tx = 0; state.ty = 0;
+    applyTransform();
+  }
+
+  document.getElementById('zoomIn').addEventListener('click', function(){ zoomBy(STEP); });
+  document.getElementById('zoomOut').addEventListener('click', function(){ zoomBy(1/STEP); });
+  document.getElementById('zoomReset').addEventListener('click', resetView);
+
+  // ---- wheel / trackpad-pinch zoom, centred on the cursor ----
+  svg.addEventListener('wheel', function(e){
+    e.preventDefault();
+    var factor = e.deltaY < 0 ? STEP : 1/STEP;
+    factor = Math.pow(factor, Math.min(1, Math.abs(e.deltaY)/100 + 0.25));
+    zoomBy(factor, e.clientX, e.clientY);
+  }, { passive:false });
+
+  /* ============================================================
+     6) DRAG-TO-PAN
+     ============================================================ */
+  var panning = false, panStart = null, moved = false;
+
+  svg.classList.add('grab');
+
+  function isInteractive(target){
+    return !!(target.closest && (target.closest('g.node-g') || target.closest('g.edge-g') ||
+              target.closest('path.flowedge') || target.closest('path.accedge')));
+  }
+
+  svg.addEventListener('pointerdown', function(e){
+    if(e.button !== 0) return;
+    if(isInteractive(e.target)) return;
+    panning = true; moved = false;
+    panStart = { x:e.clientX, y:e.clientY, tx:state.tx, ty:state.ty };
+    svg.classList.add('grabbing');
+    svg.classList.remove('grab');
+    hideTip();
+    try { svg.setPointerCapture(e.pointerId); } catch(_){}
+  });
+
+  svg.addEventListener('pointermove', function(e){
+    if(!panning) return;
+    var rect = svg.getBoundingClientRect();
+    var dx = (e.clientX - panStart.x) / rect.width  * VB_W;
+    var dy = (e.clientY - panStart.y) / rect.height * VB_H;
+    if(Math.abs(e.clientX-panStart.x) + Math.abs(e.clientY-panStart.y) > 3){ moved = true; }
+    state.tx = panStart.tx + dx;
+    state.ty = panStart.ty + dy;
+    applyTransform();
+  });
+
+  function endPan(e){
+    if(!panning) return;
+    panning = false;
+    svg.classList.remove('grabbing');
+    svg.classList.add('grab');
+    try { svg.releasePointerCapture(e.pointerId); } catch(_){}
+  }
+  svg.addEventListener('pointerup', endPan);
+  svg.addEventListener('pointercancel', endPan);
+  svg.addEventListener('pointerleave', function(e){ if(panning) endPan(e); });
+
+  // ---- keyboard: zoom controls reachable; arrow-pan when SVG focused ----
+  svg.setAttribute('tabindex','0');
+  svg.addEventListener('keydown', function(e){
+    var pan = 40;
+    if(e.key === '+' || e.key === '='){ zoomBy(STEP); e.preventDefault(); }
+    else if(e.key === '-' || e.key === '_'){ zoomBy(1/STEP); e.preventDefault(); }
+    else if(e.key === '0'){ resetView(); e.preventDefault(); }
+    else if(e.key === 'ArrowLeft'){ state.tx += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowRight'){ state.tx -= pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowUp'){ state.ty += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowDown'){ state.ty -= pan; applyTransform(); e.preventDefault(); }
+  });
+
+  applyTransform();
+
+})();
+</script>
+</body>
+</html>
