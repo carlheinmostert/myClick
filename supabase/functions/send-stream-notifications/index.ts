@@ -23,6 +23,8 @@ import {
   planLiveActivityPush,
   shouldSendLiveActivityUpdate,
   shouldSuppressStreamPokeForLiveActivity,
+  orderStreamDeliveriesForLiveActivity,
+  isBurstActiveInBatch,
 } from "../_shared/app-notifications.ts";
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -51,6 +53,8 @@ Deno.serve(async (req) => {
   if (error) return json({ error: "claim failed" }, 500);
 
   const deliveries = (data ?? []) as StreamPokeDelivery[];
+  const orderedDeliveries = orderStreamDeliveriesForLiveActivity(deliveries);
+  const liveActivityWindowCache = new Map<string, boolean>();
   const summary = {
     claimed: deliveries.length,
     sent: 0,
@@ -71,27 +75,46 @@ Deno.serve(async (req) => {
     }
   }
 
-  for (const delivery of deliveries) {
+  for (const delivery of orderedDeliveries) {
     try {
       const liveActivityPlan = await resolveLiveActivityPlan(svc, delivery);
+      const windowActive = await isLiveActivityWindowActive(
+        svc,
+        delivery,
+        liveActivityWindowCache,
+      );
       const suppressStreamPoke = liveActivityPlan
-        ? shouldSuppressStreamPokeForLiveActivity(delivery.recent_count, liveActivityPlan.targets)
-        : false;
+        ? shouldSuppressStreamPokeForLiveActivity(
+            delivery.recent_count,
+            liveActivityPlan.targets,
+            {
+              sessionEvent: liveActivityPlan.sessionEvent,
+              windowActive,
+              burstActiveInBatch: isBurstActiveInBatch(deliveries, delivery),
+            },
+          )
+        : windowActive || isBurstActiveInBatch(deliveries, delivery);
 
-      if (suppressStreamPoke && liveActivityPlan) {
+      if (suppressStreamPoke) {
         summary.streamPokeSuppressed += 1;
-        const liveSent = await sendLiveActivityFromPlan(
-          delivery,
-          liveActivityPlan,
-          providerToken!,
-          summary,
-        );
-        if (liveSent) {
+        if (liveActivityPlan) {
+          const liveSent = await sendLiveActivityFromPlan(
+            delivery,
+            liveActivityPlan,
+            providerToken!,
+            summary,
+          );
+          if (liveSent) {
+            await mark(svc, delivery.delivery_id, "sent", null);
+            summary.sent += 1;
+            continue;
+          }
+          // Live Activity failed after suppression — fall through to Flavor A so the poke is not lost.
+        } else {
           await mark(svc, delivery.delivery_id, "sent", null);
           summary.sent += 1;
           continue;
         }
-        // Live Activity failed after suppression — fall through to Flavor A so the poke is not lost.
       }
 
       const signedUrl = await mintSignedUrl(svc, delivery.storage_path);
@@ -142,6 +165,7 @@ Deno.serve(async (req) => {
 
 interface LiveActivityPlan {
   event: "start" | "update";
+  sessionEvent: "start" | "update";
   targets: LiveActivityTokenRow[];
 }
 
@@ -192,10 +216,38 @@ async function resolveLiveActivityPlan(
           "no per-activity update token registered yet",
       );
     }
-    return { event, targets: [] };
+    return { event, sessionEvent: sessionEvent as "start" | "update", targets: [] };
   }
 
-  return { event, targets };
+  return { event, sessionEvent: sessionEvent as "start" | "update", targets };
+}
+
+// deno-lint-ignore no-explicit-any
+async function isLiveActivityWindowActive(
+  svc: any,
+  delivery: StreamPokeDelivery,
+  cache: Map<string, boolean>,
+): Promise<boolean> {
+  if (!delivery.target_account_id || !delivery.click_id) return false;
+  const key = `${delivery.target_account_id}:${delivery.click_id}`;
+  if (cache.has(key)) return cache.get(key)!;
+
+  const { data, error } = await svc
+    .from("live_activity_push_session")
+    .select("last_poked_at")
+    .eq("account_id", delivery.target_account_id)
+    .eq("click_id", delivery.click_id)
+    .maybeSingle();
+
+  if (error || !data?.last_poked_at) {
+    cache.set(key, false);
+    return false;
+  }
+
+  const gapMs = LIVE_ACTIVITY_QUIET_GAP_SECONDS * 1000;
+  const active = Date.now() - new Date(data.last_poked_at).getTime() < gapMs;
+  cache.set(key, active);
+  return active;
 }
 
 async function sendLiveActivityFromPlan(

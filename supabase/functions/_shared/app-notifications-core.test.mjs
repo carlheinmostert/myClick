@@ -20,6 +20,8 @@ import {
   selectLiveActivityDeliveryTargets,
   shouldSendLiveActivityUpdate,
   shouldSuppressStreamPokeForLiveActivity,
+  orderStreamDeliveriesForLiveActivity,
+  isBurstActiveInBatch,
 } from "./app-notifications-core.mjs";
 
 const delivery = {
@@ -341,10 +343,51 @@ test("shouldSuppressStreamPokeForLiveActivity skips Flavor A when Live Activity 
     },
   ];
 
-  assert.equal(shouldSuppressStreamPokeForLiveActivity(2, pushToStartTarget), false);
+  assert.equal(
+    shouldSuppressStreamPokeForLiveActivity(2, pushToStartTarget),
+    false,
+  );
   assert.equal(shouldSuppressStreamPokeForLiveActivity(3, []), false);
-  assert.equal(shouldSuppressStreamPokeForLiveActivity(3, pushToStartTarget), true);
-  assert.equal(shouldSuppressStreamPokeForLiveActivity(4, pushToStartTarget), true);
+  assert.equal(
+    shouldSuppressStreamPokeForLiveActivity(3, pushToStartTarget),
+    true,
+  );
+  assert.equal(
+    shouldSuppressStreamPokeForLiveActivity(4, pushToStartTarget),
+    true,
+  );
+});
+
+test("shouldSuppressStreamPokeForLiveActivity skips Flavor A during active burst window", () => {
+  assert.equal(
+    shouldSuppressStreamPokeForLiveActivity(2, [], { sessionEvent: "update" }),
+    true,
+  );
+  assert.equal(
+    shouldSuppressStreamPokeForLiveActivity(1, [], { windowActive: true }),
+    true,
+  );
+  assert.equal(
+    shouldSuppressStreamPokeForLiveActivity(2, [], { burstActiveInBatch: true }),
+    true,
+  );
+});
+
+test("orderStreamDeliveriesForLiveActivity processes higher recent_count first per Click", () => {
+  const account = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const click = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const deliveries = [
+    { target_account_id: account, click_id: click, recent_count: 2, delivery_id: "d2" },
+    { target_account_id: account, click_id: click, recent_count: 3, delivery_id: "d3" },
+    { target_account_id: account, click_id: click, recent_count: 1, delivery_id: "d1" },
+  ];
+
+  const ordered = orderStreamDeliveriesForLiveActivity(deliveries);
+  assert.deepEqual(
+    ordered.map((row) => row.delivery_id),
+    ["d3", "d2", "d1"],
+  );
+  assert.equal(isBurstActiveInBatch(deliveries, deliveries[0]), true);
 });
 
 test("planLiveActivityPush combines session routing with token targets", () => {
