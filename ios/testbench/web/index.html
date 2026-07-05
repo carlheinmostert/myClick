@@ -324,19 +324,34 @@ function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 // Run discovery
 // ---------------------------------------------------------------------------
 // We can't list a directory via fetch(), so we use a manifest-of-manifests
-// approach: try to fetch ../runs/index.json (written by the runner) first,
-// and fall back to probing a reasonable number of timestamp-shaped folder names.
+// approach: fetch ../runs/index.json (written by the runner).
 //
-// The runner writes runs/index.json listing all run timestamps.
+// FAIL LOUD (house rule): when the index can't be fetched, say exactly what URL
+// was tried and why it probably failed, instead of an innocent-looking empty
+// sidebar. The classic trap: opening this file in an editor preview pane or via
+// file:// — the page renders, but ../runs/ is unreachable, and a silent catch
+// here used to masquerade as "No runs yet".
 async function discoverRuns() {
+  const url = new URL(`${RUNS_BASE}/index.json`, window.location.href).href;
+  if (window.location.protocol === 'file:') {
+    return { runs: [], error:
+      'This page is opened as a local file, so it cannot fetch the runs directory. ' +
+      'Serve the bench instead (ios/testbench/scripts/spin-inpaint-bench.sh) and open http://localhost:8080/web/' };
+  }
   try {
-    const res = await fetch(`${RUNS_BASE}/index.json`, { cache: 'no-store' });
-    if (res.ok) {
-      const index = await res.json();
-      return (index.runs || []).sort().reverse();
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) {
+      return { runs: [], error:
+        `Fetching ${url} returned HTTP ${res.status}. The server behind this page is not rooted at ios/testbench/ — ` +
+        'start it with ios/testbench/scripts/spin-inpaint-bench.sh and open http://localhost:8080/web/' };
     }
-  } catch (_) {}
-  return [];
+    const index = await res.json();
+    return { runs: (index.runs || []).sort().reverse(), error: null };
+  } catch (err) {
+    return { runs: [], error:
+      `Could not fetch ${url} (${err.message}). If you are viewing this page in an editor preview pane, ` +
+      'open the served bench instead: http://localhost:8080/web/ (spin it with ios/testbench/scripts/spin-inpaint-bench.sh)' };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -781,7 +796,7 @@ function renderPhotoCard(manifest, sidecar, timestamp, feedback, groundTruth) {
   card.appendChild(pipelines);
 
   // Stage 0 inpaint comparison (only present when the batch ran --inpaint).
-  const entry = manifest.entries.find(e => e.photo === sidecar.photo);
+  // Reuses `entry` declared at the top of this function.
   const inpaintSection = renderInpaintSection(sidecar, entry, timestamp, feedback);
   if (inpaintSection) card.appendChild(inpaintSection);
 
@@ -842,11 +857,28 @@ async function selectRun(timestamp) {
 }
 
 async function init() {
-  const runs = await discoverRuns();
+  const { runs, error } = await discoverRuns();
   const runList = document.getElementById('run-list');
 
+  if (error) {
+    // Fail loud: the sidebar and the main pane both explain what broke and how to fix it.
+    runList.innerHTML = '';
+    const item = document.createElement('div');
+    item.className = 'run-item';
+    item.style.cssText = 'color:#e74c3c;cursor:default;white-space:normal';
+    item.textContent = 'Runs unreachable';
+    runList.appendChild(item);
+    const es = document.getElementById('empty-state');
+    es.innerHTML = '';
+    const p = document.createElement('p');
+    p.style.cssText = 'color:#e74c3c;max-width:560px;line-height:1.5';
+    p.textContent = error;
+    es.appendChild(p);
+    return;
+  }
+
   if (runs.length === 0) {
-    runList.innerHTML = '<div class="run-item" style="color:#555;cursor:default">No runs yet</div>';
+    runList.innerHTML = '<div class="run-item" style="color:#555;cursor:default">No runs yet — run the batch first (spin-inpaint-bench.sh)</div>';
     return;
   }
 
