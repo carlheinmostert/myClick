@@ -16,6 +16,7 @@ import {
   LIVE_ACTIVITY_BURST_THRESHOLD,
   LIVE_ACTIVITY_QUIET_GAP_SECONDS,
   planLiveActivityPush,
+  peekLiveActivityPushEvent,
   resolveLiveActivityEvent,
   selectLiveActivityDeliveryTargets,
   shouldSendLiveActivityUpdate,
@@ -350,6 +351,16 @@ test("LIVE_ACTIVITY_QUIET_GAP_SECONDS matches iOS client default", () => {
   assert.equal(LIVE_ACTIVITY_QUIET_GAP_SECONDS, 15 * 60);
 });
 
+test("peekLiveActivityPushEvent mirrors resolve routing without writes", () => {
+  const now = Date.now();
+  assert.equal(peekLiveActivityPushEvent(null), "start");
+  assert.equal(peekLiveActivityPushEvent(new Date(now - 60_000).toISOString()), "update");
+  assert.equal(
+    peekLiveActivityPushEvent(new Date(now - LIVE_ACTIVITY_QUIET_GAP_SECONDS * 1000 - 1).toISOString()),
+    "start",
+  );
+});
+
 test("shouldSuppressStreamPokeForLiveActivity skips Flavor A when Live Activity will fire", () => {
   const pushToStartTarget = [
     {
@@ -403,11 +414,11 @@ test("shouldSuppressStreamPokeForLiveActivity skips Flavor A during active burst
   );
   assert.equal(
     shouldSuppressStreamPokeForLiveActivity(4, [], { sessionEvent: "update" }),
-    false,
+    true,
   );
   assert.equal(
     shouldSuppressStreamPokeForLiveActivity(4, [], { windowActive: true }),
-    false,
+    true,
   );
 });
 

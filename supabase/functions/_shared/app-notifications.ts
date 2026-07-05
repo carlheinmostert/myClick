@@ -69,6 +69,7 @@ export {
   isRetryableApnsStatus,
   LIVE_ACTIVITY_BURST_THRESHOLD,
   LIVE_ACTIVITY_QUIET_GAP_SECONDS,
+  peekLiveActivityPushEvent,
   planLiveActivityPush,
   resolveLiveActivityEvent,
   selectLiveActivityDeliveryTargets,

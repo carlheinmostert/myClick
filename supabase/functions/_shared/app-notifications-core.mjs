@@ -190,6 +190,14 @@ export function shouldSendLiveActivityUpdate(recentCount) {
   return (recentCount ?? 1) >= LIVE_ACTIVITY_BURST_THRESHOLD;
 }
 
+/** Read-only burst routing — matches resolve_live_activity_push_event without advancing session. */
+export function peekLiveActivityPushEvent(lastPokedAt, quietGapSeconds = LIVE_ACTIVITY_QUIET_GAP_SECONDS) {
+  if (!lastPokedAt) return "start";
+  const gapMs = quietGapSeconds * 1000;
+  if (Date.now() - new Date(lastPokedAt).getTime() < gapMs) return "update";
+  return "start";
+}
+
 /**
  * Pick start vs update for the next Live Activity APNs push.
  * Session "start" always uses push-to-start (new burst window — stale update tokens
@@ -230,12 +238,14 @@ export function shouldSuppressStreamPokeForLiveActivity(
   liveActivityTargets,
   { sessionEvent = null, windowActive = false, burstActiveInBatch = false } = {},
 ) {
-  // Only skip Flavor A when a Live Activity APNs push will actually be delivered.
-  if (liveActivityTargets.length === 0) return false;
   if (burstActiveInBatch) return true;
   if (windowActive) return true;
   if (sessionEvent === "update") return true;
-  return shouldSendLiveActivityUpdate(recentCount);
+  // At burst threshold, suppress Flavor A only when a Live Activity APNs push will fire.
+  if (shouldSendLiveActivityUpdate(recentCount)) {
+    return liveActivityTargets.length > 0;
+  }
+  return false;
 }
 
 /** Group key for coalescing Stream deliveries in one dispatcher batch. */

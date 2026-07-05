@@ -20,6 +20,7 @@ import {
   sendStreamLiveActivityApns,
   sendStreamPokeApns,
   LIVE_ACTIVITY_QUIET_GAP_SECONDS,
+  peekLiveActivityPushEvent,
   planLiveActivityPush,
   shouldSendLiveActivityUpdate,
   shouldSuppressStreamPokeForLiveActivity,
@@ -99,6 +100,7 @@ Deno.serve(async (req) => {
         summary.streamPokeSuppressed += 1;
         if (liveActivityPlan) {
           const liveSent = await sendLiveActivityFromPlan(
+            svc,
             delivery,
             liveActivityPlan,
             providerToken!,
@@ -141,7 +143,7 @@ Deno.serve(async (req) => {
         await mark(svc, delivery.delivery_id, "sent", null);
         summary.sent += 1;
         if (liveActivityPlan && !suppressStreamPoke) {
-          await sendLiveActivityFromPlan(delivery, liveActivityPlan, providerToken!, summary);
+          await sendLiveActivityFromPlan(svc, delivery, liveActivityPlan, providerToken!, summary);
         }
       } else if (result.retry) {
         const finalState = await mark(
@@ -173,6 +175,24 @@ interface LiveActivityPlan {
 }
 
 // deno-lint-ignore no-explicit-any
+async function readLiveActivitySessionLastPoked(
+  svc: any,
+  delivery: StreamPokeDelivery,
+): Promise<string | null> {
+  if (!delivery.target_account_id || !delivery.click_id) return null;
+
+  const { data, error } = await svc
+    .from("live_activity_push_session")
+    .select("last_poked_at")
+    .eq("account_id", delivery.target_account_id)
+    .eq("click_id", delivery.click_id)
+    .maybeSingle();
+
+  if (error || !data?.last_poked_at) return null;
+  return data.last_poked_at as string;
+}
+
+// deno-lint-ignore no-explicit-any
 async function resolveLiveActivityPlan(
   svc: any,
   delivery: StreamPokeDelivery,
@@ -185,44 +205,41 @@ async function resolveLiveActivityPlan(
     p_account_id: delivery.target_account_id,
     p_click_id: delivery.click_id,
   });
-  if (error || !data?.length) return null;
-
-  const tokens = data as LiveActivityTokenRow[];
-
-  const { data: sessionEvent, error: sessionError } = await svc.rpc(
-    "resolve_live_activity_push_event",
-    {
-      p_account_id: delivery.target_account_id,
-      p_click_id: delivery.click_id,
-      p_quiet_gap_seconds: LIVE_ACTIVITY_QUIET_GAP_SECONDS,
-    },
-  );
-  if (sessionError) {
-    console.error(
-      `live activity session resolve failed for ${delivery.target_account_id}/${delivery.click_id}: ` +
-        sessionError.message,
-    );
+  if (error || !data?.length) {
+    if (error) {
+      console.error(
+        `live activity token list failed for ${delivery.target_account_id}/${delivery.click_id}: ` +
+          error.message,
+      );
+    } else {
+      console.warn(
+        `live activity skipped for ${delivery.target_account_id}/${delivery.click_id}: ` +
+          "no push-to-start or update tokens registered",
+      );
+    }
     return null;
   }
+
+  const tokens = data as LiveActivityTokenRow[];
+  const lastPokedAt = await readLiveActivitySessionLastPoked(svc, delivery);
+  const sessionEvent = peekLiveActivityPushEvent(lastPokedAt, LIVE_ACTIVITY_QUIET_GAP_SECONDS);
 
   const { event, targets } = planLiveActivityPush({
     tokens,
     clickId: delivery.click_id,
-    sessionEvent: sessionEvent as string,
+    sessionEvent,
     recentCount: delivery.recent_count,
   });
 
   if (targets.length === 0) {
-    if (event === "update") {
-      console.warn(
-        `live activity update skipped for ${delivery.target_account_id}/${delivery.click_id}: ` +
-          "no per-activity update token registered yet",
-      );
-    }
-    return { event, sessionEvent: sessionEvent as "start" | "update", targets: [] };
+    console.warn(
+      `live activity skipped for ${delivery.target_account_id}/${delivery.click_id}: ` +
+        `no ${event} token targets (session ${sessionEvent})`,
+    );
+    return null;
   }
 
-  return { event, sessionEvent: sessionEvent as "start" | "update", targets };
+  return { event, sessionEvent, targets };
 }
 
 // deno-lint-ignore no-explicit-any
@@ -253,7 +270,9 @@ async function isLiveActivityWindowActive(
   return active;
 }
 
+// deno-lint-ignore no-explicit-any
 async function sendLiveActivityFromPlan(
+  svc: any,
   delivery: StreamPokeDelivery,
   plan: LiveActivityPlan,
   providerToken: string,
@@ -283,6 +302,21 @@ async function sendLiveActivityFromPlan(
       );
     }
   }
+
+  if (anySent) {
+    const { error: sessionError } = await svc.rpc("resolve_live_activity_push_event", {
+      p_account_id: delivery.target_account_id,
+      p_click_id: delivery.click_id,
+      p_quiet_gap_seconds: LIVE_ACTIVITY_QUIET_GAP_SECONDS,
+    });
+    if (sessionError) {
+      console.error(
+        `live activity session advance failed for ${delivery.target_account_id}/${delivery.click_id}: ` +
+          sessionError.message,
+      );
+    }
+  }
+
   return anySent;
 }
 
