@@ -11,7 +11,7 @@
 # run standalone before `xcodegen generate` / deploy subagents.
 #
 # Depends on generate-build-info.sh having stamped MyClick/BuildNumber.xcconfig.
-# Requires: python3 + numpy + Pillow (same as generate-app-icon.py).
+# Uses overlay-dev-icon-badge.swift (AppKit, no pip deps).
 #
 # Deploy subagents: every Debug device/archive build runs this automatically — do
 # not hand-edit AppIcon-Dev PNGs; the home-screen badge always matches CFBundleVersion.
@@ -22,7 +22,10 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 IOS_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 XCCONFIG="$IOS_DIR/MyClick/BuildNumber.xcconfig"
 STAMP_FILE="$IOS_DIR/.generated/dev-icon-badge-stamp"
-PYTHON="$SCRIPT_DIR/generate-app-icon.py"
+SWIFT="$SCRIPT_DIR/overlay-dev-icon-badge.swift"
+BASE_ICON="$IOS_DIR/MyClick/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
+APP_ICON_OUT="$IOS_DIR/MyClick/Assets.xcassets/AppIcon-Dev.appiconset/icon-1024.png"
+BRAND_ICON_OUT="$IOS_DIR/StreamLiveActivityExtension/Assets.xcassets/BrandIcon-Dev.imageset/brand-icon-dev-1024.png"
 
 # Release / TestFlight uses the production AppIcon — no dev badge work.
 case "${CONFIGURATION:-Debug}" in
@@ -43,6 +46,11 @@ if [ ! -f "$XCCONFIG" ]; then
     exit 1
 fi
 
+if [ ! -f "$BASE_ICON" ]; then
+    echo "error: missing base icon at $BASE_ICON (run generate-app-icon.py first)" >&2
+    exit 1
+fi
+
 BUILD_NUMBER=$(sed -n 's/^CURRENT_PROJECT_VERSION *= *//p' "$XCCONFIG" | tr -d '[:space:]')
 case "$BUILD_NUMBER" in
     ''|*[!0-9]*)
@@ -56,13 +64,7 @@ if [ -f "$STAMP_FILE" ] && [ "$(cat "$STAMP_FILE")" = "$BUILD_NUMBER" ]; then
     exit 0
 fi
 
-if ! python3 -c "import numpy, PIL" 2>/dev/null; then
-    echo "error: python3 with numpy and Pillow required for dev icon badge" >&2
-    echo "       pip3 install numpy pillow" >&2
-    exit 1
-fi
-
 mkdir -p "$(dirname "$STAMP_FILE")"
-python3 "$PYTHON" --dev-badge "$BUILD_NUMBER"
+/usr/bin/swift "$SWIFT" "$BASE_ICON" "$BUILD_NUMBER" "$APP_ICON_OUT" "$BRAND_ICON_OUT"
 printf '%s\n' "$BUILD_NUMBER" > "$STAMP_FILE"
 echo "generate-dev-icon-badge: stamped build $BUILD_NUMBER"

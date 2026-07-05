@@ -283,7 +283,10 @@ def _write_set(set_name, image):
 
 
 def write_dev_badge_icons(label):
-    """Write AppIcon-Dev + BrandIcon-Dev PNGs for the given build number."""
+    """Write AppIcon-Dev + BrandIcon-Dev PNGs for the given build number.
+
+    Prefer generate-dev-icon-badge.sh at build time (Swift overlay, no numpy).
+    This helper remains for manual regeneration via generate-app-icon.py."""
     img = render_dev_badge(1024, label)
     here = os.path.dirname(os.path.abspath(__file__))
     ios_dir = os.path.normpath(os.path.join(here, ".."))
