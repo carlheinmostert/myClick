@@ -286,7 +286,46 @@ export function planLiveActivityPush({ tokens, clickId, sessionEvent, recentCoun
   );
   const event = resolveLiveActivityEvent({ hasUpdateToken, sessionEvent, recentCount });
   const targets = selectLiveActivityDeliveryTargets(tokens, clickId, event);
-  return { event, targets };
+  return { event, targets, sessionEvent };
+}
+
+/** True when APNs rejected the device token — routing row should be purged. */
+export function isInvalidApnsDeviceToken(status, reason) {
+  if (status === 410) return true;
+  return status === 400 && reason === "BadDeviceToken";
+}
+
+/**
+ * Ordered Live Activity send attempts for one poke. Primary routing first; when that would
+ * use a per-activity update token, also queue push-to-start so a stale update token cannot
+ * block the tile (Carl build 1317 — Flavor A fallback, no LA).
+ */
+export function buildLiveActivitySendAttempts({ tokens, clickId, sessionEvent, recentCount }) {
+  const primary = planLiveActivityPush({ tokens, clickId, sessionEvent, recentCount });
+  const attempts = [];
+
+  if (primary.targets.length > 0) {
+    attempts.push({ ...primary, attempt: "primary" });
+  }
+
+  const pushToStartTargets = selectLiveActivityDeliveryTargets(tokens, clickId, "start");
+  if (pushToStartTargets.length === 0) return attempts;
+
+  const primaryUsesPushToStart =
+    primary.event === "start" &&
+    primary.targets.length > 0 &&
+    primary.targets.every((row) => row.token_role === "push_to_start");
+
+  if (!primaryUsesPushToStart) {
+    attempts.push({
+      event: "start",
+      targets: pushToStartTargets,
+      sessionEvent: primary.sessionEvent,
+      attempt: "push_to_start_fallback",
+    });
+  }
+
+  return attempts;
 }
 
 /** Token rows to receive one Live Activity push for this event. */

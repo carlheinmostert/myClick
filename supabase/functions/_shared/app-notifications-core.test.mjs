@@ -16,6 +16,8 @@ import {
   LIVE_ACTIVITY_BURST_THRESHOLD,
   LIVE_ACTIVITY_QUIET_GAP_SECONDS,
   planLiveActivityPush,
+  buildLiveActivitySendAttempts,
+  isInvalidApnsDeviceToken,
   peekLiveActivityPushEvent,
   resolveLiveActivityEvent,
   selectLiveActivityDeliveryTargets,
@@ -501,4 +503,129 @@ test("planLiveActivityPush combines session routing with token targets", () => {
   assert.equal(updatePlan.event, "update");
   assert.equal(updatePlan.targets.length, 1);
   assert.equal(updatePlan.targets[0].token_role, "update");
+});
+
+test("buildLiveActivitySendAttempts queues push-to-start fallback for stale update routing", () => {
+  const tokens = [
+    {
+      token_hex: "aa",
+      environment: "sandbox",
+      bundle_id: "camera.myclick.ios.dev",
+      token_role: "push_to_start",
+      click_id: null,
+      activity_id: null,
+    },
+    {
+      token_hex: "bb",
+      environment: "sandbox",
+      bundle_id: "camera.myclick.ios.dev",
+      token_role: "update",
+      click_id: streamDelivery.click_id,
+      activity_id: "act-1",
+    },
+  ];
+
+  const attempts = buildLiveActivitySendAttempts({
+    tokens,
+    clickId: streamDelivery.click_id,
+    sessionEvent: "update",
+    recentCount: 4,
+  });
+
+  assert.equal(attempts.length, 2);
+  assert.equal(attempts[0].attempt, "primary");
+  assert.equal(attempts[0].event, "update");
+  assert.equal(attempts[0].targets[0].token_role, "update");
+  assert.equal(attempts[1].attempt, "push_to_start_fallback");
+  assert.equal(attempts[1].event, "start");
+  assert.equal(attempts[1].targets[0].token_role, "push_to_start");
+});
+
+test("buildLiveActivitySendAttempts uses push-to-start only when no update token", () => {
+  const tokens = [
+    {
+      token_hex: "aa",
+      environment: "sandbox",
+      bundle_id: "camera.myclick.ios.dev",
+      token_role: "push_to_start",
+      click_id: null,
+      activity_id: null,
+    },
+  ];
+
+  const attempts = buildLiveActivitySendAttempts({
+    tokens,
+    clickId: streamDelivery.click_id,
+    sessionEvent: "update",
+    recentCount: 3,
+  });
+
+  assert.equal(attempts.length, 1);
+  assert.equal(attempts[0].event, "start");
+  assert.equal(attempts[0].targets[0].token_role, "push_to_start");
+});
+
+test("Carl burst batch: count 3 suppresses Flavor A when push-to-start exists", () => {
+  const account = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const click = streamDelivery.click_id;
+  const pushToStartTarget = [
+    {
+      token_hex: "aa",
+      environment: "sandbox",
+      bundle_id: "camera.myclick.ios.dev",
+      token_role: "push_to_start",
+      click_id: null,
+      activity_id: null,
+    },
+  ];
+  const deliveries = [
+    { target_account_id: account, click_id: click, recent_count: 1, delivery_id: "d1" },
+    { target_account_id: account, click_id: click, recent_count: 2, delivery_id: "d2" },
+    { target_account_id: account, click_id: click, recent_count: 3, delivery_id: "d3" },
+  ];
+  const ordered = orderStreamDeliveriesForLiveActivity(deliveries);
+  assert.equal(ordered[0].delivery_id, "d3");
+
+  const count3 = ordered[0];
+  assert.equal(shouldSendLiveActivityUpdate(count3.recent_count), true);
+  const attempts = buildLiveActivitySendAttempts({
+    tokens: pushToStartTarget,
+    clickId: click,
+    sessionEvent: "start",
+    recentCount: 3,
+  });
+  assert.equal(attempts.length, 1);
+  assert.equal(
+    shouldSuppressStreamPokeForLiveActivity(3, attempts[0].targets, {
+      sessionEvent: "start",
+      burstActiveInBatch: isBurstActiveInBatch(deliveries, count3),
+    }),
+    true,
+  );
+
+  for (const sub of ordered.slice(1)) {
+    assert.equal(
+      shouldSuppressStreamPokeForLiveActivity(sub.recent_count, [], {
+        burstActiveInBatch: isBurstActiveInBatch(deliveries, sub),
+      }),
+      true,
+    );
+  }
+});
+
+test("empty push-to-start does not produce LA attempts", () => {
+  const attempts = buildLiveActivitySendAttempts({
+    tokens: [],
+    clickId: streamDelivery.click_id,
+    sessionEvent: "start",
+    recentCount: 3,
+  });
+  assert.equal(attempts.length, 0);
+  assert.equal(shouldSuppressStreamPokeForLiveActivity(3, []), false);
+});
+
+test("isInvalidApnsDeviceToken detects dead routing rows", () => {
+  assert.equal(isInvalidApnsDeviceToken(410, "Unregistered"), true);
+  assert.equal(isInvalidApnsDeviceToken(400, "BadDeviceToken"), true);
+  assert.equal(isInvalidApnsDeviceToken(429, "TooManyRequests"), false);
 });

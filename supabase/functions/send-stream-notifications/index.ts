@@ -22,6 +22,8 @@ import {
   LIVE_ACTIVITY_QUIET_GAP_SECONDS,
   peekLiveActivityPushEvent,
   planLiveActivityPush,
+  buildLiveActivitySendAttempts,
+  isInvalidApnsDeviceToken,
   shouldSendLiveActivityUpdate,
   shouldSuppressStreamPokeForLiveActivity,
   orderStreamDeliveriesForLiveActivity,
@@ -64,6 +66,8 @@ Deno.serve(async (req) => {
     streamPokeSuppressed: 0,
     liveActivitySent: 0,
     liveActivityFailed: 0,
+    liveActivitySkipped: 0,
+    liveActivitySkipReasons: {} as Record<string, number>,
   };
 
   // Mint one APNs provider JWT for the whole batch — Apple 429s per-token refresh storms.
@@ -78,7 +82,7 @@ Deno.serve(async (req) => {
 
   for (const delivery of orderedDeliveries) {
     try {
-      const liveActivityPlan = await resolveLiveActivityPlan(svc, delivery);
+      const liveActivityPlan = await resolveLiveActivityPlan(svc, delivery, summary);
       const windowActive = await isLiveActivityWindowActive(
         svc,
         delivery,
@@ -172,6 +176,20 @@ interface LiveActivityPlan {
   event: "start" | "update";
   sessionEvent: "start" | "update";
   targets: LiveActivityTokenRow[];
+  attempts: Array<{
+    event: "start" | "update";
+    sessionEvent: "start" | "update";
+    targets: LiveActivityTokenRow[];
+    attempt: string;
+  }>;
+}
+
+function noteLiveActivitySkip(
+  summary: { liveActivitySkipped: number; liveActivitySkipReasons: Record<string, number> },
+  reason: string,
+) {
+  summary.liveActivitySkipped += 1;
+  summary.liveActivitySkipReasons[reason] = (summary.liveActivitySkipReasons[reason] ?? 0) + 1;
 }
 
 // deno-lint-ignore no-explicit-any
@@ -196,8 +214,13 @@ async function readLiveActivitySessionLastPoked(
 async function resolveLiveActivityPlan(
   svc: any,
   delivery: StreamPokeDelivery,
+  summary: { liveActivitySkipped: number; liveActivitySkipReasons: Record<string, number> },
 ): Promise<LiveActivityPlan | null> {
-  if (!delivery.target_account_id || !shouldSendLiveActivityUpdate(delivery.recent_count)) {
+  if (!delivery.target_account_id) {
+    noteLiveActivitySkip(summary, "missing_target_account");
+    return null;
+  }
+  if (!shouldSendLiveActivityUpdate(delivery.recent_count)) {
     return null;
   }
 
@@ -205,18 +228,20 @@ async function resolveLiveActivityPlan(
     p_account_id: delivery.target_account_id,
     p_click_id: delivery.click_id,
   });
-  if (error || !data?.length) {
-    if (error) {
-      console.error(
-        `live activity token list failed for ${delivery.target_account_id}/${delivery.click_id}: ` +
-          error.message,
-      );
-    } else {
-      console.warn(
-        `live activity skipped for ${delivery.target_account_id}/${delivery.click_id}: ` +
-          "no push-to-start or update tokens registered",
-      );
-    }
+  if (error) {
+    console.error(
+      `live activity token list failed for ${delivery.target_account_id}/${delivery.click_id}: ` +
+        error.message,
+    );
+    noteLiveActivitySkip(summary, "token_list_error");
+    return null;
+  }
+  if (!data?.length) {
+    console.warn(
+      `live activity skipped for ${delivery.target_account_id}/${delivery.click_id}: ` +
+        "no push-to-start or update tokens registered",
+    );
+    noteLiveActivitySkip(summary, "no_tokens_registered");
     return null;
   }
 
@@ -224,22 +249,35 @@ async function resolveLiveActivityPlan(
   const lastPokedAt = await readLiveActivitySessionLastPoked(svc, delivery);
   const sessionEvent = peekLiveActivityPushEvent(lastPokedAt, LIVE_ACTIVITY_QUIET_GAP_SECONDS);
 
-  const { event, targets } = planLiveActivityPush({
+  const attempts = buildLiveActivitySendAttempts({
     tokens,
     clickId: delivery.click_id,
     sessionEvent,
     recentCount: delivery.recent_count,
   });
 
-  if (targets.length === 0) {
+  if (attempts.length === 0) {
+    const probe = planLiveActivityPush({
+      tokens,
+      clickId: delivery.click_id,
+      sessionEvent,
+      recentCount: delivery.recent_count,
+    });
     console.warn(
       `live activity skipped for ${delivery.target_account_id}/${delivery.click_id}: ` +
-        `no ${event} token targets (session ${sessionEvent})`,
+        `no ${probe.event} token targets (session ${sessionEvent})`,
     );
+    noteLiveActivitySkip(summary, "no_token_targets");
     return null;
   }
 
-  return { event, sessionEvent, targets };
+  const primary = attempts[0];
+  return {
+    event: primary.event,
+    sessionEvent: primary.sessionEvent,
+    targets: primary.targets,
+    attempts,
+  };
 }
 
 // deno-lint-ignore no-explicit-any
@@ -271,53 +309,82 @@ async function isLiveActivityWindowActive(
 }
 
 // deno-lint-ignore no-explicit-any
+async function purgeInvalidLiveActivityToken(
+  svc: any,
+  accountId: string,
+  row: LiveActivityTokenRow,
+): Promise<void> {
+  const { error } = await svc
+    .from("live_activity_push_token")
+    .delete()
+    .eq("account_id", accountId)
+    .eq("token_hex", row.token_hex)
+    .eq("token_role", row.token_role);
+  if (error) {
+    console.error(
+      `live activity token purge failed (${row.token_role}, ${row.token_hex.slice(0, 8)}…): ` +
+        error.message,
+    );
+  }
+}
+
+// deno-lint-ignore no-explicit-any
 async function sendLiveActivityFromPlan(
   svc: any,
   delivery: StreamPokeDelivery,
   plan: LiveActivityPlan,
   providerToken: string,
-  summary: { liveActivitySent: number; liveActivityFailed: number },
+  summary: {
+    liveActivitySent: number;
+    liveActivityFailed: number;
+    liveActivitySkipReasons: Record<string, number>;
+  },
 ): Promise<boolean> {
-  if (plan.targets.length === 0) return false;
+  if (plan.attempts.length === 0) return false;
 
-  let anySent = false;
-  for (const row of plan.targets) {
-    const liveDelivery: StreamPokeDelivery = {
-      ...delivery,
-      token_hex: row.token_hex,
-      environment: row.environment,
-      bundle_id: row.bundle_id,
-      live_activity_event: plan.event,
-    };
+  for (const attempt of plan.attempts) {
+    for (const row of attempt.targets) {
+      const liveDelivery: StreamPokeDelivery = {
+        ...delivery,
+        token_hex: row.token_hex,
+        environment: row.environment,
+        bundle_id: row.bundle_id,
+        live_activity_event: attempt.event,
+      };
 
-    const result = await sendStreamLiveActivityApns(liveDelivery, providerToken);
-    if (result.ok) {
-      summary.liveActivitySent += 1;
-      anySent = true;
-    } else {
+      const result = await sendStreamLiveActivityApns(liveDelivery, providerToken);
+      if (result.ok) {
+        summary.liveActivitySent += 1;
+        const { error: sessionError } = await svc.rpc("resolve_live_activity_push_event", {
+          p_account_id: delivery.target_account_id,
+          p_click_id: delivery.click_id,
+          p_quiet_gap_seconds: LIVE_ACTIVITY_QUIET_GAP_SECONDS,
+        });
+        if (sessionError) {
+          console.error(
+            `live activity session advance failed for ${delivery.target_account_id}/${delivery.click_id}: ` +
+              sessionError.message,
+          );
+        }
+        return true;
+      }
+
       summary.liveActivityFailed += 1;
+      const reasonKey = `apns_${result.status}${result.reason ? `_${result.reason}` : ""}`;
+      summary.liveActivitySkipReasons[reasonKey] =
+        (summary.liveActivitySkipReasons[reasonKey] ?? 0) + 1;
       console.error(
-        `live activity APNs failed (${plan.event}, ${row.token_role}): ` +
+        `live activity APNs failed (${attempt.attempt}/${attempt.event}, ${row.token_role}): ` +
           `${result.status}${result.reason ? ` ${result.reason}` : ""}`,
       );
+
+      if (isInvalidApnsDeviceToken(result.status, result.reason)) {
+        await purgeInvalidLiveActivityToken(svc, delivery.target_account_id!, row);
+      }
     }
   }
 
-  if (anySent) {
-    const { error: sessionError } = await svc.rpc("resolve_live_activity_push_event", {
-      p_account_id: delivery.target_account_id,
-      p_click_id: delivery.click_id,
-      p_quiet_gap_seconds: LIVE_ACTIVITY_QUIET_GAP_SECONDS,
-    });
-    if (sessionError) {
-      console.error(
-        `live activity session advance failed for ${delivery.target_account_id}/${delivery.click_id}: ` +
-          sessionError.message,
-      );
-    }
-  }
-
-  return anySent;
+  return false;
 }
 
 function dispatchSecret(req: Request): string | null {
