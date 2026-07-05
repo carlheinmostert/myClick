@@ -9,6 +9,9 @@
 -- list_my_clicks, list_my_premises, fetch_my_group_key_wraps, or fetch_roster_ciphertext output.
 --
 -- NUMBERING: next free after 0069_live_activity_push_session.sql.
+--
+-- STAGING NOTE (2026-07-05): first apply on staging required extensions.digest(...) below
+-- because search_path = '' — applied out-of-band via MCP before this repo patch landed.
 
 create extension if not exists pgcrypto;
 
@@ -86,7 +89,7 @@ as $$
         ) as changed_at
           from my_memberships
     )
-    select encode(digest(payload, 'sha256'), 'hex') as revision,
+    select encode(extensions.digest(payload, 'sha256'), 'hex') as revision,
            changed_at
       from digest_input;
 $$;
