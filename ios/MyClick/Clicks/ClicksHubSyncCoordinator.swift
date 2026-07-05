@@ -9,6 +9,9 @@ final class ClicksHubSyncCoordinator: ObservableObject {
     /// True when the on-screen hub data is from a snapshot past its 24h window or the last sync failed.
     @Published private(set) var isStale = false
 
+    /// True while a full bundle refresh is in flight (foreground sync or manual hub refresh).
+    @Published private(set) var isSyncing = false
+
     /// When the snapshot was last successfully refreshed (nil until first success).
     @Published private(set) var lastSyncedAt: Date?
 
@@ -72,6 +75,10 @@ final class ClicksHubSyncCoordinator: ObservableObject {
 
     /// Full bundle refresh from the server. Fail-soft: keeps last snapshot + stale flag on error.
     func sync(accountID: UUID? = nil) async {
+        guard !isSyncing else { return }
+        isSyncing = true
+        defer { isSyncing = false }
+
         let resolvedAccountID: UUID?
         if let accountID {
             resolvedAccountID = accountID

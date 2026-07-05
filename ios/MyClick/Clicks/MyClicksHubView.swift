@@ -236,8 +236,18 @@ struct MyClicksHubView: View {
             .navigationTitle("My Clicks")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                // The "+ Add a Click" labelled button, pinned to the title bar top-right (item 19).
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Done") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        Task { await manualRefresh() }
+                    } label: {
+                        HubRefreshIcon(isSyncing: hubSync.isSyncing)
+                    }
+                    .accessibilityIdentifier("hub-refresh")
+                    .accessibilityLabel("Refresh Clicks list")
+                    // The "+ Add a Click" labelled button, pinned to the title bar top-right (item 19).
                     Button {
                         showCreate = true
                     } label: {
@@ -245,9 +255,6 @@ struct MyClicksHubView: View {
                     }
                     .accessibilityIdentifier("hub-add-click")
                     .accessibilityLabel("Add a Click")
-                }
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Done") { dismiss() }
                 }
             }
             .navigationDestination(isPresented: $showCreate) {
@@ -296,6 +303,12 @@ struct MyClicksHubView: View {
         async let list: Void = clicks.load()
         async let owed: Void = counts.load()
         _ = await (list, owed)
+    }
+
+    /// Manual hub refresh: full encrypted snapshot bundle, then rebind list + owed badges from cache/API.
+    private func manualRefresh() async {
+        await hubSync.sync()
+        await reload()
     }
 
     // MARK: - Hub destinations (F6-H1)
@@ -370,6 +383,19 @@ struct MyClicksHubView: View {
         }
     }
 
+}
+
+/// Spinning refresh affordance for the hub toolbar — rotates continuously while `ClicksHubSyncCoordinator`
+/// reports an in-flight bundle sync (foreground or manual tap).
+private struct HubRefreshIcon: View {
+    let isSyncing: Bool
+
+    var body: some View {
+        Image(systemName: "arrow.clockwise")
+            .rotationEffect(.degrees(isSyncing ? 360 : 0))
+            .animation(isSyncing ? .linear(duration: 0.8).repeatForever(autoreverses: false) : .default,
+                       value: isSyncing)
+    }
 }
 
 /// THE HUB ROW LIST (HIGH-1 + MED-1) — the actual `List` of Click rows, split out of `MyClicksHubView` so a
