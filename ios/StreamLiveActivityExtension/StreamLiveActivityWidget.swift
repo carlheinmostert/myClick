@@ -14,24 +14,28 @@ struct StreamLiveActivityWidget: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Text(displayName(context))
-                        .font(.headline)
-                        .lineLimit(1)
+                    StreamLiveActivityBrandIcon(size: 32, cornerRadius: 8)
                 }
-                DynamicIslandExpandedRegion(.trailing) {
-                    Text(countLabel(context.state.photoCount))
-                        .font(.headline.monospacedDigit())
+                DynamicIslandExpandedRegion(.center) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(displayName(context))
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Text(newPhotosLabel(context.state.photoCount))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
-                    thumbnailView(context)
+                    StreamLiveActivityThumbStrip(blobIDs: visibleBlobIDs(context))
                 }
             } compactLeading: {
-                Image(systemName: "photo.on.rectangle.angled")
+                StreamLiveActivityBrandIcon(size: 18, cornerRadius: 4)
             } compactTrailing: {
                 Text("\(context.state.photoCount)")
-                    .font(.caption.monospacedDigit())
+                    .font(.caption.weight(.semibold).monospacedDigit())
             } minimal: {
-                Image(systemName: "photo.on.rectangle.angled")
+                StreamLiveActivityBrandIcon(size: 18, cornerRadius: 4)
             }
             .widgetURL(streamDeepLink(clickID: context.attributes.clickID))
         }
@@ -51,57 +55,73 @@ struct StreamLiveActivityWidget: Widget {
         return "Photos arriving"
     }
 
-    private func countLabel(_ count: Int) -> String {
-        count == 1 ? "1 photo" : "\(count) photos"
+    private func newPhotosLabel(_ count: Int) -> String {
+        count == 1 ? "1 new photo" : "\(count) new photos"
     }
 
-    @ViewBuilder
-    private func thumbnailView(_ context: ActivityViewContext<StreamLiveActivityAttributes>) -> some View {
-        if context.state.showThumbnail,
-           let blobID = context.state.latestBlobID,
-           let image = StreamLiveActivityThumbnailStore.load(blobID: blobID) {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFill()
-                .frame(maxWidth: .infinity, maxHeight: 88)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        } else {
-            Text(countLabel(context.state.photoCount))
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.secondary)
-        }
+    private func visibleBlobIDs(_ context: ActivityViewContext<StreamLiveActivityAttributes>) -> [String] {
+        guard context.state.showThumbnail else { return [] }
+        return Array(context.state.recentBlobIDs.prefix(StreamLiveActivityConstants.maxRecentThumbnails))
     }
 }
+
+// MARK: - Lock Screen
 
 private struct StreamLiveActivityLockScreenView: View {
     let context: ActivityViewContext<StreamLiveActivityAttributes>
 
     var body: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(displayName)
-                    .font(.headline)
-                    .lineLimit(1)
-                Text(countLabel)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 8)
-            if context.state.showThumbnail,
-               let blobID = context.state.latestBlobID,
-               let image = StreamLiveActivityThumbnailStore.load(blobID: blobID) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 52, height: 52)
-                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        Group {
+            if context.state.showThumbnail, !context.state.recentBlobIDs.isEmpty {
+                unlockedCollageLayout
             } else {
-                Image(systemName: "photo.on.rectangle.angled")
-                    .font(.title2)
-                    .foregroundStyle(.secondary)
+                lockedTextLayout
             }
         }
+    }
+
+    /// Panel 1 — device locked: name + count + generic icon only.
+    private var lockedTextLayout: some View {
+        HStack(spacing: 12) {
+            StreamLiveActivityBrandIcon(size: 40, cornerRadius: 10)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(displayName)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                Text(newPhotosLabel)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
         .padding(.horizontal, 4)
+    }
+
+    /// Panel 2 — device unlocked: 2×2 collage + name/count overlay.
+    private var unlockedCollageLayout: some View {
+        VStack(spacing: 0) {
+            StreamLiveActivityCollageGrid(blobIDs: visibleBlobIDs)
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(displayName)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Text(newPhotosLabel)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Text("Live")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(StreamLiveActivityStyle.accent)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(StreamLiveActivityStyle.accentMuted)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+        }
     }
 
     private var displayName: String {
@@ -114,7 +134,107 @@ private struct StreamLiveActivityLockScreenView: View {
         return "Photos arriving"
     }
 
-    private var countLabel: String {
+    private var newPhotosLabel: String {
         context.state.photoCount == 1 ? "1 new photo" : "\(context.state.photoCount) new photos"
+    }
+
+    private var visibleBlobIDs: [String] {
+        Array(context.state.recentBlobIDs.prefix(StreamLiveActivityConstants.maxRecentThumbnails))
+    }
+}
+
+// MARK: - Shared components
+
+private enum StreamLiveActivityStyle {
+    /// Placeholder accent pending brand sprint (#64d2ff).
+    static let accent = Color(red: 0.39, green: 0.82, blue: 1.0)
+    static let accentMuted = Color(red: 0.39, green: 0.82, blue: 1.0, opacity: 0.25)
+}
+
+private struct StreamLiveActivityBrandIcon: View {
+    let size: CGFloat
+    let cornerRadius: CGFloat
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(StreamLiveActivityStyle.accentMuted)
+            .frame(width: size, height: size)
+            .overlay {
+                Image(systemName: "photo.on.rectangle.angled")
+                    .font(.system(size: size * 0.55))
+                    .foregroundStyle(StreamLiveActivityStyle.accent)
+            }
+    }
+}
+
+/// 2×2 grid for Lock Screen unlocked collage.
+private struct StreamLiveActivityCollageGrid: View {
+    let blobIDs: [String]
+    private let slotCount = StreamLiveActivityConstants.maxRecentThumbnails
+
+    var body: some View {
+        LazyVGrid(
+            columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 2),
+            spacing: 2)
+        {
+            ForEach(0..<slotCount, id: \.self) { index in
+                StreamLiveActivityThumbCell(blobID: index < blobIDs.count ? blobIDs[index] : nil)
+            }
+        }
+        .aspectRatio(2, contentMode: .fit)
+        .background(Color.black)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+/// Horizontal 4-thumb strip for Dynamic Island expanded.
+private struct StreamLiveActivityThumbStrip: View {
+    let blobIDs: [String]
+    private let slotCount = StreamLiveActivityConstants.maxRecentThumbnails
+
+    var body: some View {
+        if blobIDs.isEmpty {
+            EmptyView()
+        } else {
+            HStack(spacing: 3) {
+                ForEach(0..<slotCount, id: \.self) { index in
+                    StreamLiveActivityThumbCell(blobID: index < blobIDs.count ? blobIDs[index] : nil)
+                        .aspectRatio(1, contentMode: .fit)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+    }
+}
+
+private struct StreamLiveActivityThumbCell: View {
+    let blobID: String?
+
+    var body: some View {
+        Group {
+            if let blobID,
+               let image = StreamLiveActivityThumbnailStore.load(blobID: blobID) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                StreamLiveActivityThumbPlaceholder()
+            }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .clipped()
+    }
+}
+
+private struct StreamLiveActivityThumbPlaceholder: View {
+    var body: some View {
+        LinearGradient(
+            colors: [
+                Color(red: 0.29, green: 0.33, blue: 0.41),
+                Color(red: 0.44, green: 0.50, blue: 0.59),
+                Color(red: 0.18, green: 0.22, blue: 0.28),
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing)
     }
 }

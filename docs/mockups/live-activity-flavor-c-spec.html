@@ -1,0 +1,769 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>myClick — Live Activity Flavor C (Spec Mockup)</title>
+<style>
+/* ---------- Tokens ---------- */
+:root {
+    --lock-bg: #1c1c1e;
+    --lock-bg-elevated: #2c2c2e;
+    --text-primary: #ffffff;
+    --text-secondary: rgba(235, 235, 245, 0.6);
+    --text-tertiary: rgba(235, 235, 245, 0.3);
+    --accent: #64d2ff;           /* soft blue placeholder — not coral */
+    --accent-muted: rgba(100, 210, 255, 0.25);
+    --bezel: #0a0a0a;
+    --island: #000000;
+    --page-bg: #f2f2f7;
+    --page-ink: #1c1c1e;
+    --page-ink-2: #3c3c43;
+    --page-ink-3: #8e8e93;
+    --obscure-a: #4a5568;
+    --obscure-b: #718096;
+    --obscure-c: #2d3748;
+    --obscure-d: #5a6778;
+}
+
+* { box-sizing: border-box; -webkit-font-smoothing: antialiased; }
+
+html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--page-bg);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    color: var(--page-ink);
+    font-size: 16px;
+    line-height: 1.45;
+}
+
+/* ---------- Page chrome ---------- */
+.page-header {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 40px 32px 24px;
+}
+.page-header h1 {
+    font-size: 32px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    margin: 0 0 6px;
+}
+.page-header .subtitle {
+    font-size: 17px;
+    color: var(--page-ink-2);
+    margin: 0 0 24px;
+    max-width: 720px;
+}
+.meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    font-size: 13px;
+    color: var(--page-ink-3);
+    margin-bottom: 28px;
+}
+.meta-row span { display: flex; align-items: center; gap: 6px; }
+.meta-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+}
+
+/* ---------- TOC ---------- */
+nav.toc {
+    max-width: 1200px;
+    margin: 0 auto 32px;
+    padding: 0 32px;
+}
+nav.toc h2 {
+    font-size: 13px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--page-ink-3);
+    margin: 0 0 10px;
+}
+nav.toc ol {
+    margin: 0;
+    padding-left: 20px;
+    font-size: 15px;
+}
+nav.toc a {
+    color: #007aff;
+    text-decoration: none;
+}
+nav.toc a:hover { text-decoration: underline; }
+
+/* ---------- Spec legend ---------- */
+.legend {
+    max-width: 1200px;
+    margin: 0 auto 40px;
+    padding: 0 32px;
+}
+.legend-card {
+    background: #fff;
+    border-radius: 16px;
+    padding: 24px 28px;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.06), 0 4px 12px rgba(0,0,0,0.04);
+}
+.legend-card h2 {
+    font-size: 20px;
+    font-weight: 600;
+    margin: 0 0 16px;
+    letter-spacing: -0.01em;
+}
+.legend-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 20px;
+}
+@media (max-width: 720px) {
+    .legend-grid { grid-template-columns: 1fr; }
+}
+.legend-item {
+    padding: 16px;
+    border-radius: 12px;
+    background: var(--page-bg);
+}
+.legend-item h3 {
+    font-size: 15px;
+    font-weight: 600;
+    margin: 0 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.legend-item h3 .badge {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: var(--accent-muted);
+    color: #0077b3;
+}
+.legend-item p {
+    margin: 0;
+    font-size: 14px;
+    color: var(--page-ink-2);
+    line-height: 1.5;
+}
+.legend-item ul {
+    margin: 8px 0 0;
+    padding-left: 18px;
+    font-size: 13px;
+    color: var(--page-ink-2);
+}
+.legend-item li { margin-bottom: 4px; }
+.legend-footnote {
+    margin-top: 16px;
+    padding-top: 16px;
+    border-top: 1px solid #e5e5ea;
+    font-size: 13px;
+    color: var(--page-ink-3);
+}
+
+/* ---------- Review grid ---------- */
+.review-grid {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 0 32px 64px;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 40px 32px;
+}
+@media (max-width: 900px) {
+    .review-grid { grid-template-columns: 1fr; }
+}
+
+.panel {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+}
+.panel-header {
+    width: 100%;
+    margin-bottom: 16px;
+}
+.panel-header h2 {
+    font-size: 18px;
+    font-weight: 600;
+    margin: 0 0 4px;
+    letter-spacing: -0.01em;
+}
+.panel-header p {
+    margin: 0;
+    font-size: 14px;
+    color: var(--page-ink-2);
+}
+.panel-header .panel-id {
+    font-size: 12px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--page-ink-3);
+    margin-bottom: 4px;
+}
+
+/* ---------- iPhone frame (CSS + SVG) ---------- */
+.phone-frame {
+    position: relative;
+    width: 280px;
+    flex-shrink: 0;
+}
+.phone-bezel {
+    background: var(--bezel);
+    border-radius: 44px;
+    padding: 10px;
+    box-shadow:
+        0 0 0 1px rgba(255,255,255,0.08) inset,
+        0 24px 48px rgba(0,0,0,0.18),
+        0 8px 16px rgba(0,0,0,0.12);
+}
+.phone-screen {
+    position: relative;
+    background: var(--lock-bg);
+    border-radius: 36px;
+    overflow: hidden;
+    aspect-ratio: 9 / 19.5;
+    min-height: 520px;
+}
+.phone-notch {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 100px;
+    height: 28px;
+    background: var(--bezel);
+    border-radius: 0 0 18px 18px;
+    z-index: 10;
+}
+.phone-status {
+    position: absolute;
+    top: 12px;
+    left: 0;
+    right: 0;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0 24px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-primary);
+    z-index: 5;
+}
+.phone-status .time { font-variant-numeric: tabular-nums; }
+.phone-status .icons { display: flex; gap: 4px; align-items: center; }
+.phone-status svg { display: block; }
+
+.lock-content {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 72px 20px 120px;
+}
+.lock-time-block {
+    text-align: center;
+    margin-bottom: auto;
+    padding-top: 24px;
+}
+.lock-time-block .date {
+    font-size: 15px;
+    font-weight: 500;
+    color: var(--text-secondary);
+    margin-bottom: 4px;
+}
+.lock-time-block .time-large {
+    font-size: 72px;
+    font-weight: 200;
+    letter-spacing: -0.03em;
+    color: var(--text-primary);
+    line-height: 1;
+}
+
+/* ---------- Live Activity tile — locked ---------- */
+.la-tile-locked {
+    background: rgba(44, 44, 46, 0.72);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border-radius: 22px;
+    padding: 14px 16px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-top: auto;
+}
+.la-icon-generic {
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: var(--accent-muted);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+}
+.la-icon-generic svg { width: 22px; height: 22px; }
+.la-text-block { flex: 1; min-width: 0; }
+.la-click-name {
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text-primary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.la-count {
+    font-size: 13px;
+    color: var(--text-secondary);
+    margin-top: 2px;
+}
+.la-no-photos-note {
+    font-size: 11px;
+    color: var(--text-tertiary);
+    margin-top: 8px;
+    text-align: center;
+    font-style: italic;
+}
+
+/* ---------- Live Activity tile — unlocked (collage) ---------- */
+.la-tile-unlocked {
+    background: rgba(44, 44, 46, 0.72);
+    backdrop-filter: blur(20px);
+    -webkit-backdrop-filter: blur(20px);
+    border-radius: 22px;
+    overflow: hidden;
+    margin-top: auto;
+}
+.la-collage {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr 1fr;
+    gap: 2px;
+    aspect-ratio: 2 / 1;
+    background: #000;
+}
+.obscured-thumb {
+    position: relative;
+    overflow: hidden;
+    min-height: 52px;
+}
+.obscured-thumb::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(135deg, var(--obscure-a) 0%, var(--obscure-b) 50%, var(--obscure-c) 100%);
+    filter: blur(8px);
+    transform: scale(1.15);
+}
+.obscured-thumb::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: repeating-linear-gradient(
+        -45deg,
+        transparent,
+        transparent 4px,
+        rgba(255,255,255,0.04) 4px,
+        rgba(255,255,255,0.04) 8px
+    );
+}
+.obscured-thumb:nth-child(2)::before {
+    background: linear-gradient(160deg, var(--obscure-d) 0%, var(--obscure-a) 60%, var(--obscure-b) 100%);
+}
+.obscured-thumb:nth-child(3)::before {
+    background: linear-gradient(200deg, var(--obscure-c) 0%, var(--obscure-d) 50%, var(--obscure-a) 100%);
+}
+.obscured-thumb:nth-child(4)::before {
+    background: linear-gradient(120deg, var(--obscure-b) 0%, var(--obscure-c) 40%, var(--obscure-d) 100%);
+}
+.la-overlay-bar {
+    padding: 10px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.la-overlay-bar .la-click-name { font-size: 14px; }
+.la-overlay-bar .la-count { font-size: 12px; margin-top: 0; }
+.la-badge-new {
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent);
+    background: var(--accent-muted);
+    padding: 3px 8px;
+    border-radius: 8px;
+    white-space: nowrap;
+}
+
+/* Dev caption under thumbs */
+.dev-caption {
+    position: absolute;
+    bottom: 2px;
+    left: 0;
+    right: 0;
+    text-align: center;
+    font-size: 7px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: rgba(255,255,255,0.35);
+    z-index: 2;
+    pointer-events: none;
+}
+
+/* ---------- Dynamic Island panels ---------- */
+.island-stage {
+    background: linear-gradient(180deg, #2a2a2c 0%, var(--lock-bg) 40%);
+    border-radius: 36px;
+    min-height: 200px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    padding: 48px 16px 32px;
+    position: relative;
+}
+.island-stage::before {
+    content: "";
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 120px;
+    height: 34px;
+    background: var(--island);
+    border-radius: 20px;
+    z-index: 2;
+}
+
+/* Compact island content sits inside pill */
+.island-compact-content {
+    position: absolute;
+    top: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 120px;
+    height: 34px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    z-index: 3;
+}
+.island-compact-content .mini-icon {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    background: var(--accent-muted);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.island-compact-content .mini-icon svg { width: 11px; height: 11px; }
+.island-compact-content .mini-count {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text-primary);
+    font-variant-numeric: tabular-nums;
+}
+
+/* Expanded island */
+.island-expanded {
+    position: absolute;
+    top: 8px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 340px;
+    max-width: calc(100% - 24px);
+    background: var(--island);
+    border-radius: 44px;
+    padding: 14px 18px 12px;
+    z-index: 3;
+    box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+}
+.island-expanded-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 10px;
+}
+.island-expanded-header .la-icon-generic {
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
+}
+.island-expanded-header .la-icon-generic svg { width: 18px; height: 18px; }
+.island-expanded-header .la-text-block .la-click-name { font-size: 14px; }
+.island-expanded-header .la-text-block .la-count { font-size: 12px; }
+.island-strip {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 3px;
+    border-radius: 10px;
+    overflow: hidden;
+}
+.island-strip .obscured-thumb { min-height: 36px; aspect-ratio: 1; }
+.island-strip .dev-caption { font-size: 5px; }
+
+.island-phone .phone-screen {
+    min-height: 240px;
+    aspect-ratio: auto;
+}
+.island-phone .phone-bezel { border-radius: 36px; padding: 8px; }
+.island-phone .phone-screen { border-radius: 28px; }
+.island-phone .phone-notch { display: none; }
+
+/* Annotation callouts */
+.callout {
+    width: 100%;
+    margin-top: 12px;
+    padding: 10px 14px;
+    background: #fff;
+    border-radius: 10px;
+    border-left: 3px solid var(--accent);
+    font-size: 12px;
+    color: var(--page-ink-2);
+    line-height: 1.45;
+}
+.callout strong { color: var(--page-ink); font-weight: 600; }
+
+/* Section anchors */
+section { scroll-margin-top: 24px; }
+
+footer.page-footer {
+    max-width: 1200px;
+    margin: 0 auto;
+    padding: 0 32px 48px;
+    font-size: 12px;
+    color: var(--page-ink-3);
+    border-top: 1px solid #e5e5ea;
+    padding-top: 24px;
+}
+</style>
+</head>
+<body>
+
+<header class="page-header">
+    <h1>Live Activity — Flavor C</h1>
+    <p class="subtitle">Workshop-locked UI spec: text-only when locked, rich collage when unlocked. Photos from local App Group cache; server sends count only.</p>
+    <div class="meta-row">
+        <span><span class="meta-dot"></span> Flavor C</span>
+        <span>2026-07-05</span>
+        <span>Status: implemented (build 1264)</span>
+        <span>Accent: soft blue placeholder</span>
+    </div>
+</header>
+
+<nav class="toc" aria-label="Table of contents">
+    <h2>Contents</h2>
+    <ol>
+        <li><a href="#legend">Spec legend — locked vs unlocked rules</a></li>
+        <li><a href="#panel-1">Panel 1 — Lock Screen, device locked</a></li>
+        <li><a href="#panel-2">Panel 2 — Lock Screen, device unlocked</a></li>
+        <li><a href="#panel-3">Panel 3 — Dynamic Island, compact</a></li>
+        <li><a href="#panel-4">Panel 4 — Dynamic Island, expanded</a></li>
+    </ol>
+</nav>
+
+<section id="legend" class="legend">
+    <div class="legend-card">
+        <h2>Spec legend</h2>
+        <div class="legend-grid">
+            <div class="legend-item">
+                <h3><span class="badge">Locked</span> Device locked</h3>
+                <p><strong>No photos</strong> on the Lock Screen Live Activity tile.</p>
+                <ul>
+                    <li>Click name (e.g. "Greenfield 3B")</li>
+                    <li>Count only (e.g. "7 new photos")</li>
+                    <li>Optional local generic photo icon — no server art</li>
+                </ul>
+            </div>
+            <div class="legend-item">
+                <h3><span class="badge">Unlocked</span> Device unlocked</h3>
+                <p><strong>Rich layout</strong> — 2×2 grid collage of last 4 obscured photos, updating as new photos arrive.</p>
+                <ul>
+                    <li>Thumbs read from App Group cache (main app decrypts/writes; widget reads)</li>
+                    <li>Name + count overlay on collage</li>
+                    <li>Server payload: count only — no image URLs</li>
+                </ul>
+            </div>
+        </div>
+        <p class="legend-footnote">Data flow: APNs push carries count + Click id → Live Activity extension reads obscured JPEG thumbs from shared App Group container → UI renders per lock state.</p>
+    </div>
+</section>
+
+<main class="review-grid">
+
+    <!-- Panel 1: Lock Screen locked -->
+    <section id="panel-1" class="panel">
+        <div class="panel-header">
+            <div class="panel-id">Panel 1</div>
+            <h2>Lock Screen — device locked</h2>
+            <p>Text-only tile. No photo thumbnails.</p>
+        </div>
+        <div class="phone-frame">
+            <div class="phone-bezel">
+                <div class="phone-screen">
+                    <div class="phone-notch"></div>
+                    <div class="phone-status">
+                        <span class="time">9:41</span>
+                        <span class="icons">
+                            <svg width="16" height="12" viewBox="0 0 16 12" fill="none"><rect x="0" y="3" width="3" height="9" rx="0.5" fill="white" opacity="0.4"/><rect x="4.5" y="2" width="3" height="10" rx="0.5" fill="white" opacity="0.6"/><rect x="9" y="0" width="3" height="12" rx="0.5" fill="white"/><rect x="13.5" y="0" width="2.5" height="12" rx="0.5" fill="white"/></svg>
+                            <svg width="15" height="11" viewBox="0 0 15 11" fill="none"><path d="M7.5 2.5C9.8 2.5 11.8 3.4 13.2 5L14.5 3.5C12.7 1.4 10.2 0 7.5 0C4.8 0 2.3 1.4 0.5 3.5L1.8 5C3.2 3.4 5.2 2.5 7.5 2.5Z" fill="white"/><path d="M7.5 6.5C8.9 6.5 10.1 7.1 11 8.1L12.3 6.6C11 5.2 9.3 4.3 7.5 4.3C5.7 4.3 4 5.2 2.7 6.6L4 8.1C4.9 7.1 6.1 6.5 7.5 6.5Z" fill="white"/><circle cx="7.5" cy="10" r="1.5" fill="white"/></svg>
+                            <svg width="25" height="12" viewBox="0 0 25 12" fill="none"><rect x="0.5" y="0.5" width="21" height="11" rx="2.5" stroke="white" stroke-opacity="0.4"/><rect x="2" y="2" width="17" height="8" rx="1.5" fill="white"/><path d="M23 4.5V7.5C23.8 7.2 24.5 6.5 24.5 6C24.5 5.5 23.8 4.8 23 4.5Z" fill="white" opacity="0.4"/></svg>
+                        </span>
+                    </div>
+                    <div class="lock-content">
+                        <div class="lock-time-block">
+                            <div class="date">Sunday, 5 July</div>
+                            <div class="time-large">9:41</div>
+                        </div>
+                        <div class="la-tile-locked">
+                            <div class="la-icon-generic" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="#64d2ff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                    <rect x="3" y="3" width="18" height="18" rx="3"/>
+                                    <circle cx="8.5" cy="8.5" r="2"/>
+                                    <path d="M21 15l-5-5L5 21"/>
+                                </svg>
+                            </div>
+                            <div class="la-text-block">
+                                <div class="la-click-name">Greenfield 3B</div>
+                                <div class="la-count">7 new photos</div>
+                            </div>
+                        </div>
+                        <p class="la-no-photos-note">No thumbnails while locked</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="callout"><strong>Rule:</strong> Count from server push. Generic icon is bundled asset — never fetched from server.</div>
+    </section>
+
+    <!-- Panel 2: Lock Screen unlocked -->
+    <section id="panel-2" class="panel">
+        <div class="panel-header">
+            <div class="panel-id">Panel 2</div>
+            <h2>Lock Screen — device unlocked</h2>
+            <p>2×2 collage of last 4 obscured thumbs + name/count overlay.</p>
+        </div>
+        <div class="phone-frame">
+            <div class="phone-bezel">
+                <div class="phone-screen">
+                    <div class="phone-notch"></div>
+                    <div class="phone-status">
+                        <span class="time">9:41</span>
+                        <span class="icons">
+                            <svg width="16" height="12" viewBox="0 0 16 12" fill="none"><rect x="0" y="3" width="3" height="9" rx="0.5" fill="white" opacity="0.4"/><rect x="4.5" y="2" width="3" height="10" rx="0.5" fill="white" opacity="0.6"/><rect x="9" y="0" width="3" height="12" rx="0.5" fill="white"/><rect x="13.5" y="0" width="2.5" height="12" rx="0.5" fill="white"/></svg>
+                            <svg width="15" height="11" viewBox="0 0 15 11" fill="none"><path d="M7.5 2.5C9.8 2.5 11.8 3.4 13.2 5L14.5 3.5C12.7 1.4 10.2 0 7.5 0C4.8 0 2.3 1.4 0.5 3.5L1.8 5C3.2 3.4 5.2 2.5 7.5 2.5Z" fill="white"/><path d="M7.5 6.5C8.9 6.5 10.1 7.1 11 8.1L12.3 6.6C11 5.2 9.3 4.3 7.5 4.3C5.7 4.3 4 5.2 2.7 6.6L4 8.1C4.9 7.1 6.1 6.5 7.5 6.5Z" fill="white"/><circle cx="7.5" cy="10" r="1.5" fill="white"/></svg>
+                            <svg width="25" height="12" viewBox="0 0 25 12" fill="none"><rect x="0.5" y="0.5" width="21" height="11" rx="2.5" stroke="white" stroke-opacity="0.4"/><rect x="2" y="2" width="17" height="8" rx="1.5" fill="white"/><path d="M23 4.5V7.5C23.8 7.2 24.5 6.5 24.5 6C24.5 5.5 23.8 4.8 23 4.5Z" fill="white" opacity="0.4"/></svg>
+                        </span>
+                    </div>
+                    <div class="lock-content">
+                        <div class="lock-time-block">
+                            <div class="date">Sunday, 5 July</div>
+                            <div class="time-large">9:41</div>
+                        </div>
+                        <div class="la-tile-unlocked">
+                            <div class="la-collage">
+                                <div class="obscured-thumb"><span class="dev-caption">obscured thumb</span></div>
+                                <div class="obscured-thumb"><span class="dev-caption">obscured thumb</span></div>
+                                <div class="obscured-thumb"><span class="dev-caption">obscured thumb</span></div>
+                                <div class="obscured-thumb"><span class="dev-caption">obscured thumb</span></div>
+                            </div>
+                            <div class="la-overlay-bar">
+                                <div>
+                                    <div class="la-click-name">Greenfield 3B</div>
+                                    <div class="la-count">7 new photos</div>
+                                </div>
+                                <span class="la-badge-new">Live</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="callout"><strong>Rule:</strong> Collage shows last 4 from App Group cache. New capture shifts grid; oldest drops off.</div>
+    </section>
+
+    <!-- Panel 3: Dynamic Island compact -->
+    <section id="panel-3" class="panel">
+        <div class="panel-header">
+            <div class="panel-id">Panel 3</div>
+            <h2>Dynamic Island — compact</h2>
+            <p>Minimal pill: generic icon + count.</p>
+        </div>
+        <div class="phone-frame island-phone">
+            <div class="phone-bezel">
+                <div class="phone-screen">
+                    <div class="island-stage">
+                        <div class="island-compact-content">
+                            <div class="mini-icon" aria-hidden="true">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="#64d2ff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                    <rect x="3" y="3" width="18" height="18" rx="3"/>
+                                    <circle cx="8.5" cy="8.5" r="2"/>
+                                    <path d="M21 15l-5-5L5 21"/>
+                                </svg>
+                            </div>
+                            <span class="mini-count">7</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="callout"><strong>Rule:</strong> No photos in compact. Tap or long-press expands to Panel 4.</div>
+    </section>
+
+    <!-- Panel 4: Dynamic Island expanded -->
+    <section id="panel-4" class="panel">
+        <div class="panel-header">
+            <div class="panel-id">Panel 4</div>
+            <h2>Dynamic Island — expanded</h2>
+            <p>Name, count, and 4-thumb strip at bottom.</p>
+        </div>
+        <div class="phone-frame island-phone">
+            <div class="phone-bezel">
+                <div class="phone-screen">
+                    <div class="island-stage">
+                        <div class="island-expanded">
+                            <div class="island-expanded-header">
+                                <div class="la-icon-generic" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" fill="none" stroke="#64d2ff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                        <rect x="3" y="3" width="18" height="18" rx="3"/>
+                                        <circle cx="8.5" cy="8.5" r="2"/>
+                                        <path d="M21 15l-5-5L5 21"/>
+                                    </svg>
+                                </div>
+                                <div class="la-text-block">
+                                    <div class="la-click-name">Greenfield 3B</div>
+                                    <div class="la-count">7 new photos</div>
+                                </div>
+                            </div>
+                            <div class="island-strip">
+                                <div class="obscured-thumb"><span class="dev-caption">obscured thumb</span></div>
+                                <div class="obscured-thumb"><span class="dev-caption">obscured thumb</span></div>
+                                <div class="obscured-thumb"><span class="dev-caption">obscured thumb</span></div>
+                                <div class="obscured-thumb"><span class="dev-caption">obscured thumb</span></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <div class="callout"><strong>Rule:</strong> Expanded state may show thumbs when unlocked (same cache as Lock Screen collage).</div>
+    </section>
+
+</main>
+
+<footer class="page-footer">
+    myClick — Live Activity Flavor C spec mockup. Implemented in build 1264 (feat/app-notifications-foundation). Placeholder accent (#64d2ff) pending brand sprint.
+</footer>
+
+</body>
+</html>

@@ -17,14 +17,17 @@ struct StreamLiveActivityAttributes: ActivityAttributes {
         var clickName: String
         /// ADR-0029 §2.6: never true while the device is locked.
         var showThumbnail: Bool
-        /// Latest blob id whose thumbnail is in the App Group `live-activity-thumbs/` folder.
-        var latestBlobID: String?
+        /// Up to four most-recent blob ids with JPEGs in App Group `live-activity-thumbs/`.
+        /// Newest first. Empty while locked (privacy) even though files may remain on disk.
+        var recentBlobIDs: [String]
     }
 }
 
 enum StreamLiveActivityConstants {
     /// Tunable burst threshold (ADR-0029 §13 OPEN). Server and client share this default.
     static let burstThreshold = 3
+    /// Flavor C collage / island strip capacity (mockup workshop 2026-07-05).
+    static let maxRecentThumbnails = 4
     /// Quiet gap before the tile winds down (seconds). Client-side end for foundation slice.
     static let quietGapSeconds: TimeInterval = 15 * 60
     /// App Group subfolder for obscured thumbnails the widget may read when unlocked.

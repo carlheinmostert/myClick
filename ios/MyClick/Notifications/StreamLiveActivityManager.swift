@@ -19,6 +19,8 @@ final class StreamLiveActivityManager {
     }
 
     private var trackedByClick: [UUID: TrackedActivity] = [:]
+    /// Rolling newest-first blob ids per Click — survives lock/unlock; not sent to widget while locked.
+    private var recentBlobIDsByClick: [UUID: [String]] = [:]
     private var isDeviceLocked = false
     private var pushToStartObserver: Task<Void, Never>?
     private var activityUpdatesObserver: Task<Void, Never>?
@@ -44,16 +46,14 @@ final class StreamLiveActivityManager {
         resumeExistingActivities()
 
         let clickName = Self.resolveClickName(clickID: poke.clickID, gkvID: poke.gkvID) ?? ""
-        var thumbnailBlobID: String?
-        if !isDeviceLocked {
-            thumbnailBlobID = await Self.storeThumbnailIfPossible(poke: poke)
+        let blobID = poke.blobID.uuidString
+        if await Self.storeThumbnailIfPossible(poke: poke) != nil {
+            appendRecentBlob(blobID, for: poke.clickID)
         }
-
-        let content = StreamLiveActivityAttributes.ContentState(
+        let content = makeContentState(
             photoCount: poke.count,
             clickName: clickName,
-            showThumbnail: thumbnailBlobID != nil,
-            latestBlobID: thumbnailBlobID)
+            clickID: poke.clickID)
 
         if var tracked = trackedByClick[poke.clickID] {
             await tracked.activity.update(ActivityContent(state: content, staleDate: nil))
@@ -80,13 +80,14 @@ final class StreamLiveActivityManager {
 
     func endActivity(clickID: UUID) async {
         guard let tracked = trackedByClick.removeValue(forKey: clickID) else { return }
+        recentBlobIDsByClick.removeValue(forKey: clickID)
         tracked.quietEndTask?.cancel()
         tracked.updateTokenTask?.cancel()
         let final = StreamLiveActivityAttributes.ContentState(
             photoCount: tracked.activity.content.state.photoCount,
             clickName: tracked.activity.content.state.clickName,
             showThumbnail: false,
-            latestBlobID: nil)
+            recentBlobIDs: [])
         await tracked.activity.end(
             ActivityContent(state: final, staleDate: nil),
             dismissalPolicy: .default)
@@ -110,16 +111,64 @@ final class StreamLiveActivityManager {
                 Task { @MainActor in
                     self?.isDeviceLocked = false
                     self?.resumeExistingActivities()
+                    await self?.backfillThumbnailsForUnlock()
                 }
             }
+    }
+
+    private func makeContentState(
+        photoCount: Int,
+        clickName: String,
+        clickID: UUID
+    ) -> StreamLiveActivityAttributes.ContentState {
+        let recentIDs = availableRecentBlobIDs(for: clickID)
+        let mayShowThumbs = !isDeviceLocked && !recentIDs.isEmpty
+        return StreamLiveActivityAttributes.ContentState(
+            photoCount: photoCount,
+            clickName: clickName,
+            showThumbnail: mayShowThumbs,
+            recentBlobIDs: mayShowThumbs ? recentIDs : [])
+    }
+
+    private func availableRecentBlobIDs(for clickID: UUID) -> [String] {
+        let candidates = recentBlobIDsByClick[clickID] ?? []
+        let available = StreamLiveActivityThumbnailStore.availableBlobIDs(from: candidates)
+        if available != candidates {
+            recentBlobIDsByClick[clickID] = available
+        }
+        return Array(available.prefix(StreamLiveActivityConstants.maxRecentThumbnails))
+    }
+
+    @discardableResult
+    private func appendRecentBlob(_ blobID: String, for clickID: UUID) -> [String] {
+        var list = recentBlobIDsByClick[clickID] ?? []
+        list.removeAll { $0 == blobID }
+        list.insert(blobID, at: 0)
+        if list.count > StreamLiveActivityConstants.maxRecentThumbnails {
+            list = Array(list.prefix(StreamLiveActivityConstants.maxRecentThumbnails))
+        }
+        recentBlobIDsByClick[clickID] = list
+        return list
     }
 
     private func stripThumbnailsForLock() async {
         for (clickID, tracked) in trackedByClick {
             var state = tracked.activity.content.state
-            guard state.showThumbnail else { continue }
+            guard state.showThumbnail || !state.recentBlobIDs.isEmpty else { continue }
             state.showThumbnail = false
-            state.latestBlobID = nil
+            state.recentBlobIDs = []
+            await tracked.activity.update(ActivityContent(state: state, staleDate: nil))
+            trackedByClick[clickID] = tracked
+        }
+    }
+
+    private func backfillThumbnailsForUnlock() async {
+        for (clickID, tracked) in trackedByClick {
+            let recentIDs = availableRecentBlobIDs(for: clickID)
+            guard !recentIDs.isEmpty else { continue }
+            var state = tracked.activity.content.state
+            state.showThumbnail = true
+            state.recentBlobIDs = recentIDs
             await tracked.activity.update(ActivityContent(state: state, staleDate: nil))
             trackedByClick[clickID] = tracked
         }
