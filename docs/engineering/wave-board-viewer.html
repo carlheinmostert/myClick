@@ -169,7 +169,7 @@
 <script type="application/json" id="wave-board-embedded">
 {
   "meta": {
-    "updatedAt": "2026-07-02",
+    "updatedAt": "2026-07-05",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -177,7 +177,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "b2919cea",
+      "tip": "89c4769c",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -456,6 +456,76 @@
           "prs": [
             577
           ]
+        },
+        {
+          "label": "F",
+          "featureBranch": "feat/app-notifications-foundation",
+          "pr": null,
+          "intoInteg": "Open",
+          "notes": "Clicks Hub offline resilience — encrypted snapshot bundle + version sync. Investigation handover 2026-07-05 (wt_appnotifications/docs/handovers/2026-07-05-clicks-hub-offline-resilience-investigation.md). Bar: cache full hub+capture context, tolerate offline >=24h, never block shutter on slow network.",
+          "tests": [
+            {
+              "id": "F1",
+              "text": "Cold launch offline (airplane mode, force-quit) — Hub shows full cached Click list immediately; no blank wait",
+              "status": "Pending",
+              "notes": "Slice 2: persist list_my_clicks + resolved names via ClicksHubSnapshotStore. Today ClickNameCache is session-only."
+            },
+            {
+              "id": "F2",
+              "text": "Cold launch offline — Camera shutter works; enrolled faces stay visible (not all obscured as strangers)",
+              "status": "Pending",
+              "notes": "Slices 4-5: cached group key wraps + roster ciphertext per Click; BackendRosterProvider local-first within TTL. Today listMyClicks failure → empty roster → fail-closed."
+            },
+            {
+              "id": "F3",
+              "text": "Slow/poor 3G on launch — shutter never blocked waiting for RPCs; sync runs in background",
+              "status": "Pending",
+              "notes": "Launch path 6.4: hydrate from disk first, paint Hub, camera uses cached union; parallel background sync must not gate capture."
+            },
+            {
+              "id": "F4",
+              "text": "Reconnect sync — revision check refreshes bundle when changed; unchanged revision resets 24h window only",
+              "status": "Pending",
+              "notes": "Slices 6-7: get_my_clicks_hub_revision RPC + ClicksHubSyncCoordinator. Server wins on conflict."
+            },
+            {
+              "id": "F5",
+              "text": "Stale indicator — 24h+ without sync: Hub banner + viewfinder chip with honest last-updated copy",
+              "status": "Pending",
+              "notes": "Slice 9 + TTL table 6.5. Stale capture uses last-known recognition universe; forward-only revocation stated plainly."
+            },
+            {
+              "id": "F6",
+              "text": "Hub placements offline — Everywhere/Place/Unavailable sections correct from cached premises",
+              "status": "Pending",
+              "notes": "Slice 3: persist list_my_premises. GPS still required for Here grouping; premises-gated Clicks fail-closed without location fix."
+            },
+            {
+              "id": "F7",
+              "text": "Owed badges offline — last-known counts with stale/grey treatment; never false zero",
+              "status": "Pending",
+              "notes": "ActionableCountsModel pattern extended Hub-wide; persist actionableCounts in snapshot."
+            },
+            {
+              "id": "F8",
+              "text": "Admin actions offline — admit/remove/key-rotate require fresh sync (fail loud, no silent approve)",
+              "status": "Pending",
+              "notes": "Slice 9 hard expiry: membership admin RPCs gated on fresh server confirmation."
+            },
+            {
+              "id": "F9",
+              "text": "Per-Click crypto failure — unopenable key/roster drops that Click from union; other Clicks still capture",
+              "status": "Pending",
+              "notes": "Fail-closed per Click, not globally. Product stance 4.2: drop broken Click, don't block shutter for rest."
+            },
+            {
+              "id": "F10",
+              "text": "Empty cache + offline — connect-to-load Hub copy; capture fail-closed (family-only emergency if home Click stamp exists)",
+              "status": "Pending",
+              "notes": "6.5 expired+empty state. Recommend family-only path via HomeClickStore when local roster exists; else fail-closed."
+            }
+          ],
+          "onDeviceBuild": "Not merged"
         },
         {
           "label": "S",
