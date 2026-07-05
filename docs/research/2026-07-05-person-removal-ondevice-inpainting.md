@@ -17,8 +17,9 @@ Deep-research run of 2026-07-05 (109 agents, 26 sources fetched, 129 claims extr
 11. [Staged recommendation](#staged-recommendation)
 12. [Protocol and brand implications](#protocol-and-brand-implications)
 13. [Open questions and prerequisite engineering](#open-questions-and-prerequisite-engineering)
-14. [What was refuted](#what-was-refuted)
-15. [Sources](#sources)
+14. [Licence verification addendum (2026-07-05)](#licence-verification-addendum-2026-07-05)
+15. [What was refuted](#what-was-refuted)
+16. [Sources](#sources)
 
 ## What we asked
 
@@ -134,10 +135,20 @@ Per the house rule, these ship with the feature that triggers them, not later:
 ## Open questions and prerequisite engineering
 
 1. Measured latency/memory/ANE-placement for LaMa and MI-GAN Core ML on A16–A18 at person-sized mask ratios; the hole-to-image ratio where quality collapses on our representative scenes.
-2. MI-GAN's actual licence (code and weights) and big-lama checkpoint terms vs our open-source posture and public mirror.
+2. ~~MI-GAN's actual licence (code and weights) and big-lama checkpoint terms.~~ **Resolved 2026-07-05** — see the licence verification addendum below.
 3. Burst reconstruction viability in our AVFoundation pipeline, and its reconciliation with ADR-0005's no-recoverable-cleartext posture.
 4. Shadow, reflection, and mask-dilation handling — the classic artifact tells; production practice went unanswered in this run. Also: can PAL convert to a small Core ML model with a validated per-image threshold?
 5. Model delivery: Apple-hosted on-demand resources vs bundled (~100–200 MB) — App Store size tolerance and offline-first behaviour.
+
+## Licence verification addendum (2026-07-05)
+
+Primary-source verification run the same day, after the main report (LICENSE files, licence headers, checkpoint hosting, and repo histories all fetched and quoted):
+
+- **Big-LaMa: SHIPPABLE WITH CONDITIONS.** Code is Apache-2.0 (Copyright 2021 Samsung Research); the FFC module's upstream is also Apache-2.0. The checkpoint has no separate licence, but it is distributed via the authors' own Apache-2.0 project — the official README (maintained by a paper author) points at the `smartywu/big-lama` mirror, itself tagged apache-2.0. Conditions: ship the Apache-2.0 attribution in the app's acknowledgements; record conversion provenance (artefact, URL, hash, date); for the cleanest chain convert from the README-endorsed `big-lama.zip` rather than the third-party re-traced `big-lama.pt` that CoreMLaMa pulls; optionally ask the authors for a one-line checkpoint confirmation before v1.0. Residual note: trained on Places2 — dataset terms bind the trainers, not weight recipients.
+- **MI-GAN: evaluate yes, ship no (today).** The repo's root LICENSE is genuine MIT (added 2024-01-23 by the first author) — but it only covers Picsart's own files. The vendored `torch_utils/` and `dnnlib/` directories carry verbatim NVIDIA proprietary headers, and their upstream (StyleGAN2-ADA) is under NVIDIA's explicitly *non-commercial* source licence — which Picsart cannot relicense away. The inference file `migan_inference.py` is clean (no tainted imports), so **internal Stage-0 evaluation is fine**. The *weights*, however, carry no licence terms anywhere (Google Drive folder with no terms; ONNX on the first author's personal Hugging Face with no model card), and MI-GAN is distilled from a Co-Mod-GAN teacher trained on the NVIDIA-NC stack. **Stage-1 shipping is blocked** until Picsart grants explicit weight terms and confirms the NVIDIA taint does not encumber the checkpoints — the first author is reachable and responsive (he added the LICENSE within hours of being asked in issue #8). A StoreKit-subscription app is commercial use even if this feature is free.
+- **CoreMLaMa** (the conversion script): Apache-2.0; its licence attaches no terms to the produced `.mlpackage` — the converted model simply carries the weights' terms.
+
+Consequence for the recommendation: **LaMa is the default Stage-1 model.** MI-GAN stays in the Stage-0 bench as a performance yardstick and becomes a live candidate only if it clearly wins the bench *and* Picsart answers in writing.
 
 ## What was refuted
 
