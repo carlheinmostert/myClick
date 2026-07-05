@@ -233,6 +233,42 @@
     .face-should-be, .face-note { font-size: 11px; margin-left: 4px; }
     .composition-note { display:block; width:100%; margin:8px 0 0; padding:6px 8px;
       background:#161616; border:1px solid #333; color:#ddd; border-radius:4px; font-size:0.8rem; }
+
+    /* Inpaint (Stage 0) — person-removal fill comparison */
+    .inpaint-section { border-top: 1px solid #2a2a2a; background: #141414; padding: 14px 16px; }
+    .inpaint-head {
+      font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.08em;
+      color: #b98bff; margin-bottom: 4px; font-weight: 600;
+    }
+    .inpaint-meta { font-size: 0.72rem; color: #888; margin-bottom: 10px; font-family: monospace; }
+    .inpaint-meta .warn { color: #e0a030; }
+    .inpaint-skip { font-size: 0.8rem; color: #777; font-style: italic; }
+    .inpaint-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+    @media (max-width: 900px) { .inpaint-grid { grid-template-columns: 1fr; } }
+    .inpaint-pane { background: #0d0d0d; border: 1px solid #242424; border-radius: 6px; padding: 10px; }
+    .inpaint-pane .lbl {
+      font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.06em;
+      color: #777; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;
+    }
+    .inpaint-pane img { display: block; max-width: 100%; border-radius: 4px; cursor: zoom-in; }
+    .inpaint-fail { font-size: 0.78rem; color: #e74c3c; padding: 20px 8px; text-align: center; }
+    .timing-chip {
+      font-size: 0.66rem; font-family: monospace; color: #9ad; background: #16202c;
+      border-radius: 3px; padding: 1px 6px; white-space: nowrap;
+    }
+    .inpaint-verdicts { display: flex; gap: 6px; margin-top: 8px; align-items: center; flex-wrap: wrap; }
+    .iv-btn {
+      font-size: 0.72rem; border: 1px solid #333; background: #1c1c1c; color: #bbb;
+      border-radius: 4px; padding: 3px 10px; cursor: pointer;
+    }
+    .iv-btn:hover { filter: brightness(1.3); }
+    .iv-btn.sel-good   { background: #1e5c34; border-color: #27ae60; color: #fff; }
+    .iv-btn.sel-usable { background: #6b5310; border-color: #d0a020; color: #fff; }
+    .iv-btn.sel-bad    { background: #7a241c; border-color: #c0392b; color: #fff; }
+    .iv-note {
+      font-size: 0.72rem; flex: 1; min-width: 90px; background: #161616;
+      border: 1px solid #333; color: #ddd; border-radius: 4px; padding: 3px 6px;
+    }
   </style>
 </head>
 <body>
@@ -288,19 +324,34 @@ function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 // Run discovery
 // ---------------------------------------------------------------------------
 // We can't list a directory via fetch(), so we use a manifest-of-manifests
-// approach: try to fetch ../runs/index.json (written by the runner) first,
-// and fall back to probing a reasonable number of timestamp-shaped folder names.
+// approach: fetch ../runs/index.json (written by the runner).
 //
-// The runner writes runs/index.json listing all run timestamps.
+// FAIL LOUD (house rule): when the index can't be fetched, say exactly what URL
+// was tried and why it probably failed, instead of an innocent-looking empty
+// sidebar. The classic trap: opening this file in an editor preview pane or via
+// file:// — the page renders, but ../runs/ is unreachable, and a silent catch
+// here used to masquerade as "No runs yet".
 async function discoverRuns() {
+  const url = new URL(`${RUNS_BASE}/index.json`, window.location.href).href;
+  if (window.location.protocol === 'file:') {
+    return { runs: [], error:
+      'This page is opened as a local file, so it cannot fetch the runs directory. ' +
+      'Serve the bench instead (ios/testbench/scripts/spin-inpaint-bench.sh) and open http://localhost:8080/web/' };
+  }
   try {
-    const res = await fetch(`${RUNS_BASE}/index.json`, { cache: 'no-store' });
-    if (res.ok) {
-      const index = await res.json();
-      return (index.runs || []).sort().reverse();
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) {
+      return { runs: [], error:
+        `Fetching ${url} returned HTTP ${res.status}. The server behind this page is not rooted at ios/testbench/ — ` +
+        'start it with ios/testbench/scripts/spin-inpaint-bench.sh and open http://localhost:8080/web/' };
     }
-  } catch (_) {}
-  return [];
+    const index = await res.json();
+    return { runs: (index.runs || []).sort().reverse(), error: null };
+  } catch (err) {
+    return { runs: [], error:
+      `Could not fetch ${url} (${err.message}). If you are viewing this page in an editor preview pane, ` +
+      'open the served bench instead: http://localhost:8080/web/ (spin it with ios/testbench/scripts/spin-inpaint-bench.sh)' };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -373,6 +424,23 @@ async function submitNote(photoHash, faceIndex, note) {
   } catch (err) {
     showToast(`Couldn't save note: ${err.message} — see console`, 4000);
     console.error('Note POST failed:', err);
+  }
+}
+
+async function submitInpaintVerdict(photoHash, model, verdict, note) {
+  const payload = { photo_hash: photoHash, model: model, verdict: verdict };
+  if (note && note.trim()) payload.note = note.trim();
+  try {
+    const res = await fetch(`${VERDICT_SERVER}/inpaint`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) throw new Error(`Server responded ${res.status}`);
+    showToast(`Fill verdict saved: ${model} = ${verdict}`);
+  } catch (err) {
+    showToast(`Couldn't save fill verdict: ${err.message} — see console`, 4000);
+    console.error('Inpaint verdict POST failed:', err);
   }
 }
 
@@ -515,6 +583,157 @@ function renderFaceOverlay(container, imgEl, faces, photoHash, pipeline, rosterN
   place();
 }
 
+// Stage 0 inpaint: three-up mask | LaMa | MI-GAN comparison + per-model verdicts.
+function renderInpaintSection(sidecar, entry, timestamp, feedback) {
+  const ip = sidecar.inpaint;
+  if (!ip) return null;                       // run predates --inpaint
+
+  const section = document.createElement('div');
+  section.className = 'inpaint-section';
+
+  const head = document.createElement('div');
+  head.className = 'inpaint-head';
+  head.textContent = 'Inpaint (Stage 0) — person removal';
+  section.appendChild(head);
+
+  // Skipped photos (no strangers, or the whole stage bailed) get an honest banner.
+  if (ip.skipped || !ip.results) {
+    const skip = document.createElement('div');
+    skip.className = 'inpaint-skip';
+    skip.textContent = 'Skipped — ' + (ip.reason || 'no reason recorded');
+    section.appendChild(skip);
+    return section;
+  }
+
+  const meta = document.createElement('div');
+  meta.className = 'inpaint-meta';
+  const t = ip.timings || {};
+  const parts = [];
+  parts.push(`strangers ${ip.strangerCount ?? '?'}`);
+  parts.push(`instances ${ip.matchedInstances ?? '?'}${ip.instanceCount != null ? '/' + ip.instanceCount : ''}`);
+  if (ip.maskAreaFraction != null) parts.push(`hole ${(ip.maskAreaFraction * 100).toFixed(1)}% of crop`);
+  if (ip.dilatePx != null) parts.push(`dilate ${ip.dilatePx}px`);
+  if (ip.computeUnits) parts.push(ip.computeUnits);
+  if (t.segmentationMs != null) parts.push(`seg ${t.segmentationMs.toFixed(0)}ms`);
+  if (t.maskPrepMs != null) parts.push(`mask ${t.maskPrepMs.toFixed(0)}ms`);
+  meta.textContent = parts.join('  ·  ');
+  if (ip.instanceLimitHit) {
+    const w = document.createElement('span');
+    w.className = 'warn';
+    w.textContent = '  ·  instance cap hit (>4 people)';
+    meta.appendChild(w);
+  }
+  if (ip.unmatchedStrangerIndices && ip.unmatchedStrangerIndices.length) {
+    const w = document.createElement('span');
+    w.className = 'warn';
+    w.textContent = `  ·  ${ip.unmatchedStrangerIndices.length} stranger(s) unmatched`;
+    meta.appendChild(w);
+  }
+  section.appendChild(meta);
+
+  const grid = document.createElement('div');
+  grid.className = 'inpaint-grid';
+
+  const base = `${RUNS_BASE}/${timestamp}/`;
+  const fb = (feedback && feedback.inpaint) || {};
+
+  // Mask pane — no verdict, just the overlay of what was removed.
+  grid.appendChild(makeInpaintPane({
+    label: 'Mask + strangers', imgPath: entry && entry.inpaintMaskPath,
+    base, result: null, model: null, photoHash: sidecar.hash, savedFb: null
+  }));
+  // LaMa + MI-GAN panes — image + timing + Good/Usable/Bad.
+  grid.appendChild(makeInpaintPane({
+    label: 'LaMa', imgPath: entry && entry.inpaintLamaPath,
+    base, result: ip.results.lama, model: 'lama', photoHash: sidecar.hash, savedFb: fb.lama
+  }));
+  grid.appendChild(makeInpaintPane({
+    label: 'MI-GAN', imgPath: entry && entry.inpaintMiganPath,
+    base, result: ip.results.migan, model: 'migan', photoHash: sidecar.hash, savedFb: fb.migan
+  }));
+
+  section.appendChild(grid);
+  return section;
+}
+
+function makeInpaintPane({ label, imgPath, base, result, model, photoHash, savedFb }) {
+  const pane = document.createElement('div');
+  pane.className = 'inpaint-pane';
+
+  const lbl = document.createElement('div');
+  lbl.className = 'lbl';
+  const name = document.createElement('span');
+  name.textContent = label;
+  lbl.appendChild(name);
+  if (result) {
+    const chip = document.createElement('span');
+    chip.className = 'timing-chip';
+    const bits = [];
+    if (result.predictMs != null) bits.push(`${result.predictMs.toFixed(0)}ms`);
+    if (result.loadMs != null) bits.push(`load ${result.loadMs.toFixed(0)}`);
+    if (result.compileMs != null) bits.push(`compile ${result.compileMs.toFixed(0)}`);
+    chip.textContent = bits.join(' · ') || '—';
+    lbl.appendChild(chip);
+  }
+  pane.appendChild(lbl);
+
+  const ok = model === null ? !!imgPath : (result && result.ok && imgPath);
+  if (ok) {
+    const img = document.createElement('img');
+    img.src = base + imgPath;
+    img.alt = label;
+    img.addEventListener('click', () => window.open(base + imgPath, '_blank'));
+    pane.appendChild(img);
+  } else {
+    const fail = document.createElement('div');
+    fail.className = 'inpaint-fail';
+    fail.textContent = (result && result.reason) || 'no output';
+    pane.appendChild(fail);
+  }
+
+  // Verdict row (LaMa / MI-GAN only).
+  if (model) {
+    const row = document.createElement('div');
+    row.className = 'inpaint-verdicts';
+    const btns = {};
+    const noteInput = document.createElement('input');
+    noteInput.type = 'text';
+    noteInput.className = 'iv-note';
+    noteInput.placeholder = 'note…';
+
+    ['good', 'usable', 'bad'].forEach(v => {
+      const b = document.createElement('button');
+      b.className = 'iv-btn';
+      b.textContent = v[0].toUpperCase() + v.slice(1);
+      b.addEventListener('click', () => {
+        Object.values(btns).forEach(x => x.className = 'iv-btn');
+        b.className = 'iv-btn sel-' + v;
+        submitInpaintVerdict(photoHash, model, v, noteInput.value);
+      });
+      btns[v] = b;
+      row.appendChild(b);
+    });
+
+    noteInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); noteInput.blur(); } });
+    noteInput.addEventListener('blur', () => {
+      // Persist an edited note against the currently-selected verdict.
+      const sel = Object.keys(btns).find(v => btns[v].className.includes('sel-'));
+      if (sel && noteInput.value.trim()) submitInpaintVerdict(photoHash, model, sel, noteInput.value);
+    });
+    row.appendChild(noteInput);
+
+    // Rehydrate a previously recorded verdict/note.
+    if (savedFb && savedFb.verdict && btns[savedFb.verdict]) {
+      btns[savedFb.verdict].className = 'iv-btn sel-' + savedFb.verdict;
+    }
+    if (savedFb && savedFb.note) noteInput.value = savedFb.note;
+
+    pane.appendChild(row);
+  }
+
+  return pane;
+}
+
 function renderPhotoCard(manifest, sidecar, timestamp, feedback, groundTruth) {
   const card = document.createElement('div');
   card.className = 'photo-card';
@@ -575,6 +794,12 @@ function renderPhotoCard(manifest, sidecar, timestamp, feedback, groundTruth) {
   });
 
   card.appendChild(pipelines);
+
+  // Stage 0 inpaint comparison (only present when the batch ran --inpaint).
+  // Reuses `entry` declared at the top of this function.
+  const inpaintSection = renderInpaintSection(sidecar, entry, timestamp, feedback);
+  if (inpaintSection) card.appendChild(inpaintSection);
+
   return card;
 }
 
@@ -632,11 +857,28 @@ async function selectRun(timestamp) {
 }
 
 async function init() {
-  const runs = await discoverRuns();
+  const { runs, error } = await discoverRuns();
   const runList = document.getElementById('run-list');
 
+  if (error) {
+    // Fail loud: the sidebar and the main pane both explain what broke and how to fix it.
+    runList.innerHTML = '';
+    const item = document.createElement('div');
+    item.className = 'run-item';
+    item.style.cssText = 'color:#e74c3c;cursor:default;white-space:normal';
+    item.textContent = 'Runs unreachable';
+    runList.appendChild(item);
+    const es = document.getElementById('empty-state');
+    es.innerHTML = '';
+    const p = document.createElement('p');
+    p.style.cssText = 'color:#e74c3c;max-width:560px;line-height:1.5';
+    p.textContent = error;
+    es.appendChild(p);
+    return;
+  }
+
   if (runs.length === 0) {
-    runList.innerHTML = '<div class="run-item" style="color:#555;cursor:default">No runs yet</div>';
+    runList.innerHTML = '<div class="run-item" style="color:#555;cursor:default">No runs yet — run the batch first (spin-inpaint-bench.sh)</div>';
     return;
   }
 

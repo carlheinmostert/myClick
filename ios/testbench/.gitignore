@@ -13,3 +13,8 @@ runs/
 
 # Synced roster — real names + face templates pulled from device; never commit
 fixtures/roster.json
+
+# Core ML inpainting model packages (Stage 0 person-removal spike) — large
+# binaries; regenerate with scripts/convert-lama.sh and scripts/convert-migan.sh
+models/*
+!models/README.md

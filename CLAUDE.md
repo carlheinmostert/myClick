@@ -137,6 +137,7 @@ Inherited from homefit.studio unless explicitly overridden:
 myClick-specific:
 
 - **Open-source by default.** Anything touching biometrics, crypto, or the capture pipeline is publicly auditable. No embarrassing hacks, no secrets in git history.
+- **The test bench is canonical on `main`.** `ios/testbench/` (runner, web harness, scripts) lives and is maintained on `main` like the docs — every bench change on a working branch syncs to `main` in the same session (decided 2026-07-05, after bench UI work was twice stranded on unmerged branches). App code is unchanged by this rule: it still follows feature-branch → staging.
 - **Protocol spec first, code second.** Update the spec doc *before* implementing any cryptographic or data-flow change.
 - **The triggering feature ships its own brand and protocol updates.** When a feature changes user-facing claims or positioning (brand spirit — the copy guide, public promises, the "what we store" page, the founding brief's claims) or the cryptographic / data-flow contract (`PROTOCOL.md`, the data model), those updates are part of *that feature's* scope and land *with* it, implemented by the same feature that triggered them. Never defer a brand-spirit or protocol change to a later sprint, and never split it into a separate track or issue — the feature that triggers the change owns and implements the change. (Extends "Protocol spec first, code second" to brand-spirit changes too.)
 - **Founder voice in user-facing copy.** Plain English, slightly warm, occasionally direct. Honest about limits.

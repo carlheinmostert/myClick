@@ -249,6 +249,20 @@ final class VerdictServer: NSObject {
                 responseStatus = "400 Bad Request"
                 responseBody = "{\"error\": \"could not parse body\"}"
             }
+        } else if requestStr.hasPrefix("POST /inpaint") {
+            if let bodyRange = requestStr.range(of: "\r\n\r\n"),
+               let bodyData = requestStr[bodyRange.upperBound...].data(using: .utf8) {
+                do {
+                    let inpaintReq = try JSONDecoder().decode(InpaintVerdictRequest.self, from: bodyData)
+                    try persistInpaintVerdict(inpaintReq)
+                } catch {
+                    responseStatus = "400 Bad Request"
+                    responseBody = "{\"error\": \"\(error.localizedDescription)\"}"
+                }
+            } else {
+                responseStatus = "400 Bad Request"
+                responseBody = "{\"error\": \"could not parse body\"}"
+            }
         } else {
             responseStatus = "404 Not Found"
             responseBody = "{\"error\": \"not found\"}"
@@ -367,5 +381,52 @@ final class VerdictServer: NSObject {
         let data = try encoder.encode(record)
         try data.write(to: url)
         print("[VerdictServer] Persisted note for case \(number) \(req.faceIndex.map { "face[\($0)]" } ?? "composition")")
+    }
+
+    /// Persists a Stage 0 inpaint model verdict into feedback/<case>.json under
+    /// the optional `inpaint` key ({lama:{...}, migan:{...}}).
+    private func persistInpaintVerdict(_ req: InpaintVerdictRequest) throws {
+        guard req.model == "lama" || req.model == "migan" else {
+            throw NSError(domain: "VerdictServer", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "model must be 'lama' or 'migan' (got '\(req.model)')"])
+        }
+        guard ["good", "usable", "bad"].contains(req.verdict) else {
+            throw NSError(domain: "VerdictServer", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "verdict must be 'good', 'usable', or 'bad' (got '\(req.verdict)')"])
+        }
+
+        let fbDir = testbenchRoot.appendingPathComponent("feedback")
+        try FileManager.default.createDirectory(at: fbDir, withIntermediateDirectories: true)
+
+        guard let number = hashToNumber[req.photoHash] else {
+            throw NSError(domain: "VerdictServer", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "unknown photo hash (not in testcases.json) — run a batch, then restart the server"])
+        }
+
+        let url = fbDir.appendingPathComponent("\(number).json")
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+
+        var record: FeedbackRecord
+        if let existing = try? Data(contentsOf: url),
+           let decoded = try? decoder.decode(FeedbackRecord.self, from: existing) {
+            record = decoded
+        } else {
+            let photoName = hashToPhotoName[req.photoHash] ?? "unknown"
+            record = FeedbackRecord(testCase: number, hash: req.photoHash, photo: photoName,
+                                    compositionNote: "", faces: [], updatedAt: "")
+        }
+
+        var inpaint = record.inpaint ?? InpaintFeedback(lama: nil, migan: nil)
+        let entry = InpaintModelFeedback(verdict: req.verdict, note: req.note,
+                                         updatedAt: isoFormatter.string(from: Date()))
+        if req.model == "lama" { inpaint.lama = entry } else { inpaint.migan = entry }
+        record.inpaint = inpaint
+        record.updatedAt = isoFormatter.string(from: Date())
+
+        let data = try encoder.encode(record)
+        try data.write(to: url)
+        print("[VerdictServer] Persisted inpaint verdict for case \(number) \(req.model)=\(req.verdict)")
     }
 }
