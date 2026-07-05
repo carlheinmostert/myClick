@@ -170,9 +170,24 @@ test("buildStreamLiveActivityUpdatePayload keeps Live Activity content opaque", 
   assert.equal(payload.aps["content-state"].photoCount, 3);
   assert.equal(payload.aps["content-state"].clickName, "");
   assert.equal(payload.aps["content-state"].showThumbnail, false);
-  assert.equal(payload.aps.attributes.clickID, streamDelivery.click_id);
+  assert.equal(payload.aps["attributes-type"], undefined);
+  assert.equal(payload.aps.attributes, undefined);
+  assert.equal(payload.aps.alert, undefined);
   assert.doesNotMatch(encoded, /(person|child|biometric)/i);
   assert.doesNotMatch(payload.aps["content-state"].clickName, /.+/);
+});
+
+test("buildStreamLiveActivityUpdatePayload includes alert for push-to-start", () => {
+  const payload = buildStreamLiveActivityUpdatePayload({
+    ...streamDelivery,
+    live_activity_event: "start",
+  });
+
+  assert.equal(payload.aps.event, "start");
+  assert.equal(payload.aps["attributes-type"], "StreamLiveActivityAttributes");
+  assert.equal(payload.aps.attributes.clickID, streamDelivery.click_id);
+  assert.equal(payload.aps.alert.title, "Photos arriving");
+  assert.equal(payload.aps.alert.body, "3 new photos");
 });
 
 test("buildStreamLiveActivityApnsRequest uses liveactivity push type", () => {

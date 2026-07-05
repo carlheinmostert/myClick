@@ -140,8 +140,15 @@ async function sendLiveActivityUpdatesForDelivery(
     };
 
     const result = await sendStreamLiveActivityApns(liveDelivery, providerToken);
-    if (result.ok) summary.liveActivitySent += 1;
-    else summary.liveActivityFailed += 1;
+    if (result.ok) {
+      summary.liveActivitySent += 1;
+    } else {
+      summary.liveActivityFailed += 1;
+      console.error(
+        `live activity APNs failed (${event}, ${row.token_role}): ` +
+          `${result.status}${result.reason ? ` ${result.reason}` : ""}`,
+      );
+    }
   }
 }
 

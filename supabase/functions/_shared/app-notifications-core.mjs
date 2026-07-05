@@ -128,21 +128,33 @@ export function buildStreamApnsRequest(delivery, providerToken) {
 /** ADR-0029 Flavor C — content-free Live Activity update (opaque click_id + count only). */
 export function buildStreamLiveActivityUpdatePayload(delivery) {
   const count = delivery.recent_count ?? 1;
-  return {
-    aps: {
-      timestamp: Math.floor(Date.now() / 1000),
-      event: delivery.live_activity_event ?? "update",
-      "content-state": {
-        photoCount: count,
-        clickName: "",
-        showThumbnail: false,
-        latestBlobID: null,
-      },
-      "attributes-type": "StreamLiveActivityAttributes",
-      attributes: {
-        clickID: delivery.click_id,
-      },
+  const event = delivery.live_activity_event ?? "update";
+  const aps = {
+    timestamp: Math.floor(Date.now() / 1000),
+    event,
+    "content-state": {
+      photoCount: count,
+      clickName: "",
+      showThumbnail: false,
+      latestBlobID: null,
     },
+  };
+
+  // Push-to-start requires immutable attributes plus a visible alert; without alert iOS
+  // silently drops the start event (ActivityKit push-to-start, iOS 17.2+).
+  if (event === "start") {
+    aps["attributes-type"] = "StreamLiveActivityAttributes";
+    aps.attributes = {
+      clickID: delivery.click_id,
+    };
+    aps.alert = {
+      title: "Photos arriving",
+      body: count === 1 ? "1 new photo" : `${count} new photos`,
+    };
+  }
+
+  return {
+    aps,
     click_id: delivery.click_id,
     blob_id: delivery.blob_id,
     gkv_id: delivery.group_key_version_id,
