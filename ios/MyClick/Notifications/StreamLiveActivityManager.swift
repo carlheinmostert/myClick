@@ -167,7 +167,13 @@ final class StreamLiveActivityManager {
 
     private func backfillThumbnailsForUnlock() async {
         for (clickID, tracked) in trackedByClick {
-            let recentIDs = availableRecentBlobIDs(for: clickID)
+            var recentIDs = availableRecentBlobIDs(for: clickID)
+            if recentIDs.isEmpty {
+                recentIDs = await Self.fetchAndStoreRecentThumbnails(for: clickID)
+                if !recentIDs.isEmpty {
+                    recentBlobIDsByClick[clickID] = recentIDs
+                }
+            }
             guard !recentIDs.isEmpty else { continue }
             var state = tracked.activity.content.state
             state.showThumbnail = true
@@ -221,6 +227,9 @@ final class StreamLiveActivityManager {
         trackedByClick[clickID] = tracked
         scheduleQuietEnd(for: clickID)
         await backfillClickNameIfNeeded(for: clickID, activity: activity)
+        if !isDeviceLocked {
+            await backfillThumbnailsForUnlock()
+        }
         Self.log.notice(
             "adopted push-started Live Activity for click \(clickID.uuidString, privacy: .public)")
     }
@@ -317,5 +326,69 @@ final class StreamLiveActivityManager {
         } catch {
             return nil
         }
+    }
+
+    /// Push-to-start on a locked phone suppresses Flavor A, so no local thumbs exist until unlock.
+    /// List the inbound stream window, reuse the display cache when warm, and write collage JPEGs.
+    private static func fetchAndStoreRecentThumbnails(for clickID: UUID) async -> [String] {
+        guard Backend.crypto.isBootstrapped else { return [] }
+
+        let client = SupabaseStreamRelayApiClient(
+            clickWorld: [],
+            captureWorld: [],
+            currentGroupKeyVersionID: { _ in nil },
+            crypto: Backend.crypto)
+        guard let page = try? await client.listStream(clickID: clickID, side: .inbound, cursor: nil) else {
+            return []
+        }
+
+        let displayCache = StreamDisplayCacheStore.openDefault()
+        var stored: [String] = []
+        let thumbMaxPixel = 512
+
+        for entry in page.entries.prefix(StreamLiveActivityConstants.maxRecentThumbnails) {
+            let blobID = entry.id.uuidString
+            if StreamLiveActivityThumbnailStore.availableBlobIDs(from: [blobID]).contains(blobID) {
+                stored.append(blobID)
+                continue
+            }
+
+            var jpeg: Data?
+            if let displayCache,
+               let cached = try? displayCache.read(entry.id, now: Date(), liveVersion: entry.version) {
+                jpeg = cached
+            } else if let ref = try? await client.fetchStreamBlobCiphertext(blobID: entry.id),
+                      let decrypted = ref.decryptedJPEG {
+                jpeg = decrypted
+            }
+
+            guard var jpeg,
+                  let url = StreamLiveActivityThumbnailStore.thumbnailURL(blobID: blobID) else {
+                continue
+            }
+
+            if let down = await StreamViewModel.downsampledJPEG(jpeg: jpeg, maxPixel: CGFloat(thumbMaxPixel)) {
+                jpeg = down
+            }
+
+            defer {
+                var buffer = jpeg
+                buffer.resetBytes(in: 0..<buffer.count)
+            }
+
+            do {
+                try FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(),
+                    withIntermediateDirectories: true)
+                try jpeg.write(
+                    to: url,
+                    options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication] as Data.WritingOptions)
+                stored.append(blobID)
+            } catch {
+                log.notice("unlock thumb write failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+
+        return stored
     }
 }

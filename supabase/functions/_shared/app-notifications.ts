@@ -74,6 +74,9 @@ export {
   selectLiveActivityDeliveryTargets,
   shouldSendLiveActivityUpdate,
   shouldSuppressStreamPokeForLiveActivity,
+  orderStreamDeliveriesForLiveActivity,
+  isBurstActiveInBatch,
+  streamDeliveryGroupKey,
 } from "./app-notifications-core.mjs";
 
 import {

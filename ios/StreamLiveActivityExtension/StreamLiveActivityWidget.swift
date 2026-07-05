@@ -161,20 +161,35 @@ private struct StreamLiveActivityBrandIcon: View {
     let size: CGFloat
     let cornerRadius: CGFloat
 
-    private var assetName: String {
-        #if DEBUG
-        "BrandIcon-Dev"
-        #else
-        "BrandIcon"
-        #endif
+    var body: some View {
+        Group {
+            if let uiImage = Self.loadBrandUIImage() {
+                Image(uiImage: uiImage)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Color(white: 0.35))
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 
-    var body: some View {
-        Image(assetName)
-            .resizable()
-            .scaledToFill()
-            .frame(width: size, height: size)
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    /// ActivityKit runs in the extension bundle — load explicitly from `Bundle.main` (the appex), not SwiftUI's
+    /// default asset lookup (which can miss @3x slots and show the system gray placeholder on device).
+    private static func loadBrandUIImage() -> UIImage? {
+        #if MYCLICK_DEVELOPER
+        let candidates = ["BrandIcon-Dev", "BrandIcon"]
+        #else
+        let candidates = ["BrandIcon", "BrandIcon-Dev"]
+        #endif
+        for name in candidates {
+            if let image = UIImage(named: name, in: .main, compatibleWith: nil) {
+                return image
+            }
+        }
+        return nil
     }
 }
 

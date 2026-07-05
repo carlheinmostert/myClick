@@ -215,9 +215,51 @@ export function resolveLiveActivityEvent({
 /**
  * When Flavor C Live Activity will fire for this poke, skip redundant Flavor A alert APNs
  * for the same burst window (ADR-0029 — Carl 2026-07-05 device feedback build 1269).
+ *
+ * Also suppresses when:
+ * - the server burst window is already active (sessionEvent "update" or windowActive),
+ * - or another delivery in the same dispatcher batch already hit the burst threshold.
  */
-export function shouldSuppressStreamPokeForLiveActivity(recentCount, liveActivityTargets) {
+export function shouldSuppressStreamPokeForLiveActivity(
+  recentCount,
+  liveActivityTargets,
+  { sessionEvent = null, windowActive = false, burstActiveInBatch = false } = {},
+) {
+  if (burstActiveInBatch) return true;
+  if (windowActive) return true;
+  if (sessionEvent === "update") return true;
   return shouldSendLiveActivityUpdate(recentCount) && liveActivityTargets.length > 0;
+}
+
+/** Group key for coalescing Stream deliveries in one dispatcher batch. */
+export function streamDeliveryGroupKey(delivery) {
+  return `${delivery.target_account_id ?? ""}:${delivery.click_id ?? ""}`;
+}
+
+/** Order deliveries so burst-threshold pokes run before lower counts in the same Click window. */
+export function orderStreamDeliveriesForLiveActivity(deliveries) {
+  const groups = new Map();
+  for (const delivery of deliveries) {
+    const key = streamDeliveryGroupKey(delivery);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(delivery);
+  }
+  const ordered = [];
+  for (const group of groups.values()) {
+    group.sort((a, b) => (b.recent_count ?? 0) - (a.recent_count ?? 0));
+    ordered.push(...group);
+  }
+  return ordered;
+}
+
+/** True when any delivery in this batch for the same recipient+Click reaches the LA burst threshold. */
+export function isBurstActiveInBatch(deliveries, delivery) {
+  const key = streamDeliveryGroupKey(delivery);
+  return deliveries.some(
+    (row) =>
+      streamDeliveryGroupKey(row) === key &&
+      shouldSendLiveActivityUpdate(row.recent_count),
+  );
 }
 
 /** Resolve start|update event and token targets for one Live Activity push. */
