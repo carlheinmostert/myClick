@@ -35,7 +35,9 @@ guard let baseImage = NSImage(contentsOfFile: basePath) else {
     exit(1)
 }
 
-let canvasSize = NSSize(width: 1024, height: 1024)
+let pixelWidth = 1024
+let pixelHeight = 1024
+let canvasSize = NSSize(width: pixelWidth, height: pixelHeight)
 let bandHeight = canvasSize.height * 0.20
 let devBand = NSColor(calibratedRed: 214 / 255, green: 40 / 255, blue: 40 / 255, alpha: 1)
 
@@ -55,28 +57,52 @@ let textAttributes: [NSAttributedString.Key: Any] = [
 ]
 let textSize = (label as NSString).size(withAttributes: textAttributes)
 
-let outputImage = NSImage(size: canvasSize)
-outputImage.lockFocus()
+guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else {
+    fputs("error: could not create sRGB color space\n", stderr)
+    exit(1)
+}
+
+guard let context = CGContext(
+    data: nil,
+    width: pixelWidth,
+    height: pixelHeight,
+    bitsPerComponent: 8,
+    bytesPerRow: 0,
+    space: colorSpace,
+    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+) else {
+    fputs("error: could not allocate bitmap context\n", stderr)
+    exit(1)
+}
+
+// Core Graphics origin is bottom-left; flip to match AppKit top-left drawing.
+context.translateBy(x: 0, y: CGFloat(pixelHeight))
+context.scaleBy(x: 1, y: -1)
+
+NSGraphicsContext.saveGraphicsState()
+NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
 
 let drawRect = NSRect(origin: .zero, size: canvasSize)
 baseImage.draw(in: drawRect, from: .zero, operation: .sourceOver, fraction: 1.0)
 
 devBand.setFill()
-NSBezierPath(rect: NSRect(x: 0, y: 0, width: canvasSize.width, height: bandHeight)).fill()
+NSBezierPath(rect: NSRect(x: 0, y: canvasSize.height - bandHeight, width: canvasSize.width, height: bandHeight)).fill()
 
 let textOrigin = NSPoint(
     x: (canvasSize.width - textSize.width) / 2,
-    y: (bandHeight - textSize.height) / 2
+    y: canvasSize.height - bandHeight + (bandHeight - textSize.height) / 2
 )
 (label as NSString).draw(at: textOrigin, withAttributes: textAttributes)
 
-outputImage.unlockFocus()
+NSGraphicsContext.restoreGraphicsState()
 
-guard
-    let tiff = outputImage.tiffRepresentation,
-    let rep = NSBitmapImageRep(data: tiff),
-    let pngData = rep.representation(using: .png, properties: [:])
-else {
+guard let cgImage = context.makeImage() else {
+    fputs("error: could not finalize bitmap\n", stderr)
+    exit(1)
+}
+
+let rep = NSBitmapImageRep(cgImage: cgImage)
+guard let pngData = rep.representation(using: .png, properties: [:]) else {
     fputs("error: could not encode PNG\n", stderr)
     exit(1)
 }
