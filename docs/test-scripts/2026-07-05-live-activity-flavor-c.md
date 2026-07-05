@@ -1,7 +1,7 @@
 # Device test script — ADR-0029 Flavor C Live Activity (foundation slice)
 
 **Branch:** `feat/app-notifications-foundation` (merged to `integ/light-table-wave-july`)  
-**Build:** **1288+** — Live Activity unlock speed + newest-first collage/Island polish @ 2026-07-05  
+**Build:** **1313** — Live Activity unlock speed + newest-first collage/Island polish @ 2026-07-05  
 **Prior build:** **1287** — Live Activity polish retest (app icon, banner suppression, unlock collage) @ 2026-07-05  
 **Requires:** physical device (Live Activity Lock Screen / Dynamic Island; simulator partial only)
 

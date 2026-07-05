@@ -144,8 +144,8 @@ Row **H** (`feat/app-notifications-foundation`):
 - Flavor C Live Activity UI per `docs/mockups/live-activity-flavor-c-spec.html` — **locked: Click name + count + app icon** (bundled extension asset; dev icon in debug builds), unlocked 2×2 collage, island compact/expanded with same app icon, rolling last-4 local thumbs
 - ~~Locked tile gray app-icon placeholder~~ — **fixed @ build 1287** — extension `@3x` asset slots + explicit `UIImage(named:in:)` from appex bundle + `MYCLICK_DEVELOPER` on extension target
 - ~~Unlock collage missing after push-to-start~~ — **fixed @ build 1287** — `fetchAndStoreRecentThumbnails` on unlock (list_stream + display-cache fallback)
-- ~~Unlock collage slow / never after background suspend~~ — **fix @ build 1288+** — App Group `live-activity-recent-blob-ids.json` persists poke order while locked; unlock fast-path pushes ids to widget before JPEG fetch; `beginBackgroundTask` + high-priority unlock handler
-- ~~Dynamic Island strip not newest-first~~ — **fix @ build 1288+** — `makeContentState` no longer drops newest id when JPEG still loading; remote LA pushes that cleared `recentBlobIDs` restored from persisted cache on poke/unlock
+- ~~Unlock collage slow / never after background suspend~~ — **fix @ build 1313** — App Group `live-activity-recent-blob-ids.json` persists poke order while locked; unlock fast-path pushes ids to widget before JPEG fetch; `beginBackgroundTask` + high-priority unlock handler
+- ~~Dynamic Island strip not newest-first~~ — **fix @ build 1313** — `makeContentState` no longer drops newest id when JPEG still loading; remote LA pushes that cleared `recentBlobIDs` restored from persisted cache on poke/unlock
 - ~~Redundant Flavor A alerts during Flavor C burst~~ — **fixed @ build 1287** — batch ordering (count desc), active burst-window suppression, in-batch coalescing (`shouldSuppressStreamPokeForLiveActivity` + `live_activity_push_session` peek)
 - Locked push-to-start Click name on tile — **by design** until unlock (see device test results); no server-side name in Live Activity payload
 - Per-Click notification mute UI (ADR-0029 gap)
