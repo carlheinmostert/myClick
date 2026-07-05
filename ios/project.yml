@@ -54,6 +54,12 @@ targets:
         basedOnDependencyAnalysis: false
         script: |
           "${SRCROOT}/scripts/generate-build-info.sh"
+      - name: Generate dev app icon with build number badge
+        # Debug (.dev) home-screen icon shows CFBundleVersion in the red banner
+        # (AppIcon-Dev + StreamLiveActivity BrandIcon-Dev). Skips Release.
+        basedOnDependencyAnalysis: false
+        script: |
+          "${SRCROOT}/scripts/generate-dev-icon-badge.sh"
     # XcodeGen generates the Info.plist from the `properties` below (the source of
     # truth) into MyClick/Info.plist; that generated file is git-ignored and recreated
     # by `xcodegen generate`, exactly like the .xcodeproj.
@@ -169,9 +175,9 @@ targets:
         Debug:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER"
           APS_ENVIRONMENT: development
-          # Debug device builds ship under a separate .dev bundle + a DEV-badged icon +
-          # "myClick dev" name, so they never collide with — or be mistaken for — the
-          # production app / its TestFlight builds on the same phone.
+          # Debug device builds ship under a separate .dev bundle + a build-number-
+          # badged icon + "myClick dev" name, so they never collide with — or be
+          # mistaken for — the production app / its TestFlight builds on the same phone.
           PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.dev
           ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon-Dev
           APP_DISPLAY_NAME: "myClick dev"
@@ -198,6 +204,16 @@ targets:
       - path: StreamLiveActivityExtension
       - path: Shared
         name: SharedLiveActivity
+    preBuildScripts:
+      - name: Stamp build number from git commit count
+        basedOnDependencyAnalysis: false
+        script: |
+          "${SRCROOT}/scripts/generate-build-info.sh"
+      - name: Generate dev app icon with build number badge
+        # Extension asset catalog compiles before MyClick embeds it — stamp BrandIcon-Dev here.
+        basedOnDependencyAnalysis: false
+        script: |
+          "${SRCROOT}/scripts/generate-dev-icon-badge.sh"
     configFiles:
       Debug: MyClick/BuildNumber.xcconfig
       Release: MyClick/BuildNumber.xcconfig

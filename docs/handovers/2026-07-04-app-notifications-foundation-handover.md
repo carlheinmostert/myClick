@@ -51,7 +51,7 @@ This handover covers the **full notifications foundation slice**: approval + out
 - Local start/update on Stream poke (burst >= 3); push-to-start + update token RPC (`0068`)
 - Live Activity push alongside stream poke; locked-phone duplicate-tile + count-update fixes through build 1260
 - **Flavor A suppression during Flavor C burst (Carl 2026-07-05, build 1269):** when `send-stream-notifications` will deliver a Live Activity push for a poke (`recent_count >= 3` + registered token targets), skip the redundant Flavor A mutable-content alert for that delivery. Flavor A still sends for sub-burst pokes (count 1–2) and as fallback if Live Activity APNs fail after suppression.
-- **Locked tile app icon (build 1266+):** Lock Screen tile (device locked) shows bundled myClick app icon via `StreamLiveActivityExtension/Assets.xcassets` (`BrandIcon` / `BrandIcon-Dev` imagesets) — not the generic SF Symbol. Dynamic Island compact/expanded use the same asset for consistency.
+- **Locked tile app icon (build 1266+):** Lock Screen tile (device locked) shows bundled myClick app icon via `StreamLiveActivityExtension/Assets.xcassets` (`BrandIcon` / `BrandIcon-Dev` imagesets) — not the generic SF Symbol. Dynamic Island compact/expanded use the same asset for consistency. **Dev badge (build 1271+):** Debug `.dev` installs stamp **CFBundleVersion** (git commit count) on the home-screen icon and Live Activity brand icon — red banner, same style as the old "DEV" text. Generated at build time by `ios/scripts/generate-dev-icon-badge.sh`; iOS may cache the home-screen icon until reinstall.
 
 **Server / edge**
 
@@ -142,9 +142,9 @@ Row **H** (`feat/app-notifications-foundation`):
 **Polish (2026-07-05 — visual spec implemented @ build 1264):**
 
 - Flavor C Live Activity UI per `docs/mockups/live-activity-flavor-c-spec.html` — **locked: Click name + count + app icon** (bundled extension asset; dev icon in debug builds), unlocked 2×2 collage, island compact/expanded with same app icon, rolling last-4 local thumbs
-- ~~Redundant Flavor A alerts during Flavor C burst~~ — **fixed @ build 1284+** — batch ordering (count desc), active burst-window suppression, in-batch coalescing (`shouldSuppressStreamPokeForLiveActivity` + `live_activity_push_session` peek)
-- ~~Locked tile gray app-icon placeholder~~ — **fixed @ build 1284+** — extension `@3x` asset slots + explicit `UIImage(named:in:)` from appex bundle + `MYCLICK_DEVELOPER` on extension target
-- ~~Unlock collage missing after push-to-start~~ — **fixed @ build 1284+** — `fetchAndStoreRecentThumbnails` on unlock (list_stream + display-cache fallback)
+- ~~Locked tile gray app-icon placeholder~~ — **fixed @ build 1287** — extension `@3x` asset slots + explicit `UIImage(named:in:)` from appex bundle + `MYCLICK_DEVELOPER` on extension target
+- ~~Unlock collage missing after push-to-start~~ — **fixed @ build 1287** — `fetchAndStoreRecentThumbnails` on unlock (list_stream + display-cache fallback)
+- ~~Redundant Flavor A alerts during Flavor C burst~~ — **fixed @ build 1287** — batch ordering (count desc), active burst-window suppression, in-batch coalescing (`shouldSuppressStreamPokeForLiveActivity` + `live_activity_push_session` peek)
 - Locked push-to-start Click name on tile — **by design** until unlock (see device test results); no server-side name in Live Activity payload
 - Per-Click notification mute UI (ADR-0029 gap)
 - Photographer "go live" control + server-driven end push (foundation gaps documented in test script)
