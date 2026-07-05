@@ -548,6 +548,22 @@ final class ClickMembersModel: ObservableObject {
         }
     }
 
+    /// The viewer's own membership row once the list has loaded, or `nil` before load / when unsigned-in.
+    var viewerMember: Member? {
+        guard let selfAccountID,
+              case .loaded(let members) = state else { return nil }
+        return members.first { $0.accountID == selfAccountID }
+    }
+
+    /// A receive scope as a short read-only label (admin view of another member's row).
+    static func receiveScopeLabel(_ scope: ReceiveScope) -> String {
+        switch scope {
+        case .off:  return "Off"
+        case .mine: return "My family"
+        case .all:  return "Everything"
+        }
+    }
+
     /// Stable display order: admins first, then capturers, then by id (so the order doesn't jitter as
     /// flags change). Names aren't a sort key — they can be fail-closed placeholders, and a sort by a
     /// partially-decrypted set would reorder unpredictably between viewers.

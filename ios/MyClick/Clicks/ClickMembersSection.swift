@@ -85,7 +85,7 @@ struct ClickMembersRow: View {
             systemImage: "person.3",
             pluralName: "Members",
             count: count,
-            description: "The people with an account in this Click, and what each can do. A member isn't the same as someone recognised here.",
+            description: "Accounts and roles in this Click — your receive and push settings live under Streaming on Click detail.",
             // The attention badge counts what the admin owes inside Members: members waiting to be let in
             // PLUS members waiting to be approved as photographers (ADR-0025). Both are approved inside the
             // Members subscreen.
@@ -310,24 +310,6 @@ struct ClickMembersSubscreen: View {
         } message: {
             Text(model.changeFailure ?? "")
         }
-        // A failed receive-scope change fails loud; the picker reverts to the prior value (the model did
-        // that already) and we say so — e.g. the server rejected "Everything" for an ordinary member.
-        .alert("Couldn't change that",
-               isPresented: Binding(get: { model.scopeFailure != nil },
-                                    set: { if !$0 { model.scopeFailure = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.scopeFailure ?? "")
-        }
-        // A failed Stream push-poke change fails loud; the toggle reverts to the prior value (the model did
-        // that already) and we say so.
-        .alert("Couldn't change that",
-               isPresented: Binding(get: { model.notificationsFailure != nil },
-                                    set: { if !$0 { model.notificationsFailure = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(model.notificationsFailure ?? "")
-        }
         // A failed "request to be a photographer" fails loud; the viewer's own row reverts (the model did
         // that already) and we say so.
         .alert("Couldn't do that",
@@ -392,7 +374,7 @@ struct ClickMembersSubscreen: View {
     }
 
     /// One member: name + "(you)" marker, the rights tags (revocable by an admin on another member's
-    /// row), governance actions, and receive-scope controls.
+    /// row), and governance actions. Personal streaming prefs live on Click detail's Streaming section.
     @ViewBuilder private func memberRow(_ member: ClickMembersModel.Member) -> some View {
         let isBusy = model.changing == member.accountID || model.removing == member.accountID
         let canGovern = model.viewerIsAdmin && !member.isSelf
@@ -446,84 +428,17 @@ struct ClickMembersSubscreen: View {
                 captureRequestAffordance(member)
             }
 
-            // RECEIVE SCOPE (migration 0052). The viewer's OWN row gets an editable segmented picker —
-            // what they want to receive from this Click's stream. Another member's row, to an admin viewer,
-            // shows their scope read-only (no control — receive scope is a self-only choice, set_receive_scope
-            // is caller-scoped). A non-admin viewer sees only their own row's picker.
-            if member.isSelf {
-                receiveScopeControl(member)
-                streamNotificationsControl(member)
-            } else if model.viewerIsAdmin {
+            // RECEIVE SCOPE (migration 0052) — read-only on another member's row for an admin viewer only.
+            // The viewer's own receive scope + push live under Streaming on Click detail.
+            if !member.isSelf && model.viewerIsAdmin {
                 HStack(spacing: 6) {
                     Text("Receives").font(.caption).foregroundStyle(.secondary)
-                    Text(Self.receiveScopeLabel(member.receiveScope))
+                    Text(ClickMembersModel.receiveScopeLabel(member.receiveScope))
                         .font(.caption.weight(.medium))
                 }
             }
         }
         .padding(.vertical, 2)
-    }
-
-    /// The viewer's own editable receive-scope picker. A segmented control over Off / MyFamily /
-    /// Everything; the "Everything" segment appears only when this viewer may pick it (`allowsEverything`),
-    /// mirroring `StreamClick.allowsEverythingScope` — a non-staff member of a school Click never sees it
-    /// (the server also rejects it). The binding writes through `model.setReceiveScope` (optimistic +
-    /// fail-loud revert); the picker disables while a write is in flight.
-    @ViewBuilder private func receiveScopeControl(_ member: ClickMembersModel.Member) -> some View {
-        // The "Everything" segment shows when this viewer may pick it (mirrors `allowsEverythingScope`):
-        // any non-school Click, or — in a school Click — a staff/admin or a capturer. It also stays shown
-        // when the current scope IS already `.all` (a stale grant after a demotion), so the segmented
-        // picker always has a tag matching the selection rather than rendering nothing-selected.
-        let allowsEverything = (category != .school) || viewerIsAdmin || member.canCapture
-        let showsEverything = allowsEverything || member.receiveScope == .all
-        let binding = Binding<ReceiveScope>(
-            get: { member.receiveScope },
-            set: { newScope in Task { await model.setReceiveScope(newScope) } }
-        )
-        VStack(alignment: .leading, spacing: 4) {
-            Text("What you receive here").font(.caption).foregroundStyle(.secondary)
-            Picker("What you receive here", selection: binding) {
-                Text("Off").tag(ReceiveScope.off)
-                Text("My family").tag(ReceiveScope.mine)
-                if showsEverything {
-                    Text("Everything").tag(ReceiveScope.all)
-                }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .disabled(model.changingScope)
-        }
-        .padding(.top, 2)
-    }
-
-    /// The viewer's own editable Stream push-poke toggle. Orthogonal to receive scope: receive scope gates
-    /// what lands in-app; this gates APNs pokes only. The binding writes through
-    /// `model.setStreamNotificationsEnabled` (optimistic + fail-loud revert); the toggle disables while a
-    /// write is in flight.
-    @ViewBuilder private func streamNotificationsControl(_ member: ClickMembersModel.Member) -> some View {
-        let binding = Binding<Bool>(
-            get: { member.streamNotificationsEnabled },
-            set: { newValue in Task { await model.setStreamNotificationsEnabled(newValue) } }
-        )
-        VStack(alignment: .leading, spacing: 4) {
-            Text("Push notifications").font(.caption).foregroundStyle(.secondary)
-            Toggle("When someone shares here", isOn: binding)
-                .font(.subheadline)
-            Text("Alerts on this device only — doesn't change what you receive above.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .padding(.top, 2)
-        .disabled(model.changingNotifications)
-    }
-
-    /// A receive scope as a short read-only label (the other-member admin view).
-    private static func receiveScopeLabel(_ scope: ReceiveScope) -> String {
-        switch scope {
-        case .off:  return "Off"
-        case .mine: return "My family"
-        case .all:  return "Everything"
-        }
     }
 
     /// The viewer's OWN photographer-role affordance (ADR-0025). When they haven't asked yet, a plain text
