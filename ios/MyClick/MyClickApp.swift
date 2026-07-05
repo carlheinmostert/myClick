@@ -35,10 +35,22 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         let userInfo = notification.request.content.userInfo
+        if StreamPokePayload(userInfo: userInfo) != nil {
+            StreamPokePrefetcher.schedulePrefetch(userInfo: userInfo)
+        }
         if ApprovalDeepLink.parse(userInfo: userInfo) != nil || StreamDeepLink.parse(userInfo: userInfo) != nil {
             return [.banner, .list, .sound]
         }
         return []
+    }
+
+    func application(_ application: UIApplication,
+                     didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        Task {
+            let result = await StreamPokePrefetcher.handleRemoteNotification(userInfo: userInfo)
+            completionHandler(result)
+        }
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,

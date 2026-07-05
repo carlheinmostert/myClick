@@ -163,6 +163,9 @@ final class StreamViewModel: ObservableObject {
     /// a duplicate fetch.
     @Published private(set) var displayDecrypting: Set<BlobID> = []
 
+    /// Set by Stream poke deep link; cleared after a prioritized decrypt is kicked off post-reload.
+    private var priorityDisplayBlobID: BlobID?
+
     /// Decrypt a blob's bytes FOR DISPLAY ONLY — cache the UIImage so the feed renders the real photo instead
     /// of the "Encrypted" placeholder. NO save to Apple Photos and NO downloaded mark (that is the gated
     /// leak-boundary `download(_:)` act). Lazy: the view calls this as a row appears (and `prefetchAround`
@@ -250,6 +253,13 @@ final class StreamViewModel: ObservableObject {
         for j in lower...upper {
             ensureDecryptedForDisplay(snap[j].id, priority: .utility)
         }
+    }
+
+    /// Option B — Stream poke tap: decrypt this blob at user-initiated priority before the rest of the feed.
+    /// Safe to call before `reload()`; `reload()` re-invokes if the blob is still pending.
+    func prioritizeDisplayBlob(_ id: BlobID) {
+        priorityDisplayBlobID = id
+        ensureDecryptedForDisplay(id, priority: .userInitiated)
     }
 
     /// The longest-side pixel cap for the DISPLAY decrypt cache (Task B). The feed never shows more than a
@@ -985,6 +995,10 @@ final class StreamViewModel: ObservableObject {
         // the SAME encrypted sidecars, so the masonry (<=2 cols) paints true-aspect on the FIRST frame after a
         // relaunch (a cached photo's aspect is known before its first decrypt). ON-DEVICE ONLY.
         refreshDisplayAspects()
+        if let priority = priorityDisplayBlobID {
+            ensureDecryptedForDisplay(priority, priority: .userInitiated)
+            priorityDisplayBlobID = nil
+        }
     }
 
     /// FULL-FEED WARMING (Stream-speed): decrypt + cache EVERY listed entry (bounded by the limiter, at

@@ -123,6 +123,19 @@ Docs commit: `a6385d25` on `docs/git-pr-integration-workflow`.
 
 **Continue on `feat/app-notifications-foundation` in `/Users/chm/dev/wt_appnotifications`.**
 
+### Stream tap optimization (2026-07-05)
+
+**Problem:** NSE decrypts one blob for the Lock Screen thumbnail into a separate App Group cache; Stream grid reads `StreamDisplayCacheStore` in Application Support. Tap opened Stream before that cache was populated — spinner on the new photo.
+
+**Fix (Option A + B):**
+
+- **Option A — parallel prefetch:** On Stream poke delivery, the main app downloads/decrypts the poke blob into `StreamDisplayCacheStore` in parallel with NSE work — foreground (`willPresent`) and background (`didReceiveRemoteNotification` + `content-available: 1` in APNs payload).
+- **Option B — deep link priority:** `StreamDeepLink` now carries optional `blob_id`; tap routes call `StreamViewModel.prioritizeDisplayBlob` at `.userInitiated` before feed reload.
+- **Dedup:** App Group in-flight manifest avoids duplicate app-side prefetches; display-cache presence skips re-download.
+- **Server:** `buildStreamPokePayload` adds `content-available: 1`, `deep_link` with `blob_id`. Redeploy `send-stream-notifications` to staging.
+
+**Key paths:** `ios/MyClick/Notifications/StreamPokePrefetcher.swift`, `StreamDeepLink.swift`, `MyClickApp.swift` (`AppDelegate`), `StreamViewModel.swift`, `supabase/functions/_shared/app-notifications-core.mjs`.
+
 The approval foundation is merged to integ; the feature branch now tracks integ tip so the next session can branch work from the same SHA without re-merging.
 
 **Next slice — Stream/live photo notifications (H5):**

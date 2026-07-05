@@ -7,6 +7,7 @@ import {
   buildApprovalDeepLink,
   buildApprovalPayload,
   buildStreamApnsRequest,
+  buildStreamDeepLink,
   buildStreamPokePayload,
   classifyApnsFailure,
   isRequestOutcomeKind,
@@ -124,11 +125,16 @@ test("buildStreamPokePayload carries mutable-content poke metadata only", () => 
   const encoded = JSON.stringify(payload);
 
   assert.equal(payload.aps["mutable-content"], 1);
+  assert.equal(payload.aps["content-available"], 1);
   assert.equal(payload.blob_id, streamDelivery.blob_id);
   assert.equal(payload.signed_url, streamDelivery.signed_url);
   assert.equal(payload.wrapped_blob_key, streamDelivery.wrapped_blob_key_b64);
   assert.equal(payload.gkv_id, streamDelivery.group_key_version_id);
   assert.equal(payload.count, 3);
+  assert.equal(
+    payload.deep_link,
+    "myclick://stream?click_id=11111111-1111-4111-8111-111111111111&blob_id=55555555-5555-4555-8555-555555555555",
+  );
   assert.match(encoded, /New photos/);
   assert.doesNotMatch(encoded, /(person|child|thumbnail|biometric)/i);
 });

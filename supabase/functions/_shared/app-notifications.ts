@@ -50,6 +50,7 @@ export {
   buildApprovalDeepLink,
   buildApprovalPayload,
   buildStreamApnsRequest,
+  buildStreamDeepLink,
   buildStreamPokePayload,
   classifyApnsFailure,
   isRetryableApnsStatus,

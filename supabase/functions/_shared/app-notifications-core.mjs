@@ -78,11 +78,20 @@ export function classifyApnsFailure(status, reason) {
   };
 }
 
+export function buildStreamDeepLink(delivery) {
+  const params = new URLSearchParams({
+    click_id: delivery.click_id,
+    blob_id: delivery.blob_id,
+  });
+  return `myclick://stream?${params.toString()}`;
+}
+
 export function buildStreamPokePayload(delivery) {
   const count = delivery.recent_count ?? 1;
   return {
     aps: {
       "mutable-content": 1,
+      "content-available": 1,
       alert: {
         title: "New photos",
         body: `${count} new`,
@@ -95,6 +104,7 @@ export function buildStreamPokePayload(delivery) {
     wrapped_blob_key: delivery.wrapped_blob_key_b64,
     gkv_id: delivery.group_key_version_id,
     count,
+    deep_link: buildStreamDeepLink(delivery),
   };
 }
 
