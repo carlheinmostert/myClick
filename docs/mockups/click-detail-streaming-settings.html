@@ -689,19 +689,19 @@ h1 {
                   </div>
                 </div>
                 <div class="sub-block">
-                  <div class="sub-label">What you receive here</div>
+                  <div class="sub-label">Receive</div>
                   <div class="segmented" id="proposed-receive" aria-label="Receive scope">
                     <button class="seg-btn" type="button" data-val="off">Off</button>
                     <button class="seg-btn active" type="button" data-val="mine">My family</button>
                     <button class="seg-btn" type="button" data-val="all">Everything</button>
                   </div>
-                  <div class="helper">Your dial — how much of this Click's stream reaches you.</div>
                 </div>
                 <div class="sub-block">
+                  <div class="sub-label">Click notifications</div>
                   <div class="row-item" style="padding:0;align-items:flex-start">
                     <div>
-                      <div style="font-size:15px">When someone shares here</div>
-                      <div class="helper" id="push-helper">Push when a photo lands in this Click's stream.</div>
+                      <div style="font-size:15px">Notifications</div>
+                      <div class="helper" id="push-helper"></div>
                     </div>
                     <label class="toggle">
                       <input type="checkbox" id="proposed-push" checked>
@@ -711,7 +711,7 @@ h1 {
                   </div>
                 </div>
               </div>
-              <div class="sec-footer">Click streaming in one place — admin posture + your receive + push. Right after About.</div>
+              <div class="sec-footer">End-to-end encrypted — the relay never sees a face. Retention is 7 to 90 days.</div>
 
               <div class="sec-label">Recognised people</div>
               <div class="card">
@@ -790,7 +790,7 @@ h1 {
           <li class="moved">Proposed: About → <strong>Streaming</strong> → Recognised → Members → Places</li>
         </ul>
         <h3>Streaming section owns personal prefs</h3>
-        <p><strong>What you receive here</strong> (Off / My family / Everything) and <strong>When someone shares here</strong> (push) move out of the Members subscreen. Admin Click settings (stream toggle, retention) stay in the same section — one mental model for "how this Click streams."</p>
+        <p><strong>Receive</strong> (Off / My family / Everything) and <strong>Notifications</strong> move out of the Members subscreen. Admin Click settings (stream toggle, retention) stay in the same section — one mental model for "how this Click streams."</p>
       </div>
       <div>
         <h3>Members subscreen simplifies</h3>
@@ -867,11 +867,13 @@ h1 {
     proposedPush.disabled = off || streamingOff;
     if (off || streamingOff) {
       proposedPush.checked = false;
+      pushHelper.hidden = false;
       pushHelper.textContent = off
-        ? 'Turn receive back on to get push for this Click.'
-        : 'Streaming is off for this Click — nothing to notify about.';
+        ? 'Turn receive on first.'
+        : 'Streaming is off.';
     } else {
-      pushHelper.textContent = 'Push when a photo lands in this Click\'s stream.';
+      pushHelper.hidden = true;
+      pushHelper.textContent = '';
     }
   }
 

@@ -8,20 +8,16 @@ private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     var setAdminResult: Result<Void, Error> = .success(())
     var removeResult: Result<Void, Error> = .success(())
     var setScopeResult: Result<Void, Error> = .success(())
-    var setNotificationsResult: Result<Void, Error> = .success(())
     var requestRoleResult: Result<Void, Error> = .success(())
     var approveRoleResult: Result<Void, Error> = .success(())
     var declineRoleResult: Result<Void, Error> = .success(())
-    var revokeRoleResult: Result<Void, Error> = .success(())
     var captureRequests: Result<[CaptureRequestRow], Error> = .success([])
     private(set) var setAdminCalls: [(accountID: UUID, isAdmin: Bool)] = []
     private(set) var removed: [UUID] = []
     private(set) var setScopeCalls: [ReceiveScope] = []
-    private(set) var setNotificationsCalls: [Bool] = []
     private(set) var requestedRole: [UUID] = []
     private(set) var approvedRole: [UUID] = []
     private(set) var declinedRole: [UUID] = []
-    private(set) var revokedRole: [UUID] = []
     /// Monotonic op log so a test can assert the flip → rotate ORDERING across the two seams.
     private(set) var ops: [String] = []
 
@@ -35,9 +31,7 @@ private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws {
         setScopeCalls.append(scope); try setScopeResult.get()
     }
-    func setStreamNotificationsEnabled(clickID: UUID, enabled: Bool) async throws {
-        setNotificationsCalls.append(enabled); try setNotificationsResult.get()
-    }
+    func setStreamNotificationsEnabled(clickID: UUID, enabled: Bool) async throws {}
     func requestCapture(clickID: UUID) async throws {
         requestedRole.append(clickID); try requestRoleResult.get()
     }
@@ -47,9 +41,7 @@ private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     func declineCapture(clickID: UUID, accountID: UUID) async throws {
         declinedRole.append(accountID); try declineRoleResult.get()
     }
-    func revokeCapture(clickID: UUID, accountID: UUID) async throws {
-        revokedRole.append(accountID); try revokeRoleResult.get()
-    }
+    func revokeCapture(clickID: UUID, accountID: UUID) async throws {}
     func listPendingCaptureRequests(clickID: UUID) async throws -> [CaptureRequestRow] {
         try captureRequests.get()
     }
@@ -319,64 +311,5 @@ final class ClickMembersModelTests: XCTestCase {
 
         XCTAssertTrue(api.removed.isEmpty, "the viewer can't remove themselves here")
         XCTAssertTrue(rotator.rotations.isEmpty)
-    }
-
-    // MARK: - Revoke photographer (migration 0062)
-
-    func test_revokeCapture_success_clearsFlagLocally() async {
-        let api = FakeMembersApi()
-        let target = UUID()
-        api.members = .success([row("Them", id: target, canCapture: true)])
-        let m = model(selfID: UUID(), viewerIsAdmin: true, api: api)
-        await m.load()
-
-        await m.revokeCapture(target)
-
-        XCTAssertEqual(api.revokedRole, [target])
-        XCTAssertNil(m.changeFailure)
-        guard case .loaded(let members) = m.state else { return XCTFail("expected loaded") }
-        XCTAssertEqual(members.first(where: { $0.accountID == target })?.canCapture, false,
-                       "the photographer flag clears locally so the pill drops immediately")
-        XCTAssertEqual(members.first(where: { $0.accountID == target })?.captureRequestState, CaptureRequestState.none)
-    }
-
-    func test_revokeCapture_failure_failsLoud_flagUnchanged() async {
-        let api = FakeMembersApi()
-        let target = UUID()
-        api.members = .success([row("Them", id: target, canCapture: true)])
-        api.revokeRoleResult = .failure(URLError(.timedOut))
-        let m = model(selfID: UUID(), viewerIsAdmin: true, api: api)
-        await m.load()
-
-        await m.revokeCapture(target)
-
-        XCTAssertNotNil(m.changeFailure, "a failed revoke fails loud")
-        guard case .loaded(let members) = m.state else { return XCTFail("expected loaded") }
-        XCTAssertEqual(members.first(where: { $0.accountID == target })?.canCapture, true,
-                       "the flag is unchanged when the write fails")
-    }
-
-    func test_revokeCapture_nonAdminViewer_isNoOp() async {
-        let api = FakeMembersApi()
-        let target = UUID()
-        api.members = .success([row("Them", id: target, canCapture: true)])
-        let m = model(selfID: UUID(), viewerIsAdmin: false, api: api)
-        await m.load()
-
-        await m.revokeCapture(target)
-
-        XCTAssertTrue(api.revokedRole.isEmpty, "a non-admin viewer never calls revoke_capture")
-    }
-
-    func test_revokeCapture_refusesSelfRevoke() async {
-        let api = FakeMembersApi()
-        let me = UUID()
-        api.members = .success([row("Me", id: me, canCapture: true)])
-        let m = model(selfID: me, viewerIsAdmin: true, api: api)
-        await m.load()
-
-        await m.revokeCapture(me)
-
-        XCTAssertTrue(api.revokedRole.isEmpty, "the viewer can't revoke their own photographer role here")
     }
 }

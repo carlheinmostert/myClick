@@ -352,9 +352,6 @@ struct ClickDetailView: View {
                                           "isActiveMember": isActiveMember,
                                           "isJustCreated": F6LT3DebugLog.lastCreatedClickID == clickID])
             // #endregion
-            if isActiveMember {
-                Task { await NotifKeyCacheRefresher.warmCacheForClick(clickID) }
-            }
         }
     }
 
@@ -454,7 +451,6 @@ struct ClickDetailView: View {
         Task {
             do {
                 try await Backend.api.leaveClick(clickID: clickID)
-                NotifKeyCacheRefresher.scheduleRefresh()
                 onChange()
                 dismiss()
             } catch {
@@ -681,8 +677,8 @@ private struct ClickDetailStreamingSection: View {
 
         VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("What you receive here").font(.caption).foregroundStyle(.secondary)
-                Picker("What you receive here", selection: scopeBinding) {
+                Text("Receive").font(.caption).foregroundStyle(.secondary)
+                Picker("Receive", selection: scopeBinding) {
                     Text("Off").tag(ReceiveScope.off)
                     Text("My family").tag(ReceiveScope.mine)
                     if showsEverything {
@@ -692,16 +688,16 @@ private struct ClickDetailStreamingSection: View {
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .disabled(prefsModel.changingScope)
-                Text("Your dial — how much of this Click's stream reaches you.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Toggle("When someone shares here", isOn: notificationsBinding)
-                Text(pushHelperText(receiveScope: member.receiveScope))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text("Click notifications").font(.caption).foregroundStyle(.secondary)
+                Toggle("Notifications", isOn: notificationsBinding)
+                if pushDisabled, let helper = pushDisabledHelperText(receiveScope: member.receiveScope) {
+                    Text(helper)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
             .disabled(prefsModel.changingNotifications || pushDisabled)
         }
@@ -710,19 +706,19 @@ private struct ClickDetailStreamingSection: View {
 
     private var streamingFooter: String {
         if isActiveMember {
-            return "Click streaming in one place — admin posture, your receive scope, and push. End-to-end encrypted; the relay never sees a face. Retention is 7 to 90 days."
+            return "End-to-end encrypted — the relay never sees a face. Retention is 7 to 90 days."
         }
         return "When streaming is on, developed photos reach this Click's members for the retention window. It's end-to-end encrypted — the relay never sees a face. Retention sets how long a photo stays available, 7 to 90 days."
     }
 
-    private func pushHelperText(receiveScope: ReceiveScope) -> String {
+    private func pushDisabledHelperText(receiveScope: ReceiveScope) -> String? {
         if !streamingEnabled {
-            return "Streaming is off for this Click — nothing to notify about."
+            return "Streaming is off."
         }
         if receiveScope == .off {
-            return "Turn receive back on to get push for this Click."
+            return "Turn receive on first."
         }
-        return "Push when a photo lands in this Click's stream."
+        return nil
     }
 
     private static func retentionLabel(days: Int) -> String {
