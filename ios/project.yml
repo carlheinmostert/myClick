@@ -60,6 +60,19 @@ targets:
         basedOnDependencyAnalysis: false
         script: |
           "${SRCROOT}/scripts/generate-dev-icon-badge.sh"
+    postBuildScripts:
+      - name: Embed LA brand icons in app bundle
+        # Main app copies the 120px icon into the App Group on launch for the widget fallback.
+        basedOnDependencyAnalysis: false
+        script: |
+          RES="${SRCROOT}/StreamLiveActivityExtension/Resources"
+          APP="${BUILT_PRODUCTS_DIR}/${WRAPPER_NAME}"
+          for name in BrandIcon-Dev-120.png BrandIcon-120.png; do
+            src="${RES}/${name}"
+            if [ -f "${src}" ]; then
+              /bin/cp -f "${src}" "${APP}/"
+            fi
+          done
     # XcodeGen generates the Info.plist from the `properties` below (the source of
     # truth) into MyClick/Info.plist; that generated file is git-ignored and recreated
     # by `xcodegen generate`, exactly like the .xcodeproj.
@@ -206,7 +219,6 @@ targets:
         name: SharedLiveActivity
     resources:
       - path: StreamLiveActivityExtension/Resources
-        optional: true
     preBuildScripts:
       - name: Stamp build number from git commit count
         basedOnDependencyAnalysis: false
@@ -215,8 +227,31 @@ targets:
       - name: Generate dev app icon with build number badge
         # Extension asset catalog compiles before MyClick embeds it — stamp BrandIcon-Dev here.
         basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/MyClick/BuildNumber.xcconfig
+          - $(SRCROOT)/MyClick/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+        outputFiles:
+          - $(SRCROOT)/StreamLiveActivityExtension/Resources/BrandIcon-Dev-120.png
+          - $(SRCROOT)/StreamLiveActivityExtension/Resources/BrandIcon-120.png
+          - $(SRCROOT)/StreamLiveActivityExtension/Assets.xcassets/BrandIcon-Dev.imageset/brand-icon-dev-1024.png
         script: |
           "${SRCROOT}/scripts/generate-dev-icon-badge.sh"
+    postBuildScripts:
+      - name: Embed LA brand icons in appex
+        # Xcode may skip optional/generated Copy Bundle Resources when files were absent at
+        # dependency analysis — force the 120px PNGs into the appex after the link step.
+        basedOnDependencyAnalysis: false
+        script: |
+          RES="${SRCROOT}/StreamLiveActivityExtension/Resources"
+          APPEX="${BUILT_PRODUCTS_DIR}/${WRAPPER_NAME}"
+          for name in BrandIcon-Dev-120.png BrandIcon-120.png; do
+            src="${RES}/${name}"
+            if [ -f "${src}" ]; then
+              /bin/cp -f "${src}" "${APPEX}/"
+            else
+              echo "warning: missing ${src} for Live Activity brand icon" >&2
+            fi
+          done
     configFiles:
       Debug: MyClick/BuildNumber.xcconfig
       Release: MyClick/BuildNumber.xcconfig
