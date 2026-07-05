@@ -529,6 +529,23 @@ final class StreamWave2Tests: XCTestCase {
         XCTAssertFalse(vm.streamBeansHidden)
     }
 
+    // MARK: - Unified 1-up viewer — carousel + true aspect (Row I device feedback)
+
+    func test_unifiedPeek_carouselNeighbours_resolveFromVisibleOrder() {
+        let ids = (0..<5).map { _ in UUID() }
+        let cards = StreamTriageCarousel.cards(focusedID: ids[2], in: ids)
+        XCTAssertEqual(cards.count, 4, "centre photo exposes up to four wheel neighbours")
+        XCTAssertEqual(cards.map(\.id), [ids[0], ids[1], ids[3], ids[4]])
+    }
+
+    func test_unifiedPeek_feedFrame_respectsPortraitAspect() {
+        let aperture = CGSize(width: 390, height: 844)
+        let tall = StreamPeekGeometry.feedFrame(imageSize: CGSize(width: 1080, height: 1920), in: aperture)
+        let wide = StreamPeekGeometry.feedFrame(imageSize: CGSize(width: 1920, height: 1080), in: aperture)
+        XCTAssertGreaterThan(tall.height / tall.width, wide.height / wide.width,
+                             "portrait aspect ratio exceeds landscape at feed-scale")
+    }
+
     // MARK: helpers
 
     private func waitFor(timeout: TimeInterval = 2,

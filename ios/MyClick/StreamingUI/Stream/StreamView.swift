@@ -1903,19 +1903,16 @@ private struct StreamCellTapGesture: ViewModifier {
 
 // MARK: - StreamPeekOverlay — unified 1-up viewer over the hazy grid (item 4 + 2026-07-05)
 //
-// One overlay for grid-tap, double-tap, and pinch-at-feed-floor entry. Opens at feed-scale; pinch continues
-// zooming on the SAME surface (no peek→Focus handoff or scale reset). Tap outside dismisses at any zoom level
-// (primary exit); pinch-in past feed-scale dismisses to grid (secondary). Double-tap toggles fit ⇄ zoom within
-// the surface. A vertical swipe BROWSES at feed-scale; when zoomed in it PANS. ViewTime accrues exclusively to
-// the peeked photo via `model.peekedID`.
+// One overlay for grid-tap, double-tap, and pinch-at-feed-floor entry. Opens at feed-scale with the approved
+// five-photo vertical wheel (two newer above, two older below); pinch continues zooming on the SAME surface.
+// Tap outside dismisses at any zoom level (primary exit); pinch-in past feed-scale dismisses to grid (secondary).
+// Centre photo respects true aspect (portrait/landscape); sidecars are desaturated context only at feed-scale.
 private struct StreamPeekOverlay: View {
     @ObservedObject var model: StreamViewModel
     /// The id the overlay was raised on (presence anchor). The LIVE id is `model.peekedID`.
     let peekedID: BlobID
     let onDismiss: () -> Void
     var active: Bool = false
-
-    private static let horizontalPadding: CGFloat = 16
 
     private var liveID: BlobID { model.peekedID ?? peekedID }
 
@@ -1942,9 +1939,14 @@ private struct StreamPeekOverlay: View {
                 MatrixBackdrop(active: active, ink: .dark, maxOpacity: 0.5)
                     .allowsHitTesting(false)
 
+                if zoomState.isSnapped {
+                    fivePhotoWheel(aperture: aperture)
+                }
+
                 photoLayer(aperture: aperture)
                     .id(liveID)
                     .transition(slide)
+                    .zIndex(20)
             }
             .overlay(alignment: .trailing) {
                 StreamHeartHUD(filled: model.effectiveHearted(liveID),
@@ -1977,18 +1979,72 @@ private struct StreamPeekOverlay: View {
             pan = .zero
             panAtDragStart = .zero
             model.ensureDecryptedForDisplay(liveID)
+            warmWheelNeighbours()
         }
-        .onAppear { model.ensureDecryptedForDisplay(liveID) }
+        .onAppear {
+            model.ensureDecryptedForDisplay(liveID)
+            warmWheelNeighbours()
+        }
+    }
+
+    /// The approved one-up carousel: two newer side/undercards, active foreground, and two older side/undercards.
+    private func fivePhotoWheel(aperture: CGSize) -> some View {
+        ZStack {
+            ForEach(wheelCards()) { card in
+                adjacentCard(id: card.id, slot: card.slot, aperture: aperture)
+            }
+        }
+        .allowsHitTesting(false)
+        .animation(.easeInOut(duration: 0.22), value: liveID)
+    }
+
+    private func adjacentCard(id: BlobID, slot: Int, aperture: CGSize) -> some View {
+        let layout = StreamTriageCarousel.layout(for: slot, apertureHeight: aperture.height)
+        let treatment = StreamTriageCarousel.sidecarTreatment(for: slot)
+        let sidecar = StreamPeekGeometry.sidecarFrame(in: aperture)
+        return Group {
+            if let img = model.decryptedImage(id) {
+                Image(uiImage: img).resizable().scaledToFill()
+            } else if model.bytesEncrypted {
+                EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(id))
+            } else if let entry = model.visible.first(where: { $0.id == id }) {
+                ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
+            } else {
+                EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(id))
+            }
+        }
+        .frame(width: sidecar.width, height: sidecar.height)
+        .background(Color.black)
+        .saturation(treatment.saturation)
+        .brightness(treatment.brightness)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill(Color.black.opacity(treatment.tintOpacity)))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .strokeBorder(StreamingTheme.Palette.hairline2, lineWidth: 1))
+        .scaleEffect(layout.scale)
+        .offset(y: layout.yOffset)
+        .zIndex(layout.zIndex)
+    }
+
+    private func wheelCards() -> [StreamTriageCarousel.Card] {
+        StreamTriageCarousel.cards(focusedID: liveID, in: model.visible.map(\.id))
+    }
+
+    private func warmWheelNeighbours() {
+        for card in wheelCards() {
+            model.ensureDecryptedForDisplay(card.id, priority: .utility)
+        }
     }
 
     @ViewBuilder
     private func photoLayer(aperture: CGSize) -> some View {
-        let frame = Self.feedFrame(in: aperture)
+        let frame = feedFrame(for: liveID, in: aperture)
         if let img = model.decryptedImage(liveID) {
             Image(uiImage: img)
                 .resizable()
                 .interpolation(.high)
-                .scaledToFill()
+                .scaledToFit()
                 .frame(width: frame.width, height: frame.height)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -2001,6 +2057,18 @@ private struct StreamPeekOverlay: View {
                 .frame(width: frame.width, height: frame.height)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
+    }
+
+    private func feedFrame(for id: BlobID, in aperture: CGSize) -> CGSize {
+        StreamPeekGeometry.feedFrame(imageSize: imageSize(for: id), in: aperture)
+    }
+
+    private func imageSize(for id: BlobID) -> CGSize {
+        if let img = model.decryptedImage(id) { return img.size }
+        if let aspect = model.displayAspect(id), aspect > 0 {
+            return CGSize(width: aspect, height: 1)
+        }
+        return CGSize(width: 1, height: 1)
     }
 
     private func pinch(aperture: CGSize) -> some Gesture {
@@ -2042,7 +2110,7 @@ private struct StreamPeekOverlay: View {
                     if case .browse(let dir) = FocusBrowse.action(isSnapped: true, verticalTranslation: dy) {
                         lastBrowse = dir
                         withAnimation(.easeInOut(duration: 0.22)) {
-                            if model.peekNeighbour(dir) { browsedThisDrag = true }
+                            if model.peekNeighbour(dir) { browsedThisDrag = true; Haptics.selectionTick() }
                         }
                     }
                 }
@@ -2066,7 +2134,7 @@ private struct StreamPeekOverlay: View {
     }
 
     private func clampPan(_ raw: CGSize, aperture: CGSize) -> CGSize {
-        let fit = Self.feedFrame(in: aperture)
+        let fit = feedFrame(for: liveID, in: aperture)
         return InspectClamp.clampedPan(raw, fitContent: fit, aperture: aperture,
                                        zoom: zoomState.zoom, fitZoom: FocusZoomState.fitZoom)
     }
@@ -2080,12 +2148,6 @@ private struct StreamPeekOverlay: View {
         zoomState.snapToFit()
         pan = .zero
         panAtDragStart = .zero
-    }
-
-    private static func feedFrame(in aperture: CGSize) -> CGSize {
-        let width = max(0, aperture.width - horizontalPadding * 2)
-        let height = width * 3.0 / 4.0
-        return CGSize(width: width, height: height)
     }
 
     private var slide: AnyTransition {

@@ -271,3 +271,80 @@ enum FocusGeometry {
         return CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
     }
 }
+
+// MARK: - Stream peek geometry (true-aspect feed-scale centre frame)
+
+enum StreamPeekGeometry {
+    static let horizontalPadding: CGFloat = 16
+
+    /// True-aspect feed-scale frame for the centred 1-up photo — portrait stays tall, landscape stays wide
+    /// (matches the grid feed zone; unknown aspect falls back to 1:1 square).
+    static func feedFrame(imageSize: CGSize, in aperture: CGSize) -> CGSize {
+        let contentWidth = max(0, aperture.width - horizontalPadding * 2)
+        let maxHeight = aperture.height * 0.72
+        let bounds = CGSize(width: contentWidth, height: maxHeight)
+        guard imageSize.width > 0, imageSize.height > 0 else {
+            return CGSize(width: contentWidth, height: contentWidth)
+        }
+        return FocusGeometry.aspectFitSize(imageSize: imageSize, in: bounds)
+    }
+
+    /// Sidecar card size for the five-photo wheel neighbours.
+    static func sidecarFrame(in aperture: CGSize) -> CGSize {
+        CGSize(width: aperture.width * 0.84, height: min(170, aperture.height * 0.20))
+    }
+}
+
+// MARK: - Shared one-up carousel neighbours
+
+/// The shared neighbour model for every one-up surface. Slots are relative to the active photo in the
+/// newest-first visible order: two newer cards before it, and two older cards after it.
+enum StreamTriageCarousel {
+    struct Card: Identifiable, Equatable {
+        let id: BlobID
+        let slot: Int
+    }
+
+    struct CardLayout: Equatable {
+        let yOffset: CGFloat
+        let scale: CGFloat
+        let zIndex: Double
+    }
+
+    struct SidecarTreatment: Equatable {
+        let saturation: Double
+        let brightness: Double
+        let tintOpacity: Double
+    }
+
+    static let neighbourSlots = [-2, -1, 1, 2]
+    private static let nearOffsetRatio: CGFloat = 0.24
+    private static let farOffsetRatio: CGFloat = 0.32
+
+    static func cards(focusedID: BlobID, in order: [BlobID]) -> [Card] {
+        guard let index = order.firstIndex(of: focusedID) else { return [] }
+        return neighbourSlots.compactMap { slot in
+            let target = index + slot
+            guard order.indices.contains(target) else { return nil }
+            return Card(id: order[target], slot: slot)
+        }
+    }
+
+    static func layout(for slot: Int, apertureHeight: CGFloat) -> CardLayout {
+        let distance = abs(slot)
+        let direction: CGFloat = slot < 0 ? -1 : 1
+        let offsetRatio = distance <= 1 ? nearOffsetRatio : farOffsetRatio
+        let scale: CGFloat = distance <= 1 ? 0.90 : 0.80
+        return CardLayout(
+            yOffset: direction * apertureHeight * offsetRatio,
+            scale: scale,
+            zIndex: Double(10 - min(distance, 2))
+        )
+    }
+
+    static func sidecarTreatment(for slot: Int) -> SidecarTreatment {
+        abs(slot) <= 1
+            ? SidecarTreatment(saturation: 0.30, brightness: -0.06, tintOpacity: 0.25)
+            : SidecarTreatment(saturation: 0.08, brightness: -0.10, tintOpacity: 0.36)
+    }
+}
