@@ -295,6 +295,44 @@ final class CryptoCore {
     /// bootstrapped identity key — the private half performs the ECDH on the Secure Enclave —
     /// and returns the highest-generation one (the live version a removed member cannot have).
     ///
+    /// One row that failed identity-key unwrap during `unwrapHeldGroupKeyWrapRows` — version id + reason.
+    struct GroupKeyWrapUnwrapFailure: Equatable {
+        let groupKeyVersionID: UUID
+        let reason: String
+    }
+
+    /// Unwrap server group-key wrap rows with this account's identity key — direct path for NSE cache
+    /// warm. Bypasses `StoragePort` / hub snapshot caches; callers fetch wraps via `ApiClient` first.
+    func unwrapHeldGroupKeyWrapRows(_ rows: [GroupKeyWrapRow]) throws -> (
+        unwrapped: [GroupKeyVersionRef],
+        failures: [GroupKeyWrapUnwrapFailure]
+    ) {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        var unwrapped: [GroupKeyVersionRef] = []
+        var failures: [GroupKeyWrapUnwrapFailure] = []
+        for row in rows {
+            guard let wrapped = Data(base64Encoded: row.wrappedGroupKeyBase64, options: .ignoreUnknownCharacters),
+                  !wrapped.isEmpty else {
+                failures.append(GroupKeyWrapUnwrapFailure(
+                    groupKeyVersionID: row.groupKeyVersionID,
+                    reason: "bad base64 wrap len=\(row.wrappedGroupKeyBase64.count)"))
+                continue
+            }
+            do {
+                let key = try KeyWrap.unwrap(wrapped, with: identityKey)
+                unwrapped.append(GroupKeyVersionRef(
+                    versionID: row.groupKeyVersionID,
+                    key: GroupKey(key),
+                    version: row.version))
+            } catch {
+                failures.append(GroupKeyWrapUnwrapFailure(
+                    groupKeyVersionID: row.groupKeyVersionID,
+                    reason: "unwrap failed wrapBytes=\(wrapped.count) error=\(error)"))
+            }
+        }
+        return (unwrapped.sorted { $0.version < $1.version }, failures)
+    }
+
     /// This is the held-group-key fetch the guardian opt-in needs: the active Click's group-key
     /// version under which a freshly-enrolled owned person's content key is re-wrapped, so the
     /// person enters the Click's recognition roster. `bootstrap()` must have run first (the

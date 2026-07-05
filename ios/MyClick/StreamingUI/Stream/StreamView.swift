@@ -237,7 +237,7 @@ struct StreamView: View {
                     )
                 }
             }
-#if DEBUG
+#if MYCLICK_DEVELOPER || DEBUG
             .overlay(alignment: .top) {
                 NotifCacheWarmBanner()
                     .padding(.top, 6)

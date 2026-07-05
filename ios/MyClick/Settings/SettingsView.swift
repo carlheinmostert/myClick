@@ -81,6 +81,7 @@ struct SettingsView: View {
     /// false = showing the at-peak breakdown (matches the peak number); true = showing a live walk of now.
     @State private var breakdownIsLive = false
     @State private var nseWarmResult: String?
+    @State private var showNseWarmAlert = false
     #endif
     #endif
 
@@ -228,7 +229,13 @@ struct SettingsView: View {
                 Button("Warm NSE cache now") {
                     Task {
                         nseWarmResult = await NotifKeyCacheRefresher.warmNowForSettings()
+                        showNseWarmAlert = true
                     }
+                }
+                .alert("NSE cache warm", isPresented: $showNseWarmAlert) {
+                    Button("OK") {}
+                } message: {
+                    Text(nseWarmResult ?? "No result")
                 }
                 if let nseWarmResult {
                     Text(nseWarmResult)
