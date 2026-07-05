@@ -505,6 +505,7 @@ struct ClickDetailView: View {
         Task {
             do {
                 try await Backend.api.leaveClick(clickID: clickID)
+                NotifKeyCacheRefresher.scheduleRefresh()
                 onChange()
                 dismiss()
             } catch {

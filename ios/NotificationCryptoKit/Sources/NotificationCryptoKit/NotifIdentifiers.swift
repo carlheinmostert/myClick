@@ -1,0 +1,16 @@
+import Foundation
+
+/// Shared identifiers binding the app and NSE to the same App Group + keychain access group (ADR-0030).
+public enum NotifIdentifiers {
+    /// App Group for the wrapped-group-key cache. Same for dev (`camera.myclick.ios.dev`) and release
+    /// (`camera.myclick.ios`) — ADR-0030 default; both bundle IDs must carry this entitlement in Apple
+    /// Developer (one group, two host apps).
+    public static let appGroup = "group.camera.myclick.ios"
+
+    public static let keychainAccessGroup = "camera.myclick.shared"
+
+    public static let notificationKeyService = "camera.myclick.notification-key"
+    public static let notificationKeyAccount = "notification-key.v1"
+
+    public static let cacheFileName = "notif-key-cache.json"
+}

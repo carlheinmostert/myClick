@@ -15,7 +15,7 @@ struct ApprovalNotificationDestinationView: View {
         _members = StateObject(wrappedValue: ClickMembersModel(
             clickID: route.clickID,
             selfAccountID: nil,
-            viewerIsAdmin: true))
+            viewerIsAdmin: false))
         _pendingMembers = StateObject(wrappedValue: PendingMembersModel(clickID: route.clickID))
     }
 
@@ -25,11 +25,11 @@ struct ApprovalNotificationDestinationView: View {
                 if clicks.isLoading && !clicks.hasLoaded {
                     ProgressView("Opening approvals...")
                 } else if let click = clicks.clicks.first(where: { $0.clickID == route.clickID }) {
-                    if click.isAdmin && click.state == .active {
+                    if canOpenApprovalSurface(for: click) {
                         ClickMembersSubscreen(
                             clickID: click.clickID,
                             category: click.category,
-                            viewerIsAdmin: true,
+                            viewerIsAdmin: click.isAdmin,
                             clickName: clicks.displayName(forClick: click.clickID) ?? "Click",
                             inviterDisplayName: nil,
                             sealInviterName: { nil },
@@ -37,7 +37,7 @@ struct ApprovalNotificationDestinationView: View {
                             pendingModel: pendingMembers,
                             onChanged: { Task { await clicks.load() } })
                     } else {
-                        unavailable("This approval needs an admin of this Click.")
+                        unavailable(unavailableMessage(for: click))
                     }
                 } else if clicks.hasLoaded {
                     unavailable("We couldn't find that Click for this account.")
@@ -67,6 +67,35 @@ struct ApprovalNotificationDestinationView: View {
         case .captureRequestApproved, .captureRequestRejected,
              .memberRequestApproved, .memberRequestRejected:
             return "Request update"
+        }
+    }
+
+    /// Admins can open every approval route; member-request also opens for active members (e.g. the
+    /// hub inviter who shared the link but is not an admin).
+    private func canOpenApprovalSurface(for click: MyClickRow) -> Bool {
+        guard click.state == .active else { return false }
+        switch route.kind {
+        case .memberRequest:
+            return true
+        case .captureRequest:
+            return click.isAdmin
+        case .captureRequestApproved, .captureRequestRejected,
+             .memberRequestApproved, .memberRequestRejected:
+            return true
+        }
+    }
+
+    private func unavailableMessage(for click: MyClickRow) -> String {
+        switch route.kind {
+        case .captureRequest:
+            return "This approval needs an admin of this Click."
+        case .memberRequest:
+            return click.state == .active
+                ? "We couldn't open this join request right now."
+                : "This join request isn't active for this account anymore."
+        case .captureRequestApproved, .captureRequestRejected,
+             .memberRequestApproved, .memberRequestRejected:
+            return "We couldn't find that request update for this account."
         }
     }
 

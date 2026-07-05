@@ -98,7 +98,7 @@ struct ClickMembersRow: View {
         }
         .task { await model.load() }
         // Load the admit queue too (admin-only — a non-admin gets an empty list), so the badge is live.
-        .task { if viewerIsAdmin { await pendingModel.load() } }
+        .task { await pendingModel.load() }
         // Load the photographer-request queue too (admin-only — a non-admin gets an empty list), so the
         // members badge also counts members waiting to be approved as photographers (ADR-0025).
         .task { if viewerIsAdmin { await model.loadCaptureRequests() } }
@@ -195,28 +195,27 @@ struct ClickMembersSubscreen: View {
                 .cardSurface()
             }
 
-            // WAITING TO BE LET IN — the admit queue, folded in from the old standalone "Pending members"
-            // queue. Admin-only, and shown only when someone's actually waiting (an empty queue is noise
-            // here — the count already lives as the call-site attention badge). Each row is Approve / Reject;
-            // Approve runs the distribute-then-admit orchestration under the hood (PROTOCOL.md §6.2).
-            if viewerIsAdmin, case .loaded(let pendingRows) = pendingModel.state, !pendingRows.isEmpty {
+            // WAITING TO BE LET IN — admins approve/reject; invite creators (0067) see a read-only queue.
+            if case .loaded(let pendingRows) = pendingModel.state, !pendingRows.isEmpty {
                 Section {
                     ForEach(pendingRows) { member in
-                        // After Approve/Reject, reload BOTH local lists so the member moves immediately:
-                        // `model` (the active members list) picks the newly-admitted member up, and
-                        // `pendingModel` drops the row + updates the shared attention-badge count. Then
-                        // propagate `onChanged` so the Click-detail count refreshes too.
-                        PendingMemberApprovalRow(model: pendingModel, member: member,
-                            onChanged: {
-                                Task { await model.load(); await pendingModel.load() }
-                                onChanged()
-                            })
+                        if viewerIsAdmin {
+                            PendingMemberApprovalRow(model: pendingModel, member: member,
+                                onChanged: {
+                                    Task { await model.load(); await pendingModel.load() }
+                                    onChanged()
+                                })
+                        } else {
+                            PendingMemberInviterRow(model: pendingModel, member: member)
+                        }
                     }
                 } header: {
                     Text("Waiting to be let in")
                         .onFrostedBackdrop(.header)
                 } footer: {
-                    Text("Approving hands them the key so they can take part. Until then they're waiting — they can't see this Click's roster.")
+                    Text(viewerIsAdmin
+                         ? "Approving hands them the key so they can take part. Until then they're waiting — they can't see this Click's roster."
+                         : "Someone you invited is waiting. An admin of this Click needs to approve them.")
                         .onFrostedBackdrop()
                 }
                 .cardSurface()
@@ -292,7 +291,7 @@ struct ClickMembersSubscreen: View {
         }
         .task { await model.load() }
         // Keep the admit queue live in the subscreen too (admin-only — a non-admin gets an empty list).
-        .task { if viewerIsAdmin { await pendingModel.load() } }
+        .task { await pendingModel.load() }
         // Keep the photographer-request queue live too (admin-only — a non-admin gets an empty list).
         .task { if viewerIsAdmin { await model.loadCaptureRequests() } }
         // A failed admit / reject fails loud (no silent fallback): the member stays pending and we say so.
@@ -319,6 +318,15 @@ struct ClickMembersSubscreen: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(model.scopeFailure ?? "")
+        }
+        // A failed Stream push-poke change fails loud; the toggle reverts to the prior value (the model did
+        // that already) and we say so.
+        .alert("Couldn't change that",
+               isPresented: Binding(get: { model.notificationsFailure != nil },
+                                    set: { if !$0 { model.notificationsFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(model.notificationsFailure ?? "")
         }
         // A failed "request to be a photographer" fails loud; the viewer's own row reverts (the model did
         // that already) and we say so.
@@ -444,6 +452,7 @@ struct ClickMembersSubscreen: View {
             // is caller-scoped). A non-admin viewer sees only their own row's picker.
             if member.isSelf {
                 receiveScopeControl(member)
+                streamNotificationsControl(member)
             } else if model.viewerIsAdmin {
                 HStack(spacing: 6) {
                     Text("Receives").font(.caption).foregroundStyle(.secondary)
@@ -485,6 +494,27 @@ struct ClickMembersSubscreen: View {
             .disabled(model.changingScope)
         }
         .padding(.top, 2)
+    }
+
+    /// The viewer's own editable Stream push-poke toggle. Orthogonal to receive scope: receive scope gates
+    /// what lands in-app; this gates APNs pokes only. The binding writes through
+    /// `model.setStreamNotificationsEnabled` (optimistic + fail-loud revert); the toggle disables while a
+    /// write is in flight.
+    @ViewBuilder private func streamNotificationsControl(_ member: ClickMembersModel.Member) -> some View {
+        let binding = Binding<Bool>(
+            get: { member.streamNotificationsEnabled },
+            set: { newValue in Task { await model.setStreamNotificationsEnabled(newValue) } }
+        )
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Push notifications").font(.caption).foregroundStyle(.secondary)
+            Toggle("When someone shares here", isOn: binding)
+                .font(.subheadline)
+            Text("Alerts on this device only — doesn't change what you receive above.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.top, 2)
+        .disabled(model.changingNotifications)
     }
 
     /// A receive scope as a short read-only label (the other-member admin view).

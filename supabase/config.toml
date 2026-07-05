@@ -57,3 +57,11 @@ verify_jwt = false
 # deny-all approval_notification_delivery outbox.
 [functions.send-approval-notifications]
 verify_jwt = false
+
+# --- App notifications: Stream publish poke APNs dispatcher -----------------------------
+#
+# Cron job name on staging: send-stream-notifications-every-minute
+# Schedule via Supabase Cron (pg_cron + pg_net), POSTing to this function with
+# APP_NOTIFICATION_DISPATCH_SECRET — same pattern as send-approval-notifications.
+[functions.send-stream-notifications]
+verify_jwt = false

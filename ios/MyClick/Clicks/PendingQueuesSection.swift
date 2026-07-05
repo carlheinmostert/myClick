@@ -79,6 +79,26 @@ struct PendingMemberApprovalRow: View {
     }
 }
 
+/// Read-only pending row for an invite creator who is not an admin — they can see who is waiting but
+/// cannot admit (admit_member remains admin-gated server-side).
+struct PendingMemberInviterRow: View {
+    @ObservedObject var model: PendingMembersModel
+    let member: PendingMemberRow
+
+    var body: some View {
+        let name = model.displayName(forAccount: member.accountID)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(name ?? "New member · \(PendingMemberApprovalRow.shortID(member.accountID))")
+                .font(.body)
+                .foregroundStyle(.primary)
+            Text("Asked to join")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 // MARK: - Pending approval row (inline in the Recognised-people list)
 
 /// One pending opt-in, rendered inline at the top of the Recognised-people subscreen: a per-item

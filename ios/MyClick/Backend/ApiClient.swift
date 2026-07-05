@@ -563,6 +563,16 @@ final class ApiClient {
         )
     }
 
+    /// Set the CALLER's OWN per-Click Stream push-poke preference (`set_stream_notifications_enabled`).
+    /// Caller-scoped + member-gated server-side; orthogonal to `receive_scope` — this gates APNs pokes
+    /// only, not in-app stream delivery. The lightweight `ApiClient` wrapper the Clicks member surface uses.
+    func setStreamNotificationsEnabled(clickID: UUID, enabled: Bool) async throws {
+        try await callVoid(
+            "set_stream_notifications_enabled",
+            params: SetStreamNotificationsEnabledParams(clickID: clickID, enabled: enabled)
+        )
+    }
+
     /// Leave a Click oneself. Self-scoped to the caller's own membership.
     func leaveClick(clickID: UUID) async throws {
         try await callVoid("leave_click", params: FetchClickParams(clickID: clickID))

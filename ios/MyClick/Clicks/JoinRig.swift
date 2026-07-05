@@ -200,6 +200,7 @@ private final class FakeWhoIsInApi: ClickMembersApi, RecognisedPeopleApi, @unche
     func setAdmin(clickID: UUID, accountID: UUID, isAdmin: Bool) async throws {}
     func removeMember(clickID: UUID, accountID: UUID) async throws {}
     func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws {}
+    func setStreamNotificationsEnabled(clickID: UUID, enabled: Bool) async throws {}
     func requestCapture(clickID: UUID) async throws {}
     func approveCapture(clickID: UUID, accountID: UUID) async throws {}
     func declineCapture(clickID: UUID, accountID: UUID) async throws {}

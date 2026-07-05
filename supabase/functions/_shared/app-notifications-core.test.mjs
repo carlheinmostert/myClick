@@ -6,6 +6,8 @@ import {
   buildApprovalApnsRequest,
   buildApprovalDeepLink,
   buildApprovalPayload,
+  buildStreamApnsRequest,
+  buildStreamPokePayload,
   classifyApnsFailure,
   isRequestOutcomeKind,
 } from "./app-notifications-core.mjs";
@@ -101,4 +103,48 @@ test("classifyApnsFailure retries only transient APNs failures", () => {
   assert.equal(classifyApnsFailure(500, "InternalServerError").retry, true);
   assert.equal(classifyApnsFailure(400, "BadDeviceToken").retry, false);
   assert.equal(classifyApnsFailure(410, "Unregistered").retry, false);
+});
+
+const streamDelivery = {
+  delivery_id: "44444444-4444-4444-8444-444444444444",
+  token_hex: "001122aabbcc",
+  environment: "sandbox",
+  bundle_id: "camera.myclick.ios.dev",
+  blob_id: "55555555-5555-4555-8555-555555555555",
+  click_id: "11111111-1111-4111-8111-111111111111",
+  group_key_version_id: "66666666-6666-4666-8666-666666666666",
+  storage_path: "stream-blobs/test/blob.bin",
+  wrapped_blob_key_b64: "d3JhcA==",
+  recent_count: 3,
+  signed_url: "https://example.test/signed",
+};
+
+test("buildStreamPokePayload carries mutable-content poke metadata only", () => {
+  const payload = buildStreamPokePayload(streamDelivery);
+  const encoded = JSON.stringify(payload);
+
+  assert.equal(payload.aps["mutable-content"], 1);
+  assert.equal(payload.blob_id, streamDelivery.blob_id);
+  assert.equal(payload.signed_url, streamDelivery.signed_url);
+  assert.equal(payload.wrapped_blob_key, streamDelivery.wrapped_blob_key_b64);
+  assert.equal(payload.gkv_id, streamDelivery.group_key_version_id);
+  assert.equal(payload.count, 3);
+  assert.match(encoded, /New photos/);
+  assert.doesNotMatch(encoded, /(person|child|thumbnail|biometric)/i);
+});
+
+test("buildStreamApnsRequest constructs mutable-content alert requests", () => {
+  const request = buildStreamApnsRequest(streamDelivery, "provider.jwt");
+
+  assert.equal(request.url, "https://api.sandbox.push.apple.com/3/device/001122aabbcc");
+  assert.equal(request.init.method, "POST");
+  assert.equal(request.init.headers.authorization, "bearer provider.jwt");
+  assert.equal(request.init.headers["apns-topic"], "camera.myclick.ios.dev");
+  assert.equal(request.init.headers["apns-push-type"], "alert");
+  assert.equal(request.init.headers["apns-priority"], "10");
+  assert.equal(request.init.headers["apns-expiration"], "0");
+
+  const body = JSON.parse(request.init.body);
+  assert.equal(body.aps["mutable-content"], 1);
+  assert.equal(body.signed_url, streamDelivery.signed_url);
 });

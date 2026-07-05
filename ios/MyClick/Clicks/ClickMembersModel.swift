@@ -18,6 +18,10 @@ protocol ClickMembersApi: Sendable {
     /// and member-gated server-side; the RPC rejects `all` for an ordinary member of a school Click. The
     /// member-list surface uses it to change the viewer's own receive preference inline.
     func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws
+    /// Set the CALLER's OWN per-Click Stream push-poke preference (`set_stream_notifications_enabled`,
+    /// migration 0065). Caller-scoped and member-gated server-side; orthogonal to receive scope — gates
+    /// APNs pokes only, not in-app stream delivery. The member-list surface uses it on the viewer's own row.
+    func setStreamNotificationsEnabled(clickID: UUID, enabled: Bool) async throws
     /// The VIEWER asks to become a photographer in this Click (`request_capture`, migration
     /// 0058 / ADR-0025). Self-scoped + member-gated server-side; stamps the request `requested`. Does NOT
     /// flip `can_capture` — only an admin's approval does. The member-list surface offers it on the
@@ -105,6 +109,12 @@ final class ClickMembersModel: ObservableObject {
         /// `setReceiveScope`); on another member's row an admin viewer sees it read-only. Mutable so the
         /// optimistic local update flips it before the write confirms.
         var receiveScope: ReceiveScope
+        /// This member's durable per-Click Stream push-poke preference (`membership.stream_notifications_enabled`,
+        /// migration 0065): when false, they still receive in-app stream content per `receiveScope` but get
+        /// no APNs pokes. On the viewer's OWN row it's editable (a toggle bound to
+        /// `setStreamNotificationsEnabled`). Mutable so the optimistic local update flips it before the
+        /// write confirms.
+        var streamNotificationsEnabled: Bool
 
         var id: UUID { accountID }
 
@@ -142,6 +152,12 @@ final class ClickMembersModel: ObservableObject {
     /// A failed receive-scope change fails loud here — surfaced as an alert by the view, cleared on
     /// dismiss. The optimistic local flip is reverted before this is set.
     @Published var scopeFailure: String?
+    /// True while the viewer's OWN Stream push-poke write is in flight (the toggle disables to avoid a race).
+    /// One at a time, mirroring `changingScope`.
+    @Published private(set) var changingNotifications: Bool = false
+    /// A failed Stream push-poke change fails loud here — surfaced as an alert by the view, cleared on
+    /// dismiss. The optimistic local flip is reverted before this is set.
+    @Published var notificationsFailure: String?
     /// The account currently being removed (its row shows a spinner + disables its control), or `nil`
     /// when no removal is in flight. One at a time keeps the flip → rotate ordering simple.
     @Published private(set) var removing: UUID?
@@ -251,7 +267,8 @@ final class ClickMembersModel: ObservableObject {
                                       name: name,
                                       isSelf: row.accountID == selfAccountID,
                                       captureRequestState: row.captureRequestState,
-                                      receiveScope: row.receiveScope))
+                                      receiveScope: row.receiveScope,
+                                      streamNotificationsEnabled: row.streamNotificationsEnabled))
             }
             state = .loaded(Self.sorted(members))
         } catch {
@@ -276,7 +293,8 @@ final class ClickMembersModel: ObservableObject {
                 let m = members[idx]
                 members[idx] = Member(accountID: m.accountID, isAdmin: newValue, canCapture: m.canCapture,
                                       name: m.name, isSelf: m.isSelf,
-                                      captureRequestState: m.captureRequestState, receiveScope: m.receiveScope)
+                                      captureRequestState: m.captureRequestState, receiveScope: m.receiveScope,
+                                      streamNotificationsEnabled: m.streamNotificationsEnabled)
                 state = .loaded(Self.sorted(members))
             }
             Haptics.tap()
@@ -316,6 +334,36 @@ final class ClickMembersModel: ObservableObject {
                 state = .loaded(reverted)
             }
             scopeFailure = "Couldn't change what you receive here right now. Try again in a moment."
+        }
+    }
+
+    /// Set the VIEWER's OWN Stream push-poke preference (`set_stream_notifications_enabled`, caller-scoped,
+    /// migration 0065). Optimistic local flip + fail-loud revert, mirroring `setReceiveScope`: we flip the
+    /// viewer's own `Member.streamNotificationsEnabled` immediately so the toggle responds, then write; on
+    /// failure we revert to the prior value and surface a message (never a silent fallback). Only the
+    /// viewer's own row carries an editable toggle, so this targets `selfAccountID`.
+    func setStreamNotificationsEnabled(_ newValue: Bool) async {
+        guard let selfAccountID else { return }                 // no self row → nothing to set
+        guard changingNotifications == false else { return }    // one notification change at a time
+        guard case .loaded(var members) = state,
+              let idx = members.firstIndex(where: { $0.accountID == selfAccountID }) else { return }
+        let prior = members[idx].streamNotificationsEnabled
+        guard newValue != prior else { return }                  // no-op
+        changingNotifications = true
+        defer { changingNotifications = false }
+        // Optimistic local flip so the toggle moves at once.
+        members[idx].streamNotificationsEnabled = newValue
+        state = .loaded(members)
+        do {
+            try await api.setStreamNotificationsEnabled(clickID: clickID, enabled: newValue)
+            Haptics.tap()
+        } catch {
+            if case .loaded(var reverted) = state,
+               let ridx = reverted.firstIndex(where: { $0.accountID == selfAccountID }) {
+                reverted[ridx].streamNotificationsEnabled = prior
+                state = .loaded(reverted)
+            }
+            notificationsFailure = "Couldn't change push notifications right now. Try again in a moment."
         }
     }
 

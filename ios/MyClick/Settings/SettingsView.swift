@@ -57,6 +57,7 @@ struct SettingsView: View {
     /// cover, so it is reachable on-device without relaunching with `-RingNav`. DEBUG-only (RingNavShell is
     /// `#if DEBUG`). See `RingNavShell.swift`.
     @State private var showRingNav = false
+    @State private var ringNavStreamRoute: StreamDeepLink?
     /// The TRUE GLASS WIDTH for the in-app Ring-nav cover, measured at the cover's ROOT (a fullScreenCover
     /// presents at the window level, so this reader, with `.ignoresSafeArea()` applied before the read, captures
     /// the device-true glass) and injected into `RingNavShell` so its panels + offset full-bleed the camera.
@@ -182,6 +183,7 @@ struct SettingsView: View {
                         RingNavShell(model: viewfinder,
                                      queue: viewfinder.reviewQueue,
                                      settings: settings,
+                                     pendingStreamRoute: $ringNavStreamRoute,
                                      onClose: { showRingNav = false },
                                      // The TRUE-glass width measured at the cover root below, so the camera
                                      // full-bleeds and the neighbour panels stay off-screen.

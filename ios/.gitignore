@@ -18,6 +18,8 @@ MyClick/Info.plist
 # associated-domains / passkey config, ADR-0017), same as the .xcodeproj — regenerate
 # with `xcodegen generate`.
 MyClick/MyClick.entitlements
+NotificationServiceExtension/Info.plist
+NotificationServiceExtension/NotificationServiceExtension.entitlements
 
 # Fastlane / signing: never commit the API key, certs, profiles, or run artifacts.
 *.p8

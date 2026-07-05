@@ -138,6 +138,7 @@ final class PendingMembersModel: ObservableObject {
             try await distributor.distributeCurrentGroupKey(toNewMember: accountID, inClick: clickID)
             // 2. ONLY THEN flip the membership pending → active.
             try await api.admitMember(clickID: clickID, accountID: accountID)
+            NotifKeyCacheRefresher.scheduleRefresh()
             // Drop the admitted member from the local queue so the section updates immediately.
             if case .loaded(var rows) = state {
                 rows.removeAll { $0.accountID == accountID }

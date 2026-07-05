@@ -23,6 +23,20 @@ export interface ApprovalDelivery {
   request_id?: string | null;
 }
 
+export interface StreamPokeDelivery {
+  delivery_id: string;
+  token_hex: string;
+  environment: ApnsEnvironment;
+  bundle_id: string;
+  blob_id: string;
+  click_id: string;
+  group_key_version_id: string;
+  storage_path: string;
+  wrapped_blob_key_b64: string;
+  recent_count: number;
+  signed_url?: string;
+}
+
 export interface ApnsSendResult {
   ok: boolean;
   status: number;
@@ -35,18 +49,43 @@ export {
   buildApprovalApnsRequest,
   buildApprovalDeepLink,
   buildApprovalPayload,
+  buildStreamApnsRequest,
+  buildStreamPokePayload,
   classifyApnsFailure,
   isRetryableApnsStatus,
 } from "./app-notifications-core.mjs";
 
 import {
   buildApprovalApnsRequest,
+  buildStreamApnsRequest,
   classifyApnsFailure,
 } from "./app-notifications-core.mjs";
 
 export async function sendApprovalApns(delivery: ApprovalDelivery): Promise<ApnsSendResult> {
   const providerToken = await apnsProviderToken();
   const request = buildApprovalApnsRequest(delivery, providerToken);
+  const response = await fetch(request.url, request.init);
+
+  if (response.ok) return { ok: true, status: response.status, retry: false };
+
+  let reason = response.statusText;
+  try {
+    const body = await response.json();
+    if (typeof body?.reason === "string") reason = body.reason;
+  } catch {
+    // APNs usually returns JSON errors, but statusText is enough if it does not.
+  }
+
+  return classifyApnsFailure(response.status, reason);
+}
+
+export async function sendStreamPokeApns(delivery: StreamPokeDelivery): Promise<ApnsSendResult> {
+  if (!delivery.signed_url) {
+    throw new Error("app-notifications: stream poke requires signed_url at dispatch time");
+  }
+
+  const providerToken = await apnsProviderToken();
+  const request = buildStreamApnsRequest(delivery, providerToken);
   const response = await fetch(request.url, request.init);
 
   if (response.ok) return { ok: true, status: response.status, retry: false };

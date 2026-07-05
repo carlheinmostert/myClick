@@ -1280,6 +1280,7 @@ final class CryptoCore {
         // validated above, so this re-escrow can only write a key proven to open the content (#503 A2 also
         // guards `backUpGroupKey` itself for any other escrow site).
         await backUpGroupKey(current.key, versionID: current.versionID, clickID: clickID, validatedRosterRows: rosterRows)
+        NotifKeyCacheRefresher.scheduleRefresh()
     }
 
     // MARK: - Admin: rotate the group key on member removal / leave (§6.4, §9, §9.6)
@@ -1356,6 +1357,7 @@ final class CryptoCore {
         if let newGroupKey = rotated.newGroupKey {
             await backUpGroupKey(newGroupKey, versionID: rotated.versionID, clickID: clickID)
         }
+        NotifKeyCacheRefresher.scheduleRefresh()
         return rotated
     }
 

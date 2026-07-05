@@ -77,3 +77,41 @@ export function classifyApnsFailure(status, reason) {
     reason,
   };
 }
+
+export function buildStreamPokePayload(delivery) {
+  const count = delivery.recent_count ?? 1;
+  return {
+    aps: {
+      "mutable-content": 1,
+      alert: {
+        title: "New photos",
+        body: `${count} new`,
+      },
+      sound: "default",
+    },
+    blob_id: delivery.blob_id,
+    click_id: delivery.click_id,
+    signed_url: delivery.signed_url,
+    wrapped_blob_key: delivery.wrapped_blob_key_b64,
+    gkv_id: delivery.group_key_version_id,
+    count,
+  };
+}
+
+export function buildStreamApnsRequest(delivery, providerToken) {
+  return {
+    url: `${apnsHost(delivery.environment)}/3/device/${delivery.token_hex}`,
+    init: {
+      method: "POST",
+      headers: {
+        authorization: `bearer ${providerToken}`,
+        "apns-topic": delivery.bundle_id,
+        "apns-push-type": "alert",
+        "apns-priority": "10",
+        "apns-expiration": "0",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(buildStreamPokePayload(delivery)),
+    },
+  };
+}

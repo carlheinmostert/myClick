@@ -8,6 +8,7 @@ private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     var setAdminResult: Result<Void, Error> = .success(())
     var removeResult: Result<Void, Error> = .success(())
     var setScopeResult: Result<Void, Error> = .success(())
+    var setNotificationsResult: Result<Void, Error> = .success(())
     var requestRoleResult: Result<Void, Error> = .success(())
     var approveRoleResult: Result<Void, Error> = .success(())
     var declineRoleResult: Result<Void, Error> = .success(())
@@ -16,6 +17,7 @@ private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     private(set) var setAdminCalls: [(accountID: UUID, isAdmin: Bool)] = []
     private(set) var removed: [UUID] = []
     private(set) var setScopeCalls: [ReceiveScope] = []
+    private(set) var setNotificationsCalls: [Bool] = []
     private(set) var requestedRole: [UUID] = []
     private(set) var approvedRole: [UUID] = []
     private(set) var declinedRole: [UUID] = []
@@ -32,6 +34,9 @@ private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     }
     func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws {
         setScopeCalls.append(scope); try setScopeResult.get()
+    }
+    func setStreamNotificationsEnabled(clickID: UUID, enabled: Bool) async throws {
+        setNotificationsCalls.append(enabled); try setNotificationsResult.get()
     }
     func requestCapture(clickID: UUID) async throws {
         requestedRole.append(clickID); try requestRoleResult.get()

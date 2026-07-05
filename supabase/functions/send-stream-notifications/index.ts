@@ -1,0 +1,145 @@
+// send-stream-notifications
+//
+// Service-role APNs dispatcher for Stream publish pokes. Invoked by a scheduled
+// job carrying APP_NOTIFICATION_DISPATCH_SECRET. Claims opaque Stream deliveries
+// from the RPC boundary, mints a short-lived signed URL per blob, sends mutable-
+// content APNs pokes directly, then marks each row sent/failed/retry.
+//
+// Required Supabase secrets:
+//   APP_NOTIFICATION_DISPATCH_SECRET — bearer/x-dispatch-secret for the scheduler
+//   APNS_KEY_ID                     — Apple 10-character APNs key id
+//   APNS_TEAM_ID                    — Apple 10-character developer team id
+//   APNS_PRIVATE_KEY_P8             — APNs .p8 private key PEM; "\n" escapes are accepted
+// Supabase also injects SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.
+
+import { createClient } from "npm:@supabase/supabase-js@2";
+import {
+  type StreamPokeDelivery,
+  sendStreamPokeApns,
+} from "../_shared/app-notifications.ts";
+
+const JSON_HEADERS = { "Content-Type": "application/json" };
+const SIGNED_URL_TTL_SECONDS = 5 * 60;
+const STREAM_BLOBS_BUCKET = "stream-blobs";
+
+Deno.serve(async (req) => {
+  if (req.method !== "POST") return json({ error: "method not allowed" }, 405);
+
+  const secret = Deno.env.get("APP_NOTIFICATION_DISPATCH_SECRET");
+  if (!secret) return json({ error: "dispatcher secret is not configured" }, 500);
+  if (dispatchSecret(req) !== secret) return json({ error: "not authorized" }, 401);
+
+  let limit = 50;
+  try {
+    const body = await req.json().catch(() => ({}));
+    if (Number.isInteger(body?.limit)) limit = Math.max(1, Math.min(body.limit, 100));
+  } catch {
+    return json({ error: "invalid json" }, 400);
+  }
+
+  const svc = serviceClient();
+  const { data, error } = await svc.rpc("claim_stream_notification_deliveries", {
+    p_limit: limit,
+  });
+  if (error) return json({ error: "claim failed" }, 500);
+
+  const deliveries = (data ?? []) as StreamPokeDelivery[];
+  const summary = { claimed: deliveries.length, sent: 0, failed: 0, retried: 0 };
+
+  for (const delivery of deliveries) {
+    try {
+      const signedUrl = await mintSignedUrl(svc, delivery.storage_path);
+      if (!signedUrl) {
+        const finalState = await mark(
+          svc,
+          delivery.delivery_id,
+          "pending",
+          "signed url mint failed",
+        );
+        if (finalState === "failed") summary.failed += 1;
+        else summary.retried += 1;
+        continue;
+      }
+
+      const result = await sendStreamPokeApns({ ...delivery, signed_url: signedUrl });
+      if (result.ok) {
+        await mark(svc, delivery.delivery_id, "sent", null);
+        summary.sent += 1;
+      } else if (result.retry) {
+        const finalState = await mark(
+          svc,
+          delivery.delivery_id,
+          "pending",
+          apnsError(result.status, result.reason),
+        );
+        if (finalState === "failed") summary.failed += 1;
+        else summary.retried += 1;
+      } else {
+        await mark(svc, delivery.delivery_id, "failed", apnsError(result.status, result.reason));
+        summary.failed += 1;
+      }
+    } catch (error) {
+      const finalState = await mark(svc, delivery.delivery_id, "pending", String(error));
+      if (finalState === "failed") summary.failed += 1;
+      else summary.retried += 1;
+    }
+  }
+
+  return json(summary);
+});
+
+function dispatchSecret(req: Request): string | null {
+  const header = req.headers.get("x-dispatch-secret");
+  if (header) return header;
+
+  const auth = req.headers.get("authorization");
+  const match = auth?.match(/^Bearer\s+(.+)$/i);
+  return match?.[1] ?? null;
+}
+
+function serviceClient() {
+  const url = Deno.env.get("SUPABASE_URL");
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!url || !serviceKey) {
+    throw new Error("app-notifications: missing SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY");
+  }
+  return createClient(url, serviceKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+}
+
+// deno-lint-ignore no-explicit-any
+async function mintSignedUrl(svc: any, storagePath: string): Promise<string | null> {
+  const { data, error } = await svc.storage
+    .from(STREAM_BLOBS_BUCKET)
+    .createSignedUrl(storagePath, SIGNED_URL_TTL_SECONDS);
+  if (error || !data?.signedUrl) return null;
+  return data.signedUrl;
+}
+
+// deno-lint-ignore no-explicit-any
+async function mark(
+  svc: any,
+  deliveryId: string,
+  state: "sent" | "failed" | "pending",
+  error: string | null,
+): Promise<"sent" | "failed" | "pending" | null> {
+  const { data, error: markError } = await svc.rpc("mark_stream_notification_delivery", {
+    p_delivery_id: deliveryId,
+    p_state: state,
+    p_error: error,
+  });
+  if (markError) {
+    console.error(`failed to mark stream notification ${deliveryId}: ${markError.message}`);
+    return null;
+  }
+  return data;
+}
+
+function apnsError(status: number, reason?: string): string {
+  return reason ? `APNs ${status}: ${reason}` : `APNs ${status}`;
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
+}

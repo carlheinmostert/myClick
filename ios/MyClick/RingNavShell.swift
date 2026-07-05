@@ -162,6 +162,8 @@ struct RingNavShell: View {
     @ObservedObject var model: ViewfinderModel
     @ObservedObject var queue: ReviewQueue
     @ObservedObject var settings: AppSettings
+    /// Stream APNs / deep-link tap — open the Stream surface for this Click (nil = no pending route).
+    @Binding var pendingStreamRoute: StreamDeepLink?
 
     /// The LONG-LIVED Stream composition (Task A). Owned here as a `@StateObject` so the
     /// `StreamViewModel` (with its `decryptedImages` / `displayDecrypting` / `side` / `zoom` /
@@ -313,6 +315,11 @@ struct RingNavShell: View {
             // device within what's allowed. Seeded on appear so a remount re-syncs to the current surface.
             .onAppear { applyOrientationGate(for: surface) }
             .onChange(of: surface) { _, newSurface in applyOrientationGate(for: newSurface) }
+            .onChange(of: pendingStreamRoute?.clickID) { _, _ in
+                guard let route = pendingStreamRoute else { return }
+                openStream(for: route.clickID)
+                pendingStreamRoute = nil
+            }
     }
 
     /// Set the shared orientation mask for the active surface (camera = landscape-allowed, everything else =
@@ -333,6 +340,19 @@ struct RingNavShell: View {
         if surface != .camera {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
         }
+    }
+
+    /// Open the Stream surface for a Click (Stream APNs tap / deep link). Unhides the Click filter if needed.
+    private func openStream(for clickID: UUID) {
+        if streamHolder.model.isHidden(clickID) {
+            streamHolder.model.hiddenClicks.remove(clickID)
+            AppSettings.storeStreamHiddenClicks(streamHolder.model.hiddenClicks)
+        }
+        streamHolder.model.side = .inbound
+        withAnimation(crossAnimation) {
+            surface = .stream
+        }
+        Task { await streamHolder.model.refresh() }
     }
 
     /// The horizontal offset (points) for an OVERLAY surface, given the current `surface` and the off-screen
