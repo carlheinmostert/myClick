@@ -311,7 +311,6 @@ struct StreamGridView: UIViewRepresentable {
         /// unchanged (pure churn) or the zone is >=3 columns (square grid never reads aspect). Driven from
         /// `updateUIView`, which re-runs on the `@Published displayAspects` mutation.
         func invalidateLayoutIfAspectsChanged() {
-            guard model.useCollectionViewGrid else { return }
             let now = model.displayAspects
             guard now != lastAspectFingerprint else { return }
             lastAspectFingerprint = now
@@ -738,7 +737,7 @@ struct StreamGridView: UIViewRepresentable {
         /// settle so the cell frames + content size are real, not stale. A no-op-safe wrapper over the two scroll
         /// publishers, driven from `updateUIView` + post-apply.
         func publishSpineState() {
-            guard model.useCollectionViewGrid, let cv = collectionView else { return }
+            guard let cv = collectionView else { return }
             cv.layoutIfNeeded()
             publishAutoTrack(cv)
             publishVisibleBlocks(cv)
