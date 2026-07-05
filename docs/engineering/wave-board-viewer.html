@@ -188,7 +188,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "dacafc1d",
+      "tip": "ffc40350",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -752,7 +752,7 @@
           "pr": null,
           "intoInteg": "Merged",
           "mergedAtSha": "ad7ea5b8",
-          "notes": "Cross-wave polish worktree: peanut-handle destination glyph animations (Stream matrix waterfall, Light Table photo shuffle, Camera focus pulse) + refreshed Dev/Release app icons via generate-app-icon script. 2026-07-05: Stream unified 1-up viewer — one overlay for grid tap / double-tap / pinch-at-feed-floor; continuous pinch zoom from feed-scale (no peek→Focus handoff); tap-outside dismisses at any zoom; pinch-in past feed-scale secondary exit. Same merge: simplified Click notification copy (Receive / Click notifications / Notifications toggle). Merged to integ ad7ea5b8.",
+          "notes": "Cross-wave polish worktree: peanut-handle destination glyph animations (Stream matrix waterfall, Light Table photo shuffle, Camera focus pulse) + refreshed Dev/Release app icons via generate-app-icon script. 2026-07-05: Stream unified 1-up viewer — one overlay for grid tap / double-tap / pinch-at-feed-floor; continuous pinch zoom from feed-scale (no peek→Focus handoff); tap-outside dismisses at any zoom; pinch-in past feed-scale secondary exit. Same merge: simplified Click notification copy (Receive / Click notifications / Notifications toggle). Merged to integ ad7ea5b8. 2026-07-05 device feedback (build dacafc1d): I5 pinch zoom pass; carousel + portrait aspect regressions fixed in ffc40350 — pending retest.",
           "tests": [
             {
               "id": "I1",
@@ -776,13 +776,13 @@
               "id": "I4",
               "text": "Stream 1-up — single tap opens unified overlay at feed-scale (no separate peek vs Focus)",
               "status": "Pending",
-              "notes": "Carl direction 2026-07-05"
+              "notes": "Carl partial 2026-07-05: opens at feed-scale; carousel was missing (fixed ffc40350, retest pending)"
             },
             {
               "id": "I5",
               "text": "Stream 1-up — pinch from feed-scale continues zooming on same surface (no scale reset / handoff)",
               "status": "Pending",
-              "notes": "Carl direction 2026-07-05"
+              "notes": "Carl partial pass 2026-07-05: pinch zoom fluid and good; carousel/aspect fixes landed ffc40350"
             },
             {
               "id": "I6",
@@ -801,6 +801,18 @@
               "text": "Stream 1-up — double-tap zoom shortcut + vertical swipe between photos at feed-scale",
               "status": "Pending",
               "notes": "Carl direction 2026-07-05"
+            },
+            {
+              "id": "I9",
+              "text": "Stream 1-up — five-photo vertical wheel at feed-scale (two neighbours above/below centre photo; desaturated sidecars)",
+              "status": "Pending",
+              "notes": "Carl fail 2026-07-05 (carousel gone); fix ffc40350; sim-green FocusModeLogicTests + StreamWave2Tests; device retest pending"
+            },
+            {
+              "id": "I10",
+              "text": "Stream 1-up — centre photo respects true aspect (portrait tall, landscape wide; no forced 4:3 crop)",
+              "status": "Pending",
+              "notes": "Carl fail 2026-07-05 (portrait clipped to landscape); fix ffc40350; sim-green; device retest pending"
             }
           ],
           "onDeviceBuild": "Needs rebuild"
