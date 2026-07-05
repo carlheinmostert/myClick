@@ -33,15 +33,98 @@ struct GroundTruthFace: Codable {
     }
 }
 
+/// Counts-based ground truth for a whole picture: the set of recognised people
+/// expected (by roster name) plus the number of strangers, independent of which
+/// box index each lands in. `confirmed` distinguishes a human-confirmed truth
+/// from a machine-seeded guess.
+struct GroundTruthCounts: Codable {
+    var recognised: [String]
+    var strangerCount: Int
+    var confirmed: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case recognised
+        case strangerCount = "stranger_count"
+        case confirmed
+    }
+}
+
 struct GroundTruthRecord: Codable {
     let testCase: Int
     let hash: String
     let photo: String
     var faces: [GroundTruthFace]
+    /// Counts-based expectation (optional so older files lacking it still decode,
+    /// and so nil is omitted on encode).
+    var expectedCounts: GroundTruthCounts?
 
     enum CodingKeys: String, CodingKey {
         case testCase = "test_case"
         case hash, photo, faces
+        case expectedCounts = "expected_counts"
+    }
+}
+
+struct CountsRequest: Codable {
+    let photoHash: String
+    let recognised: [String]
+    let strangerCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case photoHash = "photo_hash"
+        case recognised
+        case strangerCount = "stranger_count"
+    }
+}
+
+// MARK: - Case-level comment models
+//
+// A free-form discussion thread per test case (e.g. claude flags a borderline call,
+// carl replies / resolves). Distinct from the structured ground-truth verdicts and
+// the prose feedback notes: comments are an audit/conversation trail, never read by CI.
+// Stored at comments/<number>.json.
+
+struct CommentItem: Codable {
+    let id: String
+    let author: String
+    let text: String
+    let ts: String
+    var resolved: Bool
+}
+
+struct CommentRecord: Codable {
+    let testCase: Int
+    let hash: String
+    let photo: String
+    var items: [CommentItem]
+
+    enum CodingKeys: String, CodingKey {
+        case testCase = "test_case"
+        case hash, photo, items
+    }
+}
+
+struct CommentAddRequest: Codable {
+    let photoHash: String
+    let author: String
+    let text: String
+
+    enum CodingKeys: String, CodingKey {
+        case photoHash = "photo_hash"
+        case author
+        case text
+    }
+}
+
+struct CommentResolveRequest: Codable {
+    let photoHash: String
+    let commentId: String
+    let resolved: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case photoHash = "photo_hash"
+        case commentId = "comment_id"
+        case resolved
     }
 }
 
@@ -263,6 +346,49 @@ final class VerdictServer: NSObject {
                 responseStatus = "400 Bad Request"
                 responseBody = "{\"error\": \"could not parse body\"}"
             }
+        } else if requestStr.hasPrefix("POST /counts") {
+            if let bodyRange = requestStr.range(of: "\r\n\r\n"),
+               let bodyData = requestStr[bodyRange.upperBound...].data(using: .utf8) {
+                do {
+                    let countsReq = try JSONDecoder().decode(CountsRequest.self, from: bodyData)
+                    try persistCounts(countsReq)
+                } catch {
+                    responseStatus = "400 Bad Request"
+                    responseBody = "{\"error\": \"\(error.localizedDescription)\"}"
+                }
+            } else {
+                responseStatus = "400 Bad Request"
+                responseBody = "{\"error\": \"could not parse body\"}"
+            }
+        } else if requestStr.hasPrefix("POST /comment/resolve") {
+            // Longer path FIRST so it matches before the bare "POST /comment" prefix below.
+            if let bodyRange = requestStr.range(of: "\r\n\r\n"),
+               let bodyData = requestStr[bodyRange.upperBound...].data(using: .utf8) {
+                do {
+                    let resolveReq = try JSONDecoder().decode(CommentResolveRequest.self, from: bodyData)
+                    try persistCommentResolve(resolveReq)
+                } catch {
+                    responseStatus = "400 Bad Request"
+                    responseBody = "{\"error\": \"\(error.localizedDescription)\"}"
+                }
+            } else {
+                responseStatus = "400 Bad Request"
+                responseBody = "{\"error\": \"could not parse body\"}"
+            }
+        } else if requestStr.hasPrefix("POST /comment") {
+            if let bodyRange = requestStr.range(of: "\r\n\r\n"),
+               let bodyData = requestStr[bodyRange.upperBound...].data(using: .utf8) {
+                do {
+                    let addReq = try JSONDecoder().decode(CommentAddRequest.self, from: bodyData)
+                    try persistCommentAdd(addReq)
+                } catch {
+                    responseStatus = "400 Bad Request"
+                    responseBody = "{\"error\": \"\(error.localizedDescription)\"}"
+                }
+            } else {
+                responseStatus = "400 Bad Request"
+                responseBody = "{\"error\": \"could not parse body\"}"
+            }
         } else {
             responseStatus = "404 Not Found"
             responseBody = "{\"error\": \"not found\"}"
@@ -308,7 +434,7 @@ final class VerdictServer: NSObject {
             record = decoded
         } else {
             let photoName = hashToPhotoName[verdict.photoHash] ?? "unknown"
-            record = GroundTruthRecord(testCase: number, hash: verdict.photoHash, photo: photoName, faces: [])
+            record = GroundTruthRecord(testCase: number, hash: verdict.photoHash, photo: photoName, faces: [], expectedCounts: nil)
         }
 
         // The expected decision is the label the harness sends: on "approve" it's
@@ -340,6 +466,40 @@ final class VerdictServer: NSObject {
         let data = try encoder.encode(record)
         try data.write(to: recordURL)
         print("[VerdictServer] Persisted verdict for case \(number) face[\(verdict.faceIndex)]")
+    }
+
+    private func persistCounts(_ req: CountsRequest) throws {
+        let gtDir = testbenchRoot.appendingPathComponent("ground-truth")
+        try FileManager.default.createDirectory(at: gtDir, withIntermediateDirectories: true)
+
+        guard let number = hashToNumber[req.photoHash] else {
+            throw NSError(domain: "VerdictServer", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "unknown photo hash (not in testcases.json) — run a batch, then restart the server"])
+        }
+
+        let recordURL = gtDir.appendingPathComponent("\(number).json")
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+
+        // Load existing record (preserving its faces[]) or create a new one.
+        var record: GroundTruthRecord
+        if let existing = try? Data(contentsOf: recordURL),
+           let decoded = try? decoder.decode(GroundTruthRecord.self, from: existing) {
+            record = decoded
+        } else {
+            let photoName = hashToPhotoName[req.photoHash] ?? "unknown"
+            record = GroundTruthRecord(testCase: number, hash: req.photoHash, photo: photoName, faces: [], expectedCounts: nil)
+        }
+
+        // A human-submitted counts verdict is always confirmed.
+        record.expectedCounts = GroundTruthCounts(recognised: req.recognised,
+                                                  strangerCount: req.strangerCount,
+                                                  confirmed: true)
+
+        let data = try encoder.encode(record)
+        try data.write(to: recordURL)
+        print("[VerdictServer] Persisted counts for case \(number): recognised=\(req.recognised) strangers=\(req.strangerCount)")
     }
 
     private func persistNote(_ req: NoteRequest) throws {
@@ -428,5 +588,70 @@ final class VerdictServer: NSObject {
         let data = try encoder.encode(record)
         try data.write(to: url)
         print("[VerdictServer] Persisted inpaint verdict for case \(number) \(req.model)=\(req.verdict)")
+    }
+
+    // MARK: - Comments
+
+    private func persistCommentAdd(_ req: CommentAddRequest) throws {
+        let commentsDir = testbenchRoot.appendingPathComponent("comments")
+        try FileManager.default.createDirectory(at: commentsDir, withIntermediateDirectories: true)
+
+        guard let number = hashToNumber[req.photoHash] else {
+            throw NSError(domain: "VerdictServer", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "unknown photo hash (not in testcases.json) — run a batch, then restart the server"])
+        }
+
+        let url = commentsDir.appendingPathComponent("\(number).json")
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+
+        var record: CommentRecord
+        if let existing = try? Data(contentsOf: url),
+           let decoded = try? decoder.decode(CommentRecord.self, from: existing) {
+            record = decoded
+        } else {
+            let photoName = hashToPhotoName[req.photoHash] ?? "unknown"
+            record = CommentRecord(testCase: number, hash: req.photoHash, photo: photoName, items: [])
+        }
+
+        let ts = isoFormatter.string(from: Date())
+        // Simple unique id: sequence number within the thread + a short timestamp suffix.
+        let id = "c\(record.items.count + 1)-\(ts)"
+        record.items.append(CommentItem(id: id, author: req.author, text: req.text, ts: ts, resolved: false))
+
+        let data = try encoder.encode(record)
+        try data.write(to: url)
+        print("[VerdictServer] Persisted comment \(id) for case \(number) by \(req.author)")
+    }
+
+    private func persistCommentResolve(_ req: CommentResolveRequest) throws {
+        let commentsDir = testbenchRoot.appendingPathComponent("comments")
+
+        guard let number = hashToNumber[req.photoHash] else {
+            throw NSError(domain: "VerdictServer", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "unknown photo hash (not in testcases.json) — run a batch, then restart the server"])
+        }
+
+        let url = commentsDir.appendingPathComponent("\(number).json")
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+
+        guard let existing = try? Data(contentsOf: url),
+              var record = try? decoder.decode(CommentRecord.self, from: existing) else {
+            throw NSError(domain: "VerdictServer", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "no comments file for case \(number)"])
+        }
+
+        guard let idx = record.items.firstIndex(where: { $0.id == req.commentId }) else {
+            throw NSError(domain: "VerdictServer", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: "comment id \(req.commentId) not found in case \(number)"])
+        }
+        record.items[idx].resolved = req.resolved
+
+        let data = try encoder.encode(record)
+        try data.write(to: url)
+        print("[VerdictServer] Set comment \(req.commentId) resolved=\(req.resolved) for case \(number)")
     }
 }
