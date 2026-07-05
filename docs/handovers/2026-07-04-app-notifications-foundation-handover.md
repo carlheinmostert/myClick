@@ -74,7 +74,7 @@ All **approval-lane** checks **Pass** on build **1200** (`b2919cea`), 2026-07-04
 | Tap deep links open correct in-app screen (no notification actions) | Pass |
 | Default profile name from email prefix (#609) | Pass |
 
-Wave board row **H**: **H1–H4, H6–H8 Pass**; **H5 Pending** (Stream path).
+Wave board row **H**: **H1–H4, H6–H8 Pass** (build 1200); **H9 Pass** (build 1223 @ `bd552a15`, 2026-07-05 — inviter approval path, migrations 0066+0067); **H5 Pending** (Stream path).
 
 ## Files and commits
 
@@ -118,6 +118,8 @@ Row **H** (`feat/app-notifications-foundation`) on wave board:
 Docs commit: `a6385d25` on `docs/git-pr-integration-workflow`.
 
 ## Open next
+
+**2026-07-05 device retest (build 1223 @ `bd552a15`):** Inviter approval path **Pass** — hub share non-admin inviter receives approval-required push when invitee joins; tap routes to inviter pending-approval surface (migrations 0066+0067 + iOS). H1–H4, H6–H8 remain Pass from build 1200. **H5 Stream path still Pending** device retest.
 
 **Continue on `feat/app-notifications-foundation` in `/Users/chm/dev/wt_appnotifications`.**
 
