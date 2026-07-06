@@ -131,28 +131,22 @@ enum PillNavDepth: Int, CaseIterable {
 /// a tab, not a bar button. The out handle survives only at the loupe rungs, where it steps back one rung. The
 /// VIEWFINDER never had one (its leading slot hosted the drill-IN handle, itself removed earlier).
 enum PillOutRoute: Equatable {
-    case none           // viewfinder / strip — no out handle here (leave the table via the surface tabs)
-    case loupeToStrip   // loupe (any zoom) -> close the loupe back to the strip (`inspecting = nil`)
+    case none           // no out handle here
+    case loupeToStrip   // (retained for the host's drillOut switch) loupe -> close back to the strip
 
     /// The single-press route for a surface. The LONG-PRESS (handled in the view) is always "go straight to the
     /// camera" regardless of depth, so it is not modelled here.
     ///
-    /// K33 — the old `.loupeZoomToFit` route (loupe zoomed -> animate back to fit, stay in the loupe) is
-    /// RETIRED: double-tap now TOGGLES fit <-> zoom (K32, Stream-one-up parity) and pinch handles finer zoom,
-    /// so a bar button whose only job was zoom-out-to-fit is redundant chrome. The out handle is now the
-    /// whole-loupe DISMISS at ANY zoom — the loupe stays exitable everywhere (zoomed included), and zoom is
-    /// entirely a hand gesture.
+    /// K36 — the loupe's back-chevron OUT HANDLE is REMOVED. Double-tap at fit/100% now dismisses the loupe back
+    /// to the film strip (K32), so the bar's back-chevron is redundant chrome and Carl asked for it gone. NO
+    /// surface mounts an out handle any more: the viewfinder/strip/Stream never did (F16), and the loupe now
+    /// exits via double-tap (and pinch-out floors at fit). `.loupeToStrip` is kept on the enum only so the host's
+    /// `drillOut` switch stays exhaustive if a future affordance re-wires it.
     static func single(for surface: PillSurface) -> PillOutRoute {
-        switch surface {
-        case .viewfinder:  return .none
-        case .table:       return .none     // F16: the strip's power out handle was removed; tabs are the way out
-        case .loupeAtFit:  return .loupeToStrip
-        case .loupeZoomed: return .loupeToStrip   // K33: exit the loupe, don't zoom-to-fit (double-tap does that)
-        case .stream:      return .none     // the Stream pill carries no drill-out handle
-        }
+        .none
     }
 
-    /// Whether this surface shows an OUT handle at all — only the loupe rungs now (F16 removed the strip's).
+    /// Whether this surface shows an OUT handle at all — NONE now (K36 removed the loupe's back-chevron).
     static func showsOutHandle(for surface: PillSurface) -> Bool {
         single(for: surface) != .none
     }
