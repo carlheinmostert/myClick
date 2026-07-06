@@ -338,12 +338,15 @@ struct PremisesEditorView: View {
                 }
             }
         } header: {
+            // K12: standard grey header treatment (matches the app's other card screens) instead of the
+            // plain white default the "Section(title:)" string init would otherwise render.
             Text("Find a place")
+                .onFrostedBackdrop(.header)
         } footer: {
             Text(locationDenied
                  ? "Location is off, so the map can't centre on where you are. Search for the place here, then drag the corner handles to shape it."
                  : "Searching only moves the map there — it doesn't change the shape you've drawn. Drag the corner handles to shape it.")
-                .font(.caption)
+                .onFrostedBackdrop(.body)
         }
         .cardSurface()
     }
@@ -424,9 +427,10 @@ struct PremisesEditorView: View {
             }
         } header: {
             Text("The place")
+                .onFrostedBackdrop(.header)
         } footer: {
             Text("Drag a corner to move it; drag a + on an edge to add a corner; drag the centre dot to move the whole shape. Tap a corner to delete it. Searched somewhere new? Tap Place boundary here to drop a fresh shape at the map centre, or Recenter on boundary to find the one you've got. Recognition fires only inside this shape.")
-                .font(.caption)
+                .onFrostedBackdrop(.body)
         }
         .cardSurface()
     }
@@ -535,11 +539,12 @@ struct PremisesEditorView: View {
             }
         } header: {
             Text("When")
+                .onFrostedBackdrop(.header)
         } footer: {
             Text(isTimeLimited
                  ? "Recognition only fires inside this place, and only during this window. You can move both the start and the end. After it ends, the place stops recognising automatically."
                  : "Turn this on to limit the place to a set window — a sports day, an open evening — instead of being on all the time.")
-                .font(.caption)
+                .onFrostedBackdrop(.body)
         }
         .cardSurface()
 
@@ -549,9 +554,10 @@ struct PremisesEditorView: View {
                     .lineLimit(2...5)
             } header: {
                 Text("Note for parents")
+                    .onFrostedBackdrop(.header)
             } footer: {
                 Text("We'll show parents this note when the event's notifications go out. Sending isn't switched on yet — for now this is saved with the event, ready for when it is.")
-                    .font(.caption)
+                    .onFrostedBackdrop(.body)
             }
             .cardSurface()
         }
@@ -616,11 +622,12 @@ struct PremisesEditorView: View {
             }
         } header: {
             Text("Danger zone")
+                .onFrostedBackdrop(.header)
         } footer: {
             Text(model.deleteNeedsUnrestrictedConfirmation(premisesID)
                  ? "This is the last place. Deleting it leaves this Click recognising everywhere, always."
                  : "Deleting this place stops recognition inside it. You can add it again any time.")
-                .font(.caption)
+                .onFrostedBackdrop(.body)
         }
         .cardSurface()
     }
