@@ -436,7 +436,12 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
     // MARK: Receive — the BYTE path via the stream-blob-url edge function
 
-    public func fetchStreamBlobCiphertext(blobID: BlobID) async throws -> StreamBlobCiphertextRef {
+    public func fetchStreamBlobCiphertext(blobID: BlobID, knownClickID: ClickID? = nil) async throws -> StreamBlobCiphertextRef {
+        // R2 — DECOUPLE the Click id from which side was last listed. If the caller (the view-model) already
+        // holds the blob's Click id, seed the learned map with it so the decrypt below can pick the group key
+        // even when this blob was listed under a Click the current side isn't showing. The list loops still
+        // populate the map from BOTH sides; this is the authoritative override.
+        if let knownClickID { blobClickID[blobID] = knownClickID }
         let signed = try await invokeStreamBlobURL(blobID: blobID, path: "deliver")
         // REAL decrypt path (PROTOCOL.md §11.3) when crypto is present AND the deliver response carried the
         // group-key version + wrapped key + we know the blob's Click: download the ciphertext from the
@@ -484,6 +489,17 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         }
         // Stub / no-crypto path: return the REAL signed URL but no plaintext — the view keeps the honest
         // "Encrypted — decryption pending" placeholder. (Also the path when the bucket has no object yet.)
+        // R2 — LOG WHY we fell here so a blank cell isn't a mystery: distinguish "no crypto core" (a rig
+        // fallback) from "Click id unknown for this blob" (the decouple bug this fix targets) from "the deliver
+        // response omitted the wrapped key / version" (a metadata-only stub row). Never logs a URL or bytes.
+        if crypto != nil {
+            let reason: String
+            if blobClickID[blobID] == nil { reason = "click-id-unknown" }
+            else if signed.groupKeyVersionID == nil { reason = "no-group-key-version-in-deliver" }
+            else if signed.wrappedBlobKeyB64 == nil { reason = "no-wrapped-key-in-deliver" }
+            else { reason = "stub-row" }
+            Self.log.error("fetchStreamBlobCiphertext: no plaintext for blob \(blobID, privacy: .public) — reason=\(reason, privacy: .public) clickKnown=\(self.blobClickID[blobID] != nil, privacy: .public)")
+        }
         return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL)
     }
 

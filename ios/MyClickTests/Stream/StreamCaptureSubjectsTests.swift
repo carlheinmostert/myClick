@@ -156,7 +156,7 @@ private final class NonPublishingRelay: StreamRelayApiClient {
     }
     func subscribedClicks() async throws -> [StreamClick] { [] }
     func lightTableCaptures() async throws -> [StreamCapture] { [] }
-    func fetchStreamBlobCiphertext(blobID: BlobID) async throws -> StreamBlobCiphertextRef {
+    func fetchStreamBlobCiphertext(blobID: BlobID, knownClickID: ClickID? = nil) async throws -> StreamBlobCiphertextRef {
         throw StreamRelayError.malformedResponse
     }
     func publishStreamBlob(capture: StreamCapture, into click: ClickID, publishBatchID: UUID,

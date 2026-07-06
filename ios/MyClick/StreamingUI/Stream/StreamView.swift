@@ -1561,7 +1561,7 @@ private struct BigPhotoRow: View {
                     // REAL decrypted photo (PROTOCOL.md §11.3) — rendered once Download decrypted it on device.
                     Image(uiImage: img).resizable().scaledToFill()
                 } else if model.bytesEncrypted {
-                    EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(entry.id))
+                    EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(entry.id), failed: model.displayDecryptDidFail(entry.id), onRetry: { model.retryDisplayDecrypt(entry.id) })
                 } else {
                     ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
                 }
@@ -1825,7 +1825,7 @@ private struct ClusterBlock: View {
                 if let img = model.decryptedImage(p.id) {
                     Image(uiImage: img).resizable().scaledToFill()
                 } else if model.bytesEncrypted {
-                    EncryptedScenePlaceholder(big: false, loading: model.displayDecrypting.contains(p.id))
+                    EncryptedScenePlaceholder(big: false, loading: model.displayDecrypting.contains(p.id), failed: model.displayDecryptDidFail(p.id), onRetry: { model.retryDisplayDecrypt(p.id) })
                 } else {
                     ScenePlaceholder(seed: p.renderSeed, faceCount: p.faceCount, big: false)
                 }
@@ -2098,11 +2098,11 @@ private struct StreamPeekOverlay: View {
             if let img = model.decryptedImage(id) {
                 Image(uiImage: img).resizable().scaledToFill()
             } else if model.bytesEncrypted {
-                EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(id))
+                EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(id), failed: model.displayDecryptDidFail(id), onRetry: { model.retryDisplayDecrypt(id) })
             } else if let entry = model.visible.first(where: { $0.id == id }) {
                 ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: true)
             } else {
-                EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(id))
+                EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(id), failed: model.displayDecryptDidFail(id), onRetry: { model.retryDisplayDecrypt(id) })
             }
         }
         .frame(width: sidecar.width, height: cardHeight)
@@ -2145,7 +2145,7 @@ private struct StreamPeekOverlay: View {
                 .offset(pan)
                 .accessibilityIdentifier("stream-peek-photo")
         } else {
-            EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(liveID))
+            EncryptedScenePlaceholder(big: true, loading: model.displayDecrypting.contains(liveID), failed: model.displayDecryptDidFail(liveID), onRetry: { model.retryDisplayDecrypt(liveID) })
                 .frame(width: frame.width, height: frame.height)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }

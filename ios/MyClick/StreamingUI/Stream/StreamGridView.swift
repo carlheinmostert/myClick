@@ -1398,7 +1398,11 @@ struct StreamGridCellCore: View {
                         if let img = model.decryptedImage(entry.id) {
                             Image(uiImage: img).resizable().scaledToFill()
                         } else if model.bytesEncrypted {
-                            EncryptedScenePlaceholder(big: isFeed, loading: model.displayDecrypting.contains(entry.id))
+                            EncryptedScenePlaceholder(
+                                big: isFeed,
+                                loading: model.displayDecrypting.contains(entry.id),
+                                failed: model.displayDecryptDidFail(entry.id),
+                                onRetry: { model.retryDisplayDecrypt(entry.id) })
                         } else {
                             ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: isFeed)
                         }
