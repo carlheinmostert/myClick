@@ -154,7 +154,9 @@ final class StreamLiveActivityManager {
         clickID: UUID
     ) -> StreamLiveActivityAttributes.ContentState {
         let recentIDs = orderedRecentBlobIDs(for: clickID)
-        let mayShowThumbs = !isDeviceLocked && !recentIDs.isEmpty
+        let onDisk = StreamLiveActivityThumbnailStore.availableBlobIDs(from: recentIDs)
+        let complete = !recentIDs.isEmpty && onDisk.count == recentIDs.count  // every tracked thumb is on disk
+        let mayShowThumbs = !isDeviceLocked && complete
         return StreamLiveActivityAttributes.ContentState(
             photoCount: photoCount,
             clickName: clickName,
@@ -205,7 +207,9 @@ final class StreamLiveActivityManager {
         tracked: inout TrackedActivity,
         recentIDs: [String]
     ) async {
-        guard !recentIDs.isEmpty else { return }
+        let onDisk = StreamLiveActivityThumbnailStore.availableBlobIDs(from: recentIDs)
+        // Only a COMPLETE set reveals — never flip the tile to a partial collage.
+        guard !recentIDs.isEmpty, onDisk.count == recentIDs.count else { return }
         var state = tracked.activity.content.state
         state.showThumbnail = true
         state.recentBlobIDs = recentIDs
@@ -217,9 +221,11 @@ final class StreamLiveActivityManager {
         for (clickID, var tracked) in trackedByClick {
             var recentIDs = orderedRecentBlobIDs(for: clickID)
 
-            // Fast path: push known ids to the widget immediately (placeholders OK) so collage / Island
-            // flip within ~1s of Face ID even when JPEG fetch continues in the background.
-            if !recentIDs.isEmpty {
+            // Fast path: only flip the widget to a collage when the COMPLETE tracked set is on disk —
+            // never show empty placeholder boxes or a partial/dripping collage. If not all are cached
+            // yet, the fetch path below fills them.
+            let onDisk = StreamLiveActivityThumbnailStore.availableBlobIDs(from: recentIDs)
+            if !recentIDs.isEmpty && onDisk.count == recentIDs.count {
                 await applyUnlockedThumbnailState(clickID: clickID, tracked: &tracked, recentIDs: recentIDs)
             }
 
@@ -237,6 +243,11 @@ final class StreamLiveActivityManager {
                         for: clickID,
                         maxCount: StreamLiveActivityConstants.maxRecentThumbnails)
                     recentIDs = fetched
+                }
+                // Recompute on-disk after the fetch — only reveal the tile if the FULL set is now staged;
+                // otherwise leave it as name+count.
+                let onDiskAfterFetch = StreamLiveActivityThumbnailStore.availableBlobIDs(from: recentIDs)
+                if !recentIDs.isEmpty && onDiskAfterFetch.count == recentIDs.count {
                     await applyUnlockedThumbnailState(clickID: clickID, tracked: &tracked, recentIDs: recentIDs)
                 }
             }
@@ -279,6 +290,15 @@ final class StreamLiveActivityManager {
         }
 
         if var tracked = trackedByClick[clickID] {
+            if tracked.activity.id != activity.id {
+                // Duplicate tile for this Click (a second push-to-start racing before the update token
+                // registers, or an app local-start alongside a push-start). End the incoming duplicate
+                // immediately so only the already-tracked tile survives — one tile per Click.
+                await activity.end(
+                    ActivityContent(state: activity.content.state, staleDate: nil),
+                    dismissalPolicy: .immediate)
+                return
+            }
             if tracked.updateTokenTask == nil {
                 tracked.updateTokenTask = observeUpdateToken(activity: activity, clickID: clickID)
                 trackedByClick[clickID] = tracked
