@@ -746,8 +746,8 @@
             {
               "id": "K16",
               "text": "Light Table level-1 zoom: placing a face blur shows no handles/toolbar; trying to select it creates another face blur instead (not in select mode). Works when zoomed in further. Regression.",
-              "status": "Pending",
-              "notes": "Select mode / handles missing specifically at level-1 zoom. — R2 DEEP fix: the loupe tap was a descendant .onTapGesture starved by the container high-priority pan drag (loupe opens at medium zoom, drift became a pan, tap never fired) so nothing placed/selected and the prior hit-slop never ran. Now a container-level SpatialTapGesture as high-priority after the double-tap; place auto-selects (toolbar shows immediately) and select works at fit (LightTableInspectEditor.swift). commit 362f61b6. Build green. Needs on-device gesture verify. On device build 1396 for re-test."
+              "status": "Fail",
+              "notes": "Select mode / handles missing specifically at level-1 zoom. — R2 DEEP fix: the loupe tap was a descendant .onTapGesture starved by the container high-priority pan drag (loupe opens at medium zoom, drift became a pan, tap never fired) so nothing placed/selected and the prior hit-slop never ran. Now a container-level SpatialTapGesture as high-priority after the double-tap; place auto-selects (toolbar shows immediately) and select works at fit (LightTableInspectEditor.swift). commit 362f61b6. Build green. Needs on-device gesture verify. On device build 1396 for re-test. — FAIL again on build 1396 (3rd device miss: hit-slop 742197d5, then container SpatialTapGesture 362f61b6, both failed). Escalated to a Fable deep-fix agent on branch feat/cleanup-r3-k16 with latitude to re-architect via a UIKit tap recogniser + add loupe-tap-diag.txt on-device diagnostics. In progress."
             },
             {
               "id": "K17",
@@ -770,8 +770,8 @@
             {
               "id": "K20",
               "text": "Light Table: restore tactile haptic when shredding a photo (regression).",
-              "status": "Pending",
-              "notes": "R2 fix: per-photo shred already fired Haptics.cutTear(); the missing one was the bulk 'Shred All' pill (shredTable) — added Haptics.cutTear() on the bulk shred commit (LightTableView.swift). commit cd5ea1f3. Build green. Device-verify. On device build 1396 for re-test."
+              "status": "Pass",
+              "notes": "R2 fix: per-photo shred already fired Haptics.cutTear(); the missing one was the bulk 'Shred All' pill (shredTable) — added Haptics.cutTear() on the bulk shred commit (LightTableView.swift). commit cd5ea1f3. Build green. Device-verify. On device build 1396 for re-test. — DEVICE-VERIFIED PASS on build 1396 (bulk Shred All haptic)."
             },
             {
               "id": "K21",
