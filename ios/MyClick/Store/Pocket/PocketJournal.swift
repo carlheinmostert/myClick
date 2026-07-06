@@ -156,12 +156,9 @@ struct PocketJournal {
     func upsert(_ record: PocketRecord) throws {
         let plaintext = try JSONEncoder().encode(record)
         let ciphertext = try BlobCrypto.seal(plaintext, with: storeKey)
-        var url = sidecarURL(record.id)
-        // `.atomic` writes to a temp file and renames into place — the atomicity the commit marker relies on.
-        try ciphertext.write(to: url, options: [.atomic, .completeFileProtection])
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try url.setResourceValues(values)
+        // Shared at-rest primitive (issue #449): `NSFileProtectionComplete` + backup exclusion, atomically.
+        // The helper's `.atomic` write (temp file then rename) is the atomicity the commit marker relies on.
+        try FileProtection.writeProtected(ciphertext, to: sidecarURL(record.id))
     }
 
     /// Crypto-shred the item's metadata: delete `<id>.meta.enc`. The wrapped content key lived inside it, so it
