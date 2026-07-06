@@ -124,7 +124,7 @@ final class CryptoCoreTests: XCTestCase {
         XCTAssertEqual(name, "Mia")
 
         // FAIL-CLOSED: a foreign content key cannot open the age band (server can't decrypt).
-        let foreign = try vault.newPersonContentKey()
+        let foreign = vault.newPersonContentKey()
         XCTAssertThrowsError(try vault.openField(sealed.ageBandCiphertext, with: foreign),
                              "a wrong content key must fail to open the age band (fail-closed)")
     }
