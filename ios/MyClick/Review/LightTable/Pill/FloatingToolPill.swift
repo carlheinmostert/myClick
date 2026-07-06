@@ -4,10 +4,13 @@
 // free-floating horizontal bar used identically on the viewfinder and all three Light Table surfaces.
 //
 // LAYOUT, left to right:
-//   [ status toggles ] [ undo chip ] | [ nav cluster ] [ tool button ] [ drag grip ]
+//   [ status toggles ] [ undo chip ] | [ nav cluster ] [ myClick ] [ Settings ] [ tool button ] [ drag grip ]
 //   The DIVIDER is the seam: a VARIABLE left zone (toggles, then the temporary undo chip — growing leftward as
-//   items are added) and a FIXED right zone (the nav cluster, the tool button, then the grip outside the
-//   capsule). Anchoring the navigation on the RIGHT keeps the drill in/out handle nestled against the tool
+//   items are added) and a FIXED right zone (the nav cluster, then the PINNED myClick + Settings anchor controls
+//   (K36c), the tool button, then the grip outside the capsule). Anchoring both the navigation AND the
+//   myClick/Settings controls on the RIGHT keeps them nestled against the chevron tool button at a stable
+//   position — a crowded left zone (many toggles / face action buttons) can never push or displace them.
+//   Anchoring the navigation on the RIGHT keeps the drill in/out handle nestled against the tool
 //   button at a stable position, instead of being shoved around by however many toggles + the transient undo
 //   chip happen to be present.
 //   - STATUS TOGGLES (left zone, leading): the surface's BAR toggle set (manual-obscure / face-markers; the mic
@@ -126,11 +129,14 @@ struct FloatingToolPill: View {
     /// developed print has left the device and cannot be reached.
     var onUndo: () -> Void = {}
 
-    /// THE LEADING SYSTEM CONTROLS (K36) — the myClick (Clicks-hub) button + the Settings button, riding the far
-    /// LEFT of the bar so they are reachable on every surface the pill spans, not just the viewfinder's old top
-    /// menu. nil on the Light Table / Stream pills (they render exactly as before). When present, the bar draws
-    /// `[ myClick ] [ Settings ]` before the left-zone toggles. The myClick button preserves the member count, the
-    /// K14 offline `wifi.slash` indicator + tap-to-reconnect, the owed-approvals badge, and opening the Clicks hub.
+    /// THE ANCHOR SYSTEM CONTROLS (K36 / K36c) — the myClick (Clicks-hub) button + the Settings button. As of K36c
+    /// they are PINNED to the RIGHT anchor, immediately before the chevron-down tool button, so the fixed right
+    /// cluster reads `[ …nav… ][ myClick ][ Settings ][ chevron ]` on EVERY surface. They sit in the fixed right
+    /// zone (not the flexible left zone), so no number of surface toggles / face action buttons can ever push or
+    /// displace them — their width is reserved in `barSize` and the left zone is what flexes. Present on the
+    /// viewfinder, the Light Table, AND the Stream (K36c wired the Stream path too). nil only where the host leaves
+    /// it unset. The myClick button preserves the member count, the K14 offline `wifi.slash` indicator +
+    /// tap-to-reconnect, the owed-approvals badge, and opening the Clicks hub.
     var systemControls: PillSystemControls? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -228,13 +234,15 @@ struct FloatingToolPill: View {
     /// (`barSize`). The nav cluster lives in the RIGHT zone now, so it deliberately does NOT count here.
     private var hasLeftZone: Bool { !toggleTools.isEmpty || undoAvailable }
 
-    /// Whether the leading SYSTEM CONTROLS (K36 — myClick + Settings) are mounted right now. They sit at the far
-    /// LEFT of the capsule, before the left-zone toggles, and count as two extra laid-out children.
+    /// Whether the ANCHOR SYSTEM CONTROLS (K36c — myClick + Settings) are mounted right now. They sit at the right
+    /// anchor, before the tool button, and count as two extra laid-out children.
     private var showsSystemControls: Bool { systemControls != nil }
 
-    /// The drawn width of the leading system-controls cluster (myClick capsule + Settings chip), 0 when absent.
-    /// The inter-child `barSpacing` BETWEEN the two, and between the cluster and whatever follows, is counted in
-    /// the child-gap sum in `barSize`, so this is just the two bare widths.
+    /// The drawn width of the ANCHOR system-controls cluster (myClick capsule + Settings chip), 0 when absent.
+    /// PINNED to the right anchor (before the tool button) since K36c. The inter-child `barSpacing` between the
+    /// two, and between the cluster and its neighbours, is counted in the child-gap sum in `barSize`, so this is
+    /// just the two bare widths. Reserving this width in `barSize` is what guarantees the flexible left zone can
+    /// never overrun the anchor cluster.
     private var systemControlsWidth: CGFloat {
         guard showsSystemControls else { return 0 }
         return myClickChipWidth + systemControlSize
@@ -254,11 +262,17 @@ struct FloatingToolPill: View {
         // batch) lives in the tap-to-open card, so the bar stays narrow enough for portrait. Reuses the same
         // grip + tool-button + tuck math as the toggle bar.
         if streamChrome != nil {
-            let streamChips: CGFloat = 3                     // direction, select, heart-filter — each chip-sized
+            let streamChips: CGFloat = 4                     // direction, select, heart-filter, show-hidden — each chip-sized
             let chipsW = streamChips * toggleChip
-            // One `barSpacing` between each adjacent child: the 3 chips + the tool button => 4 children, so 3 gaps.
-            let interChildSpacing = streamChips * barSpacing
-            let capsuleW = hPad + chipsW + interChildSpacing + toolButtonSize + cornerTuck
+            // The ANCHOR system controls (K36c — myClick + Settings) reserved on the Stream bar too, so the capsule
+            // is wide enough and clamping measures the real footprint.
+            let sysW: CGFloat = showsSystemControls ? systemControlsWidth : 0
+            // Count the laid-out children so inter-child spacing is exact: the stream chips + (optionally) the two
+            // anchor controls + the always-present tool button. `barSpacing` sits between each adjacent pair.
+            var children = Int(streamChips) + 1             // chips + the tool button
+            if showsSystemControls { children += 2 }        // the myClick capsule + the Settings chip
+            let interChildSpacing = CGFloat(max(0, children - 1)) * barSpacing
+            let capsuleW = hPad + chipsW + sysW + interChildSpacing + toolButtonSize + cornerTuck
             return CGSize(width: capsuleW + gripGap + gripReach, height: barHeight)
         }
         let n = CGFloat(toggleTools.count)
@@ -272,7 +286,8 @@ struct FloatingToolPill: View {
         // The fixed RIGHT zone's leading nav cluster (the loupe out-handle + the three-dot depth breadcrumb),
         // when shown.
         let navW: CGFloat = showsNavCluster ? navClusterWidth : 0
-        // The leading system controls (K36 — myClick + Settings), at the far left when mounted.
+        // The ANCHOR system controls (K36c — myClick + Settings), pinned to the right anchor before the tool
+        // button when mounted. Their width is reserved here so the flexible left zone can never displace them.
         let sysW: CGFloat = showsSystemControls ? systemControlsWidth : 0
 
         // Count the laid-out CHILDREN so the inter-child spacing is exact: the two leading system controls, each
@@ -285,9 +300,10 @@ struct FloatingToolPill: View {
         if showsNavCluster { children += 1 }
         let interChildSpacing = CGFloat(max(0, children - 1)) * barSpacing
 
-        // capsule = leading pad + system controls + toggles + undo + divider + nav + tool button + tight corner
-        // tuck, with one `barSpacing` between every adjacent child; then the grip sits OUTSIDE it (a small gap +
-        // its reach).
+        // capsule = leading pad + toggles + undo + divider + nav + system controls (anchor) + tool button + tight
+        // corner tuck, with one `barSpacing` between every adjacent child; then the grip sits OUTSIDE it (a small
+        // gap + its reach). `sysW` is order-independent in this sum — moving the controls to the right anchor only
+        // changes render order, not the total footprint.
         let capsuleW = hPad + sysW + togglesW + undoW + dividerW + navW + toolButtonSize
                      + interChildSpacing + cornerTuck
         let w = capsuleW + gripGap + gripReach
@@ -386,6 +402,16 @@ struct FloatingToolPill: View {
                         chrome.setShowHiddenPhotos(wantsOn)
                     }
                 }
+                // ANCHOR SYSTEM CONTROLS (K36c) — the myClick + Settings buttons, pinned to the right anchor
+                // immediately before the chevron tool button, EXACTLY as on the camera / Light Table pill. K36b
+                // wired `systemControls` all the way from RingNavShell's Stream panel through StreamView into this
+                // pill, but the Stream's own capsule body never RENDERED them — so they showed nowhere on the
+                // Stream. This is the render that was missing. Same order + treatment as the non-stream anchor:
+                // `[ …stream chips… ][ myClick ][ Settings ][ chevron ]`.
+                if let sys = systemControls {
+                    MyClickBarButton(controls: sys, width: myClickChipWidth, height: myClickChipHeight)
+                    SettingsBarButton(onTap: sys.onSettings, size: systemControlSize)
+                }
                 toolButton
             }
             .padding(.leading, hPad)
@@ -452,15 +478,6 @@ struct FloatingToolPill: View {
             // navigation is RIGHT-anchored so it always nestles against the tool button, rather than being shoved
             // about by however many toggles + the transient undo chip occupy the left zone.
             HStack(spacing: barSpacing) {
-                // LEADING SYSTEM CONTROLS (K36) — the myClick (Clicks-hub) button then the Settings button, at the
-                // far left so they are reachable on every surface the pill spans (not just the viewfinder's old top
-                // menu). Ordered left-to-right: myClick, Settings. Tap-only, like the toggles (the drag rides the
-                // grip + tool button), so dragging them never moves the bar. Absent on the Light Table / Stream
-                // pills, which leave `systemControls` nil.
-                if let sys = systemControls {
-                    MyClickBarButton(controls: sys, width: myClickChipWidth, height: myClickChipHeight)
-                    SettingsBarButton(onTap: sys.onSettings, size: systemControlSize)
-                }
                 // LEFT ZONE — the surface's BAR toggle set, then the temporary undo chip. This run grows leftward
                 // as items are added (it ends right against the divider).
                 ForEach(toggleTools) { tool in
@@ -497,6 +514,18 @@ struct FloatingToolPill: View {
                     DepthBreadcrumbView(depth: d,
                                         dotSize: depthDotSize,
                                         dotGap: depthDotGap)
+                }
+                // FIXED ANCHOR SYSTEM CONTROLS (K36c) — the myClick (Clicks-hub) button then the Settings button,
+                // PINNED to the right anchor immediately before the chevron-down tool button, so the fixed right
+                // cluster is always `[ …nav… ][ myClick ][ Settings ][ chevron ]`. They live in the RIGHT zone (not
+                // the far left) so no number of surface toggles / face-blur action buttons in the flexible left zone
+                // can ever push or displace them — the reserved anchor width is baked into `barSize` (`sysW`), so the
+                // left zone is what flexes. Ordered left-to-right: myClick, Settings, then the tool button. Tap-only,
+                // like the toggles (the drag rides the grip + tool button), so dragging them never moves the bar.
+                // Absent on any surface that leaves `systemControls` nil.
+                if let sys = systemControls {
+                    MyClickBarButton(controls: sys, width: myClickChipWidth, height: myClickChipHeight)
+                    SettingsBarButton(onTap: sys.onSettings, size: systemControlSize)
                 }
                 toolButton
             }
