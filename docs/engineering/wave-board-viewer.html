@@ -831,7 +831,7 @@
           "featureBranch": "feat/cleanup",
           "pr": null,
           "intoInteg": "In progress",
-          "notes": "Branched off integ/light-table-wave-july @ 14a74d3a on 2026-07-06. Feedback stacking wave — K1-K19 stacked 2026-07-06. Complete: all K-items built and merged onto feat/cleanup; final iPhone 17 Pro simulator build SUCCEEDED; pushed origin/feat/cleanup @ 6efc2a64. Not on staging (awaits Carl privacy review). On-device verification owed for touch-feel items (K1 chip, K2 swipe, K13 map, K16 handles, K19 rings). Device-test rounds on builds 1354/1357/1359/1361: K1, K2, K3 now PASS. Remaining items (K4-K19 incl. K14) are on device build 1361 awaiting Carl's on-device checks; K14 also awaits Carl privacy review before staging. Round 2 (post device-test on build 1361): K5,K11,K13,K14,K16 refixed + K20-K23,K25 added and built; all merged onto feat/cleanup @ 6223a8db, consolidated iPhone 17 Pro sim build SUCCEEDED, pushed. Next device build would be 1376 (held for Carl's go). K24 is BLOCKED on applying staging migration 0070 (Carl approval). Build 1396 (feat/cleanup e7d08fea) installed on iPhone CHM 2026-07-06: caught up to latest integ + all round-2 fixes + K26/K27/K28; K24 migration 0070 applied to staging. Awaiting Carl device re-test. Build 1413 device pass: K21/K29/K30/K31/K33/K34/K35 PASS; K16 (4th fail, loupe route never fires) + K32 (strip<->100% semantics) with Fable on feat/cleanup-r3-k16; K36/K36b (anchor pin + Stream) on feat/cleanup-r3-k36c; K27 resolved-not-a-bug; K37 built (cold-start retry) for next build.",
+          "notes": "Branched off integ/light-table-wave-july @ 14a74d3a on 2026-07-06. Feedback stacking wave — K1-K19 stacked 2026-07-06. Complete: all K-items built and merged onto feat/cleanup; final iPhone 17 Pro simulator build SUCCEEDED; pushed origin/feat/cleanup @ 6efc2a64. Not on staging (awaits Carl privacy review). On-device verification owed for touch-feel items (K1 chip, K2 swipe, K13 map, K16 handles, K19 rings). Device-test rounds on builds 1354/1357/1359/1361: K1, K2, K3 now PASS. Remaining items (K4-K19 incl. K14) are on device build 1361 awaiting Carl's on-device checks; K14 also awaits Carl privacy review before staging. Round 2 (post device-test on build 1361): K5,K11,K13,K14,K16 refixed + K20-K23,K25 added and built; all merged onto feat/cleanup @ 6223a8db, consolidated iPhone 17 Pro sim build SUCCEEDED, pushed. Next device build would be 1376 (held for Carl's go). K24 is BLOCKED on applying staging migration 0070 (Carl approval). Build 1396 (feat/cleanup e7d08fea) installed on iPhone CHM 2026-07-06: caught up to latest integ + all round-2 fixes + K26/K27/K28; K24 migration 0070 applied to staging. Awaiting Carl device re-test. Build 1413 device pass: K21/K29/K30/K31/K33/K34/K35 PASS; K16 (4th fail, loupe route never fires) + K32 (strip<->100% semantics) with Fable on feat/cleanup-r3-k16; K36/K36b (anchor pin + Stream) on feat/cleanup-r3-k36c; K27 resolved-not-a-bug; K37 built (cold-start retry) for next build. Build 1429 (feat/cleanup 907afee7) on device: K16 (toolbar-clip + delete-double-fire fixes) + K37b (through-decrypt loading) + K38 (toolbar toggle explanations) for retest; K32/K36 device-verified PASS on 1423.",
           "tests": [
             {
               "id": "K1",
@@ -927,7 +927,7 @@
               "id": "K16",
               "text": "Light Table level-1 zoom: placing a face blur shows no handles/toolbar; trying to select it creates another face blur instead (not in select mode). Works when zoomed in further. Regression.",
               "status": "Fail",
-              "notes": "Select mode / handles missing specifically at level-1 zoom. — R2 DEEP fix: the loupe tap was a descendant .onTapGesture starved by the container high-priority pan drag (loupe opens at medium zoom, drift became a pan, tap never fired) so nothing placed/selected and the prior hit-slop never ran. Now a container-level SpatialTapGesture as high-priority after the double-tap; place auto-selects (toolbar shows immediately) and select works at fit (LightTableInspectEditor.swift). commit 362f61b6. Build green. Needs on-device gesture verify. On device build 1396 for re-test. — FAIL again on build 1396 (3rd device miss: hit-slop 742197d5, then container SpatialTapGesture 362f61b6, both failed). Escalated to a Fable deep-fix agent on branch feat/cleanup-r3-k16 with latitude to re-architect via a UIKit tap recogniser + add loupe-tap-diag.txt on-device diagnostics. In progress. — FAIL again build 1413 (4th). loupe-tap-diag.txt shows tap detected (verdict=tap) but route/outcome NEVER fire — single-tap place/select never runs; some isolated taps have down with no up. Fable agent re-fixing on feat/cleanup-r3-k16 (UIKit tap-catcher approach)."
+              "notes": "Select mode / handles missing specifically at level-1 zoom. — R2 DEEP fix: the loupe tap was a descendant .onTapGesture starved by the container high-priority pan drag (loupe opens at medium zoom, drift became a pan, tap never fired) so nothing placed/selected and the prior hit-slop never ran. Now a container-level SpatialTapGesture as high-priority after the double-tap; place auto-selects (toolbar shows immediately) and select works at fit (LightTableInspectEditor.swift). commit 362f61b6. Build green. Needs on-device gesture verify. On device build 1396 for re-test. — FAIL again on build 1396 (3rd device miss: hit-slop 742197d5, then container SpatialTapGesture 362f61b6, both failed). Escalated to a Fable deep-fix agent on branch feat/cleanup-r3-k16 with latitude to re-architect via a UIKit tap recogniser + add loupe-tap-diag.txt on-device diagnostics. In progress. — FAIL again build 1413 (4th). loupe-tap-diag.txt shows tap detected (verdict=tap) but route/outcome NEVER fire — single-tap place/select never runs; some isolated taps have down with no up. Fable agent re-fixing on feat/cleanup-r3-k16 (UIKit tap-catcher approach). — build 1429: routing confirmed working in diag (select+place-auto-select fire); two NEW root causes fixed: (A) toolbar was CLIPPED by the aperture (handles rendered below the mask, off the fit rect) -> now flips above + clamps within fit; (B) delete double-fired (SwiftUI trash + catcher both handled) -> handles now allowsHitTesting(false), catcher is sole tap authority via HandleFramePreference. commits 2cf5d50f,167d3381. On device build 1429 for retest."
             },
             {
               "id": "K17",
@@ -1022,8 +1022,8 @@
             {
               "id": "K32",
               "text": "Double-tap zoom semantics in 1-up viewer.",
-              "status": "Fail",
-              "notes": "FAIL build 1413: semantics wrong. Corrected requirement: double-tap toggles FILM STRIP <-> 100% full-screen (open lands at 100% not medium; 100%->double-tap returns to strip); pinch handles >100%. Fable agent fixing with K16."
+              "status": "Pass",
+              "notes": "FAIL build 1413: semantics wrong. Corrected requirement: double-tap toggles FILM STRIP <-> 100% full-screen (open lands at 100% not medium; 100%->double-tap returns to strip); pinch handles >100%. Fable agent fixing with K16. — DEVICE-VERIFIED PASS build 1423 (double-tap toggles film-strip<->100%; pinch restored, floors at fit)."
             },
             {
               "id": "K33",
@@ -1046,14 +1046,26 @@
             {
               "id": "K36",
               "text": "myClick + Settings anchor buttons pinned next to the chevron on every surface (Light Table and Stream).",
-              "status": "Fail",
-              "notes": "FAIL build 1413: semantics wrong. Corrected requirement: myClick+Settings must be pinned as anchor buttons next to the chevron ALWAYS; currently on far-left and displaced by dynamic surface buttons (Light Table face-blur/member actions), and absent on the Stream entirely. Fix on feat/cleanup-r3-k36c: pin them to the anchor cluster + wire the Stream mount."
+              "status": "Pass",
+              "notes": "FAIL build 1413: semantics wrong. Corrected requirement: myClick+Settings must be pinned as anchor buttons next to the chevron ALWAYS; currently on far-left and displaced by dynamic surface buttons (Light Table face-blur/member actions), and absent on the Stream entirely. Fix on feat/cleanup-r3-k36c: pin them to the anchor cluster + wire the Stream mount. — DEVICE-VERIFIED PASS build 1423 (myClick+Settings pinned by chevron on all surfaces incl Stream; back-chevron removed)."
             },
             {
               "id": "K37",
               "text": "Stream cold-start: first load after launch fails silently until session/Clicks ready; auto-retry.",
               "status": "Pending",
-              "notes": "Built: bounded retry (up to 3x, 0.5/1/2s) re-running subscribedClicks()+reload() until clicks non-empty; logs recordColdStartRetry. commit b5458f92. Build green. On next device build."
+              "notes": "Built: bounded retry (up to 3x, 0.5/1/2s) re-running subscribedClicks()+reload() until clicks non-empty; logs recordColdStartRetry. commit b5458f92. Build green. On next device build. Superseded/extended by K37b loading indicator."
+            },
+            {
+              "id": "K37b",
+              "text": "Stream: show a loading indicator through the cold-start + decrypt window (no black void).",
+              "status": "Pending",
+              "notes": "showsInitialLoading covers cold-start clicks-loading AND black-decrypt window until first photo renders; per-tile skeleton placeholders. commits bed4233e + 3792c0c1. Build green. On device build 1429 — first version showed black (wrong window), reworked. Awaiting device retest."
+            },
+            {
+              "id": "K38",
+              "text": "Floating toolbar: tapping a toggle directly shows the same explanation the action card shows.",
+              "status": "Pending",
+              "notes": "Transient hint above the bar reusing PillTool.stateMeaning (shared copy). commit cb69eb50. Build green. On device build 1429. Awaiting device verify."
             }
           ],
           "onDeviceBuild": "Not merged"
