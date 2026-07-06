@@ -143,6 +143,14 @@ public enum FaceAlignment {
         guard !clamped.isEmpty, let crop = upright.cropping(to: clamped) else { return nil }
 
         // Render to the model's native size so the embedder's own resize is a 1:1 copy.
+        //
+        // FAIL LOUD, not wrong-size: if the render context can't be made or `makeImage()` returns nil
+        // (both can happen under memory pressure), return nil rather than the full-resolution `crop`.
+        // A full-res crop fed to the embedder is resampled through an UNCONTROLLED path — the pixel
+        // distribution entering MobileFaceNet differs from its 112x112 training distribution, so the
+        // resulting embedding is semantically invalid and craters cosine similarity, silently
+        // classifying an enrolled child as a stranger. nil lets the caller fail closed (obscure the
+        // face) instead of matching against a garbage embedding (issue #615).
         let out = outputSize
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrderDefault.rawValue
@@ -152,10 +160,10 @@ public enum FaceAlignment {
                                   bytesPerRow: out * 4,
                                   space: colorSpace,
                                   bitmapInfo: bitmapInfo) else {
-            return crop   // fall back to the raw crop; the embedder will resize it
+            return nil
         }
         ctx.interpolationQuality = .high
         ctx.draw(crop, in: CGRect(x: 0, y: 0, width: CGFloat(out), height: CGFloat(out)))
-        return ctx.makeImage() ?? crop
+        return ctx.makeImage()
     }
 }

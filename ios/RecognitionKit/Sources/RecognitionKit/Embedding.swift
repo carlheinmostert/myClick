@@ -1,6 +1,24 @@
 import Foundation
 import Accelerate
 
+/// L2-normalise `floats` in place to unit length. The ONE implementation of L2 normalisation in
+/// RecognitionKit — both `Embedding` (probe/template construction) and `MobileFaceNetEmbedder`
+/// (raw model-output packing) call this, so a future numerical-stability change (e.g. a two-pass
+/// sum) lands once instead of drifting between the two paths (issue #614).
+///
+/// A zero (or sub-epsilon) norm is left untouched: the caller is responsible for deciding whether a
+/// degenerate all-zero vector is an error (the embedder rejects it, #445) or an acceptable identity
+/// (the `Embedding` initialisers historically pass it through). Multiplying by `1/norm` matches the
+/// prior `vDSP_vsmul` path; it is mathematically identical to dividing by `norm`.
+func l2NormalizeInPlace(_ floats: inout [Float]) {
+    var sumSq: Float = 0
+    vDSP_svesq(floats, 1, &sumSq, vDSP_Length(floats.count))
+    let norm = sqrt(sumSq)
+    guard norm > 1e-9 else { return }
+    var invNorm = 1.0 / norm
+    vDSP_vsmul(floats, 1, &invNorm, &floats, 1, vDSP_Length(floats.count))
+}
+
 /// Thrown by `Embedding`'s public initialisers when the input is not the
 /// expected 512-d (`[Float]`) / 2048-byte (`Data`) shape. Recoverable: callers
 /// on the recognition path fail closed — a malformed embedding is treated as
@@ -55,19 +73,23 @@ public struct Embedding: Equatable, Sendable, Codable {
 
     /// Cosine similarity == dot product because both vectors are unit-norm.
     public func cosineSimilarity(to other: Embedding) -> Double {
+        Embedding.unitDotProduct(values, other.values)
+    }
+
+    /// The ONE dot-product-over-unit-vectors implementation in RecognitionKit (issue #614). Operates
+    /// on two `[Float]` unit vectors; both `Embedding.cosineSimilarity(to:)` and the raw-blob variant
+    /// in `MobileFaceNetEmbedder.cosineSimilarity(_:_:)` funnel through this, so bench and phone can
+    /// never drift on a precision fix applied to only one copy. Assumes both inputs are the embedding
+    /// dimension and unit-norm (the callers guarantee this); returns the raw dot product.
+    static func unitDotProduct(_ a: [Float], _ b: [Float]) -> Double {
         var dot: Float = 0
-        vDSP_dotpr(values, 1, other.values, 1, &dot, vDSP_Length(Embedding.dimension))
+        vDSP_dotpr(a, 1, b, 1, &dot, vDSP_Length(dimension))
         return Double(dot)
     }
 
     private static func l2normalised(_ v: [Float]) -> [Float] {
-        var norm: Float = 0
-        vDSP_svesq(v, 1, &norm, vDSP_Length(v.count))
-        norm = sqrt(norm)
-        guard norm > 0 else { return v }
-        var out = [Float](repeating: 0, count: v.count)
-        var divisor = norm
-        vDSP_vsdiv(v, 1, &divisor, &out, 1, vDSP_Length(v.count))
+        var out = v
+        l2NormalizeInPlace(&out)   // single shared L2 implementation (issue #614)
         return out
     }
 

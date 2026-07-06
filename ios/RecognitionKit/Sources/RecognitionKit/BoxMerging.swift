@@ -26,7 +26,8 @@ public enum BoxMerging {
     /// the IoU threshold OR is mostly contained within it (IoMin). The containment test collapses a
     /// sub-region of a face (a tile that found only the eyes/glasses) into the full-face box, so the
     /// face is judged once (and stays sharp if recognised) instead of a stray inner box being blurred.
-    public static func nonMaxSuppress(_ boxes: [FaceBox], iouThreshold: Double = 0.4,
+    public static func nonMaxSuppress(_ boxes: [FaceBox],
+                                      iouThreshold: Double = RecognitionKitConstants.defaultIoUMergeThreshold,
                                       containmentThreshold: Double = 0.6) -> [FaceBox] {
         let sorted = boxes.sorted { ($0.rect.width * $0.rect.height) > ($1.rect.width * $1.rect.height) }
         var kept: [FaceBox] = []
