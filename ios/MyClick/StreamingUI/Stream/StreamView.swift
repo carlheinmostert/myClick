@@ -223,6 +223,16 @@ struct StreamView: View {
             // to type-check this expression in reasonable time" (the Item-4 overlays + onAppear growth pushed it
             // over). Smaller, separately-typed sub-views keep the build fast and robust.
             streamContent(gridContentWidth: gridContentWidth)
+            // K37b (device retest #2) — COLD-START LOADING INDICATOR, hoisted to a BODY-LEVEL overlay so it is
+            // GUARANTEED above the `UICollectionView` grid (a sibling inside `streamContent`'s ZStack, which the
+            // grid's own opaque-ish tiles could otherwise sit over) and is in the tree from the first frame the
+            // Stream mounts — not deferred behind the grid. Covers the whole "grid would otherwise be BLACK"
+            // window: from before `load()` returns entries, through the first tiles decrypting-and-painting.
+            // `showsInitialLoading` drops once the FIRST photo paints (or the path is genuinely-empty / mock), so
+            // it never spins forever. A near-opaque ground under the spinner so the black grid can't bleed through.
+            .overlay {
+                if model.showsInitialLoading { coldStartLoadingOverlay }
+            }
             // UNIFIED 1-UP overlay (item 4 + 2026-07-05) — feed-scale photo over a frosted grid with continuous
             // pinch zoom, browse-at-fit, pan-when-zoomed, and tap-out dismiss. Below the pill so it stays reachable.
             .overlay { peekOverlay }
@@ -358,6 +368,7 @@ struct StreamView: View {
             // the active gate tracks scenePhase; the unlocked gate tracks protected-data availability. The
             // sampler accrues ONLY while all three hold and pauses instantly the moment any drops.
             .onAppear {
+                model.logLoadingState("view-appear")
                 model.setStreamOnScreen(true)
                 model.setAppActive(scenePhase == .active)
                 model.setDeviceUnlocked(UIApplication.shared.isProtectedDataAvailable)
@@ -688,17 +699,6 @@ struct StreamView: View {
                 StatusBanner(text: status, bottomInset: 72, accessibilityID: "stream-status")
                     .transition(.opacity)
             }
-
-            // K37b (device retest fix) — COLD-START LOADING INDICATOR, now covering the WHOLE "grid would
-            // otherwise be BLACK" window. The first version only covered the click-retry window (`visible`
-            // empty), so it hid the instant entries loaded — right before the initial DECRYPT window, where
-            // every tile is still a dark placeholder and the grid reads black. `showsInitialLoading` stays true
-            // through that decrypt gap and only drops once the FIRST photo has actually rendered (or the path
-            // is genuinely-empty / mock). Distinct from the entitlement-gate / heart-empty / normal empty
-            // states below (all "ready, nothing to show") — this is "not painted yet".
-            if model.showsInitialLoading {
-                coldStartLoadingOverlay
-            }
         }
     }
 
@@ -707,16 +707,21 @@ struct StreamView: View {
     /// ready AND while the first tiles decrypt — never a bare black screen that then suddenly pops photos in.
     /// Monochrome, matching the rest of the Stream's ink palette (no new colours).
     private var coldStartLoadingOverlay: some View {
-        VStack(spacing: 12) {
-            ProgressView()
-                .progressViewStyle(.circular)
-                .tint(StreamingTheme.Palette.ink)
-            Text("Loading your Stream…")
-                .font(StreamingTheme.Fonts.caption(12))
-                .foregroundStyle(StreamingTheme.Palette.inkFaint)
+        ZStack {
+            // The Stream ground under the spinner, so the black grid tiles can't bleed through while it's up.
+            StreamingTheme.Palette.bg.ignoresSafeArea()
+            VStack(spacing: 12) {
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .tint(StreamingTheme.Palette.ink)
+                Text("Loading your Stream…")
+                    .font(StreamingTheme.Fonts.caption(12))
+                    .foregroundStyle(StreamingTheme.Palette.inkFaint)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .transition(.opacity)
+        .allowsHitTesting(false)
         .accessibilityIdentifier("stream-cold-start-loading")
     }
 
