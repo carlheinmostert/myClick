@@ -831,8 +831,123 @@
           "featureBranch": "feat/cleanup",
           "pr": null,
           "intoInteg": "Open",
-          "notes": "Branched off integ/light-table-wave-july @ 14a74d3a on 2026-07-06. Feedback stacking wave — awaiting items.",
-          "tests": [],
+          "notes": "Branched off integ/light-table-wave-july @ 14a74d3a on 2026-07-06. Feedback stacking wave — K1-K19 stacked 2026-07-06.",
+          "tests": [
+            {
+              "id": "K1",
+              "text": "1UP (one-up single-photo) view: the main photo should be edge-to-edge, using the full screen width. Currently it does not span the whole width.",
+              "status": "Pending",
+              "notes": "Cause found: LightTableInspectEditor renders via NegativeTrimFrame with trimHidden:false, applying a 6pt-per-side film gutter + rebate bands, narrowing the aperture the photo is aspect-fit into. Fix: pass trimHidden:true at both call sites in LightTableInspectEditor.swift (centreFrame ~639, staticFrame ~718) and zero the paired frameGutter/frameRebate (~1448-1449) so pan/gesture math stays aligned."
+            },
+            {
+              "id": "K2",
+              "text": "1UP view: restore the swipe-left / swipe-right gesture to hide / love a photo (tied to the left- and right-side icons), including the small animation of those icons enlarging during the swipe. This regressed and got lost.",
+              "status": "Pending",
+              "notes": "Regression. Find the prior implementation in git history."
+            },
+            {
+              "id": "K3",
+              "text": "1UP view: the peek/side card in the carousel (cards either side of the main photo that enable carousel scrolling) is the wrong proportion; it should be narrower and shorter.",
+              "status": "Pending",
+              "notes": "'Correct proportion' is ambiguous -> build a mock-up to define it before execution."
+            },
+            {
+              "id": "K4",
+              "text": "Click Hub refresh button (top) should re-cache the Click and all aggregated objects. Footer still reads 'Clicks list last updated 14 hours ago' and never updates on press.",
+              "status": "Pending",
+              "notes": "Feature lives on feat/click-hub-redsign, which is included in base integ/light-table-wave-july. Root cause: refresh runs fetchBundle() which likely errors every tap; the error is caught silently (log-only) at ClicksHubSyncCoordinator.swift:93-102 (violates no-silent-fallbacks). Footer only renders when isStale==true, so a successful sync would hide the label rather than update it. Fix: surface sync error to UI + decouple the footer from isStale so it always shows last-updated. Confirm which sub-call fails."
+            },
+            {
+              "id": "K5",
+              "text": "MyFamily screen: bottom explainer text (about people's faces / enroll only / why only the family) is white text on a transparent background -- not allowed. Fix legibility/background.",
+              "status": "Pending",
+              "notes": "White-on-transparent contrast fix."
+            },
+            {
+              "id": "K6",
+              "text": "MyFamily screen: the 'Enroll a person' button should have white text (it sits on a grey background).",
+              "status": "Pending",
+              "notes": ""
+            },
+            {
+              "id": "K7",
+              "text": "MyFamily screen: enrolled family cards' Click pills also show an administrator indicator -- unnecessary here, remove it.",
+              "status": "Pending",
+              "notes": ""
+            },
+            {
+              "id": "K8",
+              "text": "Family-member detail form: the member's name must be edited inline in the app bar at the top; remove the separate name section.",
+              "status": "Pending",
+              "notes": "House rule: editable name lives in the app bar, never a body field."
+            },
+            {
+              "id": "K9",
+              "text": "Family-member detail form: section headers (e.g. 'Face', 'Bare Looks') are white text on a transparent background -- not allowed.",
+              "status": "Pending",
+              "notes": ""
+            },
+            {
+              "id": "K10",
+              "text": "Family-member detail form: the 'Recapture Bare Looks' button has black text on a grey background; it should be white text.",
+              "status": "Pending",
+              "notes": ""
+            },
+            {
+              "id": "K11",
+              "text": "Click home page / streaming section: pull the notification block out into its own bar (peer to 'retention' and 'streamless click'), relabelled simply 'Notifications'. The receive setting then sits in its own panel with its 'Receive' heading in the big white font and the value (Off / MyFamily / Everyone) to the right of the heading. End state: the streaming section is four grey boxes, one concept each.",
+              "status": "Pending",
+              "notes": "Layout restructure -- possible mock-up candidate; confirm at execution."
+            },
+            {
+              "id": "K12",
+              "text": "New place / place-edit UI: lots of white text on a transparent background; must all be grey.",
+              "status": "Pending",
+              "notes": ""
+            },
+            {
+              "id": "K13",
+              "text": "Place-edit map buttons (Full screen, Re-Center on boundary, Place Boundary here): currently massive with black text on grey; should be white text, smaller, redesigned into elegant compact action buttons.",
+              "status": "Pending",
+              "notes": "Redesign -- mock-up candidate."
+            },
+            {
+              "id": "K14",
+              "text": "NEW FEATURE -- Offline mode: on login failure the app must fail into offline mode (aeroplane-mode style) using already-cached biometric + operational data, never locking the user out. Provide a retry-login button under those conditions; surface an offline indicator on the top myClick button that re-engages online mode when tapped; show 'Offline mode engaged' plus a warning that some things are unavailable (no publish, no stream); always allow taking photos using the last-known Click data.",
+              "status": "Pending",
+              "notes": "Feature, not cleanup -- needs design/brainstorm and likely its own branch before build."
+            },
+            {
+              "id": "K15",
+              "text": "Light Table Stream section: the Live button does not stand out enough between live and not-live states (currently goes white background + white font). Improve the distinction.",
+              "status": "Pending",
+              "notes": "Needs a design workshop to define the requirement before execution."
+            },
+            {
+              "id": "K16",
+              "text": "Light Table level-1 zoom: placing a face blur shows no handles/toolbar; trying to select it creates another face blur instead (not in select mode). Works when zoomed in further. Regression.",
+              "status": "Pending",
+              "notes": "Select mode / handles missing specifically at level-1 zoom."
+            },
+            {
+              "id": "K17",
+              "text": "Light Table face-blur manipulation: while moving a blur (via its toolbar) or resizing it, the blur itself should disappear during the gesture so the element can be positioned/resized accurately.",
+              "status": "Pending",
+              "notes": "Enhancement."
+            },
+            {
+              "id": "K18",
+              "text": "Light Table empty state: the 'Nothing left on the table' wording, the Import Photos button, and the glyph sit too close to the Streams UI. Move the cluster up to just north of screen centre so it stands proud in its own position.",
+              "status": "Pending",
+              "notes": ""
+            },
+            {
+              "id": "K19",
+              "text": "Light Table import: the progress bar appears non-functional -- importing five photos, the first took ~5 seconds, then the rest all appeared at once, so the bar does not reflect real progress.",
+              "status": "Pending",
+              "notes": "Investigation queued -- launch on Carl's word."
+            }
+          ],
           "onDeviceBuild": "Not merged"
         },
         {
