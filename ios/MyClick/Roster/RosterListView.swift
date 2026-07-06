@@ -707,7 +707,7 @@ struct PersonDetailView: View {
 
     var body: some View {
         List {
-            Section("Face") {
+            Section {
                 // The honest post-ADR-0007 claim, in the founder voice: the math signature plus exactly
                 // one small encrypted picture per look, device-local, lifecycle-locked to its capture.
                 // Since the b2 wave the picture is the masked context crop, so the wording covers both
@@ -735,6 +735,12 @@ struct PersonDetailView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 #endif
+            } header: {
+                // K9: an explicit header closure (not the plain Section("Face") string init) so the
+                // header can carry the app's standard onFrostedBackdrop(.header) legibility treatment —
+                // the same one this screen already uses for "Enrolled people" above (RosterListView).
+                Text("Face")
+                    .onFrostedBackdrop(.header)
             }
             .cardSurface()
 
@@ -747,7 +753,7 @@ struct PersonDetailView: View {
             // re-flowing — an uncaptured or irrelevant look renders greyed in its own slot. ONE TAP on a
             // captured tile re-takes just that look; a contested cell keeps the §4.7 stacked peek inside the
             // grid and taps through to the two-up. Shape/fill carry state, never colour (house rule).
-            Section(Self.setTitle(for: selectedSet)) {
+            Section {
                 cardChipRow
                     .padding(.vertical, 4)
 
@@ -772,6 +778,7 @@ struct PersonDetailView: View {
                 } label: {
                     Label(Self.recaptureLabel(for: selectedSet),
                           systemImage: "arrow.triangle.2.circlepath.camera")
+                        .foregroundStyle(.white)
                 }
                 .accessibilityIdentifier("recapture-set")
 
@@ -787,6 +794,11 @@ struct PersonDetailView: View {
                     }
                     .accessibilityIdentifier("remove-this-look")
                 }
+            } header: {
+                // K9: explicit header closure (matching the "Face" section above) so this legible-header
+                // treatment covers the set title too — e.g. "Bare Looks".
+                Text(Self.setTitle(for: selectedSet))
+                    .onFrostedBackdrop(.header)
             }
             .cardSurface()
 
