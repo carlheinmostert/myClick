@@ -159,6 +159,14 @@ struct LightTableView: View {
     /// this to `ViewfinderModel.cancelImport()`; the Cancel control on the progress surface calls it. A no-op for
     /// non-host callers (previews / rigs).
     var onCancelImport: () -> Void = {}
+    /// K36b — the pill's LEADING SYSTEM CONTROLS (myClick + Settings) threaded through so they ride THIS surface's
+    /// FloatingToolPill too, matching Carl's intent that they be reachable independent of surface (K36 wired only the
+    /// viewfinder pill). The host (ViewfinderView's showReview mount, RingNavShell's Light Table panel) builds it the
+    /// SAME way `viewfinderSystemControls` does — the contributing-Clicks count, the K14 offline `wifi.slash` +
+    /// tap-to-reconnect, the owed-approvals badge, opening the Clicks hub, and opening Settings — since all that
+    /// state lives on the host's viewfinder model + app-wide connectivity, not on this view. Defaulted nil so the
+    /// repro harness / previews / tests compile unchanged and render the bar exactly as before (no system controls).
+    var systemControls: PillSystemControls? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -1464,7 +1472,10 @@ struct LightTableView: View {
                         // gone the instant there's nothing to undo. Backed by the SAME undo state as the card's Undo
                         // action, so the bar chip and the card action clear together.
                         undoAvailable: undoAvailable,
-                        onUndo: { performUndo() }
+                        onUndo: { performUndo() },
+                        // K36b: the myClick (Clicks-hub) + Settings controls ride the toolbar on THIS surface too,
+                        // so they are reachable independent of surface. nil on non-host callers (harness/previews).
+                        systemControls: systemControls
                     )
                     .id(currentPillSurface)
                     // The device-true layout frame: the pill positions + drags inside THIS, not the inflated `geo`.

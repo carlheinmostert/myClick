@@ -20,6 +20,13 @@ struct StreamView: View {
     // `StreamViewHosting`, which owns the `@StateObject` for that (rig-only) lifetime.
     @ObservedObject var model: StreamViewModel
     let onBack: () -> Void
+    /// K36b — the pill's LEADING SYSTEM CONTROLS (myClick + Settings), threaded through so they ride the Stream's
+    /// FloatingToolPill too (K36 wired only the viewfinder pill). The host (`RingNavShell`'s Stream panel) builds it
+    /// the SAME way `viewfinderSystemControls` does — the contributing-Clicks count, the K14 offline `wifi.slash` +
+    /// tap-to-reconnect, the owed-approvals badge, opening the Clicks hub, and opening Settings — since all that
+    /// state lives on the viewfinder model + app-wide connectivity, not on the Stream. nil for the dev rig
+    /// (`StreamViewHosting`) which has no viewfinder model in scope; the bar then renders exactly as before.
+    let systemControls: PillSystemControls?
 
     @EnvironmentObject private var settings: AppSettings
     @Environment(\.scenePhase) private var scenePhase
@@ -190,9 +197,12 @@ struct StreamView: View {
     /// (Item 2 clip fix) — they MUST use the same inset or the spine drifts from the blocks.
     static let contentHPadding: CGFloat = 10
 
-    init(model: StreamViewModel, onBack: @escaping () -> Void) {
+    init(model: StreamViewModel,
+         onBack: @escaping () -> Void,
+         systemControls: PillSystemControls? = nil) {
         self.model = model
         self.onBack = onBack
+        self.systemControls = systemControls
     }
 
     var body: some View {
@@ -698,7 +708,11 @@ struct StreamView: View {
                         coordinateSpaceName: Self.streamPillSpace,
                         restFor: { AppSettings.storedPillRest(for: $0, orientation: $1) },
                         onRestChanged: { AppSettings.storedSetPillRest($2, for: $0, orientation: $1) },
-                        streamChrome: streamChrome
+                        // K36b: the myClick (Clicks-hub) + Settings controls ride the Stream toolbar too, so they
+                        // are reachable independent of surface. nil in the dev rig (no viewfinder model in scope).
+                        // Ordered before `streamChrome` to match FloatingToolPill's memberwise-init parameter order.
+                        streamChrome: streamChrome,
+                        systemControls: systemControls
                     )
                     .coordinateSpace(name: Self.streamPillSpace)
                 }
