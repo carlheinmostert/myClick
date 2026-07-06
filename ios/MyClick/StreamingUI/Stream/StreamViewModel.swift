@@ -380,6 +380,37 @@ final class StreamViewModel: ObservableObject {
         didSet { AppSettings.storeStreamShowHiddenPhotos(showHiddenPhotos) }
     }
 
+    /// TRANSIENT "arrivals" display FILTER (Live Activity tile Tap-to-View): when non-nil, `visible`
+    /// shows ONLY these blob ids — the exact set the tile announced. A pure display filter, never
+    /// persisted (unlike the click/heart/hide filters), never changes what is received. Set when the
+    /// tile deep link lands, cleared when the user leaves one-up so they drop back to the full stream.
+    @Published var arrivalsFilter: Set<BlobID>?
+
+    /// Apply the transient arrivals filter to the given blob ids (order-preserving newest-first from the
+    /// LA cache). Empty ⇒ no filter (fall back to the full stream). ON-DEVICE ONLY.
+    func setArrivalsFilter(_ ids: [BlobID]) {
+        arrivalsFilter = ids.isEmpty ? nil : Set(ids)
+    }
+
+    /// Drop the transient arrivals filter — the user left one-up; show the full Click stream again.
+    func clearArrivalsFilter() {
+        guard arrivalsFilter != nil else { return }
+        arrivalsFilter = nil
+    }
+
+    /// A one-shot request to drop STRAIGHT into one-up on this blob once the Stream is mounted and the feed
+    /// has reloaded (Live Activity Tap-to-View). The View owns the `enterPeek` machinery (it holds the local
+    /// `@State peekedID` mirror), so `RingNavShell` can't call it directly — it parks the target here and
+    /// `StreamView` observes + consumes it. Cleared by `consumePendingArrivalsPeek()`.
+    @Published var pendingArrivalsPeek: BlobID?
+
+    /// Consume the one-shot arrivals peek target (returns it once, then nils it). ON-DEVICE ONLY.
+    func consumePendingArrivalsPeek() -> BlobID? {
+        guard let id = pendingArrivalsPeek else { return nil }
+        pendingArrivalsPeek = nil
+        return id
+    }
+
     // NOTE (2026-07-03): the `useCollectionViewGrid` dev flag is GONE — the `UICollectionView` grid IS the
     // Stream (Carl retired the legacy eager grid + its Settings > Developer toggle; a device stuck on a
     // persisted `false` was how the F10 fixes silently missed their target). The eager `feed` branch in
@@ -1112,6 +1143,8 @@ final class StreamViewModel: ObservableObject {
             .filter { showHiddenPhotos || !isPhotoHidden($0.id) }
             // HEART FILTER (Heart Slice A)
             .filter { !heartFilterOn || effectiveHearted($0.id) }
+            // TRANSIENT ARRIVALS FILTER (Live Activity Tap-to-View) — only the announced arrivals.
+            .filter { arrivalsFilter?.contains($0.id) ?? true }
             .sorted { $0.uploadedAt > $1.uploadedAt }
     }
 

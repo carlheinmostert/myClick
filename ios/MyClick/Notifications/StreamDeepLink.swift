@@ -5,15 +5,21 @@ struct StreamDeepLink: Identifiable, Equatable {
     let clickID: UUID
     /// When present (Stream poke payload), the tapped photo is prioritized for display-cache decrypt.
     let blobID: UUID?
+    /// Live Activity tile tap: focus the newly-arrived photos (app resolves the exact
+    /// blob ids from LiveActivityRecentBlobCache) and drop into one-up on the newest.
+    let focusArrivals: Bool
 
     var id: String {
-        if let blobID { return "\(clickID.uuidString)-\(blobID.uuidString)" }
-        return clickID.uuidString
+        let base: String
+        if let blobID { base = "\(clickID.uuidString)-\(blobID.uuidString)" }
+        else { base = clickID.uuidString }
+        return focusArrivals ? "\(base)-arrivals" : base
     }
 
-    init(clickID: UUID, blobID: UUID? = nil) {
+    init(clickID: UUID, blobID: UUID? = nil, focusArrivals: Bool = false) {
         self.clickID = clickID
         self.blobID = blobID
+        self.focusArrivals = focusArrivals
     }
 
     static func parse(_ url: URL) -> StreamDeepLink? {
@@ -24,7 +30,8 @@ struct StreamDeepLink: Identifiable, Equatable {
             return nil
         }
         let blobID = components?.queryItems?.first(named: "blob_id")?.value.flatMap(UUID.init(uuidString:))
-        return StreamDeepLink(clickID: clickID, blobID: blobID)
+        let arrivals = boolValue(components?.queryItems?.first(named: "arrivals")?.value)
+        return StreamDeepLink(clickID: clickID, blobID: blobID, focusArrivals: arrivals)
     }
 
     static func parse(userInfo: [AnyHashable: Any]) -> StreamDeepLink? {
@@ -42,7 +49,17 @@ struct StreamDeepLink: Identifiable, Equatable {
             return nil
         }
         let blobID = (userInfo["blob_id"] as? String).flatMap(UUID.init(uuidString:))
-        return StreamDeepLink(clickID: clickID, blobID: blobID)
+        let arrivals = boolValue(userInfo["arrivals"])
+        return StreamDeepLink(clickID: clickID, blobID: blobID, focusArrivals: arrivals)
+    }
+
+    private static func boolValue(_ raw: Any?) -> Bool {
+        switch raw {
+        case let s as String: return s == "1" || s.lowercased() == "true"
+        case let n as NSNumber: return n.boolValue
+        case let b as Bool: return b
+        default: return false
+        }
     }
 }
 

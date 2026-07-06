@@ -27,9 +27,6 @@ struct StreamLiveActivityWidget: Widget {
                             .foregroundStyle(.secondary)
                     }
                 }
-                DynamicIslandExpandedRegion(.bottom) {
-                    StreamLiveActivityThumbStrip(blobIDs: visibleBlobIDs(context))
-                }
             } compactLeading: {
                 StreamLiveActivityBrandIcon(size: 18, cornerRadius: 4)
             } compactTrailing: {
@@ -43,7 +40,9 @@ struct StreamLiveActivityWidget: Widget {
     }
 
     private func streamDeepLink(clickID: String) -> URL? {
-        URL(string: "myclick://stream?click_id=\(clickID)")
+        // Static marker; the app resolves the exact arrival blob ids from the
+        // App Group cache (LiveActivityRecentBlobCache). The widget never reads it.
+        URL(string: "myclick://stream?click_id=\(clickID)&arrivals=1")
     }
 
     private func displayName(_ context: ActivityViewContext<StreamLiveActivityAttributes>) -> String {
@@ -62,11 +61,6 @@ struct StreamLiveActivityWidget: Widget {
     private func newPhotosLabel(_ count: Int) -> String {
         count == 1 ? "1 new photo" : "\(count) new photos"
     }
-
-    private func visibleBlobIDs(_ context: ActivityViewContext<StreamLiveActivityAttributes>) -> [String] {
-        guard context.state.showThumbnail else { return [] }
-        return Array(context.state.recentBlobIDs.prefix(StreamLiveActivityConstants.maxRecentThumbnails))
-    }
 }
 
 // MARK: - Lock Screen
@@ -74,17 +68,13 @@ struct StreamLiveActivityWidget: Widget {
 private struct StreamLiveActivityLockScreenView: View {
     let context: ActivityViewContext<StreamLiveActivityAttributes>
 
+    // Always the clean card. Never render photos — image loading in the
+    // Live Activity hits iOS's render budget and causes a spinner/freeze.
     var body: some View {
-        Group {
-            if context.state.showThumbnail, !context.state.recentBlobIDs.isEmpty {
-                unlockedCollageLayout
-            } else {
-                lockedTextLayout
-            }
-        }
+        lockedTextLayout
     }
 
-    /// Panel 1 — device locked: Click name + count + bundled app icon only.
+    /// The clean card: brand icon + Click name + count + "Tap to view".
     private var lockedTextLayout: some View {
         HStack(spacing: 12) {
             StreamLiveActivityBrandIcon(size: 40, cornerRadius: 10)
@@ -104,41 +94,6 @@ private struct StreamLiveActivityLockScreenView: View {
         .padding(.horizontal, 4)
     }
 
-    /// Panel 2 — device unlocked: collage band on top, full-width overlay bar below (Flavor C mockup).
-    private var unlockedCollageLayout: some View {
-        VStack(spacing: 0) {
-            StreamLiveActivityCollageGrid(blobIDs: visibleBlobIDs)
-                .aspectRatio(2, contentMode: .fit)
-                .frame(maxWidth: .infinity)
-
-            unlockedOverlayBar
-                .padding(.horizontal, StreamLiveActivityLayout.overlayBarHorizontalPadding)
-                .padding(.vertical, StreamLiveActivityLayout.overlayBarVerticalPadding)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-    }
-
-    private var unlockedOverlayBar: some View {
-        HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(displayName)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                Text(newPhotosLabel)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 8)
-            Text("Live")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(StreamLiveActivityStyle.accent)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(StreamLiveActivityStyle.accentMuted)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-        }
-    }
-
     private var displayName: String {
         let fromState = context.state.clickName.trimmingCharacters(in: .whitespacesAndNewlines)
         if !fromState.isEmpty { return fromState }
@@ -155,25 +110,9 @@ private struct StreamLiveActivityLockScreenView: View {
     private var newPhotosLabel: String {
         context.state.photoCount == 1 ? "1 new photo" : "\(context.state.photoCount) new photos"
     }
-
-    private var visibleBlobIDs: [String] {
-        Array(context.state.recentBlobIDs.prefix(StreamLiveActivityConstants.maxRecentThumbnails))
-    }
 }
 
 // MARK: - Shared components
-
-private enum StreamLiveActivityLayout {
-    static let overlayBarHorizontalPadding: CGFloat = 14
-    static let overlayBarVerticalPadding: CGFloat = 10
-    static let collageGap: CGFloat = 2
-}
-
-private enum StreamLiveActivityStyle {
-    /// Placeholder accent pending brand sprint (#64d2ff).
-    static let accent = Color(red: 0.39, green: 0.82, blue: 1.0)
-    static let accentMuted = Color(red: 0.39, green: 0.82, blue: 1.0, opacity: 0.25)
-}
 
 private struct StreamLiveActivityBrandIcon: View {
     let size: CGFloat
@@ -248,134 +187,5 @@ private struct StreamLiveActivityBrandIcon: View {
             return nil
         }
         return UIImage(data: data, scale: 3.0)
-    }
-}
-
-/// Lock Screen unlocked collage — renders only cached thumbs (never pads to four).
-///
-/// Layout by count: 1 = full band; 2 = side-by-side; 3 = 2+1 (two top, one centered bottom);
-/// 4+ = equal 2×2 of the newest four. Chose 2+1 over a gray placeholder slot so partial
-/// bursts never look like a fourth photo.
-private struct StreamLiveActivityCollageGrid: View {
-    let blobIDs: [String]
-
-    private var displayIDs: [String] {
-        Array(blobIDs.prefix(StreamLiveActivityConstants.maxRecentThumbnails))
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            let width = geo.size.width
-            let height = geo.size.height
-            let gap = StreamLiveActivityLayout.collageGap
-            let rowHeight = (height - gap) / 2
-            let cellWidth = (width - gap) / 2
-
-            switch displayIDs.count {
-            case 1:
-                thumbCell(displayIDs[0])
-                    .frame(width: width, height: height)
-            case 2:
-                HStack(spacing: gap) {
-                    thumbCell(displayIDs[0])
-                    thumbCell(displayIDs[1])
-                }
-                .frame(width: width, height: height)
-            case 3:
-                VStack(spacing: gap) {
-                    HStack(spacing: gap) {
-                        thumbCell(displayIDs[0])
-                            .frame(width: cellWidth, height: rowHeight)
-                        thumbCell(displayIDs[1])
-                            .frame(width: cellWidth, height: rowHeight)
-                    }
-                    HStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        thumbCell(displayIDs[2])
-                            .frame(width: cellWidth, height: rowHeight)
-                        Spacer(minLength: 0)
-                    }
-                }
-                .frame(width: width, height: height)
-            default:
-                let ids = Array(displayIDs.prefix(4))
-                VStack(spacing: gap) {
-                    HStack(spacing: gap) {
-                        thumbCell(ids[0])
-                            .frame(width: cellWidth, height: rowHeight)
-                        thumbCell(ids[1])
-                            .frame(width: cellWidth, height: rowHeight)
-                    }
-                    HStack(spacing: gap) {
-                        thumbCell(ids[2])
-                            .frame(width: cellWidth, height: rowHeight)
-                        thumbCell(ids[3])
-                            .frame(width: cellWidth, height: rowHeight)
-                    }
-                }
-                .frame(width: width, height: height)
-            }
-        }
-        .background(Color.black)
-    }
-
-    private func thumbCell(_ blobID: String) -> some View {
-        StreamLiveActivityThumbCell(blobID: blobID)
-    }
-}
-
-/// Horizontal thumb strip for Dynamic Island expanded — actual blobs only, up to four.
-/// `blobIDs` must be newest-first (index 0 leftmost in the strip).
-private struct StreamLiveActivityThumbStrip: View {
-    let blobIDs: [String]
-
-    var body: some View {
-        if blobIDs.isEmpty {
-            EmptyView()
-        } else {
-            HStack(spacing: 3) {
-                ForEach(displayIDs, id: \.self) { blobID in
-                    StreamLiveActivityThumbCell(blobID: blobID)
-                        .aspectRatio(1, contentMode: .fit)
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
-    }
-
-    private var displayIDs: [String] {
-        Array(blobIDs.prefix(StreamLiveActivityConstants.maxRecentThumbnails))
-    }
-}
-
-private struct StreamLiveActivityThumbCell: View {
-    let blobID: String?
-
-    var body: some View {
-        Group {
-            if let blobID,
-               let image = StreamLiveActivityThumbnailStore.load(blobID: blobID) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            } else {
-                StreamLiveActivityThumbPlaceholder()
-            }
-        }
-        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-        .clipped()
-    }
-}
-
-private struct StreamLiveActivityThumbPlaceholder: View {
-    var body: some View {
-        LinearGradient(
-            colors: [
-                Color(red: 0.29, green: 0.33, blue: 0.41),
-                Color(red: 0.44, green: 0.50, blue: 0.59),
-                Color(red: 0.18, green: 0.22, blue: 0.28),
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing)
     }
 }
