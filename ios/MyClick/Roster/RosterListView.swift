@@ -707,38 +707,6 @@ struct PersonDetailView: View {
 
     var body: some View {
         List {
-            Section("Name") {
-                // Inline rename per the house rule: tap the dashed-underlined name to edit in place,
-                // no Save button, auto-persists. The name is committed when editing ends (or on each
-                // change once it is valid), via the existing RosterStore.rename(_:to:).
-                VStack(alignment: .leading, spacing: 4) {
-                    // `.fixedSize()` renders the field at its intrinsic TEXT width (left-aligned, starting
-                    // at the row's leading edge); `.measuresInlineNameWidth()` publishes it so the dash
-                    // below HUGS the name (item 3) instead of a fixed 180pt that overshot a short name.
-                    TextField("Name", text: $editedName)
-                        .font(.title3)
-                        .fixedSize()
-                        .focused($nameFocused)
-                        .submitLabel(.done)
-                        .onSubmit { commitName() }
-                        .measuresInlineNameWidth()
-                    DashedUnderline().frame(width: nameUnderlineWidth)
-                    if nameClashes {
-                        Text("Another person already uses that name")
-                            .font(.caption).foregroundStyle(.red)
-                    }
-                }
-                .contentShape(Rectangle())
-                .onTapGesture { nameFocused = true }
-                // Track the rendered name width so the dash hugs it; floor it so the dash never vanishes.
-                .onPreferenceChange(InlineNameWidthKey.self) { nameUnderlineWidth = max($0, 24) }
-            }
-            // Commit when focus leaves the field (no explicit Save step).
-            .onChange(of: nameFocused) { _, focused in
-                if !focused { commitName() }
-            }
-            .cardSurface()
-
             Section("Face") {
                 // The honest post-ADR-0007 claim, in the founder voice: the math signature plus exactly
                 // one small encrypted picture per look, device-local, lifecycle-locked to its capture.
@@ -842,8 +810,33 @@ struct PersonDetailView: View {
             .cardSurface()
         }
         .translucentCardList()
-        .navigationTitle(person.name)
         .navigationBarTitleDisplayMode(.inline)
+        // K8 — INLINE-EDIT THE PERSON NAME IN THE APP-BAR TITLE (mirrors ClickDetailView / PremisesEditorView:
+        // the app's one standard inline-edit affordance — a dashed underline, no Save button, auto-commits
+        // when focus leaves, house rule). This replaces the old body "Name" Section entirely.
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 2) {
+                    TextField("Name", text: $editedName)
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                        .fixedSize()
+                        .focused($nameFocused)
+                        .submitLabel(.done)
+                        .onSubmit { commitName() }
+                        .measuresInlineNameWidth()
+                    DashedUnderline().frame(width: nameUnderlineWidth)
+                    if nameClashes {
+                        Text("Another person already uses that name")
+                            .font(.caption2).foregroundStyle(.red)
+                    }
+                }
+                .onPreferenceChange(InlineNameWidthKey.self) { nameUnderlineWidth = max($0, 24) }
+                .onChange(of: nameFocused) { _, focused in
+                    if !focused { commitName() }
+                }
+            }
+        }
         // Decrypt the sidecar crops for display ONLY while the owner is on this screen: load on appear,
         // RELEASE on disappear (the decoded buffers go with the dictionary; nothing is cached beyond the
         // visit). Decrypt-use (a) of PROTOCOL §4.8's two named uses.
