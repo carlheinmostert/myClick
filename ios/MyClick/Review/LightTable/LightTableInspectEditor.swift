@@ -559,6 +559,12 @@ struct LightTableInspectEditor: View {
         // pinch/tap anchor lands where the finger actually is.
         .highPriorityGesture(dragAndPinchGesture(screen: screen, region: region))
         .highPriorityGesture(doubleTapGesture(screen: screen, region: region))
+        // K16 — the face-fix SINGLE tap, on the CONTAINER (not a descendant), so the pan/slide drag can no longer
+        // starve it (see the aperture `.contentShape` note). A `SpatialTapGesture(count: 1)` reports the tap point;
+        // it maps into aperture-local space and routes through `handlePhotoTap`. High-priority + AFTER the count:2
+        // double-tap so SwiftUI resolves a double-tap first (a double-tap never leaks a single place/select) while
+        // the pan drag still wins on real movement (a tap has none). This is the starve-proof place/select surface.
+        .highPriorityGesture(singleTapGesture(screen: screen, region: region))
         // AH28 — the touch-DOWN grab buzz, SIMULTANEOUS (never high-priority) so it observes touch-downs WITHOUT
         // consuming them. The reverted version put a `minimumDistance: 0` drag into the HIGH-PRIORITY set, where it
         // claimed every touch-down and starved all loupe taps (markers, chrome, place/select). A simultaneous
@@ -711,12 +717,17 @@ struct LightTableInspectEditor: View {
                 // picture zooms INSIDE the static frame's window, exactly as a real loupe over a negative.
                 .frame(width: ap.size.width, height: ap.size.height)
                 .clipped()
-                // Tap routing for face-fix lives on the aperture content, NOT the whole frame, so a tap in
-                // the film rebate never adds a face. It is a descendant gesture and only fires when the
-                // zoom/pan/double-tap above it don't claim the touch (a stationary tap). The tap location is
-                // in aperture space; `handlePhotoTap` un-projects the live zoom/pan to reach image pixels.
+                // K16 — the face-fix single tap is NO LONGER a descendant `.onTapGesture` here. A descendant tap
+                // sits UNDER the container's `.highPriorityGesture(dragAndPinchGesture)`, whose pan/slide
+                // `DragGesture(minimumDistance: 6)` claims any touch that drifts >= 6pt — routine on a real finger
+                // tap, and at the loupe's DEFAULT `.medium` zoom that drift is a live pan — so the descendant tap
+                // was starved and never fired: neither PLACING a mask (so its toolbar never appeared) nor SELECTING
+                // an existing one (the "select fails at level-1" bug; the prior hit-slop couldn't help a tap that
+                // never arrived). The single tap now lives on the CONTAINER beside the pan drag (see
+                // `singleTapGesture`), where SwiftUI's own one-view tap/drag disambiguation lets a STATIONARY touch
+                // resolve as the tap and a MOVING touch as the pan — the same starve-proof shape the strip surface
+                // uses. The `.contentShape` stays so the aperture is the hit region (a rebate tap adds no face).
                 .contentShape(Rectangle())
-                .onTapGesture { location in handlePhotoTap(location, fit: fit, aperture: ap.size) }
             }
         }
         // The frame fills the REGION: full region width, and a region height that puts the perforation rows
@@ -1329,6 +1340,32 @@ struct LightTableInspectEditor: View {
                 let anchor = apertureAnchor(fromScreen: unitPoint(of: value.location, in: screen),
                                             screen: screen, region: region, aperture: aperture)
                 snapToLevel(next, anchor: anchor, aperture: aperture)
+            }
+    }
+
+    /// K16 — the face-fix SINGLE tap (place / select), on the CONTAINER so the pan/slide drag cannot starve it.
+    /// A descendant `.onTapGesture` on the aperture content sat UNDER the container's high-priority pan drag, whose
+    /// `minimumDistance: 6` claimed any touch that drifted >= 6pt — which a real finger tap almost always does, and
+    /// at the loupe's default `.medium` zoom that drift IS a live pan. So the descendant tap never fired: a place
+    /// dropped no mask (its toolbar never appeared) and a select never selected. Hosting the tap on the SAME view
+    /// as the pan drag lets SwiftUI's own one-view disambiguation resolve a STATIONARY touch as this tap and a
+    /// MOVING touch as the pan — the starve-proof pattern the strip surface already uses.
+    ///
+    /// `SpatialTapGesture(count: 1)` reports the tap point in the full-screen container's space. `handlePhotoTap`
+    /// expects it in APERTURE-LOCAL space (the picture window), so subtract the aperture's screen origin; the
+    /// aperture equals the region here (`frameGutter`/`frameRebate` are 0) but the origin math is honoured exactly
+    /// so a future non-zero inset still lands right. `fit` is the same aspect-fit basis the marker layer and the
+    /// handle drag read (`handleFit`), so the tap un-projection, the drawn markers, and the persisted rects all
+    /// speak ONE coordinate system. A degenerate region (no fit) drops the tap rather than mis-placing it.
+    private func singleTapGesture(screen: CGSize, region: CGRect) -> some Gesture {
+        let aperture = apertureSize(in: region.size)
+        let origin = apertureOrigin(region: region)
+        return SpatialTapGesture(count: 1)
+            .onEnded { value in
+                guard let fit = handleFit(in: region) else { return }
+                let aperturePoint = CGPoint(x: value.location.x - origin.x,
+                                            y: value.location.y - origin.y)
+                handlePhotoTap(aperturePoint, fit: fit, aperture: aperture)
             }
     }
 
