@@ -1963,7 +1963,8 @@ private struct StreamPeekOverlay: View {
         // icon+label VStack (`heartSwipeScale` / `hideSwipeScale`), so the label grows and shrinks in lockstep
         // with its icon rather than at its own fixed size.
         Text(text)
-            .font(.caption.weight(.semibold))
+            // 75% of the previous `.caption` (~12pt) so the label reads as a small tag attached to its icon.
+            .font(.system(size: 9, weight: .semibold))
             .foregroundStyle(.white)
             .shadow(color: .black.opacity(0.55), radius: 3, x: 0, y: 1)
             .padding(.horizontal, edgeInset)
@@ -2002,7 +2003,7 @@ private struct StreamPeekOverlay: View {
                 // HUD's own HStack pushes the icon right; the .trailing alignment keeps the label under it).
                 // K2 — icon + label are ONE unit: the shared swipe scale is applied to the whole VStack so the
                 // "Love" label grows and shrinks in lockstep with the heart as swipeProgress rises and falls.
-                VStack(alignment: .trailing, spacing: 6) {
+                VStack(alignment: .trailing, spacing: 2) {
                     StreamHeartHUD(filled: model.effectiveHearted(liveID),
                                    fillFraction: model.heartFillFraction(liveID),
                                    placement: .screenTrailingCenter(trailingInset: 12),
@@ -2018,7 +2019,7 @@ private struct StreamPeekOverlay: View {
             .overlay(alignment: .leading) {
                 // K2 — icon + label are ONE unit (shared swipe scale on the whole VStack), so the "Hide" label
                 // grows/shrinks in lockstep with the eye.
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
                     StreamHideHUD(hidden: model.isPhotoHidden(liveID),
                                   placement: .screenLeadingCenter(leadingInset: 12)) {
                         if model.isPhotoHidden(liveID) {
