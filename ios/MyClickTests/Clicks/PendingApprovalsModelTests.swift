@@ -17,6 +17,19 @@ private final class FakeApprovalApi: OptInApprovalApi, @unchecked Sendable {
 
 @MainActor
 final class PendingApprovalsModelTests: XCTestCase {
+    /// Approve/reject are gated by `ClicksHubFreshnessGate.requireFreshForAdmin` (added with the
+    /// offline-resilience slices), which reads `ClicksHubSyncCoordinator.shared`. These tests exercise
+    /// the approve/reject flow itself, not the freshness gate, so we arrange the "recent sync"
+    /// precondition — a fresh hub bundle — via the DEBUG test seam. Reset in tearDown for isolation.
+    override func setUp() {
+        super.setUp()
+        ClicksHubSyncCoordinator.testForcedAdminActionsAllowed = true
+    }
+
+    override func tearDown() {
+        ClicksHubSyncCoordinator.testForcedAdminActionsAllowed = nil
+        super.tearDown()
+    }
 
     /// A pending row whose child name is E2EE at rest (migration 0020/0022): the read carries name
     /// ciphertext + the `.group` wrap + a version, never plaintext. The test base64-encodes the name

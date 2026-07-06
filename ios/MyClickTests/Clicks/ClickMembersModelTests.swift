@@ -68,6 +68,20 @@ private final class FakeRotator: GroupKeyRotating, @unchecked Sendable {
 
 @MainActor
 final class ClickMembersModelTests: XCTestCase {
+    /// remove/rotate + photographer approve/revoke are gated by
+    /// `ClicksHubFreshnessGate.requireFreshForAdmin` (added with the offline-resilience slices), which
+    /// reads `ClicksHubSyncCoordinator.shared`. These tests exercise the remove-then-rotate ordering and
+    /// fail-loud behaviour, not the freshness gate, so we arrange the "recent sync" precondition — a
+    /// fresh hub bundle — via the DEBUG test seam. Reset in tearDown for isolation.
+    override func setUp() {
+        super.setUp()
+        ClicksHubSyncCoordinator.testForcedAdminActionsAllowed = true
+    }
+
+    override func tearDown() {
+        ClicksHubSyncCoordinator.testForcedAdminActionsAllowed = nil
+        super.tearDown()
+    }
 
     /// A member row whose name is E2EE at rest (migration 0027): the read carries the name as
     /// ciphertext, never plaintext. The test base64-encodes the name into the ciphertext field and

@@ -52,6 +52,20 @@ private final class CallLog: @unchecked Sendable {
 
 @MainActor
 final class PendingMembersModelTests: XCTestCase {
+    /// Admit is gated by `ClicksHubFreshnessGate.requireFreshForAdmin` (added with the offline-resilience
+    /// slices), which reads `ClicksHubSyncCoordinator.shared`. These model tests exercise the admit
+    /// orchestration itself, not the freshness gate, so we arrange the "recent sync" precondition — a
+    /// fresh hub bundle — via the DEBUG test seam. Reset in tearDown so suites stay isolated.
+    override func setUp() {
+        super.setUp()
+        ClicksHubSyncCoordinator.testForcedAdminActionsAllowed = true
+    }
+
+    override func tearDown() {
+        ClicksHubSyncCoordinator.testForcedAdminActionsAllowed = nil
+        super.tearDown()
+    }
+
     private func row(_ id: UUID = UUID()) -> PendingMemberRow {
         PendingMemberRow(accountID: id, joinedAt: Date(timeIntervalSince1970: 1_700_000_000))
     }

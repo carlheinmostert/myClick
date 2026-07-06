@@ -255,13 +255,19 @@ final class TimelineSpineGeometryTests: XCTestCase {
     }
 
     func test_blockHeightEstimate_zoomedOutWrapsByRowsNotCount() {
-        // ~327pt wide, 76pt cells (finest non-Feed rung 1), 5pt spacing → 4 columns. A 14-photo bucket is
-        // ceil(14/4)=4 rows, a 1-photo bucket is 1 row. The 14-photo estimate must be ~3-4× the 1-photo
-        // estimate — NOT 14× (the bug).
-        let cols = StreamLayoutEstimate.columns(feedWidth: 327, rung: 1)
-        XCTAssertEqual(cols, 4, "327pt fits 4 × 76pt cells with 5pt spacing")
-        let one = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: 327, isFeedLevel: false, rung: 1)
-        let fourteen = StreamLayoutEstimate.blockHeight(memberCount: 14, feedWidth: 327, isFeedLevel: false, rung: 1)
+        // ~327pt wide, ~77pt cells, 5pt spacing → 4 columns. A 14-photo bucket is ceil(14/4)=4 rows, a
+        // 1-photo bucket is 1 row. The 14-photo estimate must be ~3-4× the 1-photo estimate — NOT 14× (the
+        // bug). The rung is chosen so the log-linear size ramp (#606) lands a ~76pt / 4-column cell at this
+        // feed width: under that ramp the cell edge is a continuous function of feedWidth (pos 0 = 1-up =
+        // feedWidth, coarsest = 48pt), so a fixed 4-column grid at 327pt now sits at a COARSER rung than the
+        // old fixed-76pt rung 1 (which is now ~279pt / 1-up, where 14 photos genuinely wrap to ~14 rows).
+        // Pick the rung that actually yields the intended multi-column grid so the rows-not-count property is
+        // exercised in the regime it governs (>=3-4 columns), not degenerate 1-up.
+        let rung = 9   // ~77pt cell / 4 columns at feedWidth 327 under the log-linear ramp
+        let cols = StreamLayoutEstimate.columns(feedWidth: 327, rung: rung)
+        XCTAssertEqual(cols, 4, "327pt fits ~4 × 77pt cells with 5pt spacing at this rung")
+        let one = StreamLayoutEstimate.blockHeight(memberCount: 1, feedWidth: 327, isFeedLevel: false, rung: rung)
+        let fourteen = StreamLayoutEstimate.blockHeight(memberCount: 14, feedWidth: 327, isFeedLevel: false, rung: rung)
         let ratio = fourteen / one
         XCTAssertLessThan(ratio, 5, "a 4-row block is well under 5× a 1-row block — never the 14× photo-count bug")
         XCTAssertGreaterThan(ratio, 3, "four rows IS a few times taller than one row")

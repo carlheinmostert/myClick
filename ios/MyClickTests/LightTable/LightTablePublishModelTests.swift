@@ -19,6 +19,18 @@ final class LightTablePublishModelTests: XCTestCase {
                    source: "detected", shape: "rect", name: nil, personID: personID)
     }
 
+    /// A per-test ISOLATED armed-intent store. `ArmedClicksStore` persists the sticky armed intent (K28) in
+    /// `UserDefaults.standard` under one stable key, so a model built with the default store would inherit
+    /// (and leak) armed state from any earlier test that armed a destination — breaking isolation and making
+    /// arm/disarm-ordering assertions order-dependent. Each model gets a fresh `UserDefaults` suite (removed
+    /// first) so every test starts from an empty armed set.
+    private func isolatedArmedStore() -> ArmedClicksStore {
+        let suite = "test.armed.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        return ArmedClicksStore(defaults: defaults)
+    }
+
     private func model(streamingClickIDs: [UUID],
                        distribute: [ClickID: [PersonID: Bool]] = [:],
                        isFamilyClick: @escaping (UUID) -> Bool = { _ in false }) -> LightTablePublishModel {
@@ -28,7 +40,8 @@ final class LightTablePublishModelTests: XCTestCase {
             isFamilyClick: isFamilyClick,
             streamingClickIDs: streamingClickIDs,
             saveToMyPhotos: { _ in true },
-            distributeByClick: { click in distribute[click] ?? [:] })
+            distributeByClick: { click in distribute[click] ?? [:] },
+            armedStore: isolatedArmedStore())
     }
 
     private func awaitDistributeCache(_ model: LightTablePublishModel, clicks: [ClickID]) async {

@@ -79,10 +79,16 @@ final class ViewTimeHeatmapTests: XCTestCase {
         XCTAssertGreaterThan(l, ViewTimeHeatmap.floor, "a real (if brief) view is at least the floor")
     }
 
-    func test_lift_twentySeconds_midRed() {
-        // ~20s: intensity ~0.796, shaped ~0.571, lift ~0.67 — mid red.
-        let l = ViewTimeHeatmap.lift(value: 20)
-        XCTAssertEqual(l, 0.67, accuracy: 0.03, "a 20s dwell reads mid red (~0.67)")
+    func test_lift_twoThirdsOfThreshold_midRed() {
+        // A dwell at TWO-THIRDS of the keep threshold reads mid red (~0.67). Anchored to the live dial
+        // (Heart Slice A unified `fullyHotSeconds`) rather than a pinned 20s, because the dial is dial-
+        // invariant at a fixed FRACTION of the threshold: intensity(fullyHotSeconds*f) = 1-exp(-2.303*f),
+        // independent of the dial value. At f=2/3: intensity ~0.785, shaped ~0.552, lift ~0.66 — mid red.
+        // (The old test pinned value:20 when the threshold was ~29-30s; K35 halved the threshold to 15s,
+        // so a fixed 20s is now PAST fully-hot and reads bright red — the anchor must track the dial.)
+        let midDwell = ViewTimeHeatmap.fullyHotSeconds * (2.0 / 3.0)
+        let l = ViewTimeHeatmap.lift(value: midDwell)
+        XCTAssertEqual(l, 0.67, accuracy: 0.03, "a two-thirds-of-threshold dwell reads mid red (~0.67)")
     }
 
     func test_lift_atFullyHotSeconds_brightRed() {

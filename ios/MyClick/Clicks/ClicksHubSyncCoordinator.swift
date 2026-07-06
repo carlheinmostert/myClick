@@ -74,10 +74,22 @@ final class ClicksHubSyncCoordinator: ObservableObject {
 
     /// Governance RPCs (admit/remove/rotate/approve) require a fresh hub sync within the 24h window.
     var adminActionsAllowed: Bool {
+        #if DEBUG
+        if let forced = Self.testForcedAdminActionsAllowed { return forced }
+        #endif
         guard let activeAccountID,
               let snapshot = snapshotStore.load(accountID: activeAccountID) else { return false }
         return snapshot.isFresh && !isStale
     }
+
+    #if DEBUG
+    /// DEBUG-only test seam. When set, `adminActionsAllowed` returns this value verbatim, letting a
+    /// unit test that drives a model against the `.shared` freshness gate arrange a "recent sync"
+    /// (true) or a "stale/offline" (false) precondition without seeding an encrypted disk snapshot for
+    /// the shared coordinator. Production behaviour is untouched — the override compiles out of release
+    /// builds, and the real snapshot-freshness check runs whenever it is `nil` (the default).
+    nonisolated(unsafe) static var testForcedAdminActionsAllowed: Bool?
+    #endif
 
     /// Load persisted snapshot into memory caches synchronously on cold launch — hub paints immediately.
     func hydrateFromDisk(accountID: UUID) {

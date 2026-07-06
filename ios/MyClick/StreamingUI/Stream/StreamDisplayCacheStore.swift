@@ -575,6 +575,51 @@ struct DisplayCacheRecord: Codable, Equatable {
     /// before this field decodes as "aspect not yet known" (the layout falls back to 1:1 until the next decrypt
     /// records it).
     var displayAspect: Double? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case blobID, wrappedContentKey, displayBlob, cachedAt, expiresAt, lastReadAt, version
+        case viewTime, favourite, hiddenFromStream, displayAspect
+    }
+
+    init(blobID: BlobID, wrappedContentKey: Data, displayBlob: String, cachedAt: Date,
+         expiresAt: Date, lastReadAt: Date, version: Int,
+         viewTime: Double = 0, favourite: Bool? = nil, hiddenFromStream: Bool = false,
+         displayAspect: Double? = nil) {
+        self.blobID = blobID
+        self.wrappedContentKey = wrappedContentKey
+        self.displayBlob = displayBlob
+        self.cachedAt = cachedAt
+        self.expiresAt = expiresAt
+        self.lastReadAt = lastReadAt
+        self.version = version
+        self.viewTime = viewTime
+        self.favourite = favourite
+        self.hiddenFromStream = hiddenFromStream
+        self.displayAspect = displayAspect
+    }
+
+    /// EXPLICIT decoder so the ADDITIVE on-device fields (`viewTime`, `favourite`, `hiddenFromStream`,
+    /// `displayAspect`) fall back to their defaults when a sidecar written by an OLDER app version omits
+    /// them — the documented backward-compat contract for each field above. The Swift 5 synthesized
+    /// decoder does NOT honour a stored-property default for a MISSING key here (it throws `keyNotFound`),
+    /// which would make every pre-existing on-disk sidecar undecodable — silently losing ViewTime / heart /
+    /// hidden / aspect and (in the throwing load paths) raising `journalCorrupt`. `decodeIfPresent ?? default`
+    /// restores forward-compatible decoding without changing the on-disk format (the encoder still writes
+    /// every field).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        blobID = try c.decode(BlobID.self, forKey: .blobID)
+        wrappedContentKey = try c.decode(Data.self, forKey: .wrappedContentKey)
+        displayBlob = try c.decode(String.self, forKey: .displayBlob)
+        cachedAt = try c.decode(Date.self, forKey: .cachedAt)
+        expiresAt = try c.decode(Date.self, forKey: .expiresAt)
+        lastReadAt = try c.decode(Date.self, forKey: .lastReadAt)
+        version = try c.decode(Int.self, forKey: .version)
+        viewTime = try c.decodeIfPresent(Double.self, forKey: .viewTime) ?? 0
+        favourite = try c.decodeIfPresent(Bool.self, forKey: .favourite)
+        hiddenFromStream = try c.decodeIfPresent(Bool.self, forKey: .hiddenFromStream) ?? false
+        displayAspect = try c.decodeIfPresent(Double.self, forKey: .displayAspect)
+    }
 }
 
 // MARK: - DisplayCacheJournal — one sealed sidecar per cached entry (modelled on PocketJournal / ADR-0008)
