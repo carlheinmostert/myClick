@@ -748,10 +748,14 @@ struct PeanutHandle: View {
     static let contentInsetFraction: CGFloat = 0.275
     /// Per-axis nudge after the base placement (founder's tuning): X toward the SCREEN EDGE; the glyph up, the
     /// count down. Mirrored in sign on the opposite edge so both handles stay mirror images.
-    /// K21 (Carl, 2026-07-06): the handle content sat too far toward the centre for his liking — nudged FURTHER
-    /// toward the docked screen edge (was 0, now 6pt outward via `contentX`'s `- inwardSign * contentNudgeX`,
-    /// which points away from centre for a positive value) for a more balanced, edge-hugging look.
-    static let contentNudgeX: CGFloat = 6
+    /// K21 CORRECTION (Carl, 2026-07-06, device feedback): the original K21 change pushed content OUTWARD
+    /// (toward the docked screen edge), which device testing showed jams the glyph + count against the outer
+    /// edge of the bean on both left- and right-docked handles. Flipped back to an INWARD nudge (toward the
+    /// screen centre / inner side of the bean) via `contentX`'s `+ inwardSign * contentNudgeX`, so the content
+    /// sits balanced/centred within the bean instead of hugging the edge. Value halved from the reverted 6pt to
+    /// 3pt inward — a full 6pt swing the other way risked overshooting past centre; 3pt is a gentle centring
+    /// nudge. `inwardSign` still mirrors, so left and right docks stay symmetric.
+    static let contentNudgeX: CGFloat = 3
     /// K21: both lobes also move DOWN ~15% of the tab's own height (`heightFactor · R` ≈ 96pt → ~14.4pt), on top
     /// of the existing up/down glyph/count split, so the whole content block sits lower in the tab.
     static let verticalDockNudge: CGFloat = 0.15 * heightFactor * R   // ≈14.4pt (15% of shapeHeight)
@@ -790,12 +794,14 @@ struct PeanutHandle: View {
         return edge == .leading ? -off : off
     }
 
-    /// Shared content X (glyph + count): 0.275·W in from the visible edge, then +2pt nudge TOWARD the visible
-    /// side. Expressed in the shape's local frame so `.position(x:)` lands it identically (mirrored) on both edges.
+    /// Shared content X (glyph + count): 0.275·W in from the visible edge, then a nudge TOWARD the INNER side
+    /// (screen centre) — K21 CORRECTION: device feedback showed the prior outward nudge jammed content against
+    /// the docked screen edge. Expressed in the shape's local frame so `.position(x:)` lands it identically
+    /// (mirrored) on both edges.
     private var contentX: CGFloat {
         let base = visibleEdgeX + inwardSign * (shapeWidth * Self.contentInsetFraction)
-        // Toward the visible side = opposite of inward.
-        return base - inwardSign * Self.contentNudgeX
+        // Toward the inner/centre side = same direction as inward.
+        return base + inwardSign * Self.contentNudgeX
     }
     /// Glyph Y = 0.3125·H (top third) − 2pt up.
     private var glyphY: CGFloat { shapeHeight * 0.3125 + Self.glyphNudgeY }
