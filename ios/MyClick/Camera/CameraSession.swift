@@ -315,6 +315,23 @@ final class CameraSession: NSObject {
             object: nil)
         refreshInterfaceOrientation()
 
+        // RUNTIME-ERROR OBSERVER (#553). After startRunning() the session can still emit a runtime error for
+        // a live hardware fault — another app (a call, FaceTime, Control Center) seizing the camera, a hardware
+        // interrupt, or mediaserverd crashing. Without an observer that fault is INVISIBLE: the viewfinder
+        // freezes on its last frame, no delegate fires, and the only escape is a force-quit. The item-55 REVERT
+        // (see the top-of-file note) removed the OLD observer because the SELF-HEAL loop inside it (re-pinning a
+        // rejected 48MP format) wedged mediaserverd — the observer itself was never the problem. This one is
+        // MINIMAL: it only SURFACES the error (log + delegate). No self-heal, no format re-pin, no session
+        // restart — so it cannot reintroduce the wedge. Registered alongside the orientation observer (both
+        // re-registered on every configure() and removed in stop()); scoped to `session` so only this session's
+        // faults fire it. Harmless when the session never runs (SimRig / XCTest host): no runtime error is ever
+        // posted for a session that isn't started.
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(sessionRuntimeError(_:)),
+            name: .AVCaptureSessionRuntimeError,
+            object: session)
+
         // Inputs/outputs survive a stop() (only stopRunning() is called), so configuring them again on a
         // re-appear (e.g. returning from Settings) double-adds the input: canAddInput becomes false, the
         // failure path nils videoInput, and the live input is orphaned -> the flip then jams. Set up the
@@ -357,6 +374,20 @@ final class CameraSession: NSObject {
         // Seed the polite (muted) audio session so other audio keeps playing the moment the camera
         // appears. microphoneEnabled is false by default, so this lands on the ambient/mixing branch.
         applyAudioSession()
+    }
+
+    /// A LIVE-session runtime fault (#553): AVFoundation posted `AVCaptureSessionRuntimeError` for a hardware
+    /// interruption after the session was running — the camera was seized, mediaserverd crashed, etc. SURFACE it
+    /// loudly, do NOT try to self-heal (the item-55 revert removed the self-heal that wedged the camera; this
+    /// observer deliberately does no format re-pin, no session restart). Log the error, then notify the delegate
+    /// via the existing `.noInput` fail path — the viewfinder already renders a loud "camera isn't available"
+    /// state for `.noInput` (ViewfinderModel), so the user sees an honest error instead of a frozen last frame.
+    /// AVFoundation posts this on an internal queue; the delegate contract is "background queue", so no hop is
+    /// needed here (the delegate already hops to main for its @Published writes).
+    @objc private func sessionRuntimeError(_ note: Notification) {
+        let error = note.userInfo?[AVCaptureSessionErrorKey] as? Error
+        log.error("AVCaptureSession runtime error: \(error?.localizedDescription ?? "unknown", privacy: .public)")
+        delegate?.cameraSession(self, didFailInputWith: .noInput)
     }
 
     // MARK: - Audio session (the mute default that lets other audio keep playing)
@@ -798,6 +829,9 @@ final class CameraSession: NSObject {
         queue.async { if self.session.isRunning { self.session.stopRunning() } }
         flushPendingCaptures()
         NotificationCenter.default.removeObserver(self, name: UIDevice.orientationDidChangeNotification, object: nil)
+        // Remove the runtime-error observer (#553) symmetrically with configure()'s registration, so a
+        // re-appear (a second configure()) re-registers exactly one observer rather than stacking duplicates.
+        NotificationCenter.default.removeObserver(self, name: .AVCaptureSessionRuntimeError, object: session)
         UIDevice.current.endGeneratingDeviceOrientationNotifications()
     }
 

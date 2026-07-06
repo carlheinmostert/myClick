@@ -414,6 +414,21 @@ final class EnrolmentModel: NSObject, ObservableObject {
 
     // MARK: - Canonical state (guarded by `lock`)
 
+    /// The mutual-exclusion lock guarding the canonical capture state below, which is touched from BOTH the
+    /// camera background queue (frame callbacks) and the UI/main thread.
+    ///
+    /// #236 — manual `lock()`/`unlock()` is error-prone: a future `guard`/early-`return` inside a critical
+    /// section that forgets to unlock first leaves the lock held (a hard-to-reproduce deadlock), and the
+    /// compiler gives no warning. Where a critical section is a SINGLE self-contained scope (a read accessor,
+    /// a simple setter), it is expressed via `NSLock.withLock { ... }` (Foundation, iOS 16+), which releases
+    /// on EVERY exit path — including an early return or a throw — through its own `defer`, so that class of
+    /// bug is structurally impossible at those sites. The COMPLEX sections that deliberately unlock partway
+    /// through to compute-then-`DispatchQueue.main.async` OUTSIDE the lock (e.g. `trackSubject`,
+    /// `scopeRecapture`, `commitWindow`) keep explicit `lock()`/`unlock()`: wrapping them would change the
+    /// lock-hold window (holding across a main-dispatch), so they are left exactly as proven. (A full
+    /// actor-isolation migration — the finding's larger option — is deferred: `EnrolmentModel` is an
+    /// `ObservableObject` + synchronous `CameraSessionDelegate` touched by SwiftUI, so actor conversion would
+    /// ripple `async` across many call sites outside this file. Tracked separately as #428.)
     private let lock = NSLock()
     /// The committed captures, one per filled slot (pose, embedding, score, raw yaw, raw pitch). The
     /// embedding is already extracted at capture time via the matcher crop, so confirm needs no camera.
@@ -866,15 +881,13 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// The wider review snapshot for a slot (context image + matcher-rect + score) for the dashed-crop
     /// review overlay. nil for an unfilled slot. The image is read-only and never copied to disk.
     func review(for pose: EnrolmentPose) -> SlotReview? {
-        lock.lock(); let r = reviews[pose]; lock.unlock()
-        return r
+        lock.withLock { reviews[pose] }   // #236: single-scope read, released on every exit path
     }
 
     /// The stored headline score (0...1) of a slot's committed capture, for the review badge. nil if the
     /// slot isn't filled.
     func captureScore(for pose: EnrolmentPose) -> Double? {
-        lock.lock(); let s = captures[pose]?.score; lock.unlock()
-        return s
+        lock.withLock { captures[pose]?.score }   // #236
     }
 
     /// A BANKED pass's review snapshot for one slot (the review set selector, feedback item 4): the wider
@@ -882,8 +895,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// the base set). nil when that set/slot has no banked snapshot. Same privacy posture as `review(for:)`:
     /// in-memory only, never written, zeroed on every teardown path.
     func bankedReview(for pose: EnrolmentPose, variant: String?) -> SlotReview? {
-        lock.lock(); let r = completedReviews[variant]?[pose]; lock.unlock()
-        return r
+        lock.withLock { completedReviews[variant]?[pose] }   // #236
     }
 
     /// The sets recorded THIS SESSION, for the review screen's set selector (feedback item 4): the base
@@ -899,8 +911,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// DEV-ONLY: the transient seed-vs-best stat (`WindowStat`) for a slot's committed best-of-window, for the
     /// developer review readout. nil for an unfilled slot. Display-only — never persisted; carries no pixels.
     func windowStat(for pose: EnrolmentPose) -> WindowStat? {
-        lock.lock(); let s = windowStats[pose]; lock.unlock()
-        return s
+        lock.withLock { windowStats[pose] }   // #236
     }
 
     /// Push the live capture threshold the harvest loop should use from now on. Called from the enrolment
@@ -908,7 +919,7 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// which reads `liveCaptureThreshold` under the lock each frame — picks up a drag immediately, with no
     /// re-arm. Lock-guarded to cross the UI -> camera-queue boundary safely.
     func setCaptureThreshold(_ value: Double) {
-        lock.lock(); liveCaptureThreshold = value; lock.unlock()
+        lock.withLock { liveCaptureThreshold = value }   // #236
     }
 
     /// Zero EVERY in-memory captured frame, crop, and snapshot. The single chokepoint the privacy
@@ -2086,16 +2097,14 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// terminal "sweep exhausted" signal the harvest loop turns into review (carrying any skipped gaps).
     /// Lock-guarded (reads the cursor + skip set); safe to call without holding the lock.
     func activeTarget(filled: Set<EnrolmentPose>) -> EnrolmentPose? {
-        lock.lock(); defer { lock.unlock() }
-        return activeTargetLocked(filled: filled)
+        lock.withLock { activeTargetLocked(filled: filled) }   // #236
     }
 
     /// Whether the sweep is currently in the RE-CENTRE beat (a pose just banked; we are waiting for the
     /// subject to look straight again before announcing the next pose). Read-only; used by the UI/tests to
     /// know the next pose is being withheld behind the re-centre. Lock-guarded.
     var isAwaitingRecentre: Bool {
-        lock.lock(); defer { lock.unlock() }
-        return awaitingRecentre
+        lock.withLock { awaitingRecentre }   // #236
     }
 
     /// The active-target scan, with `lock` ALREADY held (the cursor-advance and skip paths call this inside
@@ -2232,14 +2241,15 @@ final class EnrolmentModel: NSObject, ObservableObject {
     /// streak AND the no-progress counter, and clear any standing nudge. We only nudge while a real face
     /// is present but pointed the wrong way — not into an empty room.
     private func resetStreak() {
-        lock.lock(); qualityStreak = 0; framesSinceProgress = 0; lock.unlock()
+        lock.withLock { qualityStreak = 0; framesSinceProgress = 0 }   // #236: streak reset only, under the lock
+        // The @Published nudge clear stays OUTSIDE the lock (main-dispatch), exactly as before.
         DispatchQueue.main.async { if self.nudge != nil { self.nudge = nil } }
     }
 
     /// A usable face is present but in the wrong bucket: reset the quality streak but keep counting toward
     /// a nudge (handled by `advanceNoMatchAndMaybeNudge`). "No progress", not "no face".
     private func resetStreakKeepingNudgeCounter() {
-        lock.lock(); qualityStreak = 0; lock.unlock()
+        lock.withLock { qualityStreak = 0 }   // #236
     }
 
     /// Mirror the developer live-score readout to main, skipping a hop when the value is unchanged so the

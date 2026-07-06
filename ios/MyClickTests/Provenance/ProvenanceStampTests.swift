@@ -10,7 +10,7 @@ final class ProvenanceStampTests: XCTestCase {
         let ts = Date(timeIntervalSince1970: 1_750_000_000)   // a fixed ISO-8601-able instant
         let stamp = ProvenanceStamp(mode: .capture, clickIDs: [id1, id2],
                                     kept: 3, obscured: 2, timestamp: ts, appVersion: "734 · staging")
-        let token = stamp.encode()
+        let token = try stamp.encode()
         let decoded = try XCTUnwrap(ProvenanceStamp(token: token))
         XCTAssertEqual(decoded.schemaVersion, stamp.schemaVersion)
         XCTAssertEqual(decoded.mode, .capture)
@@ -25,8 +25,8 @@ final class ProvenanceStampTests: XCTestCase {
         let stamp = ProvenanceStamp(mode: .import, clickIDs: [],
                                     kept: 0, obscured: 5, timestamp: Date(timeIntervalSince1970: 1),
                                     appVersion: "1 · staging")
-        let decoded = try XCTUnwrap(ProvenanceStamp(token: stamp.encode()))
-        XCTAssertEqual(decoded.mode, .import)
+        let decoded = try XCTUnwrap(ProvenanceStamp(token: try stamp.encode()))
+        XCTAssertEqual(decoded.mode, .import)   // encode() throws on serialization failure (#550); this test throws
         XCTAssertTrue(decoded.clickIDs.isEmpty)
         XCTAssertEqual(decoded.obscured, 5)
     }
@@ -35,7 +35,7 @@ final class ProvenanceStampTests: XCTestCase {
         // The reader keys on `v`; a higher v with extra trailing fields must still surface what it knows.
         let stamp = ProvenanceStamp(mode: .capture, clickIDs: [id1], kept: 1, obscured: 0,
                                     timestamp: Date(timeIntervalSince1970: 2), appVersion: "x")
-        var json = try JSONSerialization.jsonObject(with: Data(stamp.encode().utf8)) as! [String: Any]
+        var json = try JSONSerialization.jsonObject(with: Data(try stamp.encode().utf8)) as! [String: Any]
         json["v"] = 999            // a future schema
         json["sig"] = "deadbeef"   // a future field the current build does not know
         let future = String(decoding: try JSONSerialization.data(withJSONObject: json), as: UTF8.self)
