@@ -782,14 +782,14 @@
             {
               "id": "K22",
               "text": "Light Table stream buttons: idle/not-live text should be greyer for bigger contrast vs the live state.",
-              "status": "Pending",
-              "notes": "R2 fix: idle label colours -> StreamingTheme inkFaint (#74787e), live unchanged (PublishBandRack.swift). commit c9bff40b. Build green. Device-verify. On device build 1396 for re-test."
+              "status": "Pass",
+              "notes": "R2 fix: idle label colours -> StreamingTheme inkFaint (#74787e), live unchanged (PublishBandRack.swift). commit c9bff40b. Build green. Device-verify. On device build 1396 for re-test. — DEVICE-VERIFIED PASS on build 1396 (2026-07-06)."
             },
             {
               "id": "K23",
               "text": "Light Table publish-to-My-Photos animation: cut the artificial timing by 50%.",
-              "status": "Pending",
-              "notes": "R2 fix: halved the three My-Photos staged durations (prep 1.0->0.5, sim 3.0->1.5, ack 1.0->0.5) in LightTablePublishModel.swift; shared teleport/departure untouched. commit 14121cb2. Build green. Device-verify. On device build 1396 for re-test."
+              "status": "Pass",
+              "notes": "R2 fix: halved the three My-Photos staged durations (prep 1.0->0.5, sim 3.0->1.5, ack 1.0->0.5) in LightTablePublishModel.swift; shared teleport/departure untouched. commit 14121cb2. Build green. Device-verify. On device build 1396 for re-test. — DEVICE-VERIFIED PASS on build 1396 (2026-07-06)."
             },
             {
               "id": "K24",
@@ -800,14 +800,14 @@
             {
               "id": "K25",
               "text": "myClick card: admin + photographer rights icons are ~half the size of the other icons in the row; make them match.",
-              "status": "Pending",
-              "notes": "R2 fix: the admin/photographer glyphs had a hard-coded .font(.system(size:10)); removed it so they inherit the row's .caption like the siblings (MyClicksHubView.swift scopeCaption). commit f5935f08. Build green. Device-verify. On device build 1396 for re-test."
+              "status": "Pass",
+              "notes": "R2 fix: the admin/photographer glyphs had a hard-coded .font(.system(size:10)); removed it so they inherit the row's .caption like the siblings (MyClicksHubView.swift scopeCaption). commit f5935f08. Build green. Device-verify. On device build 1396 for re-test. — DEVICE-VERIFIED PASS on build 1396 (2026-07-06)."
             },
             {
               "id": "K26",
               "text": "Settings UI: lots of white text on a clear/frosted background — make legible.",
-              "status": "Pending",
-              "notes": "R2 fix: SettingsView section headers/footers -> onFrostedBackdrop grey (row content already on solid panels). commit 53f99b91. Build green. On device build 1396."
+              "status": "Pass",
+              "notes": "R2 fix: SettingsView section headers/footers -> onFrostedBackdrop grey (row content already on solid panels). commit 53f99b91. Build green. On device build 1396. — DEVICE-VERIFIED PASS on build 1396 (2026-07-06)."
             },
             {
               "id": "K27",
@@ -818,8 +818,8 @@
             {
               "id": "K28",
               "text": "Light Table: arming/activating a Click must be sticky across surfaces AND app kill/reopen.",
-              "status": "Pending",
-              "notes": "R2 fix: armed set now a durable armedIntent (UserDefaults, ids only) restored on launch; armedClicks computed as intent-intersect-valid-destinations; offline gate no longer prunes the intent. commit 399e17d0. Build green. On device build 1396 — verify arm+force-quit+relaunch persistence."
+              "status": "Pass",
+              "notes": "R2 fix: armed set now a durable armedIntent (UserDefaults, ids only) restored on launch; armedClicks computed as intent-intersect-valid-destinations; offline gate no longer prunes the intent. commit 399e17d0. Build green. On device build 1396 — verify arm+force-quit+relaunch persistence. — DEVICE-VERIFIED PASS on build 1396 (2026-07-06)."
             }
           ],
           "onDeviceBuild": "Not merged"
