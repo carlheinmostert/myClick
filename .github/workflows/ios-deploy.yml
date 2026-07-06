@@ -1,0 +1,75 @@
+name: iOS Deploy (TestFlight)
+
+# Ships signed builds to TestFlight. Two triggers:
+#   - workflow_dispatch: a MANUAL "ship it" button. Run it from the `staging`
+#     branch (Actions -> iOS Deploy -> Run workflow -> Branch: staging) to push the
+#     DEV flavour to the myClick-dev TestFlight app for the test team.
+#   - push to main: AUTOMATIC. A promotion to main ships the PROD flavour to the
+#     production TestFlight app.
+# Public App Store submission is intentionally NOT here -- it stays a deliberate
+# manual step (the privacy sign-off) until a live App Store listing exists.
+#
+# Runs on the self-hosted mac-mini runner and reuses the existing Fastlane lanes
+# (beta_dev for dev, beta for prod). Credentials come from the runner's
+# ~/.config/myclick/asc.env (the same file the manual lanes use); the runner's
+# keychain must hold the team Apple Distribution identity. If either is missing the
+# job fails LOUDLY (no silent skip) -- that is the one-time signing setup for the mini.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['ios/**']
+
+concurrency:
+  # Never cancel an in-flight upload; let it finish.
+  group: ios-deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to TestFlight
+    runs-on: [self-hosted, macOS]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Check out the branch by name (not a detached SHA) so the prod `beta`
+          # lane's ensure_git_branch("main") guard is satisfied on a push to main;
+          # full history so the build number (git commit count) is correct.
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+
+      - name: Ensure XcodeGen
+        run: command -v xcodegen >/dev/null || brew install xcodegen
+
+      - name: Load App Store Connect credentials
+        run: |
+          set -euo pipefail
+          creds="$HOME/.config/myclick/asc.env"
+          if [ ! -f "$creds" ]; then
+            echo "::error::$creds not found on this runner. Place the App Store Connect key (asc.env + .p8) on the runner and import the team Apple Distribution certificate into its keychain before deploying." >&2
+            exit 1
+          fi
+          set -a; . "$creds"; set +a
+          {
+            echo "ASC_KEY_ID=$ASC_KEY_ID"
+            echo "ASC_ISSUER_ID=$ASC_ISSUER_ID"
+            echo "ASC_KEY_PATH=$ASC_KEY_PATH"
+          } >> "$GITHUB_ENV"
+
+      - name: Select lane (dev for manual/staging, prod for main)
+        id: lane
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            echo "lane=beta" >> "$GITHUB_OUTPUT"
+            echo "Selected prod lane (beta) -> production TestFlight."
+          else
+            echo "lane=beta_dev" >> "$GITHUB_OUTPUT"
+            echo "Selected dev lane (beta_dev) -> myClick-dev TestFlight."
+          fi
+
+      - name: fastlane ${{ steps.lane.outputs.lane }}
+        working-directory: ios
+        run: fastlane ${{ steps.lane.outputs.lane }}
