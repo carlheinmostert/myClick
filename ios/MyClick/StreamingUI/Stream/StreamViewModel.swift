@@ -341,23 +341,34 @@ final class StreamViewModel: ObservableObject {
     /// which only the gated `download(_:)` path needs.
     private static let displayMaxPixel: CGFloat = 1024
 
+    /// The shared decode-time downsample (#530): the ONE place the ImageIO pixel-math lives — build a
+    /// `CGImage` thumbnail from JPEG bytes capped at `maxPixel` on its longest side via
+    /// `createThumbnailFromImageAlways`, so the full-res image is never fully decoded into memory.
+    /// Synchronous and `nonisolated` — both callers already run it inside their own `Task.detached` (each
+    /// with its own priority), so the extraction keeps that threading while ending the duplicated
+    /// `CGImageSource` setup + thumbnail-options that `downsampledImage` and `downsampledJPEG` used to carry
+    /// independently (and would have drifted). Returns `nil` on any ImageIO failure; each caller applies its
+    /// own fallback.
+    nonisolated private static func downsampledCGImage(jpeg: Data, maxPixel: CGFloat) -> CGImage? {
+        let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let src = CGImageSourceCreateWithData(jpeg as CFData, srcOpts as CFDictionary) else {
+            return nil
+        }
+        let thumbOpts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int(maxPixel)
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary)
+    }
+
     /// Decode-time downsample (Task B): build a thumbnail UIImage from JPEG bytes capped at `maxPixel` on its
-    /// longest side, using ImageIO's `createThumbnailFromImageAlways` so the full-res image is never fully
-    /// decoded into memory. Runs in a detached task off the main actor (decode is the CPU cost). Returns the
+    /// longest side. Runs in a detached task off the main actor (decode is the CPU cost). Returns the
     /// original-data decode as a fallback if thumbnailing fails (never a blank when bytes are valid).
     nonisolated private static func downsampledImage(jpeg: Data, maxPixel: CGFloat) async -> UIImage? {
         await Task.detached(priority: .userInitiated) { () -> UIImage? in
-            let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
-            guard let src = CGImageSourceCreateWithData(jpeg as CFData, srcOpts as CFDictionary) else {
-                return UIImage(data: jpeg)
-            }
-            let thumbOpts: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceThumbnailMaxPixelSize: Int(maxPixel)
-            ]
-            guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) else {
+            guard let cg = downsampledCGImage(jpeg: jpeg, maxPixel: maxPixel) else {
                 return UIImage(data: jpeg)
             }
             return UIImage(cgImage: cg)
@@ -372,17 +383,7 @@ final class StreamViewModel: ObservableObject {
     /// keyed by content, so a tiny test image already under the cap round-trips to the same pixels.
     nonisolated static func downsampledJPEG(jpeg: Data, maxPixel: CGFloat) async -> Data? {
         await Task.detached(priority: .utility) { () -> Data? in
-            let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
-            guard let src = CGImageSourceCreateWithData(jpeg as CFData, srcOpts as CFDictionary) else {
-                return nil
-            }
-            let thumbOpts: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceThumbnailMaxPixelSize: Int(maxPixel)
-            ]
-            guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) else {
+            guard let cg = downsampledCGImage(jpeg: jpeg, maxPixel: maxPixel) else {
                 return nil
             }
             return try? ImageCodec.encodeJPEG(cg, quality: 0.9)
