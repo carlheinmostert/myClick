@@ -226,6 +226,7 @@ struct RosterListView: View {
                     }
                 } label: {
                     Label("Enroll a Person", systemImage: "person.crop.circle.badge.plus")
+                        .foregroundStyle(.white)
                 }
             }
             .cardSurface()
@@ -236,25 +237,25 @@ struct RosterListView: View {
 
             // The note persists as a calm standing footer regardless of acknowledgment state. The one-liner
             // is always visible; "Why only family?" expands it inline to the full wording (option C). No
-            // colour-coding, no warning styling — plain secondary text in the founder voice (house rule).
+            // colour-coding, no warning styling — plain grey explainer text in the founder voice (house rule).
+            // This row clears its card panel (`.listRowBackground(Color.clear)`) so it sits directly on the
+            // translucent frosted backdrop — `.onFrostedBackdrop(.body)` is the app's standard legibility
+            // treatment there (K5); plain `.secondary` reads too light on that backdrop (see Theme.swift).
             Section {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(ResponsibilityNote.footerLine)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .onFrostedBackdrop(.body)
                     if footerExpanded {
                         Text(ResponsibilityNote.fullText)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .onFrostedBackdrop(.body)
                     }
                     Button {
                         withAnimation { footerExpanded.toggle() }
                     } label: {
                         Text(footerExpanded ? "Show less" : "Why only family?")
-                            .font(.footnote)
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                    .onFrostedBackdrop(.body)
                 }
                 .padding(.vertical, 2)
                 .listRowBackground(Color.clear)
@@ -504,10 +505,14 @@ struct RosterListView: View {
     }
 
     /// Item 4: the per-person Click-exposure pills. For each REAL Click this person is opted into, a
-    /// pill (in / pending) with an admin marker on the Clicks I administer. When they're in no real
-    /// Click, a calm "Only in My Family" note — they're recognised at home and nowhere shared. No pill
-    /// for the family Click (the exposure read excludes it). The empty note shows only once the read has
-    /// resolved, so it doesn't flash before the first load.
+    /// pill (in / pending). When they're in no real Click, a calm "Only in My Family" note — they're
+    /// recognised at home and nowhere shared. No pill for the family Click (the exposure read excludes
+    /// it). The empty note shows only once the read has resolved, so it doesn't flash before the first
+    /// load.
+    ///
+    /// K7: `showsAdmin` is deliberately omitted here — My Family's pills show Click membership only, never
+    /// an admin marker (the ExposurePill component itself is unchanged and still renders the admin badge
+    /// on the Clicks-hub row-side usage, where it remains meaningful).
     @ViewBuilder private func clickExposurePills(forPerson personID: UUID) -> some View {
         let clicks = exposure.clicks(forPerson: personID)
         if clicks.isEmpty {
@@ -521,8 +526,7 @@ struct RosterListView: View {
                     // (decrypt under the held group key, else the non-PII placeholder — never a leaked
                     // real name for a Click the caller isn't a member of).
                     ExposurePill(label: exposure.clickDisplayName(forClickID: row.clickID),
-                                 status: row.optinState == .approved ? .in : .pending,
-                                 showsAdmin: row.iAdmin)
+                                 status: row.optinState == .approved ? .in : .pending)
                 }
             }
         }
@@ -703,39 +707,7 @@ struct PersonDetailView: View {
 
     var body: some View {
         List {
-            Section("Name") {
-                // Inline rename per the house rule: tap the dashed-underlined name to edit in place,
-                // no Save button, auto-persists. The name is committed when editing ends (or on each
-                // change once it is valid), via the existing RosterStore.rename(_:to:).
-                VStack(alignment: .leading, spacing: 4) {
-                    // `.fixedSize()` renders the field at its intrinsic TEXT width (left-aligned, starting
-                    // at the row's leading edge); `.measuresInlineNameWidth()` publishes it so the dash
-                    // below HUGS the name (item 3) instead of a fixed 180pt that overshot a short name.
-                    TextField("Name", text: $editedName)
-                        .font(.title3)
-                        .fixedSize()
-                        .focused($nameFocused)
-                        .submitLabel(.done)
-                        .onSubmit { commitName() }
-                        .measuresInlineNameWidth()
-                    DashedUnderline().frame(width: nameUnderlineWidth)
-                    if nameClashes {
-                        Text("Another person already uses that name")
-                            .font(.caption).foregroundStyle(.red)
-                    }
-                }
-                .contentShape(Rectangle())
-                .onTapGesture { nameFocused = true }
-                // Track the rendered name width so the dash hugs it; floor it so the dash never vanishes.
-                .onPreferenceChange(InlineNameWidthKey.self) { nameUnderlineWidth = max($0, 24) }
-            }
-            // Commit when focus leaves the field (no explicit Save step).
-            .onChange(of: nameFocused) { _, focused in
-                if !focused { commitName() }
-            }
-            .cardSurface()
-
-            Section("Face") {
+            Section {
                 // The honest post-ADR-0007 claim, in the founder voice: the math signature plus exactly
                 // one small encrypted picture per look, device-local, lifecycle-locked to its capture.
                 // Since the b2 wave the picture is the masked context crop, so the wording covers both
@@ -763,6 +735,12 @@ struct PersonDetailView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 #endif
+            } header: {
+                // K9: an explicit header closure (not the plain Section("Face") string init) so the
+                // header can carry the app's standard onFrostedBackdrop(.header) legibility treatment —
+                // the same one this screen already uses for "Enrolled people" above (RosterListView).
+                Text("Face")
+                    .onFrostedBackdrop(.header)
             }
             .cardSurface()
 
@@ -775,7 +753,7 @@ struct PersonDetailView: View {
             // re-flowing — an uncaptured or irrelevant look renders greyed in its own slot. ONE TAP on a
             // captured tile re-takes just that look; a contested cell keeps the §4.7 stacked peek inside the
             // grid and taps through to the two-up. Shape/fill carry state, never colour (house rule).
-            Section(Self.setTitle(for: selectedSet)) {
+            Section {
                 cardChipRow
                     .padding(.vertical, 4)
 
@@ -800,6 +778,7 @@ struct PersonDetailView: View {
                 } label: {
                     Label(Self.recaptureLabel(for: selectedSet),
                           systemImage: "arrow.triangle.2.circlepath.camera")
+                        .foregroundStyle(.white)
                 }
                 .accessibilityIdentifier("recapture-set")
 
@@ -815,6 +794,11 @@ struct PersonDetailView: View {
                     }
                     .accessibilityIdentifier("remove-this-look")
                 }
+            } header: {
+                // K9: explicit header closure (matching the "Face" section above) so this legible-header
+                // treatment covers the set title too — e.g. "Bare Looks".
+                Text(Self.setTitle(for: selectedSet))
+                    .onFrostedBackdrop(.header)
             }
             .cardSurface()
 
@@ -838,8 +822,33 @@ struct PersonDetailView: View {
             .cardSurface()
         }
         .translucentCardList()
-        .navigationTitle(person.name)
         .navigationBarTitleDisplayMode(.inline)
+        // K8 — INLINE-EDIT THE PERSON NAME IN THE APP-BAR TITLE (mirrors ClickDetailView / PremisesEditorView:
+        // the app's one standard inline-edit affordance — a dashed underline, no Save button, auto-commits
+        // when focus leaves, house rule). This replaces the old body "Name" Section entirely.
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 2) {
+                    TextField("Name", text: $editedName)
+                        .font(.headline)
+                        .multilineTextAlignment(.center)
+                        .fixedSize()
+                        .focused($nameFocused)
+                        .submitLabel(.done)
+                        .onSubmit { commitName() }
+                        .measuresInlineNameWidth()
+                    DashedUnderline().frame(width: nameUnderlineWidth)
+                    if nameClashes {
+                        Text("Another person already uses that name")
+                            .font(.caption2).foregroundStyle(.red)
+                    }
+                }
+                .onPreferenceChange(InlineNameWidthKey.self) { nameUnderlineWidth = max($0, 24) }
+                .onChange(of: nameFocused) { _, focused in
+                    if !focused { commitName() }
+                }
+            }
+        }
         // Decrypt the sidecar crops for display ONLY while the owner is on this screen: load on appear,
         // RELEASE on disappear (the decoded buffers go with the dictionary; nothing is cached beyond the
         // visit). Decrypt-use (a) of PROTOCOL §4.8's two named uses.
