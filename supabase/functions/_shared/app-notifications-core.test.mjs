@@ -11,6 +11,8 @@ import {
   buildStreamLiveActivityApnsRequest,
   buildStreamLiveActivityUpdatePayload,
   buildStreamPokePayload,
+  buildSilentStreamPokePayload,
+  buildSilentStreamApnsRequest,
   classifyApnsFailure,
   isRequestOutcomeKind,
   LIVE_ACTIVITY_BURST_THRESHOLD,
@@ -167,6 +169,28 @@ test("buildStreamApnsRequest constructs mutable-content alert requests", () => {
   const body = JSON.parse(request.init.body);
   assert.equal(body.aps["mutable-content"], 1);
   assert.equal(body.signed_url, streamDelivery.signed_url);
+});
+
+test("buildSilentStreamPokePayload carries content-available only, no alert or sound", () => {
+  const payload = buildSilentStreamPokePayload(streamDelivery);
+
+  assert.equal(payload.aps["content-available"], 1);
+  assert.equal(payload.aps.alert, undefined);
+  assert.equal(payload.aps.sound, undefined);
+  assert.equal(payload.aps["mutable-content"], undefined);
+  assert.equal(payload.blob_id, streamDelivery.blob_id);
+  assert.equal(payload.click_id, streamDelivery.click_id);
+  assert.equal(payload.signed_url, streamDelivery.signed_url);
+  assert.equal(payload.count, 3);
+});
+
+test("buildSilentStreamApnsRequest constructs a background push request", () => {
+  const request = buildSilentStreamApnsRequest(streamDelivery, "provider.jwt");
+
+  assert.equal(request.init.headers["apns-push-type"], "background");
+  assert.equal(request.init.headers["apns-priority"], "5");
+  assert.equal(request.init.headers["apns-topic"], streamDelivery.bundle_id);
+  assert.match(request.url, /\/3\/device\/001122aabbcc$/);
 });
 
 test("buildStreamLiveActivityUpdatePayload keeps Live Activity content opaque", () => {
