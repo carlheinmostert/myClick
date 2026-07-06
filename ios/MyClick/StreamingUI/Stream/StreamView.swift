@@ -689,13 +689,14 @@ struct StreamView: View {
                     .transition(.opacity)
             }
 
-            // K37b — COLD-START LOADING INDICATOR. `isColdStartLoading` is true only for the K37 retry window
-            // (session/Click-world not ready yet, zero entries). Shown ONLY while there is nothing to show yet
-            // (`model.visible.isEmpty`) — the instant real entries land the grid/feed takes over and this
-            // overlay disappears, even if the flag hasn't ticked false on the very same runloop turn. Distinct
-            // from the entitlement-gate / heart-empty / genuinely-empty states below, which are all "ready,
-            // nothing to show" — this is "not ready yet", so it must never show alongside those.
-            if model.isColdStartLoading && model.visible.isEmpty {
+            // K37b (device retest fix) — COLD-START LOADING INDICATOR, now covering the WHOLE "grid would
+            // otherwise be BLACK" window. The first version only covered the click-retry window (`visible`
+            // empty), so it hid the instant entries loaded — right before the initial DECRYPT window, where
+            // every tile is still a dark placeholder and the grid reads black. `showsInitialLoading` stays true
+            // through that decrypt gap and only drops once the FIRST photo has actually rendered (or the path
+            // is genuinely-empty / mock). Distinct from the entitlement-gate / heart-empty / normal empty
+            // states below (all "ready, nothing to show") — this is "not painted yet".
+            if model.showsInitialLoading {
                 coldStartLoadingOverlay
             }
         }
@@ -703,8 +704,8 @@ struct StreamView: View {
 
     /// The cold-start spinner: a centered `ProgressView` over the (otherwise black) Stream background, so a
     /// fresh launch reads as "loading" while the K37 retry loop waits for the session/Click-world to become
-    /// ready — never a bare black screen that then suddenly pops photos in. Monochrome, matching the rest of
-    /// the Stream's ink palette (no new colours).
+    /// ready AND while the first tiles decrypt — never a bare black screen that then suddenly pops photos in.
+    /// Monochrome, matching the rest of the Stream's ink palette (no new colours).
     private var coldStartLoadingOverlay: some View {
         VStack(spacing: 12) {
             ProgressView()
