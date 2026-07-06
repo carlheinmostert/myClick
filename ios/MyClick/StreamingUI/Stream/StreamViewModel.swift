@@ -173,6 +173,14 @@ final class StreamViewModel: ObservableObject {
     /// Whether a blob's display-decrypt has failed (drives the cell's FAILED state).
     func displayDecryptDidFail(_ id: BlobID) -> Bool { displayDecryptFailed.contains(id) }
 
+    /// K37b (device retest fix) — latch that the FIRST photo has decrypted-and-rendered, so the cold-start
+    /// initial-loading overlay hands off to the real grid the instant a tile has actual pixels (not merely when
+    /// entries loaded). Idempotent; a no-op once set.
+    private func markFirstPhotoRenderedIfNeeded() {
+        guard !hasRenderedFirstPhoto else { return }
+        hasRenderedFirstPhoto = true
+    }
+
     /// R2 — the retry affordance on a FAILED cell: clear the failure mark and re-attempt the display decrypt
     /// at user-initiated priority. Idempotent; a no-op if the blob already decrypted since.
     func retryDisplayDecrypt(_ id: BlobID) {
@@ -222,6 +230,7 @@ final class StreamViewModel: ObservableObject {
             if let cache, let jpeg = try? cache.read(id, now: Date(), liveVersion: liveVersion) {
                 if let img = await Self.downsampledImage(jpeg: jpeg, maxPixel: Self.displayMaxPixel) {
                     decryptedImages[id] = img
+                    markFirstPhotoRenderedIfNeeded()   // K37b — first real pixels ⇒ drop the cold-start overlay
                     // FIRST-decrypt aspect record (true-aspect crop-relax): persist this photo's real shape to
                     // the encrypted sidecar so the masonry (<=2 cols) paints it true-aspect on first paint. A
                     // cache hit means the record already exists, so this is the cheap re-seal that backfills the
@@ -289,6 +298,7 @@ final class StreamViewModel: ObservableObject {
                 return
             }
             decryptedImages[id] = result.display
+            markFirstPhotoRenderedIfNeeded()   // K37b — first real pixels ⇒ drop the cold-start overlay
             // (3) POPULATE the on-disk cache (SOFT — must-fix 2: display is non-load-bearing). Keyed with
             // the relay's per-blob version (must-fix 4) so a later re-blur supersede's version bump
             // invalidates this copy.
@@ -898,14 +908,37 @@ final class StreamViewModel: ObservableObject {
     /// the persistence half of Task A's "leaving + returning reuses the same model".
     private var loadedOnce = false
 
-    /// K37b — COLD-START LOADING STATE. True for the window `load()`'s K37 retry loop is spinning with zero
-    /// entries — i.e. the account/Click-world isn't ready yet, so the Stream would otherwise render its
-    /// (black) background with nothing on it. The view reads this to show a centered spinner INSTEAD of a
-    /// blank surface, so a fresh cold-start launch reads as "loading" rather than "broken". Cleared the moment
-    /// entries actually land (success) OR the retry loop gives up (final attempt exhausted) — it must never
-    /// spin forever: a genuinely-empty account (zero Clicks/photos) settles to `false` with `visible` empty,
-    /// which the view distinguishes from this flag to show the normal empty state instead of a spinner.
+    /// K37b — COLD-START CLICK-LOADING STATE. True for the window `load()`'s K37 retry loop is spinning with
+    /// zero entries — i.e. the account/Click-world isn't ready yet. One half of the initial-loading signal (the
+    /// other is the through-decrypt window below). Cleared the moment entries land (success) OR the retry loop
+    /// gives up (final attempt exhausted) — it must never spin forever.
     @Published private(set) var isColdStartLoading = false
+
+    /// K37b (device retest fix) — has the FIRST photo actually decrypted-and-been-rendered yet? On the live
+    /// encrypted path a tile stays a dark placeholder until its bytes fetch + unlock, so entries loading is NOT
+    /// the same as photos being ON SCREEN: the grid reads BLACK for the whole initial decrypt window even
+    /// though `visible` is already non-empty. This flips true the first time ANY blob lands in
+    /// `decryptedImages`, and the initial-loading overlay stays up until then — so the fresh-launch experience
+    /// is "spinner → photos fill in", never "black grid → photos pop in". Set once, never reset (a later empty
+    /// decrypt cache doesn't re-arm the cold-start spinner; a re-mount reuses the already-decrypted feed).
+    @Published private(set) var hasRenderedFirstPhoto = false
+
+    /// K37b — THE unified initial-loading signal the Stream view binds to. True while the Stream would
+    /// otherwise show a black void on a fresh launch:
+    ///   (a) the cold-start click-retry loop is still spinning (session/Click-world not ready), OR
+    ///   (b) entries HAVE loaded on the encrypted path but no tile has decrypted yet (the initial black-decrypt
+    ///       window the device retest caught) — `visible` non-empty, `decryptedImages` still empty.
+    /// It is FALSE (so the normal grid / empty-state shows, never a forever-spinner) when:
+    ///   - a photo has rendered (`hasRenderedFirstPhoto`) — the grid has content, hand off to it; or
+    ///   - the path is not the encrypted live path (mock / synthetic scenes paint immediately, no decrypt gap); or
+    ///   - we are genuinely ready-but-empty: clicks resolved (`loadedOnce`, not cold-start) and `visible` empty
+    ///     ⇒ the entitlement-gate / heart-empty / normal empty state owns the surface, not a spinner.
+    var showsInitialLoading: Bool {
+        if isColdStartLoading { return true }
+        guard bytesEncrypted else { return false }            // mock / synthetic path paints instantly
+        guard !hasRenderedFirstPhoto else { return false }    // first photo is up — hand off to the grid
+        return !visible.isEmpty                                // entries loaded, nothing decrypted yet ⇒ black-decrypt window
+    }
 
     init(api: StreamRelayApiClient, readState: ReadStateStore,
          photoSaver: PhotoSaving = PhotoLibrarySaver(),
