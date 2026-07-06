@@ -86,7 +86,7 @@ platform :ios do
       export_method: "app-store",
       output_directory: File.join(IOS_DIR, "build"),
       output_name: "myClick.ipa",
-      clean: true,
+      clean: ENV["MYCLICK_CI"] != "1", # in CI we clear DerivedData externally; a `clean archive` in one xcodebuild invocation races SwiftPM C-module resolution (swift-crypto CCryptoBoringSSL)
       # Archive signs automatically per-target (so the Swift packages get no profile);
       # the explicit profile is applied only at export.
       xcargs: "-allowProvisioningUpdates " \
@@ -146,7 +146,7 @@ platform :ios do
       export_method: "app-store",
       output_directory: File.join(IOS_DIR, "build"),
       output_name: "myClick-dev.ipa",
-      clean: true,
+      clean: ENV["MYCLICK_CI"] != "1", # in CI we clear DerivedData externally; a `clean archive` in one xcodebuild invocation races SwiftPM C-module resolution (swift-crypto CCryptoBoringSSL)
       # Override the bundle id AND the URL scheme to the .dev values for both the archive
       # and the Info.plist `$(...)` substitution. Without the URL_SCHEME override the
       # Release config would bake `myclick` into the .dev app, re-introducing the very

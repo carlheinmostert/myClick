@@ -143,6 +143,13 @@ jobs:
             echo "ASC_KEY_PATH=$RUNNER_TEMP/asc/AuthKey.p8"
           } >> "$GITHUB_ENV"
 
+      - name: Clear stale DerivedData (fresh SwiftPM resolution)
+        if: steps.decide.outputs.run == 'true'
+        # A stale module cache / SourcePackages on the runner makes the archive fail to
+        # resolve swift-crypto's C modules ("unable to resolve module dependency:
+        # CCryptoBoringSSL"). Wipe MyClick's DerivedData so the archive resolves fresh.
+        run: rm -rf "$HOME/Library/Developer/Xcode/DerivedData/MyClick-"* 2>/dev/null || true
+
       - name: fastlane ${{ steps.decide.outputs.lane }}
         if: steps.decide.outputs.run == 'true'
         working-directory: ios
