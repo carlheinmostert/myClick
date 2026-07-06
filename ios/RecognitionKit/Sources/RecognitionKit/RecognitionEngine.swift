@@ -110,7 +110,7 @@ public struct RecognitionEngine {
                 tiledDetector: any TiledFaceDetecting = TiledFaceDetector(),
                 baseDetector: FaceDetector = FaceDetector(),
                 rotationAngles: [Double] = [30, -30, 90, -90],
-                mergeIoUThreshold: Double = 0.4,
+                mergeIoUThreshold: Double = RecognitionKitConstants.defaultIoUMergeThreshold,
                 secondaryDetectors: [FaceDetecting] = []) {
         self.pipeline = pipeline
         self.tiledDetector = tiledDetector
@@ -124,7 +124,19 @@ public struct RecognitionEngine {
 
     /// FAST single-pass path (live viewfinder equivalent). Runs the pipeline's own single-pass detect
     /// once on the upright image, then the shared crop -> embed -> match kernel per face. Returns EVERY
-    /// detected face (matches AND strangers). Returns nil if detection throws (fail-closed).
+    /// detected face (matches AND strangers).
+    ///
+    /// FAIL-CLOSED CONTRACT — the two return cases are NOT interchangeable:
+    ///   * `nil`  = detection FAILED (the detector threw). The caller MUST fail closed: treat the frame
+    ///              as undecidable and obscure everything. This is the privacy-critical signal.
+    ///   * `[]`   = detection SUCCEEDED and found no faces. The frame is clean.
+    ///
+    /// Do NOT collapse the two with `?? []` at the call site: that silently turns a detector crash into
+    /// "no faces here" and emits an unobscured frame, defeating the guarantee. Pattern-match / `guard
+    /// let ... else` and fail closed on nil instead. (Issue #611: a type-enforced result enum is the
+    /// stronger fix but changes the caller API surface — tracked as a follow-up spanning the caller
+    /// files; the current callers, `FrameProcessor.process` and the bench `EngineDriver`, both already
+    /// `guard let` and fail closed.)
     ///
     /// Detection here goes through `pipeline.detectFaces` (not the still path's tiled/base detectors):
     /// this is the verbatim relocation of `FrameProcessor`'s old single-pass detect, and in
@@ -223,7 +235,17 @@ public struct RecognitionEngine {
                     case tiledIndex:
                         // Tiled pass on the upright full-res frame.
                         do { slotBuf[tiledIndex] = try tiledDetector.detectFaces(in: upright) }
-                        catch { failBuf[tiledIndex] = true }
+                        catch {
+                            // Mark the still fail-closed (the flag below returns nil), but LOG the
+                            // swallowed error first: a tiled pass that starts failing consistently
+                            // (memory pressure, a CoreML/Vision fault, a bad tile size) otherwise
+                            // degrades recall invisibly — no counter, no trace — exactly on the
+                            // difficult many-faces scenes the tiled path exists for. `Logger` is
+                            // Sendable/thread-safe, so logging from inside the concurrentPerform
+                            // fan-out is safe (issue #528).
+                            Self.log.error("tiled detection pass threw \(String(describing: error), privacy: .public); still fail-closed (returning nil, recognition degraded)")
+                            failBuf[tiledIndex] = true
+                        }
                     case secondaryBase..<slotCount:
                         // Second detector / dual engine. Runs on the upright full-res frame; fail-soft
                         // (try?) so a bad model contributes nothing.
