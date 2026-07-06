@@ -18,6 +18,12 @@ final class ClicksHubSyncCoordinator: ObservableObject {
     /// True when there is no persisted hub bundle and live sync has not succeeded — show connect copy.
     @Published private(set) var needsConnectToLoad = false
 
+    /// Set when the most recent `sync()` failed, so the hub can surface a visible "refresh failed" message
+    /// instead of the old silent fallback (the log-only catch that left the spinner as the only signal).
+    /// Cleared on the next successful sync. NOT cleared merely by starting a new sync — it should keep
+    /// showing the last failure until either a fresh success clears it or a fresh failure replaces it.
+    @Published private(set) var lastSyncError: Error?
+
     private let api: ClicksReadApi & PremisesListing & ActionableCountsApi & KeyDistributionApi & ClicksHubRevisionApi
     private let storagePort: StoragePort
     private let snapshotStore: ClicksHubSnapshotStore
@@ -110,6 +116,7 @@ final class ClicksHubSyncCoordinator: ObservableObject {
             lastSyncedAt = bumped.fetchedAt
             isStale = false
             needsConnectToLoad = false
+            lastSyncError = nil
             return
         }
 
@@ -120,9 +127,14 @@ final class ClicksHubSyncCoordinator: ObservableObject {
             lastSyncedAt = snapshot.fetchedAt
             isStale = false
             needsConnectToLoad = false
+            lastSyncError = nil
         } catch {
             Self.log.error(
                 "clicks hub sync failed (keeping last snapshot): \(String(describing: error), privacy: .public)")
+            // Fail-loud: surface the failure to the UI, not just the log. This does NOT replace the
+            // fail-soft snapshot fallback below (we still show the last-known data) — it adds a visible
+            // "the refresh you just asked for didn't happen" signal the hub can render.
+            lastSyncError = error
             if let existing = snapshotStore.load(accountID: resolvedAccountID) {
                 nameCache.hydrate(from: existing)
                 lastSyncedAt = existing.fetchedAt
