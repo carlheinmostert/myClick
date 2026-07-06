@@ -603,45 +603,79 @@ private struct ClickDetailStreamingSection: View {
                 }
             }
         )
-        Section {
-            Toggle("Stream this Click", isOn: streamingBinding)
-                .disabled(!isAdmin)
 
-            if isAdmin {
-                Stepper(value: $streamTtlDays, in: 7...90, step: 1,
-                        onEditingChanged: { editing in
-                            if !editing { onSetTtlDays(streamTtlDays) }
-                        }) {
+        Group {
+            // BOX 1 — Retention (existing box, structurally unchanged: the stream toggle stays paired with
+            // retention here, since turning streaming off/on is the Click-wide posture retention governs).
+            Section {
+                Toggle("Stream this Click", isOn: streamingBinding)
+                    .disabled(!isAdmin)
+
+                if isAdmin {
+                    Stepper(value: $streamTtlDays, in: 7...90, step: 1,
+                            onEditingChanged: { editing in
+                                if !editing { onSetTtlDays(streamTtlDays) }
+                            }) {
+                        LabeledContent("Retention") {
+                            Text(Self.retentionLabel(days: streamTtlDays))
+                                .font(.subheadline.weight(.medium))
+                                .monospacedDigit()
+                        }
+                    }
+                } else {
                     LabeledContent("Retention") {
                         Text(Self.retentionLabel(days: streamTtlDays))
                             .font(.subheadline.weight(.medium))
                             .monospacedDigit()
                     }
                 }
-            } else {
-                LabeledContent("Retention") {
-                    Text(Self.retentionLabel(days: streamTtlDays))
-                        .font(.subheadline.weight(.medium))
-                        .monospacedDigit()
-                }
+            } header: {
+                Text("Streaming")
+                    .onFrostedBackdrop(.header)
+            } footer: {
+                Text(streamingFooter)
+                    .onFrostedBackdrop()
             }
+            .cardSurface()
 
             if isActiveMember, viewerAccountID != nil, let member = prefsModel.viewerMember {
-                personalStreamingPreferences(member)
-            } else if isActiveMember, viewerAccountID != nil, case .loading = prefsModel.state {
-                HStack(spacing: 8) {
-                    ProgressView()
-                    Text("Loading your settings…").font(.caption).foregroundStyle(.secondary)
+                // BOX 3 — Notifications, its own standalone grey box, a peer of Retention. Heading dropped
+                // from "Click notifications" to just "Notifications" per the restructure.
+                Section {
+                    notificationsRow(member)
+                } header: {
+                    Text("Notifications")
+                        .onFrostedBackdrop(.header)
                 }
+                .cardSurface()
+
+                // BOX 4 — Receive, its own standalone box. Heading uses the same big white heading font as
+                // other section headings, with the current value (Off / My family / Everything) shown to
+                // its right on the same line.
+                Section {
+                    receiveRow(member)
+                } header: {
+                    HStack {
+                        Text("Receive")
+                        Spacer()
+                        Text(Self.receiveValueLabel(member.receiveScope))
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.title3.weight(.semibold))
+                    .textCase(nil)
+                    .onFrostedBackdrop(.header)
+                }
+                .cardSurface()
+            } else if isActiveMember, viewerAccountID != nil, case .loading = prefsModel.state {
+                Section {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Loading your settings…").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .cardSurface()
             }
-        } header: {
-            Text("Streaming")
-                .onFrostedBackdrop(.header)
-        } footer: {
-            Text(streamingFooter)
-                .onFrostedBackdrop()
         }
-        .cardSurface()
         .task { if isActiveMember, viewerAccountID != nil { await prefsModel.load() } }
         .alert("Couldn't change that",
                isPresented: Binding(get: { prefsModel.scopeFailure != nil },
@@ -659,13 +693,36 @@ private struct ClickDetailStreamingSection: View {
         }
     }
 
-    @ViewBuilder private func personalStreamingPreferences(_ member: ClickMembersModel.Member) -> some View {
+    /// The Receive value shown to the right of the "Receive" heading (Box 4). Mirrors the labels used in
+    /// the picker below (Off / My family / Everything).
+    private static func receiveValueLabel(_ scope: ReceiveScope) -> String {
+        switch scope {
+        case .off: return "Off"
+        case .mine: return "My family"
+        case .all: return "Everything"
+        }
+    }
+
+    @ViewBuilder private func receiveRow(_ member: ClickMembersModel.Member) -> some View {
         let allowsEverything = (category != .school) || isAdmin || member.canCapture
         let showsEverything = allowsEverything || member.receiveScope == .all
         let scopeBinding = Binding<ReceiveScope>(
             get: { member.receiveScope },
             set: { newScope in Task { await prefsModel.setReceiveScope(newScope) } }
         )
+        Picker("Receive", selection: scopeBinding) {
+            Text("Off").tag(ReceiveScope.off)
+            Text("My family").tag(ReceiveScope.mine)
+            if showsEverything {
+                Text("Everything").tag(ReceiveScope.all)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .disabled(prefsModel.changingScope)
+    }
+
+    @ViewBuilder private func notificationsRow(_ member: ClickMembersModel.Member) -> some View {
         let pushDisabled = !streamingEnabled || member.receiveScope == .off
         let notificationsBinding = Binding<Bool>(
             get: { member.streamNotificationsEnabled && !pushDisabled },
@@ -674,34 +731,13 @@ private struct ClickDetailStreamingSection: View {
                 Task { await prefsModel.setStreamNotificationsEnabled(newValue) }
             }
         )
-
-        VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Receive").font(.caption).foregroundStyle(.secondary)
-                Picker("Receive", selection: scopeBinding) {
-                    Text("Off").tag(ReceiveScope.off)
-                    Text("My family").tag(ReceiveScope.mine)
-                    if showsEverything {
-                        Text("Everything").tag(ReceiveScope.all)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .disabled(prefsModel.changingScope)
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Click notifications").font(.caption).foregroundStyle(.secondary)
-                Toggle("Notifications", isOn: notificationsBinding)
-                if pushDisabled, let helper = pushDisabledHelperText(receiveScope: member.receiveScope) {
-                    Text(helper)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
+        Toggle("Notifications", isOn: notificationsBinding)
             .disabled(prefsModel.changingNotifications || pushDisabled)
+        if pushDisabled, let helper = pushDisabledHelperText(receiveScope: member.receiveScope) {
+            Text(helper)
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
-        .padding(.top, 4)
     }
 
     private var streamingFooter: String {

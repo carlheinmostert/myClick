@@ -106,12 +106,25 @@ struct MyClicksHubView: View {
     /// The account's enrolled people count — the family row's "people count" (item 19).
     private var enrolledPeopleCount: Int { model.store.all().count }
 
-    static func staleHubCopy(lastSynced: Date) -> String {
+    /// The footer's ALWAYS-shown "last updated" line — renders regardless of staleness, so a successful
+    /// manual refresh visibly advances to "just now" instead of the footer disappearing (the old
+    /// `hubIsStale`-gated behaviour made a successful sync look like nothing happened).
+    static func lastUpdatedCopy(lastSynced: Date) -> String {
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .full
         let relative = formatter.localizedString(for: lastSynced, relativeTo: Date())
-        return "Clicks list last updated \(relative). Recognition uses your last-known people until we sync again — revocations apply on the next sync."
+        return "Clicks list last updated \(relative)."
     }
+
+    /// The secondary staleness caption, shown ADDITIONALLY under the always-on "last updated" line when
+    /// the snapshot has passed its freshness window — staleness is now a secondary cue, not a gate on
+    /// whether the footer renders at all.
+    static let staleSecondaryCopy =
+        "Recognition uses your last-known people until we sync again — revocations apply on the next sync."
+
+    /// Shown after a manual refresh attempt fails — a visible "it didn't work" signal (fail-loud), since
+    /// the coordinator used to only log the failure while the UI silently kept spinning-then-stopping.
+    static let refreshFailedCopy = "Refresh failed. Showing your last-known Clicks list."
 
     static let connectToLoadCopy =
         "Connect to load your Clicks. We need one online refresh before this list can appear offline."
@@ -206,7 +219,8 @@ struct MyClicksHubView: View {
                 },
                 hubIsStale: hubSync.isStale,
                 hubLastSyncedAt: hubSync.lastSyncedAt,
-                hubNeedsConnect: hubSync.needsConnectToLoad)
+                hubNeedsConnect: hubSync.needsConnectToLoad,
+                hubRefreshFailed: hubSync.lastSyncError != nil)
             .equatable()
             // DONE-TO-ROOT (#4) + in-app enrol route (F6): install BOTH environment actions on the stack's
             // ROOT CONTENT, INSIDE the NavigationStack — NOT on the stack itself. A `.navigationDestination`
@@ -424,6 +438,9 @@ private struct HubRowList: View, Equatable {
     let hubIsStale: Bool
     let hubLastSyncedAt: Date?
     let hubNeedsConnect: Bool
+    /// True when the most recent manual/foreground sync attempt failed — drives the visible "refresh
+    /// failed" footer row (fail-loud; the coordinator used to only log this).
+    let hubRefreshFailed: Bool
 
     static func == (lhs: HubRowList, rhs: HubRowList) -> Bool {
         lhs.clicks === rhs.clicks
@@ -436,6 +453,7 @@ private struct HubRowList: View, Equatable {
             && lhs.hubIsStale == rhs.hubIsStale
             && lhs.hubLastSyncedAt == rhs.hubLastSyncedAt
             && lhs.hubNeedsConnect == rhs.hubNeedsConnect
+            && lhs.hubRefreshFailed == rhs.hubRefreshFailed
             && lhs.clicks.clicks == rhs.clicks.clicks
             && lhs.clicks.resolvedNames == rhs.clicks.resolvedNames
             && lhs.clicks.stashedPendingNames == rhs.clicks.stashedPendingNames
@@ -561,10 +579,23 @@ private struct HubRowList: View, Equatable {
                 Text("Everywhere")
                     .onFrostedBackdrop(.header)
             } footer: {
-                if hubIsStale, let synced = hubLastSyncedAt {
-                    Text(MyClicksHubView.staleHubCopy(lastSynced: synced)).onFrostedBackdrop()
-                } else if let errorMessage = clicks.errorMessage {
-                    Text(errorMessage).onFrostedBackdrop()
+                // ALWAYS render the "last updated" line when we have a timestamp — it no longer hides
+                // when a successful sync flips `hubIsStale` to false; that flip is exactly the case where
+                // the footer should visibly update to "just now", not vanish. Staleness and a failed
+                // manual refresh are secondary cues stacked underneath, not gates on visibility.
+                VStack(alignment: .leading, spacing: 2) {
+                    if let synced = hubLastSyncedAt {
+                        Text(MyClicksHubView.lastUpdatedCopy(lastSynced: synced)).onFrostedBackdrop()
+                    }
+                    if hubRefreshFailed {
+                        Text(MyClicksHubView.refreshFailedCopy)
+                            .onFrostedBackdrop()
+                    } else if hubIsStale {
+                        Text(MyClicksHubView.staleSecondaryCopy).onFrostedBackdrop()
+                    }
+                    if let errorMessage = clicks.errorMessage {
+                        Text(errorMessage).onFrostedBackdrop()
+                    }
                 }
             }
             .cardSurface()
