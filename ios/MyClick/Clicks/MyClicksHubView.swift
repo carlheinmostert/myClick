@@ -52,6 +52,15 @@ struct MyClicksHubView: View {
 
     /// Drives the "+ Add a Click" sheet/push target.
     @State private var showCreate = false
+    /// Louder, transient signal for a FAILED manual refresh only (the toolbar refresh-icon tap) — a
+    /// dismissible banner over the hub, on top of the quiet always-on footer line (belt and suspenders).
+    /// Deliberately NOT driven by `hubSync.lastSyncError` directly: a passive/background sync failure
+    /// (foreground re-sync, revision-check) must stay quiet — this only fires from `manualRefresh()`,
+    /// the explicit user-initiated refresh path, so the loud path never nags on background activity.
+    @State private var showRefreshFailedBanner = false
+    /// The in-flight auto-dismiss timer for the banner above, cancelled/replaced on each new failure so a
+    /// rapid double-tap of the refresh button doesn't race two dismiss timers against each other.
+    @State private var bannerDismissTask: Task<Void, Never>?
     /// The programmatic navigation target a row tap opens. Programmatic (not a `NavigationLink` row) on
     /// purpose: each row also carries its own tappable controls (the eye toggle, the share button), and a
     /// `NavigationLink` row in a `List` swallows those nested taps — so the row's NAME area drives this
@@ -296,6 +305,18 @@ struct MyClicksHubView: View {
                                clickDetailOnChange: clickDetailOnChange)
             }
         }
+        // Louder manual-refresh-failed signal (belt and suspenders with the quiet footer line below).
+        // Reuses the OfflineModeBanner visual idiom (same card/monochrome+blue styling) rather than a new
+        // banner style, but is its own transient, auto-dismissing instance — the offline banner is a
+        // sticky "mode engaged" state, this is a one-shot "that refresh didn't work" toast.
+        .overlay(alignment: .top) {
+            if showRefreshFailedBanner {
+                RefreshFailedBanner(onDismiss: { dismissRefreshFailedBanner() })
+                    .padding(.top, 8)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.2), value: showRefreshFailedBanner)
         // NOTE (F6): the `.popToFlowRootAction` + `.enrolNewDependentAction` that used to sit HERE (wrapping
         // the NavigationStack) are now installed on the stack's ROOT CONTENT above (`HubRowList`), because a
         // `.navigationDestination` destination does NOT inherit an environment set on the stack from the
@@ -324,9 +345,29 @@ struct MyClicksHubView: View {
     }
 
     /// Manual hub refresh: full encrypted snapshot bundle, then rebind list + owed badges from cache/API.
+    /// This is the ONLY caller that arms the loud banner/haptic — an explicit, user-initiated refresh that
+    /// fails gets the attention-grabbing treatment; passive/background sync (foreground re-entry, the
+    /// revision-check short-circuit) stays on the quiet footer line only, so the loud signal never nags.
     private func manualRefresh() async {
         await hubSync.sync()
         await reload()
+        if hubSync.lastSyncError != nil {
+            Haptics.refreshFailed()
+            bannerDismissTask?.cancel()
+            withAnimation { showRefreshFailedBanner = true }
+            bannerDismissTask = Task {
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled else { return }
+                await MainActor.run { withAnimation { showRefreshFailedBanner = false } }
+            }
+        }
+    }
+
+    /// Manual dismiss (the banner's own X) — cancels the pending auto-dismiss so it doesn't fire a
+    /// redundant no-op animation after the user already tucked it away.
+    private func dismissRefreshFailedBanner() {
+        bannerDismissTask?.cancel()
+        withAnimation { showRefreshFailedBanner = false }
     }
 
     // MARK: - Hub destinations (F6-H1)
@@ -413,6 +454,48 @@ private struct HubRefreshIcon: View {
             .rotationEffect(.degrees(isSyncing ? 360 : 0))
             .animation(isSyncing ? .linear(duration: 0.8).repeatForever(autoreverses: false) : .default,
                        value: isSyncing)
+    }
+}
+
+/// A louder, transient signal for a FAILED manual hub refresh — the K4-follow-up "attention-grabbing"
+/// addition. Reuses `OfflineModeBanner`'s visual idiom (dark card, monochrome text, one blue action-ish
+/// affordance) so this doesn't invent a second banner style, but it is its own type: it auto-dismisses
+/// after a few seconds (a one-shot toast, not a sticky mode indicator) and carries different copy for a
+/// different event (a refresh attempt failing, not "offline mode engaged").
+private struct RefreshFailedBanner: View {
+    /// Tuck the banner away early. The footer's quiet "Refresh failed" line (belt and suspenders) stays
+    /// regardless — this only withdraws the loud overlay.
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.white)
+            Text(MyClicksHubView.refreshFailedCopy)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button {
+                onDismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss")
+        }
+        .padding(14)
+        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .stroke(.white.opacity(0.18), lineWidth: 1))
+        .padding(.horizontal, 16)
+        .frame(maxWidth: 460)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isStaticText)
     }
 }
 
