@@ -327,7 +327,7 @@ When a user arrives via a Universal Link from an invite (typically tapped from W
 **Deliberately stripped:**
 - No "create your first Click" step (the user already has a Click they're joining)
 - No optional adult self-enrol step (irrelevant to the consent moment; adults can self-enrol later from Settings)
-- No welcome/explainer screens (the OG card already explained what the user is opting into)
+- No welcome/explainer screens (the `/join` landing page already previewed what the user is opting into — §4.1)
 
 **Edge cases:**
 - Already-installed user opens an invite link: skips steps 1-3, lands on step 4 (or step 5 if children already enrolled)
@@ -340,25 +340,36 @@ When a user arrives via a Universal Link from an invite (typically tapped from W
 
 This is the consent moment that anchors the school use case. Legal load-bearing; brand load-bearing (the school's brand is associated with myClick's by composition); copy load-bearing (see copy guide §5).
 
-### 4.1 The OG card preview
+### 4.1 The link preview (OG card)
 
-The link preview that appears in WhatsApp / iMessage / email when an invite link is shared. Dynamically generated server-side per Click (via Vercel OG or equivalent).
+The link preview that appears in WhatsApp / iMessage / email when an invite link is shared.
 
-| OG field | Content |
+**Server-blind constraint** (see the canonical invite design, [`superpowers/specs/2026-06-28-universal-link-invite-design.md`](superpowers/specs/2026-06-28-universal-link-invite-design.md) §8): the Click name and inviter name travel only inside the link's own `c` / `i` query parameters and are **never sent to myClick's server**. So the OG card is **not** rendered per-Click server-side — a dynamic card would require the server to read the Click / school names, which would break server-blindness. The OG card is a **static, generic, brand-level card** carrying no Click or school data.
+
+The **personalised** "*&lt;inviter&gt; invited you to &lt;Click&gt;*" preview is rendered **client-side on the `/join` landing page** (§4.2) by decoding the `c` / `i` params in the browser — no server call. That is where the recipient sees the school and Click names, not in the OG card.
+
+| OG field | Content (static template — no dynamic Click data) |
 |---|---|
-| `og:title` | *"Greenfield Primary invites you to join Greenfield Admin Photos"* (school name first, then Click name) |
-| `og:description` | *"Opt your child into the school's privacy-first photography. Greenfield Admin Photos recognises the children you opt in, only in photos taken on school grounds. Free for parents. Tap to learn more."* |
-| `og:image` | Brand-led card: myClick wordmark prominent, school name + Click name overlaid, neutral background with a single brand-accent line, *"Free for parents"* pill in the top-right corner |
-| `og:url` | `myclick.camera/join/<short-token>` |
+| `og:title` | *"You've been invited to a Click on myClick"* |
+| `og:description` | *"Privacy-first photography — the children you opt in are recognised, everyone else stays anonymous. Free for parents. Tap to open."* |
+| `og:image` | Brand-led card: myClick wordmark, neutral background with a single brand line, *"Free for parents"* pill. No school or Click name (server-blind). |
+| `og:url` | `myclick.camera/join?code=<token>&c=<clickName>&i=<inviterName>` (the `c` / `i` values are opaque to the server; decoded only in the browser or the app) |
 
 **Image rendering constraints:**
 - Must render legibly at ~80px height (WhatsApp's mobile preview)
 - Wordmark and *"Free for parents"* pill must be legible at that scale
-- School name and Click name are the only dynamic content; everything else is template
+- The card is fully static — there is no dynamic per-Click content to render
 
 ### 4.2 The Universal Link landing
 
-When the user taps the OG card preview on a device with myClick installed, iOS routes to the app via Universal Link. If myClick is not installed, the link routes to `myclick.camera/join/<short-token>` which presents an App Store install CTA and stores the token in a cookie; on first open after install, the token is consumed and routes to the abbreviated onboarding (§3.3).
+One link is shared: `https://myclick.camera/join?code=<token>&c=<clickName>&i=<inviterName>`.
+
+- **App installed.** iOS routes the tap straight to the app via the `applinks:myclick.camera` Universal Link association — no browser, no extra tap — and the app opens the join screen (§4.3).
+- **App not installed.** iOS opens `myclick.camera/join` in the browser. The page previews the invite client-side from the link's params (§4.1), offers a **"Get myClick"** button (a public TestFlight link pre-launch, the App Store URL at launch), and a small "Already have myClick? Tap to join" `myclick://join` fallback. After installing, the recipient **taps the same link again** and it opens in the app.
+
+**That second tap is a deliberate, honest cost, not an oversight.** iOS does not carry a link's parameters through an App Store install, so a fresh install cannot remember which Click the user came from. The two zero-tap shortcuts that would avoid it are both rejected: **cookie / clipboard deferred-deep-link bridges** (clunky, and for a privacy product they read as creepy) and **fingerprint-matching SDKs** like Branch / Adjust (third-party tracking — disqualified outright). The accepted zero-tap path is a **deferred App Clip**, which removes the last tap for brand-new recipients but only works once the app is live on the App Store; it is sequenced to launch. See the canonical invite design [`superpowers/specs/2026-06-28-universal-link-invite-design.md`](superpowers/specs/2026-06-28-universal-link-invite-design.md) §3–§4 and §9.
+
+> **Superseded note.** An earlier draft of this section described a cookie-based deferred deep link and a server-rendered per-Click OG card. Both were walked back: cookies / clipboard are disqualified above, and a per-Click server-rendered card would break server-blindness (§4.1). The current design is one server-blind universal link with a second tap, App Clip to follow.
 
 ### 4.3 The join screen (the consent moment)
 
