@@ -154,12 +154,13 @@ final class StreamLiveActivityManager {
         clickID: UUID
     ) -> StreamLiveActivityAttributes.ContentState {
         let recentIDs = orderedRecentBlobIDs(for: clickID)
-        let mayShowThumbs = !isDeviceLocked && !recentIDs.isEmpty
+        let onDisk = StreamLiveActivityThumbnailStore.availableBlobIDs(from: recentIDs)
+        let mayShowThumbs = !isDeviceLocked && !onDisk.isEmpty
         return StreamLiveActivityAttributes.ContentState(
             photoCount: photoCount,
             clickName: clickName,
             showThumbnail: mayShowThumbs,
-            recentBlobIDs: mayShowThumbs ? recentIDs : [])
+            recentBlobIDs: mayShowThumbs ? onDisk : [])
     }
 
     /// Newest-first ids for widget content state. Preserves order even when JPEGs are still loading
@@ -205,10 +206,11 @@ final class StreamLiveActivityManager {
         tracked: inout TrackedActivity,
         recentIDs: [String]
     ) async {
-        guard !recentIDs.isEmpty else { return }
+        let onDisk = StreamLiveActivityThumbnailStore.availableBlobIDs(from: recentIDs)
+        guard !onDisk.isEmpty else { return }
         var state = tracked.activity.content.state
         state.showThumbnail = true
-        state.recentBlobIDs = recentIDs
+        state.recentBlobIDs = onDisk
         await tracked.activity.update(ActivityContent(state: state, staleDate: nil))
         trackedByClick[clickID] = tracked
     }
@@ -217,10 +219,11 @@ final class StreamLiveActivityManager {
         for (clickID, var tracked) in trackedByClick {
             var recentIDs = orderedRecentBlobIDs(for: clickID)
 
-            // Fast path: push known ids to the widget immediately (placeholders OK) so collage / Island
-            // flip within ~1s of Face ID even when JPEG fetch continues in the background.
-            if !recentIDs.isEmpty {
-                await applyUnlockedThumbnailState(clickID: clickID, tracked: &tracked, recentIDs: recentIDs)
+            // Fast path: only flip the widget to a collage when thumbnails already exist on disk —
+            // never show empty placeholder boxes. If none are cached yet, the fetch path below fills them.
+            let onDisk = StreamLiveActivityThumbnailStore.availableBlobIDs(from: recentIDs)
+            if !onDisk.isEmpty {
+                await applyUnlockedThumbnailState(clickID: clickID, tracked: &tracked, recentIDs: onDisk)
             }
 
             if fastPathOnly { continue }
