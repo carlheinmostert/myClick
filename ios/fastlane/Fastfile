@@ -76,8 +76,8 @@ platform :ios do
     regenerate_project
     key = asc_key
     ensure_bundle_id
-    cert(api_key: key) # ensure an Apple Distribution certificate exists
-    sigh(api_key: key, app_identifier: APP_ID, platform: "ios") # app-store profile
+    cert(api_key: key) unless ENV["MYCLICK_CI"] == "1" # CI pre-imports its own dist cert into a throwaway keychain; letting `cert` run there picks the laptop cert whose key is absent on the runner
+    sigh(api_key: key, app_identifier: APP_ID, platform: "ios", force: ENV["MYCLICK_CI"] == "1") # app-store profile (force-regenerate in CI so it includes the CI cert)
     prof = lane_context[SharedValues::SIGH_NAME]
     build_app(
       project: PROJECT,
@@ -136,8 +136,8 @@ platform :ios do
     regenerate_project
     key = asc_key
     ensure_bundle_id(identifier: APP_ID_DEV, name: "myClick dev")
-    cert(api_key: key) # the Apple Distribution cert is shared across the team's app ids
-    sigh(api_key: key, app_identifier: APP_ID_DEV, platform: "ios") # app-store profile for .dev
+    cert(api_key: key) unless ENV["MYCLICK_CI"] == "1" # CI pre-imports its own dist cert; letting `cert` run there picks the laptop cert whose key is absent on the runner
+    sigh(api_key: key, app_identifier: APP_ID_DEV, platform: "ios", force: ENV["MYCLICK_CI"] == "1") # app-store profile for .dev (force-regenerate in CI so it includes the CI cert)
     prof = lane_context[SharedValues::SIGH_NAME]
     build_app(
       project: PROJECT,
