@@ -214,10 +214,11 @@ struct LightTableView: View {
     /// Build 902: the latest captured strip-photo rect (in `teleportSpace`), snapshotted onto a teleport at
     /// flick so the drain survives the immediate removal of the frame. Updated by the geometry preference.
     @State private var lastStripPhotoRect: CGRect?
-    /// AH16 — the manual mask to select when the loupe opens, so the loupe shows it with its dashed outline +
-    /// handles. AH34b made strip placement STAY ON THE STRIP (no auto-open-the-loupe), so this is now always nil
-    /// in practice — but the plumbing to `LightTableInspectEditor.initialSelection` is kept so a future caller can
-    /// open the loupe pre-selecting a mask without re-threading it. nil for a plain double-tap open. Cleared on close.
+    /// AH16 / K16 — the manual mask to select when the loupe opens, so the loupe shows it with its dashed outline +
+    /// handles. K16 (Carl's corrected spec) revives this: PLACING a blur at the FILMSTRIP level auto-advances to
+    /// that photo at 100% (the loupe) with the new mask selected — the strip single-tap sets this to the placed
+    /// mask's id and calls `openInspect`, and the loupe (mounting at fit/100%) seeds `selectedFaceId` from it. nil
+    /// for a plain double-tap open (no pre-selection). Cleared on close.
     @State private var loupeInitialSelection: UUID?
     /// AH34a — the detected face the strip's "Who is this?" menu is open over, or nil when no menu is up. A
     /// single tap on a detected-face marker on the strip sets this (instead of zooming into the loupe), so the
@@ -1673,12 +1674,19 @@ struct LightTableView: View {
                 // EMPTY-PHOTO placement is gated on Blur mode: with the mode OFF a single tap on empty picture is a
                 // pure no-op (browse/pan only — never a stray mask, the same browse-safe gate the loupe enforces).
                 guard session.manualObscureMode else { return }
-                // AH34b — PLACE the coarse mask and STAY ON THE STRIP (reverses AH16's old auto-open-the-loupe).
-                // The founder's principle: place blurs IN PLACE on the strip; no single-tap interaction zooms. The
-                // strip plate re-renders with the new obscured blur via the session publish (`applyFaceFix`), so the
-                // placement is visible immediately; a DOUBLE-tap still opens the loupe to fine-tune the same persisted
-                // region. A fail-closed bail (nil) places + persists nothing and never surfaces the clear original.
-                session.placeManualMask(atImagePoint: imagePoint, on: frame.id)
+                // K16 (Carl's corrected spec) — PLACING a blur at the FILMSTRIP level AUTO-ADVANCES to that photo
+                // at the 100% single-photo level (the loupe), with the new blur SELECTED there so its
+                // move/resize/delete toolbar shows. Carl: "At the filmstrip level, if I place a blur, it should
+                // automatically go to the 100% level and select the blur there." This supersedes AH34b's
+                // "place and STAY ON THE STRIP": the strip places the persisted mask (`placeManualMask` returns its
+                // id), then we seed `loupeInitialSelection` with it and open the loupe — which mounts at fit/100%
+                // (`defaultOpenLevel = .fit`) and seeds `selectedFaceId` from `initialSelection`, so the mask is
+                // placed AND selected at 100%. A fail-closed bail (nil id) places nothing and does NOT open the
+                // loupe. The auto-advance happens ONLY here (filmstrip -> 100%); a tap already at 100% edits in place.
+                if let newId = session.placeManualMask(atImagePoint: imagePoint, on: frame.id) {
+                    loupeInitialSelection = newId
+                    openInspect(frame)
+                }
             }
             // INSTANT EXIT (the build-359 video fix — the "ghost"). A frame removed from the model must
             // vanish THE SAME FRAME it leaves: SwiftUI's default exit is a ~half-second opacity fade during
