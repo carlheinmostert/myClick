@@ -384,50 +384,49 @@ struct PremisesEditorView: View {
                 // pill controls under the map (`MapActionButtonStyle`), all three actions kept, in place
                 // of the old `.bordered` style — that rendered as oversized system-grey capsules stretched
                 // to fill the row with near-black text, illegible over the dark card surface. The pills are
-                // content-sized (never `maxWidth: .infinity`) and sit in a horizontal ScrollView so the row
-                // never wraps or clips a label in a narrow portrait column, and reads identically in
-                // landscape (the row simply has more room to breathe, no reflow needed). The in-canvas drag
-                // feel is device-truth; this row's layout and taps are sim-verifiable.
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        Button {
-                            showFullScreenMap = true
-                        } label: {
-                            Label("Full screen", systemImage: "arrow.up.left.and.arrow.down.right")
-                        }
-                        .buttonStyle(MapActionButtonStyle())
-
-                        // #7 — RECENTER ON BOUNDARY: snap the camera back to frame the polygon. After
-                        // searching/panning the map away, this brings the shape back into view (the
-                        // snap-back half of the "bring the boundary here" fix). Same geometry as the old
-                        // "Reset zoom", renamed so its job — re-finding the boundary — reads plainly.
-                        // Shortened to "Recenter" (K13: elegant/compact) — the footer below already spells
-                        // out what it does.
-                        Button {
-                            resetZoomToPolygon()
-                        } label: {
-                            Label("Recenter", systemImage: "scope")
-                        }
-                        .buttonStyle(MapActionButtonStyle())
-
-                        // #7 — PLACE BOUNDARY HERE: drop a FRESH default boundary at the current map
-                        // centre, so after searching/panning to a new area the admin can BRING the shape
-                        // there to fine-tune (the bug was that there was no way to). Relocation is EXPLICIT
-                        // (this button) — never a side effect of searching. An already-customised shape
-                        // confirms-replace first; an untouched starter relocates with no friction.
-                        Button {
-                            if editor.polygonEdited {
-                                confirmReplaceBoundary = true
-                            } else {
-                                placeBoundaryAtMapCentre()
-                            }
-                        } label: {
-                            Label("Place boundary here", systemImage: "mappin.and.ellipse")
-                        }
-                        .buttonStyle(MapActionButtonStyle())
+                // content-sized (never `maxWidth: .infinity`) and laid out in a `FlowLayout` (below) so that
+                // when they don't all fit on one line they WRAP onto the next line rather than scrolling —
+                // never a horizontal scroll. Reads correctly in both portrait (more likely to wrap) and
+                // landscape (usually fits on one line). The in-canvas drag feel is device-truth; this row's
+                // layout and taps are sim-verifiable.
+                FlowLayout(spacing: 8) {
+                    Button {
+                        showFullScreenMap = true
+                    } label: {
+                        Label("Full screen", systemImage: "arrow.up.left.and.arrow.down.right")
                     }
-                    .padding(.vertical, 1)
+                    .buttonStyle(MapActionButtonStyle())
+
+                    // #7 — RECENTER ON BOUNDARY: snap the camera back to frame the polygon. After
+                    // searching/panning the map away, this brings the shape back into view (the
+                    // snap-back half of the "bring the boundary here" fix). Same geometry as the old
+                    // "Reset zoom", renamed so its job — re-finding the boundary — reads plainly.
+                    // Shortened to "Recenter" (K13: elegant/compact) — the footer below already spells
+                    // out what it does.
+                    Button {
+                        resetZoomToPolygon()
+                    } label: {
+                        Label("Recenter", systemImage: "scope")
+                    }
+                    .buttonStyle(MapActionButtonStyle())
+
+                    // #7 — PLACE BOUNDARY HERE: drop a FRESH default boundary at the current map
+                    // centre, so after searching/panning to a new area the admin can BRING the shape
+                    // there to fine-tune (the bug was that there was no way to). Relocation is EXPLICIT
+                    // (this button) — never a side effect of searching. An already-customised shape
+                    // confirms-replace first; an untouched starter relocates with no friction.
+                    Button {
+                        if editor.polygonEdited {
+                            confirmReplaceBoundary = true
+                        } else {
+                            placeBoundaryAtMapCentre()
+                        }
+                    } label: {
+                        Label("Place boundary here", systemImage: "mappin.and.ellipse")
+                    }
+                    .buttonStyle(MapActionButtonStyle())
                 }
+                .padding(.vertical, 1)
             }
         } header: {
             Text("The place")
@@ -1208,6 +1207,82 @@ enum MapLayer: String, CaseIterable, Identifiable {
 /// against the app's dark card surface. Content-sized (never stretched to fill the row), so three of these
 /// sit as a tidy compact toolbar under the map in both portrait and landscape; a pressed state dims the
 /// fill slightly for feedback. Monochrome (house rule) — no colour, just weight/opacity.
+/// K13 — a reusable wrapping/flow container for the map-overlay action pills. No existing flow/wrap
+/// layout helper was found elsewhere in `ios/` (searched for `FlowLayout`, `WrapLayout`, and `Layout`
+/// conformances — `StreamGridLayout` and the Stream grid's Layout use is a fixed-column photo grid,
+/// unrelated), so this is a small, generic implementation using SwiftUI's `Layout` protocol (iOS 16+).
+/// It lays children left-to-right, wrapping to a new row whenever the next child would overflow the
+/// proposed width — the same idiom as a CSS flex-wrap row. Orientation-agnostic: it just reacts to
+/// whatever width the container proposes, so portrait (narrower, wraps sooner) and landscape (wider,
+/// usually fits in one row) both fall out of the same measurement pass with no special-casing.
+private struct FlowLayout: Layout {
+    var spacing: CGFloat = 8
+    var lineSpacing: CGFloat = 8
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var rows = rowsThatFit(maxWidth: maxWidth, subviews: subviews)
+        if rows.isEmpty { rows = [[]] }
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+        var isFirstRow = true
+        for row in rows {
+            var rowWidth: CGFloat = 0
+            var rowHeight: CGFloat = 0
+            for subview in row {
+                let size: CGSize = subview.sizeThatFits(.unspecified)
+                rowWidth += size.width
+                if size.height > rowHeight { rowHeight = size.height }
+            }
+            let gapCount: Int = max(row.count - 1, 0)
+            rowWidth += spacing * CGFloat(gapCount)
+            if rowWidth > width { width = rowWidth }
+            if !isFirstRow { height += lineSpacing }
+            height += rowHeight
+            isFirstRow = false
+        }
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let rows = rowsThatFit(maxWidth: bounds.width, subviews: subviews)
+        var y = bounds.minY
+        for row in rows {
+            let rowHeight = row.map { $0.sizeThatFits(.unspecified).height }.max() ?? 0
+            var x = bounds.minX
+            for subview in row {
+                let size = subview.sizeThatFits(.unspecified)
+                subview.place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(size))
+                x += size.width + spacing
+            }
+            y += rowHeight + lineSpacing
+        }
+    }
+
+    /// Greedily buckets subviews into rows: a subview starts a new row when adding it to the current
+    /// row would exceed `maxWidth`. The first item in a row is always placed, even if it alone exceeds
+    /// `maxWidth`, so a single oversized child can't produce an infinite/empty row.
+    private func rowsThatFit(maxWidth: CGFloat, subviews: Subviews) -> [[LayoutSubviews.Element]] {
+        var rows: [[LayoutSubviews.Element]] = []
+        var currentRow: [LayoutSubviews.Element] = []
+        var currentWidth: CGFloat = 0
+        for subview in subviews {
+            let width = subview.sizeThatFits(.unspecified).width
+            let neededWidth = currentRow.isEmpty ? width : currentWidth + spacing + width
+            if !currentRow.isEmpty && neededWidth > maxWidth {
+                rows.append(currentRow)
+                currentRow = [subview]
+                currentWidth = width
+            } else {
+                currentRow.append(subview)
+                currentWidth = neededWidth
+            }
+        }
+        if !currentRow.isEmpty { rows.append(currentRow) }
+        return rows
+    }
+}
+
 private struct MapActionButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
