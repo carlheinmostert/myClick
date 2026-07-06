@@ -380,50 +380,54 @@ struct PremisesEditorView: View {
                     onCommit: commitPolygon)
                     .frame(height: 320)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
-                // Item 17 + reset-zoom (item 18): expand to full screen, and re-frame the polygon. Both
-                // are plain monochrome controls under the map. The in-canvas drag feel is device-truth;
-                // full-screen layout and the recenter / place-here actions are sim-verifiable.
-                HStack(spacing: 12) {
-                    Button {
-                        showFullScreenMap = true
-                    } label: {
-                        Label("Full screen", systemImage: "arrow.up.left.and.arrow.down.right")
-                            .font(.callout)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
+                // K13 — Item 17 + reset-zoom (item 18) + #7 place-boundary-here: three compact, elegant
+                // pill controls under the map (`MapActionButtonStyle`), all three actions kept, in place
+                // of the old `.bordered` style — that rendered as oversized system-grey capsules stretched
+                // to fill the row with near-black text, illegible over the dark card surface. The pills are
+                // content-sized (never `maxWidth: .infinity`) and sit in a horizontal ScrollView so the row
+                // never wraps or clips a label in a narrow portrait column, and reads identically in
+                // landscape (the row simply has more room to breathe, no reflow needed). The in-canvas drag
+                // feel is device-truth; this row's layout and taps are sim-verifiable.
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Button {
+                            showFullScreenMap = true
+                        } label: {
+                            Label("Full screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                        }
+                        .buttonStyle(MapActionButtonStyle())
 
-                    // #7 — RECENTER ON BOUNDARY: snap the camera back to frame the polygon. After
-                    // searching/panning the map away, this brings the shape back into view (the snap-back
-                    // half of the "bring the boundary here" fix). Same geometry as the old "Reset zoom",
-                    // renamed so its job — re-finding the boundary — reads plainly.
-                    Button {
-                        resetZoomToPolygon()
-                    } label: {
-                        Label("Recenter on boundary", systemImage: "scope")
-                            .font(.callout)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                }
+                        // #7 — RECENTER ON BOUNDARY: snap the camera back to frame the polygon. After
+                        // searching/panning the map away, this brings the shape back into view (the
+                        // snap-back half of the "bring the boundary here" fix). Same geometry as the old
+                        // "Reset zoom", renamed so its job — re-finding the boundary — reads plainly.
+                        // Shortened to "Recenter" (K13: elegant/compact) — the footer below already spells
+                        // out what it does.
+                        Button {
+                            resetZoomToPolygon()
+                        } label: {
+                            Label("Recenter", systemImage: "scope")
+                        }
+                        .buttonStyle(MapActionButtonStyle())
 
-                // #7 — PLACE BOUNDARY HERE: drop a FRESH default boundary at the current map centre, so after
-                // searching/panning to a new area the admin can BRING the shape there to fine-tune (the bug
-                // was that there was no way to). Relocation is EXPLICIT (this button) — never a side effect of
-                // searching. When the polygon has already been customised we confirm-replace first (it throws
-                // the current shape away); an untouched starter relocates with no friction.
-                Button {
-                    if editor.polygonEdited {
-                        confirmReplaceBoundary = true
-                    } else {
-                        placeBoundaryAtMapCentre()
+                        // #7 — PLACE BOUNDARY HERE: drop a FRESH default boundary at the current map
+                        // centre, so after searching/panning to a new area the admin can BRING the shape
+                        // there to fine-tune (the bug was that there was no way to). Relocation is EXPLICIT
+                        // (this button) — never a side effect of searching. An already-customised shape
+                        // confirms-replace first; an untouched starter relocates with no friction.
+                        Button {
+                            if editor.polygonEdited {
+                                confirmReplaceBoundary = true
+                            } else {
+                                placeBoundaryAtMapCentre()
+                            }
+                        } label: {
+                            Label("Place boundary here", systemImage: "mappin.and.ellipse")
+                        }
+                        .buttonStyle(MapActionButtonStyle())
                     }
-                } label: {
-                    Label("Place boundary here", systemImage: "mappin.and.ellipse")
-                        .font(.callout)
-                        .frame(maxWidth: .infinity)
+                    .padding(.vertical, 1)
                 }
-                .buttonStyle(.bordered)
             }
         } header: {
             Text("The place")
@@ -1194,6 +1198,27 @@ enum MapLayer: String, CaseIterable, Identifiable {
         case .satellite: return .imagery(elevation: .flat)
         case .standard:  return .standard(elevation: .flat)
         }
+    }
+}
+
+/// K13 — the compact map-overlay action pill ("Full screen", "Recenter", "Place boundary here"): a small
+/// icon+label capsule with a dark translucent fill and explicit WHITE text/icon, mirroring the existing
+/// floating flip-camera control's idiom (`EnrolmentView`'s `.black.opacity(0.35)` circle) rather than the
+/// system `.bordered` style, which rendered as a full-width grey capsule with near-black text — illegible
+/// against the app's dark card surface. Content-sized (never stretched to fill the row), so three of these
+/// sit as a tidy compact toolbar under the map in both portrait and landscape; a pressed state dims the
+/// fill slightly for feedback. Monochrome (house rule) — no colour, just weight/opacity.
+private struct MapActionButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.caption.weight(.medium))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .fixedSize()
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(.black.opacity(configuration.isPressed ? 0.55 : 0.35), in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
     }
 }
 
