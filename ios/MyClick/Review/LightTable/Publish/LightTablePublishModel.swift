@@ -172,26 +172,29 @@ final class LightTablePublishModel: ObservableObject {
     /// parallel and the glyph departs only on its confirmed success (or freezes + errors on failure). Tunable.
     /// Build 901: 5s → 4s — the Apple Photos "streaming" stage felt too long next to the snappier 1s prep.
     /// Build 911: 4s → 3s — the TRAVEL (middle) beat of the Apple Photos lane's precise IN-LANE 3-beat shape.
+    /// K23 (Carl, 2026-07-06): 3s → 1.5s — halved again, the whole My Photos run still read as too slow.
     /// That shape runs AFTER the ~1s teleport entry (which is the SEPARATE drain/reconstitution, unchanged):
-    /// teleport(~1s) → 1s PREP (`myPhotosPrepDuration`, a chase beat) → 3s TRAVEL (this fill) → 1s ACK
+    /// teleport(~1s) → 0.5s PREP (`myPhotosPrepDuration`, a chase beat) → 1.5s TRAVEL (this fill) → 0.5s ACK
     /// (`myPhotosAckDuration`, a chase/hold) → depart. APPLE-PHOTOS ONLY; the Click STREAM lanes keep their
-    /// REAL byte-driven timing (untouched). (Build 903: ×`publishSlowmo` for slow-mo — base value is 3.)
-    private let myPhotosSimDuration: TimeInterval = 3 * LightTablePublishModel.publishSlowmo
+    /// REAL byte-driven timing (untouched). (Build 903: ×`publishSlowmo` for slow-mo — base value is now 1.5.)
+    private let myPhotosSimDuration: TimeInterval = 1.5 * LightTablePublishModel.publishSlowmo
 
     /// Build 911: the Apple Photos lane's PREP beat (seconds) — a distinct "preparing" hold that runs IN-LANE
     /// AFTER the teleport reconstitution and BEFORE the determinate fill begins. Mirrors the stream lanes'
     /// `.sealing` phase: the glyph chases the comet (indeterminate) for this beat so the fill doesn't start the
     /// instant the teleport lands. APPLE-PHOTOS ONLY (streams seal for real, off-main). The opening beat of the
-    /// in-lane 1s PREP + 3s TRAVEL + 1s ACK shape. (×`publishSlowmo` so slow-mo scales it — base value is 1.0.)
-    private let myPhotosPrepDuration: TimeInterval = 1.0 * LightTablePublishModel.publishSlowmo
+    /// in-lane 0.5s PREP + 1.5s TRAVEL + 0.5s ACK shape (K23: halved from 1s/3s/1s). (×`publishSlowmo` so
+    /// slow-mo scales it — base value is now 0.5.)
+    private let myPhotosPrepDuration: TimeInterval = 0.5 * LightTablePublishModel.publishSlowmo
 
     /// Build 911: the Apple Photos lane's ACK beat (seconds) — a confirmation/hold AFTER the fill completes and
-    /// BEFORE departure, the closing beat of the in-lane 1s PREP + 3s TRAVEL + 1s ACK shape. Mirrors the
-    /// streams' `.chasing` (awaiting-ack) phase: full border + lapping comet. APPLE-PHOTOS ONLY: the Click
-    /// STREAM lanes keep their shorter shared `departureBeat` (real-ack flow). The depart still GATES on the
-    /// REAL `saveToMyPhotos` outcome — on a save FAILURE the glyph freezes + error badge (fail-loud), no ack/
-    /// depart. (×`publishSlowmo` like the others, so a future slow-mo scales it too — base value is 1.0.)
-    private let myPhotosAckDuration: TimeInterval = 1.0 * LightTablePublishModel.publishSlowmo
+    /// BEFORE departure, the closing beat of the in-lane 0.5s PREP + 1.5s TRAVEL + 0.5s ACK shape (K23: halved
+    /// from 1s/3s/1s). Mirrors the streams' `.chasing` (awaiting-ack) phase: full border + lapping comet.
+    /// APPLE-PHOTOS ONLY: the Click STREAM lanes keep their shorter shared `departureBeat` (real-ack flow). The
+    /// depart still GATES on the REAL `saveToMyPhotos` outcome — on a save FAILURE the glyph freezes + error
+    /// badge (fail-loud), no ack/depart. (×`publishSlowmo` like the others, so a future slow-mo scales it too —
+    /// base value is now 0.5.)
+    private let myPhotosAckDuration: TimeInterval = 0.5 * LightTablePublishModel.publishSlowmo
 
     /// Build 898: the publish TELEPORT ENTRY duration (seconds) — the SHARED drain + converging channel +
     /// bottom-up reconstitution for ALL lanes, run off one `p:0→1` over this window, after which the glyph hands
