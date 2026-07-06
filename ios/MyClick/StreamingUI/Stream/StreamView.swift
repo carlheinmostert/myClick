@@ -2065,7 +2065,7 @@ private struct StreamPeekOverlay: View {
     private func adjacentCard(id: BlobID, slot: Int, aperture: CGSize) -> some View {
         let layout = StreamTriageCarousel.layout(for: slot, apertureHeight: aperture.height)
         let treatment = StreamTriageCarousel.sidecarTreatment(for: slot)
-        let sidecar = StreamPeekGeometry.sidecarFrame(in: aperture)
+        let sidecar = StreamPeekGeometry.sidecarFrame(in: aperture, slot: slot)
         return Group {
             if let img = model.decryptedImage(id) {
                 Image(uiImage: img).resizable().scaledToFill()

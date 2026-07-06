@@ -292,11 +292,16 @@ enum StreamPeekGeometry {
         return FocusGeometry.aspectFitSize(imageSize: imageSize, in: bounds)
     }
 
-    /// Sidecar card size for the five-photo wheel neighbours — a tasteful PEEK: slimmer and shorter than the
-    /// centred photo so the neighbours read as a quiet hint of what's up/down the wheel, not competing cards
-    /// (K3). Narrower (0.66 vs the full-bleed centre) and shorter (a lower height cap).
-    static func sidecarFrame(in aperture: CGSize) -> CGSize {
-        CGSize(width: aperture.width * 0.66, height: min(120, aperture.height * 0.14))
+    /// Sidecar card size for the vertical peek wheel neighbours, by DISTANCE from the centred photo (K3, Carl's
+    /// confirmed ratios). Width steps down 80% per rung off the full-bleed centre: the SECOND card (1 away) is
+    /// 80% of screen width, the THIRD (2 away) is 64% (= 80% of the second's width); any deeper rung holds at
+    /// 64%. Both peek cards expose the SAME sliver above/below the main photo — an exposed height of 5% of screen
+    /// height. Screen width/height == the overlay aperture (portrait, no horizontal safe-area inset). These are
+    /// the FINAL rendered sizes: the card layout no longer re-scales them (`CardLayout.scale == 1`).
+    static func sidecarFrame(in aperture: CGSize, slot: Int) -> CGSize {
+        let distance = abs(slot)
+        let widthFraction: CGFloat = distance <= 1 ? 0.80 : 0.64
+        return CGSize(width: aperture.width * widthFraction, height: aperture.height * 0.05)
     }
 }
 
@@ -339,10 +344,11 @@ enum StreamTriageCarousel {
         let distance = abs(slot)
         let direction: CGFloat = slot < 0 ? -1 : 1
         let offsetRatio = distance <= 1 ? nearOffsetRatio : farOffsetRatio
-        let scale: CGFloat = distance <= 1 ? 0.90 : 0.80
+        // K3 — the exact per-distance sizes now live in `StreamPeekGeometry.sidecarFrame(in:slot:)`, so the card
+        // is NOT re-scaled here (scale == 1); this layout only positions (yOffset) and stacks (zIndex) it.
         return CardLayout(
             yOffset: direction * apertureHeight * offsetRatio,
-            scale: scale,
+            scale: 1.0,
             zIndex: Double(10 - min(distance, 2))
         )
     }
