@@ -37,7 +37,8 @@ public struct TiledFaceDetector: TiledFaceDetecting {
     public static let defaultMinFaceRatioInTile: Double = 0.06
 
     public init(detector: FaceDetector = FaceDetector(), grid: Int = TiledFaceDetector.defaultGrid,
-                overlap: Double = 0.2, iouThreshold: Double = 0.4,
+                overlap: Double = 0.2,
+                iouThreshold: Double = RecognitionKitConstants.defaultIoUMergeThreshold,
                 minFaceRatioInTile: Double = TiledFaceDetector.defaultMinFaceRatioInTile) {
         self.detector = detector
         self.grid = max(1, grid)
