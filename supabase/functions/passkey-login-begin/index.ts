@@ -41,10 +41,21 @@ Deno.serve(async (req) => {
 
   const svc = serviceClient();
 
-  // Resolve email -> account id server-side. We page admin.listUsers and match by email;
-  // GoTrue has no public get-by-email admin call, so this is the supported route. (Account
-  // counts are tiny pre-launch; revisit with a server-side filter if it ever grows.)
-  const accountId = await resolveAccountIdByEmail(svc, email);
+  // Resolve email -> account id server-side via the get_account_id_by_email RPC (#521): a
+  // single case-insensitive indexed lookup on auth.users. This replaces the old
+  // admin.listUsers scan, which was hard-capped at 10,000 accounts and silently failed to
+  // find anyone sorting beyond that. A NULL result is an expected "no such account" (we fall
+  // closed and return options with no challenge). A genuine RPC error fails loud (no silent
+  // fallback): we cannot tell "unknown email" from "lookup broken", so we do not pretend the
+  // email is unknown — we surface a 500.
+  let accountId: string | null;
+  {
+    const { data, error } = await svc.rpc("get_account_id_by_email", {
+      p_email: email,
+    });
+    if (error) return json({ error: "could not resolve account" }, 500);
+    accountId = (data as string | null) ?? null;
+  }
 
   // Build allowCredentials from the account's stored credentials (empty for an unknown email).
   let allow: { id: string; transports?: string[] }[] = [];
@@ -81,19 +92,3 @@ Deno.serve(async (req) => {
 
   return json(options);
 });
-
-// Find the account id for an email via the admin API. Returns null if no such user.
-// deno-lint-ignore no-explicit-any
-async function resolveAccountIdByEmail(svc: any, email: string): Promise<string | null> {
-  const perPage = 200;
-  for (let page = 1; page <= 50; page++) {
-    const { data, error } = await svc.auth.admin.listUsers({ page, perPage });
-    if (error || !data?.users?.length) return null;
-    const hit = data.users.find((u: { email?: string | null }) =>
-      (u.email ?? "").toLowerCase() === email
-    );
-    if (hit) return hit.id;
-    if (data.users.length < perPage) return null; // last page
-  }
-  return null;
-}
