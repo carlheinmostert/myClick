@@ -403,8 +403,9 @@ private struct StreamChip: View {
     private var laneName: String { band.isMyPhotos ? "Apple Photos" : band.name }
 
     /// The name is ALWAYS monochrome (the red/green signal lives on the coverage count). Armed → primary, idle
-    /// → secondary.
-    private var labelColour: Color { band.armed ? Color.primary : Color.secondary }
+    /// → the theme's dimmest ink (K22: was `.secondary`, which read too close to white next to the live state;
+    /// `inkFaint` widens the idle/live contrast so an inert stream button reads clearly dimmer at a glance).
+    private var labelColour: Color { band.armed ? Color.primary : StreamingTheme.Palette.inkFaint }
 
     var body: some View {
         HStack(spacing: 8) {
@@ -472,7 +473,9 @@ private struct LiveChip: View {
             //  · idle  → NO fill, dim ink, a faint outline (a quiet, clearly-off ghost).
             // The old idle used a near-invisible white wash that read almost the same as the pale lit fill, so
             // the two states washed together; the solid-vs-outline split now reads at a glance in both states.
-            .foregroundStyle(isLive ? Color.black : StreamingTheme.Palette.inkDim)
+            // K22: idle text stepped down again from `inkDim` to `inkFaint` — Carl wanted a bigger contrast gap
+            // between the idle "Live" label and the solid-white lit state.
+            .foregroundStyle(isLive ? Color.black : StreamingTheme.Palette.inkFaint)
             .padding(.horizontal, Self.padH)
             .padding(.vertical, Self.padV)
             .background {
