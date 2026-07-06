@@ -412,6 +412,11 @@ struct StreamView: View {
             .onChange(of: peekedID) { _, _ in
                 collapseTimelineSpineIfHidden()
                 syncRingNavSpineState()
+                // Live Activity Tap-to-View: the deep-link path enters one-up via the local `peekedID`
+                // (through `enterPeek`), so "left one-up" is authoritatively the LOCAL mirror dropping to
+                // nil — regardless of entry path (tap or deep link) or which nil-side wins the model race.
+                // Clear the transient arrivals filter here so the user lands back in the full Click stream.
+                if peekedID == nil { model.clearArrivalsFilter() }
             }
             .onChange(of: spineExpanded) { _, _ in syncRingNavSpineState() }
             // Device LOCK / UNLOCK
