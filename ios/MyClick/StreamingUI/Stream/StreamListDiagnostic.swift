@@ -76,6 +76,21 @@ enum StreamListDiagnostic {
         #endif
     }
 
+    /// K37 — record a COLD-START RETRY firing: the initial `load()` came back with an empty click-world (the
+    /// session/Clicks weren't ready yet), so `StreamViewModel` re-ran the load instead of leaving the Stream
+    /// stuck on a blank/stale first render. `attempt` is 1-based (the retry attempt number, not the original
+    /// try); `clickWorldCountAfter` is what the retry's `subscribedClicks()` came back with, so a device read
+    /// can confirm whether the retry actually found the world or is still pending (and will retry again, up to
+    /// the bounded cap).
+    static func recordColdStartRetry(attempt: Int, clickWorldCountBefore: Int, clickWorldCountAfter: Int) {
+        log.info("stream cold-start retry attempt=\(attempt, privacy: .public) clickWorldBefore=\(clickWorldCountBefore, privacy: .public) clickWorldAfter=\(clickWorldCountAfter, privacy: .public)")
+        #if DEBUG || MYCLICK_DEVELOPER
+        let ts = ISO8601DateFormatter().string(from: Date())
+        let line = "\(ts)\tcold_start_retry\tattempt=\(attempt)\tclickWorldBefore=\(clickWorldCountBefore)\tclickWorldAfter=\(clickWorldCountAfter)\n"
+        append(line)
+        #endif
+    }
+
     private static let dayFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"

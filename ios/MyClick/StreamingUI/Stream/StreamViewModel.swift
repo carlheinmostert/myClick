@@ -960,9 +960,33 @@ final class StreamViewModel: ObservableObject {
         }
     }
 
+    /// K37 — bounded backoff schedule (seconds) for the cold-start retry below. Small and capped: this is a
+    /// fallback for the rare case the readiness gap outlasts `myAccountID()`'s own 5s internal poll (see
+    /// `SupabaseStreamRelayApiClient.myAccountID()`); it must never become an unbounded retry loop.
+    private static let coldStartRetryDelaysNanos: [UInt64] = [500_000_000, 1_000_000_000, 2_000_000_000]
+
     func load() async {
         clicks = (try? await api.subscribedClicks()) ?? []
         await reload()
+        // K37 — COLD-START RETRY. The very first load can race the session / Click-world becoming ready (the
+        // K27 diagnostic caught this on-device: the first reload ran with clickWorldCount=0 and every
+        // per-Click call threw `StreamRelayError.notAMember`, yielding a PENDING empty — not a genuinely-empty
+        // stream — that then sat blank until something unrelated triggered a later reload ~a minute on).
+        // `subscribedClicks()` coming back empty on this FIRST load is the not-ready signal we can observe
+        // directly (a real account with zero streaming Clicks is the one case this can't distinguish, but that
+        // account also has nothing to show, so a few bounded retries cost nothing and self-correct once the
+        // world populates). Retry up to a small capped number of times — never unbounded — re-running the
+        // exact same load so a fresh launch never shows a blank/stale Stream.
+        var attempt = 0
+        while clicks.isEmpty, attempt < Self.coldStartRetryDelaysNanos.count {
+            try? await Task.sleep(nanoseconds: Self.coldStartRetryDelaysNanos[attempt])
+            let before = clicks.count
+            clicks = (try? await api.subscribedClicks()) ?? []
+            attempt += 1
+            StreamListDiagnostic.recordColdStartRetry(attempt: attempt, clickWorldCountBefore: before,
+                                                      clickWorldCountAfter: clicks.count)
+            await reload()
+        }
         loadedOnce = true
     }
 
