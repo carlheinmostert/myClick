@@ -43,6 +43,8 @@ struct ClicksPillRig: View {
         }
         .environmentObject(settings)
         .environmentObject(session)
+        // K14: ViewfinderView reads `connectivity` via @EnvironmentObject (offline indicator).
+        .environmentObject(ConnectivityModel())
         .task {
             // Re-assert the seed a few times over the first ~2s so the rig's seeded `.ready` outcome wins
             // the race against the view's own onAppear `refreshRoster()` (which lands fail-closed on the

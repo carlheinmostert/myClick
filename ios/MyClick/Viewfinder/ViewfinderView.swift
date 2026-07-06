@@ -59,6 +59,10 @@ struct ViewfinderView: View {
     /// detail screen would crash ("No ObservableObject of type RosterAuthority found"). The viewfinder itself
     /// reads recognition from `model.store`, not this — so the camera path is unaffected.
     @EnvironmentObject private var roster: RosterAuthority
+    /// The app-level online/offline state machine (Feature K14 — Offline Mode). Read here so the My
+    /// Clicks button shows the offline indicator + offers tap-to-reconnect, and the offline banner can
+    /// present over the camera. Injected at the app root. See docs/engineering/offline-mode-design.md.
+    @EnvironmentObject private var connectivity: ConnectivityModel
     /// App lifecycle, watched so the recognition roster re-decrypts on FOREGROUND (Slice 3 refresh
     /// trigger): a backgrounded app may have signed in, switched Click, or had its session refreshed
     /// elsewhere, so coming back to the foreground re-fetches the backend roster fail-closed.
@@ -80,6 +84,14 @@ struct ViewfinderView: View {
     /// the old anchored dropdown, the standalone manage screen, and the separate Family button. Closed on
     /// launch and whenever the Light Table comes up.
     @State private var showHub = false
+
+    /// Offline Mode (K14): whether the offline options dialog (Try to reconnect / Open My Clicks) is up.
+    /// A tap on the My Clicks button while offline presents this instead of opening the hub directly.
+    @State private var showOfflineOptions = false
+
+    /// Offline Mode (K14): whether the one-shot "Offline mode engaged" banner is showing. Set true on
+    /// the transition INTO offline mode so the user is told once, plainly, with the limits warning.
+    @State private var showOfflineBanner = false
 
     /// The server-blind owed-approval counts (drill-down notifications design §5). Drives the SUMMED badge
     /// on the "My Clicks" button (the grand total across admin Clicks) and is handed to the hub so its
@@ -337,13 +349,29 @@ struct ViewfinderView: View {
     /// this is #362's social drill-down at the top level (button sum → per-Click → admit/approve). Same
     /// translucency / stroke as `navChip`; monochrome (no hue — design law), flat. The glyph reads upright
     /// because the UI auto-rotates (Model B refactor — no manual glyph counter-rotation).
+    /// Offline Mode (K14): the streaming-publish destinations the Light Table may offer. When OFFLINE we
+    /// pass an EMPTY set, so no per-Click stream bands are armable — streaming-publish (which needs the
+    /// server) is blocked. Develop-to-My-Photos is unaffected: the My Photos band is a purely on-device
+    /// Apple Photos save, so the core promise ("always be able to take photos on last-known Click data")
+    /// holds. Online, this is exactly the live `model.streamingClickIDs`. See design §7–§8.
+    private var offlineGatedStreamingClickIDs: [UUID] {
+        connectivity.isOffline ? [] : model.streamingClickIDs
+    }
+
     @ViewBuilder private var clicksPill: some View {
         let p = clicksPresentation
         Button {
-            showHub = true
+            // Offline Mode (K14): when offline, a tap on the My Clicks button offers reconnect first
+            // (Carl: "tapping it re-engages online mode") alongside opening the hub. When online it
+            // opens the hub directly as before.
+            if connectivity.isOffline {
+                showOfflineOptions = true
+            } else {
+                showHub = true
+            }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: "person.line.dotted.person")
+                Image(systemName: connectivity.isOffline ? "wifi.slash" : "person.line.dotted.person")
                     .font(.system(size: 15, weight: .medium))
                     // Model B refactor: the UI auto-rotates, so the glyph stays upright with no manual
                     // counter-rotation. Keep the fixed square frame so the capsule width stays stable.
@@ -387,6 +415,9 @@ struct ViewfinderView: View {
     /// spoken phrase so it reads the same facts the glyph + badge show.
     private func myClicksAccessibilityLabel(_ p: ContributingClicksPresentation) -> String {
         var phrase = "My Clicks. \(p.pillAccessibilityLabel)"
+        if connectivity.isOffline {
+            phrase += " Offline mode — running on last-known Clicks. Tap to try to reconnect."
+        }
         let owed = actionableCounts.grandTotal
         if owed > 0 {
             phrase += actionableCounts.isStale
@@ -810,7 +841,7 @@ struct ViewfinderView: View {
                                            contributingClicks: model.contributingClicks.map {
                                                (clickID: $0.clickID, name: $0.name)
                                            },
-                                           streamingClickIDs: model.streamingClickIDs,
+                                           streamingClickIDs: offlineGatedStreamingClickIDs,
                                            liveClickName: { id in
                                                ClickNameCache.shared.displayName(forClick: id)
                                                ?? model.contributingClicks.first(where: { $0.clickID == id })?.name
@@ -825,7 +856,7 @@ struct ViewfinderView: View {
                                                model.familyClickIDs.contains(id)
                                            },
                                            pocket: model.pocketStore),
-                                       streamingClickIDs: model.streamingClickIDs,
+                                       streamingClickIDs: offlineGatedStreamingClickIDs,
                                        // The DEVICE-TRUE safe area + size captured at the viewfinder root (items
                                        // 12 + 14 + 22): the table's own GeometryReader reports zeros AND an
                                        // inflated width at this overlay depth on device, so the loupe must inset
@@ -1032,6 +1063,14 @@ struct ViewfinderView: View {
                 // drag re-renders this sheet content with the new opacity.
                 .cardSurfaceOpacity(settings.cardOpacity)
         }
+        // Offline Mode (K14): the reconnect dialog, the "Offline mode engaged" banner, and the
+        // enter/exit observation, folded into ONE modifier so this large body stays type-checkable.
+        .modifier(OfflineModeChrome(
+            connectivity: connectivity,
+            showOfflineOptions: $showOfflineOptions,
+            showOfflineBanner: $showOfflineBanner,
+            showHub: $showHub,
+            bannerTopPadding: deviceSafeArea.top + 44))
         // THE FLOATING TOOL PILL on the viewfinder — a TAP opens the TOOL CARD (now with the Mic toggle on it;
         // see `viewfinderTools()`). The card is toggles-only on this surface (no actions yet). The pill is only
         // mounted while the Light Table is NOT covering the viewfinder (the table vends its own pill + card), so
