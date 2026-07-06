@@ -145,7 +145,7 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
                         "setup: the group key was escrowed under the vault key")
 
         // A child on the roster under v1, so the orphaned-roster signature is observable.
-        let childCK = try vault.newPersonContentKey()
+        let childCK = vault.newPersonContentKey()
         let childCT = try vault.encryptTemplate(Data("child face".utf8), with: childCK)
         let childID = UUID()
         _ = try await api.storeEmbedding(personID: childID, templateIndex: 0,
@@ -392,7 +392,7 @@ final class AccountProvisionerRecoveryTests: XCTestCase {
         let v1 = try await service.createAndDistribute(
             clickID: clickID, groupKey: groupKey, members: [(accountID, oldIdentity.publicKey)])
         // (No backUpGroupKey — nothing escrowed.)
-        let childCK = try vault.newPersonContentKey()
+        let childCK = vault.newPersonContentKey()
         let childCT = try vault.encryptTemplate(Data("child face".utf8), with: childCK)
         let childID = UUID()
         _ = try await api.storeEmbedding(personID: childID, templateIndex: 0,
