@@ -126,6 +126,13 @@ struct FloatingToolPill: View {
     /// developed print has left the device and cannot be reached.
     var onUndo: () -> Void = {}
 
+    /// THE LEADING SYSTEM CONTROLS (K36) — the myClick (Clicks-hub) button + the Settings button, riding the far
+    /// LEFT of the bar so they are reachable on every surface the pill spans, not just the viewfinder's old top
+    /// menu. nil on the Light Table / Stream pills (they render exactly as before). When present, the bar draws
+    /// `[ myClick ] [ Settings ]` before the left-zone toggles. The myClick button preserves the member count, the
+    /// K14 offline `wifi.slash` indicator + tap-to-reconnect, the owed-approvals badge, and opening the Clicks hub.
+    var systemControls: PillSystemControls? = nil
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// THE DRILL-OUT HANDLE inputs (part 3) — the single consistent back button on the loupe surfaces.
@@ -154,6 +161,10 @@ struct FloatingToolPill: View {
     private let depthDotSize: CGFloat = 5     // one depth-breadcrumb dot diameter (F15 three-dot depth gauge)
     private let depthDotGap: CGFloat = 4      // spacing between the three depth dots
     private let undoChipSize: CGFloat = 34    // the temporary undo chip (matches a toggle chip)
+    // LEADING SYSTEM CONTROLS (K36) — the myClick (Clicks-hub) + Settings buttons on the far left.
+    private let systemControlSize: CGFloat = 34   // Settings chip (circular, matches a toggle chip)
+    private let myClickChipHeight: CGFloat = 34   // the myClick capsule's height (a glyph + count)
+    private let myClickChipWidth: CGFloat = 52    // the myClick capsule's width (glyph + a 1-2 digit count)
 
     // MARK: drag + card state
 
@@ -217,6 +228,18 @@ struct FloatingToolPill: View {
     /// (`barSize`). The nav cluster lives in the RIGHT zone now, so it deliberately does NOT count here.
     private var hasLeftZone: Bool { !toggleTools.isEmpty || undoAvailable }
 
+    /// Whether the leading SYSTEM CONTROLS (K36 — myClick + Settings) are mounted right now. They sit at the far
+    /// LEFT of the capsule, before the left-zone toggles, and count as two extra laid-out children.
+    private var showsSystemControls: Bool { systemControls != nil }
+
+    /// The drawn width of the leading system-controls cluster (myClick capsule + Settings chip), 0 when absent.
+    /// The inter-child `barSpacing` BETWEEN the two, and between the cluster and whatever follows, is counted in
+    /// the child-gap sum in `barSize`, so this is just the two bare widths.
+    private var systemControlsWidth: CGFloat {
+        guard showsSystemControls else { return 0 }
+        return myClickChipWidth + systemControlSize
+    }
+
     /// The bar's on-screen size — its width grows with the number of bar toggle chips and the temporary undo
     /// chip in the LEFT zone, plus the nav cluster in the fixed RIGHT zone, so snapping/clamping measure the real
     /// footprint. The composition mirrors the `toolbarBar` HStack exactly, in render order:
@@ -249,18 +272,23 @@ struct FloatingToolPill: View {
         // The fixed RIGHT zone's leading nav cluster (the loupe out-handle + the three-dot depth breadcrumb),
         // when shown.
         let navW: CGFloat = showsNavCluster ? navClusterWidth : 0
+        // The leading system controls (K36 — myClick + Settings), at the far left when mounted.
+        let sysW: CGFloat = showsSystemControls ? systemControlsWidth : 0
 
-        // Count the laid-out CHILDREN so the inter-child spacing is exact: each toggle chip, the undo chip, the
-        // divider, the nav cluster, and the always-present tool button. `barSpacing` sits between each pair.
+        // Count the laid-out CHILDREN so the inter-child spacing is exact: the two leading system controls, each
+        // toggle chip, the undo chip, the divider, the nav cluster, and the always-present tool button.
+        // `barSpacing` sits between each pair.
         var children = Int(n) + 1   // toggles + the tool button
+        if showsSystemControls { children += 2 }   // the myClick capsule + the Settings chip
         if undoAvailable { children += 1 }
         if hasLeftZone { children += 1 }    // the divider rectangle
         if showsNavCluster { children += 1 }
         let interChildSpacing = CGFloat(max(0, children - 1)) * barSpacing
 
-        // capsule = leading pad + toggles + undo + divider + nav + tool button + tight corner tuck, with one
-        // `barSpacing` between every adjacent child; then the grip sits OUTSIDE it (a small gap + its reach).
-        let capsuleW = hPad + togglesW + undoW + dividerW + navW + toolButtonSize
+        // capsule = leading pad + system controls + toggles + undo + divider + nav + tool button + tight corner
+        // tuck, with one `barSpacing` between every adjacent child; then the grip sits OUTSIDE it (a small gap +
+        // its reach).
+        let capsuleW = hPad + sysW + togglesW + undoW + dividerW + navW + toolButtonSize
                      + interChildSpacing + cornerTuck
         let w = capsuleW + gripGap + gripReach
         return CGSize(width: w, height: barHeight)
@@ -282,7 +310,7 @@ struct FloatingToolPill: View {
         // only depends on `barSize`, which already branches for the stream bar).
         if streamChrome != nil {
             streamBarBody
-        } else if tools.isEmpty && !showsNavCluster {
+        } else if tools.isEmpty && !showsNavCluster && !showsSystemControls {
             // RENDER GATE: a surface with NO tools AND no nav cluster shows nothing. The nav cluster is enough on
             // its own to mount the bar (the viewfinder's entry handle lives here even when the mic is the only
             // tool, and a future toolless surface could still need the drill-out), so the gate is "tools AND nav
@@ -424,6 +452,15 @@ struct FloatingToolPill: View {
             // navigation is RIGHT-anchored so it always nestles against the tool button, rather than being shoved
             // about by however many toggles + the transient undo chip occupy the left zone.
             HStack(spacing: barSpacing) {
+                // LEADING SYSTEM CONTROLS (K36) — the myClick (Clicks-hub) button then the Settings button, at the
+                // far left so they are reachable on every surface the pill spans (not just the viewfinder's old top
+                // menu). Ordered left-to-right: myClick, Settings. Tap-only, like the toggles (the drag rides the
+                // grip + tool button), so dragging them never moves the bar. Absent on the Light Table / Stream
+                // pills, which leave `systemControls` nil.
+                if let sys = systemControls {
+                    MyClickBarButton(controls: sys, width: myClickChipWidth, height: myClickChipHeight)
+                    SettingsBarButton(onTap: sys.onSettings, size: systemControlSize)
+                }
                 // LEFT ZONE — the surface's BAR toggle set, then the temporary undo chip. This run grows leftward
                 // as items are added (it ends right against the divider).
                 ForEach(toggleTools) { tool in
@@ -480,18 +517,20 @@ struct FloatingToolPill: View {
         .fixedSize()
     }
 
-    /// The tool button — the sliders glyph (no chevron, AH14: a larger, more-present glyph), tucked into the
-    /// capsule's right corner. A TAP opens the card; a DRAG starting here repositions the bar (AH24). The shared
-    /// `dragGesture` rides the button via `.highPriorityGesture` with its `minimumDistance` threshold, so a
-    /// stationary tap falls through to `openCard()` while a finger past the threshold drives the same free-float
-    /// reposition as the grip — no duplicated math.
+    /// The tool button — the DOWNWARD CHEVRON anchor (K36): the glyph now signals "opens the card, which rises
+    /// from the BOTTOM of the screen", replacing the old wrench-and-screwdriver Tools glyph. Its ACTION is
+    /// unchanged (a TAP opens the same tool card). Tucked into the capsule's right corner. A DRAG starting here
+    /// repositions the bar (AH24). The shared `dragGesture` rides the button via `.highPriorityGesture` with its
+    /// `minimumDistance` threshold, so a stationary tap falls through to `openCard()` while a finger past the
+    /// threshold drives the same free-float reposition as the grip — no duplicated math. `chevron.down` reads
+    /// correctly in both orientations because the UI auto-rotates (Model B refactor), so no counter-rotation.
     private var toolButton: some View {
         Button { openCard() } label: {
             ZStack {
                 Circle()
                     .fill(.white.opacity(0.14))
                     .overlay(Circle().stroke(.white.opacity(0.30), lineWidth: 1))
-                Image(systemName: PillIdentity.glyph)
+                Image(systemName: PillIdentity.chevronGlyph)
                     .font(.system(size: 21, weight: .medium))
                     .foregroundStyle(.white)
             }
@@ -811,6 +850,71 @@ private struct BarToggle: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("toolbar.toggle.\(tool.id)")
         .accessibilityLabel("\(tool.label), \(on ? "on" : "off")")
+    }
+}
+
+/// THE myCLICK BAR BUTTON (K36) — the Clicks-hub control moved off the viewfinder's old top menu onto the far
+/// LEFT of the floating toolbar. It preserves ALL of the viewfinder button's behaviour: the member/contributing
+/// COUNT beside the glyph, the K14 OFFLINE indicator (the glyph becomes `wifi.slash` when offline), a tap that
+/// opens the Clicks hub online / offers reconnect offline (the host branches in `onMyClick`), and the summed
+/// owed-approvals badge riding the corner (white-on-red via the shared `CountBadge` — the one sanctioned
+/// non-monochrome exception). Upright in both orientations via UI auto-rotation (Model B refactor).
+private struct MyClickBarButton: View {
+    let controls: PillSystemControls
+    let width: CGFloat
+    let height: CGFloat
+
+    var body: some View {
+        Button(action: controls.onMyClick) {
+            HStack(spacing: 4) {
+                Image(systemName: controls.isOffline ? "wifi.slash" : "person.line.dotted.person")
+                    .font(.system(size: 14, weight: .medium))
+                Text("\(controls.clicksCount)")
+                    .font(.system(size: 14, weight: .semibold))
+                    .monospacedDigit()
+                    // The 0-state reads MUTED (the calm everyone-blurred state), any positive count full white.
+                    .foregroundStyle(controls.clicksIsEmpty ? .white.opacity(0.45) : .white)
+            }
+            .foregroundStyle(.white)
+            .frame(width: width, height: height)
+            .background(.white.opacity(0.12), in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.35), lineWidth: 1))
+            // THE SUMMED OWED-APPROVALS BADGE — the grand total across admin Clicks, riding the top-trailing
+            // corner. Hollow/greyed when last-known-stale (offline) so it never shows a false fresh zero.
+            .overlay(alignment: .topTrailing) {
+                CountBadge(count: controls.owedCount, isStale: controls.owedIsStale)
+                    .offset(x: 6, y: -6)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("toolbar.myClick")
+        .accessibilityLabel(controls.myClickAccessibilityLabel)
+        .accessibilityHint("Opens your Clicks — see who's recognised here, mute a Click, and handle anything waiting on you.")
+    }
+}
+
+/// THE SETTINGS BAR BUTTON (K36) — the gear moved off the viewfinder's old top menu onto the toolbar, to the
+/// LEFT of the chevron-down anchor and to the RIGHT of the myClick button. A circular translucent chip matching
+/// the toggle chips; one tap opens Settings (the host wires `onTap`). Upright via UI auto-rotation (Model B).
+private struct SettingsBarButton: View {
+    let onTap: () -> Void
+    let size: CGFloat
+
+    var body: some View {
+        Button(action: onTap) {
+            ZStack {
+                Circle()
+                    .fill(.white.opacity(0.14))
+                    .overlay(Circle().stroke(.white.opacity(0.30), lineWidth: 1))
+                Image(systemName: "gearshape")
+                    .font(.system(size: size * 0.5, weight: .medium))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: size, height: size)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("toolbar.settings")
+        .accessibilityLabel("Settings")
     }
 }
 

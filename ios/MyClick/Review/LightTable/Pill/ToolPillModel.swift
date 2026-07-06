@@ -351,6 +351,38 @@ struct ToggleSpec: Equatable {
         cardIcon: .faceMarkers)               // card draws the face in a square solid box (AH19)
 }
 
+/// THE PILL'S LEADING SYSTEM CONTROLS (K36) — the myClick (Clicks-hub) button and the Settings button that
+/// now ride the FAR LEFT of the floating toolbar so they are reachable on every surface the pill spans, not
+/// just the viewfinder's old top menu. Ordered left-to-right on the bar: myClick, then Settings, then (across
+/// the divider / left zone) the surface's own toggles and the chevron-down anchor on the right.
+///
+/// A pure value type carrying only display state + closures, so the pill stays decoupled from the viewfinder
+/// model, the connectivity machine, and the navigation stack — everything is Int / Bool / closures. Left nil on
+/// surfaces that don't vend these controls (the Light Table / Stream pills), where the bar renders exactly as
+/// before. The myClick button preserves ALL four behaviours the viewfinder button carried: the member/contributing
+/// COUNT, opening the Clicks hub, the K14 OFFLINE indicator (a `wifi.slash` glyph), and the tap-to-reconnect
+/// route (a tap while offline offers reconnect instead of opening the hub — the host wires `onMyClick` to branch).
+struct PillSystemControls {
+    /// The live contributing / member COUNT shown beside the myClick glyph.
+    var clicksCount: Int
+    /// Whether that count is the calm 0-state (everyone blurred) — drawn muted, not alarming.
+    var clicksIsEmpty: Bool
+    /// K14 OFFLINE indicator: when true the myClick glyph becomes `wifi.slash` and the tap offers reconnect.
+    var isOffline: Bool
+    /// The summed owed-approvals count riding the myClick button's corner (0 -> no badge). White-on-red via the
+    /// shared `CountBadge` — the one sanctioned non-monochrome exception (actionable counts only).
+    var owedCount: Int
+    /// Whether the owed count is last-known-stale (offline / failed reload) — drives the badge's hollow treatment.
+    var owedIsStale: Bool
+    /// VoiceOver label for the myClick button (folds the count, offline state, and owed total into one phrase).
+    var myClickAccessibilityLabel: String
+    /// Tap the myClick button. The host branches: online -> open the Clicks hub; offline (K14) -> present the
+    /// reconnect dialog. The pill just calls this — it never decides the branch.
+    var onMyClick: () -> Void
+    /// Tap the Settings button — the host opens Settings (the same control the viewfinder top menu carried).
+    var onSettings: () -> Void
+}
+
 /// One tool the pill presents inside the TOOL CARD. The pill/card is STATELESS about behaviour — it only
 /// presents the tool and routes the gesture to it. Two kinds:
 ///   - `.toggle`  — a single TAP flips a reversible on/off state. Reads `isOn` LIVE (a closure, never a cached

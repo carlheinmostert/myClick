@@ -85,6 +85,11 @@ struct ViewfinderView: View {
     /// launch and whenever the Light Table comes up.
     @State private var showHub = false
 
+    /// K36: whether Settings is pushed. The Settings gear moved off the old top-menu nav cluster onto the
+    /// floating toolbar (`systemControls`), which is an overlay and not a `NavigationLink` context — so its tap
+    /// flips this flag and a `.navigationDestination(isPresented:)` pushes the SAME `SettingsView` the old chip did.
+    @State private var showSettings = false
+
     /// Offline Mode (K14): whether the offline options dialog (Try to reconnect / Open My Clicks) is up.
     /// A tap on the My Clicks button while offline presents this instead of opening the hub directly.
     @State private var showOfflineOptions = false
@@ -358,58 +363,10 @@ struct ViewfinderView: View {
         connectivity.isOffline ? [] : model.streamingClickIDs
     }
 
-    @ViewBuilder private var clicksPill: some View {
-        let p = clicksPresentation
-        Button {
-            // Offline Mode (K14): when offline, a tap on the My Clicks button offers reconnect first
-            // (Carl: "tapping it re-engages online mode") alongside opening the hub. When online it
-            // opens the hub directly as before.
-            if connectivity.isOffline {
-                showOfflineOptions = true
-            } else {
-                showHub = true
-            }
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: connectivity.isOffline ? "wifi.slash" : "person.line.dotted.person")
-                    .font(.system(size: 15, weight: .medium))
-                    // Model B refactor: the UI auto-rotates, so the glyph stays upright with no manual
-                    // counter-rotation. Keep the fixed square frame so the capsule width stays stable.
-                    .frame(width: 18, height: 18)
-                Text("\(p.count)")
-                    .font(.system(size: 15, weight: .semibold))
-                    .monospacedDigit()
-                    // The 0-state reads MUTED, not alarming — it's the calm everyone-is-blurred state, not
-                    // a failure. Any positive count is full white.
-                    .foregroundStyle(p.isEmpty ? .white.opacity(0.45) : .white)
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 12)
-            .frame(height: 36)
-            .background(.white.opacity(0.14), in: Capsule())
-            .overlay(Capsule().stroke(.white.opacity(0.30), lineWidth: 1))
-            // THE SUMMED OWED-APPROVALS BADGE (#362, §6.1) — the grand total across admin Clicks, riding
-            // the top-trailing corner. It GUIDES (down into the hub), never auto-acts; it appears whenever
-            // there is owed work, clears only on resolution, and renders greyed/hollow when last-known-stale
-            // (offline, §9) so it never shows a false fresh zero. Absent when nothing is owed (and fresh).
-            .overlay(alignment: .topTrailing) { myClicksOwedBadge }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(myClicksAccessibilityLabel(p))
-        .accessibilityHint("Opens your Clicks — see who's recognised here, mute a Click, and handle anything waiting on you.")
-    }
-
-    /// The summed owed-approvals badge for the My Clicks button (§6.1) — the grand total across every admin
-    /// Click. White disc with a dark count when fresh; a hollow/greyed disc when the count is last-known-
-    /// stale (offline, §9) so the user reads it as remembered, not fresh. Absent when nothing is owed (and
-    /// not stale). The digits read upright because the UI auto-rotates (Model B refactor).
-    @ViewBuilder private var myClicksOwedBadge: some View {
-        // White-on-red via the SHARED CountBadge (#362b) — the platform "waiting on you" convention, the one
-        // sanctioned non-monochrome exception (actionable counts only). CountBadge self-guards at <= 0, so the
-        // `if total > 0` is gone. Model B refactor: no manual counter-rotation — the UI auto-rotates.
-        CountBadge(count: actionableCounts.grandTotal, isStale: actionableCounts.isStale)
-            .offset(x: 6, y: -6)
-    }
+    /// K36: the My Clicks pill (`clicksPill`) and its owed-approvals badge (`myClicksOwedBadge`) moved onto the
+    /// floating toolbar's `systemControls` (the `MyClickBarButton`), which now owns the count, the K14 offline
+    /// `wifi.slash` + reconnect, the owed badge, and opening the hub. `viewfinderSystemControls` builds that
+    /// value from the same `clicksPresentation` + `actionableCounts` sources these used to read.
 
     /// VoiceOver label for the My Clicks button — folds the contributing count AND any owed total into one
     /// spoken phrase so it reads the same facts the glyph + badge show.
@@ -478,55 +435,35 @@ struct ViewfinderView: View {
         #endif
     }
 
-    /// One circular floating nav chip — the visual language of the pill's tool button (a ~36pt translucent
-    /// circle, faint white stroke) wrapping a white SF Symbol. Model B refactor: the UI auto-rotates, so the
-    /// glyph stays upright with no manual counter-rotation. Takes the glyph name and the label as
-    /// content so People / Clicks / Settings share one look; the caller wraps it in a NavigationLink or Button.
-    @ViewBuilder private func navChip(_ systemName: String) -> some View {
-        ZStack {
-            Circle()
-                .fill(.white.opacity(0.14))
-                .overlay(Circle().stroke(.white.opacity(0.30), lineWidth: 1))
-            Image(systemName: systemName)
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(.white)
-        }
-        .frame(width: 36, height: 36)
-    }
+    // K36: the floating nav cluster (`navChip` + `navChips` — the My Clicks pill + the Settings gear) was
+    // removed. Those controls moved onto the floating toolbar's leading `systemControls` (see
+    // `viewfinderSystemControls` below and the `MyClickBarButton` / `SettingsBarButton` in FloatingToolPill),
+    // so they are reachable on every surface the pill spans rather than only the viewfinder's top band.
 
-    /// The FLOATING, FIXED (non-draggable) nav cluster — People / Clicks / Settings — rendered as an overlay
-    /// inside the viewfinder (Layer 1, floating tool pill). It REPLACES the old system nav bar, which sat above
-    /// the draggable FloatingToolPill and ate the pill's touches when the pill was dragged into the top band,
-    /// trapping it across launches. These chips don't drag; they sit top-trailing below the Dynamic Island
-    /// where the old cluster sat, and they render BELOW the pill overlay (see the modifier order in `body`) so
-    /// the draggable pill is always on top and can never be trapped under them. Hidden while the Light Table
-    /// review surface is up, exactly as the old nav bar was (via the same `showReview` toggle).
-    @ViewBuilder private var navChips: some View {
-        HStack(spacing: 10) {
-            // THE MY CLICKS BUTTON (item 19) — replaces the contributing-Clicks dropdown pill AND the
-            // separate Family nav chip. It shows the live contributing COUNT + a summed owed-approvals
-            // badge, and a tap presents the My Clicks HUB sheet (the family row inside the hub now opens
-            // the enrol/roster screen the old Family chip used to push).
-            clicksPill
-
-            NavigationLink {
-                // SettingsView's developer section (MYCLICK_DEVELOPER only) needs the live RosterStore so
-                // "Export roster" dumps exactly what's enrolled now — hand it the SAME shared store the
-                // recognition pipeline reads (model.store). The init parameter only exists under the flag, so
-                // the call site is gated to match: public release builds get the parameterless SettingsView.
-                #if MYCLICK_DEVELOPER
-                // The viewfinder model is handed in too (dev-only) so the developer section's
-                // "Accounts (dev)" switcher can refresh the camera roster after a switch.
-                SettingsView(settings: settings, rosterStore: model.store, viewfinder: model)
-                #else
-                SettingsView(settings: settings)
-                #endif
-            } label: {
-                navChip("gearshape")
-            }
-            .accessibilityLabel("Settings")
-        }
-        .buttonStyle(.plain)
+    /// K36: the leading SYSTEM CONTROLS (myClick + Settings) handed to the viewfinder's `FloatingToolPill` so
+    /// they ride the toolbar and are reachable regardless of surface. This folds the OLD top-menu nav cluster
+    /// (`navChips` — the My Clicks pill + the Settings gear) into the pill. It preserves every behaviour: the
+    /// contributing COUNT, opening the Clicks hub, the K14 offline `wifi.slash` + tap-to-reconnect (a tap while
+    /// offline flips `showOfflineOptions`, exactly as the old pill did), the summed owed-approvals badge, and
+    /// opening Settings (via `showSettings`, since the pill is an overlay, not a NavigationLink context).
+    private var viewfinderSystemControls: PillSystemControls {
+        let p = clicksPresentation
+        return PillSystemControls(
+            clicksCount: p.count,
+            clicksIsEmpty: p.isEmpty,
+            isOffline: connectivity.isOffline,
+            owedCount: actionableCounts.grandTotal,
+            owedIsStale: actionableCounts.isStale,
+            myClickAccessibilityLabel: myClicksAccessibilityLabel(p),
+            onMyClick: {
+                // K14: offline -> offer reconnect first (Carl: "tapping it re-engages online mode"); else open hub.
+                if connectivity.isOffline {
+                    showOfflineOptions = true
+                } else {
+                    showHub = true
+                }
+            },
+            onSettings: { showSettings = true })
     }
 
     // MARK: - floating tool pill (component-ready; no viewfinder tool yet)
@@ -897,26 +834,9 @@ struct ViewfinderView: View {
                 .transition(.opacity)
             }
         }
-        // THE FLOATING NAV CHIPS — My Clicks + Settings (Layer 1, floating tool pill). Fixed (non-draggable)
-        // chips that replace the old system nav bar, which ate the draggable pill's touches at the top.
-        // Top-trailing in the safe area (below the Dynamic Island), where the old cluster sat. Hidden during
-        // the Light Table review, exactly as the old nav bar was (the same `showReview` toggle). CRITICAL
-        // z-order: this overlay comes IMMEDIATELY BEFORE the pill overlay in the chain, so it renders BELOW
-        // the pill — the draggable pill stays on top and can never be trapped under the chips. The My Clicks
-        // hub is a SHEET now (not an anchored dropdown), so there is no in-cluster panel overlay to anchor.
-        .overlay(alignment: .topTrailing) {
-            if !model.showReview {
-                navChips
-                    // The chrome glyphs are white (issue #135, no coral). This tint is scoped to the chip
-                    // cluster ONLY — it used to live on the NavigationStack root, where it leaked into every
-                    // pushed / presented card screen and drew their plain List buttons white-on-white (the
-                    // "Enroll a Person" empty-card regression). Keeping it here preserves the white chrome
-                    // without poisoning any destination.
-                    .tint(.white)
-                    .padding(.trailing, 12)
-                    .padding(.top, 8)
-            }
-        }
+        // THE FLOATING NAV CHIPS (My Clicks + Settings) that used to sit top-trailing here were MOVED onto the
+        // floating toolbar in K36 (see `systemControls` on the `FloatingToolPill` overlay below), so they are
+        // reachable on every surface the pill spans, not just the viewfinder. Nothing renders here now.
         // THE TRANSIENT FAIL-CLOSED BANNER (Slice 3 → Slice 4). The thin top capsule carries the PLACE-bound
         // outcomes with no in-app fix (`.outOfPremises`, `.premisesUnavailable`): a loud, non-blocking,
         // button-less capsule. The DURABLE outcomes (signed out / empty roster / no active Click) AND the
@@ -1031,6 +951,17 @@ struct ViewfinderView: View {
                     onChange: { Task { await model.refreshRoster() } })
             }
         }
+        // K36: Settings pushed from the toolbar's Settings button (moved off the old top-menu nav chip). The
+        // pill is an overlay, not a NavigationLink context, so its tap flips `showSettings` and this pushes the
+        // SAME `SettingsView` the old chip did — dev builds hand it the live RosterStore + viewfinder model so
+        // the developer section works exactly as before; release builds get the parameterless view.
+        .navigationDestination(isPresented: $showSettings) {
+            #if MYCLICK_DEVELOPER
+            SettingsView(settings: settings, rosterStore: model.store, viewfinder: model)
+            #else
+            SettingsView(settings: settings)
+            #endif
+        }
         // THE MY CLICKS HUB (item 19) — presented as a sheet from the My Clicks button. It folds the old
         // dropdown, the standalone manage screen, and the Family chip into one list: all Clicks grouped by
         // recognition status, with eye-toggle / people-count / owed-badge / share per row, the family row
@@ -1085,7 +1016,11 @@ struct ViewfinderView: View {
                         safeFrame: pillSafeFrame(proxy: proxy),
                         coordinateSpaceName: Self.viewfinderPillSpace,
                         restFor: { settings.pillRest(for: $0, orientation: $1) },
-                        onRestChanged: { settings.setPillRest($2, for: $0, orientation: $1) }
+                        onRestChanged: { settings.setPillRest($2, for: $0, orientation: $1) },
+                        // K36: the myClick (Clicks-hub) + Settings controls ride the toolbar now (moved off the
+                        // old top-menu nav cluster), so they are reachable regardless of surface. Preserves the
+                        // count, the Clicks hub, the K14 offline indicator + reconnect, and Settings.
+                        systemControls: viewfinderSystemControls
                         // Model B refactor: no glyph rotation is threaded into the pill — the UI auto-rotates,
                         // so the card glyphs and the chevron stay upright on their own.
                         // THE DRILL-IN HANDLE was REMOVED (#12) — the Light Table entry + photo count now live
