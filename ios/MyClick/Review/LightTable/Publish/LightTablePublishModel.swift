@@ -177,7 +177,10 @@ final class LightTablePublishModel: ObservableObject {
     /// The minimum on-band life of a delivered glyph after server ack, so a fast upload still reads as a
     /// flow rather than a flicker. The glyph holds at the right edge (ring full) for this final beat then
     /// departs. Tunable on device.
-    private let departureBeat: TimeInterval = 0.45 * LightTablePublishModel.publishSlowmo
+    /// K34 (Carl, 2026-07-06): 0.45s -> 0.225s — halved as part of the broader publish-gesture animation cut
+    /// (the shared Click-stream departure beat, distinct from the My-Photos-specific `myPhotos*Duration`
+    /// beats which K23 already halved and this change does NOT touch again).
+    private let departureBeat: TimeInterval = 0.225 * LightTablePublishModel.publishSlowmo
 
     /// The progress at/above which all bytes are considered sent, so the glyph flips from the determinate
     /// FILL to the indeterminate CHASE (awaiting the server ack). Not exactly 1.0 so a callback that lands a
@@ -222,7 +225,10 @@ final class LightTablePublishModel: ObservableObject {
     /// (The relay/seal Task runs in parallel, so by the time this ends the seal may be done + bytes flowing.)
     /// (Build 903: ×`publishSlowmo` for the temporary screenshot slow-mo — base value is 0.5. This flows into
     /// `teleport.duration`, so it slows BOTH the drain AND the bottom-up reconstitution `p`.)
-    private let teleportDuration: TimeInterval = 0.5 * LightTablePublishModel.publishSlowmo
+    /// K34 (Carl, 2026-07-06): 0.5s -> 0.25s — halved again as part of the broader publish-gesture animation
+    /// cut (this is the SHARED entry for every lane, Click stream and My Photos alike — not a My-Photos-only
+    /// duration, so it is in scope here even though it also shortens the My Photos entry).
+    private let teleportDuration: TimeInterval = 0.25 * LightTablePublishModel.publishSlowmo
 
     /// Clicks already shown their one-time first-publish blast-radius confirm this session.
     private var confirmedClicks: Set<UUID> = []
