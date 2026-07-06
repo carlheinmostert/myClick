@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // MARK: - Group-key Storage Port DTOs (Slice 4)
 
@@ -275,6 +276,24 @@ struct ApiClientStoragePort: StoragePort {
 
     init(api: KeyDistributionApi) { self.api = api }
 
+    /// Always-on logger for malformed server ciphertext (issue #446). A wrap/ciphertext that fails to
+    /// decode is a server-side corruption signal that must never be invisible — it carries no plaintext,
+    /// no key material, only the field name and opaque id, so it is safe to log at `.public`.
+    private static let log = Logger(subsystem: "camera.myclick", category: "storage-port")
+
+    /// Decode a server base64 field that MUST be present, logging loudly (issue #446) when it fails to
+    /// decode so a malformed-ciphertext corruption is never silent. Falls back to `Data()` — the empty
+    /// wrap/ciphertext then fails AES-GCM open downstream, so the affected roster row is skipped and its
+    /// face stays obscured (fail-closed, the correct privacy outcome); the log is what makes the root
+    /// cause (server data corruption) VISIBLE rather than a silently-shrinking roster. An empty input
+    /// string legitimately decodes to empty `Data` and is NOT flagged — only a non-empty string that the
+    /// decoder rejected is a corruption signal.
+    private static func requireServerBase64(_ base64: String, field: String, id: UUID) -> Data {
+        if let data = decodeServerBase64(base64) { return data }
+        log.error("malformed server base64 in \(field, privacy: .public) for id \(id, privacy: .public); returning empty — row will be skipped downstream")
+        return Data()
+    }
+
     /// Decode opaque bytes the server returned as base64.
     ///
     /// **Why `.ignoreUnknownCharacters` is load-bearing.** Every base64 the RPCs return is
@@ -461,7 +480,11 @@ struct ApiClientStoragePort: StoragePort {
             GroupKeyWrapEntry(
                 groupKeyVersionID: row.groupKeyVersionID,
                 version: row.version,
-                wrappedGroupKey: Self.decodeServerBase64(row.wrappedGroupKeyBase64) ?? Data())
+                // Loud on malformed server base64 (issue #446) — a bad wrap fails to unwrap downstream, so
+                // the row is skipped and the face stays obscured; the log makes the corruption visible.
+                wrappedGroupKey: Self.requireServerBase64(row.wrappedGroupKeyBase64,
+                                                          field: "wrappedGroupKey",
+                                                          id: row.groupKeyVersionID))
         }
     }
 
@@ -470,10 +493,17 @@ struct ApiClientStoragePort: StoragePort {
             RosterCiphertextEntry(
                 personID: row.personID,
                 templateIndex: row.templateIndex,
-                embeddingCiphertext: Self.decodeServerBase64(row.embeddingCiphertextBase64) ?? Data(),
+                // Loud on malformed server base64 (issue #446): a bad embedding/content-key ciphertext
+                // fails downstream and the person's row drops (fail-closed) — but the log surfaces the
+                // server-data corruption instead of a silently-shrinking roster.
+                embeddingCiphertext: Self.requireServerBase64(row.embeddingCiphertextBase64,
+                                                              field: "embeddingCiphertext",
+                                                              id: row.personID),
                 modelVersion: row.modelVersion,
                 groupKeyVersionID: row.groupKeyVersionID,
-                wrappedContentKey: Self.decodeServerBase64(row.wrappedContentKeyBase64) ?? Data())
+                wrappedContentKey: Self.requireServerBase64(row.wrappedContentKeyBase64,
+                                                            field: "wrappedContentKey",
+                                                            id: row.personID))
         }
     }
 
@@ -491,8 +521,11 @@ struct ApiClientStoragePort: StoragePort {
                 groupKeyVersionID: row.groupKeyVersionID,
                 version: row.version,
                 // Same `.ignoreUnknownCharacters` discipline as every server-base64 read (Postgres
-                // `encode(bytea,'base64')` inserts newlines every 64 chars).
-                wrappedGroupKey: Self.decodeServerBase64(row.wrappedGroupKeyBase64) ?? Data())
+                // `encode(bytea,'base64')` inserts newlines every 64 chars); loud on a malformed decode
+                // (issue #446) so server corruption is visible rather than a silent empty wrap.
+                wrappedGroupKey: Self.requireServerBase64(row.wrappedGroupKeyBase64,
+                                                          field: "wrappedGroupKey(vault)",
+                                                          id: row.groupKeyVersionID))
         }
     }
 
