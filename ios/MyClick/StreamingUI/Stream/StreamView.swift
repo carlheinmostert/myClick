@@ -688,7 +688,35 @@ struct StreamView: View {
                 StatusBanner(text: status, bottomInset: 72, accessibilityID: "stream-status")
                     .transition(.opacity)
             }
+
+            // K37b — COLD-START LOADING INDICATOR. `isColdStartLoading` is true only for the K37 retry window
+            // (session/Click-world not ready yet, zero entries). Shown ONLY while there is nothing to show yet
+            // (`model.visible.isEmpty`) — the instant real entries land the grid/feed takes over and this
+            // overlay disappears, even if the flag hasn't ticked false on the very same runloop turn. Distinct
+            // from the entitlement-gate / heart-empty / genuinely-empty states below, which are all "ready,
+            // nothing to show" — this is "not ready yet", so it must never show alongside those.
+            if model.isColdStartLoading && model.visible.isEmpty {
+                coldStartLoadingOverlay
+            }
         }
+    }
+
+    /// The cold-start spinner: a centered `ProgressView` over the (otherwise black) Stream background, so a
+    /// fresh launch reads as "loading" while the K37 retry loop waits for the session/Click-world to become
+    /// ready — never a bare black screen that then suddenly pops photos in. Monochrome, matching the rest of
+    /// the Stream's ink palette (no new colours).
+    private var coldStartLoadingOverlay: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+                .progressViewStyle(.circular)
+                .tint(StreamingTheme.Palette.ink)
+            Text("Loading your Stream…")
+                .font(StreamingTheme.Fonts.caption(12))
+                .foregroundStyle(StreamingTheme.Palette.inkFaint)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .transition(.opacity)
+        .accessibilityIdentifier("stream-cold-start-loading")
     }
 
     /// THE ONE FLOATING PILL — the Stream's consolidated chrome (Inbound|Outbound direction, the per-Click
