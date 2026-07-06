@@ -197,7 +197,11 @@ final class PublishModelHolder: ObservableObject {
                                            saveToMyPhotos: saveToMyPhotos,
                                            onPublishOutcome: onPublishOutcome,
                                            onTeleportEnd: onTeleportEnd,
-                                           blastRadius: [:])
+                                           blastRadius: [:],
+                                           // No-host (repro / preview / tests) path: an isolated defaults suite
+                                           // so the mock model never reads or writes the real armed intent (K28).
+                                           armedStore: ArmedClicksStore(
+                                               defaults: UserDefaults(suiteName: "lightTablePublish.mock.armed") ?? .standard))
         }
         // Forward the inner model's changes up so the host re-renders the teleport overlay + the negative hide.
         if let model {

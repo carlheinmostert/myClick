@@ -58,7 +58,10 @@ struct TeleportSimRig: View {
                 // consume/restore: success → photo removed; failure → photo restored.
                 box.consuming = false
                 box.consumed = success
-            }))
+            },
+            // Isolated defaults suite so this dev rig never reads or writes the real user's armed intent (K28).
+            armedStore: ArmedClicksStore(
+                defaults: UserDefaults(suiteName: "teleportSimRig.armed") ?? .standard)))
     }
 
     var body: some View {
