@@ -1064,63 +1064,6 @@ enum CutHaptics {
     }
 }
 
-// MARK: - the loupe touch probe (K16 — raw-touch tap detection, no gesture arbitration)
-
-/// THE LOUPE TAP LAW (K16, third fix — device-confirmed failures of both prior attempts). The loupe's face-fix
-/// single tap is NO LONGER a `TapGesture`/`SpatialTapGesture` at all. Two device-verified failures showed
-/// SwiftUI's gesture arbitration does not reliably deliver a count:1 tap on the loupe container: attempt 1
-/// (742197d5) added hit-slop inside the handler — but the handler often never ran; attempt 2 (362f61b6) moved
-/// the tap to a container-level `.highPriorityGesture(SpatialTapGesture(count: 1))` beside the pan drag — still
-/// dead on device. With THREE stacked `.highPriorityGesture` modifiers (drag+magnify composite, count:2 tap,
-/// count:1 tap) on one view, the count:1 tap's recognition is left entirely to SwiftUI's opaque arbitration
-/// against a greedy drag+magnify set, and on device it loses.
-///
-/// The ONLY touch channel in this view that is ARCHITECTURALLY incapable of being starved is the
-/// `.simultaneousGesture(DragGesture(minimumDistance: 0))` probe (AH28's grab-buzz observer): a simultaneous
-/// gesture runs alongside every other recognizer by definition and its `onChanged` fires the instant a finger
-/// lands (device-proven by the AH28 buzz). So the tap is now DERIVED from raw touch data on that probe — down
-/// location, maximum travel, duration, pinch stability, and a second-tap-of-a-double check — and this enum is
-/// the pure qualification law, pinned so it can never silently drift.
-enum LoupeTapProbe {
-    /// What a completed touch resolved to.
-    enum Verdict: Equatable {
-        /// A genuine stationary single tap — route it (after the double-tap grace window).
-        case tap
-        /// The finger travelled — a pan / slide / handle drag / decision swipe, never a tap.
-        case moved
-        /// Held too long — a long press, not a tap.
-        case tooSlow
-        /// The zoom or frame scale changed under the touch (a pinch) — never a tap.
-        case pinched
-        /// The second tap of a double-tap — the double-tap gesture owns it; the pending single is cancelled.
-        case secondTap
-    }
-
-    /// The maximum on-screen travel (points) a touch may make and still be a tap. Generous enough for real
-    /// finger drift (UIKit's own tap tolerance is of this order); the pan drag's 6pt threshold may have panned
-    /// a few points alongside — harmless jitter next to a working select.
-    static let maxTravel: CGFloat = 12
-    /// The longest a tap may rest on the glass.
-    static let maxDuration: TimeInterval = 0.5
-    /// Two taps closer together than this (in time) and `doubleTapProximity` (in space) are a double-tap: the
-    /// single-tap route is DELAYED by this window and cancelled when the second tap lands, so a double-tap
-    /// never leaks a place/select. Matches UIKit's require-to-fail feel.
-    static let doubleTapWindow: TimeInterval = 0.3
-    static let doubleTapProximity: CGFloat = 80
-
-    /// Qualify a completed touch. Pure over the measured values so the suite pins every branch.
-    static func verdict(travel: CGFloat, duration: TimeInterval,
-                        zoomChanged: Bool, isSecondTap: Bool,
-                        maxTravel: CGFloat = maxTravel,
-                        maxDuration: TimeInterval = maxDuration) -> Verdict {
-        if isSecondTap { return .secondTap }
-        if zoomChanged { return .pinched }
-        if travel > maxTravel { return .moved }
-        if duration > maxDuration { return .tooSlow }
-        return .tap
-    }
-}
-
 // MARK: - placement clearance (K31 — a near-miss on an existing marker must NEVER place a new one)
 
 extension PhotoTapRouter {

@@ -2226,33 +2226,13 @@ final class LightTableLayoutTests: XCTestCase {
     }
 }
 
-// MARK: - K16 / K31 — the loupe touch probe's tap law + the placement clearance routing
+// MARK: - K31 — the placement clearance routing (a near-miss must NEVER place a new mask)
 
-/// The raw-touch tap qualification (`LoupeTapProbe`) and the K31 placement clearance
-/// (`PhotoTapRouter.route(..., placementClearance:)`) — the pure seams under the third K16 fix, pinned so the
-/// tap verdict and the "a near-miss NEVER places a new mask" rule can never silently regress.
-final class LoupeTapProbeTests: XCTestCase {
-
-    func test_verdict_stationaryQuickTouch_isATap() {
-        XCTAssertEqual(LoupeTapProbe.verdict(travel: 0, duration: 0.08, zoomChanged: false, isSecondTap: false), .tap)
-        // Real-finger drift up to the tolerance still qualifies — the drift that used to kill the tap.
-        XCTAssertEqual(LoupeTapProbe.verdict(travel: LoupeTapProbe.maxTravel, duration: 0.3,
-                                             zoomChanged: false, isSecondTap: false), .tap)
-    }
-
-    func test_verdict_disqualifiers() {
-        XCTAssertEqual(LoupeTapProbe.verdict(travel: LoupeTapProbe.maxTravel + 1, duration: 0.1,
-                                             zoomChanged: false, isSecondTap: false), .moved)
-        XCTAssertEqual(LoupeTapProbe.verdict(travel: 0, duration: LoupeTapProbe.maxDuration + 0.1,
-                                             zoomChanged: false, isSecondTap: false), .tooSlow)
-        XCTAssertEqual(LoupeTapProbe.verdict(travel: 0, duration: 0.1,
-                                             zoomChanged: true, isSecondTap: false), .pinched)
-        // The second tap of a double wins over every other verdict — it must cancel, never route.
-        XCTAssertEqual(LoupeTapProbe.verdict(travel: 40, duration: 0.1,
-                                             zoomChanged: true, isSecondTap: true), .secondTap)
-    }
-
-    // MARK: placement clearance (K31)
+/// The K31 placement clearance (`PhotoTapRouter.route(..., placementClearance:)`) — pinned so the "a near-miss
+/// on an existing marker ACTS ON it, never drops a stray new mask" rule can never silently regress. (K16's tap
+/// QUALIFICATION now lives in UIKit's `UITapGestureRecognizer` — `LoupeTapCatcher` — not a pure Swift law, so
+/// there is no verdict enum to pin here; the recogniser's stationary-press-and-lift semantics are the guarantee.)
+final class LoupePlacementClearanceTests: XCTestCase {
 
     private func region(_ id: UUID, _ rect: CGRect, manual: Bool = true) -> PhotoTapRouter.Region {
         PhotoTapRouter.Region(id: id, rect: rect, isManual: manual)

@@ -8,8 +8,8 @@ import os
 /// nothing") gave no signal about WHERE the pipeline broke — touch never delivered, tap disqualified, projection
 /// missed, router mis-routed, or selection set but not rendered. This logger records EVERY stage of every loupe
 /// touch to an append-only text file so a device pull answers that question in one read:
-///   - `down`     — a finger landed: location (loupe space), zoom, zoom level, second-tap flag.
-///   - `up`       — the touch ended: travel, duration, and the pure `LoupeTapProbe` verdict.
+///   - `single-tap` / `double-tap` — a UIKit `UITapGestureRecognizer` (`LoupeTapCatcher`) recognised a tap:
+///                  location (loupe space), zoom, zoom level (double-tap also logs its strip<->fit resolution).
 ///   - `route`    — a qualified tap is being routed: aperture point, un-projected image point, zoom/pan/anchor,
 ///                  hit-slop + placement clearance (image px), nearest-marker distance, routed + resolved action.
 ///   - `outcome`  — what actually happened: placed id / selected id / toggled id / menu id / deselected / none,
