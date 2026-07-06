@@ -898,6 +898,15 @@ final class StreamViewModel: ObservableObject {
     /// the persistence half of Task A's "leaving + returning reuses the same model".
     private var loadedOnce = false
 
+    /// K37b — COLD-START LOADING STATE. True for the window `load()`'s K37 retry loop is spinning with zero
+    /// entries — i.e. the account/Click-world isn't ready yet, so the Stream would otherwise render its
+    /// (black) background with nothing on it. The view reads this to show a centered spinner INSTEAD of a
+    /// blank surface, so a fresh cold-start launch reads as "loading" rather than "broken". Cleared the moment
+    /// entries actually land (success) OR the retry loop gives up (final attempt exhausted) — it must never
+    /// spin forever: a genuinely-empty account (zero Clicks/photos) settles to `false` with `visible` empty,
+    /// which the view distinguishes from this flag to show the normal empty state instead of a spinner.
+    @Published private(set) var isColdStartLoading = false
+
     init(api: StreamRelayApiClient, readState: ReadStateStore,
          photoSaver: PhotoSaving = PhotoLibrarySaver(),
          displayCache: StreamDisplayCacheStore? = nil) {
@@ -977,8 +986,14 @@ final class StreamViewModel: ObservableObject {
         // account also has nothing to show, so a few bounded retries cost nothing and self-correct once the
         // world populates). Retry up to a small capped number of times — never unbounded — re-running the
         // exact same load so a fresh launch never shows a blank/stale Stream.
+        //
+        // K37b — LOADING FLAG. While we're about to retry (clicks still empty AND nothing has rendered yet),
+        // flip the spinner on so the view shows "loading" instead of the bare background during the retry
+        // window. Guarded on `entries.isEmpty` too: if the FIRST `reload()` above already turned up entries
+        // (clicks resolved fine, just genuinely had photos), there is nothing to retry and no spinner is shown.
         var attempt = 0
-        while clicks.isEmpty, attempt < Self.coldStartRetryDelaysNanos.count {
+        while clicks.isEmpty, entries.isEmpty, attempt < Self.coldStartRetryDelaysNanos.count {
+            isColdStartLoading = true
             try? await Task.sleep(nanoseconds: Self.coldStartRetryDelaysNanos[attempt])
             let before = clicks.count
             clicks = (try? await api.subscribedClicks()) ?? []
@@ -987,6 +1002,9 @@ final class StreamViewModel: ObservableObject {
                                                       clickWorldCountAfter: clicks.count)
             await reload()
         }
+        // CLEAR on both paths — success (entries or clicks landed) and final give-up (retries exhausted with
+        // still nothing) — so the spinner never spins forever on a genuinely-empty account.
+        isColdStartLoading = false
         loadedOnce = true
     }
 
