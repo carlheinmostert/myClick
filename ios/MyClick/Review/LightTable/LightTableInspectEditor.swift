@@ -931,39 +931,24 @@ struct LightTableInspectEditor: View {
             .onChanged { value in
                 if reduceMotion { return }   // RM: zoom is a discrete double-tap action, not a live pinch
                 let raw = committedZoom * value.magnification
-                if raw >= fitZoom {
-                    // ABOVE FIT — zoom the PHOTO inside the static aperture, anchored at the pinch point. The
-                    // anchor is in the CONTAINER's (full-screen) unit space; map it into the APERTURE's unit
-                    // space through the region origin so the zoom grows around the real pinch point.
-                    frameScale = frameFitScale
-                    pinchAnchor = apertureAnchor(fromScreen: value.startAnchor, screen: screen, region: region, aperture: aperture)
-                    zoom = InspectClamp.clampedZoom(raw, fitZoom: fitZoom, maxZoom: maxPhotoZoom)
-                    clampPan(aperture: aperture)
-                } else {
-                    // BELOW FIT — the whole FRAME dismisses. Map the residual pinch (raw < 1) onto the frame
-                    // scale, floored so the frame doesn't vanish under the finger. The photo stays at fit and
-                    // the dismiss shrinks toward centre (where the small in-strip plate lives).
-                    zoom = fitZoom
-                    pinchAnchor = .center
-                    frameScale = InspectClamp.dismissFrameScale(raw, floor: frameDismissFloor, fitScale: frameFitScale)
-                }
+                // K32 — PINCH ZOOM WITH A FLOOR AT FIT/100%. Pinch IN zooms the PHOTO past 100% (anchored at the
+                // pinch point); pinch OUT eases back toward 100% and BOTTOMS OUT there — it never goes below fit
+                // and never drives a frame-dismiss (the earlier pinch-below-fit "shrink the whole frame to exit"
+                // is retired: the way back to the strip is DOUBLE-TAP at fit, K32). `clampedZoom` already floors
+                // at `fitZoom`, so a hard pinch-out simply rests at 100%. The FRAME stays full-screen throughout.
+                frameScale = frameFitScale
+                pinchAnchor = apertureAnchor(fromScreen: value.startAnchor, screen: screen, region: region, aperture: aperture)
+                zoom = InspectClamp.clampedZoom(raw, fitZoom: fitZoom, maxZoom: maxPhotoZoom)
+                clampPan(aperture: aperture)
             }
             .onEnded { value in
                 if reduceMotion { return }
                 let raw = committedZoom * value.magnification
-                if raw >= fitZoom {
-                    // SNAP TO THE NEAREST DISCRETE LEVEL (#17). The pinch tracked continuously above for feel;
-                    // on release it settles onto the closest of the three rungs (fit · medium · max) — there is
-                    // no continuous resting scale any more. The anchor is the live pinch centroid so the settle
-                    // grows around the same point the pinch did.
-                    let level = LoupeZoomLevel.nearest(to: raw, fitZoom: fitZoom, maxZoom: maxPhotoZoom)
-                    frameScale = frameFitScale
-                    snapToLevel(level, anchor: pinchAnchor, aperture: aperture)
-                } else if InspectClamp.dismissShouldExit(raw, releaseThreshold: frameDismissReleaseThreshold) {
-                    exitFromDismiss()           // pulled most of the way closed -> exit to the table
-                } else {
-                    springToFullFrame()         // released short of the dismiss threshold -> back to full
-                }
+                // Settle onto the nearest discrete rung (fit · medium · max) for feel, anchored on the live pinch
+                // centroid. `nearest` clamps to fit at the low end, so a pinch-out settles at 100% — the floor.
+                let level = LoupeZoomLevel.nearest(to: raw, fitZoom: fitZoom, maxZoom: maxPhotoZoom)
+                frameScale = frameFitScale
+                snapToLevel(level, anchor: pinchAnchor, aperture: aperture)
             }
 
         // AH28's zero-distance TOUCH-DOWN GRAB was REMOVED (it caused a critical regression). As a
@@ -1699,6 +1684,36 @@ struct LightTableInspectEditor: View {
         // fit, the projection, and the hit-test can never silently disagree about the photo's dimensions.
         let imageSize = displayedImageSize
         let anchorPt = CGPoint(x: pinchAnchor.x * aperture.width, y: pinchAnchor.y * aperture.height)
+
+        // K16 SELECT FIX — HIT-TEST IN ON-SCREEN SPACE FIRST (the space the user actually sees). The device log
+        // showed a tap the user placed ON a mask un-projecting ~498px away from it, then routing to addManual: the
+        // INVERSE projection drifts on device, so a select computed only from the un-projected image point misses.
+        // The cure is to hit-test each mask by projecting its rect FORWARD to the displayed aperture point with the
+        // EXACT transform the marker layer draws it with (`LoupeProjection.displayPoint`) — the same forward map,
+        // never its fragile inverse — and measuring the tap against that on-screen rect (grown by the on-screen
+        // tolerances). Whatever the user taps ON is what gets selected, because we compare in the pixels they see.
+        // Topmost (last-added) first so a newer manual ellipse over an older detected box wins the overlap.
+        let onScreenHit = editFaces.reversed().first { face in
+            let r = displayRect(face.rect, imageSize: imageSize, fit: fit)   // fit-LOCAL, as drawn
+            // Project the mask's fit-local centre + corners to the displayed aperture point (forward transform),
+            // then test the tap against the on-screen ellipse/box grown by the select tolerance.
+            let centre = LoupeProjection.displayPoint(
+                fromImage: CGPoint(x: face.rect.midX, y: face.rect.midY),
+                imageSize: imageSize, fit: fit, zoom: zoom, pan: pan, anchorPt: anchorPt)
+            // The mask's on-screen half-extent: its fit-local size scaled by zoom (the displayed magnification).
+            let halfW = r.width / 2 * zoom + tapHitTolerance
+            let halfH = r.height / 2 * zoom + tapHitTolerance
+            return abs(location.x - centre.x) <= halfW && abs(location.y - centre.y) <= halfH
+        }
+        if let hit = onScreenHit {
+            let action = ManualPlacementGate.resolve(
+                hit.source == .manual ? .selectManual(hit.id) : .toggleDetected(hit.id),
+                modeOn: session.manualObscureMode)
+            LoupeTapDiag.log("route on-screen-hit id=\(LoupeTapDiag.id(hit.id)) manual=\(hit.source == .manual) loc=\(LoupeTapDiag.p(location)) -> \(String(describing: action))")
+            applyTapAction(action, imgPt: nil, imageSize: imageSize)
+            return
+        }
+
         // Un-project the displayed aperture tap back to image pixels through the live zoom/pan + fit rect. nil
         // means the tap fell in the letterbox margin (off the picture). With the zoom anchored against the
         // APERTURE box (the item-33 draw/un-project basis fix above), this lands on the real pixel at any zoom.
@@ -1731,6 +1746,12 @@ struct LightTableInspectEditor: View {
         // identity menu regardless of Blur mode (AH29, superseding AH5) — the menu must never be unreachable just
         // because Blur happens to be on. The pure gate lives in `ToolPillModel` so the test covers this routing.
         let action = ManualPlacementGate.resolve(routed, modeOn: session.manualObscureMode)
+        applyTapAction(action, imgPt: imgPt, imageSize: imageSize)
+    }
+
+    /// Apply the resolved tap action — shared by the ON-SCREEN hit-test path (select/toggle) and the
+    /// un-projection router path (place/deselect). Kept in one place so both routes log the same `outcome` lines.
+    private func applyTapAction(_ action: PhotoTapRouter.Action, imgPt: CGPoint?, imageSize: CGSize) {
         switch action {
         case .toggleDetected(let id):
             tapDetected(id: id)
