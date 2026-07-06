@@ -275,7 +275,10 @@ enum FocusGeometry {
 // MARK: - Stream peek geometry (true-aspect feed-scale centre frame)
 
 enum StreamPeekGeometry {
-    static let horizontalPadding: CGFloat = 16
+    /// K1 — the centred 1-up photo spans the FULL screen width, edge to edge, no side gutters. (The old 16pt
+    /// horizontal inset is gone; the aspect-fit still letterboxes tall photos on the short axis within the height
+    /// cap, but a landscape photo now reaches both screen edges.)
+    static let horizontalPadding: CGFloat = 0
 
     /// True-aspect feed-scale frame for the centred 1-up photo — portrait stays tall, landscape stays wide
     /// (matches the grid feed zone; unknown aspect falls back to 1:1 square).
