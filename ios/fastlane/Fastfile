@@ -158,7 +158,7 @@ platform :ios do
       # makes the dev app read "myClick dev" on the home screen (Release otherwise sets "myClick").
       xcargs: "PRODUCT_BUNDLE_IDENTIFIER=#{APP_ID_DEV} " \
               "URL_SCHEME=#{URL_SCHEME_DEV} " \
-              "SWIFT_ACTIVE_COMPILATION_CONDITIONS='MYCLICK_DEVELOPER MYCLICK_STAGING' " \
+              "SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) MYCLICK_STAGING' " \
               "APP_DISPLAY_NAME='myClick dev' " \
               "-allowProvisioningUpdates " \
               "-authenticationKeyID #{ENV.fetch('ASC_KEY_ID')} " \
