@@ -651,7 +651,7 @@
           "featureBranch": "feat/cleanup",
           "pr": null,
           "intoInteg": "In progress",
-          "notes": "Branched off integ/light-table-wave-july @ 14a74d3a on 2026-07-06. Feedback stacking wave — K1-K19 stacked 2026-07-06. All 4 sub-branches (clk/fam/lt/off) merged into feat/cleanup; consolidated iPhone 17 Pro simulator build SUCCEEDED; pushed to origin/feat/cleanup. Not merged to staging (awaits Carl privacy review). On-device verification still owed.",
+          "notes": "Branched off integ/light-table-wave-july @ 14a74d3a on 2026-07-06. Feedback stacking wave — K1-K19 stacked 2026-07-06. Complete: all K-items built and merged onto feat/cleanup; final iPhone 17 Pro simulator build SUCCEEDED; pushed origin/feat/cleanup @ 6efc2a64. Not on staging (awaits Carl privacy review). On-device verification owed for touch-feel items (K1 chip, K2 swipe, K13 map, K16 handles, K19 rings).",
           "tests": [
             {
               "id": "K1",
@@ -675,7 +675,7 @@
               "id": "K4",
               "text": "Click Hub refresh button (top) should re-cache the Click and all aggregated objects. Footer still reads 'Clicks list last updated 14 hours ago' and never updates on press.",
               "status": "Pending",
-              "notes": "Done — surface lastSyncError (fail-loud) + footer always shows last-updated (fixes vanish-on-success gate). commits e5003033. Build green. FLAG for Carl: failure shown as quiet inline footer line, not banner/haptic. Awaiting on-device verify."
+              "notes": "Done — surface lastSyncError (fail-loud) + footer always shows last-updated (fixes vanish-on-success gate). commits e5003033. Build green. FLAG for Carl: failure shown as quiet inline footer line, not banner/haptic. Awaiting on-device verify. — Carl chose LOUDER signal: added banner (reuses OfflineModeBanner idiom, one-shot auto-dismiss) + Haptics.refreshFailed() (.error), fired only on manual refresh. commit 8bc63c4a, merged. Build green."
             },
             {
               "id": "K5",
@@ -717,7 +717,7 @@
               "id": "K11",
               "text": "Click home page / streaming section: pull the notification block out into its own bar (peer to 'retention' and 'streamless click'), relabelled simply 'Notifications'. The receive setting then sits in its own panel with its 'Receive' heading in the big white font and the value (Off / MyFamily / Everyone) to the right of the heading. End state: the streaming section is four grey boxes, one concept each.",
               "status": "Pending",
-              "notes": "Done — streaming split into peer grey boxes: Notifications + Receive (heading + value right). commit 67f2e471. Build green. FLAG for Carl: ended as 3 boxes not 4 — no 'streamless click' concept exists in code; Stream toggle stays with Retention. Awaiting on-device verify."
+              "notes": "Done — streaming split into peer grey boxes: Notifications + Receive (heading + value right). commit 67f2e471. Build green. FLAG for Carl: ended as 3 boxes not 4 — no 'streamless click' concept exists in code; Stream toggle stays with Retention. Awaiting on-device verify. — Carl DECISION: keep 3 boxes (no 'streamless click' concept in code). Resolved, no further change."
             },
             {
               "id": "K12",
@@ -735,7 +735,7 @@
               "id": "K14",
               "text": "NEW FEATURE -- Offline mode: on login failure the app must fail into offline mode (aeroplane-mode style) using already-cached biometric + operational data, never locking the user out. Provide a retry-login button under those conditions; surface an offline indicator on the top myClick button that re-engages online mode when tapped; show 'Offline mode engaged' plus a warning that some things are unavailable (no publish, no stream); always allow taking photos using the last-known Click data.",
               "status": "Pending",
-              "notes": "Done (design + first-cut) — ConnectivityModel state machine; auth timeout now engages offline on cached roster instead of blocking; offline indicator (wifi.slash) on top My Clicks button + reconnect dialog + 'Offline mode engaged' banner; stream targets emptied offline; develop-to-My-Photos kept. design doc docs/engineering/offline-mode-design.md. commits 316b9fcc + b8a3134c. Build green. DECISION for Carl: publish-vs-develop (blocks streaming-publish, keeps local develop). GAPS: publish gate is UI-layer not deep in relay actor; no NWPathMonitor auto-entry; engage signal is roster-non-empty. Feature — needs Carl review + on-device verify."
+              "notes": "Done (design + first-cut) — ConnectivityModel state machine; auth timeout now engages offline on cached roster instead of blocking; offline indicator (wifi.slash) on top My Clicks button + reconnect dialog + 'Offline mode engaged' banner; stream targets emptied offline; develop-to-My-Photos kept. design doc docs/engineering/offline-mode-design.md. commits 316b9fcc + b8a3134c. Build green. DECISION for Carl: publish-vs-develop (blocks streaming-publish, keeps local develop). GAPS: publish gate is UI-layer not deep in relay actor; no NWPathMonitor auto-entry; engage signal is roster-non-empty. Feature — needs Carl review + on-device verify. — Carl CONFIRMED publish-vs-develop rule (block streaming-publish, keep develop-to-My-Photos). Gaps (deep relay gate + NWPathMonitor) filed as issue #616 for a follow-up wave."
             },
             {
               "id": "K15",
@@ -765,7 +765,7 @@
               "id": "K19",
               "text": "Light Table import: the progress bar appears non-functional -- importing five photos, the first took ~5 seconds, then the rest all appeared at once, so the bar does not reflect real progress.",
               "status": "Pending",
-              "notes": "Diagnosed only (read-only, per Carl). Root cause: invisible SERIAL decode phase in ImagePickers.swift before importProgress is seeded in LightTableView.runImport (~3194); progress bar starts only after all decode done. Fix (NOT built, awaiting Carl go): thread progress through the picker decode loop + seed importProgress at picker-present time for one continuous 0->N. No commit."
+              "notes": "Built (Carl's intended design, not a separate bar). The import already renders as a filling grid of tiles with perimeter rings (ModeBImportGrid); the gap was the active ring was a cosmetic infinite spinner. Now wired to real per-photo lifecycle: ring fills at decode (0.33) -> recognise/obscure (0.7) -> sealed (1.0), next tile starts. commit 7e4dfab2, merged. Build green. Honest caveat: 3 discrete real stages per photo (smoothed), not a continuous sweep. Awaiting on-device verify."
             }
           ],
           "onDeviceBuild": "Not merged"
