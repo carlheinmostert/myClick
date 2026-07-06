@@ -853,7 +853,10 @@ struct LightTableInspectEditor: View {
                 MarkerHandles(rect: r,
                               zoom: zoom,
                               space: Self.loupeSpace,
-                              onDelete: { deleteSelected() })
+                              fitBounds: CGRect(origin: .zero, size: fit.size))
+                #if DEBUG || MYCLICK_DEVELOPER
+                    .background(handlesRenderProbe(sel: sel, rect: r))
+                #endif
             }
         }
         // The layer's frame IS the aspect-fit photo rect. `aspectFitRect` centres the photo inside the
@@ -864,6 +867,19 @@ struct LightTableInspectEditor: View {
     }
 
     private var selectedFace: ReviewFace? { editFaces.first { $0.id == selectedFaceId } }
+
+    #if DEBUG || MYCLICK_DEVELOPER
+    /// BUG A diagnostic — logs, on the render pass, that the SELECTED manual mask's handle row is actually being
+    /// built (the `if !decryptFailed, sel.source == .manual` gate passed) and WHERE it landed. If the device log
+    /// shows a `select`/`place` outcome but NO matching `handles-render` line, the render gate is the culprit; if
+    /// it DOES log but the row is off-screen, its rect tells us. A transparent background probe, DEBUG-only.
+    @ViewBuilder
+    private func handlesRenderProbe(sel: ReviewFace, rect: CGRect) -> some View {
+        Color.clear.onAppear {
+            LoupeTapDiag.log("handles-render id=\(LoupeTapDiag.id(sel.id)) rect=\(LoupeTapDiag.r(rect)) zoom=\(LoupeTapDiag.f(zoom)) showMarkers=\(session.showMarkers)")
+        }
+    }
+    #endif
 
     /// The detected face the "Who is this?" menu is open over (AH21), and the name it is CURRENTLY identified as
     /// (a recognised match), or nil if it isn't identified yet. Drives the menu's "(identified)" mark + message.
@@ -1111,10 +1127,11 @@ struct LightTableInspectEditor: View {
     /// then route the tap through `handlePhotoTap` (place / select / identity). Fully logged.
     private func handleCatcherTap(_ local: CGPoint, screen: CGSize, region: CGRect) {
         LoupeTapDiag.log("single-tap loc=\(LoupeTapDiag.p(local)) zoom=\(LoupeTapDiag.f(zoom)) level=\(String(describing: zoomLevel))")
-        // K31 — CONTROL TAPS FIRST, and they can NEVER fall through to place/select. A tap on the DELETE button
-        // (its reported rect grown to a comfortable >=44pt target plus the handle slop) deletes; a tap on the
-        // move/resize handles is a deliberate no-op (they are drag affordances). The trash's own descendant
-        // `.onTapGesture` stays as a second chance — `deleteSelected()` is idempotent.
+        // BUG B (K16 unification) — CONTROL TAPS FIRST, and they NEVER fall through to place/select. The catcher
+        // is the SOLE tap authority: a tap on the DELETE button (reported rect grown to a >=44pt target plus the
+        // handle slop) deletes; a tap on the move/resize handles is a deliberate no-op (they are drag
+        // affordances). The SwiftUI delete `.onTapGesture` was REMOVED (handles are `.allowsHitTesting(false)`),
+        // so this is the ONLY delete path — no more "delete + a stray new mask" double-fire.
         if !decryptFailed, selectedFace?.source == .manual {
             if controlHit(local, in: deleteHandleRect) {
                 LoupeTapDiag.log("delete-button tap loc=\(LoupeTapDiag.p(local)) rect=\(LoupeTapDiag.r(deleteHandleRect))")
@@ -2173,7 +2190,11 @@ private struct MarkerHandles: View {
     let rect: CGRect
     let zoom: CGFloat
     let space: AnyHashable
-    let onDelete: () -> Void
+    /// The photo's on-screen fit rect (fit-local: origin .zero, size fit). BUG A — the handle row is CLAMPED
+    /// inside this so it is never clipped by the aperture's `.clipped()`: if it would fall below the photo's
+    /// bottom edge it FLIPS to sit ABOVE the mask instead, and it is nudged horizontally to stay on-picture.
+    /// Defaults to a huge rect for callers that don't pass it (no clamping) — the loupe always passes the real fit.
+    var fitBounds: CGRect = CGRect(x: -1e5, y: -1e5, width: 2e5, height: 2e5)
 
     private let handleSize: CGFloat = 32
     private let rowGap: CGFloat = 10
@@ -2183,25 +2204,43 @@ private struct MarkerHandles: View {
         let inv = 1 / max(zoom, 0.0001)
         let s = handleSize * inv
         let gap = rowGap * inv
-        // Row centred under the ellipse, in display space.
-        let rowY = rect.maxY + (bottomGap + handleSize / 2) * inv
-        let centreX = rect.midX
+        let pos = rowPosition(inv: inv)
+        let centreX = pos.x
+        let rowY = pos.y
         HStack(spacing: gap) {
-            // MOVE + RESIZE — visual only; the container drag owns them via the reported frames.
+            // BUG B (K16 unification) — ALL THREE handles are now FULLY VISUAL-ONLY (`.allowsHitTesting(false)`).
+            // The UIKit `LoupeTapCatcher` is the SINGLE tap authority for the whole loupe photo: it hit-tests the
+            // reported delete/move/resize frames FIRST (in priority order) and routes a tap there to delete / a
+            // handle no-op, never letting it fall through to place. The delete button's own `.onTapGesture` was
+            // REMOVED — it processed the same touch a SECOND time (SwiftUI delete AND catcher place), which is
+            // exactly the device double-fire ("delete deletes it, but still creates another"). One tap, one path.
             handle("arrow.up.and.down.and.arrow.left.and.right", size: s)
                 .background(frameReporter(.move))
                 .allowsHitTesting(false)
             handle("arrow.up.left.and.arrow.down.right", size: s)
                 .background(frameReporter(.resize))
                 .allowsHitTesting(false)
-            // DELETE — a discrete tap. K31: the touch probe owns it via the reported frame (a >=44pt effective
-            // target); this descendant `.onTapGesture` stays as a second chance and `deleteSelected` is
-            // idempotent, so a double delivery is harmless.
             handle("trash", size: s)
                 .background(frameReporter(.delete))
-                .onTapGesture { onDelete() }
+                .allowsHitTesting(false)
         }
         .position(x: centreX, y: rowY)
+    }
+
+    /// The handle-row centre (fit-local): centred UNDER the ellipse by default; FLIPPED above if it would spill
+    /// past the photo's bottom edge (BUG A — otherwise the aperture `.clipped()` swallows a row hanging below the
+    /// picture, so a selected mask low in the frame showed no toolbar), then clamped inside `fitBounds` on both
+    /// axes. Pure math, so the ViewBuilder body stays declarative.
+    private func rowPosition(inv: CGFloat) -> CGPoint {
+        let rowH = handleSize * inv
+        let rowW = (handleSize * 3 + rowGap * 2) * inv
+        let belowY = rect.maxY + (bottomGap + handleSize / 2) * inv
+        let aboveY = rect.minY - (bottomGap + handleSize / 2) * inv
+        let wantBelow = belowY + rowH / 2 <= fitBounds.maxY
+        let rawY = wantBelow ? belowY : aboveY
+        let y = min(max(rawY, fitBounds.minY + rowH / 2), fitBounds.maxY - rowH / 2)
+        let x = min(max(rect.midX, fitBounds.minX + rowW / 2), fitBounds.maxX - rowW / 2)
+        return CGPoint(x: x, y: y)
     }
 
     /// Report this handle's on-screen frame (in the loupe's named space) up to the container via the preference.
