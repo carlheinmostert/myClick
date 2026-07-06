@@ -3,6 +3,7 @@ import SwiftUI
 import CoreGraphics
 import Combine
 import os
+import NotificationCryptoKit
 
 // MARK: - RingNavShell — a THREE-surface RING: Stream — Camera — Light Table (prototype, dev-gated)
 //
@@ -332,6 +333,19 @@ struct RingNavShell: View {
         if let blobID = route.blobID {
             streamHolder.model.prioritizeDisplayBlob(blobID)
         }
+
+        // Live Activity tile Tap-to-View: focus the exact arrivals the tile announced (read from the
+        // App Group cache — app-side only, never the widget) and drop straight into one-up on the newest.
+        // Empty cache ⇒ fall back to today's behaviour (open the Click stream, no filter, no forced one-up).
+        if route.focusArrivals {
+            let arrivalStrings = LiveActivityRecentBlobCache.recentBlobIDs(for: route.clickID)
+            let arrivalIDs = arrivalStrings.compactMap { UUID(uuidString: $0) }   // newest-first
+            streamHolder.model.setArrivalsFilter(arrivalIDs)
+            streamHolder.model.pendingArrivalsPeek = arrivalIDs.first   // newest; nil ⇒ no forced one-up
+        } else {
+            streamHolder.model.clearArrivalsFilter()
+        }
+
         streamHolder.model.side = .inbound
         withAnimation(crossAnimation) {
             surface = .stream

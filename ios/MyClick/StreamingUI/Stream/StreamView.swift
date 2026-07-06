@@ -393,9 +393,21 @@ struct StreamView: View {
                 guard peekedID != newValue else { return }
                 if newValue == nil {
                     withAnimation(.easeOut(duration: 0.16)) { peekedID = nil }
+                    // Live Activity Tap-to-View: leaving one-up drops the transient arrivals filter, so the
+                    // user lands back in the full Click stream instead of a filtered single-photo subset.
+                    model.clearArrivalsFilter()
                 } else {
                     peekedID = newValue
                 }
+            }
+            // Live Activity Tap-to-View: a tile deep link parked a one-up target on the model. Once the
+            // Stream has mounted and the feed carries that blob, consume it and enter one-up programmatically
+            // via the SAME tap-driven `enterPeek` path (NOT the pinch/enterFocus machinery).
+            .onChange(of: model.pendingArrivalsPeek) { _, target in
+                focusPendingArrivalsPeekIfReady(target)
+            }
+            .onChange(of: model.visible.count) { _, _ in
+                focusPendingArrivalsPeekIfReady(model.pendingArrivalsPeek)
             }
             .onChange(of: peekedID) { _, _ in
                 collapseTimelineSpineIfHidden()
@@ -453,6 +465,17 @@ struct StreamView: View {
     private func enterPeek(on id: BlobID) {
         model.peek(id)
         withAnimation(.easeOut(duration: 0.18)) { peekedID = id }
+    }
+
+    /// Live Activity Tap-to-View: consume the model's parked one-up target and enter one-up on it, but only
+    /// once the feed has actually loaded that blob (the deep link can land before `refresh()` populates
+    /// `visible`). Idempotent — consuming nils the target, and we only fire when the id is present and we're
+    /// not already peeking it. Uses the tap-driven `enterPeek`, never the pinch/`enterFocus` path.
+    private func focusPendingArrivalsPeekIfReady(_ target: BlobID?) {
+        guard let target, peekedID != target,
+              model.visible.contains(where: { $0.id == target }) else { return }
+        _ = model.consumePendingArrivalsPeek()
+        enterPeek(on: target)
     }
 
     // MARK: Paint multi-select (the Apple-Photos drag-to-select sweep)
