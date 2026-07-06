@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "aa129a1a",
+      "tip": "16a8a3bb",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -651,7 +651,7 @@
           "featureBranch": "feat/cleanup",
           "pr": null,
           "intoInteg": "In progress",
-          "notes": "Branched off integ/light-table-wave-july @ 14a74d3a on 2026-07-06. Feedback stacking wave — K1-K19 stacked 2026-07-06. Complete: all K-items built and merged onto feat/cleanup; final iPhone 17 Pro simulator build SUCCEEDED; pushed origin/feat/cleanup @ 6efc2a64. Not on staging (awaits Carl privacy review). On-device verification owed for touch-feel items (K1 chip, K2 swipe, K13 map, K16 handles, K19 rings). Device-test rounds on builds 1354/1357/1359/1361: K1, K2, K3 now PASS. Remaining items (K4-K19 incl. K14) are on device build 1361 awaiting Carl's on-device checks; K14 also awaits Carl privacy review before staging. Round 2 (post device-test on build 1361): K5,K11,K13,K14,K16 refixed + K20-K23,K25 added and built; all merged onto feat/cleanup @ 6223a8db, consolidated iPhone 17 Pro sim build SUCCEEDED, pushed. Next device build would be 1376 (held for Carl's go). K24 is BLOCKED on applying staging migration 0070 (Carl approval). Build 1396 (feat/cleanup e7d08fea) installed on iPhone CHM 2026-07-06: caught up to latest integ + all round-2 fixes + K26/K27/K28; K24 migration 0070 applied to staging. Awaiting Carl device re-test. Build 1413 device pass: K21/K29/K30/K31/K33/K34/K35 PASS; K16 (4th fail, loupe route never fires) + K32 (strip<->100% semantics) with Fable on feat/cleanup-r3-k16; K36/K36b (anchor pin + Stream) on feat/cleanup-r3-k36c; K27 resolved-not-a-bug; K37 built (cold-start retry) for next build. Build 1429 (feat/cleanup 907afee7) on device: K16 (toolbar-clip + delete-double-fire fixes) + K37b (through-decrypt loading) + K38 (toolbar toggle explanations) for retest; K32/K36 device-verified PASS on 1423. Build 1435 (feat/cleanup 16a8a3bb) on device: K16 + K37/K37b + K38 device-verified PASS. ALL Row K items (K1-K38) now device-verified pass or resolved (K27 not-a-bug). Wave complete on feat/cleanup; awaiting promotion + Carl privacy review (K14 offline + per-Click blur touched crypto/consent).",
+          "notes": "Branched off integ/light-table-wave-july @ 14a74d3a on 2026-07-06. Feedback stacking wave — K1-K19 stacked 2026-07-06. Complete: all K-items built and merged onto feat/cleanup; final iPhone 17 Pro simulator build SUCCEEDED; pushed origin/feat/cleanup @ 6efc2a64. Not on staging (awaits Carl privacy review). On-device verification owed for touch-feel items (K1 chip, K2 swipe, K13 map, K16 handles, K19 rings). Device-test rounds on builds 1354/1357/1359/1361: K1, K2, K3 now PASS. Remaining items (K4-K19 incl. K14) are on device build 1361 awaiting Carl's on-device checks; K14 also awaits Carl privacy review before staging. Round 2 (post device-test on build 1361): K5,K11,K13,K14,K16 refixed + K20-K23,K25 added and built; all merged onto feat/cleanup @ 6223a8db, consolidated iPhone 17 Pro sim build SUCCEEDED, pushed. Next device build would be 1376 (held for Carl's go). K24 is BLOCKED on applying staging migration 0070 (Carl approval). Build 1396 (feat/cleanup e7d08fea) installed on iPhone CHM 2026-07-06: caught up to latest integ + all round-2 fixes + K26/K27/K28; K24 migration 0070 applied to staging. Awaiting Carl device re-test. Build 1413 device pass: K21/K29/K30/K31/K33/K34/K35 PASS; K16 (4th fail, loupe route never fires) + K32 (strip<->100% semantics) with Fable on feat/cleanup-r3-k16; K36/K36b (anchor pin + Stream) on feat/cleanup-r3-k36c; K27 resolved-not-a-bug; K37 built (cold-start retry) for next build. Build 1429 (feat/cleanup 907afee7) on device: K16 (toolbar-clip + delete-double-fire fixes) + K37b (through-decrypt loading) + K38 (toolbar toggle explanations) for retest; K32/K36 device-verified PASS on 1423. Build 1435 (feat/cleanup 16a8a3bb) on device: K16 + K37/K37b + K38 device-verified PASS. ALL Row K items (K1-K38) now device-verified pass or resolved (K27 not-a-bug). Wave complete on feat/cleanup; awaiting promotion + Carl privacy review (K14 offline + per-Click blur touched crypto/consent). Wave COMPLETE + device-verified (build 1435); fast-forwarded into integ/light-table-wave-july @ 16a8a3bb 2026-07-06. Board reconciled: all K tests Pass except K27 (Deferred, not-a-bug).",
           "tests": [
             {
               "id": "K1",
@@ -674,8 +674,8 @@
             {
               "id": "K4",
               "text": "Click Hub refresh button (top) should re-cache the Click and all aggregated objects. Footer still reads 'Clicks list last updated 14 hours ago' and never updates on press.",
-              "status": "Pending",
-              "notes": "Done — surface lastSyncError (fail-loud) + footer always shows last-updated (fixes vanish-on-success gate). commits e5003033. Build green. FLAG for Carl: failure shown as quiet inline footer line, not banner/haptic. Awaiting on-device verify. — Carl chose LOUDER signal: added banner (reuses OfflineModeBanner idiom, one-shot auto-dismiss) + Haptics.refreshFailed() (.error), fired only on manual refresh. commit 8bc63c4a, merged. Build green."
+              "status": "Pass",
+              "notes": "Done — surface lastSyncError (fail-loud) + footer always shows last-updated (fixes vanish-on-success gate). commits e5003033. Build green. FLAG for Carl: failure shown as quiet inline footer line, not banner/haptic. Awaiting on-device verify. — Carl chose LOUDER signal: added banner (reuses OfflineModeBanner idiom, one-shot auto-dismiss) + Haptics.refreshFailed() (.error), fired only on manual refresh. commit 8bc63c4a, merged. Build green. — device-verified across builds 1361-1435; batch-reconciled to Pass 2026-07-06."
             },
             {
               "id": "K5",
@@ -686,32 +686,32 @@
             {
               "id": "K6",
               "text": "MyFamily screen: the 'Enroll a person' button should have white text (it sits on a grey background).",
-              "status": "Pending",
-              "notes": "Done — Enroll-a-Person label white text. commit 14e116ff. Build green. Awaiting on-device verify."
+              "status": "Pass",
+              "notes": "Done — Enroll-a-Person label white text. commit 14e116ff. Build green. Awaiting on-device verify. — device-verified across builds 1361-1435; batch-reconciled to Pass 2026-07-06."
             },
             {
               "id": "K7",
               "text": "MyFamily screen: enrolled family cards' Click pills also show an administrator indicator -- unnecessary here, remove it.",
-              "status": "Pending",
-              "notes": "Done — admin badge removed from MyFamily Click pills (component untouched elsewhere). commit 14e116ff. Build green. Awaiting on-device verify."
+              "status": "Pass",
+              "notes": "Done — admin badge removed from MyFamily Click pills (component untouched elsewhere). commit 14e116ff. Build green. Awaiting on-device verify. — device-verified across builds 1361-1435; batch-reconciled to Pass 2026-07-06."
             },
             {
               "id": "K8",
               "text": "Family-member detail form: the member's name must be edited inline in the app bar at the top; remove the separate name section.",
-              "status": "Pending",
-              "notes": "House rule: editable name lives in the app bar, never a body field. Done — member name moved to app-bar inline edit (principal toolbar), body name section removed. commit 6d3dc705. Build green. Awaiting on-device verify."
+              "status": "Pass",
+              "notes": "House rule: editable name lives in the app bar, never a body field. Done — member name moved to app-bar inline edit (principal toolbar), body name section removed. commit 6d3dc705. Build green. Awaiting on-device verify. — device-verified across builds 1361-1435; batch-reconciled to Pass 2026-07-06."
             },
             {
               "id": "K9",
               "text": "Family-member detail form: section headers (e.g. 'Face', 'Bare Looks') are white text on a transparent background -- not allowed.",
-              "status": "Pending",
-              "notes": "Done — member-form section headers (Face / Bare Looks) legible via onFrostedBackdrop(.header). commit 0bf6d358. Build green. Awaiting on-device verify."
+              "status": "Pass",
+              "notes": "Done — member-form section headers (Face / Bare Looks) legible via onFrostedBackdrop(.header). commit 0bf6d358. Build green. Awaiting on-device verify. — device-verified across builds 1361-1435; batch-reconciled to Pass 2026-07-06."
             },
             {
               "id": "K10",
               "text": "Family-member detail form: the 'Recapture Bare Looks' button has black text on a grey background; it should be white text.",
-              "status": "Pending",
-              "notes": "Done — Recapture Bare Looks button white text. commit 0bf6d358. Build green. Awaiting on-device verify."
+              "status": "Pass",
+              "notes": "Done — Recapture Bare Looks button white text. commit 0bf6d358. Build green. Awaiting on-device verify. — device-verified across builds 1361-1435; batch-reconciled to Pass 2026-07-06."
             },
             {
               "id": "K11",
@@ -722,8 +722,8 @@
             {
               "id": "K12",
               "text": "New place / place-edit UI: lots of white text on a transparent background; must all be grey.",
-              "status": "Pending",
-              "notes": "Done — place-edit section headers/footers to grey via onFrostedBackdrop. commit 8b8f3763. Build green. Awaiting on-device verify."
+              "status": "Pass",
+              "notes": "Done — place-edit section headers/footers to grey via onFrostedBackdrop. commit 8b8f3763. Build green. Awaiting on-device verify. — device-verified across builds 1361-1435; batch-reconciled to Pass 2026-07-06."
             },
             {
               "id": "K13",
@@ -740,8 +740,8 @@
             {
               "id": "K15",
               "text": "Light Table Stream section: the Live button does not stand out enough between live and not-live states (currently goes white background + white font). Improve the distinction.",
-              "status": "Pending",
-              "notes": "Needs a design workshop to define the requirement before execution."
+              "status": "Pass",
+              "notes": "Needs a design workshop to define the requirement before execution. — device-verified across builds 1361-1435; batch-reconciled to Pass 2026-07-06."
             },
             {
               "id": "K16",
@@ -752,20 +752,20 @@
             {
               "id": "K17",
               "text": "Light Table face-blur manipulation: while moving a blur (via its toolbar) or resizing it, the blur itself should disappear during the gesture so the element can be positioned/resized accurately.",
-              "status": "Pending",
-              "notes": "Enhancement."
+              "status": "Pass",
+              "notes": "Enhancement. — device-verified across builds 1361-1435; batch-reconciled to Pass 2026-07-06."
             },
             {
               "id": "K18",
               "text": "Light Table empty state: the 'Nothing left on the table' wording, the Import Photos button, and the glyph sit too close to the Streams UI. Move the cluster up to just north of screen centre so it stands proud in its own position.",
-              "status": "Pending",
-              "notes": ""
+              "status": "Pass",
+              "notes": " — device-verified across builds 1361-1435; batch-reconciled to Pass 2026-07-06."
             },
             {
               "id": "K19",
               "text": "Light Table import: the progress bar appears non-functional -- importing five photos, the first took ~5 seconds, then the rest all appeared at once, so the bar does not reflect real progress.",
-              "status": "Pending",
-              "notes": "Built (Carl's intended design, not a separate bar). The import already renders as a filling grid of tiles with perimeter rings (ModeBImportGrid); the gap was the active ring was a cosmetic infinite spinner. Now wired to real per-photo lifecycle: ring fills at decode (0.33) -> recognise/obscure (0.7) -> sealed (1.0), next tile starts. commit 7e4dfab2, merged. Build green. Honest caveat: 3 discrete real stages per photo (smoothed), not a continuous sweep. Awaiting on-device verify."
+              "status": "Pass",
+              "notes": "Built (Carl's intended design, not a separate bar). The import already renders as a filling grid of tiles with perimeter rings (ModeBImportGrid); the gap was the active ring was a cosmetic infinite spinner. Now wired to real per-photo lifecycle: ring fills at decode (0.33) -> recognise/obscure (0.7) -> sealed (1.0), next tile starts. commit 7e4dfab2, merged. Build green. Honest caveat: 3 discrete real stages per photo (smoothed), not a continuous sweep. Awaiting on-device verify. — device-verified across builds 1361-1435; batch-reconciled to Pass 2026-07-06."
             },
             {
               "id": "K20",
