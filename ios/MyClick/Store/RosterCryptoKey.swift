@@ -20,6 +20,7 @@ import Security
 struct RosterCryptoKey {
     enum CryptoKeyError: Error {
         case keychainStore(OSStatus)
+        case keychainDelete(OSStatus)
         case keychainRead(OSStatus)
         case secureEnclaveWrapFailed
     }
@@ -97,7 +98,15 @@ struct RosterCryptoKey {
 
     private func writeKeychain(_ data: Data) throws {
         // Idempotent write: delete any prior item, then add. No exception-driven control flow.
-        SecItemDelete(baseQuery() as CFDictionary)
+        // FAIL LOUD on a delete that neither succeeded nor no-op'd (issue #443): swallowing the status let
+        // a failed delete (e.g. the Keychain locked before first unlock, an ACL conflict) leave a stale
+        // item behind. A stale item plus a fresh add yields TWO items matching the same query, which can
+        // make a later `SecItemCopyMatching` fail — a roster key we can no longer read. `errSecItemNotFound`
+        // is the expected first-write case (nothing to delete) and is not an error.
+        let deleteStatus = SecItemDelete(baseQuery() as CFDictionary)
+        guard deleteStatus == errSecSuccess || deleteStatus == errSecItemNotFound else {
+            throw CryptoKeyError.keychainDelete(deleteStatus)
+        }
         var add = baseQuery()
         add[kSecValueData as String] = data
         let status = SecItemAdd(add as CFDictionary, nil)

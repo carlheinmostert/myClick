@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import RecognitionKit
+import os
 
 /// Local roster, encrypted at rest.
 ///
@@ -79,41 +80,72 @@ final class RosterStore {
         let preservedAt: URL
     }
 
+    /// Raised when the roster encryption key could not be established from the Keychain (issue #525). The
+    /// store recovers instead of terminating the app: it runs this session under an EPHEMERAL in-memory key
+    /// (so recognition still functions on freshly-enrolled people) but records this failure so `save()`
+    /// refuses to overwrite the on-disk roster — that file is sealed under the real, currently-unreachable
+    /// key, and clobbering it under the ephemeral key would destroy the user's enrolments. The failure is
+    /// logged at `.fault`; the roster reappears on the next launch that can reach the Keychain.
+    struct KeyUnavailableError: Error {
+        let underlying: Error
+    }
+
+    private static let log = Logger(subsystem: "camera.myclick", category: "roster-store")
+
     init(fileURL: URL? = nil, cryptoKey: RosterCryptoKey = RosterCryptoKey(),
          sidecars: CaptureSidecarStoring? = nil) {
         self.sidecars = sidecars
         self.fileURL = fileURL ?? FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("roster.json")
-        // Fail loud if the key can't be established — a roster we can't decrypt is useless,
-        // and silently starting empty would mask a real keychain failure (no silent fallbacks).
+        // Establish the roster encryption key. RECOVER, do not terminate, if the Keychain is unavailable
+        // (issue #525): a Keychain failure (locked before first unlock, an accessibility downgrade after an
+        // iOS upgrade, an iCloud-Keychain sync conflict, quota exhaustion) is an environmental condition,
+        // not a programming error — `fatalError` here crashed the whole app on launch with no recovery. We
+        // instead run this session under an EPHEMERAL in-memory key and record `KeyUnavailableError`, which
+        // makes `save()` refuse to overwrite the on-disk roster (sealed under the real, unreachable key —
+        // clobbering it under the ephemeral key would destroy the user's enrolments). The roster is empty
+        // this session (fail-closed: unrecognised faces are obscured, the correct privacy outcome) and
+        // reappears on the next launch that can reach the Keychain. Logged at `.fault` so it is never silent.
+        let keyFailure: Error?
         do {
             self.key = try cryptoKey.loadOrCreate()
+            keyFailure = nil
         } catch {
-            fatalError("RosterStore: could not establish roster encryption key: \(error)")
+            Self.log.fault("RosterStore: could not establish roster encryption key — running this session under an ephemeral key; the persisted roster is untouched: \(error.localizedDescription, privacy: .public)")
+            self.key = SymmetricKey(size: .bits256)   // ephemeral, in-memory only; never written to disk
+            keyFailure = KeyUnavailableError(underlying: error)
         }
-        // load() distinguishes "no file -> legitimately empty" from "file exists but unreadable -> error".
-        // `init` runs single-threaded by construction (no other thread can reach a half-built instance), so
-        // the migration's nested `save()` here is safe to call WITHOUT taking `queue` — taking it would be
-        // harmless now but would deadlock the moment migration ran on the queue, so we keep init off-queue.
-        switch Self.load(from: self.fileURL, key: self.key) {
-        case .loaded(let people):
-            self.people = people
-            self._loadFailure = nil
-            migratePlaintextIfNeeded()
-        case .empty:
+        // When the key is unavailable we cannot decrypt any existing file, so skip the load entirely and go
+        // straight to the guarded-empty state — attempting `load()`/migration under the ephemeral key would
+        // needlessly preserve-aside a roster that is perfectly readable once the real key returns.
+        if let keyFailure {
             self.people = []
-            self._loadFailure = nil
-            // A missing file may still be a legacy plaintext one waiting to migrate (it isn't, if it's
-            // truly missing — migrate guards on `people.isEmpty` then re-reads the same path and no-ops).
-            migratePlaintextIfNeeded()
-        case .unreadable(let preservedAt):
-            // An EXISTING roster we could not decrypt/decode in any known shape. Do NOT start empty in a
-            // way that lets the next save() clobber it: keep `people` empty (we genuinely can't read the
-            // enrolments) but record the failure so callers fail loud and never overwrite. The original
-            // bytes are already preserved aside at `preservedAt`.
-            self.people = []
-            self._loadFailure = UnreadableRosterError(preservedAt: preservedAt)
+            self._loadFailure = keyFailure
+        } else {
+            // load() distinguishes "no file -> legitimately empty" from "file exists but unreadable -> error".
+            // `init` runs single-threaded by construction (no other thread can reach a half-built instance), so
+            // the migration's nested `save()` here is safe to call WITHOUT taking `queue` — taking it would be
+            // harmless now but would deadlock the moment migration ran on the queue, so we keep init off-queue.
+            switch Self.load(from: self.fileURL, key: self.key) {
+            case .loaded(let people):
+                self.people = people
+                self._loadFailure = nil
+                migratePlaintextIfNeeded()
+            case .empty:
+                self.people = []
+                self._loadFailure = nil
+                // A missing file may still be a legacy plaintext one waiting to migrate (it isn't, if it's
+                // truly missing — migrate guards on `people.isEmpty` then re-reads the same path and no-ops).
+                migratePlaintextIfNeeded()
+            case .unreadable(let preservedAt):
+                // An EXISTING roster we could not decrypt/decode in any known shape. Do NOT start empty in a
+                // way that lets the next save() clobber it: keep `people` empty (we genuinely can't read the
+                // enrolments) but record the failure so callers fail loud and never overwrite. The original
+                // bytes are already preserved aside at `preservedAt`.
+                self.people = []
+                self._loadFailure = UnreadableRosterError(preservedAt: preservedAt)
+            }
         }
 
         // §4.8 LAUNCH RECONCILIATION: shred any sidecar with no matching live capture id (an orphan from
@@ -205,17 +237,33 @@ final class RosterStore {
     /// present-but-unreadable roster (`loadFailure` set), so this throws rather than silently overwrite.
     func upsert(_ person: EnrolledPerson) throws {
         try queue.sync {
+            // Check the unreadable-file guard BEFORE mutating in-memory state (issue #448): `save()` refuses
+            // to clobber a present-but-unreadable roster, but if we mutate `people` first and only then
+            // discover we cannot save, the in-memory roster diverges from disk — a subsequent read returns
+            // the never-persisted change. Fail before touching state so reads always reflect what is on disk.
+            if let _loadFailure { throw _loadFailure }
             if let i = people.firstIndex(where: { $0.id == person.id }) {
-                let before = people[i].captures
+                let previous = people[i]
+                let before = previous.captures
                 people[i].captures = person.captures
                 people[i].name = person.name
-                try save()
+                do {
+                    try save()
+                } catch {
+                    people[i] = previous     // roll back so in-memory matches the last persisted state
+                    throw error
+                }
                 // Sidecar lifecycle (ADR-0007): captures replaced out of the record — e.g. a scoped
                 // recapture's replaced sweep captures — lose their sidecars the moment they are gone.
                 try shredRemovedSidecars(before: before, after: person.captures)
             } else {
                 people.append(person)
-                try save()
+                do {
+                    try save()
+                } catch {
+                    people.removeLast()      // roll back the append so a failed save leaves state unchanged
+                    throw error
+                }
             }
         }
     }
@@ -227,7 +275,13 @@ final class RosterStore {
 
     func rename(_ id: UUID, to name: String) throws {
         try queue.sync {
-            guard let i = people.firstIndex(where: { $0.id == id }) else { return }
+            // Fail loud on an unknown id (issue #552): every other mutator (`delete`, `removeCapture`,
+            // `appendCorrection`, …) throws `UnknownPersonError` for "person not found"; `rename` alone
+            // used to silently no-op, giving a caller (e.g. an inline UI rename) a false success while the
+            // roster was unchanged and the old name reappeared on next load. Consistent, typed refusal.
+            guard let i = people.firstIndex(where: { $0.id == id }) else {
+                throw UnknownPersonError(id: id)
+            }
             people[i].name = name
             try save()
         }
@@ -523,10 +577,14 @@ final class RosterStore {
         let plaintext = try JSONEncoder().encode(people)
         let sealed = try AES.GCM.seal(plaintext, using: key)
         guard let combined = sealed.combined else { throw CocoaError(.fileWriteUnknown) }
-        // `.atomic` writes to a temp file and renames over `fileURL`, so a crash mid-write can never leave
-        // a half-written (corrupt) roster on disk — readers see either the old file or the complete new one.
-        // Serialisation through `queue` additionally guarantees two saves never race on this path.
-        try combined.write(to: fileURL, options: .atomic)
+        // Write with `NSFileProtectionComplete` + backup exclusion via the shared at-rest primitive
+        // (issues #442, #449): the roster is the most privacy-sensitive data the app holds and must carry
+        // the SAME posture as every sibling encrypted store — previously it wrote `.atomic` only, missing
+        // the protection class entirely (#442). `.atomic` (inside the helper) writes to a temp file and
+        // renames over `fileURL`, so a crash mid-write can never leave a half-written (corrupt) roster on
+        // disk — readers see either the old file or the complete new one. Serialisation through `queue`
+        // additionally guarantees two saves never race on this path.
+        try FileProtection.writeProtected(combined, to: fileURL)
     }
 
     /// The outcome of reading the on-disk roster, which the initialiser must tell apart so an enrolment
@@ -622,7 +680,7 @@ final class RosterStore {
         // 1. Plaintext current model.
         if let current = try? decoder.decode([EnrolledPerson].self, from: data), !current.isEmpty {
             people = current
-            try? save() // overwrite plaintext with the sealed form
+            resealMigratedPlaintext() // overwrite plaintext with the sealed form (loud on failure, #551)
             return
         }
 
@@ -642,7 +700,24 @@ final class RosterStore {
                 }
                 return EnrolledPerson(id: p.id, name: p.name, captures: captures)
             }
-            try? save() // overwrite plaintext with the sealed form
+            resealMigratedPlaintext() // overwrite plaintext with the sealed form (loud on failure, #551)
+        }
+    }
+
+    /// Re-seal a just-migrated plaintext roster to the encrypted form, failing LOUD if the write is refused
+    /// (issue #551). The migration's whole purpose is to protect cleartext biometric embeddings behind
+    /// Keychain-backed encryption; a `try?`-swallowed `save()` failure (Keychain locked mid-migration, disk
+    /// full, permissions) previously left `roster.json` in CLEARTEXT while the migration reported success and
+    /// the app carried on none the wiser. We cannot throw from the `init`-only migration path, but the
+    /// failure MUST be visible: log at `.fault` so it surfaces in crash reports / device diagnostics. The
+    /// plaintext file is deliberately NOT deleted here — leaving it in place means the next launch that CAN
+    /// write retries the migration (`people.isEmpty` gate re-reads the same plaintext), rather than losing the
+    /// enrolments; `save()` itself writes atomically, so a successful re-seal replaces the plaintext in place.
+    private func resealMigratedPlaintext() {
+        do {
+            try save()
+        } catch {
+            Self.log.fault("RosterStore: plaintext-roster migration could not write the encrypted form — biometric embeddings remain in cleartext on disk; will retry next launch: \(error.localizedDescription, privacy: .public)")
         }
     }
 
