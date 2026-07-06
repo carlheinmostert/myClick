@@ -97,6 +97,10 @@ final class LightTablePublishModel: ObservableObject {
     /// sharing-off child as clear). The SAME closure backs the seal path, so the chip and the pixels agree.
     private let distributeByClick: (UUID) async -> [UUID: Bool]
 
+    /// K28: durable persistence for the sticky armed INTENT. Restored into `armedIntent` at init (so the armed
+    /// state is already live the instant the rebuilt model mounts) and written on every arm/disarm change.
+    private let armedStore: ArmedClicksStore
+
     /// Build 901: per-flicked-frame delivery tally — how many armed destinations are still outstanding, and
     /// whether any has already failed/cancelled. When `remaining` hits 0 the aggregate outcome fires
     /// `onPublishOutcome` exactly once. Keyed by frame id (a multi-arm flick shares one tally).
@@ -109,9 +113,23 @@ final class LightTablePublishModel: ObservableObject {
     /// coverage display + flick validity — NEVER to re-derive `armedClicks` (the sticky-arming guard).
     @Published private(set) var currentFrameID: UUID?
 
-    /// The STICKY armed Click ids (or the My Photos pseudo-id). Keyed by identity, inherited across paging
-    /// (INV-1). A Click stays here until the user manually disarms it; disarm is sticky too.
-    @Published private(set) var armedClicks: Set<UUID> = []
+    /// The STICKY armed INTENT — the durable set of Click ids (or the My Photos pseudo-id) the user has
+    /// switched on. Keyed by identity, inherited across paging (INV-1) AND persisted across surface navigation
+    /// and app kill (K28: `armedStore`). A Click stays here until the user manually disarms it; disarm is
+    /// sticky too. This is NEVER pruned by a transient gate (e.g. K14 offline gating emptying the active
+    /// streaming targets) — the intent survives so it re-applies the moment the destinations return. The
+    /// EFFECTIVE armed set (intent intersected with the currently-valid destinations) is `armedClicks`.
+    @Published private(set) var armedIntent: Set<UUID> = []
+
+    /// The EFFECTIVE armed set: the durable `armedIntent` narrowed to destinations that are valid RIGHT NOW —
+    /// My Photos (always valid) plus every currently streaming-on, non-family destination Click. Everything
+    /// that reads "is this armed / what will the flick publish to" reads THIS, so a stale id (a Click the user
+    /// has since left) or a gate that has emptied the streaming targets never arms a real destination, while
+    /// the durable intent behind it is untouched.
+    var armedClicks: Set<UUID> {
+        let live = Set(streamingClickIDs.filter { !isFamilyClick($0) })
+        return armedIntent.filter { $0 == myPhotosID || live.contains($0) }
+    }
 
     /// The flowing-river glyphs per band id (a freshly published copy drifting downstream as it uploads).
     @Published private(set) var flowing: [UUID: [LightTableFlowingGlyph]] = [:]
@@ -230,7 +248,8 @@ final class LightTablePublishModel: ObservableObject {
          onPublishOutcome: @escaping (_ frameID: UUID, _ success: Bool) -> Void = { _, _ in },
          onTeleportEnd: @escaping (_ frameID: UUID) -> Void = { _ in },
          blastRadius: [UUID: Int] = [:],
-         distributeByClick: @escaping (UUID) async -> [UUID: Bool] = { _ in [:] }) {
+         distributeByClick: @escaping (UUID) async -> [UUID: Bool] = { _ in [:] },
+         armedStore: ArmedClicksStore = ArmedClicksStore()) {
         self.relay = relay
         self.clickName = clickName
         self.isFamilyClick = isFamilyClick
@@ -240,6 +259,13 @@ final class LightTablePublishModel: ObservableObject {
         self.onTeleportEnd = onTeleportEnd
         self.blastRadius = blastRadius
         self.distributeByClick = distributeByClick
+        self.armedStore = armedStore
+        // K28: restore the durable armed INTENT so the armed state is already active when this (freshly rebuilt
+        // on every surface (re)mount, or on a cold app launch) model appears. NOT pruned here to the live
+        // destinations — the durable intent is kept whole; `armedClicks` derives the effective set against the
+        // current streaming memberships at read time, so a stale id is dropped from the effective set without
+        // ever being erased from the durable intent.
+        self.armedIntent = armedStore.load()
     }
 
     // MARK: Current photo + valid bands (ordered: Live, then coverage, then non-live My Photos)
@@ -386,16 +412,21 @@ final class LightTablePublishModel: ObservableObject {
     func toggleArm(_ id: UUID, for frame: LightTableFrame?) {
         let valid = Set(validBands(for: frame).map(\.id))
         guard valid.contains(id) else { return }
-        if armedClicks.contains(id) { armedClicks.remove(id) } else { armedClicks.insert(id) }
+        if armedIntent.contains(id) { armedIntent.remove(id) } else { armedIntent.insert(id) }
+        armedStore.save(armedIntent)   // K28: persist the durable intent on every arm/disarm change
     }
 
     /// Live-update streaming destination bands when the hub toggles streaming or `refreshRoster()` lands.
-    /// Prunes sticky arm/pin state for Clicks that dropped off; refreshes distribute reads for survivors.
+    /// Refreshes distribute reads for the new destinations. K28: the durable `armedIntent` is DELIBERATELY NOT
+    /// pruned here — a destination that drops off (whether the user really left the Click, or a transient K14
+    /// offline gate has emptied the active streaming targets) falls out of the EFFECTIVE `armedClicks` on its
+    /// own (it is a computed intersection with the live destinations), while the intent survives so it
+    /// re-applies the instant the destination returns. A Click the user genuinely left never matches a valid
+    /// destination again, so it stays dormant in the intent and is silently dropped from every effective read
+    /// (no leak, no surprise arm).
     func updateStreamingDestinations(_ ids: [UUID]) {
         guard ids != streamingClickIDs else { return }
         streamingClickIDs = ids
-        let allowed = Set(ids)
-        armedClicks = armedClicks.filter { $0 == myPhotosID || allowed.contains($0) }
         refreshDistributeForStreamingDestinations()
     }
 
