@@ -37,7 +37,21 @@ final class ModeBImporter {
         /// nil while it is still too noisy to be honest — the first one or two images, or when the per-image
         /// timings vary too wildly to project. The UI degrades to "Importing N of M…" with no time when nil.
         let etaSeconds: Double?
+        /// The CURRENTLY-active photo's own progress through its lifecycle, 0…1 (K19). The active photo is the
+        /// one at grid index `done` (0-based). It advances in HONEST stages as the importer works that single
+        /// image: decode done -> `decodeFraction`, recognise/obscure done -> `sealFraction`, sealed to the pocket
+        /// -> 1.0 (at which point `done` increments and the NEXT photo's fraction restarts at 0). This is what
+        /// fills the active grid tile's perimeter progress ring 0->1, once, before the next tile begins — the
+        /// grid of tiles IS the progress bar (Carl's intent). Defaulted to 0 for the seeded initial tick.
+        var activeFraction: Double = 0
     }
+
+    /// The per-stage fractions the active photo's perimeter ring passes through as ONE image is processed. Each
+    /// image does the same three awaited steps (decode -> recognise/obscure -> seal to pocket); reporting the
+    /// ring at these boundaries is honest per-photo progress (not a cosmetic spinner) without inventing sub-step
+    /// timings we don't have. The ring fills in three real beats, then the next tile starts.
+    private static let decodeFraction = 0.33
+    private static let sealFraction = 0.7
 
     /// The OBSCURED render of the LAST photo successfully sealed in the most recent `importImages` run — the
     /// "last introduced onto the Light Table" for the Mode B path (#329), so the viewfinder's Light Table icon
@@ -125,6 +139,11 @@ final class ModeBImporter {
             try? checkpoint?.begin(token: batchToken, total: total)
             for offset in 0..<total {                // incremental: one original at a time (spec §6, §12)
                 let started = Date()
+                // The active photo's ring restarts at 0 as this image's lifecycle begins (K19). `done == offset`
+                // here (nothing new sealed yet this pass), so the grid's active tile is index `offset`.
+                onTick(ProgressTick(done: offset, total: total, failed: failed,
+                                    etaSeconds: eta.secondsRemaining(remaining: total - offset),
+                                    activeFraction: 0))
                 // DECODE this one original now (lazy load + decode, orientation baked in). One bitmap resident
                 // at a time — the whole selection is never decoded up front. A nil decode fails this photo
                 // closed below (an ERROR cell), never importing a mis-oriented / unobscured frame.
@@ -134,7 +153,8 @@ final class ModeBImporter {
                     let done = offset + 1
                     onProgress(done, total)
                     onTick(ProgressTick(done: done, total: total, failed: failed,
-                                        etaSeconds: eta.secondsRemaining(remaining: total - done)))
+                                        etaSeconds: eta.secondsRemaining(remaining: total - done),
+                                        activeFraction: 0))
                     try? checkpoint?.advance(token: batchToken, done: done)
                     if Task.isCancelled {
                         try? checkpoint?.clear()
@@ -142,11 +162,19 @@ final class ModeBImporter {
                     }
                     continue
                 }
+                // Decode done — fill the active ring to its first stage (K19). Honest beat: the pixels exist.
+                onTick(ProgressTick(done: offset, total: total, failed: failed,
+                                    etaSeconds: eta.secondsRemaining(remaining: total - offset),
+                                    activeFraction: Self.decodeFraction))
                 // Heavy CPU (recognise + obscure + bridge faces) OFF the main thread. Returns a small value
                 // bundle (render + face records) or nil to fail closed — see `computeSeal`.
                 let sealable = await Task.detached(priority: .userInitiated) {
                     Self.computeSeal(image, roster: roster, recognizer: recognizer, obscurer: obscurer)
                 }.value
+                // Recognise + obscure done — advance the active ring to its second stage (K19).
+                onTick(ProgressTick(done: offset, total: total, failed: failed,
+                                    etaSeconds: eta.secondsRemaining(remaining: total - offset),
+                                    activeFraction: Self.sealFraction))
                 // Store write OFF-main, then the SwiftUI append back on the main actor — see `persist`.
                 if let sealable, await persist(sealable, original: image, clickIDs: clickIDs) {
                     sealed += 1
@@ -160,10 +188,12 @@ final class ModeBImporter {
                 // Fold this image's wall-clock into the rolling estimate, then emit both callbacks.
                 eta.record(Date().timeIntervalSince(started))
                 let done = offset + 1
-                // Progress is per ATTEMPT (advances even on a fail-closed skip), so the bar reaches N of N.
+                // Progress is per ATTEMPT (advances even on a fail-closed skip), so the bar reaches N of N. The
+                // active photo's ring is now FULL (this tile is done); the next pass restarts the next tile at 0.
                 onProgress(done, total)
                 onTick(ProgressTick(done: done, total: total, failed: failed,
-                                    etaSeconds: eta.secondsRemaining(remaining: total - done)))
+                                    etaSeconds: eta.secondsRemaining(remaining: total - done),
+                                    activeFraction: 0))
                 // Stamp how far we got AFTER surfacing this image — the sealed prints (the durable record) are
                 // already on disk, so this is purely the resume hint.
                 try? checkpoint?.advance(token: batchToken, done: done)

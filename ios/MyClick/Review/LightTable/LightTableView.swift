@@ -1780,7 +1780,8 @@ struct LightTableView: View {
                         ForEach(states.indices, id: \.self) { index in
                             ModeBImportGridCell(state: states[index],
                                                 frame: importedFrames.indices.contains(index) ? importedFrames[index] : nil,
-                                                label: "\(index + 1)")
+                                                label: "\(index + 1)",
+                                                activeFraction: states[index] == .active ? progress.activeFraction : 0)
                                 .id(index)
                         }
                     }
@@ -3407,15 +3408,21 @@ private struct ModeBImportGridCell: View {
     let state: ModeBImportGrid.CellState
     let frame: LightTableFrame?
     let label: String
+    /// K19 — the ACTIVE tile's own honest lifecycle progress, 0…1 (decode -> recognise/obscure -> seal). Ignored
+    /// for non-active cells. This is the fraction the perimeter ring fills to; it advances in real beats as the
+    /// importer works THIS one photo, then the next tile becomes active and starts at 0 — the grid of rings reads
+    /// as one progress bar sweeping across the tiles (Carl's intent). Defaulted for the queued/ready/failed cells.
+    var activeFraction: Double = 0
 
     @ViewBuilder
     var body: some View {
         switch state {
         case .active:
-            TimelineView(.animation) { timeline in
-                let t = timeline.date.timeIntervalSinceReferenceDate
-                cell(edgeProgress: t.truncatingRemainder(dividingBy: 1.25) / 1.25)
-            }
+            // The ring reflects the photo's real progress, not a cosmetic spin. Animate the fill so the three
+            // honest stage steps (decode/seal/done) read as a smooth sweep rather than a jump, using only
+            // SwiftUI's implicit animation on the passed fraction.
+            cell(edgeProgress: min(max(activeFraction, 0), 1))
+                .animation(.easeInOut(duration: 0.3), value: activeFraction)
         case .ready:
             cell(edgeProgress: 1)
         case .failed:
