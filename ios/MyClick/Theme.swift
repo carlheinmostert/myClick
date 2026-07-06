@@ -512,4 +512,14 @@ enum Haptics {
     static func boundaryGate() {
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred(intensity: 1.0)
     }
+
+    /// The Clicks Hub's manual-refresh-failed cue (K4 follow-up — a louder failure signal). Uses the
+    /// `UINotificationFeedbackGenerator` "outcome" idiom (the same generator family as the enrolment
+    /// success/warning buzzes referenced above) rather than a plain impact, since this reports an
+    /// OUTCOME (the refresh you just asked for didn't happen), not a routine control tap. Fired ONLY from
+    /// an explicit user-initiated manual refresh that fails — never from passive/background sync — so it
+    /// never nags.
+    static func refreshFailed() {
+        UINotificationFeedbackGenerator().notificationOccurred(.error)
+    }
 }
