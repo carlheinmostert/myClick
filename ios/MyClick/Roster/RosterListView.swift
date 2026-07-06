@@ -252,7 +252,12 @@ struct RosterListView: View {
                     Button {
                         withAnimation { footerExpanded.toggle() }
                     } label: {
+                        // A normal (solid) underline marks this as tappable — distinct from the dashed
+                        // underline used elsewhere for inline-edit fields (house rule: dashed = edit,
+                        // solid = link). Grey/legible via the same frosted-backdrop treatment as its
+                        // sibling text, not a colour change (house rule: no colour-coding).
                         Text(footerExpanded ? "Show less" : "Why only family?")
+                            .underline()
                     }
                     .buttonStyle(.plain)
                     .onFrostedBackdrop(.body)
