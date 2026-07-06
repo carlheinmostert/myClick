@@ -145,6 +145,43 @@ struct RingNavShell: View {
     /// only the heavy view comes and goes with the surface, never the model or its caches.
     @StateObject private var streamHolder = StreamHolder()
 
+    // K36b — the pill's LEADING SYSTEM CONTROLS (myClick + Settings) must be reachable on the ring's Stream and
+    // Light Table surfaces too, not only the camera (K36 wired the viewfinder pill; K36b threads them onto every
+    // surface's pill). Those two overlay surfaces are RingNavShell SIBLINGS of the camera — their pill's
+    // `onMyClick` / `onSettings` can't reach ViewfinderView's own hub/Settings/offline destinations, so the shell
+    // owns its OWN copies here. The controls are built from the SAME sources the viewfinder uses: the live
+    // contributing-Clicks union (`model.contributingClicks`), the app-wide `ConnectivityModel` (K14), and the
+    // shell's own `ActionableCountsModel` (the owed-approvals summed badge). The three view-models/env below are
+    // exactly what `viewfinderSystemControls` reads.
+
+    /// K14 connectivity, injected app-wide over the whole NavigationStack (MyClickApp) — the same instance the
+    /// camera's ViewfinderView resolves. Drives the myClick button's offline `wifi.slash` + tap-to-reconnect.
+    @EnvironmentObject private var connectivity: ConnectivityModel
+    /// The signed-in session — the Clicks hub sheet the shell presents binds it (ClickDetailView / invite share).
+    @EnvironmentObject private var session: AuthSessionModel
+    /// The single roster publisher — re-injected into the hub sheet so its pushed ClickDetailView resolves
+    /// `@EnvironmentObject RosterAuthority`, exactly as ViewfinderView's hub sheet does.
+    @EnvironmentObject private var roster: RosterAuthority
+
+    /// The server-blind owed-approval counts behind the myClick button's summed badge on the ring's overlay
+    /// pills. The shell owns its own instance (the viewfinder owns a separate one for the camera pill); both
+    /// read the same backend, so the badge total agrees. Loaded on appear, fail-soft (keeps last-known).
+    @StateObject private var actionableCounts = ActionableCountsModel()
+
+    /// The Clicks hub sheet, presented from the myClick button on the Stream / Light Table pills (mirrors
+    /// ViewfinderView's `showHub`). The shell hosts its own copy because the overlay surfaces can't reach the
+    /// camera's sheet.
+    @State private var showHub = false
+    /// Settings push target for the Settings button on the overlay pills (mirrors ViewfinderView's `showSettings`).
+    @State private var showSettings = false
+    /// K14 offline-options dialog (Try to reconnect / Open My Clicks), presented when the myClick button is
+    /// tapped while offline (mirrors ViewfinderView's `showOfflineOptions`).
+    @State private var showOfflineOptions = false
+    /// The one-shot "Offline mode engaged" banner state for the shell's `OfflineModeChrome` (mirrors the
+    /// viewfinder). The camera's ViewfinderView shows its own banner over the camera; this one covers the
+    /// overlay surfaces, so the offline fact is honest on every surface.
+    @State private var showOfflineBanner = false
+
     /// Dismiss handle for the Settings fullScreenCover entry. nil when mounted as the app root (the `-RingNav`
     /// launch-arg path), where there is nothing to dismiss back to.
     var onClose: (() -> Void)? = nil
@@ -302,6 +339,43 @@ struct RingNavShell: View {
                 openStream(for: route)
                 pendingStreamRoute = nil
             }
+            // K36b — the Clicks hub sheet + Settings push + K14 offline chrome for the myClick/Settings controls on
+            // the SHELL's overlay pills (Stream + Light Table). These mirror ViewfinderView's own copies so the two
+            // controls behave identically no matter which surface the pill rides. Load the owed counts on appear so
+            // the myClick button's summed badge is current (fail-soft; keeps last-known).
+            .onAppear { Task { await actionableCounts.load() } }
+            // Settings pushed from the overlay pills' Settings button. RingNavShell is `#if DEBUG`, so hand the dev
+            // SettingsView the live RosterStore + viewfinder model, matching ViewfinderView's developer branch.
+            .navigationDestination(isPresented: $showSettings) {
+                #if MYCLICK_DEVELOPER
+                SettingsView(settings: settings, rosterStore: model.store, viewfinder: model)
+                #else
+                SettingsView(settings: settings)
+                #endif
+            }
+            // The My Clicks hub — presented from the overlay pills' myClick button. Re-inject the same environment
+            // ViewfinderView's hub sheet does, so the hub's pushed destinations (ClickDetailView / RosterListView)
+            // resolve `session` / `settings` / `RosterAuthority` and frost the live camera feed.
+            .sheet(isPresented: $showHub) {
+                MyClicksHubView(model: model,
+                                session: session,
+                                counts: actionableCounts,
+                                rosterMatchThreshold: ringRosterMatchThreshold,
+                                accountGeneration: ringLocalRosterGeneration)
+                    .environmentObject(session)
+                    .environmentObject(settings)
+                    .environmentObject(roster)
+                    .liveFrameStore(model.liveFrameStore)
+                    .cardSurfaceOpacity(settings.cardOpacity)
+            }
+            // K14 offline chrome: the reconnect dialog (tap the offline myClick button) + the "offline engaged"
+            // banner over the overlay surfaces. Shares the shell's own state so it never fights the camera's copy.
+            .modifier(OfflineModeChrome(
+                connectivity: connectivity,
+                showOfflineOptions: $showOfflineOptions,
+                showOfflineBanner: $showOfflineBanner,
+                showHub: $showHub,
+                bannerTopPadding: model.deviceSafeArea.top + 44))
     }
 
     /// Set the shared orientation mask for the active surface (camera = landscape-allowed, everything else =
@@ -403,9 +477,62 @@ struct RingNavShell: View {
     /// relay + `Backend.crypto`, no pocket seed) — see `StreamHolder`.
     @ViewBuilder
     private var streamPanel: some View {
-        StreamView(model: streamHolder.model, onBack: { cross(to: .camera) })
+        StreamView(model: streamHolder.model,
+                   onBack: { cross(to: .camera) },
+                   // K36b: the myClick + Settings controls ride the Stream pill too, reachable independent of surface.
+                   systemControls: ringSystemControls)
             .environment(\.colorScheme, .dark)
             .preferredColorScheme(.dark)
+    }
+
+    // MARK: - K36b system controls (myClick + Settings) for the overlay pills
+
+    /// The leading SYSTEM CONTROLS (myClick + Settings) handed to the ring's Stream and Light Table pills, so
+    /// those controls are reachable regardless of surface (K36b). Built the SAME way `viewfinderSystemControls`
+    /// is: the contributing-Clicks count + 0-state from the live union, the K14 offline `wifi.slash` +
+    /// tap-to-reconnect, the summed owed-approvals badge, opening the Clicks hub, and opening Settings. The nav
+    /// closures route through the shell's OWN `showHub` / `showOfflineOptions` / `showSettings` state, since the
+    /// overlay surfaces are shell siblings of the camera and can't reach ViewfinderView's destinations.
+    private var ringSystemControls: PillSystemControls {
+        let p = ContributingClicksPresentation(model.contributingClicks)
+        var a11y = "My Clicks. \(p.pillAccessibilityLabel)"
+        if connectivity.isOffline {
+            a11y += " Offline mode — running on last-known Clicks. Tap to try to reconnect."
+        }
+        let owed = actionableCounts.grandTotal
+        if owed > 0 {
+            a11y += actionableCounts.isStale ? " \(owed) waiting on you, last known." : " \(owed) waiting on you."
+        }
+        return PillSystemControls(
+            clicksCount: p.count,
+            clicksIsEmpty: p.isEmpty,
+            isOffline: connectivity.isOffline,
+            owedCount: owed,
+            owedIsStale: actionableCounts.isStale,
+            myClickAccessibilityLabel: a11y,
+            onMyClick: {
+                // K14: offline -> offer reconnect first; else open the hub. Same branch as the viewfinder.
+                if connectivity.isOffline { showOfflineOptions = true } else { showHub = true }
+            },
+            onSettings: { showSettings = true })
+    }
+
+    /// The DEBUG account-switch stamp / enrolment threshold the hub sheet threads into its family
+    /// `RosterListView`, mirroring ViewfinderView's `localRosterGenerationValue` / `rosterMatchThreshold`.
+    /// RingNavShell is itself `#if DEBUG`, so the developer branches are always in force here.
+    private var ringRosterMatchThreshold: Double {
+        #if MYCLICK_DEVELOPER
+        settings.effectiveMatchThreshold
+        #else
+        RecognitionConfig.default.matchThreshold
+        #endif
+    }
+    private var ringLocalRosterGeneration: Int {
+        #if MYCLICK_DEVELOPER
+        model.localRosterGeneration
+        #else
+        0
+        #endif
     }
 
     // MARK: - Light Table surface (overlay, ring index 2 — parks off the RIGHT)
@@ -454,7 +581,10 @@ struct RingNavShell: View {
                                    await model.importImages(images, onProgress: onProgress, onTick: onTick)
                                },
                                // MODE B — finish-current-then-stop for the attended import (ADR-0026, item #19).
-                               onCancelImport: { model.cancelImport() })
+                               onCancelImport: { model.cancelImport() },
+                               // K36b: the myClick + Settings controls ride the Light Table pill too, reachable
+                               // independent of surface. Same builder as the Stream panel above.
+                               systemControls: ringSystemControls)
             } else {
                 // The session is nil ONLY if the encrypted pocket couldn't open (no Keychain key, etc.) — the
                 // same fail-soft state the camera shows. Calm placeholder, never a crash.

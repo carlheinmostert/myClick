@@ -818,7 +818,14 @@ struct ViewfinderView: View {
                                        // image, and appends it to this open Light Table session.
                                        onImport: { images, onProgress, onTick in await model.importImages(images, onProgress: onProgress, onTick: onTick) },
                                        // MODE B — finish-current-then-stop for the attended import (ADR-0026, item #19).
-                                       onCancelImport: { model.cancelImport() })
+                                       onCancelImport: { model.cancelImport() },
+                                       // K36b — the SAME leading system controls (myClick + Settings) the viewfinder
+                                       // pill carries, threaded onto the Light Table pill so they are reachable
+                                       // regardless of surface. Built from the SAME `clicksPresentation` +
+                                       // `actionableCounts` + `connectivity` sources; `onMyClick` / `onSettings`
+                                       // route through THIS view's `showHub` / `showOfflineOptions` / `showSettings`
+                                       // destinations, which stay mounted while the Light Table overlay is up.
+                                       systemControls: viewfinderSystemControls)
                             // Fresh surface identity per open (see `lightTableOpenCount`): forces a brand-new
                             // `LightTableView` with `activated == false` every reopen, so `onAppear` →
                             // `playActivation()` re-warms it instead of the view coming back powered-down.
