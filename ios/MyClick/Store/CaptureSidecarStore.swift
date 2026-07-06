@@ -242,8 +242,19 @@ final class CaptureSidecarStore: CaptureSidecarStoring {
             // An unreadable journal means every wrapped content key is gone already — the blobs are
             // unrecoverable ciphertext. Loudly start the journal afresh and sweep the stray files.
             Self.log.error("sidecar journal unreadable at reconcile; starting fresh and sweeping blobs: \(error.localizedDescription, privacy: .public)")
-            try? saveJournal([])
-            sweepStrayBlobs(referenced: [])
+            // FAIL LOUD, don't swallow (issue #444): a `saveJournal([])` that itself fails (disk full, a
+            // write blocked while the device is locked) previously vanished under `try?`, so the corrupt
+            // journal survived and this same branch re-ran every launch — a silent loop with orphan blobs
+            // accumulating and no signal. We cannot throw here (reconcile is a non-throwing launch sweep,
+            // called from `RosterStore.init`), but a reset failure MUST be visible: log it at `.fault` so
+            // it surfaces in crash reports and device diagnostics.
+            do {
+                try saveJournal([])
+                sweepStrayBlobs(referenced: [])
+                Self.log.info("sidecar journal reset succeeded after unreadable journal")
+            } catch {
+                Self.log.fault("sidecar journal RESET FAILED after unreadable journal — orphan blobs may accumulate: \(error.localizedDescription, privacy: .public)")
+            }
             return
         }
 
@@ -324,10 +335,7 @@ final class CaptureSidecarStore: CaptureSidecarStoring {
     private func saveJournal(_ records: [SidecarRecord]) throws {
         let plaintext = try JSONEncoder().encode(records)
         let ciphertext = try BlobCrypto.seal(plaintext, with: storeKey)
-        try ciphertext.write(to: journalURL, options: [.atomic, .completeFileProtection])
-        var url = journalURL
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try url.setResourceValues(values)
+        // Shared at-rest primitive (issue #449): `NSFileProtectionComplete` + backup exclusion, atomically.
+        try FileProtection.writeProtected(ciphertext, to: journalURL)
     }
 }
