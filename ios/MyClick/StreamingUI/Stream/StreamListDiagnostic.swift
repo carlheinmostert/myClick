@@ -91,6 +91,23 @@ enum StreamListDiagnostic {
         #endif
     }
 
+    /// K37b (device retest #2) — record a snapshot of the INITIAL-LOADING signal every time any of its inputs
+    /// changes, from app launch through the first photos rendering. This tells us DEFINITIVELY whether the
+    /// cold-start spinner's driving flag (`showsInitialLoading`) is even true during the black window Carl sees,
+    /// and what the underlying inputs are (`isColdStartLoading`, entries/visible counts, `hasRenderedFirstPhoto`,
+    /// and whether the encrypted-path branch is taken). `reason` is a short tag for what triggered the log
+    /// (e.g. `load-start`, `reload`, `first-photo`, `view-appear`). Privacy-safe: pure booleans + counts.
+    static func recordLoadingState(reason: String, showsInitialLoading: Bool, isColdStartLoading: Bool,
+                                   bytesEncrypted: Bool, entriesCount: Int, visibleCount: Int,
+                                   hasRenderedFirstPhoto: Bool) {
+        log.info("stream loading-state reason=\(reason, privacy: .public) shows=\(showsInitialLoading, privacy: .public) cold=\(isColdStartLoading, privacy: .public) enc=\(bytesEncrypted, privacy: .public) entries=\(entriesCount, privacy: .public) visible=\(visibleCount, privacy: .public) rendered=\(hasRenderedFirstPhoto, privacy: .public)")
+        #if DEBUG || MYCLICK_DEVELOPER
+        let ts = ISO8601DateFormatter().string(from: Date())
+        let line = "\(ts)\tloading_state\treason=\(reason)\tshows=\(showsInitialLoading)\tcold=\(isColdStartLoading)\tenc=\(bytesEncrypted)\tentries=\(entriesCount)\tvisible=\(visibleCount)\trendered=\(hasRenderedFirstPhoto)\n"
+        append(line)
+        #endif
+    }
+
     private static let dayFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"

@@ -179,6 +179,7 @@ final class StreamViewModel: ObservableObject {
     private func markFirstPhotoRenderedIfNeeded() {
         guard !hasRenderedFirstPhoto else { return }
         hasRenderedFirstPhoto = true
+        logLoadingState("first-photo")
     }
 
     /// R2 — the retry affordance on a FAILED cell: clear the failure mark and re-attempt the display decrypt
@@ -923,21 +924,39 @@ final class StreamViewModel: ObservableObject {
     /// decrypt cache doesn't re-arm the cold-start spinner; a re-mount reuses the already-decrypted feed).
     @Published private(set) var hasRenderedFirstPhoto = false
 
-    /// K37b — THE unified initial-loading signal the Stream view binds to. True while the Stream would
-    /// otherwise show a black void on a fresh launch:
-    ///   (a) the cold-start click-retry loop is still spinning (session/Click-world not ready), OR
-    ///   (b) entries HAVE loaded on the encrypted path but no tile has decrypted yet (the initial black-decrypt
-    ///       window the device retest caught) — `visible` non-empty, `decryptedImages` still empty.
-    /// It is FALSE (so the normal grid / empty-state shows, never a forever-spinner) when:
-    ///   - a photo has rendered (`hasRenderedFirstPhoto`) — the grid has content, hand off to it; or
-    ///   - the path is not the encrypted live path (mock / synthetic scenes paint immediately, no decrypt gap); or
-    ///   - we are genuinely ready-but-empty: clicks resolved (`loadedOnce`, not cold-start) and `visible` empty
-    ///     ⇒ the entitlement-gate / heart-empty / normal empty state owns the surface, not a spinner.
+    /// K37b (device retest #2) — THE unified initial-loading signal the Stream view binds to. It must be true
+    /// for the ENTIRE window the Stream would otherwise show a black void on a fresh launch — from the very
+    /// first frame (before `load()` has even returned entries) through the first tiles decrypting-and-painting.
+    /// The retest #1 miss was covering only "entries loaded, not decrypted" (`!visible.isEmpty`), which LEFT
+    /// UNCOVERED the earliest black window: the pre-entries stretch where clicks load fine (so `isColdStartLoading`
+    /// never fires) but `load()` hasn't populated `entries` yet — `visible` is still empty, so the old
+    /// `!visible.isEmpty` returned false and no spinner showed. Carl's "black then photos" IS that window.
+    ///
+    /// The single honest predicate: once the FIRST photo has painted, hand off to the grid forever; before that,
+    /// on the live encrypted path, show the loading indicator UNLESS we have positively determined the surface
+    /// is ready-but-empty (`loadedOnce` — `load()` finished — AND `visible` is empty ⇒ a genuinely-empty
+    /// account: the entitlement-gate / heart-empty / normal empty state owns the surface, never a forever-spinner).
+    /// So: not-yet-loaded ⇒ loading; loaded-with-photos-not-yet-painted ⇒ loading; loaded-and-empty ⇒ NOT loading.
     var showsInitialLoading: Bool {
         if isColdStartLoading { return true }
-        guard bytesEncrypted else { return false }            // mock / synthetic path paints instantly
+        guard bytesEncrypted else { return false }            // mock / synthetic path paints instantly, no gap
         guard !hasRenderedFirstPhoto else { return false }    // first photo is up — hand off to the grid
-        return !visible.isEmpty                                // entries loaded, nothing decrypted yet ⇒ black-decrypt window
+        if loadedOnce && visible.isEmpty { return false }     // ready-but-empty ⇒ normal empty state, not a spinner
+        return true                                            // still loading, or loaded-not-yet-painted ⇒ cover the black
+    }
+
+    /// K37b (device retest #2) — emit one loading-state snapshot to the diagnostic so a device read can see,
+    /// with timestamps, whether `showsInitialLoading` is true during the black window and what its inputs are.
+    /// Called at every transition that can move the signal (load start, reload, first-photo render, view mount).
+    func logLoadingState(_ reason: String) {
+        StreamListDiagnostic.recordLoadingState(
+            reason: reason,
+            showsInitialLoading: showsInitialLoading,
+            isColdStartLoading: isColdStartLoading,
+            bytesEncrypted: bytesEncrypted,
+            entriesCount: entries.count,
+            visibleCount: visible.count,
+            hasRenderedFirstPhoto: hasRenderedFirstPhoto)
     }
 
     init(api: StreamRelayApiClient, readState: ReadStateStore,
@@ -1008,8 +1027,10 @@ final class StreamViewModel: ObservableObject {
     private static let coldStartRetryDelaysNanos: [UInt64] = [500_000_000, 1_000_000_000, 2_000_000_000]
 
     func load() async {
+        logLoadingState("load-start")
         clicks = (try? await api.subscribedClicks()) ?? []
         await reload()
+        logLoadingState("load-after-first-reload")
         // K37 — COLD-START RETRY. The very first load can race the session / Click-world becoming ready (the
         // K27 diagnostic caught this on-device: the first reload ran with clickWorldCount=0 and every
         // per-Click call threw `StreamRelayError.notAMember`, yielding a PENDING empty — not a genuinely-empty
@@ -1039,6 +1060,7 @@ final class StreamViewModel: ObservableObject {
         // still nothing) — so the spinner never spins forever on a genuinely-empty account.
         isColdStartLoading = false
         loadedOnce = true
+        logLoadingState("load-done")
     }
 
     /// PULL-TO-REFRESH (Item 3) — the same Stream pull a reload runs, driven by the feed's drag-down. Unlike
@@ -1094,6 +1116,7 @@ final class StreamViewModel: ObservableObject {
     func reload() async {
         let raw = (try? await fetchDisplayEntries()) ?? []
         entries = raw
+        logLoadingState("reload-entries-set")
         // K27 INSTRUMENT — summarise this reload's aggregate shape (total, per-side split, oldest day, and the
         // Click-world fan-out size) so a device read can cross-check it against `StreamListDiagnostic`'s
         // per-Click lines (e.g. "reload saw 40 entries but the fan-out covered 6 Clicks" invites checking
