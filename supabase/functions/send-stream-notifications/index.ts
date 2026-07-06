@@ -19,6 +19,7 @@ import {
   apnsProviderToken,
   sendStreamLiveActivityApns,
   sendStreamPokeApns,
+  sendSilentStreamPokeApns,
   LIVE_ACTIVITY_QUIET_GAP_SECONDS,
   peekLiveActivityPushEvent,
   planLiveActivityPush,
@@ -64,6 +65,8 @@ Deno.serve(async (req) => {
     failed: 0,
     retried: 0,
     streamPokeSuppressed: 0,
+    silentPokeSent: 0,
+    silentPokeFailed: 0,
     liveActivitySent: 0,
     liveActivityFailed: 0,
     liveActivitySkipped: 0,
@@ -111,6 +114,21 @@ Deno.serve(async (req) => {
             summary,
           );
           if (liveSent) {
+            // Wake the recipient app (silently, no banner) so it stages obscured thumbnails for the
+            // unlock collage while Flavor A stays suppressed. Best-effort spike; never fails the delivery.
+            try {
+              const silentUrl = await mintSignedUrl(svc, delivery.storage_path);
+              if (silentUrl) {
+                const silentRes = await sendSilentStreamPokeApns(
+                  { ...delivery, signed_url: silentUrl },
+                  providerToken!,
+                );
+                if (silentRes.ok) summary.silentPokeSent += 1;
+                else summary.silentPokeFailed += 1;
+              }
+            } catch (_e) {
+              summary.silentPokeFailed += 1;
+            }
             await mark(svc, delivery.delivery_id, "sent", null);
             summary.sent += 1;
             continue;

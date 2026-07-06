@@ -125,6 +125,40 @@ export function buildStreamApnsRequest(delivery, providerToken) {
   };
 }
 
+/** ADR-0029 — silent background poke: wakes the app to stage obscured thumbnails during a
+ *  suppressed burst. No alert/sound, so nothing shows; the app stages thumbs while locked. */
+export function buildSilentStreamPokePayload(delivery) {
+  const count = delivery.recent_count ?? 1;
+  return {
+    aps: { "content-available": 1 },
+    blob_id: delivery.blob_id,
+    click_id: delivery.click_id,
+    signed_url: delivery.signed_url,
+    wrapped_blob_key: delivery.wrapped_blob_key_b64,
+    gkv_id: delivery.group_key_version_id,
+    count,
+    deep_link: buildStreamDeepLink(delivery),
+  };
+}
+
+export function buildSilentStreamApnsRequest(delivery, providerToken) {
+  return {
+    url: `${apnsHost(delivery.environment)}/3/device/${delivery.token_hex}`,
+    init: {
+      method: "POST",
+      headers: {
+        authorization: `bearer ${providerToken}`,
+        "apns-topic": delivery.bundle_id,
+        "apns-push-type": "background",
+        "apns-priority": "5",
+        "apns-expiration": "0",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify(buildSilentStreamPokePayload(delivery)),
+    },
+  };
+}
+
 /** ADR-0029 Flavor C — content-free Live Activity update (opaque click_id + count only). */
 export function buildStreamLiveActivityUpdatePayload(delivery) {
   const count = delivery.recent_count ?? 1;
