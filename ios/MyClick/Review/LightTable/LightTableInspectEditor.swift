@@ -1727,7 +1727,7 @@ struct LightTableInspectEditor: View {
                 hit.source == .manual ? .selectManual(hit.id) : .toggleDetected(hit.id),
                 modeOn: session.manualObscureMode)
             LoupeTapDiag.log("route on-screen-hit id=\(LoupeTapDiag.id(hit.id)) manual=\(hit.source == .manual) loc=\(LoupeTapDiag.p(location)) -> \(String(describing: action))")
-            applyTapAction(action, imgPt: nil, imageSize: imageSize)
+            applyTapAction(action, imgPt: nil, imageSize: imageSize, aperture: aperture)
             return
         }
 
@@ -1763,19 +1763,30 @@ struct LightTableInspectEditor: View {
         // identity menu regardless of Blur mode (AH29, superseding AH5) — the menu must never be unreachable just
         // because Blur happens to be on. The pure gate lives in `ToolPillModel` so the test covers this routing.
         let action = ManualPlacementGate.resolve(routed, modeOn: session.manualObscureMode)
-        applyTapAction(action, imgPt: imgPt, imageSize: imageSize)
+        applyTapAction(action, imgPt: imgPt, imageSize: imageSize, aperture: aperture)
     }
 
     /// Apply the resolved tap action — shared by the ON-SCREEN hit-test path (select/toggle) and the
     /// un-projection router path (place/deselect). Kept in one place so both routes log the same `outcome` lines.
-    private func applyTapAction(_ action: PhotoTapRouter.Action, imgPt: CGPoint?, imageSize: CGSize) {
+    /// `aperture` is threaded so a place/select can AUTO-ZOOM-IN onto the mask (K16 redefinition).
+    private func applyTapAction(_ action: PhotoTapRouter.Action, imgPt: CGPoint?, imageSize: CGSize, aperture: CGSize) {
         switch action {
         case .toggleDetected(let id):
             tapDetected(id: id)
             LoupeTapDiag.log("outcome detected-menu id=\(LoupeTapDiag.id(id)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
         case .selectManual(let id):
-            select(id)
-            LoupeTapDiag.log("outcome select id=\(LoupeTapDiag.id(id)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
+            // K16 REDEFINED — selecting an existing manual mask ALSO auto-zooms-in onto it (consistent with
+            // place), so editing always happens at the roomy zoomed level where the toolbar renders cleanly. A
+            // re-tap on the ALREADY-selected mask deselects (and zooms back to fit); a first select zooms in.
+            if selectedFaceId == id {
+                selectedFaceId = nil
+                animateToFit()
+                LoupeTapDiag.log("outcome deselect (re-tap) id=\(LoupeTapDiag.id(id)) -> fit")
+            } else {
+                selectedFaceId = id
+                zoomToSelectedMask(id: id, imageSize: imageSize, aperture: aperture, reason: "select")
+                LoupeTapDiag.log("outcome select id=\(LoupeTapDiag.id(id)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
+            }
         case .deselect:
             selectedFaceId = nil
             LoupeTapDiag.log("outcome deselect")
@@ -1788,15 +1799,40 @@ struct LightTableInspectEditor: View {
                 return
             }
             let newId = addManualFace(atImagePoint: imgPt)
-            if let newId { selectedFaceId = newId }
+            if let newId {
+                selectedFaceId = newId
+                // K16 REDEFINED (Carl) — do NOT try to show the toolbar at fit (it clips). Instead treat a place
+                // like an auto double-tap-zoom: immediately animate IN to the working zoom level, anchored on the
+                // just-placed mask, and select it there — the move/resize/delete toolbar then appears in the roomy
+                // zoomed view where it renders fine.
+                zoomToSelectedMask(id: newId, imageSize: imageSize, aperture: aperture, reason: "place")
+            }
             LoupeTapDiag.log("outcome place newMask=\(LoupeTapDiag.id(newId)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
         case .none:
             LoupeTapDiag.log("outcome none")
         }
     }
 
-    private func select(_ id: UUID) {
-        selectedFaceId = (selectedFaceId == id) ? nil : id
+    /// K16 REDEFINED — AUTO-ZOOM-IN onto a just-placed / just-selected manual mask, anchored on its centre, so
+    /// its toolbar shows in the roomy zoomed view (never clipped at fit). Reuses the SAME zoom/anchor machinery
+    /// the double-tap and pinch use (`animateToZoom`), so the double-tap ladder (zoomed -> fit -> strip) and pinch
+    /// pick up seamlessly from the landed state. The target is the MEDIUM rung (~2.5x) — enough room to grab the
+    /// mask + its handles comfortably without over-magnifying. If the mask is somehow gone, it no-ops.
+    private func zoomToSelectedMask(id: UUID, imageSize: CGSize, aperture: CGSize, reason: String) {
+        guard aperture.width > 0, aperture.height > 0,
+              let face = editFaces.first(where: { $0.id == id }) else { return }
+        // The mask's centre as a UnitPoint in APERTURE space (where `animateToZoom`'s anchor lives). At the fit
+        // rung the photo is aspect-fit inside the aperture, so: aperture-local = fit.origin + rectCentre-in-fit,
+        // then / aperture. The zoom grows AROUND this point, bringing the mask to the middle of the roomy view.
+        let fit = aspectFitRect(imageSize: imageSize, in: aperture)
+        let c = displayRect(face.rect, imageSize: imageSize, fit: fit)   // fit-LOCAL centre rect
+        let ax = (c.midX) / aperture.width
+        let ay = (c.midY) / aperture.height
+        let anchor = UnitPoint(x: min(1, max(0, ax)), y: min(1, max(0, ay)))
+        let target = LoupeZoomLevel.medium.scale(fitZoom: fitZoom, maxZoom: maxPhotoZoom)
+        zoomLevel = .medium
+        LoupeTapDiag.log("auto-zoom \(reason) id=\(LoupeTapDiag.id(id)) anchor=(\(LoupeTapDiag.f(anchor.x)),\(LoupeTapDiag.f(anchor.y))) target=\(LoupeTapDiag.f(target))")
+        animateToZoom(target, anchor: anchor, aperture: aperture)
     }
 
     /// Reverse-detect a face at `imagePoint` and append the hidden, blur-only ReviewFace. Returns its id.
