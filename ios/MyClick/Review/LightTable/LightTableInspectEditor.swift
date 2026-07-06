@@ -645,6 +645,7 @@ struct LightTableInspectEditor: View {
         // disagree about the photo's dimensions.
         let shown = displayedImage
         NegativeTrimFrame(frameNumber: frameNumber, positionLabel: positionLabel,
+                          trimHidden: true,
                           chipAlignment: .topTrailing, chipTopInset: loupeChipTopInset) {
             // The picture aperture — the image well between the rebates and inside the gutter. The photo
             // zooms/pans WITHIN this, clipped to it: the frame stays put, only the picture moves.
@@ -677,6 +678,12 @@ struct LightTableInspectEditor: View {
                         // so the dump can compare what the picture really occupies against what `aspectFitRect`
                         // predicts — the horizontal-overflow lie made concrete. No-op in normal builds.
                         .modifier(LoupePhotoFrameReporter())
+                    // K17 — WHILE MOVING / RESIZING a manual blur, reveal the face UNDER it so the element can be
+                    // placed accurately: the unobscured original, clipped to the live dashed ellipse, drawn over
+                    // the baked-in blur render for exactly the duration of the handle drag. It clears the instant
+                    // the drag ends (`activeHandle` back to nil), and `applyHandleDrag(.end)` re-obscures against
+                    // the released rect — so the blur reappears on release with no per-tick re-render cost.
+                    revealLayer(fit: fit)
                     // The SwiftUI marker layer, in the photo's display space. Interactive only once the
                     // original is in hand (fail-loud on decrypt — no fake editor).
                     markerLayer(fit: fit)
@@ -724,6 +731,7 @@ struct LightTableInspectEditor: View {
     @ViewBuilder
     private func staticFrame(_ f: LightTableFrame, in size: CGSize) -> some View {
         NegativeTrimFrame(frameNumber: frameNumberFor(f), positionLabel: positionLabelFor(f),
+                          trimHidden: true,
                           chipAlignment: .topTrailing, chipTopInset: loupeChipTopInset) {
             GeometryReader { ap in
                 Image(decorative: f.displayRender, scale: 1, orientation: .up)
@@ -752,6 +760,31 @@ struct LightTableInspectEditor: View {
     /// ellipses draw a dashed white oval and, when selected, a move/resize/delete handle row. Counter-scaled
     /// by the live zoom so the strokes + handles hold a constant on-screen size. The whole layer rides
     /// INSIDE the aperture content, so the photo's `scaleEffect`/`offset` carry the markers with the picture.
+    /// K17 — the temporary FACE-REVEAL while a manual blur is being moved/resized. Draws the UNOBSCURED original
+    /// (the same pixels, at the same `fit` rect as the displayed image) clipped to the SELECTED manual mask's LIVE
+    /// ellipse, so the face shows through the element you are positioning. Present ONLY while `activeHandle != nil`
+    /// on a selected manual mask with the original decrypted; empty the rest of the time (zero cost at rest). The
+    /// ellipse tracks `editFaces[i].rect` every tick (a pure view transform), so the reveal follows the finger, and
+    /// on release the drag re-obscures and this clears — the blur snaps back over the freshly-placed element.
+    @ViewBuilder
+    private func revealLayer(fit: CGRect) -> some View {
+        if activeHandle != nil, let sel = selectedFace, sel.source == .manual, let original {
+            let r = displayRect(sel.rect, imageSize: displayedImageSize, fit: fit)
+            Image(decorative: original, scale: 1, orientation: .up)
+                .resizable()
+                .scaledToFit()
+                .frame(width: fit.width, height: fit.height)
+                // Clip the revealed original to the live ellipse (fit-local coords), positioned at its centre.
+                .mask {
+                    Ellipse()
+                        .frame(width: r.width, height: r.height)
+                        .position(x: r.midX, y: r.midY)
+                        .frame(width: fit.width, height: fit.height)
+                }
+                .allowsHitTesting(false)
+        }
+    }
+
     @ViewBuilder
     private func markerLayer(fit: CGRect) -> some View {
         let imageSize = displayedImageSize
@@ -1258,6 +1291,11 @@ struct LightTableInspectEditor: View {
     /// `resizeSelected` floor so the persisted minimum is unchanged.
     private let manualMinSide: CGFloat = 24
 
+    /// K16 — the on-screen tap tolerance (points) used to grow each region before the tap hit-test, so selecting a
+    /// small mask at fit (level-1 zoom) doesn't require pixel-perfect aim. Mapped into image pixels per tap through
+    /// the live display scale in `handlePhotoTap`.
+    private let tapHitTolerance: CGFloat = 22
+
     /// The aspect-fit rect of the displayed photo inside the picture aperture at fit — the SAME basis the marker
     /// layer and pan clamp use. Recomputed here (not threaded from the nested aperture GeometryReader) so the
     /// container drag can map a screen-space handle translation into image pixels without reaching into the view
@@ -1476,13 +1514,15 @@ struct LightTableInspectEditor: View {
         LoupeFrame.loupeScreenSize(hostSize: trueScreenSize, nestedSize: nested)
     }
 
-    /// The picture aperture's size inside the frame REGION — the region inset by the rebate bands (top/bottom)
-    /// and the gutter (left/right). It MUST track `NegativeTrimFrame`'s own insets (`rebate` 26pt, `gutter`
-    /// 6pt) so the pinch/double-tap anchor and the pan clamp are computed against the same well the photo is
-    /// actually drawn in. (Kept in step with `NegativeTrimFrame` by these named constants; if its insets
-    /// change, change these too.) `region.size` is the screen-shaped frame, NOT the whole screen.
-    private let frameRebate: CGFloat = 26
-    private let frameGutter: CGFloat = 6
+    /// The picture aperture's size inside the frame REGION. In the loupe the negative renders FULL-BLEED
+    /// (`NegativeTrimFrame(trimHidden: true)` at every loupe call site — K1), so there is NO film rebate band
+    /// and NO inter-frame gutter to inset by: the aperture IS the whole region and the photo fills the screen
+    /// width edge-to-edge. These insets are therefore ZERO so the pinch/double-tap anchor and the pan clamp are
+    /// computed against exactly the well the photo is drawn in — the full region. (The strip mode still draws the
+    /// rebate/gutter via `NegativeTrimFrame`'s own private constants; those are unaffected by these loupe-only
+    /// values.) `region.size` is the screen-shaped frame, NOT the whole screen.
+    private let frameRebate: CGFloat = 0
+    private let frameGutter: CGFloat = 0
     /// One sprocket-hole's height — mirrors `NegativeTrimFrame.holeSize.height` (private to that view). The
     /// perforation row is centred in the rebate, so its INNER edge (the edge nearest the picture) sits
     /// `(frameRebate + frameHoleHeight) / 2` from the frame's outer edge. Item 13 extends the inter-frame
@@ -1583,7 +1623,14 @@ struct LightTableInspectEditor: View {
         // DETECTED region toggles reveal/re-obscure, a manual ellipse selects, a miss/empty tap deselects-or-adds
         // — the detected branch can no longer go silently dead. The view only MAPS each action onto its handler.
         let regions = editFaces.map { PhotoTapRouter.Region(id: $0.id, rect: $0.rect, isManual: $0.source == .manual) }
-        let routed = PhotoTapRouter.route(imagePoint: imgPt, regions: regions, hasSelection: selectedFaceId != nil)
+        // K16 — a fixed ON-SCREEN hit tolerance mapped into image pixels through the live display scale (points per
+        // image-pixel = fit-scale × zoom). At fit (level-1) the scale is small so the image-space slop is generous,
+        // making a small mask an easy target; zoomed-in the slop shrinks to near nothing. This stops a near-miss tap
+        // at fit from dropping a stray new mask when the user meant to select the existing one.
+        let ptsPerImagePixel = imageSize.width > 0 ? (fit.width / imageSize.width) * zoom : 1
+        let hitSlop = ptsPerImagePixel > 0 ? tapHitTolerance / ptsPerImagePixel : 0
+        let routed = PhotoTapRouter.route(imagePoint: imgPt, regions: regions,
+                                          hasSelection: selectedFaceId != nil, hitSlop: hitSlop)
         // THE MANUAL-OBSCURE MODE GATE. `ManualPlacementGate.resolve` turns the raw routed action into the
         // EFFECTIVE one for the current mode: while OFF, an empty-space tap is suppressed (no stray mask while
         // browsing); while ON, a tap on EMPTY picture places a manual mask — except a tap on an existing manual

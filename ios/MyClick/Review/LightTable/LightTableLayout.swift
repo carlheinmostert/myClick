@@ -611,9 +611,19 @@ enum PhotoTapRouter {
     /// (the letterbox margin). `regions` is `editFaces` IN ORDER (oldest first); the router walks them topmost-
     /// first so a later manual ellipse wins an overlap. `hasSelection` is whether a face is currently selected.
     static func route(imagePoint: CGPoint?, regions: [Region], hasSelection: Bool) -> Action {
+        route(imagePoint: imagePoint, regions: regions, hasSelection: hasSelection, hitSlop: 0)
+    }
+
+    /// K16 — the same routing with a per-region HIT SLOP (image pixels): each region's rect is grown by `hitSlop`
+    /// before the containment test, so a tap that lands just OUTSIDE a small on-screen mask still selects it rather
+    /// than dropping a stray new mask. The caller derives the slop from a fixed ON-SCREEN tolerance divided by the
+    /// live display scale — so at fit (level-1), where the photo is small and taps are coarse, the image-space slop
+    /// is generous, and zoomed-in (where the mask is already a big target) it shrinks to near nothing. This is why
+    /// selecting an existing mask "works when zoomed in" but missed at fit; the slop closes that gap.
+    static func route(imagePoint: CGPoint?, regions: [Region], hasSelection: Bool, hitSlop: CGFloat) -> Action {
         guard let p = imagePoint else { return hasSelection ? .deselect : .none }
-        // Topmost existing region wins (reversed == last-added first), any source.
-        if let hit = regions.reversed().first(where: { $0.rect.contains(p) }) {
+        // Topmost existing region wins (reversed == last-added first), any source; grown by the hit slop.
+        if let hit = regions.reversed().first(where: { $0.rect.insetBy(dx: -hitSlop, dy: -hitSlop).contains(p) }) {
             return hit.isManual ? .selectManual(hit.id) : .toggleDetected(hit.id)
         }
         // No region under the finger: a present selection clears first (swallow the add), else add a new blur.

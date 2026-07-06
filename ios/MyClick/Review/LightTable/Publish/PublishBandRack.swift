@@ -467,17 +467,22 @@ private struct LiveChip: View {
     var body: some View {
         Text("Live")
             .font(Self.labelFont)
-            .foregroundStyle(isLive ? Color.black.opacity(0.88) : StreamingTheme.Palette.inkDim)
+            // K15 — maximise the live/idle DELTA within the streaming theme's WHITE accent (no new colour):
+            //  · LIVE  → a SOLID white capsule with SOLID BLACK ink (the accent asserted at full strength).
+            //  · idle  → NO fill, dim ink, a faint outline (a quiet, clearly-off ghost).
+            // The old idle used a near-invisible white wash that read almost the same as the pale lit fill, so
+            // the two states washed together; the solid-vs-outline split now reads at a glance in both states.
+            .foregroundStyle(isLive ? Color.black : StreamingTheme.Palette.inkDim)
             .padding(.horizontal, Self.padH)
             .padding(.vertical, Self.padV)
             .background {
                 Capsule()
-                    .fill(isLive ? StreamingTheme.Palette.lit : Color.white.opacity(0.04))
+                    .fill(isLive ? Color.white : Color.clear)
             }
             .overlay {
                 if !isLive {
                     Capsule()
-                        .stroke(Color.white.opacity(0.22), lineWidth: 1)
+                        .stroke(Color.white.opacity(0.30), lineWidth: 1)
                 }
             }
             .contentShape(Capsule())

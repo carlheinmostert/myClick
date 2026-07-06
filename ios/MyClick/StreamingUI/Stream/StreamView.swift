@@ -1916,6 +1916,20 @@ private struct StreamPeekOverlay: View {
 
     private var liveID: BlobID { model.peekedID ?? peekedID }
 
+    /// K2 — how far the swipe has pulled toward its side icon, 0…1, for scaling that icon. Only the icon on the
+    /// side you are pulling toward grows (swipe-right → heart, swipe-left → eye); the other stays at rest.
+    private var swipeProgress: Double {
+        Double(min(abs(swipeX) / swipeCommitDistance, 1))
+    }
+    /// The trailing HEART's scale — grows up to ~1.5x as a swipe-RIGHT pulls the photo toward it.
+    private var heartSwipeScale: CGFloat {
+        swipeX > 0 ? 1 + 0.5 * CGFloat(swipeProgress) : 1
+    }
+    /// The leading EYE's scale — grows up to ~1.5x as a swipe-LEFT pulls the photo toward it.
+    private var hideSwipeScale: CGFloat {
+        swipeX < 0 ? 1 + 0.5 * CGFloat(swipeProgress) : 1
+    }
+
     @State private var zoomState = FocusZoomState()
     @State private var pan: CGSize = .zero
     @State private var panAtDragStart: CGSize = .zero
@@ -1924,6 +1938,18 @@ private struct StreamPeekOverlay: View {
 
     @State private var lastBrowse: FocusBrowse.BrowseDirection = .older
     @State private var browsedThisDrag = false
+
+    // K2 — the horizontal HIDE / LOVE swipe, restored. A predominantly-horizontal drag at fit (not zoomed, not a
+    // vertical browse) pulls toward one of the two side icons: swipe-RIGHT toward the trailing heart LOVES the
+    // photo; swipe-LEFT toward the leading eye HIDES it. `swipeX` is the live signed travel (points), and the
+    // targeted side icon ENLARGES as you pull (`heartSwipeScale` / `hideSwipeScale`) so the affordance grows into
+    // the gesture, then commits + resets on release past the threshold. Axis is chosen once per drag
+    // (`horizontalSwipeLatched`) so a single gesture is either a browse OR a hide/love, never both.
+    @State private var swipeX: CGFloat = 0
+    @State private var horizontalSwipeLatched = false
+
+    /// Points of horizontal pull needed to commit a hide/love. A deliberate flick, clear of an accidental nudge.
+    private let swipeCommitDistance: CGFloat = 90
 
     var body: some View {
         GeometryReader { geo in
@@ -1945,6 +1971,9 @@ private struct StreamPeekOverlay: View {
 
                 photoLayer(aperture: aperture)
                     .id(liveID)
+                    // K2 — the photo slides with the live hide/love swipe so the gesture reads as pulling the
+                    // photo toward its side icon; springs back on release (unless the swipe committed).
+                    .offset(x: swipeX)
                     .transition(slide)
                     .zIndex(20)
             }
@@ -1954,6 +1983,8 @@ private struct StreamPeekOverlay: View {
                                placement: .screenTrailingCenter(trailingInset: 12),
                                onTap: { model.toggleFavourite(liveID) })
                     .id(liveID)
+                    // K2 — the heart grows as a swipe-RIGHT (toward it) pulls the photo its way.
+                    .scaleEffect(heartSwipeScale, anchor: .trailing)
                     .accessibilityIdentifier("stream-peek-heart")
             }
             .overlay(alignment: .leading) {
@@ -1966,6 +1997,8 @@ private struct StreamPeekOverlay: View {
                         onDismiss()
                     }
                 }
+                // K2 — the eye grows as a swipe-LEFT (toward it) pulls the photo its way.
+                .scaleEffect(hideSwipeScale, anchor: .leading)
                 .accessibilityIdentifier("stream-peek-hide")
             }
             .simultaneousGesture(pinch(aperture: aperture))
@@ -2105,8 +2138,19 @@ private struct StreamPeekOverlay: View {
                     let raw = CGSize(width: panAtDragStart.width + value.translation.width,
                                      height: panAtDragStart.height + value.translation.height)
                     pan = clampPan(raw, aperture: aperture)
+                    return
+                }
+                // AT FIT — one axis per drag. A predominantly-HORIZONTAL pull is the K2 hide/love swipe toward a
+                // side icon; a VERTICAL pull is the browse. Latch the axis once so a diagonal never does both.
+                let dx = value.translation.width
+                let dy = value.translation.height
+                if !horizontalSwipeLatched && !browsedThisDrag {
+                    horizontalSwipeLatched = abs(dx) > abs(dy)
+                }
+                if horizontalSwipeLatched {
+                    // K2 — track the swipe live: the photo slides with the finger and the targeted side icon grows.
+                    swipeX = dx
                 } else if !browsedThisDrag {
-                    let dy = value.translation.height
                     if case .browse(let dir) = FocusBrowse.action(isSnapped: true, verticalTranslation: dy) {
                         lastBrowse = dir
                         withAnimation(.easeInOut(duration: 0.22)) {
@@ -2118,6 +2162,24 @@ private struct StreamPeekOverlay: View {
             .onEnded { _ in
                 panAtDragStart = pan
                 browsedThisDrag = false
+                // K2 — commit the hide/love if the swipe crossed the threshold, else spring the photo back.
+                if horizontalSwipeLatched {
+                    let committed = abs(swipeX) >= swipeCommitDistance
+                    if committed {
+                        if swipeX > 0 {
+                            model.toggleFavourite(liveID)   // swipe-RIGHT toward the heart LOVES
+                            Haptics.tap()
+                        } else {
+                            if !model.isPhotoHidden(liveID) {
+                                model.hidePhoto(liveID)     // swipe-LEFT toward the eye HIDES
+                                Haptics.tap()
+                                onDismiss()
+                            }
+                        }
+                    }
+                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { swipeX = 0 }
+                }
+                horizontalSwipeLatched = false
             }
     }
 

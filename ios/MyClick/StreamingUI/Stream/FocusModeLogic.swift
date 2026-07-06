@@ -289,9 +289,11 @@ enum StreamPeekGeometry {
         return FocusGeometry.aspectFitSize(imageSize: imageSize, in: bounds)
     }
 
-    /// Sidecar card size for the five-photo wheel neighbours.
+    /// Sidecar card size for the five-photo wheel neighbours — a tasteful PEEK: slimmer and shorter than the
+    /// centred photo so the neighbours read as a quiet hint of what's up/down the wheel, not competing cards
+    /// (K3). Narrower (0.66 vs the full-bleed centre) and shorter (a lower height cap).
     static func sidecarFrame(in aperture: CGSize) -> CGSize {
-        CGSize(width: aperture.width * 0.84, height: min(170, aperture.height * 0.20))
+        CGSize(width: aperture.width * 0.66, height: min(120, aperture.height * 0.14))
     }
 }
 
