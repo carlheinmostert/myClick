@@ -116,6 +116,11 @@ struct MyClickApp: App {
     // Constructed in `init()` so its sign-in roster-rehydrate seam can bind to the shared
     // `RosterAuthority` (Phase 1 #473 heal).
     @StateObject private var session: AuthSessionModel
+    /// The app-level online/offline state machine (Feature K14 — Offline Mode). Owns the single
+    /// `mode` the top My Clicks button indicator and the publish/stream gate branch on. Constructed in
+    /// `init()` so its re-engage runner can drive the shared session + viewfinder, and injected over
+    /// the whole nav stack. See docs/engineering/offline-mode-design.md.
+    @StateObject private var connectivity: ConnectivityModel
 
     #if MYCLICK_DEVELOPER
     // DEBUG / internal-build multi-account switcher: holds N signed-in accounts on one phone so the
@@ -163,13 +168,51 @@ struct MyClickApp: App {
     init() {
         let authority = RosterAuthority.production()
         _roster = StateObject(wrappedValue: authority)
-        _viewfinder = StateObject(wrappedValue: ViewfinderModel(store: authority.store))
+        let viewfinderModel = ViewfinderModel(store: authority.store)
+        _viewfinder = StateObject(wrappedValue: viewfinderModel)
+
+        // Offline Mode (K14): the connectivity model's re-engage runner drives the SAME idempotent
+        // reconnect path the app uses everywhere — provision, refresh the camera roster, sync the hub.
+        // It reads the session lazily (constructed just below) so a tap re-runs the live flow. Returns
+        // true when we genuinely came back online.
+        let connectivityModel = ConnectivityModel()
+        _connectivity = StateObject(wrappedValue: connectivityModel)
+
         // Wire the auth session's sign-in roster-rehydrate seam to the shared authority, so a sign-in heals
-        // the local roster from the server (#473) on the SAME object the rest of the app reads.
-        _session = StateObject(wrappedValue: AuthSessionModel(
+        // the local roster from the server (#473) on the SAME object the rest of the app reads. Its
+        // offline seam engages offline mode (over the blocking gate) whenever a usable last-known cache
+        // exists — a persisted Clicks-hub snapshot OR a non-empty local recognition roster.
+        let sessionModel = AuthSessionModel(
             rehydrateRoster: { [authority] accountID in
                 await authority.rehydrateFromServerIfNeeded(accountID: accountID)
-            }))
+            },
+            engageOfflineIfPossible: { [authority] in
+                // "Last known set of Click data" = a non-empty local recognition roster. This is the
+                // synchronous, reliable signal that we have something to run the camera on offline (the
+                // Clicks-hub snapshot is also hydrated at launch, but the roster is what recognition reads).
+                // No cache at all → return false and fall through to the loud tap-to-retry gate.
+                guard !authority.store.all().isEmpty else { return false }
+                connectivityModel.engageOffline()
+                return true
+            })
+        _session = StateObject(wrappedValue: sessionModel)
+
+        // The re-engage runner is set after both models exist so it can drive them. It re-runs the
+        // idempotent provision + roster refresh + hub sync; success clears offline mode.
+        connectivityModel.setReengage { [weak sessionModel, weak viewfinderModel] in
+            guard let sessionModel else { return false }
+            do { try await sessionModel.refreshAndProvision() }
+            catch {
+                AuthDiagnostics.log.error("offline re-engage: provision failed: \(error.localizedDescription, privacy: .private)")
+                return false
+            }
+            await viewfinderModel?.refreshRoster()
+            if let accountID = sessionModel.accountID {
+                await ClicksHubSyncCoordinator.shared.sync(accountID: accountID)
+            }
+            // Online iff we now hold a live account.
+            return sessionModel.accountID != nil
+        }
     }
 
     /// True when a DEBUG rig / probe launch arg is present (any `-…Rig` / `-…Repro` / probe flag). Used to suppress
@@ -349,6 +392,12 @@ struct MyClickApp: App {
                         // them for the extension (launch used to refresh first, then sync in background).
                         if let accountID = session.accountID {
                             await ClicksHubSyncCoordinator.shared.sync(accountID: accountID)
+                            // Offline Mode (K14): if provisioning + sync succeeded on this launch we are
+                            // genuinely online — clear any offline mode a previous launch left set. A no-op
+                            // when already online.
+                            if !ClicksHubSyncCoordinator.shared.isStale {
+                                connectivity.markOnline()
+                            }
                         }
                         await NotifKeyCacheRefresher().refresh()
                         if !NotifCache.fileExistsOnDisk() {
@@ -417,6 +466,11 @@ struct MyClickApp: App {
                             if let accountID = session.accountID {
                                 await ProfileNameModel.reconcileMemberName(accountID: accountID)
                                 await ClicksHubSyncCoordinator.shared.sync(accountID: accountID)
+                                // Offline Mode (K14): connectivity may have returned while backgrounded —
+                                // a successful foreground sync clears offline mode without the user tapping.
+                                if !ClicksHubSyncCoordinator.shared.isStale {
+                                    connectivity.markOnline()
+                                }
                             }
                             await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
                         await NotifKeyCacheRefresher().refresh()
@@ -659,6 +713,9 @@ struct MyClickApp: App {
                 }
                 .environmentObject(settings)
                 .environmentObject(session)
+                // Offline Mode (K14): inject connectivity into the dev RingNav scene too so its viewfinder
+                // resolves the same `@EnvironmentObject ConnectivityModel` the default scene does.
+                .environmentObject(connectivity)
                 // Phase 1: the single roster publisher, injected so the Clicks opt-in picker (and any
                 // surface that wants the live, reinstall-healed list) reads it. Recognition is unaffected —
                 // it reads `authority.store` directly via the viewfinder.
@@ -715,6 +772,9 @@ struct MyClickApp: App {
             // Inject the auth session so Settings -> Account (SignInView) binds to the same model the
             // onOpenURL magic-link handler refreshes — the view flips signed-in after the callback.
             .environmentObject(session)
+            // Offline Mode (K14): inject the connectivity model so the top My Clicks button shows the
+            // offline indicator + tap-to-reconnect, and so the offline banner can present over the camera.
+            .environmentObject(connectivity)
             // Phase 1: inject the single roster publisher over the whole nav stack so the Clicks browse +
             // detail screens read the live, reinstall-healed list (the bug fix: the opt-in picker no longer
             // shows an empty roster right after a reinstall). Recognition still reads `authority.store`
