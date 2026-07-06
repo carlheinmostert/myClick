@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Supabase
 
 /// The typed gateway to the backend's RPC door.
@@ -24,6 +25,8 @@ import Supabase
 /// the consent CSV — there is no client-side audit append.
 final class ApiClient {
     private let client: SupabaseClient
+
+    private static let log = Logger(subsystem: "backend.myclick", category: "ApiClient")
 
     init(client: SupabaseClient) {
         self.client = client
@@ -503,10 +506,10 @@ final class ApiClient {
     /// server short-circuits the no-op). Idempotent: a repeated ask returns the existing pending request.
     @discardableResult
     func requestGuardianship(personID: UUID, clickID: UUID) async throws -> UUID? {
-        try await client.rpc(
+        try await callReturning(
             "request_guardianship",
             params: RequestGuardianshipParams(personID: personID, clickID: clickID)
-        ).execute().value
+        )
     }
 
     /// The canonical guardian's inbox: the pending co-guardianship requests for children they guard
@@ -820,10 +823,10 @@ final class ApiClient {
     /// opaque wrap bytes, or `nil` when the person has no vault wrap (an unconverted/foreign row).
     /// Guardian-gated server-side: only the owner / a guardian may read back their own person's wrap.
     func fetchMyPersonVaultWrap(personID: UUID) async throws -> String? {
-        try await client.rpc(
+        try await callReturning(
             "fetch_my_person_vault_wrap",
             params: FetchMyPersonVaultWrapParams(personID: personID)
-        ).execute().value
+        )
     }
 
     // MARK: - Family 7: licences and billing (data-model.md §7.8)
@@ -922,65 +925,174 @@ final class ApiClient {
 
     // MARK: - RPC plumbing
 
-    /// Run an RPC `body` and, on failure, rethrow the underlying error wrapped in an `RpcError`
-    /// that names the RPC. The success path is untouched — `body`'s value is returned byte-for-byte;
-    /// only the error case gains context, so a caller (and a crash report) can tell WHICH RPC failed
-    /// instead of seeing a bare, indistinguishable PostgREST/decoding error.
-    private func wrappingRpcErrors<R>(_ name: String, _ body: () async throws -> R) async throws -> R {
-        do {
-            return try await body()
-        } catch let error as RpcError {
-            // Already annotated (e.g. a nested helper) — don't double-wrap.
-            throw error
-        } catch {
-            throw RpcError(rpc: name, underlying: error)
+    /// Total attempts per RPC when a transient failure is retryable (1 initial + 2 retries).
+    private static let maxAttempts = 3
+    /// Base backoff between retries, doubled each attempt (100ms, then 200ms). Short: a live user is
+    /// waiting on the call, so we recover from a blip without stalling the UI perceptibly.
+    private static let retryBaseDelayNanos: UInt64 = 100_000_000
+    /// Hard per-attempt cap so a stalled socket can never hang an RPC (and its UI) indefinitely. The
+    /// SDK's `SupabaseClient` is built with URLSession defaults (no explicit request timeout), so this
+    /// is the app-level guarantee the finding (#451) asked for. 15s comfortably covers a healthy call.
+    private static let perAttemptTimeoutNanos: UInt64 = 15_000_000_000
+
+    /// Run an RPC `body`, and on failure rethrow the underlying error wrapped in an `RpcError` that names
+    /// the RPC. The success path is untouched — `body`'s value is returned byte-for-byte; only the error
+    /// case gains context, so a caller (and a crash report) can tell WHICH RPC failed instead of seeing a
+    /// bare, indistinguishable PostgREST/decoding error.
+    ///
+    /// When `retryable` is `true`, a TRANSIENT failure (a network blip, a Supabase 503 under load, or the
+    /// per-attempt timeout below) is retried up to `maxAttempts` with exponential backoff, so a momentary
+    /// hiccup that a caller could survive doesn't surface as a permanent user-facing error (#451). A
+    /// PERMANENT failure (an RLS/constraint rejection, a 4xx, a decode error) is never retried — the RPC
+    /// ran and gave a definitive answer, so retrying only wastes time and, for a write, risks a double
+    /// apply. Reads pass `retryable: true`; the void-write helpers default to `false` because a POST that
+    /// fails mid-flight may already have committed server-side — retrying a non-idempotent mutation blindly
+    /// is the exact hazard the finding warned against. A caller that knows its write is idempotent opts in.
+    ///
+    /// Every attempt is bounded by `perAttemptTimeoutNanos` (a stalled socket throws `timedOut`, which is
+    /// itself transient and so retried when `retryable`), because the underlying SDK enforces no app-level
+    /// request timeout of its own.
+    private func wrappingRpcErrors<R>(
+        _ name: String,
+        retryable: Bool = false,
+        _ body: @escaping @Sendable () async throws -> R
+    ) async throws -> R where R: Sendable {
+        var lastError: Error?
+        let attempts = retryable ? Self.maxAttempts : 1
+        for attempt in 0..<attempts {
+            do {
+                return try await Self.withTimeout(Self.perAttemptTimeoutNanos, body)
+            } catch let error as RpcError {
+                // Already annotated (e.g. a nested helper) — don't double-wrap, and don't retry
+                // (annotation happens after our own classification, so this is a foreign wrap).
+                throw error
+            } catch {
+                lastError = error
+                let isLastAttempt = attempt == attempts - 1
+                guard retryable, !isLastAttempt, Self.isTransient(error) else {
+                    throw RpcError(rpc: name, underlying: error)
+                }
+                Self.log.notice(
+                    "RPC \(name, privacy: .public) transient failure (attempt \(attempt + 1, privacy: .public)/\(attempts, privacy: .public)); retrying: \(String(describing: error), privacy: .public)")
+                let delay = Self.retryBaseDelayNanos << attempt
+                try? await Task.sleep(nanoseconds: delay)
+            }
+        }
+        // Unreachable in practice (the loop throws on the last attempt), but keeps the compiler happy and
+        // fails loud rather than silently returning a bogus value.
+        throw RpcError(rpc: name, underlying: lastError ?? URLError(.unknown))
+    }
+
+    /// Classify a thrown error as TRANSIENT (worth a retry) using the SDK's STRUCTURED error types — never
+    /// string-matching an error's description (cf. #526's fragility). Transient means the request could
+    /// plausibly succeed on a retry moments later: a URLSession-level connectivity blip / timeout, or a
+    /// Supabase 5xx (`HTTPError`) which is a server-side "try again" (503/520 under load). Everything else —
+    /// a `PostgrestError` (the RPC ran and rejected: RLS, constraint, bad input), a 4xx, a decode error — is
+    /// PERMANENT: retrying cannot change the outcome.
+    private static func isTransient(_ error: Error) -> Bool {
+        // Supabase 5xx: the server reached us and asked us to retry (503 Service Unavailable / 520). We read
+        // the status STRUCTURALLY off the typed `HTTPError`, not from its stringified description.
+        if let http = error as? HTTPError {
+            return (500...599).contains(http.response.statusCode)
+        }
+        // A decoded `PostgrestError` means PostgREST ran the RPC and returned a definitive error body
+        // (RLS 42501, a constraint, bad input) — never transient.
+        if error is PostgrestError { return false }
+        // URLSession-level connectivity failures, recursing through wraps (an `RpcError.underlying`, or an
+        // `NSUnderlyingErrorKey` chain), mirroring `NotifKeyCacheRefresher.isTransientURLSessionError`.
+        return isTransientURLError(error)
+    }
+
+    /// URLSession-level transient classification, following wrap chains. A timeout, a dropped connection, or
+    /// a not-connected state can all clear on a retry a moment later.
+    private static func isTransientURLError(_ error: Error) -> Bool {
+        let ns = error as NSError
+        if ns.domain == NSURLErrorDomain,
+           ns.code == NSURLErrorTimedOut
+               || ns.code == NSURLErrorNetworkConnectionLost
+               || ns.code == NSURLErrorNotConnectedToInternet
+               || ns.code == NSURLErrorCannotConnectToHost
+               || ns.code == NSURLErrorDNSLookupFailed {
+            return true
+        }
+        if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error, isTransientURLError(underlying) {
+            return true
+        }
+        if let rpc = error as? RpcError, isTransientURLError(rpc.underlying) {
+            return true
+        }
+        return false
+    }
+
+    /// Race `body` against a `Task.sleep(nanoseconds:)` so a single attempt can never outlast
+    /// `timeoutNanos`. On timeout the body task is cancelled and `URLError(.timedOut)` is thrown (itself
+    /// classified transient by `isTransient`, so a retryable call gets another attempt). The body runs to
+    /// completion on the happy path; the sleep task is cancelled the moment it does.
+    private static func withTimeout<R: Sendable>(
+        _ timeoutNanos: UInt64,
+        _ body: @escaping @Sendable () async throws -> R
+    ) async throws -> R {
+        try await withThrowingTaskGroup(of: R.self) { group in
+            group.addTask { try await body() }
+            group.addTask {
+                try await Task.sleep(nanoseconds: timeoutNanos)
+                throw URLError(.timedOut)
+            }
+            defer { group.cancelAll() }
+            // The first task to finish wins; `next()` rethrows its error (body failure or the timeout).
+            guard let result = try await group.next() else { throw URLError(.timedOut) }
+            return result
         }
     }
 
-    /// Call an RPC that returns a scalar value (uuid / text), decoding it.
+    /// Call an RPC that returns a scalar value (uuid / text), decoding it. Reads are idempotent, so a
+    /// transient failure is retried (#451).
     private func callReturning<P: Encodable & Sendable, R: Decodable & Sendable>(
         _ name: String,
         params: P
     ) async throws -> R {
-        try await wrappingRpcErrors(name) {
+        try await wrappingRpcErrors(name, retryable: true) { [client] in
             try await client.rpc(name, params: params).execute().value
         }
     }
 
-    /// Call a no-parameter RPC that returns a decoded value (e.g. `export_my_data`).
+    /// Call a no-parameter RPC that returns a decoded value (e.g. `export_my_data`). Read — retried.
     private func callReturningNoParams<R: Decodable & Sendable>(_ name: String) async throws -> R {
-        try await wrappingRpcErrors(name) {
+        try await wrappingRpcErrors(name, retryable: true) { [client] in
             try await client.rpc(name).execute().value
         }
     }
 
-    /// Call an RPC that returns `void`. We `.execute()` and discard the (empty) result.
+    /// Call an RPC that returns `void`. We `.execute()` and discard the (empty) result. NOT retried by
+    /// default: a mid-flight POST failure may already have committed server-side, so retrying a
+    /// non-idempotent mutation blindly could double-apply (#451). The transient error still surfaces
+    /// wrapped in `RpcError`; a caller/retry higher up decides.
     private func callVoid<P: Encodable & Sendable>(_ name: String, params: P) async throws {
-        try await wrappingRpcErrors(name) {
-            try await client.rpc(name, params: params).execute()
+        try await wrappingRpcErrors(name) { [client] in
+            _ = try await client.rpc(name, params: params).execute()
         }
     }
 
-    /// Call a no-parameter RPC that returns `void`.
+    /// Call a no-parameter RPC that returns `void`. Not retried by default (see `callVoid`).
     private func callVoidNoParams(_ name: String) async throws {
-        try await wrappingRpcErrors(name) {
-            try await client.rpc(name).execute()
+        try await wrappingRpcErrors(name) { [client] in
+            _ = try await client.rpc(name).execute()
         }
     }
 
-    /// Call a table-returning RPC, decoding the rows into `[R]`.
+    /// Call a table-returning RPC, decoding the rows into `[R]`. Read — retried.
     private func callTable<P: Encodable & Sendable, R: Decodable & Sendable>(
         _ name: String,
         params: P
     ) async throws -> [R] {
-        try await wrappingRpcErrors(name) {
+        try await wrappingRpcErrors(name, retryable: true) { [client] in
             try await client.rpc(name, params: params).execute().value
         }
     }
 
-    /// Call a no-parameter table-returning RPC (e.g. `list_my_clicks`), decoding the rows.
+    /// Call a no-parameter table-returning RPC (e.g. `list_my_clicks`), decoding the rows. Read — retried.
     private func callTableNoParams<R: Decodable & Sendable>(_ name: String) async throws -> [R] {
-        try await wrappingRpcErrors(name) {
+        try await wrappingRpcErrors(name, retryable: true) { [client] in
             try await client.rpc(name).execute().value
         }
     }
