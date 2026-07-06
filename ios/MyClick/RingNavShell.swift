@@ -1,11 +1,10 @@
-#if DEBUG
 import SwiftUI
 import CoreGraphics
 import Combine
 import os
 import NotificationCryptoKit
 
-// MARK: - RingNavShell — a THREE-surface RING: Stream — Camera — Light Table (prototype, dev-gated)
+// MARK: - RingNavShell — a THREE-surface RING: Stream — Camera — Light Table (the default camera shell)
 //
 // A throwaway prototype extending the proven two-surface `CameraStreamShell` peer pattern to THREE surfaces
 // arranged as a RING that WRAPS at the ends:
@@ -86,12 +85,14 @@ import NotificationCryptoKit
 //
 // The heavy VIEW must keep unmounting (a co-mounted Stream view collapses the live camera — see the body
 // comments ~lines 120-160). So this holder keeps the MODEL + caches alive for the app session, while
-// `StreamView` still mounts/unmounts with the surface. It builds the client / read-state / model EXACTLY
-// as the rig's non-seeded in-app live path does — `StreamingUIRig.liveStreamClient()` mirrors
-// `StreamingUIRoot`'s `forceLive:true` `else` branch (live `SupabaseStreamRelayApiClient` WITH
-// `crypto: Backend.crypto`, NO `StreamingLiveRealPocket` seeding, the launch-arg world + group-key
-// resolver) — and constructs the `ReadStateStore` + `StreamViewModel` once. Net effect: leaving and
-// returning to the Stream reuses the same model, so filters AND decrypted photos persist.
+// `StreamView` still mounts/unmounts with the surface. It builds the client / read-state / model via the
+// PRODUCTION `ProductionStreamClient.liveStreamClient()` factory (#630) — a non-DEBUG home for the live
+// `SupabaseStreamRelayApiClient` WITH `crypto: Backend.crypto`, NO `StreamingLiveRealPocket` seeding, empty
+// seed worlds (the account-driven `subscribedClicks()` replaces `clickWorld`), and the real held-group-key
+// resolver. This is the SAME client `StreamingUIRoot`'s `forceLive:true` non-seeded `else` branch builds;
+// lifting it out of the `#if DEBUG` `StreamingUIRig` is what lets this shell compile into a Release archive.
+// The `ReadStateStore` + `StreamViewModel` are constructed once. Net effect: leaving and returning to the
+// Stream reuses the same model, so filters AND decrypted photos persist.
 @MainActor
 final class StreamHolder: ObservableObject {
     let readState: ReadStateStore
@@ -99,7 +100,7 @@ final class StreamHolder: ObservableObject {
     private var modelChangeCancellable: AnyCancellable?
 
     init() {
-        let client = StreamingUIRig.liveStreamClient()
+        let client = ProductionStreamClient.liveStreamClient()
         let readState = ReadStateStore()
         self.readState = readState
         // The encrypted on-disk DISPLAY cache (Part a, PROTOCOL.md §8.x) — built at
@@ -344,8 +345,10 @@ struct RingNavShell: View {
             // controls behave identically no matter which surface the pill rides. Load the owed counts on appear so
             // the myClick button's summed badge is current (fail-soft; keeps last-known).
             .onAppear { Task { await actionableCounts.load() } }
-            // Settings pushed from the overlay pills' Settings button. RingNavShell is `#if DEBUG`, so hand the dev
-            // SettingsView the live RosterStore + viewfinder model, matching ViewfinderView's developer branch.
+            // Settings pushed from the overlay pills' Settings button. Both current configs define
+            // MYCLICK_DEVELOPER, so hand the dev SettingsView the live RosterStore + viewfinder model, matching
+            // ViewfinderView's developer branch. (The `#else` public-build path compiles only when a future App
+            // Store config drops MYCLICK_DEVELOPER — verify then.)
             .navigationDestination(isPresented: $showSettings) {
                 #if MYCLICK_DEVELOPER
                 SettingsView(settings: settings, rosterStore: model.store, viewfinder: model)
@@ -473,8 +476,8 @@ struct RingNavShell: View {
     /// layer above the clip). Mounts a fresh `StreamView` bound to the HOISTED, long-lived `StreamViewModel`
     /// (Task A) so leaving + returning reuses the same filters AND decrypted-photo cache (no re-list /
     /// re-decrypt). The back handle is wired to slide the shell home to the camera (the ring's
-    /// `externalStreamBack`). The model is built exactly as the rig's non-seeded live path builds it (live
-    /// relay + `Backend.crypto`, no pocket seed) — see `StreamHolder`.
+    /// `externalStreamBack`). The model is built by the production `ProductionStreamClient.liveStreamClient()`
+    /// factory (live relay + `Backend.crypto`, no pocket seed) — see `StreamHolder`.
     @ViewBuilder
     private var streamPanel: some View {
         StreamView(model: streamHolder.model,
@@ -519,7 +522,8 @@ struct RingNavShell: View {
 
     /// The DEBUG account-switch stamp / enrolment threshold the hub sheet threads into its family
     /// `RosterListView`, mirroring ViewfinderView's `localRosterGenerationValue` / `rosterMatchThreshold`.
-    /// RingNavShell is itself `#if DEBUG`, so the developer branches are always in force here.
+    /// Both current configs define MYCLICK_DEVELOPER, so the developer branches are in force here (the `#else`
+    /// public-build path compiles only when a future App Store config drops MYCLICK_DEVELOPER — verify then).
     private var ringRosterMatchThreshold: Double {
         #if MYCLICK_DEVELOPER
         settings.effectiveMatchThreshold
@@ -1573,6 +1577,4 @@ struct StreamGlyphRig: View {
         }
     }
 }
-#endif
-
 #endif
