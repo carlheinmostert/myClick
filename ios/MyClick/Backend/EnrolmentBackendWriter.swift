@@ -433,22 +433,36 @@ actor EnrolmentBackendWriter {
     /// the write is skipped — it is NEVER a fall-back to sending a plaintext name (spec §5.6: never
     /// a plaintext fallback). No home Click means there is no roster to recover the content key
     /// from, so the sync is skipped (the same honest "not opted in yet" state the write path skips).
-    func syncDisplayName(personID: UUID, displayName: String, accountID: UUID) async {
+    ///
+    /// #450 — SURFACE the outcome: this returns a `Result` so a caller that WANTS to react to a failed
+    /// sync (e.g. show a "name not yet synced" hint, or drive a retry) can, instead of the outcome being
+    /// permanently lost inside the method. The local display name is always authoritative; the server value
+    /// may lag briefly, so the return is `@discardableResult` — the fire-and-forget callers (the auto-save /
+    /// rename paths) may still ignore it and rely on the next save retrying, exactly as before, and the
+    /// error is STILL logged here regardless. A skipped sync (empty name, or no home Click) is `.success` —
+    /// there was nothing to send, not a failure. (A durable retry QUEUE — the pending-ops pattern the finding
+    /// floats as Option B — is a larger cross-cutting change tracked separately; this hardening makes the
+    /// failure observable at the seam without that plumbing.)
+    @discardableResult
+    func syncDisplayName(personID: UUID, displayName: String, accountID: UUID) async -> Swift.Result<Void, Error> {
         let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        guard let clickID = homeClick.homeClickID(forAccount: accountID) else { return }
+        guard !trimmed.isEmpty else { return .success(()) }
+        guard let clickID = homeClick.homeClickID(forAccount: accountID) else { return .success(()) }
         do {
             // Seal under the person's existing content key (recovered from the Click roster), then
             // send ciphertext. A seal failure throws here and is caught below — never a plaintext send.
             let ciphertext = try await crypto.sealDisplayName(trimmed, forOwnedPerson: personID, inClick: clickID)
             try await personApi.updateDisplayName(
                 personID: personID, displayNameCiphertextBase64: ciphertext.base64EncodedString())
+            return .success(())
         } catch {
             // Don't crash or block — the local name is preserved and the next save retries. But
-            // don't swallow it silently: log privately (no name bytes — only the id and the error).
+            // don't swallow it silently: log privately (no name bytes — only the id and the error) AND
+            // hand the failure back to the caller (#450) so it is no longer permanently discarded here.
             // A plaintext name is NEVER sent on a seal failure (fail-closed-on-write, not a fallback).
             AuthDiagnostics.log.error(
                 "display-name sync failed for person \(personID, privacy: .public): \(error.localizedDescription, privacy: .private)")
+            return .failure(error)
         }
     }
 

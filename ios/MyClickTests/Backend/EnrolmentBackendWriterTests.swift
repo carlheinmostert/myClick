@@ -569,7 +569,8 @@ final class EnrolmentBackendWriterTests: XCTestCase {
 
     /// Fail-SOFT (not fail-loud): a name-sync RPC error must NOT crash or throw — the local name is
     /// already preserved and the next save/rename retries. `syncDisplayName` is non-throwing, so the
-    /// error is caught (and logged privately inside); the call simply returns.
+    /// error is caught (and logged privately inside). #450: it now RETURNS the failure (`.failure`) so a
+    /// caller can react, instead of the outcome being permanently discarded — still no throw, no crash.
     func test_syncDisplayName_failsSoft_onRpcError() async throws {
         let clickID = UUID()
         let ctx = try await makeClickContext(clickID: clickID)
@@ -587,8 +588,35 @@ final class EnrolmentBackendWriterTests: XCTestCase {
         ctx.api.optins[clickID] = [p.id]
         personApi.updateErrorToThrow = OptInFailed()   // the update_person RPC throws
 
-        // No throw, no crash — the call just returns; the error was caught and logged, not surfaced.
-        await writer.syncDisplayName(personID: p.id, displayName: "Dana", accountID: ctx.accountID)
+        // No throw, no crash — the call returns .failure (the error was caught, logged, AND surfaced).
+        let result = await writer.syncDisplayName(personID: p.id, displayName: "Dana", accountID: ctx.accountID)
+        guard case .failure = result else {
+            return XCTFail("a failed sync must surface .failure, not be silently discarded (#450)")
+        }
+    }
+
+    /// #450: a SUCCESSFUL sync surfaces `.success` so callers can distinguish it from a failure. This is the
+    /// happy-path companion to the fail-soft test — the outcome is observable at the seam either way.
+    func test_syncDisplayName_surfacesSuccess() async throws {
+        let clickID = UUID()
+        let ctx = try await makeClickContext(clickID: clickID)
+        defer { ctx.idStore.deleteForTesting(); ctx.vaultStore.deleteForTesting() }
+
+        let personApi = MockPersonApi()
+        let stamp = MockHomeClick()
+        stamp.setHomeClickID(clickID, forAccount: ctx.accountID)
+        let writer = EnrolmentBackendWriter(
+            crypto: ctx.core, personApi: personApi, optInApi: MockOptInApi(),
+            enrolApi: StatefulEnrolApi(api: ctx.api), homeClick: stamp)
+
+        let p = person(name: "Erin", embeddingCount: 6)
+        _ = try await writer.write(person: p, accountID: ctx.accountID, modelVersion: "mfn-v1")
+        ctx.api.optins[clickID] = [p.id]
+
+        let result = await writer.syncDisplayName(personID: p.id, displayName: "Erin", accountID: ctx.accountID)
+        guard case .success = result else {
+            return XCTFail("a completed sync must surface .success (#450)")
+        }
     }
 
     // MARK: - backfillLegacyPersonNames — self-healing legacy person-name backfill (migration 0020)
