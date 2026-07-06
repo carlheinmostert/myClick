@@ -83,12 +83,8 @@ struct LightTableInspectEditor: View {
     /// nil so non-host callers (previews, repro harnesses, tests) are unchanged; when present the loupe writes
     /// `zoom` into it on every change.
     var loupeZoomBinding: Binding<CGFloat>? = nil
-    /// THE ZOOM-TO-FIT COMMAND (this wave, part 3). The host bumps this monotonic tick to ask the loupe to
-    /// animate the photo back to fit WITHOUT exiting — the `.loupeZoomed` drill-out route, driven from the bar's
-    /// out-handle now that the in-loupe zoom-out reset button is gone. The loupe observes it via `.onChange` and
-    /// runs its existing `animateToFit()`. A tick (not a bool) so a repeat press re-fires even if unchanged.
-    /// Defaulted 0 for non-host callers (previews / rigs), which never drive it.
-    var zoomToFitTrigger: Int = 0
+    // K33 — the host's `zoomToFitTrigger` zoom-to-fit command was retired with the bar's zoom-out control:
+    // double-tap now TOGGLES fit <-> zoom (K32) and pinch handles finer zoom, so no external command remains.
     /// AH16 — a manual mask id to SELECT when the loupe first seeds (set by a strip Blur placement), so its
     /// dashed outline + move/resize/delete handles show immediately. nil for a plain double-tap open.
     var initialSelection: UUID? = nil
@@ -241,6 +237,29 @@ struct LightTableInspectEditor: View {
     /// `.null` until the selected face renders its handle row.
     @State private var moveHandleRect: CGRect = .null
     @State private var resizeHandleRect: CGRect = .null
+    /// K31 — the selected face's DELETE button frame (loupe space), reported like the move/resize handles. The
+    /// touch probe routes a tap inside it (grown to a comfortable target) to `deleteSelected()` — so deleting no
+    /// longer depends on the trash's descendant `.onTapGesture` surviving gesture arbitration, and a near-miss
+    /// can never fall through to "place a new mask".
+    @State private var deleteHandleRect: CGRect = .null
+
+    // MARK: K16 touch-probe state (raw-touch tap detection — see `loupeTouchProbe`)
+
+    /// When the current finger landed (nil == no touch in flight). Set on the probe's first `onChanged` tick.
+    @State private var probeDownAt: Date?
+    /// The farthest the finger has travelled from its down point (loupe-space points) during this touch.
+    @State private var probeMaxTravel: CGFloat = 0
+    /// The zoom / frame scale at touch-down — if either moved, the touch was a pinch, never a tap.
+    @State private var probeZoomAtDown: CGFloat = 1
+    @State private var probeFrameScaleAtDown: CGFloat = 1
+    /// True when this touch began within the double-tap window+proximity of the previous tap-up: it is the
+    /// second tap of a double, so it cancels the pending single-tap route and never schedules its own.
+    @State private var probeIsSecondTap = false
+    /// The single-tap route waiting out the double-tap grace window; cancelled by a second tap / double-tap.
+    @State private var pendingSingleTap: DispatchWorkItem?
+    /// The previous qualified tap's lift time + down location — the double-tap detector's memory.
+    @State private var lastTapUpAt: Date = .distantPast
+    @State private var lastTapUpLocation: CGPoint = .zero
 
     #if DEBUG
     // MARK: device-truth diagnostic state (issue #153 items 22 / 12 / 25 — launch-arg gated, DEBUG only)
@@ -277,7 +296,7 @@ struct LightTableInspectEditor: View {
     @State private var handleHaptics: CutHapticsDriving = CutHapticsEngine()
     @State private var handleDragAnchorRect: CGRect = .zero
     /// AH28 — has the touch-down grab buzz already fired for the CURRENT finger-down? The scoped touch-down
-    /// detector (`handleGrabBuzzGesture`) sets this so the buzz fires exactly once per touch; cleared on lift.
+    /// detector (`loupeTouchProbe`) sets this so the buzz fires exactly once per touch; cleared on lift.
     @State private var handleGrabBuzzed = false
     /// AH28 — did the touch-DOWN detector (not the 6pt drag) deliver the grab haptic this gesture? When true,
     /// `beginHandleDrag` skips its own grab tap/buzz so the two don't double up; reset when the grab ends.
@@ -425,13 +444,6 @@ struct LightTableInspectEditor: View {
         // Mirror the live photo zoom UP to the host so its floating-tool-pill surface flips between
         // `.loupeAtFit` and `.loupeZoomed`. A no-op for non-host callers (binding nil).
         .onChange(of: zoom) { _, new in loupeZoomBinding?.wrappedValue = new }
-        // THE BAR'S ZOOM-TO-FIT COMMAND (part 3). The host bumps `zoomToFitTrigger` from the drill-OUT handle on
-        // the `.loupeZoomed` surface; run the SAME `animateToFit()` the retired in-loupe reset button ran (the
-        // photo eases back to fit, the loupe stays open). Only acts when actually zoomed, so a stray tick at fit
-        // is a harmless no-op.
-        .onChange(of: zoomToFitTrigger) { _, _ in
-            if zoom > fitZoom + 0.001 { animateToFit() }
-        }
         // Loupe-slide paging swaps `frame` (a new id). Re-seed the working copy + decrypt the new original
         // for the frame now centred. The previous frame's pending edit was persisted in `commitSlide`
         // BEFORE the index advanced, so this only ever seeds a clean new frame.
@@ -528,6 +540,7 @@ struct LightTableInspectEditor: View {
         .onPreferenceChange(HandleFramePreference.self) { frames in
             moveHandleRect = frames[.move] ?? .null
             resizeHandleRect = frames[.resize] ?? .null
+            deleteHandleRect = frames[.delete] ?? .null
         }
         #if DEBUG
         // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Capture this nested GeometryReader's OWN safe-area
@@ -559,18 +572,17 @@ struct LightTableInspectEditor: View {
         // pinch/tap anchor lands where the finger actually is.
         .highPriorityGesture(dragAndPinchGesture(screen: screen, region: region))
         .highPriorityGesture(doubleTapGesture(screen: screen, region: region))
-        // K16 — the face-fix SINGLE tap, on the CONTAINER (not a descendant), so the pan/slide drag can no longer
-        // starve it (see the aperture `.contentShape` note). A `SpatialTapGesture(count: 1)` reports the tap point;
-        // it maps into aperture-local space and routes through `handlePhotoTap`. High-priority + AFTER the count:2
-        // double-tap so SwiftUI resolves a double-tap first (a double-tap never leaks a single place/select) while
-        // the pan drag still wins on real movement (a tap has none). This is the starve-proof place/select surface.
-        .highPriorityGesture(singleTapGesture(screen: screen, region: region))
-        // AH28 — the touch-DOWN grab buzz, SIMULTANEOUS (never high-priority) so it observes touch-downs WITHOUT
-        // consuming them. The reverted version put a `minimumDistance: 0` drag into the HIGH-PRIORITY set, where it
-        // claimed every touch-down and starved all loupe taps (markers, chrome, place/select). A simultaneous
-        // gesture cannot do that — it runs ALONGSIDE the descendant taps, so they still fire — and the buzz is
-        // gated by HIT-TEST (`handleHit`) to the selected mask's handles, inert everywhere else.
-        .simultaneousGesture(handleGrabBuzzGesture())
+        // K16, THIRD FIX — the face-fix single tap is NO LONGER a `SpatialTapGesture` AT ALL. Attempt 1 (742197d5,
+        // hit-slop in the handler) and attempt 2 (362f61b6, a container-level high-priority SpatialTapGesture)
+        // both FAILED on device: with three stacked `.highPriorityGesture` sets on this container (drag+magnify,
+        // count:2 tap, count:1 tap), SwiftUI's arbitration simply does not deliver the count:1 tap reliably. The
+        // tap is now DERIVED FROM RAW TOUCH DATA on the one channel that can never be starved: the SIMULTANEOUS
+        // `minimumDistance: 0` probe below (AH28's grab-buzz observer — device-proven to see every touch-down).
+        // It measures down-point, travel, duration, and pinch stability; a qualified stationary tap routes through
+        // `handlePhotoTap` after the double-tap grace window (`LoupeTapProbe`), a moving touch never does. The
+        // probe also owns the K31 control taps (delete / handles) and the AH28 grab buzz. Every stage is logged
+        // to `LoupeTapDiag` on dev builds so a device failure is never blind again.
+        .simultaneousGesture(loupeTouchProbe(screen: screen, region: region))
         // EXPLICIT CENTRING ON THE GEO CENTRE (item 22 robustness). When the nested reader inflates the width
         // (device: `geo.size ~= 583.5` vs the real `screen ~= 402`), a bare `.frame(screen.width)` would leave
         // SwiftUI to implicitly centre the smaller container inside the larger phantom `geo` — version-dependent.
@@ -723,10 +735,10 @@ struct LightTableInspectEditor: View {
                 // tap, and at the loupe's DEFAULT `.medium` zoom that drift is a live pan — so the descendant tap
                 // was starved and never fired: neither PLACING a mask (so its toolbar never appeared) nor SELECTING
                 // an existing one (the "select fails at level-1" bug; the prior hit-slop couldn't help a tap that
-                // never arrived). The single tap now lives on the CONTAINER beside the pan drag (see
-                // `singleTapGesture`), where SwiftUI's own one-view tap/drag disambiguation lets a STATIONARY touch
-                // resolve as the tap and a MOVING touch as the pan — the same starve-proof shape the strip surface
-                // uses. The `.contentShape` stays so the aperture is the hit region (a rebate tap adds no face).
+                // never arrived). THIRD FIX: the tap is no longer any TapGesture at all — it is derived from raw
+                // touch data on the container's SIMULTANEOUS `loupeTouchProbe` (which no gesture can starve) and
+                // routed through `routeSingleTap`. The `.contentShape` stays so the aperture is the hit region
+                // (a rebate tap adds no face).
                 .contentShape(Rectangle())
             }
         }
@@ -1074,29 +1086,106 @@ struct LightTableInspectEditor: View {
     /// move/resize feels alive from touch-DOWN instead of from the 6pt drag threshold; `beginHandleDrag` then sees
     /// the haptic already delivered and skips its duplicate. On lift with no drag (a bare tap on a handle, which
     /// does nothing), the buzz is silenced here so it can never hang on.
-    private func handleGrabBuzzGesture() -> some Gesture {
+    private func loupeTouchProbe(screen: CGSize, region: CGRect) -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.loupeSpace))
             .onChanged { value in
-                guard !handleGrabBuzzed else { return }   // once per finger-down
-                handleGrabBuzzed = true
-                guard editable, let sel = selectedFace, sel.source == .manual,
-                      handleHit(at: value.startLocation) != nil else { return }
-                // The crisp grab confirm + the continuous buzz, on touch-DOWN. The warm player (kept primed while
-                // a manual mask is selected — AH22) means `start` ramps with no spin-up.
-                Haptics.tap()
-                handleHaptics.start(intensity: 0.85, sharpness: 0.5)
-                handleGrabHapticFired = true
+                // FIRST TICK == TOUCH-DOWN. Record the down state the tap qualification measures against, and
+                // detect the second tap of a double (within `LoupeTapProbe.doubleTapWindow` + proximity of the
+                // previous tap-up) — which cancels the pending single-tap route so a double-tap never leaks a
+                // place/select underneath its zoom toggle.
+                if probeDownAt == nil {
+                    probeDownAt = Date()
+                    probeMaxTravel = 0
+                    probeZoomAtDown = zoom
+                    probeFrameScaleAtDown = frameScale
+                    let sinceLastUp = Date().timeIntervalSince(lastTapUpAt)
+                    let nearLastUp = hypot(value.startLocation.x - lastTapUpLocation.x,
+                                           value.startLocation.y - lastTapUpLocation.y)
+                    probeIsSecondTap = sinceLastUp <= LoupeTapProbe.doubleTapWindow
+                        && nearLastUp <= LoupeTapProbe.doubleTapProximity
+                    if probeIsSecondTap {
+                        pendingSingleTap?.cancel()
+                        pendingSingleTap = nil
+                    }
+                    LoupeTapDiag.log("down loc=\(LoupeTapDiag.p(value.startLocation)) zoom=\(LoupeTapDiag.f(zoom)) level=\(String(describing: zoomLevel)) secondTap=\(probeIsSecondTap)")
+                }
+                probeMaxTravel = max(probeMaxTravel,
+                                     hypot(value.location.x - value.startLocation.x,
+                                           value.location.y - value.startLocation.y))
+                // AH28 — the touch-DOWN grab buzz, unchanged: once per finger-down, only when the touch landed on
+                // the selected manual mask's move/resize handle; inert everywhere else. The warm player (AH22)
+                // means `start` ramps with no spin-up.
+                if !handleGrabBuzzed {
+                    handleGrabBuzzed = true
+                    if editable, let sel = selectedFace, sel.source == .manual,
+                       handleHit(at: value.startLocation) != nil {
+                        Haptics.tap()
+                        handleHaptics.start(intensity: 0.85, sharpness: 0.5)
+                        handleGrabHapticFired = true
+                    }
+                }
             }
-            .onEnded { _ in
+            .onEnded { value in
+                // AH28 buzz cleanup, unchanged: if the 6pt container drag took over (a real move/resize), its
+                // `endHandleDrag` silences the buzz; a lift with NO drag silences it here.
                 handleGrabBuzzed = false
-                // If the 6pt container drag took over (a real move/resize), its `endHandleDrag` silences the buzz.
-                // If the finger lifted with NO drag (a bare tap on a move/resize glyph), silence it here so the
-                // continuous buzz never outlives the touch.
                 if activeHandle == nil {
                     handleHaptics.update(intensity: 0, sharpness: 0)
                     handleGrabHapticFired = false
                 }
+
+                // K16 — TAP QUALIFICATION from the raw touch. Pure law: stationary + quick + no pinch + not the
+                // second tap of a double == a tap. Everything else (pan, slide, handle drag, decision swipe,
+                // pinch) is someone else's gesture and is simply not a tap.
+                let duration = Date().timeIntervalSince(probeDownAt ?? Date())
+                let travel = max(probeMaxTravel,
+                                 hypot(value.location.x - value.startLocation.x,
+                                       value.location.y - value.startLocation.y))
+                let zoomChanged = abs(zoom - probeZoomAtDown) > 0.01
+                    || abs(frameScale - probeFrameScaleAtDown) > 0.01
+                let verdict = LoupeTapProbe.verdict(travel: travel, duration: duration,
+                                                    zoomChanged: zoomChanged, isSecondTap: probeIsSecondTap)
+                probeDownAt = nil
+                probeIsSecondTap = false
+                LoupeTapDiag.log("up loc=\(LoupeTapDiag.p(value.location)) travel=\(LoupeTapDiag.f(travel)) duration=\(LoupeTapDiag.f(duration)) verdict=\(String(describing: verdict))")
+                guard verdict == .tap else { return }
+
+                let loc = value.startLocation
+                lastTapUpAt = Date()
+                lastTapUpLocation = loc
+
+                // K31 — CONTROL TAPS FIRST, and they can NEVER fall through to place/select. A tap on the DELETE
+                // button (its reported rect grown to a comfortable >=44pt target plus the handle slop) deletes;
+                // a tap on the move/resize handles is a deliberate no-op (they are drag affordances). The trash's
+                // own descendant `.onTapGesture` stays as a second chance — `deleteSelected()` is idempotent.
+                if !decryptFailed, selectedFace?.source == .manual {
+                    if controlHit(loc, in: deleteHandleRect) {
+                        LoupeTapDiag.log("delete-button tap loc=\(LoupeTapDiag.p(loc)) rect=\(LoupeTapDiag.r(deleteHandleRect))")
+                        deleteSelected()
+                        return
+                    }
+                    if let kind = handleHit(at: loc) {
+                        LoupeTapDiag.log("handle tap (no-op) kind=\(String(describing: kind)) loc=\(LoupeTapDiag.p(loc))")
+                        return
+                    }
+                }
+
+                // Schedule the single-tap route behind the double-tap grace window (UIKit require-to-fail feel):
+                // a second tap inside the window cancels this and the double-tap toggle runs instead.
+                let work = DispatchWorkItem { routeSingleTap(at: loc, region: region) }
+                pendingSingleTap = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + LoupeTapProbe.doubleTapWindow, execute: work)
             }
+    }
+
+    /// K31 — does a tap land on a marker CONTROL? The control's reported rect is grown to at least a 44pt
+    /// square (Apple's minimum comfortable target — the glyphs render at ~32pt) and then cushioned by the same
+    /// `handleHitSlop` the drag routing uses. A `.null`/unrendered rect never matches.
+    private func controlHit(_ point: CGPoint, in rect: CGRect) -> Bool {
+        guard !rect.isNull, rect.width > 0, rect.height > 0 else { return false }
+        let growW = max(0, (44 - rect.width) / 2)
+        let growH = max(0, (44 - rect.height) / 2)
+        return rect.insetBy(dx: -(growW + handleHitSlop), dy: -(growH + handleHitSlop)).contains(point)
     }
 
     // MARK: the vertical cut/keep decision swipe (item I — consistent with the strip)
@@ -1224,7 +1313,7 @@ struct LightTableInspectEditor: View {
         // same Core Haptics seam the shred feed uses), so a move/resize feels alive in the hand. Both no-op on a
         // device without haptics (the engine is fail-silent), so nothing has to special-case the simulator.
         //
-        // AH28 — the touch-DOWN detector (`handleGrabBuzzGesture`) usually delivers the grab haptic first, on the
+        // AH28 — the touch-DOWN detector (`loupeTouchProbe`) usually delivers the grab haptic first, on the
         // finger-down, ahead of this 6pt drag. If it already fired, DON'T double up the tap/buzz here — only run
         // the drag mechanics above. This path still owns the grab haptic when the detector didn't fire it (e.g.
         // a drag that began off the handle and slid onto it).
@@ -1306,6 +1395,11 @@ struct LightTableInspectEditor: View {
     /// small mask at fit (level-1 zoom) doesn't require pixel-perfect aim. Mapped into image pixels per tap through
     /// the live display scale in `handlePhotoTap`.
     private let tapHitTolerance: CGFloat = 22
+    /// K31 — the on-screen PLACEMENT clearance (points): a tap this close to an existing marker acts on that
+    /// marker instead of placing a new one. Wider than the select tolerance (a full comfortable finger-target
+    /// radius), so the band between them is "meant that one, missed" — the exact zone that used to spawn
+    /// accidental duplicate masks. Mapped into image pixels per tap like `tapHitTolerance`.
+    private let placementClearTolerance: CGFloat = 44
 
     /// The aspect-fit rect of the displayed photo inside the picture aperture at fit — the SAME basis the marker
     /// layer and pan clamp use. Recomputed here (not threaded from the nested aperture GeometryReader) so the
@@ -1336,37 +1430,39 @@ struct LightTableInspectEditor: View {
         let aperture = apertureSize(in: region.size)
         return SpatialTapGesture(count: 2)
             .onEnded { value in
-                let next = zoomLevel.next                          // medium -> max -> fit -> medium…
+                // K16 — a recognised double-tap kills any pending single-tap route (belt-and-braces beside the
+                // probe's own second-tap detection), so a double-tap never leaks a place/select.
+                pendingSingleTap?.cancel()
+                pendingSingleTap = nil
+                // K32 — TOGGLE, not a cycle, matching the Stream one-up (`FocusZoomState.toggleDoubleTap`):
+                // zoomed past fit ⇒ back to FIT; at fit ⇒ IN to the medium rung (the loupe's double-tap target,
+                // anchored on the tap point). Finer / deeper zoom is the PINCH's job — a second double-tap must
+                // return to the zoomed-out view, never zoom further (the old medium→max→fit cycle is retired).
+                // A pinched intermediate state resolves the same way: anything beyond fit toggles OUT to fit.
+                let target: LoupeZoomLevel = (zoom > fitZoom + 0.001) ? .fit : .medium
+                LoupeTapDiag.log("double-tap loc=\(LoupeTapDiag.p(value.location)) zoom=\(LoupeTapDiag.f(zoom)) -> \(target == .fit ? "fit" : "medium")")
                 let anchor = apertureAnchor(fromScreen: unitPoint(of: value.location, in: screen),
                                             screen: screen, region: region, aperture: aperture)
-                snapToLevel(next, anchor: anchor, aperture: aperture)
+                snapToLevel(target, anchor: anchor, aperture: aperture)
             }
     }
 
-    /// K16 — the face-fix SINGLE tap (place / select), on the CONTAINER so the pan/slide drag cannot starve it.
-    /// A descendant `.onTapGesture` on the aperture content sat UNDER the container's high-priority pan drag, whose
-    /// `minimumDistance: 6` claimed any touch that drifted >= 6pt — which a real finger tap almost always does, and
-    /// at the loupe's default `.medium` zoom that drift IS a live pan. So the descendant tap never fired: a place
-    /// dropped no mask (its toolbar never appeared) and a select never selected. Hosting the tap on the SAME view
-    /// as the pan drag lets SwiftUI's own one-view disambiguation resolve a STATIONARY touch as this tap and a
-    /// MOVING touch as the pan — the starve-proof pattern the strip surface already uses.
-    ///
-    /// `SpatialTapGesture(count: 1)` reports the tap point in the full-screen container's space. `handlePhotoTap`
-    /// expects it in APERTURE-LOCAL space (the picture window), so subtract the aperture's screen origin; the
-    /// aperture equals the region here (`frameGutter`/`frameRebate` are 0) but the origin math is honoured exactly
-    /// so a future non-zero inset still lands right. `fit` is the same aspect-fit basis the marker layer and the
-    /// handle drag read (`handleFit`), so the tap un-projection, the drawn markers, and the persisted rects all
-    /// speak ONE coordinate system. A degenerate region (no fit) drops the tap rather than mis-placing it.
-    private func singleTapGesture(screen: CGSize, region: CGRect) -> some Gesture {
+    /// K16, THIRD FIX — route a QUALIFIED single tap (see `loupeTouchProbe`) into the face-fix pipeline. The
+    /// location is in the loupe container's named space; `handlePhotoTap` expects APERTURE-LOCAL, so subtract the
+    /// aperture's screen origin (the aperture equals the region here — rebate/gutter 0 — but the origin math is
+    /// honoured exactly). `fit` is the same aspect-fit basis the marker layer and the handle drag read
+    /// (`handleFit`), so the tap un-projection, the drawn markers, and the persisted rects all speak ONE
+    /// coordinate system. A degenerate region (no fit) drops the tap rather than mis-placing it — logged.
+    private func routeSingleTap(at location: CGPoint, region: CGRect) {
+        pendingSingleTap = nil
+        guard let fit = handleFit(in: region) else {
+            LoupeTapDiag.log("route DROPPED degenerate-region loc=\(LoupeTapDiag.p(location))")
+            return
+        }
         let aperture = apertureSize(in: region.size)
         let origin = apertureOrigin(region: region)
-        return SpatialTapGesture(count: 1)
-            .onEnded { value in
-                guard let fit = handleFit(in: region) else { return }
-                let aperturePoint = CGPoint(x: value.location.x - origin.x,
-                                            y: value.location.y - origin.y)
-                handlePhotoTap(aperturePoint, fit: fit, aperture: aperture)
-            }
+        let aperturePoint = CGPoint(x: location.x - origin.x, y: location.y - origin.y)
+        handlePhotoTap(aperturePoint, fit: fit, aperture: aperture)
     }
 
     /// Convert a tap location (points, full-screen container space) to a UnitPoint in that same space, so it
@@ -1643,7 +1739,10 @@ struct LightTableInspectEditor: View {
     /// detected region TOGGLES hide/show. A new blur is added ONLY when the tap genuinely hits no existing
     /// region. Only acts while editable.
     private func handlePhotoTap(_ location: CGPoint, fit: CGRect, aperture: CGSize) {
-        guard editable, original != nil else { return }
+        guard editable, original != nil else {
+            LoupeTapDiag.log("route DROPPED view-only (original not decrypted) loc=\(LoupeTapDiag.p(location))")
+            return
+        }
         // THE ONE honest size again (item 22): the un-projection MUST measure against the SAME image the `fit`
         // rect was built from — `displayedImageSize` — not a separately-fetched `original.width/height`. The
         // obscurer preserves the original's extent, so this equals the original's pixel space (where `editFaces`
@@ -1666,8 +1765,16 @@ struct LightTableInspectEditor: View {
         // at fit from dropping a stray new mask when the user meant to select the existing one.
         let ptsPerImagePixel = imageSize.width > 0 ? (fit.width / imageSize.width) * zoom : 1
         let hitSlop = ptsPerImagePixel > 0 ? tapHitTolerance / ptsPerImagePixel : 0
+        // K31 — the PLACEMENT CLEARANCE: a wider band (also a fixed on-screen tolerance mapped into image px)
+        // inside which a would-be "place a new mask" tap instead ACTS ON the nearest existing marker. Missing a
+        // small mask (or its delete button) can therefore never spawn an accidental duplicate — placement only
+        // happens on genuinely clear picture.
+        let placementClearance = ptsPerImagePixel > 0 ? placementClearTolerance / ptsPerImagePixel : 0
         let routed = PhotoTapRouter.route(imagePoint: imgPt, regions: regions,
-                                          hasSelection: selectedFaceId != nil, hitSlop: hitSlop)
+                                          hasSelection: selectedFaceId != nil, hitSlop: hitSlop,
+                                          placementClearance: placementClearance)
+        let nearest = imgPt.flatMap { PhotoTapRouter.nearestRegion(to: $0, regions: regions) }
+        LoupeTapDiag.log("route aperturePt=\(LoupeTapDiag.p(location)) imgPt=\(LoupeTapDiag.p(imgPt)) zoom=\(LoupeTapDiag.f(zoom)) pan=\(LoupeTapDiag.sz(pan)) anchor=\(LoupeTapDiag.p(anchorPt)) fit=\(LoupeTapDiag.r(fit)) slopPx=\(LoupeTapDiag.f(hitSlop)) clearPx=\(LoupeTapDiag.f(placementClearance)) nearest=\(LoupeTapDiag.id(nearest?.region.id)) nearestPx=\(nearest.map { LoupeTapDiag.f($0.distance) } ?? "nil") routed=\(String(describing: routed)) mode=\(session.manualObscureMode) selectedBefore=\(LoupeTapDiag.id(selectedFaceId))")
         // THE MANUAL-OBSCURE MODE GATE. `ManualPlacementGate.resolve` turns the raw routed action into the
         // EFFECTIVE one for the current mode: while OFF, an empty-space tap is suppressed (no stray mask while
         // browsing); while ON, a tap on EMPTY picture places a manual mask — except a tap on an existing manual
@@ -1676,17 +1783,28 @@ struct LightTableInspectEditor: View {
         // because Blur happens to be on. The pure gate lives in `ToolPillModel` so the test covers this routing.
         let action = ManualPlacementGate.resolve(routed, modeOn: session.manualObscureMode)
         switch action {
-        case .toggleDetected(let id): tapDetected(id: id)
-        case .selectManual(let id):   select(id)
-        case .deselect:               selectedFaceId = nil
+        case .toggleDetected(let id):
+            tapDetected(id: id)
+            LoupeTapDiag.log("outcome detected-menu id=\(LoupeTapDiag.id(id)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
+        case .selectManual(let id):
+            select(id)
+            LoupeTapDiag.log("outcome select id=\(LoupeTapDiag.id(id)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
+        case .deselect:
+            selectedFaceId = nil
+            LoupeTapDiag.log("outcome deselect")
         case .addManual:
             // Genuinely empty image tap -> add a face inside the photo bounds (router already proved imgPt is
             // on the picture; this re-guards the pixel bounds before the reverse-detect). Reached only with
             // the mode ON (the gate above).
-            guard let imgPt, imgPt.x >= 0, imgPt.y >= 0, imgPt.x <= imageSize.width, imgPt.y <= imageSize.height else { return }
-            if let newId = addManualFace(atImagePoint: imgPt) { selectedFaceId = newId }
+            guard let imgPt, imgPt.x >= 0, imgPt.y >= 0, imgPt.x <= imageSize.width, imgPt.y <= imageSize.height else {
+                LoupeTapDiag.log("outcome place DROPPED out-of-bounds imgPt=\(LoupeTapDiag.p(imgPt))")
+                return
+            }
+            let newId = addManualFace(atImagePoint: imgPt)
+            if let newId { selectedFaceId = newId }
+            LoupeTapDiag.log("outcome place newMask=\(LoupeTapDiag.id(newId)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
         case .none:
-            break
+            LoupeTapDiag.log("outcome none")
         }
     }
 
@@ -2052,10 +2170,11 @@ private struct MarkerShape: View {
     }
 }
 
-/// The kind of marker handle a container drag has grabbed — the move/resize routing key (item 14). Delete is
-/// not here because it stays a discrete TAP (the container drag never owns it), but it shares the handle row.
+/// The kind of marker handle — the move/resize DRAG routing key (item 14) plus, since K31, the DELETE button's
+/// frame-report key. Delete never routes a drag (it stays a discrete tap), but its reported rect lets the touch
+/// probe hit-test delete taps with a generous target and stop a near-miss from placing a new mask.
 enum MarkerHandleKind: Hashable {
-    case move, resize
+    case move, resize, delete
 }
 
 /// Reports each rendered handle's frame up to the loupe container, keyed by kind, so the container drag knows
@@ -2105,8 +2224,11 @@ private struct MarkerHandles: View {
             handle("arrow.up.left.and.arrow.down.right", size: s)
                 .background(frameReporter(.resize))
                 .allowsHitTesting(false)
-            // DELETE — a discrete tap, owned here (not the container drag).
+            // DELETE — a discrete tap. K31: the touch probe owns it via the reported frame (a >=44pt effective
+            // target); this descendant `.onTapGesture` stays as a second chance and `deleteSelected` is
+            // idempotent, so a double delivery is harmless.
             handle("trash", size: s)
+                .background(frameReporter(.delete))
                 .onTapGesture { onDelete() }
         }
         .position(x: centreX, y: rowY)
