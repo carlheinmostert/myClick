@@ -427,8 +427,18 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         }
         var out: [StreamEntry] = []
         for c in clickWorld {
-            if let page = try? await listStream(clickID: c.id, side: side, cursor: nil) {
+            // FAIL LOUD (K27 instrumentation): a bare `try?` here used to swallow a whole Click's entries on
+            // any throw with no signal anywhere — the suspected root cause of older inbound photos silently
+            // never appearing. Log the concrete outcome (success + count, or the thrown error) to
+            // `StreamListDiagnostic` and KEEP GOING to the next Click either way — this is instrumentation, not
+            // a behaviour change; one Click's failure must not blank the others.
+            do {
+                let page = try await listStream(clickID: c.id, side: side, cursor: nil)
+                StreamListDiagnostic.recordClickFetch(clickID: c.id, side: side, count: page.entries.count,
+                                                      entitled: !page.entitlementGated, error: nil)
                 out.append(contentsOf: page.entries)
+            } catch {
+                StreamListDiagnostic.recordClickFetch(clickID: c.id, side: side, count: nil, entitled: nil, error: error)
             }
         }
         return out.sorted { $0.uploadedAt > $1.uploadedAt }

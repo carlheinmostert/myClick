@@ -1019,6 +1019,17 @@ final class StreamViewModel: ObservableObject {
     func reload() async {
         let raw = (try? await fetchDisplayEntries()) ?? []
         entries = raw
+        // K27 INSTRUMENT — summarise this reload's aggregate shape (total, per-side split, oldest day, and the
+        // Click-world fan-out size) so a device read can cross-check it against `StreamListDiagnostic`'s
+        // per-Click lines (e.g. "reload saw 40 entries but the fan-out covered 6 Clicks" invites checking
+        // which Click's per-Click line shows a swallowed error). Instrumentation only — no behaviour change.
+        StreamListDiagnostic.recordReloadSummary(
+            totalCount: entries.count,
+            inboundCount: entries.filter { $0.side == .inbound }.count,
+            outboundCount: entries.filter { $0.side == .outbound }.count,
+            oldestUploadedAt: entries.map { $0.uploadedAt }.min(),
+            clickWorldCount: clicks.count,
+            clickWorldIDs: clicks.map { $0.id })
         // PEEK INVALIDATION (single-source-of-truth) — a receiver learns of a remote retract / expiry / re-blur
         // by the peeked blob vanishing from the freshly-listed live set. A peek is always raised on a photo in
         // the currently-shown `visible` (a select-OFF tap on a thumb), so the just-replaced `entries` IS the

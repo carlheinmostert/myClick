@@ -1,0 +1,106 @@
+import Foundation
+import os
+
+/// On-device, append-only diagnostic for the Stream LIST-FAN-OUT failure class (K27 — suspected root cause of
+/// older inbound photos silently never appearing).
+///
+/// ## What it answers
+///
+/// `SupabaseStreamRelayApiClient.listAllStreams(side:)` fans a single side's fetch out across every Click the
+/// device is a member of (`clickWorld`), one `list_stream` RPC per Click. That per-Click fetch used to be
+/// wrapped in a bare `try?` — if `list_stream` threw for ANY Click (a transport error, a malformed row, a
+/// membership edge case), the WHOLE Click's entries silently vanished from the merged feed with no signal
+/// anywhere. This appends one privacy-safe record per per-Click outcome (success + count, or the thrown error)
+/// so a device read (`devicectl copy`) can show EXACTLY which Click dropped and why — plus one summary record
+/// per `StreamViewModel.reload()` pass (total entries, inbound/outbound split, oldest entry day, and the
+/// Click-world fan-out size) so the reload's aggregate shape is visible without re-deriving it from the
+/// per-Click lines.
+///
+/// ## Gating + privacy
+///
+/// Best-effort, os_log-backed AND file-backed, following the `StreamDecryptDiagnostic` pattern exactly. The
+/// os_log line always emits (the `stream-relay` subsystem); the FILE append (for off-device `devicectl copy`)
+/// is compiled in ONLY under DEBUG or MYCLICK_DEVELOPER, so a release build carries no file writer. Records
+/// carry ONLY opaque ids (Click first-8), a side tag, counts, and the thrown error's text — NEVER plaintext,
+/// ciphertext, key material, or a URL.
+enum StreamListDiagnostic {
+
+    static let log = Logger(subsystem: "camera.myclick", category: "stream-relay")
+
+    /// The relative on-device path of the diagnostic file, under Application Support. Returned to callers
+    /// (and the task harness) so a device read can `devicectl copy` it off.
+    static let relativePath = "stream-list-diag.txt"
+
+    /// Record one per-Click `listStream` outcome inside the `listAllStreams` fan-out. `error == nil` means the
+    /// fetch succeeded — `count` is `page.entries.count` and `entitled` mirrors the page's gate. `error != nil`
+    /// means the fetch THREW and was swallowed (the K27 root cause) — logged LOUD instead of silently dropped;
+    /// the fan-out still continues to the next Click (this is instrumentation, not a behaviour change).
+    static func recordClickFetch(clickID: ClickID, side: StreamSide, count: Int?, entitled: Bool?, error: Error?) {
+        let clickPrefix = String(clickID.uuidString.prefix(8))
+        let sideField = String(describing: side)
+
+        if let error {
+            let errField = error.localizedDescription
+            log.error("stream list-fan-out FAILED click=\(clickPrefix, privacy: .public) side=\(sideField, privacy: .public) error=\(errField, privacy: .public)")
+            #if DEBUG || MYCLICK_DEVELOPER
+            let ts = ISO8601DateFormatter().string(from: Date())
+            let line = "\(ts)\tclick=\(clickPrefix)\tside=\(sideField)\toutcome=failed\terror=\(errField)\n"
+            append(line)
+            #endif
+            return
+        }
+
+        let countField = count.map(String.init) ?? "nil"
+        let entitledField = entitled.map(String.init) ?? "nil"
+        log.info("stream list-fan-out ok click=\(clickPrefix, privacy: .public) side=\(sideField, privacy: .public) count=\(countField, privacy: .public) entitled=\(entitledField, privacy: .public)")
+        #if DEBUG || MYCLICK_DEVELOPER
+        let ts = ISO8601DateFormatter().string(from: Date())
+        let line = "\(ts)\tclick=\(clickPrefix)\tside=\(sideField)\toutcome=ok\tcount=\(countField)\tentitled=\(entitledField)\n"
+        append(line)
+        #endif
+    }
+
+    /// Record one `StreamViewModel.reload()` summary: the merged entry count, the inbound/outbound split, the
+    /// oldest entry's upload day, and the Click-world fan-out size — the aggregate shape a per-Click read alone
+    /// can't show (e.g. "reload saw 40 entries total but the fan-out covered 6 Clicks" invites checking whether
+    /// every Click actually contributed).
+    static func recordReloadSummary(totalCount: Int, inboundCount: Int, outboundCount: Int,
+                                    oldestUploadedAt: Date?, clickWorldCount: Int, clickWorldIDs: [ClickID]) {
+        let oldestField = oldestUploadedAt.map { Self.dayFormatter.string(from: $0) } ?? "nil"
+        let idsField = clickWorldIDs.map { String($0.uuidString.prefix(8)) }.joined(separator: ",")
+        log.info("stream reload summary total=\(totalCount, privacy: .public) inbound=\(inboundCount, privacy: .public) outbound=\(outboundCount, privacy: .public) oldest=\(oldestField, privacy: .public) clickWorld=\(clickWorldCount, privacy: .public)")
+        #if DEBUG || MYCLICK_DEVELOPER
+        let ts = ISO8601DateFormatter().string(from: Date())
+        let line = "\(ts)\treload_summary\ttotal=\(totalCount)\tinbound=\(inboundCount)\toutbound=\(outboundCount)\toldest=\(oldestField)\tclickWorldCount=\(clickWorldCount)\tclickWorldIDs=\(idsField)\n"
+        append(line)
+        #endif
+    }
+
+    private static let dayFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        f.timeZone = TimeZone.current
+        return f
+    }()
+
+    #if DEBUG || MYCLICK_DEVELOPER
+    private static var fileURL: URL? {
+        guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        else { return nil }
+        return dir.appendingPathComponent(relativePath, isDirectory: false)
+    }
+
+    private static func append(_ line: String) {
+        guard let url = fileURL, let data = line.data(using: .utf8) else { return }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+        } else {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+    #endif
+}
