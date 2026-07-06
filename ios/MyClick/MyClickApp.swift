@@ -197,22 +197,50 @@ struct MyClickApp: App {
             })
         _session = StateObject(wrappedValue: sessionModel)
 
-        // The re-engage runner is set after both models exist so it can drive them. It re-runs the
-        // idempotent provision + roster refresh + hub sync; success clears offline mode.
+        // The re-engage runner is set after both models exist so it can drive them. The MANUAL
+        // reconnect (top-button "Try to reconnect" / banner "Try again") and the AUTOMATIC one
+        // (foreground scenePhase, below) run the IDENTICAL routine — `performReconnect` — so the two
+        // can never diverge. See `performReconnect` for why the online verdict is the hub-sync
+        // freshness (`!isStale`), not `accountID != nil`.
         connectivityModel.setReengage { [weak sessionModel, weak viewfinderModel] in
-            guard let sessionModel else { return false }
-            do { try await sessionModel.refreshAndProvision() }
-            catch {
-                AuthDiagnostics.log.error("offline re-engage: provision failed: \(error.localizedDescription, privacy: .private)")
-                return false
-            }
-            await viewfinderModel?.refreshRoster()
-            if let accountID = sessionModel.accountID {
-                await ClicksHubSyncCoordinator.shared.sync(accountID: accountID)
-            }
-            // Online iff we now hold a live account.
-            return sessionModel.accountID != nil
+            guard let sessionModel, let viewfinderModel else { return false }
+            return await MyClickApp.performReconnect(session: sessionModel, viewfinder: viewfinderModel)
         }
+    }
+
+    /// The ONE reconnect routine shared by the manual tap-to-reconnect (Offline Mode K14 top-button /
+    /// banner) and the automatic foreground path. Extracted so the two CANNOT diverge — the manual
+    /// no-op bug was exactly that divergence: the manual path early-returned false whenever
+    /// `refreshAndProvision()` threw or silently no-op'd (the `.dismissed`-gate guard return), and it
+    /// judged success on `accountID != nil` — which is non-nil even offline (the session id is read
+    /// from the LOCAL Supabase session, no network) — so it could never actually flip online, while
+    /// the foreground path (which only syncs the hub and checks `!isStale`) eventually did.
+    ///
+    /// This routine does BOTH pieces of work and takes the RELIABLE verdict:
+    ///   1. best-effort `refreshAndProvision()` — a throw is logged loud, NOT fatal to the reconnect
+    ///      (we still attempt the hub sync, which is the real "are we back online?" probe);
+    ///   2. refresh the camera roster;
+    ///   3. `ClicksHubSyncCoordinator.sync()` — the network round-trip that sets `isStale` true on
+    ///      failure (and `lastSyncError`, the fail-loud signal the hub renders) or false on success;
+    ///   4. online IFF the hub sync came back fresh (`!isStale`) — the SAME criterion the foreground
+    ///      path uses. Returns that verdict so `ConnectivityModel.reengage()` flips to `.online` on
+    ///      success or stays `.offlineEngaged` (fail loud, never a silent success) on failure.
+    @MainActor
+    static func performReconnect(session: AuthSessionModel, viewfinder: ViewfinderModel) async -> Bool {
+        // Best-effort provision. A throw here (still offline / server unreachable) must NOT abort the
+        // routine — the hub sync below is the authoritative connectivity probe, and failing here early
+        // was the original manual-reconnect no-op. Fail loud (log), then carry on to the real probe.
+        do { try await session.refreshAndProvision() }
+        catch {
+            AuthDiagnostics.log.error("reconnect: provision step failed (continuing to hub sync): \(error.localizedDescription, privacy: .private)")
+        }
+        await viewfinder.refreshRoster()
+        // The authoritative probe: a full bundle refresh from the server. It is fail-soft internally
+        // (keeps the last snapshot) and sets `isStale`/`lastSyncError` so the verdict below is honest.
+        await ClicksHubSyncCoordinator.shared.sync(accountID: session.accountID)
+        // Online IFF the hub sync genuinely reached the server (fresh, not stale). Identical to the
+        // foreground path's criterion, so manual and automatic reconnect agree.
+        return !ClicksHubSyncCoordinator.shared.isStale
     }
 
     /// True when a DEBUG rig / probe launch arg is present (any `-…Rig` / `-…Repro` / probe flag). Used to suppress
@@ -463,13 +491,25 @@ struct MyClickApp: App {
                         // and re-register for APNs if permission was granted while backgrounded.
                         Task {
                             await refreshAppIconBadge()
+                            // Offline Mode (K14): if we are offline, run the SAME reconnect routine the
+                            // manual tap uses — `connectivity.reengage()` drives `performReconnect`, which
+                            // provisions, refreshes the roster, syncs the hub, and flips to `.online` iff the
+                            // sync came back fresh. Routing the automatic foreground recovery through the
+                            // identical routine is what keeps the two paths from ever diverging again (the
+                            // manual no-op bug). When already online we keep the light hub-sync refresh below.
+                            if connectivity.isOffline {
+                                await connectivity.reengage()
+                            }
                             if let accountID = session.accountID {
                                 await ProfileNameModel.reconcileMemberName(accountID: accountID)
-                                await ClicksHubSyncCoordinator.shared.sync(accountID: accountID)
-                                // Offline Mode (K14): connectivity may have returned while backgrounded —
-                                // a successful foreground sync clears offline mode without the user tapping.
-                                if !ClicksHubSyncCoordinator.shared.isStale {
-                                    connectivity.markOnline()
+                                if !connectivity.isOffline {
+                                    await ClicksHubSyncCoordinator.shared.sync(accountID: accountID)
+                                    // Belt-and-braces: a normal-online foreground sync still clears any
+                                    // residual offline flag without a tap. `reengage()` already handled the
+                                    // offline case above.
+                                    if !ClicksHubSyncCoordinator.shared.isStale {
+                                        connectivity.markOnline()
+                                    }
                                 }
                             }
                             await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
