@@ -240,13 +240,8 @@ struct LightTableView: View {
     /// the floating-tool-pill surface can switch between `.loupeAtFit` and `.loupeZoomed` (each with its own
     /// persisted rest). 1 (fit) at rest; only meaningful while `inspecting != nil`.
     @State private var loupeZoom: CGFloat = 1
-    /// A monotonic COMMAND tick the bar's drill-OUT handle bumps to ask the loupe to animate the photo back to
-    /// fit WITHOUT exiting (part 3 — the `.loupeZoomed` single-press route). The loupe observes it via
-    /// `zoomToFitTrigger` and runs its existing `animateToFit()` zoom path. A tick (not a bool) so repeated
-    /// presses each fire even if the value would otherwise be unchanged. The xmark + zoom-out button inside the
-    /// loupe are GONE; their behaviour moves to the bar out-handle, but the loupe's gesture paths (double-tap,
-    /// pinch) are kept.
-    @State private var loupeZoomToFitTick = 0
+    // K33 — `loupeZoomToFitTick` (the bar's zoom-back-to-fit command) is RETIRED: double-tap toggles
+    // fit <-> zoom (K32) and pinch handles finer zoom, so the bar carries no zoom-out control any more.
     /// THE UNDO DISC'S DRAINING-RING TRIM (issue #153 item 32). The fraction of the ring still drawn around the
     /// top-right undo disc: driven 1 → 0 with a linear animation of `undoWindowSeconds` the instant a shred arms,
     /// reset to 0 on cancel (tap) and on auto-confirm (window elapsed). The stroke EMPTYING reads the take-back
@@ -1462,12 +1457,9 @@ struct LightTableView: View {
                         // strip since F16 removed its power out handle; the surface tabs are the way out now).
                         // Single-press steps back one rung within the loupe; long-press goes straight to the camera.
                         outHandle: outHandleState(for: currentPillSurface),
-                        // THE THREE-DOT DEPTH BREADCRUMB (F15 — restored) — reads `PillNavDepth` (the drill ladder),
-                        // NOT `LoupeZoomLevel` (the loupe's internal zoom rung). Mounts on ALL three Light Table
-                        // surfaces: `.table` (L1, the strip + streams) standalone, `.loupeAtFit` (L2, double-tap to
-                        // fit fullscreen) and `.loupeZoomed` (L3, pinch beyond fullscreen) beside the out-handle.
-                        // Every dot up to and including the current depth is filled (a depth gauge).
-                        depth: PillNavDepth.from(surface: currentPillSurface),
+                        // K33 — the three-dot DEPTH BREADCRUMB (F15) is RETIRED (depth stays nil): with the
+                        // double-tap a pure fit <-> zoom toggle (K32) and pinch owning finer zoom, the zoom-level
+                        // indicator was redundant chrome. The out handle above remains the loupe's DISMISS.
                         // THE TEMPORARY UNDO (part 4) — a dashed-ring chip on the bar while a shred can be taken back,
                         // gone the instant there's nothing to undo. Backed by the SAME undo state as the card's Undo
                         // action, so the bar chip and the card action clear together.
@@ -2026,9 +2018,8 @@ struct LightTableView: View {
                                 // Mirror the loupe's live zoom UP so the floating tool pill's surface flips
                                 // between `.loupeAtFit` and `.loupeZoomed` (each its own persisted rest).
                                 loupeZoomBinding: $loupeZoom,
-                                // The bar's drill-OUT handle bumps this to ask the loupe to zoom back to fit
-                                // (the `.loupeZoomed` single-press route) without exiting (part 3).
-                                zoomToFitTrigger: loupeZoomToFitTick,
+                                // K33 — no `zoomToFitTrigger` any more: the bar's zoom-back-to-fit command is
+                                // retired (double-tap toggles fit <-> zoom, K32; pinch does finer zoom).
                                 initialSelection: loupeInitialSelection,   // AH16 — select a just-placed strip mask
                                 onClose: { closeInspect() },
                                 // Item I — the loupe's vertical decision swipe at fit, routed to the SAME keep /
@@ -2263,22 +2254,19 @@ struct LightTableView: View {
             onToCamera: { drillOutToCamera() })
     }
 
-    /// SINGLE-press drill-out: step back exactly one rung from `surface` (part 3). The pure `PillOutRoute`
-    /// decides which transition; the host runs the matching effect:
-    ///   - `.loupeToStrip`   -> close the loupe back to the strip (`closeInspect()`, the loupe's own close path).
-    ///   - `.loupeZoomToFit` -> animate the loupe photo back to fit (bump the command tick; the loupe stays open).
-    /// `.none` (viewfinder and, since F16, the strip) never reaches here — those surfaces mount no out handle.
-    /// Leaving the table entirely is now the left/right surface tabs' job (F16 removed the strip's power button);
-    /// the deliberate publish still lives ONLY behind the gated Develop card action (`developTable()`). The loupe
-    /// routes are pure navigation and never develop.
+    /// SINGLE-press drill-out (K33 — one route now): the out handle is the whole-loupe DISMISS at any zoom —
+    /// `.loupeToStrip` closes the loupe back to the strip (`closeInspect()`, the loupe's own close path). The
+    /// old `.loupeZoomToFit` rung is retired: double-tap TOGGLES fit <-> zoom (K32) and pinch handles finer
+    /// zoom, so the bar carries no zoom-out control any more. `.none` (viewfinder and, since F16, the strip)
+    /// never reaches here — those surfaces mount no out handle. Leaving the table entirely is the surface tabs'
+    /// job; the deliberate publish still lives ONLY behind the gated Develop card action (`developTable()`).
+    /// The loupe route is pure navigation and never develops.
     private func drillOut(from surface: PillSurface) {
         switch PillOutRoute.single(for: surface) {
         case .none:
             break
         case .loupeToStrip:
             closeInspect()
-        case .loupeZoomToFit:
-            loupeZoomToFitTick += 1   // the loupe observes this and runs animateToFit() — stays in the loupe
         }
     }
 

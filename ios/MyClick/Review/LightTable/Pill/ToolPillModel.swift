@@ -132,17 +132,22 @@ enum PillNavDepth: Int, CaseIterable {
 /// VIEWFINDER never had one (its leading slot hosted the drill-IN handle, itself removed earlier).
 enum PillOutRoute: Equatable {
     case none           // viewfinder / strip — no out handle here (leave the table via the surface tabs)
-    case loupeToStrip   // loupe at fit -> close the loupe back to the strip (`inspecting = nil`)
-    case loupeZoomToFit // loupe zoomed -> animate the photo back to fit (stay in the loupe)
+    case loupeToStrip   // loupe (any zoom) -> close the loupe back to the strip (`inspecting = nil`)
 
     /// The single-press route for a surface. The LONG-PRESS (handled in the view) is always "go straight to the
     /// camera" regardless of depth, so it is not modelled here.
+    ///
+    /// K33 — the old `.loupeZoomToFit` route (loupe zoomed -> animate back to fit, stay in the loupe) is
+    /// RETIRED: double-tap now TOGGLES fit <-> zoom (K32, Stream-one-up parity) and pinch handles finer zoom,
+    /// so a bar button whose only job was zoom-out-to-fit is redundant chrome. The out handle is now the
+    /// whole-loupe DISMISS at ANY zoom — the loupe stays exitable everywhere (zoomed included), and zoom is
+    /// entirely a hand gesture.
     static func single(for surface: PillSurface) -> PillOutRoute {
         switch surface {
         case .viewfinder:  return .none
         case .table:       return .none     // F16: the strip's power out handle was removed; tabs are the way out
         case .loupeAtFit:  return .loupeToStrip
-        case .loupeZoomed: return .loupeZoomToFit
+        case .loupeZoomed: return .loupeToStrip   // K33: exit the loupe, don't zoom-to-fit (double-tap does that)
         case .stream:      return .none     // the Stream pill carries no drill-out handle
         }
     }
