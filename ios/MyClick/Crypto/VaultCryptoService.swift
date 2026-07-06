@@ -53,8 +53,10 @@ struct VaultCryptoService {
 
     // MARK: - Content keys
 
-    /// Mint a fresh per-person content key (AES-256, §6.3 "one per person").
-    func newPersonContentKey() throws -> SymmetricKey { SymmetricKey(size: .bits256) }
+    /// Mint a fresh per-person content key (AES-256, §6.3 "one per person"). Non-throwing:
+    /// `SymmetricKey(size:)` cannot fail (it reads secure random bytes into a fixed-size buffer),
+    /// so this never throws — the signature stays honest so call sites don't carry a dead `try` (#523).
+    func newPersonContentKey() -> SymmetricKey { SymmetricKey(size: .bits256) }
 
     /// Wrap a content key under the vault key (owner-private access, §3.1/§6.3).
     func wrapContentKeyUnderVault(_ contentKey: SymmetricKey) throws -> Data {
@@ -88,7 +90,7 @@ struct VaultCryptoService {
     /// Encrypt an embedding under a fresh content key and wrap that key under the vault key
     /// — the full owner-side seal for one template, in one call.
     func encryptEmbedding(_ embedding: Data) throws -> SealedEmbedding {
-        let contentKey = try newPersonContentKey()
+        let contentKey = newPersonContentKey()
         let ciphertext = try encryptTemplate(embedding, with: contentKey)
         let wrapped = try wrapContentKeyUnderVault(contentKey)
         return SealedEmbedding(embeddingCiphertext: ciphertext, wrappedContentKey: wrapped)
@@ -103,7 +105,7 @@ struct VaultCryptoService {
     /// Seal a whole person's template set under ONE fresh content key, wrapped once under
     /// the vault key — the correct shape for enrolling a 6-template person (§4.3, §6.3).
     func sealTemplateSet(_ templates: [Data]) throws -> SealedTemplateSet {
-        let contentKey = try newPersonContentKey()
+        let contentKey = newPersonContentKey()
         let ciphertexts = try templates.map { try encryptTemplate($0, with: contentKey) }
         let wrapped = try wrapContentKeyUnderVault(contentKey)
         return SealedTemplateSet(templateCiphertexts: ciphertexts, wrappedContentKey: wrapped)

@@ -31,8 +31,8 @@ final class VaultCryptoServiceTests: XCTestCase {
 
     func test_eachPerson_getsAFreshContentKey() throws {
         let service = VaultCryptoService(vaultKey: vault)
-        let a = try service.newPersonContentKey()
-        let b = try service.newPersonContentKey()
+        let a = service.newPersonContentKey()
+        let b = service.newPersonContentKey()
         XCTAssertNotEqual(a.rawBytes, b.rawBytes)
     }
 
@@ -40,7 +40,7 @@ final class VaultCryptoServiceTests: XCTestCase {
     /// "each person has a single content-key that encrypts their template set").
     func test_sixTemplates_oneContentKey_allDecrypt() throws {
         let service = VaultCryptoService(vaultKey: vault)
-        let contentKey = try service.newPersonContentKey()
+        let contentKey = service.newPersonContentKey()
         let wrapped = try service.wrapContentKeyUnderVault(contentKey)
 
         let templates = (0..<6).map { Data("template-\($0)".utf8) }
@@ -70,7 +70,7 @@ final class VaultCryptoServiceTests: XCTestCase {
 
     func test_wrappedContentKey_doesNotRevealTheContentKey() throws {
         let service = VaultCryptoService(vaultKey: vault)
-        let contentKey = try service.newPersonContentKey()
+        let contentKey = service.newPersonContentKey()
         let wrapped = try service.wrapContentKeyUnderVault(contentKey)
         XCTAssertNil(wrapped.range(of: contentKey.rawBytes))   // sealed, not encoded
     }
@@ -108,7 +108,7 @@ final class VaultCryptoServiceTests: XCTestCase {
     /// crypto round-trip the encrypt-on-write / decrypt-on-read seams rely on (spec §5.7).
     func test_sealField_thenOpenField_roundTripsTheName() throws {
         let service = VaultCryptoService(vaultKey: vault)
-        let contentKey = try service.newPersonContentKey()
+        let contentKey = service.newPersonContentKey()
         let name = "Síphesihle O'Brien-García"   // unicode + apostrophe + hyphen — a real name
 
         let ciphertext = try service.sealField(Data(name.utf8), with: contentKey)
@@ -121,7 +121,7 @@ final class VaultCryptoServiceTests: XCTestCase {
     /// ciphertext) cannot read the name (the §1.1/§5.2 server-can't-decrypt invariant, for names).
     func test_sealedName_doesNotRevealThePlaintext() throws {
         let service = VaultCryptoService(vaultKey: vault)
-        let contentKey = try service.newPersonContentKey()
+        let contentKey = service.newPersonContentKey()
         let name = "Charlie"
         let ciphertext = try service.sealField(Data(name.utf8), with: contentKey)
         XCTAssertNil(ciphertext.range(of: Data(name.utf8)), "the plaintext name never appears in the ciphertext")
@@ -131,8 +131,8 @@ final class VaultCryptoServiceTests: XCTestCase {
     /// person's content key can read their name; nobody else — including the server.
     func test_wrongContentKey_cannotOpenTheName_failClosed() throws {
         let service = VaultCryptoService(vaultKey: vault)
-        let right = try service.newPersonContentKey()
-        let wrong = try service.newPersonContentKey()
+        let right = service.newPersonContentKey()
+        let wrong = service.newPersonContentKey()
         let ciphertext = try service.sealField(Data("Mia".utf8), with: right)
         XCTAssertThrowsError(try service.openField(ciphertext, with: wrong),
                              "a different content key must not open the name (fail-closed)")
@@ -142,7 +142,7 @@ final class VaultCryptoServiceTests: XCTestCase {
     /// is authenticated, which is what makes the read fail-closed instead of returning junk.
     func test_tamperedName_failsToOpen() throws {
         let service = VaultCryptoService(vaultKey: vault)
-        let contentKey = try service.newPersonContentKey()
+        let contentKey = service.newPersonContentKey()
         var ciphertext = try service.sealField(Data("Leo".utf8), with: contentKey)
         ciphertext[ciphertext.count - 1] ^= 0xFF
         XCTAssertThrowsError(try service.openField(ciphertext, with: contentKey))

@@ -24,7 +24,7 @@ final class GroupKeyDurabilityServiceTests: XCTestCase {
 
     /// A person enrolled by a guardian: one content key + one embedding, already sealed owner-side.
     private func enrol(_ embedding: Data, vault: VaultCryptoService) throws -> (contentKey: SymmetricKey, ciphertext: Data) {
-        let ck = try vault.newPersonContentKey()
+        let ck = vault.newPersonContentKey()
         let ct = try vault.encryptTemplate(embedding, with: ck)
         return (ck, ct)
     }
