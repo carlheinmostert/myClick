@@ -22,7 +22,7 @@ final class GroupKeyServiceTests: XCTestCase {
     /// A person enrolled by a guardian: a single content key + one embedding, already sealed
     /// owner-side. Returns the content key (so the test can opt them in) and the ciphertext.
     private func enrol(_ embedding: Data, vault: VaultCryptoService) throws -> (contentKey: SymmetricKey, ciphertext: Data) {
-        let ck = try vault.newPersonContentKey()
+        let ck = vault.newPersonContentKey()
         let ct = try vault.encryptTemplate(embedding, with: ck)
         return (ck, ct)
     }
@@ -290,7 +290,7 @@ final class GroupKeyServiceTests: XCTestCase {
         // A two-slot child sharing ONE content key (one embedding, many locks). Slot 0 good, slot 1
         // corrupt (garbage embedding ciphertext that won't AES-GCM-open under the content key).
         let slot0Plain = Data("SLOT-0".utf8)
-        let contentKey = try vault.newPersonContentKey()
+        let contentKey = vault.newPersonContentKey()
         let slot0CT = try vault.encryptTemplate(slot0Plain, with: contentKey)
         api.optins[clickID] = [childID]
         _ = try await api.storeEmbedding(personID: childID, templateIndex: 0,
