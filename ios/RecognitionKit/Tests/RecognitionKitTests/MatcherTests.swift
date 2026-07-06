@@ -371,4 +371,28 @@ final class MatcherTests: XCTestCase {
         XCTAssertLessThan(Matcher.defaultCorrectedThreshold, Matcher.defaultOccludedThreshold,
                           "the corrected bar sits below the occluded bar (eyes hidden is the riskier case)")
     }
+
+    // MARK: - Threshold range validation (Refs #564)
+    //
+    // `init` traps (precondition) on a NaN / infinite / out-of-range cosine bar so a misconfiguration
+    // fails loud instead of silently skewing every decision. A precondition aborts the whole test
+    // process, so the invalid case is intentionally NOT exercised here (there is no trap-capture harness
+    // in this suite); these tests lock the accepted side. Crucially, they pin that a base ABOVE the tier
+    // defaults is a VALID configuration — the invariant is range validity, NOT tier ordering, precisely
+    // so the bench sweep (base up to 0.70 with default 0.55 / 0.50 tiers) is never trapped.
+
+    func test_validTierOrdering_constructsAndTiersTakeEffect() {
+        let m = Matcher(threshold: 0.40, occludedThreshold: 0.55, correctedThreshold: 0.50)
+        XCTAssertEqual(m.effectiveBar(occludesEyes: false, isCorrection: false), 0.40, accuracy: 1e-9)
+        XCTAssertEqual(m.effectiveBar(occludesEyes: true, isCorrection: false), 0.55, accuracy: 1e-9)
+        XCTAssertEqual(m.effectiveBar(occludesEyes: false, isCorrection: true), 0.50, accuracy: 1e-9)
+    }
+
+    func test_baseAboveTierDefaults_isValid_forTheBenchSweep() {
+        // The bench sweep runs the production matcher at base values up to 0.70 with the tier defaults
+        // (0.55 / 0.50) riding below. This must construct without trapping, and `max` keeps the base bar.
+        let m = Matcher(threshold: 0.70)
+        XCTAssertEqual(m.effectiveBar(occludesEyes: true, isCorrection: true), 0.70, accuracy: 1e-9,
+                       "a base above the tier defaults keeps the base bar (max), and must not trap")
+    }
 }

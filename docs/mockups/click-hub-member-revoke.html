@@ -1,0 +1,496 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Click Hub — member role revoke mockup</title>
+<style>
+:root {
+  --canvas: #f2f2f7;
+  --elevated: #ffffff;
+  --chrome: #f9f9fb;
+  --editor: #ffffff;
+  --ink: #1c1c1e;
+  --ink-2: #3c3c43;
+  --ink-3: #8e8e93;
+  --stroke: #c7c7cc;
+  --stroke-2: #d1d1d6;
+  --fill: #efeff4;
+  --red: #ff3b30;
+  --overlay: rgba(0, 0, 0, 0.45);
+}
+
+* { box-sizing: border-box; -webkit-font-smoothing: antialiased; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--canvas);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 1.45;
+}
+
+.page {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 32px 24px 64px;
+}
+
+h1 {
+  font-size: 28px;
+  font-weight: 600;
+  margin: 0 0 8px;
+  letter-spacing: -0.02em;
+}
+
+.lede {
+  color: var(--ink-2);
+  font-size: 15px;
+  max-width: 720px;
+  margin: 0 0 28px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+  align-items: start;
+}
+
+@media (max-width: 760px) {
+  .grid { grid-template-columns: 1fr; }
+}
+
+.panel-title {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 0 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: #fff;
+}
+
+.phone {
+  width: 100%;
+  max-width: 320px;
+  border-radius: 28px;
+  border: 1px solid var(--stroke);
+  overflow: hidden;
+  background: var(--editor);
+}
+
+.nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px 8px;
+  background: var(--chrome);
+  border-bottom: 1px solid var(--stroke-2);
+  font-size: 14px;
+}
+
+.nav .title { font-weight: 600; }
+.nav .muted { color: var(--ink-3); font-size: 13px; }
+
+.body {
+  padding: 12px;
+  min-height: 420px;
+  position: relative;
+}
+
+.subtitle {
+  font-size: 13px;
+  color: var(--ink-3);
+  padding: 0 4px 12px;
+}
+
+.list {
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--elevated);
+  border: 1px solid var(--stroke-2);
+}
+
+.list-inner { padding: 14px 16px; }
+
+.member + .member { border-top: 1px solid var(--stroke-2); margin-top: 14px; padding-top: 14px; }
+
+.member-name { font-size: 16px; }
+.member-you { font-size: 13px; color: var(--ink-3); margin-left: 6px; }
+
+.tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0.75px solid var(--stroke);
+  border-radius: 999px;
+  padding: 3px 6px 3px 8px;
+  background: var(--elevated);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.tag-x {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 999px;
+  background: var(--fill);
+  cursor: pointer;
+  padding: 0;
+  margin-left: 2px;
+}
+
+.tag-x svg { display: block; }
+
+.member-plain { font-size: 13px; color: var(--ink-3); margin-top: 8px; }
+
+.remove-btn {
+  align-self: flex-start;
+  border: none;
+  background: transparent;
+  color: var(--red);
+  font-size: 15px;
+  padding: 8px 0 0;
+  cursor: pointer;
+}
+
+.remove-btn:hover { text-decoration: underline; }
+
+.old-remove {
+  margin-top: 8px;
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 14px;
+  padding: 6px 12px;
+  cursor: default;
+}
+
+.callout {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--fill);
+  border: 1px solid var(--stroke-2);
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.callout strong { display: block; margin-bottom: 4px; color: var(--ink); }
+
+.muted-row { opacity: 0.55; }
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  background: var(--overlay);
+  display: none;
+  align-items: flex-end;
+  justify-content: center;
+  z-index: 10;
+}
+
+.overlay.open { display: flex; }
+
+.sheet {
+  margin: 12px;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--elevated);
+  border: 1px solid var(--stroke);
+  width: calc(100% - 24px);
+}
+
+.sheet h3 {
+  margin: 0 0 8px;
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.sheet p {
+  margin: 0 0 12px;
+  font-size: 14px;
+  color: var(--ink-2);
+}
+
+.sheet hr {
+  border: none;
+  border-top: 1px solid var(--stroke-2);
+  margin: 0 0 12px;
+}
+
+.sheet-actions { display: flex; flex-direction: column; gap: 8px; }
+
+.btn {
+  width: 100%;
+  padding: 12px;
+  border-radius: 10px;
+  font-size: 16px;
+  font-weight: 500;
+  cursor: pointer;
+  border: none;
+}
+
+.btn-primary { background: var(--ink); color: #fff; }
+.btn-danger { background: var(--red); color: #fff; }
+.btn-ghost { background: transparent; color: var(--ink); }
+
+.card {
+  margin-top: 28px;
+  padding: 20px;
+  border-radius: 12px;
+  background: var(--elevated);
+  border: 1px solid var(--stroke-2);
+}
+
+.card h2 { font-size: 16px; margin: 0 0 12px; }
+
+.card-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  font-size: 14px;
+}
+
+@media (max-width: 760px) {
+  .card-grid { grid-template-columns: 1fr; }
+}
+
+.card h3 { font-size: 14px; margin: 0 0 6px; }
+.card p { margin: 0 0 12px; color: var(--ink-2); font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Click Hub — member role revoke</h1>
+  <p class="lede">
+    Proposed admin UX for revoking roles and removing members. Monochrome pills with inline X;
+    destructive remove is separate; confirmations match existing Leave / Revoke invite patterns.
+  </p>
+
+  <div class="grid">
+    <div>
+      <h2 class="panel-title">Current</h2>
+      <div class="phone">
+        <div class="nav">
+          <span class="muted">Back</span>
+          <span class="title">Members</span>
+          <span class="muted">Done</span>
+        </div>
+        <div class="body">
+          <div class="subtitle">Greenfield 3B Click</div>
+          <div class="list">
+            <div class="list-inner">
+              <div class="member">
+                <div class="member-name">Sarah Chen</div>
+                <div class="tags">
+                  <span class="tag">Admin</span>
+                  <span class="tag">Photographer</span>
+                </div>
+              </div>
+              <div class="member">
+                <div class="member-name">Sarah Chen</div>
+                <div class="tags">
+                  <span class="tag">Admin</span>
+                  <span class="tag">Photographer</span>
+                </div>
+                <button class="old-remove" type="button">Remove admin</button>
+              </div>
+            </div>
+          </div>
+          <div class="callout">
+            <strong>Today</strong>
+            Admin revoke exists as a separate bordered button. No way to revoke photographer or remove a member entirely.
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <h2 class="panel-title">Proposed <span class="badge">Interactive</span></h2>
+      <div class="phone" id="proposed-phone">
+        <div class="nav">
+          <span class="muted">Back</span>
+          <span class="title">Members</span>
+          <span class="muted">Done</span>
+        </div>
+        <div class="body">
+          <div class="subtitle">Tap X or Remove to preview confirmations</div>
+          <div class="list">
+            <div class="list-inner" id="member-list">
+              <div class="member" id="sarah-row">
+                <div class="member-name">Sarah Chen</div>
+                <div class="tags" id="sarah-tags"></div>
+                <button class="remove-btn" type="button" id="remove-member">Remove from Click</button>
+              </div>
+              <div class="member muted-row">
+                <div class="member-name">James Okonkwo</div>
+                <div class="member-plain">Member</div>
+                <button class="remove-btn" type="button" disabled style="opacity:0.4;cursor:default">Remove from Click</button>
+              </div>
+              <div class="member">
+                <div class="member-name">Carl Mostert <span class="member-you">(you)</span></div>
+                <div class="tags">
+                  <span class="tag">Admin</span>
+                  <span class="tag">Photographer</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="overlay" id="overlay" aria-hidden="true">
+            <div class="sheet" role="dialog" aria-modal="true">
+              <h3 id="sheet-title"></h3>
+              <p id="sheet-body"></p>
+              <hr>
+              <div class="sheet-actions">
+                <button class="btn btn-primary" type="button" id="confirm-btn"></button>
+                <button class="btn btn-ghost" type="button" id="cancel-btn">Cancel</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>UX decisions</h2>
+    <div class="card-grid">
+      <div>
+        <h3>Role revoke — X on pill</h3>
+        <p>Admin and Photographer tags stay monochrome stroked capsules. When the viewer is admin and the row is not self, a small X sits inside each active pill. Tap X opens a confirmation — not instant revoke.</p>
+        <h3>Remove from Click</h3>
+        <p>Separate destructive text action below the tags — not swipe, not hidden in a menu. Matches danger zone copy tone: forward-only revocation, honest limits.</p>
+      </div>
+      <div>
+        <h3>No self-revoke</h3>
+        <p>Your own row shows pills read-only (no X, no Remove) — same guard as today's admin toggle. Prevents locking out the only admin.</p>
+        <h3>Confirm before all three</h3>
+        <p>Remove admin, remove photographer, and remove from Click each get their own confirmation sheet with plain-English consequences.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const memberName = "Sarah Chen";
+  let tags = ["Admin", "Photographer"];
+  let pending = null;
+
+  const copy = {
+    admin: {
+      title: "Remove admin rights?",
+      body: memberName + " will no longer be able to manage this Click. They stay a member unless you remove them.",
+      confirm: "Remove admin",
+      danger: false
+    },
+    photographer: {
+      title: "Remove photographer role?",
+      body: memberName + " won't be able to take photos under this Click anymore. Photos they already took stay where they are.",
+      confirm: "Remove photographer",
+      danger: false
+    },
+    remove: {
+      title: "Remove from Click?",
+      body: memberName + " will lose access to this Click's roster and future photos. Revocation is forward-only — we can't reach into photos already in their library.",
+      confirm: "Remove from Click",
+      danger: true
+    }
+  };
+
+  const sarahTags = document.getElementById("sarah-tags");
+  const removeMember = document.getElementById("remove-member");
+  const overlay = document.getElementById("overlay");
+  const sheetTitle = document.getElementById("sheet-title");
+  const sheetBody = document.getElementById("sheet-body");
+  const confirmBtn = document.getElementById("confirm-btn");
+  const cancelBtn = document.getElementById("cancel-btn");
+
+  function renderTags() {
+    sarahTags.innerHTML = "";
+    if (tags.length === 0) {
+      const plain = document.createElement("div");
+      plain.className = "member-plain";
+      plain.textContent = "Member";
+      sarahTags.parentElement.insertBefore(plain, removeMember);
+      sarahTags.style.display = "none";
+      removeMember.style.display = "none";
+      return;
+    }
+    sarahTags.style.display = "flex";
+    removeMember.style.display = "block";
+    const plain = sarahTags.parentElement.querySelector(".member-plain");
+    if (plain) plain.remove();
+
+    tags.forEach(function (label) {
+      const tag = document.createElement("span");
+      tag.className = "tag";
+      tag.textContent = label;
+
+      const x = document.createElement("button");
+      x.type = "button";
+      x.className = "tag-x";
+      x.title = "Remove " + label.toLowerCase() + " role";
+      x.innerHTML = '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" aria-hidden="true"><path d="M1 1L9 9M9 1L1 9" stroke="#8e8e93" stroke-width="1.5" stroke-linecap="round"/></svg>';
+      x.addEventListener("click", function () {
+        openConfirm(label === "Admin" ? "admin" : "photographer");
+      });
+
+      tag.appendChild(x);
+      sarahTags.appendChild(tag);
+    });
+  }
+
+  function openConfirm(kind) {
+    pending = kind;
+    const c = copy[kind];
+    sheetTitle.textContent = c.title;
+    sheetBody.textContent = c.body;
+    confirmBtn.textContent = c.confirm;
+    confirmBtn.className = "btn " + (c.danger ? "btn-danger" : "btn-primary");
+    overlay.classList.add("open");
+    overlay.setAttribute("aria-hidden", "false");
+  }
+
+  function closeConfirm() {
+    pending = null;
+    overlay.classList.remove("open");
+    overlay.setAttribute("aria-hidden", "true");
+  }
+
+  removeMember.addEventListener("click", function () { openConfirm("remove"); });
+  cancelBtn.addEventListener("click", closeConfirm);
+  confirmBtn.addEventListener("click", function () {
+    if (pending === "admin") tags = tags.filter(function (t) { return t !== "Admin"; });
+    if (pending === "photographer") tags = tags.filter(function (t) { return t !== "Photographer"; });
+    if (pending === "remove") tags = [];
+    closeConfirm();
+    renderTags();
+  });
+
+  renderTags();
+})();
+</script>
+</body>
+</html>

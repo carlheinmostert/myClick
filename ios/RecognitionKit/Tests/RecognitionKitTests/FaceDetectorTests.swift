@@ -69,4 +69,52 @@ final class FaceDetectorTests: XCTestCase {
                                                         landmarkBoxes: [disjoint])
         XCTAssertEqual(pairing, [nil], "no overlap -> nil so FaceAlignment uses the square-margin fallback")
     }
+
+    // MARK: - pairLandmarksToPoses regression coverage (Refs #563)
+    //
+    // The pairing method fixed the IMG_1844 eye-swap regression but shipped with zero direct tests;
+    // these lock its contract in place — trivial cases, empty inputs, the higher-IoU winner, and the
+    // one-to-one exclusivity that #612 added.
+
+    func test_pairsSingleFaceToSingleLandmark() {
+        let pairing = FaceDetector.pairLandmarksToPoses(poseBoxes: [leftBox], landmarkBoxes: [leftBox])
+        XCTAssertEqual(pairing, [0], "single face pairs to the single landmark observation")
+    }
+
+    func test_pairsEmpty_whenNoObservations() {
+        XCTAssertEqual(FaceDetector.pairLandmarksToPoses(poseBoxes: [], landmarkBoxes: []), [])
+    }
+
+    func test_poseWithoutAnyLandmarks_pairsNil() {
+        let pairing = FaceDetector.pairLandmarksToPoses(poseBoxes: [leftBox, rightBox], landmarkBoxes: [])
+        XCTAssertEqual(pairing, [nil, nil], "no landmark boxes at all -> every pose falls back")
+    }
+
+    func test_higherIoULandmarkWins_whenOnePartiallyOverlapsTwoBoxes() {
+        // A landmark box sitting mostly over `leftBox` but clipping into `rightBox`: leftBox must win
+        // on IoU. A second landmark exactly on rightBox lets both poses pair without contention.
+        let mostlyLeft = CGRect(x: 0.11, y: 0.50, width: 0.15, height: 0.20) // near-identical to leftBox
+        let pairing = FaceDetector.pairLandmarksToPoses(poseBoxes: [leftBox, rightBox],
+                                                        landmarkBoxes: [mostlyLeft, rightBox])
+        XCTAssertEqual(pairing, [0, 1], "each pose takes its higher-IoU landmark")
+    }
+
+    // #612: two siblings whose pose boxes both overlap the SAME landmark observation most must NOT
+    // both pair to it. Without one-to-one exclusivity the second child inherits the first child's eye
+    // points, the aligned crop lands on the wrong eyes, the embedding craters, and an enrolled child is
+    // obscured as a stranger. Greedy-exclusive gives the first pose the shared landmark and the second
+    // pose its next-best (here nil, so FaceAlignment uses the square-margin fallback rather than the
+    // WRONG eyes).
+    func test_twoPosesDoNotShareOneLandmark() {
+        // Two overlapping sibling pose boxes; only ONE landmark observation, overlapping both.
+        let siblingA = CGRect(x: 0.30, y: 0.50, width: 0.20, height: 0.20)
+        let siblingB = CGRect(x: 0.38, y: 0.50, width: 0.20, height: 0.20) // overlaps A
+        let sharedLandmark = CGRect(x: 0.31, y: 0.50, width: 0.20, height: 0.20) // best IoU with A
+        let pairing = FaceDetector.pairLandmarksToPoses(poseBoxes: [siblingA, siblingB],
+                                                        landmarkBoxes: [sharedLandmark])
+        XCTAssertEqual(pairing[0], 0, "the higher-IoU pose consumes the shared landmark")
+        XCTAssertNil(pairing[1], "the second pose must NOT reuse the consumed landmark (#612)")
+        XCTAssertEqual(pairing.compactMap { $0 }.count, Set(pairing.compactMap { $0 }).count,
+                       "no landmark index is assigned to two poses")
+    }
 }

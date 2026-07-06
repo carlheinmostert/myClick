@@ -29,28 +29,20 @@ final class PillNavTests: XCTestCase {
 
     // MARK: out-handle routing
 
-    func test_singleRoute_perSurface() {
-        // F16 removed the strip's power out handle — the surface tabs are the way out now, so `.table` no longer
-        // routes anywhere from the bar (`.none`). The out handle survives only at the loupe rungs.
+    func test_singleRoute_perSurface_K36_noOutHandleAnywhere() {
+        // K36 — the loupe's back-chevron out handle is removed (double-tap dismisses to the strip now). NO
+        // surface mounts an out handle: every surface routes `.none`.
         XCTAssertEqual(PillOutRoute.single(for: .viewfinder), .none)
         XCTAssertEqual(PillOutRoute.single(for: .table), .none)
-        XCTAssertEqual(PillOutRoute.single(for: .loupeAtFit), .loupeToStrip)
-        XCTAssertEqual(PillOutRoute.single(for: .loupeZoomed), .loupeZoomToFit)
+        XCTAssertEqual(PillOutRoute.single(for: .loupeAtFit), .none)
+        XCTAssertEqual(PillOutRoute.single(for: .loupeZoomed), .none)
     }
 
-    func test_outHandle_shownOnlyOnTheLoupe() {
-        // The out handle mounts only on the loupe rungs now: the viewfinder never had one, and F16 removed the
-        // strip's power out handle (the left/right surface tabs are the way in and out of the Light Table).
+    func test_outHandle_shownNowhere_K36() {
+        // K36 — no surface shows an out handle any more (the loupe exits via double-tap / pinch-out floor).
         XCTAssertFalse(PillOutRoute.showsOutHandle(for: .viewfinder))
         XCTAssertFalse(PillOutRoute.showsOutHandle(for: .table))
-        XCTAssertTrue(PillOutRoute.showsOutHandle(for: .loupeAtFit))
-        XCTAssertTrue(PillOutRoute.showsOutHandle(for: .loupeZoomed))
-    }
-
-    func test_loupeZoomedRoute_staysInTheLoupe_doesNotExit() {
-        // The zoomed single-press is zoom-to-fit (stay in the loupe), NOT an exit — the structural guarantee that
-        // a zoomed drill-out steps back one rung (to fit) rather than two (out to the strip).
-        XCTAssertEqual(PillOutRoute.single(for: .loupeZoomed), .loupeZoomToFit)
-        XCTAssertNotEqual(PillOutRoute.single(for: .loupeZoomed), .loupeToStrip)
+        XCTAssertFalse(PillOutRoute.showsOutHandle(for: .loupeAtFit))
+        XCTAssertFalse(PillOutRoute.showsOutHandle(for: .loupeZoomed))
     }
 }

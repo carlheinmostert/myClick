@@ -210,16 +210,31 @@ final class AppSettings: ObservableObject {
     }
     #endif
 
-    /// Developer-only: swap the Stream's FEED-LEVEL render to the new `UICollectionView`-backed `StreamGridView`
-    /// (Stream grid rebuild). Default ON — the Stream renders the new UICollectionView-backed grid; toggle OFF to
-    /// fall back to the legacy eager grid (kept as a one-flip safety net pending device sign-off of the matrix
-    /// backdrop + re-hosted spine). UserDefaults-backed (survives relaunch) and `@Published` so the
-    /// Settings toggle binds to it; `StreamView` seeds its own model-side mirror from the SAME stored key so the
-    /// render path picks up the flip on the next Stream open. The `didSet` writes through the static helper so
-    /// the construction-free reader (`storedStreamUseCollectionViewGrid`) the view seeds from stays in step. A
-    /// pure on-device render choice — never a server seam, never a protocol value.
-    @Published var streamUseCollectionViewGrid: Bool {
-        didSet { Self.storeStreamUseCollectionViewGrid(streamUseCollectionViewGrid) }
+    // NOTE (2026-07-03): `streamUseCollectionViewGrid` is GONE — the UICollectionView grid IS the Stream and
+    // the legacy eager grid + its Developer toggle were retired (a device stuck on a persisted `false` was how
+    // the F10 pinch fixes silently missed their target). The stored key is simply no longer read.
+
+    /// The Stream ZOOM-FEEL GAIN (#606) — the one dial left on the log-linear pinch ramp: how many ladder rungs
+    /// a finger-distance doubling advances. Higher = snappier, lower = calmer/wider column stops. Surfaced as a
+    /// Settings > Developer slider so Carl tunes the feel on glass; writes through to the live
+    /// `StreamZoomScale.cumulativeGain` immediately (no Stream re-open needed) and persists across relaunch.
+    /// A pure on-device feel dial — never a server seam, never a protocol value.
+    @Published var streamZoomGain: Double {
+        didSet {
+            defaults.set(streamZoomGain, forKey: Self.streamZoomGainKey)
+            StreamZoomScale.cumulativeGain = CGFloat(streamZoomGain)
+        }
+    }
+
+    /// The default zoom-feel gain — Carl's on-glass pick (2026-07-03): calmer than the analytic 3.0, each
+    /// column stop ~1.5× wider.
+    static let defaultStreamZoomGain: Double = 2.0
+
+    /// Developer-only: on-screen HUD on the Stream tab showing `streamBeansHidden` and its inputs (E2/E7/E10
+    /// third-failure debug). Also logs every flip to os_log (subsystem camera.myclick, category stream-beans).
+    /// Default OFF. Takes effect when you next open the Stream (or immediately if already on Stream).
+    @Published var showStreamBeansDiagnostic: Bool {
+        didSet { defaults.set(showStreamBeansDiagnostic, forKey: Self.streamBeansDiagnosticKey) }
     }
 
     /// Whether the microphone is claimed. Defaults to FALSE (muted): the camera then uses a polite
@@ -236,7 +251,15 @@ final class AppSettings: ObservableObject {
         self.showCameraDiagnostic = defaults.bool(forKey: Self.cameraDiagnosticKey) // absent key -> false
         self.showPeakMemory = defaults.bool(forKey: Self.showPeakMemoryKey) // absent key -> false
         self.showOrientationDiagnostics = defaults.bool(forKey: Self.orientationDiagnosticsKey) // absent key -> false
-        self.streamUseCollectionViewGrid = (defaults.object(forKey: Self.streamUseCollectionViewGridKey) as? Bool) ?? true // absent key -> true (new UICollectionView grid is the default; toggle OFF for the legacy eager grid)
+        self.showStreamBeansDiagnostic = defaults.bool(forKey: Self.streamBeansDiagnosticKey) // absent key -> false
+        // Absent key -> the 3.0 default (UserDefaults.double returns 0.0 for a missing key, which would kill
+        // the pinch entirely), so seed explicitly. Push the seeded value onto the live gain too — property
+        // observers don't fire during init, and the pinch math reads the static.
+        let seededZoomGain = defaults.object(forKey: Self.streamZoomGainKey) == nil
+            ? Self.defaultStreamZoomGain
+            : defaults.double(forKey: Self.streamZoomGainKey)
+        self.streamZoomGain = seededZoomGain
+        StreamZoomScale.cumulativeGain = CGFloat(seededZoomGain)
         // Absent / un-decodable key -> an empty map; `pillRest(for:)` then falls back to the per-surface
         // default, so a first run shows the pill at its sensible resting edge rather than at (0,0).
         if let data = defaults.data(forKey: Self.pillRestsKey),
@@ -392,7 +415,9 @@ final class AppSettings: ObservableObject {
     private static let streamZoomKey = "stream.zoom"
     private static let streamHiddenClicksKey = "stream.hiddenClicks"
     private static let streamHeartFilterKey = "stream.heartFilter"
-    private static let streamUseCollectionViewGridKey = "stream.useCollectionViewGrid"
+    private static let streamShowHiddenPhotosKey = "stream.showHiddenPhotos"
+    private static let streamZoomGainKey = "stream.zoomGain"
+    private static let streamBeansDiagnosticKey = "stream.showBeansDiagnostic"
 
     /// The persisted Stream direction (`StreamSide.rawValue` String). Absent / unrecognised -> `.both`
     /// (item 5 — the merged inbound+outbound feed is the default the direction button rests on). `.both` is a
@@ -442,17 +467,17 @@ final class AppSettings: ObservableObject {
         defaults.set(on, forKey: streamHeartFilterKey)
     }
 
-    /// The DEV flag that swaps the Stream's FEED-LEVEL render from the existing eager `LazyVStack` of big-photo
-    /// rows to the new `UICollectionView`-backed `StreamGridView` (Stream grid rebuild). Absent ⇒ true
-    /// — the new grid is the default; a fresh install gets the recycling grid across the whole zoom range, and the
-    /// toggle flips back to the legacy eager grid. Surfaced ONLY in Settings > Developer (`#if MYCLICK_DEVELOPER`); a pure on-device render
-    /// choice — never a server seam, never a protocol value, no migration. Read construction-free (like the
-    /// other Stream display dials) so `StreamView`, which is handed no `AppSettings`, can seed its model mirror.
-    static func storedStreamUseCollectionViewGrid(defaults: UserDefaults = .standard) -> Bool {
-        (defaults.object(forKey: streamUseCollectionViewGridKey) as? Bool) ?? true
+    /// The persisted Stream "show hidden photos" toggle (Row E). Absent -> false (hidden photos stay out of the
+    /// timeline). When true, hidden photos reappear dimmed so the user can unhide them. ON-DEVICE ONLY.
+    static func storedStreamShowHiddenPhotos(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: streamShowHiddenPhotosKey)
     }
-    static func storeStreamUseCollectionViewGrid(_ on: Bool, defaults: UserDefaults = .standard) {
-        defaults.set(on, forKey: streamUseCollectionViewGridKey)
+    static func storeStreamShowHiddenPhotos(_ on: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: streamShowHiddenPhotosKey)
+    }
+
+    static func storedStreamBeansDiagnostic(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: streamBeansDiagnosticKey)
     }
 
     // MARK: - Home (family) Click — the self-enrolment target + first-Click idempotency stamp

@@ -195,12 +195,15 @@ struct ClickDetailView: View {
             // admin" line were removed (both are obvious from the Members collection below). The Click
             // NAME moved up to the app-bar title (the inline-edit field in the toolbar's principal slot),
             // so there's no separate "Name" section any more.
-            Section("About") {
+            Section {
                 // Type badge — text + weight, never colour (house rule).
                 LabeledContent("Type") {
                     Text(Self.categoryLabel(category))
                         .font(.subheadline.weight(.medium))
                 }
+            } header: {
+                Text("About")
+                    .onFrostedBackdrop(.header)
             }
             .cardSurface()
 
@@ -210,10 +213,9 @@ struct ClickDetailView: View {
             // or harmful for the family Click and the list already filters it out; this guard is the
             // belt-and-braces for any path that still lands here (e.g. a deep link).
             if !isFamily {
-                // EVERY sub-collection follows the ONE List-Item Pattern: a call-site row (styled name +
-                // [count] + description-in-card + chevron + rollup attention badge) drilling into a
-                // subscreen (add-at-top + the individual rows). The "Your people" section is gone — its
-                // "Bring someone in" is now the Recognised-people Add action.
+                // STREAMING — Click-wide posture (admin) + the viewer's own receive scope and push prefs.
+                // Promoted right after About so streaming is one mental model, not buried at the bottom.
+                streamingSection
 
                 // WHO — recognised people (the opted-in PERSONS) and members (the ACCOUNTS) read as two
                 // distinct collections so the nouns are never conflated (#4 + #6). Shown to any active
@@ -241,12 +243,6 @@ struct ClickDetailView: View {
                                           popToFlowRoot: popToFlowRoot.isAvailable ? { popToFlowRoot() } : nil)
                 }
 
-                // STREAMING — whether this Click streams developed photos to its members, and for how
-                // long they're retained (migration 0052). Shown to ANY member (the state is visible to
-                // all), but EDIT-gated on admin (a non-admin sees a read-only toggle + a read-only day
-                // count). Inside the !isFamily guard: a family Click never streams.
-                streamingSection
-
                 dangerZone
             }
         }
@@ -260,6 +256,7 @@ struct ClickDetailView: View {
                 VStack(spacing: 2) {
                     TextField(navTitle, text: $editedName)
                         .font(.headline)
+                        .foregroundStyle(CardSurfacePalette.panel)
                         .multilineTextAlignment(.center)
                         .fixedSize()
                         .focused($nameFocused)
@@ -336,6 +333,8 @@ struct ClickDetailView: View {
         } message: {
             Text(streamingFailure ?? "")
         }
+        // Personal receive-scope / push failures are surfaced by `ClickDetailStreamingSection` (same
+        // fail-loud discipline as the Members subscreen used to host).
         // The invite create/share/revoke flow and the cross-Click opt-in sheet now live INSIDE their
         // collections' subscreens (Members and Recognised people respectively), where their Add actions
         // are — so they're no longer hosted here.
@@ -393,72 +392,23 @@ struct ClickDetailView: View {
         }
     }
 
-    /// The Streaming controls (migration 0052). Two rows in one Section:
-    ///   1. **Stream this Click** — a Toggle seeded from the Click's `streamingEnabled`. Edit-gated on
-    ///      admin (a non-admin sees it `.disabled`). Turning it ON from off raises a one-time confirm
-    ///      (`confirmEnableStreaming`); turning it OFF writes straight through. The binding's setter
-    ///      intercepts both directions so the confirm can gate the on-write.
-    ///   2. **Retention** — the day count, INLINE-edited (house rule: no blank form / Save) via a Stepper
-    ///      constrained 7…90, admin-only; a non-admin reads it as plain text. Each step writes through.
-    /// Both writes fail loud: a rejected write reverts the local @State and surfaces an alert.
+    /// The Streaming section (migration 0052 + 0065): Click-wide posture (stream toggle + retention,
+    /// admin-editable) and — for an active member — the viewer's own receive scope + push prefs moved
+    /// up from the Members subscreen. Section order: About → Streaming → Recognised → Members → Places.
     @ViewBuilder private var streamingSection: some View {
-        // The toggle's binding: reading is the live local state; writing routes through the confirm/off
-        // logic rather than mutating the state blindly, so the off→on confirmation can intercede.
-        let streamingBinding = Binding<Bool>(
-            get: { streamingEnabled },
-            set: { newValue in
-                guard newValue != streamingEnabled else { return }
-                if newValue {
-                    // Off → on: optimistically show it on, then arm the one-time confirmation. The write
-                    // only fires on confirm; a cancel reverts to off (handled in the dialog).
-                    streamingEnabled = true
-                    confirmEnableStreaming = true
-                } else {
-                    // On → off: no confirm needed — write straight through (revert on failure).
-                    streamingEnabled = false
-                    runSetStreaming(false)
-                }
-            }
-        )
-        Section {
-            Toggle("Stream this Click", isOn: streamingBinding)
-                .disabled(!isAdmin)   // non-admin: state visible, edit blocked (belt to the server's braces)
-
-            // RETENTION — inline-edit the day count (no blank form / Save popup). An admin gets a Stepper
-            // constrained to the server's 7…90 range; a non-admin reads the plain day count. The Stepper
-            // shows the live value as its label, so the number IS the editable affordance (house rule).
-            if isAdmin {
-                Stepper(value: $streamTtlDays, in: 7...90, step: 1,
-                        onEditingChanged: { editing in
-                            // Write once the user lets go of the stepper (the value already moved locally).
-                            if !editing { runSetTtlDays(streamTtlDays) }
-                        }) {
-                    LabeledContent("Retention") {
-                        Text(retentionLabel)
-                            .font(.subheadline.weight(.medium))
-                            .monospacedDigit()
-                    }
-                }
-            } else {
-                LabeledContent("Retention") {
-                    Text(retentionLabel)
-                        .font(.subheadline.weight(.medium))
-                        .monospacedDigit()
-                }
-            }
-        } header: {
-            Text("Streaming")
-                .onFrostedBackdrop(.header)
-        } footer: {
-            Text("When streaming is on, developed photos reach this Click's members for the retention window. It's end-to-end encrypted — the relay never sees a face. Retention sets how long a photo stays available, 7 to 90 days.")
-                .onFrostedBackdrop()
-        }
-        .cardSurface()
-    }
-
-    /// The retention day count as a human label ("30 days" / "1 day").
-    private var retentionLabel: String {
-        streamTtlDays == 1 ? "1 day" : "\(streamTtlDays) days"
+        ClickDetailStreamingSection(
+            clickID: clickID,
+            category: category,
+            isAdmin: isAdmin,
+            isActiveMember: isActiveMember,
+            viewerAccountID: session.accountID,
+            streamingEnabled: $streamingEnabled,
+            committedStreamingEnabled: committedStreamingEnabled,
+            streamTtlDays: $streamTtlDays,
+            committedStreamTtlDays: committedStreamTtlDays,
+            confirmEnableStreaming: $confirmEnableStreaming,
+            onSetStreaming: runSetStreaming,
+            onSetTtlDays: runSetTtlDays)
     }
 
     // MARK: - Actions
@@ -588,5 +538,215 @@ struct ClickDetailView: View {
         case .school: return "School"
         case .peer:   return "Peer cohort"
         }
+    }
+}
+
+// MARK: - Streaming section (Click posture + personal prefs)
+
+/// The Streaming card on Click detail: admin Click settings (stream toggle, retention) plus the
+/// viewer's own receive scope and push prefs (moved up from the Members subscreen).
+private struct ClickDetailStreamingSection: View {
+    let clickID: UUID
+    let category: ClickCategory
+    let isAdmin: Bool
+    let isActiveMember: Bool
+    let viewerAccountID: UUID?
+    @Binding var streamingEnabled: Bool
+    let committedStreamingEnabled: Bool
+    @Binding var streamTtlDays: Int
+    let committedStreamTtlDays: Int
+    @Binding var confirmEnableStreaming: Bool
+    let onSetStreaming: (Bool) -> Void
+    let onSetTtlDays: (Int) -> Void
+
+    @StateObject private var prefsModel: ClickMembersModel
+
+    init(clickID: UUID,
+         category: ClickCategory,
+         isAdmin: Bool,
+         isActiveMember: Bool,
+         viewerAccountID: UUID?,
+         streamingEnabled: Binding<Bool>,
+         committedStreamingEnabled: Bool,
+         streamTtlDays: Binding<Int>,
+         committedStreamTtlDays: Int,
+         confirmEnableStreaming: Binding<Bool>,
+         onSetStreaming: @escaping (Bool) -> Void,
+         onSetTtlDays: @escaping (Int) -> Void) {
+        self.clickID = clickID
+        self.category = category
+        self.isAdmin = isAdmin
+        self.isActiveMember = isActiveMember
+        self.viewerAccountID = viewerAccountID
+        _streamingEnabled = streamingEnabled
+        self.committedStreamingEnabled = committedStreamingEnabled
+        _streamTtlDays = streamTtlDays
+        self.committedStreamTtlDays = committedStreamTtlDays
+        _confirmEnableStreaming = confirmEnableStreaming
+        self.onSetStreaming = onSetStreaming
+        self.onSetTtlDays = onSetTtlDays
+        _prefsModel = StateObject(wrappedValue: ClickMembersModel(
+            clickID: clickID, selfAccountID: viewerAccountID, viewerIsAdmin: isAdmin))
+    }
+
+    var body: some View {
+        let streamingBinding = Binding<Bool>(
+            get: { streamingEnabled },
+            set: { newValue in
+                guard newValue != streamingEnabled else { return }
+                if newValue {
+                    streamingEnabled = true
+                    confirmEnableStreaming = true
+                } else {
+                    streamingEnabled = false
+                    onSetStreaming(false)
+                }
+            }
+        )
+
+        Group {
+            // BOX 1 — Retention (existing box, structurally unchanged: the stream toggle stays paired with
+            // retention here, since turning streaming off/on is the Click-wide posture retention governs).
+            Section {
+                Toggle("Stream this Click", isOn: streamingBinding)
+                    .disabled(!isAdmin)
+
+                if isAdmin {
+                    Stepper(value: $streamTtlDays, in: 7...90, step: 1,
+                            onEditingChanged: { editing in
+                                if !editing { onSetTtlDays(streamTtlDays) }
+                            }) {
+                        LabeledContent("Retention") {
+                            Text(Self.retentionLabel(days: streamTtlDays))
+                                .font(.subheadline.weight(.medium))
+                                .monospacedDigit()
+                        }
+                    }
+                } else {
+                    LabeledContent("Retention") {
+                        Text(Self.retentionLabel(days: streamTtlDays))
+                            .font(.subheadline.weight(.medium))
+                            .monospacedDigit()
+                    }
+                }
+            } header: {
+                Text("Streaming")
+                    .onFrostedBackdrop(.header)
+            } footer: {
+                Text(streamingFooter)
+                    .onFrostedBackdrop()
+            }
+            .cardSurface()
+
+            if isActiveMember, viewerAccountID != nil, let member = prefsModel.viewerMember {
+                // BOX 4 — Receive, its own standalone box, now shown BEFORE Notifications (K11 #1): you
+                // can't receive notifications for a Click you aren't receiving, so the setting that gates
+                // the other reads first. Heading is a normal section header (K11 #2 — no longer the
+                // oversized title font from the prior round) and carries no value on the right (K11 #3 —
+                // the segmented control below already shows the selection; the redundant label is gone).
+                Section {
+                    receiveRow(member)
+                } header: {
+                    Text("Receive")
+                        .onFrostedBackdrop(.header)
+                }
+                .cardSurface()
+
+                // BOX 3 — Notifications, its own standalone grey box, a peer of Retention. Heading dropped
+                // from "Click notifications" to just "Notifications" per the restructure. K11 #4: disabled
+                // (non-interactive, greyed) whenever Receive is off — `notificationsRow` already computes
+                // `pushDisabled` from `member.receiveScope == .off` and applies `.disabled(...)` to both the
+                // toggle and (via this section-level disable) the row as a whole.
+                Section {
+                    notificationsRow(member)
+                } header: {
+                    Text("Notifications")
+                        .onFrostedBackdrop(.header)
+                }
+                .cardSurface()
+                .disabled(member.receiveScope == .off)
+            } else if isActiveMember, viewerAccountID != nil, case .loading = prefsModel.state {
+                Section {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Loading your settings…").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .cardSurface()
+            }
+        }
+        .task { if isActiveMember, viewerAccountID != nil { await prefsModel.load() } }
+        .alert("Couldn't change that",
+               isPresented: Binding(get: { prefsModel.scopeFailure != nil },
+                                    set: { if !$0 { prefsModel.scopeFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(prefsModel.scopeFailure ?? "")
+        }
+        .alert("Couldn't change that",
+               isPresented: Binding(get: { prefsModel.notificationsFailure != nil },
+                                    set: { if !$0 { prefsModel.notificationsFailure = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(prefsModel.notificationsFailure ?? "")
+        }
+    }
+
+    @ViewBuilder private func receiveRow(_ member: ClickMembersModel.Member) -> some View {
+        let allowsEverything = (category != .school) || isAdmin || member.canCapture
+        let showsEverything = allowsEverything || member.receiveScope == .all
+        let scopeBinding = Binding<ReceiveScope>(
+            get: { member.receiveScope },
+            set: { newScope in Task { await prefsModel.setReceiveScope(newScope) } }
+        )
+        Picker("Receive", selection: scopeBinding) {
+            Text("Off").tag(ReceiveScope.off)
+            Text("My family").tag(ReceiveScope.mine)
+            if showsEverything {
+                Text("Everything").tag(ReceiveScope.all)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .disabled(prefsModel.changingScope)
+    }
+
+    @ViewBuilder private func notificationsRow(_ member: ClickMembersModel.Member) -> some View {
+        let pushDisabled = !streamingEnabled || member.receiveScope == .off
+        let notificationsBinding = Binding<Bool>(
+            get: { member.streamNotificationsEnabled && !pushDisabled },
+            set: { newValue in
+                guard !pushDisabled else { return }
+                Task { await prefsModel.setStreamNotificationsEnabled(newValue) }
+            }
+        )
+        Toggle("Notifications", isOn: notificationsBinding)
+            .disabled(prefsModel.changingNotifications || pushDisabled)
+        if pushDisabled, let helper = pushDisabledHelperText(receiveScope: member.receiveScope) {
+            Text(helper)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var streamingFooter: String {
+        if isActiveMember {
+            return "End-to-end encrypted — the relay never sees a face. Retention is 7 to 90 days."
+        }
+        return "When streaming is on, developed photos reach this Click's members for the retention window. It's end-to-end encrypted — the relay never sees a face. Retention sets how long a photo stays available, 7 to 90 days."
+    }
+
+    private func pushDisabledHelperText(receiveScope: ReceiveScope) -> String? {
+        if !streamingEnabled {
+            return "Streaming is off."
+        }
+        if receiveScope == .off {
+            return "Turn receive on first."
+        }
+        return nil
+    }
+
+    private static func retentionLabel(days: Int) -> String {
+        days == 1 ? "1 day" : "\(days) days"
     }
 }

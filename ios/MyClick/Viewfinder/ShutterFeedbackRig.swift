@@ -65,6 +65,8 @@ struct ShutterFeedbackRig: View {
                 // Mirror mainScene's injection: the real ViewfinderView reads `session` via
                 // @EnvironmentObject, so supply the rig's self-contained instance.
                 .environmentObject(session)
+                // K14: ViewfinderView reads `connectivity` via @EnvironmentObject (offline indicator).
+                .environmentObject(ConnectivityModel())
 
             ShutterRigReadout()
                 .padding(.top, 8)

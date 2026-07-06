@@ -259,3 +259,103 @@ enum FocusBrowse {
         return order[j]
     }
 }
+
+// MARK: - Focus geometry
+
+enum FocusGeometry {
+    /// The aspect-fit size of `imageSize` inside `bounds` (letterboxed on the short axis). The pan clamp needs
+    /// this real content extent, not the aperture, so a tall/wide photo docks on its letterboxed axis.
+    static func aspectFitSize(imageSize: CGSize, in bounds: CGSize) -> CGSize {
+        guard imageSize.width > 0, imageSize.height > 0, bounds.width > 0, bounds.height > 0 else { return bounds }
+        let scale = min(bounds.width / imageSize.width, bounds.height / imageSize.height)
+        return CGSize(width: imageSize.width * scale, height: imageSize.height * scale)
+    }
+}
+
+// MARK: - Stream peek geometry (true-aspect feed-scale centre frame)
+
+enum StreamPeekGeometry {
+    /// K1 — the centred 1-up photo spans the FULL screen width, edge to edge, no side gutters. (The old 16pt
+    /// horizontal inset is gone; the aspect-fit still letterboxes tall photos on the short axis within the height
+    /// cap, but a landscape photo now reaches both screen edges.)
+    static let horizontalPadding: CGFloat = 0
+
+    /// True-aspect feed-scale frame for the centred 1-up photo — portrait stays tall, landscape stays wide
+    /// (matches the grid feed zone; unknown aspect falls back to 1:1 square).
+    static func feedFrame(imageSize: CGSize, in aperture: CGSize) -> CGSize {
+        let contentWidth = max(0, aperture.width - horizontalPadding * 2)
+        let maxHeight = aperture.height * 0.72
+        let bounds = CGSize(width: contentWidth, height: maxHeight)
+        guard imageSize.width > 0, imageSize.height > 0 else {
+            return CGSize(width: contentWidth, height: contentWidth)
+        }
+        return FocusGeometry.aspectFitSize(imageSize: imageSize, in: bounds)
+    }
+
+    /// Sidecar card size for the vertical peek wheel neighbours, by DISTANCE from the centred photo (K3, Carl's
+    /// confirmed ratios). The SECOND card (1 away) is 90% of screen width (10% in from the full-bleed centre);
+    /// the THIRD (2 away) is 20% narrower than the second — 0.90 * 0.80 = 0.72 of screen width; any deeper rung
+    /// holds at 0.72. Both peek cards expose the SAME sliver above/below the main photo — an exposed height of 5%
+    /// of screen height. Screen width/height == the overlay aperture (portrait, no horizontal safe-area inset).
+    /// These are the FINAL rendered sizes: the card layout no longer re-scales them (`CardLayout.scale == 1`).
+    static func sidecarFrame(in aperture: CGSize, slot: Int) -> CGSize {
+        let distance = abs(slot)
+        let widthFraction: CGFloat = distance <= 1 ? 0.90 : 0.72
+        return CGSize(width: aperture.width * widthFraction, height: aperture.height * 0.05)
+    }
+}
+
+// MARK: - Shared one-up carousel neighbours
+
+/// The shared neighbour model for every one-up surface. Slots are relative to the active photo in the
+/// newest-first visible order: two newer cards before it, and two older cards after it.
+enum StreamTriageCarousel {
+    struct Card: Identifiable, Equatable {
+        let id: BlobID
+        let slot: Int
+    }
+
+    struct CardLayout: Equatable {
+        let yOffset: CGFloat
+        let scale: CGFloat
+        let zIndex: Double
+    }
+
+    struct SidecarTreatment: Equatable {
+        let saturation: Double
+        let brightness: Double
+        let tintOpacity: Double
+    }
+
+    static let neighbourSlots = [-2, -1, 1, 2]
+    private static let nearOffsetRatio: CGFloat = 0.24
+    private static let farOffsetRatio: CGFloat = 0.32
+
+    static func cards(focusedID: BlobID, in order: [BlobID]) -> [Card] {
+        guard let index = order.firstIndex(of: focusedID) else { return [] }
+        return neighbourSlots.compactMap { slot in
+            let target = index + slot
+            guard order.indices.contains(target) else { return nil }
+            return Card(id: order[target], slot: slot)
+        }
+    }
+
+    static func layout(for slot: Int, apertureHeight: CGFloat) -> CardLayout {
+        let distance = abs(slot)
+        let direction: CGFloat = slot < 0 ? -1 : 1
+        let offsetRatio = distance <= 1 ? nearOffsetRatio : farOffsetRatio
+        // K3 — the exact per-distance sizes now live in `StreamPeekGeometry.sidecarFrame(in:slot:)`, so the card
+        // is NOT re-scaled here (scale == 1); this layout only positions (yOffset) and stacks (zIndex) it.
+        return CardLayout(
+            yOffset: direction * apertureHeight * offsetRatio,
+            scale: 1.0,
+            zIndex: Double(10 - min(distance, 2))
+        )
+    }
+
+    static func sidecarTreatment(for slot: Int) -> SidecarTreatment {
+        abs(slot) <= 1
+            ? SidecarTreatment(saturation: 0.30, brightness: -0.06, tintOpacity: 0.25)
+            : SidecarTreatment(saturation: 0.08, brightness: -0.10, tintOpacity: 0.36)
+    }
+}

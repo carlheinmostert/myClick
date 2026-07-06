@@ -272,8 +272,12 @@ final class ViewfinderModelTests: XCTestCase {
 
     /// Poll `condition` up to `timeout`, yielding between checks, so a bounded async retry chain (which runs
     /// on its own `Task` with short sleeps) can make progress. Avoids a fixed sleep that would be flaky.
+    /// The timeout is generous (5s) so these wall-clock retry-chain polls still resolve when the FULL serial
+    /// suite has the simulator under memory/scheduler pressure (the known load-flakiness noted in CI, #280) —
+    /// widening the poll window cannot change any assertion outcome, it only gives the SAME condition more
+    /// time to become true.
     private func waitUntil(_ condition: @escaping () -> Bool,
-                           timeout: TimeInterval = 2.0) async -> Bool {
+                           timeout: TimeInterval = 5.0) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if condition() { return true }

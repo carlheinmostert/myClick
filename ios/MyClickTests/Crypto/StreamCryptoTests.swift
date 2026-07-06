@@ -5,7 +5,7 @@ import CryptoKit
 /// Round-trip tests for `StreamCrypto` — the device-side seal/open of the Streaming byte plane
 /// (PROTOCOL.md §11.3). These prove the crypto INDEPENDENT of the network: a JPEG sealed for a Click
 /// opens byte-identically for a member holding that Click's group key, and a member who holds a DIFFERENT
-/// (wrong) group key fails CLOSED (throws `cannotDecrypt`, never junk pixels) — the privacy-critical
+/// (wrong) group key fails CLOSED (throws `authenticationFailed`, never junk pixels) — the privacy-critical
 /// invariant.
 ///
 /// The setup mirrors `GroupKeyServiceTests`: a real `CryptoCore` (software identity key on the simulator,
@@ -93,7 +93,9 @@ final class StreamCryptoTests: XCTestCase {
         let sealed = try await sc.seal(jpeg: jpeg, faceRegions: Data("[]".utf8), clickID: clickID, crypto: coreA)
 
         // Account B is a member of the SAME click id but holds a DIFFERENT group key (a stand-in for a
-        // removed/rotated-out member, or a wrong key domain). Opening must throw `cannotDecrypt`.
+        // removed/rotated-out member, or a wrong key domain). B DOES hold a key (its own newest), so the
+        // fallback selects it and the wrap fails to open under it → `authenticationFailed` (#531), the
+        // distinct "held a key but the bytes won't open" case (vs `keyUnavailable` for no key at all).
         let bID = UUID()
         let apiB = StatefulKeyDistributionApi(currentAccountID: bID)
         let (coreB, pubB, serviceB, idB, vaultB) = try makeCore(accountID: bID, api: apiB)
@@ -112,7 +114,7 @@ final class StreamCryptoTests: XCTestCase {
                 groupKeyVersionID: sealed.groupKeyVersionID,
                 crypto: coreB)
             XCTFail("expected a fail-closed throw — a wrong group key must never decrypt")
-        } catch let StreamCrypto.StreamCryptoError.cannotDecrypt(c, _) {
+        } catch let StreamCrypto.StreamCryptoError.authenticationFailed(c, _) {
             XCTAssertEqual(c, clickID)
         }
         _ = v1

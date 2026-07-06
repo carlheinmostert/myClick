@@ -57,6 +57,7 @@ struct SettingsView: View {
     /// cover, so it is reachable on-device without relaunching with `-RingNav`. DEBUG-only (RingNavShell is
     /// `#if DEBUG`). See `RingNavShell.swift`.
     @State private var showRingNav = false
+    @State private var ringNavStreamRoute: StreamDeepLink?
     /// The TRUE GLASS WIDTH for the in-app Ring-nav cover, measured at the cover's ROOT (a fullScreenCover
     /// presents at the window level, so this reader, with `.ignoresSafeArea()` applied before the read, captures
     /// the device-true glass) and injected into `RingNavShell` so its panels + offset full-bleed the camera.
@@ -79,6 +80,8 @@ struct SettingsView: View {
     @State private var breakdownLines: [(name: String, mb: Double)] = []
     /// false = showing the at-peak breakdown (matches the peak number); true = showing a live walk of now.
     @State private var breakdownIsLive = false
+    @State private var nseWarmResult: String?
+    @State private var showNseWarmAlert = false
     #endif
     #endif
 
@@ -109,6 +112,7 @@ struct SettingsView: View {
                 }
             } footer: {
                 Text("Sign in with an email magic link to connect this device to your account. The camera and your local people work without signing in. Your name is end-to-end encrypted — we store it sealed, and only you and the people in your Clicks can read it.")
+                    .onFrostedBackdrop(.body)
             }
             .task { await session.refresh() }
             .cardSurface()
@@ -123,8 +127,10 @@ struct SettingsView: View {
                 Toggle("Read prompts aloud", isOn: $settings.spokenPosePrompts)
             } header: {
                 Text("Enrolment")
+                    .onFrostedBackdrop(.header)
             } footer: {
                 Text("During guided enrolment, a voice reads each instruction aloud — \u{201C}turn your head to the left\u{201D}, \u{201C}find them again\u{201D}, the get-ready count — so you can follow it without watching the screen. Handy when you're enrolling yourself on the front camera. It's on-device, nothing is recorded, and it stays quiet while VoiceOver is running.")
+                    .onFrostedBackdrop(.body)
             }
             .cardSurface()
 
@@ -182,6 +188,7 @@ struct SettingsView: View {
                         RingNavShell(model: viewfinder,
                                      queue: viewfinder.reviewQueue,
                                      settings: settings,
+                                     pendingStreamRoute: $ringNavStreamRoute,
                                      onClose: { showRingNav = false },
                                      // The TRUE-glass width measured at the cover root below, so the camera
                                      // full-bleeds and the neighbour panels stay off-screen.
@@ -218,6 +225,27 @@ struct SettingsView: View {
                 }
                 .font(.footnote)
                 devCaption("Peak memory is the highest process footprint seen this session — the metric the system uses to decide a memory kill — and it survives a kill, so the value is still there after a crash. Reset clears it to the current footprint.")
+
+                // NSE key-cache warm (live notifications) — manual trigger for device verify when push
+                // enrichment shows `exists=false` in NSE logs. Syncs hub wraps, unwraps held group keys,
+                // writes notif-key-cache.json + warm.ok probe into the App Group.
+                Button("Warm NSE cache now") {
+                    Task {
+                        nseWarmResult = await NotifKeyCacheRefresher.warmNowForSettings()
+                        showNseWarmAlert = true
+                    }
+                }
+                .alert("NSE cache warm", isPresented: $showNseWarmAlert) {
+                    Button("OK") {}
+                } message: {
+                    Text(nseWarmResult ?? "No result")
+                }
+                if let nseWarmResult {
+                    Text(nseWarmResult)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                devCaption("Fetches held group keys for every streaming Click and writes the wrapped-key cache the Notification Service Extension reads. Check Settings after tapping — entries should be >0 and warm.ok=true.")
 
                 // VM-category breakdown (wave-membreakdown — the leak-locator). Splits the resident footprint
                 // by the kernel's VM user-tag (the same breakdown Instruments' VM Tracker shows) so the leak's
@@ -304,13 +332,20 @@ struct SettingsView: View {
                 Toggle("Shutter latency", isOn: $settings.showShutterLatency)
                 devCaption("Appends the capture time to the build readout.")
 
-                // Stream grid rebuild (dev-only). Swaps the Stream's render across the WHOLE zoom range from the
-                // legacy eager LazyVStack of big-photo rows to the new UICollectionView-backed recycling grid
-                // (kills the heat/hang). DEFAULT ON — the new grid is now the Stream. Toggle OFF to fall back to
-                // the legacy eager grid (kept as a one-flip safety net). A pure on-device render choice; takes
-                // effect on the next Stream open.
-                Toggle("Stream grid (UICollectionView)", isOn: $settings.streamUseCollectionViewGrid)
-                devCaption("Renders the whole Stream with a UICollectionView-backed recycling grid (continuous zoom, gap clustering, matrix backdrop, re-hosted spine). Default ON — this is the Stream now; toggle off only to fall back to the legacy eager grid. Takes effect when you next open the Stream.")
+                // Stream zoom-feel gain (#606). The ONE dial on the log-linear pinch ramp: rungs advanced per
+                // finger-distance doubling. Applies LIVE (the next pinch reads it — no Stream re-open).
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Stream zoom gain: \(settings.streamZoomGain, format: .number.precision(.fractionLength(1)))")
+                    Slider(value: $settings.streamZoomGain, in: 1.5...5.0, step: 0.1)
+                    Button("Reset to default (2.0)") {
+                        settings.streamZoomGain = AppSettings.defaultStreamZoomGain
+                    }
+                    .font(.footnote)
+                }
+                devCaption("How fast the Stream pinch zooms: higher = snappier (less finger travel per column change), lower = calmer (wider, easier-to-hold column stops). Applies to the very next pinch.")
+
+                Toggle("Stream beans diagnostic HUD", isOn: $settings.showStreamBeansDiagnostic)
+                devCaption("On-screen badge on the Stream tab: streamBeansHidden, peek, Focus, spine state, grid path, ViewModel id. Logs every flip to Console (subsystem camera.myclick, category stream-beans). For E2/E7/E10 third-failure debug — if badge shows hidden=1 but beans still visible, the render path is wrong, not the state machine.")
 
                 // Pause live detection during a burst (wave-suspend-detect — the rapid-fire MEMORY lever).
                 // ON (the default) skips the LIVE PREVIEW overlay detection while a capture burst is being
@@ -415,11 +450,13 @@ struct SettingsView: View {
                 }   // end if devToolsRevealed
             } header: {
                 Text("Developer")
+                    .onFrostedBackdrop(.header)
             } footer: {
                 // The per-control explanations now live as inline captions under each control
                 // (above), so this section has no monolithic footer. "Internal builds only" is the
                 // one section-level note worth keeping.
                 Text("Internal builds only. Triple-tap the Build row to reveal the tools.")
+                    .onFrostedBackdrop(.body)
             }
             // Re-collapse the tools every time Settings is reopened: the section reads as just a
             // build stamp until a deliberate triple-tap reveals the rest again.

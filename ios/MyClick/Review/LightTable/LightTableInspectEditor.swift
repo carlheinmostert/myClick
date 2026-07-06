@@ -83,12 +83,8 @@ struct LightTableInspectEditor: View {
     /// nil so non-host callers (previews, repro harnesses, tests) are unchanged; when present the loupe writes
     /// `zoom` into it on every change.
     var loupeZoomBinding: Binding<CGFloat>? = nil
-    /// THE ZOOM-TO-FIT COMMAND (this wave, part 3). The host bumps this monotonic tick to ask the loupe to
-    /// animate the photo back to fit WITHOUT exiting — the `.loupeZoomed` drill-out route, driven from the bar's
-    /// out-handle now that the in-loupe zoom-out reset button is gone. The loupe observes it via `.onChange` and
-    /// runs its existing `animateToFit()`. A tick (not a bool) so a repeat press re-fires even if unchanged.
-    /// Defaulted 0 for non-host callers (previews / rigs), which never drive it.
-    var zoomToFitTrigger: Int = 0
+    // K33 — the host's `zoomToFitTrigger` zoom-to-fit command was retired with the bar's zoom-out control:
+    // double-tap now TOGGLES fit <-> zoom (K32) and pinch handles finer zoom, so no external command remains.
     /// AH16 — a manual mask id to SELECT when the loupe first seeds (set by a strip Blur placement), so its
     /// dashed outline + move/resize/delete handles show immediately. nil for a plain double-tap open.
     var initialSelection: UUID? = nil
@@ -129,9 +125,11 @@ struct LightTableInspectEditor: View {
     /// Photo fit (1x). Pinch below it inside the aperture does nothing to the photo; the dismiss is driven
     /// by the FRAME scale instead (a pinch-in at fit shrinks the whole frame — see the gesture handler).
     private let fitZoom: CGFloat = 1
-    /// THE DISCRETE LEVEL THE LOUPE DEFAULTS TO ON OPEN (#17) — the MIDDLE rung, so a fresh inspect lands one
-    /// step in (not at fit). The three rungs (fit · medium · max) are `LoupeZoomLevel`; this is the entry rung.
-    private let defaultOpenLevel: LoupeZoomLevel = .medium
+    /// K32 — THE LEVEL THE LOUPE OPENS AT. Now `.fit` (100% full-screen), NOT the medium rung: opening a photo
+    /// from the film strip IS the strip->100% double-tap (K32), so it must land at fit and let PINCH take it
+    /// beyond 100%. The old `.medium` default made a fresh inspect open already zoomed in, with no way back to the
+    /// strip from there — the exact wrong behaviour the device log caught (opens at zoom≈2.8).
+    private let defaultOpenLevel: LoupeZoomLevel = .fit
 
     /// The full-screen frame at rest is `frameScale == 1`. The interactive dismiss (and the entry/exit
     /// grow) drives `frameScale` between this floor and 1. The floor is the smallest the live dismiss lets
@@ -241,6 +239,16 @@ struct LightTableInspectEditor: View {
     /// `.null` until the selected face renders its handle row.
     @State private var moveHandleRect: CGRect = .null
     @State private var resizeHandleRect: CGRect = .null
+    /// K31 — the selected face's DELETE button frame (loupe space), reported like the move/resize handles. The
+    /// touch probe routes a tap inside it (grown to a comfortable target) to `deleteSelected()` — so deleting no
+    /// longer depends on the trash's descendant `.onTapGesture` surviving gesture arbitration, and a near-miss
+    /// can never fall through to "place a new mask".
+    @State private var deleteHandleRect: CGRect = .null
+
+    // K16 FOURTH FIX — the single/double tap are now UIKit `UITapGestureRecognizer`s (`LoupeTapCatcher`) with
+    // deterministic delivery + a real require-to-fail relationship, so the SwiftUI touch-probe state (down time,
+    // travel, second-tap detection, grace-window work item) is GONE. UIKit owns tap qualification and the
+    // single/double disambiguation; the only SwiftUI touch state left is the AH28 grab-buzz flags below.
 
     #if DEBUG
     // MARK: device-truth diagnostic state (issue #153 items 22 / 12 / 25 — launch-arg gated, DEBUG only)
@@ -277,7 +285,7 @@ struct LightTableInspectEditor: View {
     @State private var handleHaptics: CutHapticsDriving = CutHapticsEngine()
     @State private var handleDragAnchorRect: CGRect = .zero
     /// AH28 — has the touch-down grab buzz already fired for the CURRENT finger-down? The scoped touch-down
-    /// detector (`handleGrabBuzzGesture`) sets this so the buzz fires exactly once per touch; cleared on lift.
+    /// detector (`loupeTouchProbe`) sets this so the buzz fires exactly once per touch; cleared on lift.
     @State private var handleGrabBuzzed = false
     /// AH28 — did the touch-DOWN detector (not the 6pt drag) deliver the grab haptic this gesture? When true,
     /// `beginHandleDrag` skips its own grab tap/buzz so the two don't double up; reset when the grab ends.
@@ -425,13 +433,6 @@ struct LightTableInspectEditor: View {
         // Mirror the live photo zoom UP to the host so its floating-tool-pill surface flips between
         // `.loupeAtFit` and `.loupeZoomed`. A no-op for non-host callers (binding nil).
         .onChange(of: zoom) { _, new in loupeZoomBinding?.wrappedValue = new }
-        // THE BAR'S ZOOM-TO-FIT COMMAND (part 3). The host bumps `zoomToFitTrigger` from the drill-OUT handle on
-        // the `.loupeZoomed` surface; run the SAME `animateToFit()` the retired in-loupe reset button ran (the
-        // photo eases back to fit, the loupe stays open). Only acts when actually zoomed, so a stray tick at fit
-        // is a harmless no-op.
-        .onChange(of: zoomToFitTrigger) { _, _ in
-            if zoom > fitZoom + 0.001 { animateToFit() }
-        }
         // Loupe-slide paging swaps `frame` (a new id). Re-seed the working copy + decrypt the new original
         // for the frame now centred. The previous frame's pending edit was persisted in `commitSlide`
         // BEFORE the index advanced, so this only ever seeds a clean new frame.
@@ -528,6 +529,7 @@ struct LightTableInspectEditor: View {
         .onPreferenceChange(HandleFramePreference.self) { frames in
             moveHandleRect = frames[.move] ?? .null
             resizeHandleRect = frames[.resize] ?? .null
+            deleteHandleRect = frames[.delete] ?? .null
         }
         #if DEBUG
         // DEVICE-TRUTH DUMP (issue #153 items 22 / 12 / 25). Capture this nested GeometryReader's OWN safe-area
@@ -558,12 +560,28 @@ struct LightTableInspectEditor: View {
         // The gestures map screen-space touches into the aperture against the TRUE glass (item 22), so the
         // pinch/tap anchor lands where the finger actually is.
         .highPriorityGesture(dragAndPinchGesture(screen: screen, region: region))
-        .highPriorityGesture(doubleTapGesture(screen: screen, region: region))
-        // AH28 — the touch-DOWN grab buzz, SIMULTANEOUS (never high-priority) so it observes touch-downs WITHOUT
-        // consuming them. The reverted version put a `minimumDistance: 0` drag into the HIGH-PRIORITY set, where it
-        // claimed every touch-down and starved all loupe taps (markers, chrome, place/select). A simultaneous
-        // gesture cannot do that — it runs ALONGSIDE the descendant taps, so they still fire — and the buzz is
-        // gated by HIT-TEST (`handleHit`) to the selected mask's handles, inert everywhere else.
+        // K16, FOURTH FIX — BOTH the single tap AND the double tap are now UIKit `UITapGestureRecognizer`s on a
+        // transparent sibling overlay (`LoupeTapCatcher`), NOT SwiftUI gestures. The device `loupe-tap-diag.txt`
+        // proved the third fix's fatal flaw: a `.simultaneousGesture(DragGesture(minimumDistance:0))` has its
+        // `.onEnded` DROPPED whenever SwiftUI's high-priority drag/magnify claims the touch (isolated taps logged
+        // a `down` with NO `up`), so the tap routing never ran. UIKit's tap recognizers have their own touch
+        // delivery independent of SwiftUI's arbitration graph — they fire deterministically on a stationary
+        // press-and-lift and cannot be starved. The overlay's delegate makes them coexist with SwiftUI's
+        // pan/pinch (simultaneous) and the single waits for the double to fail (require-to-fail). The SwiftUI
+        // double-tap gesture is REMOVED (the catcher owns it now). See `LoupeTapCatcher`.
+        .overlay {
+            LoupeTapCatcher(
+                onTap: { local in handleCatcherTap(local, screen: screen, region: region) },
+                onDoubleTap: { local in handleCatcherDoubleTap(local, screen: screen, region: region) }
+            )
+            // Fill the SAME true-glass container so a tap's overlay-local point IS loupe-space (item 22): the
+            // catcher lays out against `screen`, centred in the phantom geo exactly like `trueGlass`.
+            .frame(width: screen.width, height: screen.height)
+            .allowsHitTesting(true)
+        }
+        // AH28's touch-DOWN grab buzz still rides a SwiftUI simultaneous min-0 drag — it only needs the touch-DOWN
+        // (`onChanged`), which the diag confirms IS reliably delivered; the unreliable part was the `.onEnded`
+        // routing, which the UIKit catcher now owns. So the buzz keeps its cheap simultaneous channel.
         .simultaneousGesture(handleGrabBuzzGesture())
         // EXPLICIT CENTRING ON THE GEO CENTRE (item 22 robustness). When the nested reader inflates the width
         // (device: `geo.size ~= 583.5` vs the real `screen ~= 402`), a bare `.frame(screen.width)` would leave
@@ -645,6 +663,7 @@ struct LightTableInspectEditor: View {
         // disagree about the photo's dimensions.
         let shown = displayedImage
         NegativeTrimFrame(frameNumber: frameNumber, positionLabel: positionLabel,
+                          trimHidden: true,
                           chipAlignment: .topTrailing, chipTopInset: loupeChipTopInset) {
             // The picture aperture — the image well between the rebates and inside the gutter. The photo
             // zooms/pans WITHIN this, clipped to it: the frame stays put, only the picture moves.
@@ -677,6 +696,12 @@ struct LightTableInspectEditor: View {
                         // so the dump can compare what the picture really occupies against what `aspectFitRect`
                         // predicts — the horizontal-overflow lie made concrete. No-op in normal builds.
                         .modifier(LoupePhotoFrameReporter())
+                    // K17 — WHILE MOVING / RESIZING a manual blur, reveal the face UNDER it so the element can be
+                    // placed accurately: the unobscured original, clipped to the live dashed ellipse, drawn over
+                    // the baked-in blur render for exactly the duration of the handle drag. It clears the instant
+                    // the drag ends (`activeHandle` back to nil), and `applyHandleDrag(.end)` re-obscures against
+                    // the released rect — so the blur reappears on release with no per-tick re-render cost.
+                    revealLayer(fit: fit)
                     // The SwiftUI marker layer, in the photo's display space. Interactive only once the
                     // original is in hand (fail-loud on decrypt — no fake editor).
                     markerLayer(fit: fit)
@@ -704,12 +729,17 @@ struct LightTableInspectEditor: View {
                 // picture zooms INSIDE the static frame's window, exactly as a real loupe over a negative.
                 .frame(width: ap.size.width, height: ap.size.height)
                 .clipped()
-                // Tap routing for face-fix lives on the aperture content, NOT the whole frame, so a tap in
-                // the film rebate never adds a face. It is a descendant gesture and only fires when the
-                // zoom/pan/double-tap above it don't claim the touch (a stationary tap). The tap location is
-                // in aperture space; `handlePhotoTap` un-projects the live zoom/pan to reach image pixels.
+                // K16 — the face-fix single tap is NO LONGER a descendant `.onTapGesture` here. A descendant tap
+                // sits UNDER the container's `.highPriorityGesture(dragAndPinchGesture)`, whose pan/slide
+                // `DragGesture(minimumDistance: 6)` claims any touch that drifts >= 6pt — routine on a real finger
+                // tap, and at the loupe's DEFAULT `.medium` zoom that drift is a live pan — so the descendant tap
+                // was starved and never fired: neither PLACING a mask (so its toolbar never appeared) nor SELECTING
+                // an existing one (the "select fails at level-1" bug; the prior hit-slop couldn't help a tap that
+                // never arrived). THIRD FIX: the tap is no longer any TapGesture at all — it is derived from raw
+                // touch data on the container's SIMULTANEOUS `loupeTouchProbe` (which no gesture can starve) and
+                // routed through `routeSingleTap`. The `.contentShape` stays so the aperture is the hit region
+                // (a rebate tap adds no face).
                 .contentShape(Rectangle())
-                .onTapGesture { location in handlePhotoTap(location, fit: fit, aperture: ap.size) }
             }
         }
         // The frame fills the REGION: full region width, and a region height that puts the perforation rows
@@ -724,6 +754,7 @@ struct LightTableInspectEditor: View {
     @ViewBuilder
     private func staticFrame(_ f: LightTableFrame, in size: CGSize) -> some View {
         NegativeTrimFrame(frameNumber: frameNumberFor(f), positionLabel: positionLabelFor(f),
+                          trimHidden: true,
                           chipAlignment: .topTrailing, chipTopInset: loupeChipTopInset) {
             GeometryReader { ap in
                 Image(decorative: f.displayRender, scale: 1, orientation: .up)
@@ -752,6 +783,31 @@ struct LightTableInspectEditor: View {
     /// ellipses draw a dashed white oval and, when selected, a move/resize/delete handle row. Counter-scaled
     /// by the live zoom so the strokes + handles hold a constant on-screen size. The whole layer rides
     /// INSIDE the aperture content, so the photo's `scaleEffect`/`offset` carry the markers with the picture.
+    /// K17 — the temporary FACE-REVEAL while a manual blur is being moved/resized. Draws the UNOBSCURED original
+    /// (the same pixels, at the same `fit` rect as the displayed image) clipped to the SELECTED manual mask's LIVE
+    /// ellipse, so the face shows through the element you are positioning. Present ONLY while `activeHandle != nil`
+    /// on a selected manual mask with the original decrypted; empty the rest of the time (zero cost at rest). The
+    /// ellipse tracks `editFaces[i].rect` every tick (a pure view transform), so the reveal follows the finger, and
+    /// on release the drag re-obscures and this clears — the blur snaps back over the freshly-placed element.
+    @ViewBuilder
+    private func revealLayer(fit: CGRect) -> some View {
+        if activeHandle != nil, let sel = selectedFace, sel.source == .manual, let original {
+            let r = displayRect(sel.rect, imageSize: displayedImageSize, fit: fit)
+            Image(decorative: original, scale: 1, orientation: .up)
+                .resizable()
+                .scaledToFit()
+                .frame(width: fit.width, height: fit.height)
+                // Clip the revealed original to the live ellipse (fit-local coords), positioned at its centre.
+                .mask {
+                    Ellipse()
+                        .frame(width: r.width, height: r.height)
+                        .position(x: r.midX, y: r.midY)
+                        .frame(width: fit.width, height: fit.height)
+                }
+                .allowsHitTesting(false)
+        }
+    }
+
     @ViewBuilder
     private func markerLayer(fit: CGRect) -> some View {
         let imageSize = displayedImageSize
@@ -797,7 +853,10 @@ struct LightTableInspectEditor: View {
                 MarkerHandles(rect: r,
                               zoom: zoom,
                               space: Self.loupeSpace,
-                              onDelete: { deleteSelected() })
+                              fitBounds: CGRect(origin: .zero, size: fit.size))
+                #if DEBUG || MYCLICK_DEVELOPER
+                    .background(handlesRenderProbe(sel: sel, rect: r))
+                #endif
             }
         }
         // The layer's frame IS the aspect-fit photo rect. `aspectFitRect` centres the photo inside the
@@ -808,6 +867,19 @@ struct LightTableInspectEditor: View {
     }
 
     private var selectedFace: ReviewFace? { editFaces.first { $0.id == selectedFaceId } }
+
+    #if DEBUG || MYCLICK_DEVELOPER
+    /// BUG A diagnostic — logs, on the render pass, that the SELECTED manual mask's handle row is actually being
+    /// built (the `if !decryptFailed, sel.source == .manual` gate passed) and WHERE it landed. If the device log
+    /// shows a `select`/`place` outcome but NO matching `handles-render` line, the render gate is the culprit; if
+    /// it DOES log but the row is off-screen, its rect tells us. A transparent background probe, DEBUG-only.
+    @ViewBuilder
+    private func handlesRenderProbe(sel: ReviewFace, rect: CGRect) -> some View {
+        Color.clear.onAppear {
+            LoupeTapDiag.log("handles-render id=\(LoupeTapDiag.id(sel.id)) rect=\(LoupeTapDiag.r(rect)) zoom=\(LoupeTapDiag.f(zoom)) showMarkers=\(session.showMarkers)")
+        }
+    }
+    #endif
 
     /// The detected face the "Who is this?" menu is open over (AH21), and the name it is CURRENTLY identified as
     /// (a recognised match), or nil if it isn't identified yet. Drives the menu's "(identified)" mark + message.
@@ -875,39 +947,24 @@ struct LightTableInspectEditor: View {
             .onChanged { value in
                 if reduceMotion { return }   // RM: zoom is a discrete double-tap action, not a live pinch
                 let raw = committedZoom * value.magnification
-                if raw >= fitZoom {
-                    // ABOVE FIT — zoom the PHOTO inside the static aperture, anchored at the pinch point. The
-                    // anchor is in the CONTAINER's (full-screen) unit space; map it into the APERTURE's unit
-                    // space through the region origin so the zoom grows around the real pinch point.
-                    frameScale = frameFitScale
-                    pinchAnchor = apertureAnchor(fromScreen: value.startAnchor, screen: screen, region: region, aperture: aperture)
-                    zoom = InspectClamp.clampedZoom(raw, fitZoom: fitZoom, maxZoom: maxPhotoZoom)
-                    clampPan(aperture: aperture)
-                } else {
-                    // BELOW FIT — the whole FRAME dismisses. Map the residual pinch (raw < 1) onto the frame
-                    // scale, floored so the frame doesn't vanish under the finger. The photo stays at fit and
-                    // the dismiss shrinks toward centre (where the small in-strip plate lives).
-                    zoom = fitZoom
-                    pinchAnchor = .center
-                    frameScale = InspectClamp.dismissFrameScale(raw, floor: frameDismissFloor, fitScale: frameFitScale)
-                }
+                // K32 — PINCH ZOOM WITH A FLOOR AT FIT/100%. Pinch IN zooms the PHOTO past 100% (anchored at the
+                // pinch point); pinch OUT eases back toward 100% and BOTTOMS OUT there — it never goes below fit
+                // and never drives a frame-dismiss (the earlier pinch-below-fit "shrink the whole frame to exit"
+                // is retired: the way back to the strip is DOUBLE-TAP at fit, K32). `clampedZoom` already floors
+                // at `fitZoom`, so a hard pinch-out simply rests at 100%. The FRAME stays full-screen throughout.
+                frameScale = frameFitScale
+                pinchAnchor = apertureAnchor(fromScreen: value.startAnchor, screen: screen, region: region, aperture: aperture)
+                zoom = InspectClamp.clampedZoom(raw, fitZoom: fitZoom, maxZoom: maxPhotoZoom)
+                clampPan(aperture: aperture)
             }
             .onEnded { value in
                 if reduceMotion { return }
                 let raw = committedZoom * value.magnification
-                if raw >= fitZoom {
-                    // SNAP TO THE NEAREST DISCRETE LEVEL (#17). The pinch tracked continuously above for feel;
-                    // on release it settles onto the closest of the three rungs (fit · medium · max) — there is
-                    // no continuous resting scale any more. The anchor is the live pinch centroid so the settle
-                    // grows around the same point the pinch did.
-                    let level = LoupeZoomLevel.nearest(to: raw, fitZoom: fitZoom, maxZoom: maxPhotoZoom)
-                    frameScale = frameFitScale
-                    snapToLevel(level, anchor: pinchAnchor, aperture: aperture)
-                } else if InspectClamp.dismissShouldExit(raw, releaseThreshold: frameDismissReleaseThreshold) {
-                    exitFromDismiss()           // pulled most of the way closed -> exit to the table
-                } else {
-                    springToFullFrame()         // released short of the dismiss threshold -> back to full
-                }
+                // Settle onto the nearest discrete rung (fit · medium · max) for feel, anchored on the live pinch
+                // centroid. `nearest` clamps to fit at the low end, so a pinch-out settles at 100% — the floor.
+                let level = LoupeZoomLevel.nearest(to: raw, fitZoom: fitZoom, maxZoom: maxPhotoZoom)
+                frameScale = frameFitScale
+                snapToLevel(level, anchor: pinchAnchor, aperture: aperture)
             }
 
         // AH28's zero-distance TOUCH-DOWN GRAB was REMOVED (it caused a critical regression). As a
@@ -1033,26 +1090,88 @@ struct LightTableInspectEditor: View {
     private func handleGrabBuzzGesture() -> some Gesture {
         DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.loupeSpace))
             .onChanged { value in
-                guard !handleGrabBuzzed else { return }   // once per finger-down
+                // AH28 — the touch-DOWN grab buzz: once per finger-down, only when the touch landed on the
+                // selected manual mask's move/resize handle; inert everywhere else. This channel needs ONLY the
+                // touch-DOWN (`onChanged`), which the device diag confirms is reliably delivered even when the
+                // high-priority drag/magnify later claims the sequence — the unreliable part was the `.onEnded`
+                // tap routing, which the UIKit `LoupeTapCatcher` now owns. The warm player (AH22) means `start`
+                // ramps with no spin-up.
+                guard !handleGrabBuzzed else { return }
                 handleGrabBuzzed = true
-                guard editable, let sel = selectedFace, sel.source == .manual,
-                      handleHit(at: value.startLocation) != nil else { return }
-                // The crisp grab confirm + the continuous buzz, on touch-DOWN. The warm player (kept primed while
-                // a manual mask is selected — AH22) means `start` ramps with no spin-up.
-                Haptics.tap()
-                handleHaptics.start(intensity: 0.85, sharpness: 0.5)
-                handleGrabHapticFired = true
+                if editable, let sel = selectedFace, sel.source == .manual,
+                   handleHit(at: value.startLocation) != nil {
+                    Haptics.tap()
+                    handleHaptics.start(intensity: 0.85, sharpness: 0.5)
+                    handleGrabHapticFired = true
+                }
             }
             .onEnded { _ in
+                // Buzz cleanup: if the 6pt container drag took over (a real move/resize), its `endHandleDrag`
+                // silences the buzz; a lift with NO drag silences it here. If SwiftUI drops THIS `onEnded` under
+                // arbitration (the failure mode we escaped for tap routing), the buzz is still silenced by the
+                // selection-change teardown (`refreshHandleHapticWarmth`) or the next touch-down's re-arm, so a
+                // dropped end never leaves the buzz hanging.
                 handleGrabBuzzed = false
-                // If the 6pt container drag took over (a real move/resize), its `endHandleDrag` silences the buzz.
-                // If the finger lifted with NO drag (a bare tap on a move/resize glyph), silence it here so the
-                // continuous buzz never outlives the touch.
                 if activeHandle == nil {
                     handleHaptics.update(intensity: 0, sharpness: 0)
                     handleGrabHapticFired = false
                 }
             }
+    }
+
+    // MARK: K16 — the UIKit tap-catcher handlers (deterministic single/double tap)
+
+    /// K16 FOURTH FIX — a UIKit `UITapGestureRecognizer` recognised a SINGLE tap (the double already failed).
+    /// `local` is in the catcher overlay's own space, which fills the true-glass container, so it is loupe-space
+    /// points — exactly what the SwiftUI side used. Handle K31 CONTROL taps first (delete / move-resize handles),
+    /// then route the tap through `handlePhotoTap` (place / select / identity). Fully logged.
+    private func handleCatcherTap(_ local: CGPoint, screen: CGSize, region: CGRect) {
+        LoupeTapDiag.log("single-tap loc=\(LoupeTapDiag.p(local)) zoom=\(LoupeTapDiag.f(zoom)) level=\(String(describing: zoomLevel))")
+        // BUG B (K16 unification) — CONTROL TAPS FIRST, and they NEVER fall through to place/select. The catcher
+        // is the SOLE tap authority: a tap on the DELETE button (reported rect grown to a >=44pt target plus the
+        // handle slop) deletes; a tap on the move/resize handles is a deliberate no-op (they are drag
+        // affordances). The SwiftUI delete `.onTapGesture` was REMOVED (handles are `.allowsHitTesting(false)`),
+        // so this is the ONLY delete path — no more "delete + a stray new mask" double-fire.
+        if !decryptFailed, selectedFace?.source == .manual {
+            if controlHit(local, in: deleteHandleRect) {
+                LoupeTapDiag.log("delete-button tap loc=\(LoupeTapDiag.p(local)) rect=\(LoupeTapDiag.r(deleteHandleRect))")
+                deleteSelected()
+                return
+            }
+            if let kind = handleHit(at: local) {
+                LoupeTapDiag.log("handle tap (no-op) kind=\(String(describing: kind)) loc=\(LoupeTapDiag.p(local))")
+                return
+            }
+        }
+        routeSingleTap(at: local, region: region)
+    }
+
+    /// K16/K32 FOURTH FIX — a UIKit `UITapGestureRecognizer` recognised a DOUBLE tap. Runs the K32 strip<->100%
+    /// toggle: zoomed past fit (via pinch) => back to FIT/100%; at fit/100% => DISMISS to the film strip (the same
+    /// exit the bar out-handle does). `local` is loupe-space; anchor the zoom-in-to-fit-from-zoom on it.
+    private func handleCatcherDoubleTap(_ local: CGPoint, screen: CGSize, region: CGRect) {
+        let aperture = apertureSize(in: region.size)
+        if zoom > fitZoom + 0.001 {
+            // Zoomed beyond 100% (via pinch): a double-tap returns to fit/100% first (stay in the loupe).
+            LoupeTapDiag.log("double-tap loc=\(LoupeTapDiag.p(local)) zoom=\(LoupeTapDiag.f(zoom)) -> fit")
+            let anchor = apertureAnchor(fromScreen: unitPoint(of: local, in: screen),
+                                        screen: screen, region: region, aperture: aperture)
+            snapToLevel(.fit, anchor: anchor, aperture: aperture)
+        } else {
+            // At fit/100%: the double-tap DISMISSES back to the film strip — strip<->100% is the double-tap axis.
+            LoupeTapDiag.log("double-tap loc=\(LoupeTapDiag.p(local)) zoom=\(LoupeTapDiag.f(zoom)) -> strip (dismiss)")
+            close()
+        }
+    }
+
+    /// K31 — does a tap land on a marker CONTROL? The control's reported rect is grown to at least a 44pt
+    /// square (Apple's minimum comfortable target — the glyphs render at ~32pt) and then cushioned by the same
+    /// `handleHitSlop` the drag routing uses. A `.null`/unrendered rect never matches.
+    private func controlHit(_ point: CGPoint, in rect: CGRect) -> Bool {
+        guard !rect.isNull, rect.width > 0, rect.height > 0 else { return false }
+        let growW = max(0, (44 - rect.width) / 2)
+        let growH = max(0, (44 - rect.height) / 2)
+        return rect.insetBy(dx: -(growW + handleHitSlop), dy: -(growH + handleHitSlop)).contains(point)
     }
 
     // MARK: the vertical cut/keep decision swipe (item I — consistent with the strip)
@@ -1180,7 +1299,7 @@ struct LightTableInspectEditor: View {
         // same Core Haptics seam the shred feed uses), so a move/resize feels alive in the hand. Both no-op on a
         // device without haptics (the engine is fail-silent), so nothing has to special-case the simulator.
         //
-        // AH28 — the touch-DOWN detector (`handleGrabBuzzGesture`) usually delivers the grab haptic first, on the
+        // AH28 — the touch-DOWN detector (`loupeTouchProbe`) usually delivers the grab haptic first, on the
         // finger-down, ahead of this 6pt drag. If it already fired, DON'T double up the tap/buzz here — only run
         // the drag mechanics above. This path still owns the grab haptic when the detector didn't fire it (e.g.
         // a drag that began off the handle and slid onto it).
@@ -1258,6 +1377,16 @@ struct LightTableInspectEditor: View {
     /// `resizeSelected` floor so the persisted minimum is unchanged.
     private let manualMinSide: CGFloat = 24
 
+    /// K16 — the on-screen tap tolerance (points) used to grow each region before the tap hit-test, so selecting a
+    /// small mask at fit (level-1 zoom) doesn't require pixel-perfect aim. Mapped into image pixels per tap through
+    /// the live display scale in `handlePhotoTap`.
+    private let tapHitTolerance: CGFloat = 22
+    /// K31 — the on-screen PLACEMENT clearance (points): a tap this close to an existing marker acts on that
+    /// marker instead of placing a new one. Wider than the select tolerance (a full comfortable finger-target
+    /// radius), so the band between them is "meant that one, missed" — the exact zone that used to spawn
+    /// accidental duplicate masks. Mapped into image pixels per tap like `tapHitTolerance`.
+    private let placementClearTolerance: CGFloat = 44
+
     /// The aspect-fit rect of the displayed photo inside the picture aperture at fit — the SAME basis the marker
     /// layer and pan clamp use. Recomputed here (not threaded from the nested aperture GeometryReader) so the
     /// container drag can map a screen-space handle translation into image pixels without reaching into the view
@@ -1269,29 +1398,22 @@ struct LightTableInspectEditor: View {
         return aspectFitRect(imageSize: displayedImageSize, in: ap)
     }
 
-    /// DOUBLE-TAP — the discrete-level CYCLE (#17). The loupe now zooms in three rungs (fit · medium · max), so a
-    /// double-tap steps ONE rung deeper and WRAPS from the deepest back to fit: medium -> max -> fit -> medium…
-    /// (the loupe opens at medium). It is a SNAP to a discrete level, never a continuous jump — the same three
-    /// rungs the pinch settles onto. The step is anchored on the TAP POINT so zooming in grows around where you
-    /// double-tapped; the wrap-to-fit clears the pan and re-centres.
-    ///
-    /// This SUPERSEDES the old two-state "double-tap zoomed -> fit / double-tap at fit -> exit". The way OUT of
-    /// the loupe is now the surface tab / the bar's drill-out handle (back-to-camera is the tab, not a zoom-out),
-    /// so double-tap is free to be a pure zoom cycle. Reduce Motion needs no special case: the cycle is already
-    /// discrete and `snapToLevel` lands instantly under RM (the loupe's zoom-in path is preserved through it).
-    ///
-    /// `SpatialTapGesture` (not plain `TapGesture`) reports the tap point so the zoom-in step anchors on it; the
-    /// point is in the full-screen container's space, mapped into the aperture's anchor space exactly as the
-    /// pinch anchor is. A separate high-priority gesture so it always resolves regardless of pinch/slide state.
-    private func doubleTapGesture(screen: CGSize, region: CGRect) -> some Gesture {
+
+    /// K16, FOURTH FIX — route a UIKit-recognised single tap (`handleCatcherTap`) into the face-fix pipeline. The
+    /// location is in the catcher overlay's space == the loupe container's named space; `handlePhotoTap` expects
+    /// APERTURE-LOCAL, so subtract the aperture's screen origin (the aperture equals the region here —
+    /// rebate/gutter 0 — but the origin math is honoured exactly). `fit` is the same aspect-fit basis the marker
+    /// layer and the handle drag read (`handleFit`), so the tap un-projection, the drawn markers, and the
+    /// persisted rects all speak ONE coordinate system. A degenerate region (no fit) drops the tap — logged.
+    private func routeSingleTap(at location: CGPoint, region: CGRect) {
+        guard let fit = handleFit(in: region) else {
+            LoupeTapDiag.log("route DROPPED degenerate-region loc=\(LoupeTapDiag.p(location))")
+            return
+        }
         let aperture = apertureSize(in: region.size)
-        return SpatialTapGesture(count: 2)
-            .onEnded { value in
-                let next = zoomLevel.next                          // medium -> max -> fit -> medium…
-                let anchor = apertureAnchor(fromScreen: unitPoint(of: value.location, in: screen),
-                                            screen: screen, region: region, aperture: aperture)
-                snapToLevel(next, anchor: anchor, aperture: aperture)
-            }
+        let origin = apertureOrigin(region: region)
+        let aperturePoint = CGPoint(x: location.x - origin.x, y: location.y - origin.y)
+        handlePhotoTap(aperturePoint, fit: fit, aperture: aperture)
     }
 
     /// Convert a tap location (points, full-screen container space) to a UnitPoint in that same space, so it
@@ -1476,13 +1598,15 @@ struct LightTableInspectEditor: View {
         LoupeFrame.loupeScreenSize(hostSize: trueScreenSize, nestedSize: nested)
     }
 
-    /// The picture aperture's size inside the frame REGION — the region inset by the rebate bands (top/bottom)
-    /// and the gutter (left/right). It MUST track `NegativeTrimFrame`'s own insets (`rebate` 26pt, `gutter`
-    /// 6pt) so the pinch/double-tap anchor and the pan clamp are computed against the same well the photo is
-    /// actually drawn in. (Kept in step with `NegativeTrimFrame` by these named constants; if its insets
-    /// change, change these too.) `region.size` is the screen-shaped frame, NOT the whole screen.
-    private let frameRebate: CGFloat = 26
-    private let frameGutter: CGFloat = 6
+    /// The picture aperture's size inside the frame REGION. In the loupe the negative renders FULL-BLEED
+    /// (`NegativeTrimFrame(trimHidden: true)` at every loupe call site — K1), so there is NO film rebate band
+    /// and NO inter-frame gutter to inset by: the aperture IS the whole region and the photo fills the screen
+    /// width edge-to-edge. These insets are therefore ZERO so the pinch/double-tap anchor and the pan clamp are
+    /// computed against exactly the well the photo is drawn in — the full region. (The strip mode still draws the
+    /// rebate/gutter via `NegativeTrimFrame`'s own private constants; those are unaffected by these loupe-only
+    /// values.) `region.size` is the screen-shaped frame, NOT the whole screen.
+    private let frameRebate: CGFloat = 0
+    private let frameGutter: CGFloat = 0
     /// One sprocket-hole's height — mirrors `NegativeTrimFrame.holeSize.height` (private to that view). The
     /// perforation row is centred in the rebate, so its INNER edge (the edge nearest the picture) sits
     /// `(frameRebate + frameHoleHeight) / 2` from the frame's outer edge. Item 13 extends the inter-frame
@@ -1566,7 +1690,10 @@ struct LightTableInspectEditor: View {
     /// detected region TOGGLES hide/show. A new blur is added ONLY when the tap genuinely hits no existing
     /// region. Only acts while editable.
     private func handlePhotoTap(_ location: CGPoint, fit: CGRect, aperture: CGSize) {
-        guard editable, original != nil else { return }
+        guard editable, original != nil else {
+            LoupeTapDiag.log("route DROPPED view-only (original not decrypted) loc=\(LoupeTapDiag.p(location))")
+            return
+        }
         // THE ONE honest size again (item 22): the un-projection MUST measure against the SAME image the `fit`
         // rect was built from — `displayedImageSize` — not a separately-fetched `original.width/height`. The
         // obscurer preserves the original's extent, so this equals the original's pixel space (where `editFaces`
@@ -1574,6 +1701,36 @@ struct LightTableInspectEditor: View {
         // fit, the projection, and the hit-test can never silently disagree about the photo's dimensions.
         let imageSize = displayedImageSize
         let anchorPt = CGPoint(x: pinchAnchor.x * aperture.width, y: pinchAnchor.y * aperture.height)
+
+        // K16 SELECT FIX — HIT-TEST IN ON-SCREEN SPACE FIRST (the space the user actually sees). The device log
+        // showed a tap the user placed ON a mask un-projecting ~498px away from it, then routing to addManual: the
+        // INVERSE projection drifts on device, so a select computed only from the un-projected image point misses.
+        // The cure is to hit-test each mask by projecting its rect FORWARD to the displayed aperture point with the
+        // EXACT transform the marker layer draws it with (`LoupeProjection.displayPoint`) — the same forward map,
+        // never its fragile inverse — and measuring the tap against that on-screen rect (grown by the on-screen
+        // tolerances). Whatever the user taps ON is what gets selected, because we compare in the pixels they see.
+        // Topmost (last-added) first so a newer manual ellipse over an older detected box wins the overlap.
+        let onScreenHit = editFaces.reversed().first { face in
+            let r = displayRect(face.rect, imageSize: imageSize, fit: fit)   // fit-LOCAL, as drawn
+            // Project the mask's fit-local centre + corners to the displayed aperture point (forward transform),
+            // then test the tap against the on-screen ellipse/box grown by the select tolerance.
+            let centre = LoupeProjection.displayPoint(
+                fromImage: CGPoint(x: face.rect.midX, y: face.rect.midY),
+                imageSize: imageSize, fit: fit, zoom: zoom, pan: pan, anchorPt: anchorPt)
+            // The mask's on-screen half-extent: its fit-local size scaled by zoom (the displayed magnification).
+            let halfW = r.width / 2 * zoom + tapHitTolerance
+            let halfH = r.height / 2 * zoom + tapHitTolerance
+            return abs(location.x - centre.x) <= halfW && abs(location.y - centre.y) <= halfH
+        }
+        if let hit = onScreenHit {
+            let action = ManualPlacementGate.resolve(
+                hit.source == .manual ? .selectManual(hit.id) : .toggleDetected(hit.id),
+                modeOn: session.manualObscureMode)
+            LoupeTapDiag.log("route on-screen-hit id=\(LoupeTapDiag.id(hit.id)) manual=\(hit.source == .manual) loc=\(LoupeTapDiag.p(location)) -> \(String(describing: action))")
+            applyTapAction(action, imgPt: nil, imageSize: imageSize, aperture: aperture)
+            return
+        }
+
         // Un-project the displayed aperture tap back to image pixels through the live zoom/pan + fit rect. nil
         // means the tap fell in the letterbox margin (off the picture). With the zoom anchored against the
         // APERTURE box (the item-33 draw/un-project basis fix above), this lands on the real pixel at any zoom.
@@ -1583,7 +1740,22 @@ struct LightTableInspectEditor: View {
         // DETECTED region toggles reveal/re-obscure, a manual ellipse selects, a miss/empty tap deselects-or-adds
         // — the detected branch can no longer go silently dead. The view only MAPS each action onto its handler.
         let regions = editFaces.map { PhotoTapRouter.Region(id: $0.id, rect: $0.rect, isManual: $0.source == .manual) }
-        let routed = PhotoTapRouter.route(imagePoint: imgPt, regions: regions, hasSelection: selectedFaceId != nil)
+        // K16 — a fixed ON-SCREEN hit tolerance mapped into image pixels through the live display scale (points per
+        // image-pixel = fit-scale × zoom). At fit (level-1) the scale is small so the image-space slop is generous,
+        // making a small mask an easy target; zoomed-in the slop shrinks to near nothing. This stops a near-miss tap
+        // at fit from dropping a stray new mask when the user meant to select the existing one.
+        let ptsPerImagePixel = imageSize.width > 0 ? (fit.width / imageSize.width) * zoom : 1
+        let hitSlop = ptsPerImagePixel > 0 ? tapHitTolerance / ptsPerImagePixel : 0
+        // K31 — the PLACEMENT CLEARANCE: a wider band (also a fixed on-screen tolerance mapped into image px)
+        // inside which a would-be "place a new mask" tap instead ACTS ON the nearest existing marker. Missing a
+        // small mask (or its delete button) can therefore never spawn an accidental duplicate — placement only
+        // happens on genuinely clear picture.
+        let placementClearance = ptsPerImagePixel > 0 ? placementClearTolerance / ptsPerImagePixel : 0
+        let routed = PhotoTapRouter.route(imagePoint: imgPt, regions: regions,
+                                          hasSelection: selectedFaceId != nil, hitSlop: hitSlop,
+                                          placementClearance: placementClearance)
+        let nearest = imgPt.flatMap { PhotoTapRouter.nearestRegion(to: $0, regions: regions) }
+        LoupeTapDiag.log("route aperturePt=\(LoupeTapDiag.p(location)) imgPt=\(LoupeTapDiag.p(imgPt)) zoom=\(LoupeTapDiag.f(zoom)) pan=\(LoupeTapDiag.sz(pan)) anchor=\(LoupeTapDiag.p(anchorPt)) fit=\(LoupeTapDiag.r(fit)) slopPx=\(LoupeTapDiag.f(hitSlop)) clearPx=\(LoupeTapDiag.f(placementClearance)) nearest=\(LoupeTapDiag.id(nearest?.region.id)) nearestPx=\(nearest.map { LoupeTapDiag.f($0.distance) } ?? "nil") routed=\(String(describing: routed)) mode=\(session.manualObscureMode) selectedBefore=\(LoupeTapDiag.id(selectedFaceId))")
         // THE MANUAL-OBSCURE MODE GATE. `ManualPlacementGate.resolve` turns the raw routed action into the
         // EFFECTIVE one for the current mode: while OFF, an empty-space tap is suppressed (no stray mask while
         // browsing); while ON, a tap on EMPTY picture places a manual mask — except a tap on an existing manual
@@ -1591,23 +1763,42 @@ struct LightTableInspectEditor: View {
         // identity menu regardless of Blur mode (AH29, superseding AH5) — the menu must never be unreachable just
         // because Blur happens to be on. The pure gate lives in `ToolPillModel` so the test covers this routing.
         let action = ManualPlacementGate.resolve(routed, modeOn: session.manualObscureMode)
+        applyTapAction(action, imgPt: imgPt, imageSize: imageSize, aperture: aperture)
+    }
+
+    /// Apply the resolved tap action — shared by the ON-SCREEN hit-test path (select/toggle) and the
+    /// un-projection router path (place/deselect). Kept in one place so both routes log the same `outcome` lines.
+    ///
+    /// K16 CORRECTED SPEC (Carl): the loupe IS the 100% level. A tap here places/selects AT THE CURRENT LEVEL —
+    /// NO further auto-zoom (the previous auto-zoom-to-medium was wrong). The ONE auto-advance is filmstrip->100%
+    /// and lives on the STRIP (`LightTableView`'s strip single-tap opens the loupe with the placed mask selected),
+    /// not here. The BUG A flip/clamp handle-row fix keeps the toolbar visible at 100%, so no zoom is needed.
+    private func applyTapAction(_ action: PhotoTapRouter.Action, imgPt: CGPoint?, imageSize: CGSize, aperture: CGSize) {
         switch action {
-        case .toggleDetected(let id): tapDetected(id: id)
-        case .selectManual(let id):   select(id)
-        case .deselect:               selectedFaceId = nil
+        case .toggleDetected(let id):
+            tapDetected(id: id)
+            LoupeTapDiag.log("outcome detected-menu id=\(LoupeTapDiag.id(id)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
+        case .selectManual(let id):
+            selectedFaceId = (selectedFaceId == id) ? nil : id   // tap-again toggles off; select at current level
+            LoupeTapDiag.log("outcome select id=\(LoupeTapDiag.id(id)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
+        case .deselect:
+            selectedFaceId = nil
+            LoupeTapDiag.log("outcome deselect")
         case .addManual:
             // Genuinely empty image tap -> add a face inside the photo bounds (router already proved imgPt is
             // on the picture; this re-guards the pixel bounds before the reverse-detect). Reached only with
-            // the mode ON (the gate above).
-            guard let imgPt, imgPt.x >= 0, imgPt.y >= 0, imgPt.x <= imageSize.width, imgPt.y <= imageSize.height else { return }
-            if let newId = addManualFace(atImagePoint: imgPt) { selectedFaceId = newId }
+            // the mode ON (the gate above). Placed + selected AT THE CURRENT LEVEL — no auto-zoom (already 100%
+            // or deeper via pinch; the toolbar renders at 100% via the BUG A flip/clamp fix).
+            guard let imgPt, imgPt.x >= 0, imgPt.y >= 0, imgPt.x <= imageSize.width, imgPt.y <= imageSize.height else {
+                LoupeTapDiag.log("outcome place DROPPED out-of-bounds imgPt=\(LoupeTapDiag.p(imgPt))")
+                return
+            }
+            let newId = addManualFace(atImagePoint: imgPt)
+            if let newId { selectedFaceId = newId }
+            LoupeTapDiag.log("outcome place newMask=\(LoupeTapDiag.id(newId)) selectedAfter=\(LoupeTapDiag.id(selectedFaceId))")
         case .none:
-            break
+            LoupeTapDiag.log("outcome none")
         }
-    }
-
-    private func select(_ id: UUID) {
-        selectedFaceId = (selectedFaceId == id) ? nil : id
     }
 
     /// Reverse-detect a face at `imagePoint` and append the hidden, blur-only ReviewFace. Returns its id.
@@ -1968,10 +2159,11 @@ private struct MarkerShape: View {
     }
 }
 
-/// The kind of marker handle a container drag has grabbed — the move/resize routing key (item 14). Delete is
-/// not here because it stays a discrete TAP (the container drag never owns it), but it shares the handle row.
+/// The kind of marker handle — the move/resize DRAG routing key (item 14) plus, since K31, the DELETE button's
+/// frame-report key. Delete never routes a drag (it stays a discrete tap), but its reported rect lets the touch
+/// probe hit-test delete taps with a generous target and stop a near-miss from placing a new mask.
 enum MarkerHandleKind: Hashable {
-    case move, resize
+    case move, resize, delete
 }
 
 /// Reports each rendered handle's frame up to the loupe container, keyed by kind, so the container drag knows
@@ -2000,7 +2192,11 @@ private struct MarkerHandles: View {
     let rect: CGRect
     let zoom: CGFloat
     let space: AnyHashable
-    let onDelete: () -> Void
+    /// The photo's on-screen fit rect (fit-local: origin .zero, size fit). BUG A — the handle row is CLAMPED
+    /// inside this so it is never clipped by the aperture's `.clipped()`: if it would fall below the photo's
+    /// bottom edge it FLIPS to sit ABOVE the mask instead, and it is nudged horizontally to stay on-picture.
+    /// Defaults to a huge rect for callers that don't pass it (no clamping) — the loupe always passes the real fit.
+    var fitBounds: CGRect = CGRect(x: -1e5, y: -1e5, width: 2e5, height: 2e5)
 
     private let handleSize: CGFloat = 32
     private let rowGap: CGFloat = 10
@@ -2010,22 +2206,43 @@ private struct MarkerHandles: View {
         let inv = 1 / max(zoom, 0.0001)
         let s = handleSize * inv
         let gap = rowGap * inv
-        // Row centred under the ellipse, in display space.
-        let rowY = rect.maxY + (bottomGap + handleSize / 2) * inv
-        let centreX = rect.midX
+        let pos = rowPosition(inv: inv)
+        let centreX = pos.x
+        let rowY = pos.y
         HStack(spacing: gap) {
-            // MOVE + RESIZE — visual only; the container drag owns them via the reported frames.
+            // BUG B (K16 unification) — ALL THREE handles are now FULLY VISUAL-ONLY (`.allowsHitTesting(false)`).
+            // The UIKit `LoupeTapCatcher` is the SINGLE tap authority for the whole loupe photo: it hit-tests the
+            // reported delete/move/resize frames FIRST (in priority order) and routes a tap there to delete / a
+            // handle no-op, never letting it fall through to place. The delete button's own `.onTapGesture` was
+            // REMOVED — it processed the same touch a SECOND time (SwiftUI delete AND catcher place), which is
+            // exactly the device double-fire ("delete deletes it, but still creates another"). One tap, one path.
             handle("arrow.up.and.down.and.arrow.left.and.right", size: s)
                 .background(frameReporter(.move))
                 .allowsHitTesting(false)
             handle("arrow.up.left.and.arrow.down.right", size: s)
                 .background(frameReporter(.resize))
                 .allowsHitTesting(false)
-            // DELETE — a discrete tap, owned here (not the container drag).
             handle("trash", size: s)
-                .onTapGesture { onDelete() }
+                .background(frameReporter(.delete))
+                .allowsHitTesting(false)
         }
         .position(x: centreX, y: rowY)
+    }
+
+    /// The handle-row centre (fit-local): centred UNDER the ellipse by default; FLIPPED above if it would spill
+    /// past the photo's bottom edge (BUG A — otherwise the aperture `.clipped()` swallows a row hanging below the
+    /// picture, so a selected mask low in the frame showed no toolbar), then clamped inside `fitBounds` on both
+    /// axes. Pure math, so the ViewBuilder body stays declarative.
+    private func rowPosition(inv: CGFloat) -> CGPoint {
+        let rowH = handleSize * inv
+        let rowW = (handleSize * 3 + rowGap * 2) * inv
+        let belowY = rect.maxY + (bottomGap + handleSize / 2) * inv
+        let aboveY = rect.minY - (bottomGap + handleSize / 2) * inv
+        let wantBelow = belowY + rowH / 2 <= fitBounds.maxY
+        let rawY = wantBelow ? belowY : aboveY
+        let y = min(max(rawY, fitBounds.minY + rowH / 2), fitBounds.maxY - rowH / 2)
+        let x = min(max(rect.midX, fitBounds.minX + rowW / 2), fitBounds.maxX - rowW / 2)
+        return CGPoint(x: x, y: y)
     }
 
     /// Report this handle's on-screen frame (in the loupe's named space) up to the container via the preference.

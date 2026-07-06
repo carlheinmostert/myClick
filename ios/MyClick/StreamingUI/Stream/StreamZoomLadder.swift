@@ -154,6 +154,58 @@ enum StreamZoomScale {
     /// the gesture drives the scale smoothly the whole time, not just at discrete thresholds.
     static func applyPinch(base: CGFloat, factor: CGFloat) -> CGFloat {
         guard factor > 0 else { return clampScale(base) }
-        return clampScale(base / factor)
+        return clampScale(base / tunedPinchFactor(factor))
+    }
+
+    /// The continuous `scale` that lands on an arbitrary rung POSITION, not just an integer rung. Used by the
+    /// cumulative gesture path so a live pinch can be anchored to the scale at finger-down and then mapped directly
+    /// from the recognizer's cumulative magnification. That makes zoom position independent of gesture-frame
+    /// cadence: a dropped frame no longer turns into an under-responsive, capped incremental tick.
+    static func scale(forRungPosition position: CGFloat) -> CGFloat {
+        let p = max(0, min(CGFloat(BucketLadder.count - 1), position))
+        return clampScale(minScale * pow(2, p * doublingsPerRung))
+    }
+
+    /// Apply a CUMULATIVE gesture magnification to the scale captured at finger-down. Unlike `applyPinch`, this is
+    /// not a per-tick delta and therefore is not soft-capped per delivered frame. The same physical finger distance
+    /// lands at the same zoom position even if the device is hot and SwiftUI delivers fewer gesture updates.
+    static func applyCumulativePinch(base: CGFloat, magnification: CGFloat) -> CGFloat {
+        guard magnification > 0 else { return clampScale(base) }
+        return clampScale(base / tunedCumulativePinchFactor(magnification))
+    }
+
+    /// Device-feel curve for the incremental pinch factor. The raw recognizer factor is too binary in the
+    /// multi-column grid: tiny changes can feel ignored, then a fast tick can jump several visual states. Work in
+    /// log space so spread/pinch are symmetric, lightly boost small movement, and soft-cap large per-tick deltas.
+    static func tunedPinchFactor(_ factor: CGFloat) -> CGFloat {
+        guard factor > 0 else { return 1 }
+        let raw = log2(factor)
+        guard raw != 0 else { return 1 }
+        let sign: CGFloat = raw >= 0 ? 1 : -1
+        let magnitude = abs(raw)
+        let gain = 1.18 - 0.28 * min(1, magnitude / 0.25)
+        let boosted = magnitude * gain
+        let maxDoublingsPerTick: CGFloat = 0.32
+        let curved = maxDoublingsPerTick * CGFloat(tanh(Double(boosted / maxDoublingsPerTick)))
+        return pow(2, sign * curved)
+    }
+
+    /// THE ZOOM-FEEL GAIN (#606) — how many scale-doublings (= ladder rungs, at one doubling per rung) a
+    /// finger-distance doubling advances. With the log-linear size ramp this is the ONE feel dial left: higher =
+    /// snappier (fewer mm per column stop), lower = calmer (wider stops). Default 2.0 — Carl tuned it on glass
+    /// (2026-07-03; 3.0 felt too fast): each column stop gets ~1.5× the travel of 3.0, and crossing the full
+    /// 4-across → 1-up run takes about a spread and a half. Live-tunable from Settings > Developer (the slider
+    /// writes straight through `AppSettings.streamZoomGain`); unit tests pin their own gain explicitly so a
+    /// device-tuned value can never skew them.
+    static var cumulativeGain: CGFloat = 2.0
+
+    /// Cumulative grid-pinch feel curve. Work in log space so spread and pinch are symmetric; the gain maps
+    /// finger-distance ratio to scale ratio with no per-frame cap (the cap made hot-device dropped frames feel
+    /// sticky and then jumpy).
+    static func tunedCumulativePinchFactor(_ magnification: CGFloat) -> CGFloat {
+        guard magnification > 0 else { return 1 }
+        let raw = log2(magnification)
+        guard raw != 0 else { return 1 }
+        return pow(2, raw * cumulativeGain)
     }
 }

@@ -295,13 +295,28 @@ struct GroupKeyService {
             if let cached = contentKeyCache[cacheKey] {
                 contentKey = cached
             } else {
-                guard let ck = try? BlobCrypto.unwrap(row.wrappedContentKey, under: versionRef.key.symmetricKey) else {
-                    continue   // a wrap we hold the version for but cannot open → skip, fail-closed
+                // Skip a wrap we hold the version for but cannot open (fail-closed), but log WHY
+                // first (#613): a bare `try?` collapsed a transient runtime error (memory pressure,
+                // I/O) into the same silent skip as a genuine AES-GCM auth failure, so a person
+                // dropped from the roster by a transient error looked identical to one legitimately
+                // not opted in to us. Privacy-safe: person id + error case only, never key/wrap bytes.
+                let ck: SymmetricKey
+                do {
+                    ck = try BlobCrypto.unwrap(row.wrappedContentKey, under: versionRef.key.symmetricKey)
+                } catch {
+                    Self.log.error(
+                        "decryptRoster: content-key unwrap failed for person \(row.personID.uuidString, privacy: .public); skipping slot (fail-closed). wrapBytes=\(row.wrappedContentKey.count, privacy: .public) error=\(String(describing: error), privacy: .public)")
+                    continue
                 }
                 contentKeyCache[cacheKey] = ck
                 contentKey = ck
             }
-            guard let plaintext = try? BlobCrypto.open(row.embeddingCiphertext, with: contentKey) else {
+            let plaintext: Data
+            do {
+                plaintext = try BlobCrypto.open(row.embeddingCiphertext, with: contentKey)
+            } catch {
+                Self.log.error(
+                    "decryptRoster: embedding open failed for person \(row.personID.uuidString, privacy: .public); skipping slot (fail-closed). ctBytes=\(row.embeddingCiphertext.count, privacy: .public) error=\(String(describing: error), privacy: .public)")
                 continue
             }
             bestSlot[slotKey] = (versionRef.version, plaintext)
@@ -402,8 +417,18 @@ struct GroupKeyService {
         for row in rows where row.personID == personID {
             guard let versionRef = held[row.groupKeyVersionID] else { continue } // version not held
             if let existing = best, existing.version >= versionRef.version { continue }
-            guard let ck = try? BlobCrypto.unwrap(row.wrappedContentKey, under: versionRef.key.symmetricKey) else {
-                continue // a wrap we hold the version for but cannot open → skip, fail-closed
+            // Skip a wrap we hold the version for but cannot open (fail-closed), but log WHY first
+            // (#613): a bare `try?` collapsed a transient runtime error (memory pressure, I/O) into
+            // the same silent skip as a genuine AES-GCM auth failure, and if EVERY row is lost this
+            // way the method throws the misleading `contentKeyNotRecovered` ("not found") instead of
+            // surfacing the real transient cause. Privacy-safe: version + error case only.
+            let ck: SymmetricKey
+            do {
+                ck = try BlobCrypto.unwrap(row.wrappedContentKey, under: versionRef.key.symmetricKey)
+            } catch {
+                Self.log.error(
+                    "recoverContentKey: content-key unwrap failed for version \(versionRef.version, privacy: .public); skipping (fail-closed). wrapBytes=\(row.wrappedContentKey.count, privacy: .public) error=\(String(describing: error), privacy: .public)")
+                continue
             }
             best = (versionRef.version, ck)
         }
@@ -463,8 +488,18 @@ struct GroupKeyService {
         for row in rows {
             guard let versionRef = held[row.groupKeyVersionID] else { continue }     // version not held
             if let existing = best[row.personID], existing.version >= versionRef.version { continue }
-            guard let ck = try? BlobCrypto.unwrap(row.wrappedContentKey, under: versionRef.key.symmetricKey) else {
-                continue   // a wrap we hold the version for but cannot open → skip, fail-closed
+            // Skip a wrap we hold the version for but cannot open (fail-closed), but log WHY first
+            // (#613): a bare `try?` collapsed a transient runtime error (memory pressure, I/O) into
+            // the same silent skip as a genuine AES-GCM auth failure, so a person silently dropped
+            // from a rotation carry-over would have to be re-opted-in with no trace of the real cause.
+            // Privacy-safe: person id + error case only, never key/wrap bytes.
+            let ck: SymmetricKey
+            do {
+                ck = try BlobCrypto.unwrap(row.wrappedContentKey, under: versionRef.key.symmetricKey)
+            } catch {
+                Self.log.error(
+                    "recoverAllContentKeys: content-key unwrap failed for person \(row.personID.uuidString, privacy: .public); skipping (fail-closed). wrapBytes=\(row.wrappedContentKey.count, privacy: .public) error=\(String(describing: error), privacy: .public)")
+                continue
             }
             best[row.personID] = (versionRef.version, ck)
         }

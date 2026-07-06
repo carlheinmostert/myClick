@@ -41,8 +41,8 @@ struct StreamGridView: UIViewRepresentable {
     /// SINGLE-TAP with select mode OFF — PEEK this photo (raises the existing `StreamPeekOverlay`). Also the
     /// gate's Focus-crossing target id source. `StreamView` passes its real `enterPeek(on:)`.
     var onPeek: (BlobID) -> Void = { _ in }
-    /// DOUBLE-TAP (or a spread past the Feed floor) — fall into Focus Mode on this photo (raises the existing
-    /// `FocusModeView`). `StreamView` passes its real `enterFocus(on:)`.
+    /// DOUBLE-TAP (or a spread past the Feed floor) — open the unified 1-up viewer on this photo (raises
+    /// `StreamPeekOverlay`). `StreamView` passes its real `enterPeek(on:)`.
     var onFocus: (BlobID) -> Void = { _ in }
 
     // MARK: Diffable section / item
@@ -59,10 +59,15 @@ struct StreamGridView: UIViewRepresentable {
         case bucket(BucketScrollID)
     }
 
-    /// The diffable item is the blob id itself (`BlobID == UUID`, already `Hashable`) — globally unique across
-    /// the whole feed, so it stays a valid item id whether the feed is one section or many bucket sections (a
-    /// photo never appears in two buckets). Mapping IndexPath ⇄ BlobID is the snapshot's job.
-    typealias Item = BlobID
+    /// Diffable ITEM — blob id PLUS the current beans-hidden epoch. Including `beansHidden` in the identifier
+    /// forces diffable to delete + insert fresh cells on a hide/show flip instead of reusing a
+    /// `UIHostingConfiguration` instance that can keep stale metadata capsule subtrees painted on device (build
+    /// 1181; `reconfigureItems` / `reloadItems` alone were insufficient). Structural mapping IndexPath ⇄ BlobID
+    /// still uses `appliedSections` (blob ids only); this wrapper is snapshot identity only.
+    struct Item: Hashable {
+        let blobID: BlobID
+        let beansHidden: Bool
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(model: model, onPeek: onPeek, onFocus: onFocus) }
 
@@ -82,6 +87,16 @@ struct StreamGridView: UIViewRepresentable {
         collectionView.isPrefetchingEnabled = true
         context.coordinator.attach(collectionView: collectionView)
         context.coordinator.makeDataSource(for: collectionView)
+
+        // PULL-TO-REFRESH — the eager path's SwiftUI `.refreshable` (a native spinning-wheel affordance) never
+        // carried over when the Stream re-hosted onto this `UICollectionView` (the dev flag became effectively
+        // always-on, so `.refreshable` on the now-dead `ScrollView` path stopped ever mounting). A
+        // `UIRefreshControl` is the direct UIKit equivalent: same spinning-wheel affordance, same
+        // `model.refresh()` call (fail-loud on error lives inside `refresh()` itself — a status flash, no
+        // silent swallow), ended on the main actor once the async refresh completes.
+        let refreshControl = UIRefreshControl()
+        refreshControl.addTarget(context.coordinator, action: #selector(Coordinator.handlePullToRefresh), for: .valueChanged)
+        collectionView.refreshControl = refreshControl
         // Install the per-photo aspect provider (true-aspect crop-relax) so the <=2-column zones read each
         // photo's persisted display-cache aspect. ON-DEVICE ONLY — sourced from the encrypted sidecar.
         context.coordinator.installAspectProvider()
@@ -179,6 +194,9 @@ struct StreamGridView: UIViewRepresentable {
         // snapshot apply's async completion lands — closing the last stale-shape straggler that survived the
         // single post-apply reconfigure (a cell still mid-move-animation when that completion ran).
         context.coordinator.refreshVisibleCellShapesIfZoneChanged()
+        // Bean hide/show AFTER the snapshot apply so the beans-epoch re-apply targets the committed section
+        // model (E2, build 1181). Running this before `rebuildSnapshot` could no-op on an empty snapshot.
+        context.coordinator.refreshVisibleCellsIfBeansHiddenChanged()
         // SPINE RE-HOST: re-publish the auto-track fraction + the visible-block share/height after this update
         // tick. `updateUIView` fires on every `@Published` mutation — including a zoom tick (the cells just
         // resized, so the content height + each section's masonry extent moved) and an arrival / rung crossing
@@ -248,6 +266,11 @@ struct StreamGridView: UIViewRepresentable {
         /// nothing. Production never reads it.
         private(set) var lastReconfiguredCount: Int = 0
 
+        /// TEST HOOK — the COUNT of items the LAST `streamBeansHidden` flip reloaded. Unit tests read it to
+        /// assert a hide/show flip re-hosts every realised cell's body (not just the visible subset). Production
+        /// never reads it.
+        private(set) var lastBeansHiddenReconfiguredCount: Int = 0
+
         init(model: StreamViewModel, onPeek: @escaping (BlobID) -> Void, onFocus: @escaping (BlobID) -> Void) {
             self.model = model
             self.onPeek = onPeek
@@ -255,6 +278,17 @@ struct StreamGridView: UIViewRepresentable {
         }
 
         func attach(collectionView: UICollectionView) { self.collectionView = collectionView }
+
+        /// PULL-TO-REFRESH — the `UIRefreshControl`'s `.valueChanged` target. Mirrors the eager path's
+        /// `.refreshable { await model.refresh() }` exactly: same model call, same fail-loud behaviour (a status
+        /// flash on error lives inside `refresh()`). Ends the spinner on the main actor once the awaited refresh
+        /// completes, success or failure — otherwise the wheel would spin forever.
+        @objc func handlePullToRefresh() {
+            Task { @MainActor [weak self] in
+                await self?.model.refresh()
+                self?.collectionView?.refreshControl?.endRefreshing()
+            }
+        }
 
         /// Refresh the model reference + the closures from the latest `updateUIView` so a SwiftUI re-init that
         /// handed new values doesn't strand the cells on stale ones. Cheap; called every update tick.
@@ -298,7 +332,6 @@ struct StreamGridView: UIViewRepresentable {
         /// unchanged (pure churn) or the zone is >=3 columns (square grid never reads aspect). Driven from
         /// `updateUIView`, which re-runs on the `@Published displayAspects` mutation.
         func invalidateLayoutIfAspectsChanged() {
-            guard model.useCollectionViewGrid else { return }
             let now = model.displayAspects
             guard now != lastAspectFingerprint else { return }
             lastAspectFingerprint = now
@@ -311,6 +344,11 @@ struct StreamGridView: UIViewRepresentable {
         /// (which tracks the snapshot apply): this drives the in-place cell-shape refresh from `updateUIView`,
         /// which fires on every zoom tick, so the crossing is caught regardless of the apply's async timing.
         private var lastRefreshedZoneFeed: Bool?
+
+        /// The last `streamBeansHidden` value we reconfigured cells for. `UIHostingConfiguration` treats a body that
+        /// merely READS `model.streamBeansHidden` reactively as byte-identical across a hide/show flip (same
+        /// `entry`, same `model` reference) — the same stale-shape class of bug as `isFeed` (build 1179).
+        private var lastStreamBeansHidden: Bool?
 
         /// Re-assert every VISIBLE cell's SHAPE for the current zone, the instant a Feed<->grid crossing is seen.
         /// The cell body's `isFeed` is captured at config time, so a cell REUSED across a re-grain (its id moved
@@ -340,36 +378,115 @@ struct StreamGridView: UIViewRepresentable {
             dataSource.apply(refresh, animatingDifferences: false)
         }
 
+        /// Re-host bean hide/show onto every realised grid cell when `streamBeansHidden` flips (peek / Focus /
+        /// spine). Re-applies the snapshot with NEW diffable item identifiers (`Item.beansHidden` epoch) so
+        /// every cell is deleted + inserted fresh — stronger than `reconfigureItems` / `reloadItems`, which on
+        /// device could leave stale `UIHostingConfiguration` capsule subtrees painted even when the HUD reads
+        /// hidden=1 (build 1181 / #589). Deferred one runloop so a structural `rebuildSnapshot` apply settles
+        /// first. Called from `updateUIView` AFTER `rebuildSnapshot`.
+        func refreshVisibleCellsIfBeansHiddenChanged() {
+            let now = model.streamBeansHidden
+            guard lastStreamBeansHidden != now else { return }
+            lastStreamBeansHidden = now
+            reapplySnapshotForBeansHiddenFlip()
+        }
+
+        /// Map blob ids to diffable items at the current beans-hidden epoch.
+        private func diffableItems(_ blobIDs: [BlobID]) -> [Item] {
+            blobIDs.map { Item(blobID: $0, beansHidden: model.streamBeansHidden) }
+        }
+
+        /// Build a snapshot from `appliedSections` with item identifiers at the current `streamBeansHidden`.
+        private func beansEpochSnapshot() -> NSDiffableDataSourceSnapshot<Section, Item> {
+            var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
+            for entry in appliedSections {
+                snapshot.appendSections([entry.section])
+                snapshot.appendItems(diffableItems(entry.items), toSection: entry.section)
+            }
+            return snapshot
+        }
+
+        /// Re-apply the snapshot with a new beans-hidden epoch on every item id — IN PLACE, no scroll.
+        /// Follows with a blunt `reloadData()` on device because delete+insert alone can still leave stale
+        /// `UIHostingConfiguration` capsule layers painted (build 1184 / #590 insufficient).
+        private func reapplySnapshotForBeansHiddenFlip() {
+            guard let dataSource else { return }
+            guard !appliedSections.isEmpty else {
+                lastBeansHiddenReconfiguredCount = 0
+                return
+            }
+            let itemCount = appliedSections.reduce(0) { $0 + $1.items.count }
+            collectionView?.layoutIfNeeded()
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let dataSource = self.dataSource, let cv = self.collectionView else { return }
+                cv.layoutIfNeeded()
+                let snapshot = self.beansEpochSnapshot()
+                guard !snapshot.itemIdentifiers.isEmpty else {
+                    self.lastBeansHiddenReconfiguredCount = 0
+                    return
+                }
+                self.lastBeansHiddenReconfiguredCount = itemCount
+                dataSource.apply(snapshot, animatingDifferences: false) { [weak self] in
+                    guard let self, let cv = self.collectionView else { return }
+                    cv.reloadData()
+                }
+            }
+        }
+
+        /// TEST HOOK — flat blob ids in the current diffable snapshot (for unit tests). Production never reads it.
+        func currentDiffableItems() -> [Item] {
+            dataSource?.snapshot().itemIdentifiers ?? []
+        }
+
         // MARK: Data source + cell / header registration
 
+        /// Host a grid cell via `UIHostingConfiguration`. TWO body types — core-only vs core+metadata — so a
+        /// hide/show flip never reuses a hosting tree that ever contained the capsule subtree (build 1186 / #592:
+        /// #591's reactive gate + reloadData still left ghost capsule pixels on device).
+        private func configureGridCell(_ cell: UICollectionViewCell,
+                                       entry: StreamEntry,
+                                       isFeed: Bool,
+                                       beansHidden: Bool) {
+            cell.backgroundColor = .clear
+            cell.contentView.clipsToBounds = true
+            cell.contentView.layer.masksToBounds = true
+            cell.contentConfiguration = nil
+            cell.contentView.subviews.forEach { $0.removeFromSuperview() }
+            if beansHidden {
+                cell.contentConfiguration = UIHostingConfiguration {
+                    StreamGridCellCore(entry: entry, model: model, isFeed: isFeed)
+                        .id("\(entry.id.uuidString)-core")
+                }
+                .margins(.all, 0)
+            } else {
+                cell.contentConfiguration = UIHostingConfiguration {
+                    StreamGridCellBody(entry: entry, model: model, isFeed: isFeed)
+                        .id("\(entry.id.uuidString)-full")
+                }
+                .margins(.all, 0)
+            }
+        }
+
         func makeDataSource(for collectionView: UICollectionView) {
-            // ONE cell registration hosting the ported SwiftUI body via `UIHostingConfiguration`. `isFeed` is
-            // captured EXPLICITLY here from the live `model.isFeedLevel` and passed into the body as a stored
-            // value — NOT read reactively inside the body. This is load-bearing for the stale-shape fix: a
-            // `UIHostingConfiguration` diffs its content and only re-lays-out the hosted body when that content
-            // changes; a body that merely READS `model.isFeedLevel` internally is byte-identical across a zone
-            // flip (same `entry`, same `model`), so the host considers it unchanged and keeps the OLD frame —
-            // which is why some reused cells stayed 4:3 among the squares until a scroll recycled them. Capturing
-            // `isFeed` as an explicit value means a zone flip changes the config (true→false), so the follow-up
-            // `reconfigureItems` (in `rebuildSnapshot`) rebuilds every realised cell's body at the new shape IN
-            // PLACE — no scroll. The body still observes `model` for the placeholder→image swap + chrome.
-            let cellReg = UICollectionView.CellRegistration<UICollectionViewCell, Item> {
-                [weak self] cell, _, id in
-                guard let self, let entry = self.entry(for: id) else {
+            // TWO cell registrations (beans hidden vs visible) so diffable hands each state a DIFFERENT reuse
+            // pool — a single registration can keep stale `UIHostingConfiguration` capsule layers painted even
+            // after delete+insert + reloadData (#591, build 1186). `isFeed` is captured EXPLICITLY from the live
+            // `model.isFeedLevel` (the stale-shape fix — see `StreamGridCellCore`).
+            let cellRegBeansHidden = UICollectionView.CellRegistration<UICollectionViewCell, Item> {
+                [weak self] cell, _, item in
+                guard let self, let entry = self.entry(for: item.blobID) else {
                     cell.contentConfiguration = nil
                     return
                 }
-                let isFeed = self.model.isFeedLevel
-                cell.backgroundColor = .clear
-                // Clip the hosted content to the cell bounds so nothing a transient size mismatch produces (e.g.
-                // a stale-zone body briefly larger than its frame during a grid<->feed re-grain) can spill over a
-                // neighbouring cell. The layout owns the frame; this guarantees the PIXELS stay inside it.
-                cell.contentView.clipsToBounds = true
-                cell.contentView.layer.masksToBounds = true
-                cell.contentConfiguration = UIHostingConfiguration {
-                    StreamGridCellBody(entry: entry, model: self.model, isFeed: isFeed)
+                self.configureGridCell(cell, entry: entry, isFeed: self.model.isFeedLevel, beansHidden: true)
+            }
+            let cellRegBeansVisible = UICollectionView.CellRegistration<UICollectionViewCell, Item> {
+                [weak self] cell, _, item in
+                guard let self, let entry = self.entry(for: item.blobID) else {
+                    cell.contentConfiguration = nil
+                    return
                 }
-                .margins(.all, 0)
+                self.configureGridCell(cell, entry: entry, isFeed: self.model.isFeedLevel, beansHidden: false)
             }
 
             // The bucket-section HEADER — a one-line label hosting the SAME `model.bucketLabel(...)`/dayLabel text
@@ -389,7 +506,14 @@ struct StreamGridView: UIViewRepresentable {
 
             let source = UICollectionViewDiffableDataSource<Section, Item>(collectionView: collectionView) {
                 collectionView, indexPath, id in
-                collectionView.dequeueConfiguredReusableCell(using: cellReg, for: indexPath, item: id)
+                if id.beansHidden {
+                    return collectionView.dequeueConfiguredReusableCell(using: cellRegBeansHidden,
+                                                                        for: indexPath,
+                                                                        item: id)
+                }
+                return collectionView.dequeueConfiguredReusableCell(using: cellRegBeansVisible,
+                                                                    for: indexPath,
+                                                                    item: id)
             }
             source.supplementaryViewProvider = { collectionView, kind, indexPath in
                 guard kind == StreamGridLayout.headerKind else { return nil }
@@ -436,7 +560,7 @@ struct StreamGridView: UIViewRepresentable {
             var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
             for entry in sections {
                 snapshot.appendSections([entry.section])
-                snapshot.appendItems(entry.items, toSection: entry.section)
+                snapshot.appendItems(diffableItems(entry.items), toSection: entry.section)
             }
 
             // Detect a ZONE FLIP — the cause of the stale cell SHAPE. A re-grain moves the same blob ids between
@@ -452,6 +576,8 @@ struct StreamGridView: UIViewRepresentable {
             lastReconfiguredCount = zoneFlipped ? snapshot.itemIdentifiers.count : 0
 
             appliedCount += 1
+            // Do NOT set `lastStreamBeansHidden` here — `refreshVisibleCellsIfBeansHiddenChanged` owns that
+            // latch so a structural apply in the same `updateUIView` tick cannot skip the beans epoch re-apply.
             // Apply the STRUCTURAL change first (the section move). Then, on a zone flip, a SEPARATE follow-up
             // apply reconfigures EVERY item — NOT folded into the structural apply, because a `reconfigureItems`
             // on an id that is simultaneously being MOVED is skipped (the move animation wins), which is exactly
@@ -480,7 +606,7 @@ struct StreamGridView: UIViewRepresentable {
             appliedFingerprint = [.feed: ids]
             var snapshot = NSDiffableDataSourceSnapshot<Section, Item>()
             snapshot.appendSections([.feed])
-            snapshot.appendItems(ids, toSection: .feed)
+            snapshot.appendItems(diffableItems(ids), toSection: .feed)
             gridLayout?.sectionItemCounts = [ids.count]
             // This path applies the single `.feed` section, so the layout's structural zone is the Feed zone.
             gridLayout?.appliedIsFeedZone = true
@@ -632,7 +758,7 @@ struct StreamGridView: UIViewRepresentable {
         /// settle so the cell frames + content size are real, not stale. A no-op-safe wrapper over the two scroll
         /// publishers, driven from `updateUIView` + post-apply.
         func publishSpineState() {
-            guard model.useCollectionViewGrid, let cv = collectionView else { return }
+            guard let cv = collectionView else { return }
             cv.layoutIfNeeded()
             publishAutoTrack(cv)
             publishVisibleBlocks(cv)
@@ -822,7 +948,7 @@ struct StreamGridView: UIViewRepresentable {
                 // under the fingers (the pinch is on the whole feed), so Focus opens on the SELECTED photo if
                 // there is one, else the newest visible (top of the feed) — the same target the eager no-arg
                 // `enterFocus()` resolves. The boundary haptic marks the crossing (the rung-detent tick stays OFF,
-                // Carl removed it). The `onFocus` closure raises the existing `FocusModeView` (same overlay the
+                // Carl removed it). The `onFocus` closure raises the unified 1-up overlay (same surface the
                 // eager path + the double-tap use). One-shot per gesture via the `crossedToFocusThisGesture` latch
                 // inside `enterFocusFromPinch`: the gate keeps routing `.enterFocus` every `.changed` tick while the
                 // fingers stay spread past the floor — Focus is a SwiftUI OVERLAY that does NOT cancel this live
@@ -976,7 +1102,7 @@ struct StreamGridView: UIViewRepresentable {
         }
 
         /// DOUBLE-TAP a cell -> Focus DIRECTLY on it (Carl's locked rule: a grid double-tap falls straight into
-        /// Focus, bypassing peek). Raises the existing `FocusModeView` via the `onFocus` closure. Suppressed in
+        /// Focus, bypassing peek). Opens the unified 1-up overlay via the `onFocus` closure. Suppressed in
         /// select mode (locked UX — a tap there only ever toggles selection, never opens Focus), matching the eager
         /// grid's `StreamCellTapGesture`, which attaches no count:2 recognizer when select is on.
         @objc func handleDoubleTap(_ recognizer: UITapGestureRecognizer) {
@@ -1251,81 +1377,53 @@ struct StreamGridBucketHeader: View {
     let text: String
     var body: some View {
         HStack {
+            Spacer(minLength: 0)
             Text(text)
                 .font(.system(size: 10.5, weight: .semibold)).tracking(0.3)
                 .foregroundStyle(StreamingTheme.Palette.inkFaint)
-            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityIdentifier("stream-grid-bucket-header")
     }
 }
 
-// MARK: - StreamGridCellBody — the per-cell SwiftUI body (PORTED near-verbatim from BigPhotoRow)
+// MARK: - StreamGridCellCore / StreamGridCellBody — per-cell SwiftUI bodies (PORTED from BigPhotoRow)
 //
-// The body each recycled `UICollectionViewCell` hosts via `UIHostingConfiguration`. It is the eager
-// `BigPhotoRow`'s body ported near-verbatim so the cell shows the EXACT same photo + chrome: the decrypted image
-// (else the `EncryptedScenePlaceholder` with its in-flight spinner), the lit-selected border, the YOURS /
-// outbound pill, the multi-select checkmark, the unseen dot, the heart (the shared `HeartButton`, which consumes
-// its OWN tap), and the click / live-ViewTime / timestamp labels.
+// `StreamGridCellCore` — photo + chrome WITHOUT metadata capsules. Hosted alone when beans are hidden.
+// `StreamGridCellBody` — core + metadata capsules (Feed level only). Hosted when beans are visible.
 //
-// REACTIVITY — it holds `@ObservedObject var model`, so `model.decryptedImage(id)` flipping from nil to a real
-// image (when the on-appear decrypt lands) re-renders THIS body, swapping the placeholder for the photo with no
-// flicker, inside a reused cell.
+// TWO hosting trees (not one body with an `if !hidden` branch) because `UIHostingConfiguration` on device can
+// keep painting capsule layers even after SwiftUI unmounts them (#591, build 1186). The Coordinator picks the
+// registration + body type from `Item.beansHidden` at config time.
 //
-// `isFeed` — the zone the body renders for: true for the Feed level (1-up big photo, full chrome); false for a
-// zoomed-out thumb (a tighter corner radius, square aspect, the big bottom labels suppressed — a contact-sheet
-// thumb, not a captioned row). The SAME body serves the whole zoom range without a second cell type.
-//
-// ZONE AS AN EXPLICIT STORED VALUE (the stale-shape fix). `isFeed` is passed IN (captured from
-// `model.isFeedLevel` at cell-config time), NOT read reactively from the model inside the body. A
-// `UIHostingConfiguration` only re-lays-out its hosted body when its CONTENT changes; a body that merely reads
-// `model.isFeedLevel` internally is byte-identical across a zone flip (same `entry`, same `model` reference), so
-// the host treats it as unchanged and keeps the OLD frame — which left some reused cells at the stale 4:3/3:4
-// shape among the squares until a scroll recycled them. With `isFeed` an explicit stored value, a zone flip
-// changes the content (true→false), so the follow-up `reconfigureItems` rebuilds every realised cell's body at
-// the new shape IN PLACE — no scroll. The body still observes `model` for the placeholder→image swap + chrome.
-struct StreamGridCellBody: View {
+// `isFeed` is an EXPLICIT stored value (captured from `model.isFeedLevel` at config time) — the stale-shape fix.
+struct StreamGridCellCore: View {
     let entry: StreamEntry
     @ObservedObject var model: StreamViewModel
-    /// Feed level (1-up big photo) vs a zoomed-out thumb. An EXPLICIT stored value (captured from
-    /// `model.isFeedLevel` at config time), so a zone flip CHANGES the hosted content and a `reconfigureItems`
-    /// rebuilds the body at the new shape — a reactively-read value would not change the config and the host
-    /// would keep the stale frame.
+    /// Feed level (1-up big photo) vs a zoomed-out thumb. Captured at cell-config time (see header comment).
     var isFeed: Bool = true
 
     /// Whether this cell shows the LIT border: select mode ⇒ the multi-selection set, else the single-selection.
-    /// Identical rule to `BigPhotoRow.lit`.
     private var lit: Bool {
         model.selectMode ? model.isSelected(entry.id) : (entry.id == model.selectedID)
     }
 
-    /// The corner radius — the big 14pt round for the Feed photo, a tighter 6pt for a zoomed thumb (a
-    /// contact-sheet feel). The eager `ClusterBlock` thumbs use the same tighter round.
     private var cornerRadius: CGFloat { isFeed ? 14 : 6 }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            // FILL THE CELL FRAME via a greedy `Color.clear` BASE, then OVERLAY the photo scaled-to-fill + clipped
-            // to that base. This is the load-bearing fix for the unequal-thumb artefact: a `UIHostingConfiguration`
-            // host SELF-SIZES to its content, so an `Image.scaledToFill()` driving the size collapsed the cell to
-            // the image's OWN aspect. `Color.clear.frame(maxWidth:.infinity, maxHeight:.infinity)` is GREEDY: it
-            // fills WHATEVER frame the LAYOUT computed and DEFINES the host size, so the overlaid photo fills +
-            // clips to exactly that frame. The LAYOUT owns the cell SHAPE (true-aspect crop-relax, Carl-approved
-            // 2-up threshold): at >=3 columns the frame is a UNIFORM 1:1 SQUARE, so the photo fills + clips to a
-            // square regardless of its own aspect (the shipped contact-sheet look, unchanged); at <=2 columns
-            // (the 2-up masonry + the 1-up feed) the frame is the photo's TRUE ASPECT (`colWidth / (w/h)`), so the
-            // SAME `scaledToFill` fills it edge-to-edge with NO crop — the photo shows its real shape (portrait
-            // tall, landscape wide). One body serves both; the frame shape is the only difference.
             Color.clear
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(
                     Group {
                         if let img = model.decryptedImage(entry.id) {
-                            // REAL decrypted photo (PROTOCOL.md §11.3) — once a display-decrypt landed on device.
                             Image(uiImage: img).resizable().scaledToFill()
                         } else if model.bytesEncrypted {
-                            EncryptedScenePlaceholder(big: isFeed, loading: model.displayDecrypting.contains(entry.id))
+                            EncryptedScenePlaceholder(
+                                big: isFeed,
+                                loading: model.displayDecrypting.contains(entry.id),
+                                failed: model.displayDecryptDidFail(entry.id),
+                                onRetry: { model.retryDisplayDecrypt(entry.id) })
                         } else {
                             ScenePlaceholder(seed: entry.renderSeed, faceCount: entry.faceCount, big: isFeed)
                         }
@@ -1342,9 +1440,6 @@ struct StreamGridCellBody: View {
                     .background(Capsule().fill(StreamingTheme.Palette.lit)).padding(isFeed ? 8 : 4)
             }
 
-            // SELECTED AFFORDANCE — a filled checkmark disc while select mode is on and this photo is picked.
-            // Offset below the YOURS pill so the two never collide on an outbound photo. (Inert in Slice 1 beyond
-            // mirroring the model's selection — the select gestures aren't wired to this surface yet.)
             if model.selectMode && model.isSelected(entry.id) {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: isFeed ? 22 : 16, weight: .bold))
@@ -1354,10 +1449,6 @@ struct StreamGridCellBody: View {
                     .accessibilityIdentifier("stream-photo-checked-\(entry.id.uuidString.prefix(4))")
             }
 
-            // HEART (Heart Slice A) — TOP-RIGHT, clear of the bottom labels. The SHARED `HeartButton`, which is
-            // its own `Button` and so CONSUMES ITS OWN TAP — a tap toggles the heart without selecting/opening the
-            // photo, exactly as in the eager row. The heart works because it is self-contained. Suppressed on a
-            // zoomed THUMB (too small for a tappable heart — the contact-sheet thumb is browse-only at that size).
             if isFeed {
                 HeartButton(filled: model.effectiveHearted(entry.id),
                             fillFraction: model.heartFillFraction(entry.id)) {
@@ -1368,50 +1459,76 @@ struct StreamGridCellBody: View {
                 .accessibilityIdentifier("stream-heart-\(entry.id.uuidString.prefix(4))")
             }
 
-            // The unseen dot is an INBOUND cue (you don't track "seen" on your own publishes). Keyed off the
-            // per-entry side so it stays correct in the merged `.both` feed.
+            if model.showHiddenPhotos && model.isPhotoHidden(entry.id) {
+                StreamHideHUD(hidden: true, placement: .photoTopLeading) {
+                    model.unhidePhoto(entry.id)
+                }
+                .padding(isFeed ? 8 : 4)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .accessibilityIdentifier("stream-unhide-\(entry.id.uuidString.prefix(4))")
+            }
+
             if !model.readState.isSeen(entry.id) && entry.side == .inbound {
                 Circle().fill(Color.white).frame(width: 8, height: 8)
                     .shadow(color: .white.opacity(0.7), radius: 4)
                     .padding(.top, isFeed ? 42 : 6).padding(.trailing, isFeed ? 13 : 6)
                     .frame(maxWidth: .infinity, alignment: .topTrailing)
             }
-
-            // The captioned bottom labels are a FEED-level affordance — a zoomed thumb is a bare contact-sheet
-            // tile (the section header names the time bucket, so a per-thumb timestamp would be noise + too small
-            // to read). Shown only at the Feed level.
-            if isFeed {
-                VStack {
-                    Spacer()
-                    HStack {
-                        Text(model.clickName(entry.clickID)).font(.system(size: 10))
-                            .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(Capsule().fill(Color.black.opacity(0.4))
-                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
-                        // LIVE VIEWTIME READOUT — the photo's current ViewTime in seconds (persisted + live
-                        // accumulator, the same number the Spine heatmap uses). ON-DEVICE ONLY (ADR-0022 §3).
-                        Text(model.viewTimeLabel(entry.id)).font(.system(size: 10))
-                            .monospacedDigit()
-                            .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(Capsule().fill(Color.black.opacity(0.4))
-                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
-                            .accessibilityIdentifier("stream-viewtime-\(entry.id.uuidString.prefix(4))")
-                        if model.readState.isDownloaded(entry.id) {
-                            Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
-                                .foregroundStyle(.white)
-                        }
-                        Spacer()
-                        Text("\(StreamViewModel.fmt(entry.uploadedAt)) · \(StreamViewModel.dayLabel(entry.uploadedAt))")
-                            .font(.system(size: 10))
-                    }
-                    .foregroundStyle(Color.white.opacity(0.9))
-                    .padding(7)
-                    .background(LinearGradient(colors: [.black.opacity(0.5), .clear],
-                                               startPoint: .bottom, endPoint: .top))
-                }
-            }
         }
+        .opacity(model.photoTimelineOpacity(entry.id))
         .contentShape(Rectangle())
         .accessibilityIdentifier("stream-photo-\(entry.id.uuidString.prefix(4))")
+    }
+}
+
+/// Per-photo metadata capsules (click name, ViewTime, timestamp). NEVER hosted when beans are hidden.
+private struct StreamGridCellMetadataBean: View {
+    let entry: StreamEntry
+    @ObservedObject var model: StreamViewModel
+
+    var body: some View {
+        VStack {
+            Spacer()
+            HStack {
+                Text(model.clickName(entry.clickID)).font(.system(size: 10))
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(Capsule().fill(Color.black.opacity(0.4))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
+                Text(model.viewTimeLabel(entry.id)).font(.system(size: 10))
+                    .monospacedDigit()
+                    .padding(.horizontal, 6).padding(.vertical, 1)
+                    .background(Capsule().fill(Color.black.opacity(0.4))
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1)))
+                    .accessibilityIdentifier("stream-viewtime-\(entry.id.uuidString.prefix(4))")
+                if model.readState.isDownloaded(entry.id) {
+                    Image(systemName: "checkmark.circle.fill").font(.system(size: 11))
+                        .foregroundStyle(.white)
+                }
+                Spacer()
+                Text("\(StreamViewModel.fmt(entry.uploadedAt)) · \(StreamViewModel.dayLabel(entry.uploadedAt))")
+                    .font(.system(size: 10))
+            }
+            .foregroundStyle(Color.white.opacity(0.9))
+            .padding(7)
+            .background(LinearGradient(colors: [.black.opacity(0.5), .clear],
+                                       startPoint: .bottom, endPoint: .top))
+        }
+        .accessibilityIdentifier("stream-metadata-bean-\(entry.id.uuidString.prefix(4))")
+    }
+}
+
+/// Full cell body: core photo + Feed-level metadata capsules.
+struct StreamGridCellBody: View {
+    let entry: StreamEntry
+    @ObservedObject var model: StreamViewModel
+    var isFeed: Bool = true
+
+    var body: some View {
+        StreamGridCellCore(entry: entry, model: model, isFeed: isFeed)
+            .overlay {
+                if isFeed {
+                    StreamGridCellMetadataBean(entry: entry, model: model)
+                }
+            }
     }
 }

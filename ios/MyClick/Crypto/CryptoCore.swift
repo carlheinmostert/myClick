@@ -104,6 +104,9 @@ final class CryptoCore {
         return identityKey.publicKey
     }
 
+    /// True once `bootstrap()` has loaded or minted the account identity key.
+    var isBootstrapped: Bool { identityKey != nil }
+
     /// Enrol an owned person: seal their whole template set under ONE fresh content key
     /// (§4.3, §6.3), wrap that content key under the vault key, and push the opaque
     /// ciphertexts + the single wrap across the Storage Port (§4.1 steps 7–8). The
@@ -178,7 +181,7 @@ final class CryptoCore {
     /// goes up as ciphertext, never a plaintext enum.
     func sealEnrolment(templates: [Data], displayName: String, ageBand: AgeBand) throws -> SealedEnrolment {
         let vault = try vaultCrypto()
-        let contentKey = try vault.newPersonContentKey()
+        let contentKey = vault.newPersonContentKey()
         let templateCiphertexts = try vault.resealTemplateSet(templates, under: contentKey)
         let nameCiphertext = try vault.sealField(Data(displayName.utf8), with: contentKey)
         let ageBandCiphertext = try vault.sealField(Data(ageBand.rawValue.utf8), with: contentKey)
@@ -292,6 +295,44 @@ final class CryptoCore {
     /// bootstrapped identity key — the private half performs the ECDH on the Secure Enclave —
     /// and returns the highest-generation one (the live version a removed member cannot have).
     ///
+    /// One row that failed identity-key unwrap during `unwrapHeldGroupKeyWrapRows` — version id + reason.
+    struct GroupKeyWrapUnwrapFailure: Equatable {
+        let groupKeyVersionID: UUID
+        let reason: String
+    }
+
+    /// Unwrap server group-key wrap rows with this account's identity key — direct path for NSE cache
+    /// warm. Bypasses `StoragePort` / hub snapshot caches; callers fetch wraps via `ApiClient` first.
+    func unwrapHeldGroupKeyWrapRows(_ rows: [GroupKeyWrapRow]) throws -> (
+        unwrapped: [GroupKeyVersionRef],
+        failures: [GroupKeyWrapUnwrapFailure]
+    ) {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        var unwrapped: [GroupKeyVersionRef] = []
+        var failures: [GroupKeyWrapUnwrapFailure] = []
+        for row in rows {
+            guard let wrapped = Data(base64Encoded: row.wrappedGroupKeyBase64, options: .ignoreUnknownCharacters),
+                  !wrapped.isEmpty else {
+                failures.append(GroupKeyWrapUnwrapFailure(
+                    groupKeyVersionID: row.groupKeyVersionID,
+                    reason: "bad base64 wrap len=\(row.wrappedGroupKeyBase64.count)"))
+                continue
+            }
+            do {
+                let key = try KeyWrap.unwrap(wrapped, with: identityKey)
+                unwrapped.append(GroupKeyVersionRef(
+                    versionID: row.groupKeyVersionID,
+                    key: GroupKey(key),
+                    version: row.version))
+            } catch {
+                failures.append(GroupKeyWrapUnwrapFailure(
+                    groupKeyVersionID: row.groupKeyVersionID,
+                    reason: "unwrap failed wrapBytes=\(wrapped.count) error=\(error)"))
+            }
+        }
+        return (unwrapped.sorted { $0.version < $1.version }, failures)
+    }
+
     /// This is the held-group-key fetch the guardian opt-in needs: the active Click's group-key
     /// version under which a freshly-enrolled owned person's content key is re-wrapped, so the
     /// person enters the Click's recognition roster. `bootstrap()` must have run first (the
@@ -300,7 +341,19 @@ final class CryptoCore {
         guard let identityKey else { throw CryptoCoreError.notBootstrapped }
         let held = try await groupKeyService().fetchHeldGroupKeys(clickID: clickID, identity: identityKey)
         // Prefer the newest generation the member holds (the live one; §7.3 / §9.1).
-        return held.values.max { $0.version < $1.version }
+        guard let newest = held.values.max(by: { $0.version < $1.version }) else { return nil }
+        NotifKeyCacheRefresher.cacheHeldVersions(Array(held.values), clickID: clickID)
+        return newest
+    }
+
+    /// Every group-key version this account currently holds for `clickID`, oldest first. The NSE cache
+    /// stores one wrapped entry per version so a poke naming any held generation can decrypt.
+    func allHeldGroupKeyVersions(forClick clickID: UUID) async throws -> [GroupKeyVersionRef] {
+        guard let identityKey else { throw CryptoCoreError.notBootstrapped }
+        let held = try await groupKeyService().fetchHeldGroupKeys(clickID: clickID, identity: identityKey)
+        let versions = held.values.sorted { $0.version < $1.version }
+        NotifKeyCacheRefresher.cacheHeldVersions(versions, clickID: clickID)
+        return versions
     }
 
     /// The SPECIFIC group-key version this account holds for `clickID`, by version id — or `nil` when it
@@ -319,6 +372,7 @@ final class CryptoCore {
     func heldGroupKey(forClick clickID: UUID, versionID: UUID) async throws -> SymmetricKey? {
         guard let identityKey else { throw CryptoCoreError.notBootstrapped }
         let held = try await groupKeyService().fetchHeldGroupKeys(clickID: clickID, identity: identityKey)
+        NotifKeyCacheRefresher.cacheHeldVersions(Array(held.values), clickID: clickID)
         return held[versionID]?.key.symmetricKey
     }
 
@@ -1280,6 +1334,7 @@ final class CryptoCore {
         // validated above, so this re-escrow can only write a key proven to open the content (#503 A2 also
         // guards `backUpGroupKey` itself for any other escrow site).
         await backUpGroupKey(current.key, versionID: current.versionID, clickID: clickID, validatedRosterRows: rosterRows)
+        NotifKeyCacheRefresher.scheduleRefresh()
     }
 
     // MARK: - Admin: rotate the group key on member removal / leave (§6.4, §9, §9.6)
@@ -1356,6 +1411,7 @@ final class CryptoCore {
         if let newGroupKey = rotated.newGroupKey {
             await backUpGroupKey(newGroupKey, versionID: rotated.versionID, clickID: clickID)
         }
+        NotifKeyCacheRefresher.scheduleRefresh()
         return rotated
     }
 

@@ -1,0 +1,890 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Click detail — streaming settings relocation mockup</title>
+<style>
+:root {
+  --page: #121212;
+  --panel: #292929;
+  --panel-rim: rgba(255, 255, 255, 0.08);
+  --ink: #ffffff;
+  --ink-2: rgba(255, 255, 255, 0.72);
+  --ink-3: rgba(255, 255, 255, 0.45);
+  --ink-4: rgba(255, 255, 255, 0.18);
+  --green: #34c759;
+  --red: #ff453a;
+  --canvas: #0a0a0a;
+  --header-on-backdrop: #3a3a3a;
+}
+
+* { box-sizing: border-box; -webkit-font-smoothing: antialiased; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--canvas);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  color: var(--ink);
+  font-size: 16px;
+  line-height: 1.45;
+}
+
+.page {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 32px 24px 64px;
+}
+
+h1 {
+  font-size: 28px;
+  font-weight: 600;
+  margin: 0 0 8px;
+  letter-spacing: -0.02em;
+}
+
+.lede {
+  color: var(--ink-2);
+  font-size: 15px;
+  max-width: 820px;
+  margin: 0 0 28px;
+}
+
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 28px;
+  align-items: start;
+}
+
+@media (max-width: 860px) {
+  .grid { grid-template-columns: 1fr; }
+}
+
+.panel-title {
+  font-size: 18px;
+  font-weight: 600;
+  margin: 0 0 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--ink);
+  color: #121212;
+}
+
+.badge.proposed {
+  background: var(--ink);
+  color: #fff;
+}
+
+.phone-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.view-tabs {
+  display: flex;
+  gap: 6px;
+  background: rgba(255, 255, 255, 0.06);
+  padding: 4px;
+  border-radius: 10px;
+}
+
+.view-tab {
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 6px 12px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.view-tab.active {
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.phone {
+  width: 100%;
+  max-width: 320px;
+  border-radius: 36px;
+  border: 3px solid #1f1f1f;
+  overflow: hidden;
+  background: var(--page);
+  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.55);
+  position: relative;
+}
+
+.phone::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 120% 80% at 50% 0%, rgba(90, 110, 130, 0.35), transparent 55%),
+    linear-gradient(180deg, rgba(40, 50, 60, 0.5) 0%, rgba(18, 18, 18, 0.92) 40%, var(--page) 100%);
+  pointer-events: none;
+  z-index: 0;
+}
+
+.phone > * { position: relative; z-index: 1; }
+
+.island {
+  width: 96px;
+  height: 28px;
+  background: #000;
+  border-radius: 20px;
+  margin: 10px auto 0;
+}
+
+.statusbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 6px 20px 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 16px 10px;
+  font-size: 14px;
+}
+
+.nav .title {
+  font-weight: 600;
+  font-size: 17px;
+  text-decoration: underline;
+  text-decoration-style: dashed;
+  text-underline-offset: 4px;
+  text-decoration-color: var(--ink-3);
+}
+
+.nav .muted { color: var(--ink-3); font-size: 13px; }
+
+.body {
+  padding: 0 12px 20px;
+  min-height: 520px;
+  max-height: 560px;
+  overflow-y: auto;
+}
+
+.screen-view { display: none; }
+.screen-view.active { display: block; }
+
+.sec-label {
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--header-on-backdrop);
+  padding: 14px 4px 6px;
+}
+
+.sec-footer {
+  font-size: 12px;
+  color: var(--header-on-backdrop);
+  padding: 6px 4px 10px;
+  line-height: 1.4;
+}
+
+.card {
+  background: var(--panel);
+  border-radius: 12px;
+  border: 1px solid var(--panel-rim);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+  margin-bottom: 4px;
+}
+
+.row-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  font-size: 15px;
+}
+
+.row-item + .row-item { border-top: 1px solid var(--panel-rim); }
+
+.row-item .value {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.collection-row {
+  padding: 12px 14px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.collection-row .icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.collection-row .meta { flex: 1; min-width: 0; }
+
+.collection-row .name {
+  font-size: 15px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.collection-row .count {
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.collection-row .desc {
+  font-size: 12px;
+  color: var(--ink-3);
+  margin-top: 3px;
+  line-height: 1.35;
+}
+
+.collection-row .chev {
+  color: var(--ink-3);
+  font-size: 18px;
+  line-height: 1;
+  margin-top: 4px;
+}
+
+.attention {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--red);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.dimmed { opacity: 0.55; }
+
+.highlight-ring {
+  outline: 2px solid rgba(255, 255, 255, 0.35);
+  outline-offset: 2px;
+  border-radius: 12px;
+}
+
+/* Toggles */
+.toggle {
+  position: relative;
+  width: 51px;
+  height: 31px;
+  flex-shrink: 0;
+}
+
+.toggle input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+  position: absolute;
+}
+
+.toggle-track {
+  position: absolute;
+  inset: 0;
+  background: rgba(120, 120, 128, 0.32);
+  border-radius: 16px;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.toggle input:checked + .toggle-track { background: var(--green); }
+
+.toggle-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 27px;
+  height: 27px;
+  background: #fff;
+  border-radius: 50%;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.25);
+  transition: transform 0.2s;
+  pointer-events: none;
+}
+
+.toggle input:checked ~ .toggle-thumb { transform: translateX(20px); }
+
+.toggle.disabled .toggle-track { opacity: 0.45; cursor: default; }
+
+/* Segmented control */
+.segmented {
+  display: flex;
+  background: rgba(120, 120, 128, 0.24);
+  border-radius: 9px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.seg-btn {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 6px 4px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.seg-btn.active {
+  background: rgba(255, 255, 255, 0.22);
+  font-weight: 600;
+}
+
+/* Stepper */
+.stepper {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.stepper button {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--ink);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.stepper .val {
+  font-size: 14px;
+  font-weight: 600;
+  min-width: 56px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.sub-block {
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--panel-rim);
+}
+
+.sub-block .sub-label {
+  font-size: 12px;
+  color: var(--ink-3);
+  margin-bottom: 6px;
+}
+
+.sub-block .helper {
+  font-size: 12px;
+  color: var(--ink-3);
+  margin-top: 6px;
+  line-height: 1.35;
+}
+
+/* Members subscreen */
+.subtitle {
+  font-size: 13px;
+  color: var(--ink-3);
+  padding: 0 4px 10px;
+}
+
+.member + .member { border-top: 1px solid var(--panel-rim); }
+
+.member {
+  padding: 12px 14px;
+}
+
+.member-name { font-size: 16px; }
+.member-you { font-size: 13px; color: var(--ink-3); margin-left: 6px; }
+
+.tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+
+.tag {
+  display: inline-flex;
+  align-items: center;
+  border: 0.75px solid var(--ink-4);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.member-plain { font-size: 13px; color: var(--ink-3); margin-top: 8px; }
+
+.receive-readonly {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+  font-size: 12px;
+}
+
+.receive-readonly .lbl { color: var(--ink-3); }
+.receive-readonly .val { font-weight: 600; color: var(--ink-2); }
+
+.buried-callout {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(255, 69, 58, 0.12);
+  border: 1px solid rgba(255, 69, 58, 0.25);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.buried-callout strong { color: var(--ink); }
+
+.moved-callout {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(52, 199, 89, 0.1);
+  border: 1px solid rgba(52, 199, 89, 0.22);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.moved-callout strong { color: var(--ink); }
+
+.card-doc {
+  margin-top: 28px;
+  padding: 20px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--panel-rim);
+}
+
+.card-doc h2 { font-size: 16px; margin: 0 0 12px; }
+
+.card-doc-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+  font-size: 14px;
+}
+
+@media (max-width: 760px) {
+  .card-doc-grid { grid-template-columns: 1fr; }
+}
+
+.card-doc h3 { font-size: 14px; margin: 0 0 6px; }
+.card-doc p { margin: 0 0 12px; color: var(--ink-2); font-size: 13px; }
+
+.order-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  font-size: 13px;
+}
+
+.order-list li {
+  padding: 4px 0;
+  color: var(--ink-2);
+}
+
+.order-list li.moved {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.order-list li.dim { color: var(--ink-3); }
+</style>
+</head>
+<body>
+<div class="page">
+  <h1>Click detail — streaming settings relocation</h1>
+  <p class="lede">
+    Carl approved moving personal streaming preferences off the Members card and into a promoted Streaming section on Click detail.
+    Compare section order and where receive scope + push live. Toggle <strong>Detail</strong> / <strong>Members</strong> on each phone.
+  </p>
+
+  <div class="grid">
+    <!-- CURRENT -->
+    <div>
+      <h2 class="panel-title">Current</h2>
+      <div class="phone-wrap">
+        <div class="view-tabs" data-panel="current">
+          <button class="view-tab active" type="button" data-view="detail">Detail</button>
+          <button class="view-tab" type="button" data-view="members">Members</button>
+        </div>
+        <div class="phone" id="current-phone">
+          <div class="island"></div>
+          <div class="statusbar"><span>9:41</span><span>5G</span></div>
+          <div class="nav">
+            <span class="muted">Done</span>
+            <span class="title">Greenfield 3B</span>
+            <span class="muted" style="opacity:0">·</span>
+          </div>
+          <div class="body">
+            <!-- Detail -->
+            <div class="screen-view active" data-panel="current" data-screen="detail">
+              <div class="sec-label">About</div>
+              <div class="card">
+                <div class="row-item"><span>Type</span><span class="value">Peer cohort</span></div>
+              </div>
+
+              <div class="sec-label">Recognised people</div>
+              <div class="card">
+                <div class="collection-row">
+                  <div class="icon">◎</div>
+                  <div class="meta">
+                    <div class="name">Recognised people <span class="count">4</span></div>
+                    <div class="desc">Children opted in here — who the camera keeps clear.</div>
+                  </div>
+                  <div class="chev">›</div>
+                </div>
+              </div>
+
+              <div class="sec-label">Members</div>
+              <div class="card">
+                <div class="collection-row">
+                  <div class="icon">◉</div>
+                  <div class="meta">
+                    <div class="name">Members <span class="count">12</span></div>
+                    <div class="desc">Accounts in this Click — your receive settings are buried here today.</div>
+                  </div>
+                  <div class="chev">›</div>
+                </div>
+              </div>
+
+              <div class="sec-label">Places</div>
+              <div class="card dimmed">
+                <div class="collection-row">
+                  <div class="icon">⌖</div>
+                  <div class="meta">
+                    <div class="name">Places <span class="count">1</span></div>
+                    <div class="desc">Where this Click is active on the map.</div>
+                  </div>
+                  <div class="chev">›</div>
+                </div>
+              </div>
+
+              <div class="sec-label">Streaming</div>
+              <div class="card dimmed" id="current-streaming-bottom">
+                <div class="row-item">
+                  <span>Stream this Click</span>
+                  <label class="toggle disabled"><input type="checkbox" checked disabled><span class="toggle-track"></span><span class="toggle-thumb"></span></label>
+                </div>
+                <div class="row-item"><span>Retention</span><span class="value">30 days</span></div>
+              </div>
+              <div class="sec-footer">Admin-only Click settings — at the bottom, far from your personal dials.</div>
+            </div>
+
+            <!-- Members -->
+            <div class="screen-view" data-panel="current" data-screen="members">
+              <div class="nav" style="padding:0 2px 8px;margin-top:-4px">
+                <span class="muted">‹ Back</span>
+                <span class="title" style="text-decoration:none;font-size:15px">Members</span>
+                <span class="muted">Done</span>
+              </div>
+              <div class="subtitle">Your streaming prefs live on your member card</div>
+              <div class="card">
+                <div class="member">
+                  <div class="member-name">Sarah Chen</div>
+                  <div class="tags"><span class="tag">Admin</span><span class="tag">Photographer</span></div>
+                </div>
+                <div class="member" id="current-you-row">
+                  <div class="member-name">Carl Mostert <span class="member-you">(you)</span></div>
+                  <div class="tags"><span class="tag">Admin</span><span class="tag">Photographer</span></div>
+                  <div class="sub-block" style="margin:10px -14px 0;padding-left:14px;padding-right:14px">
+                    <div class="sub-label">What you receive here</div>
+                    <div class="segmented" id="current-receive" aria-label="Receive scope (read-only demo)">
+                      <button class="seg-btn" type="button" data-val="off">Off</button>
+                      <button class="seg-btn active" type="button" data-val="mine">My family</button>
+                      <button class="seg-btn" type="button" data-val="all">Everything</button>
+                    </div>
+                  </div>
+                  <div class="sub-block" style="margin:0 -14px;padding-left:14px;padding-right:14px;border-top:none;padding-top:8px">
+                    <div class="row-item" style="padding:0">
+                      <div>
+                        <div style="font-size:15px">When someone shares here</div>
+                        <div class="helper" style="margin-top:2px">Push when a photo lands in this Click's stream.</div>
+                      </div>
+                      <label class="toggle"><input type="checkbox" id="current-push" checked><span class="toggle-track"></span><span class="toggle-thumb"></span></label>
+                    </div>
+                  </div>
+                  <div class="buried-callout"><strong>Problem:</strong> governance row + personal streaming prefs mixed together. Easy to miss, awkward to scan.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- PROPOSED -->
+    <div>
+      <h2 class="panel-title">Proposed <span class="badge proposed">Interactive</span></h2>
+      <div class="phone-wrap">
+        <div class="view-tabs" data-panel="proposed">
+          <button class="view-tab active" type="button" data-view="detail">Detail</button>
+          <button class="view-tab" type="button" data-view="members">Members</button>
+        </div>
+        <div class="phone" id="proposed-phone">
+          <div class="island"></div>
+          <div class="statusbar"><span>9:41</span><span>5G</span></div>
+          <div class="nav">
+            <span class="muted">Done</span>
+            <span class="title">Greenfield 3B</span>
+            <span class="muted" style="opacity:0">·</span>
+          </div>
+          <div class="body">
+            <!-- Detail -->
+            <div class="screen-view active" data-panel="proposed" data-screen="detail">
+              <div class="sec-label">About</div>
+              <div class="card">
+                <div class="row-item"><span>Type</span><span class="value">Peer cohort</span></div>
+              </div>
+
+              <div class="sec-label">Streaming</div>
+              <div class="card highlight-ring" id="proposed-streaming">
+                <div class="row-item">
+                  <span>Stream this Click</span>
+                  <label class="toggle" id="proposed-stream-toggle-label">
+                    <input type="checkbox" id="proposed-stream-toggle" checked>
+                    <span class="toggle-track"></span>
+                    <span class="toggle-thumb"></span>
+                  </label>
+                </div>
+                <div class="row-item">
+                  <span>Retention</span>
+                  <div class="stepper" id="proposed-retention">
+                    <button type="button" data-dir="-1" aria-label="Decrease days">−</button>
+                    <span class="val" id="retention-val">30 days</span>
+                    <button type="button" data-dir="1" aria-label="Increase days">+</button>
+                  </div>
+                </div>
+                <div class="sub-block">
+                  <div class="sub-label">Receive</div>
+                  <div class="segmented" id="proposed-receive" aria-label="Receive scope">
+                    <button class="seg-btn" type="button" data-val="off">Off</button>
+                    <button class="seg-btn active" type="button" data-val="mine">My family</button>
+                    <button class="seg-btn" type="button" data-val="all">Everything</button>
+                  </div>
+                </div>
+                <div class="sub-block">
+                  <div class="sub-label">Click notifications</div>
+                  <div class="row-item" style="padding:0;align-items:flex-start">
+                    <div>
+                      <div style="font-size:15px">Notifications</div>
+                      <div class="helper" id="push-helper"></div>
+                    </div>
+                    <label class="toggle">
+                      <input type="checkbox" id="proposed-push" checked>
+                      <span class="toggle-track"></span>
+                      <span class="toggle-thumb"></span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+              <div class="sec-footer">End-to-end encrypted — the relay never sees a face. Retention is 7 to 90 days.</div>
+
+              <div class="sec-label">Recognised people</div>
+              <div class="card">
+                <div class="collection-row">
+                  <div class="icon">◎</div>
+                  <div class="meta">
+                    <div class="name">Recognised people <span class="count">4</span></div>
+                    <div class="desc">Children opted in here — who the camera keeps clear.</div>
+                  </div>
+                  <div class="chev">›</div>
+                </div>
+              </div>
+
+              <div class="sec-label">Members</div>
+              <div class="card">
+                <div class="collection-row">
+                  <div class="icon">◉</div>
+                  <div class="meta">
+                    <div class="name">Members <span class="count">12</span></div>
+                    <div class="desc">Accounts and roles only — no personal streaming controls on your card.</div>
+                  </div>
+                  <div class="chev">›</div>
+                </div>
+              </div>
+
+              <div class="sec-label">Places</div>
+              <div class="card dimmed">
+                <div class="collection-row">
+                  <div class="icon">⌖</div>
+                  <div class="meta">
+                    <div class="name">Places <span class="count">1</span></div>
+                    <div class="desc">Where this Click is active on the map.</div>
+                  </div>
+                  <div class="chev">›</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Members -->
+            <div class="screen-view" data-panel="proposed" data-screen="members">
+              <div class="nav" style="padding:0 2px 8px;margin-top:-4px">
+                <span class="muted">‹ Back</span>
+                <span class="title" style="text-decoration:none;font-size:15px">Members</span>
+                <span class="muted">Done</span>
+              </div>
+              <div class="subtitle">Cleaner cards — admin still sees others' receive scope read-only</div>
+              <div class="card">
+                <div class="member">
+                  <div class="member-name">Sarah Chen</div>
+                  <div class="tags"><span class="tag">Admin</span><span class="tag">Photographer</span></div>
+                  <div class="receive-readonly">
+                    <span class="lbl">Receives</span>
+                    <span class="val" id="sarah-receives">My family</span>
+                  </div>
+                </div>
+                <div class="member">
+                  <div class="member-name">Carl Mostert <span class="member-you">(you)</span></div>
+                  <div class="tags"><span class="tag">Admin</span><span class="tag">Photographer</span></div>
+                  <div class="moved-callout"><strong>Moved:</strong> receive scope + push now live under Streaming on Click detail.</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card-doc">
+    <h2>UX decisions</h2>
+    <div class="card-doc-grid">
+      <div>
+        <h3>Section order</h3>
+        <ul class="order-list">
+          <li class="dim">Current: About → Recognised → Members → Places → <span class="dim">Streaming</span></li>
+          <li class="moved">Proposed: About → <strong>Streaming</strong> → Recognised → Members → Places</li>
+        </ul>
+        <h3>Streaming section owns personal prefs</h3>
+        <p><strong>Receive</strong> (Off / My family / Everything) and <strong>Notifications</strong> move out of the Members subscreen. Admin Click settings (stream toggle, retention) stay in the same section — one mental model for "how this Click streams."</p>
+      </div>
+      <div>
+        <h3>Members subscreen simplifies</h3>
+        <p>Your row is name + role pills only. No segmented picker, no push toggle — governance stays governance.</p>
+        <h3>Admin read-only on others</h3>
+        <p>When an admin views another member's row, <strong>Receives: My family</strong> (or Off / Everything) still shows read-only. Receive scope remains a self-only choice; admins observe, they don't edit.</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  // View tabs: Detail | Members per panel
+  document.querySelectorAll('.view-tabs').forEach(function (tabBar) {
+    var panel = tabBar.getAttribute('data-panel');
+    tabBar.querySelectorAll('.view-tab').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var view = btn.getAttribute('data-view');
+        tabBar.querySelectorAll('.view-tab').forEach(function (b) { b.classList.remove('active'); });
+        btn.classList.add('active');
+        document.querySelectorAll('.screen-view[data-panel="' + panel + '"]').forEach(function (screen) {
+          screen.classList.toggle('active', screen.getAttribute('data-screen') === view);
+        });
+      });
+    });
+  });
+
+  // Segmented controls
+  function wireSegmented(root, onChange) {
+    if (!root) return;
+    root.querySelectorAll('.seg-btn').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        root.querySelectorAll('.seg-btn').forEach(function (b) { b.classList.remove('active'); });
+        btn.classList.add('active');
+        if (onChange) onChange(btn.getAttribute('data-val'), btn.textContent.trim());
+      });
+    });
+  }
+
+  var scopeLabels = { off: 'Off', mine: 'My family', all: 'Everything' };
+
+  wireSegmented(document.getElementById('current-receive'));
+  wireSegmented(document.getElementById('proposed-receive'), function (val) {
+    var el = document.getElementById('sarah-receives');
+    if (el) el.textContent = scopeLabels[val] || val;
+  });
+
+  // Retention stepper (7–90)
+  var days = 30;
+  var retentionVal = document.getElementById('retention-val');
+  var retentionRoot = document.getElementById('proposed-retention');
+  if (retentionRoot) {
+    retentionRoot.querySelectorAll('button').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var dir = parseInt(btn.getAttribute('data-dir'), 10);
+        days = Math.min(90, Math.max(7, days + dir));
+        retentionVal.textContent = days === 1 ? '1 day' : days + ' days';
+      });
+    });
+  }
+
+  // Push helper reacts to receive scope Off
+  var proposedReceive = document.getElementById('proposed-receive');
+  var proposedPush = document.getElementById('proposed-push');
+  var pushHelper = document.getElementById('push-helper');
+  var streamToggle = document.getElementById('proposed-stream-toggle');
+
+  function refreshPushState() {
+    if (!proposedReceive || !proposedPush) return;
+    var active = proposedReceive.querySelector('.seg-btn.active');
+    var off = active && active.getAttribute('data-val') === 'off';
+    var streamingOff = streamToggle && !streamToggle.checked;
+    proposedPush.disabled = off || streamingOff;
+    if (off || streamingOff) {
+      proposedPush.checked = false;
+      pushHelper.hidden = false;
+      pushHelper.textContent = off
+        ? 'Turn receive on first.'
+        : 'Streaming is off.';
+    } else {
+      pushHelper.hidden = true;
+      pushHelper.textContent = '';
+    }
+  }
+
+  if (proposedReceive) {
+    proposedReceive.querySelectorAll('.seg-btn').forEach(function (btn) {
+      btn.addEventListener('click', refreshPushState);
+    });
+  }
+  if (streamToggle) streamToggle.addEventListener('change', refreshPushState);
+  refreshPushState();
+})();
+</script>
+</body>
+</html>

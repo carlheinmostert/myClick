@@ -336,16 +336,16 @@ final class StreamWave2Tests: XCTestCase {
         // `.stream`) even when the gesture starts ON the Feed floor — the case that WOULD enter Focus. Mirror that
         // routing decision here so the locked "select mode never focuses" contract is unit-pinned.
         let zone = FocusHandoff.entryStartZone(isAtFeedFloor: true)   // a gesture that began on the floor
-        // Without select mode a floor-started spread enters Focus.
+        // Without select mode a floor-started spread opens the unified 1-up viewer.
         XCTAssertEqual(
             FocusHandoff.streamPinch(factor: 1.6, isAtFeedFloor: true, startZone: zone),
-            .enterFocus, "a floor-started spread enters Focus when select mode is OFF")
+            .enterFocus, "a floor-started spread opens 1-up when select mode is OFF")
         // The view replaces that with `.stream` when select mode is on (the gate in StreamView's pinch onChanged).
         let selectModeOn = true
         let routed: FocusHandoff.StreamPinchOutcome = selectModeOn
             ? .stream
             : FocusHandoff.streamPinch(factor: 1.6, isAtFeedFloor: true, startZone: zone)
-        XCTAssertEqual(routed, .stream, "select mode forces the grid ramp arm — never Focus")
+        XCTAssertEqual(routed, .stream, "select mode forces the grid ramp arm — never 1-up viewer")
     }
 
     func test_selectMode_doubleTapDoesNotFocus() {
@@ -365,28 +365,22 @@ final class StreamWave2Tests: XCTestCase {
         XCTAssertNil(vm.peekedID, "select mode never peeks")
     }
 
-    // MARK: - Polish 1 — tap the peeked photo -> Focus; tap the backdrop -> dismiss
+    // MARK: - Unified 1-up viewer — backdrop tap dismisses; photo tap is a no-op
 
-    func test_peek_photoTap_entersFocus_backdropTap_dismisses() {
-        // The peek overlay routes a tap on the PHOTO to `onFocus` (which closes the peek + raises Focus) and a tap
-        // on the BACKDROP to `onDismiss`. Model-level: focusing closes the peek; dismissing closes the peek. Both
-        // leave `peekedID` nil, but only focus selects the photo as the Focus target.
+    func test_peek_backdropTap_dismisses_photoTap_staysOpen() {
+        // The unified overlay dismisses on BACKDROP tap only. A tap on the photo does not dismiss or re-open
+        // another surface — pinch/double-tap handle zoom on the same overlay.
         let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
         let a = UUID()
 
-        // PHOTO TAP -> Focus: the view calls model.endPeek() then enters Focus on the same id (selecting it).
         vm.peek(a)
         XCTAssertEqual(vm.peekedID, a)
-        vm.endPeek()            // the onFocus closure closes the peek first
-        vm.select(a)            // then Focus selects the photo
-        XCTAssertNil(vm.peekedID, "tapping the peeked photo leaves peek (handed up to Focus)")
-        XCTAssertEqual(vm.selectedID, a, "the focused photo is the peeked one")
 
-        // BACKDROP TAP -> dismiss: back to the grid, no Focus target change beyond the peek's own selection.
+        vm.endPeek()
+        XCTAssertNil(vm.peekedID, "tapping the hazy backdrop dismisses back to the grid")
+
         vm.peek(a)
-        XCTAssertEqual(vm.peekedID, a)
-        vm.endPeek()            // the backdrop's onDismiss closes the peek
-        XCTAssertNil(vm.peekedID, "tapping the hazy backdrop dismisses peek back to the grid")
+        XCTAssertEqual(vm.peekedID, a, "photo surface stays open — no handoff on photo tap")
     }
 
     // MARK: - Polish b — peek is dropped on select-mode-enter and on a direction change
@@ -482,6 +476,74 @@ final class StreamWave2Tests: XCTestCase {
         } catch {
             XCTFail("a concrete .inbound fetch must return normally, never the loud .both error: \(error)")
         }
+    }
+
+    // MARK: - E2/E7/E10 — streamBeansHidden (floating pill + metadata capsules + stream peanut handles)
+
+    /// Pure gate for RingNavShell's stream edge peanut handles — same predicate as pill + metadata hide.
+    private func streamEdgeHandlesVisible(onStream: Bool, beansHidden: Bool) -> Bool {
+        onStream && !beansHidden
+    }
+
+    func test_streamEdgeHandlesHidden_whenBeansHidden() {
+        XCTAssertFalse(streamEdgeHandlesVisible(onStream: true, beansHidden: true))
+        XCTAssertTrue(streamEdgeHandlesVisible(onStream: true, beansHidden: false))
+        XCTAssertFalse(streamEdgeHandlesVisible(onStream: false, beansHidden: false))
+    }
+
+    func test_streamBeansHidden_peekAndFocusAndSpine() async throws {
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
+
+        func expect(_ expected: Bool, file: StaticString = #file, line: UInt = #line) async throws {
+            try await waitFor(timeout: 1) { vm.streamBeansHidden == expected }
+            XCTAssertEqual(vm.streamBeansHidden, expected, file: file, line: line)
+        }
+
+        try await expect(false)
+
+        vm.peek(UUID())
+        try await expect(true)
+        vm.endPeek()
+        try await expect(false)
+
+        vm.setStreamFocusActive(true)
+        try await expect(true)
+        vm.setStreamFocusActive(false)
+        try await expect(false)
+
+        vm.publishTimelineSpineRingNavState(shows: true, expanded: true)
+        try await expect(true)
+        vm.publishTimelineSpineRingNavState(shows: true, expanded: false)
+        try await expect(false)
+    }
+
+    /// Build 1177 — spine expanded must hide beans on the SAME tick as spine publish (no RunLoop.main defer).
+    func test_streamBeansHidden_spineExpandedIsSynchronous() {
+        let vm = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
+        XCTAssertFalse(vm.streamBeansHidden)
+        vm.publishTimelineSpineRingNavState(shows: true, expanded: true)
+        XCTAssertTrue(vm.streamBeansHidden)
+        XCTAssertTrue(vm.timelineSpineVisibleForRingNav)
+        XCTAssertTrue(vm.timelineSpineExpandedForRingNav)
+        vm.publishTimelineSpineRingNavState(shows: true, expanded: false)
+        XCTAssertFalse(vm.streamBeansHidden)
+    }
+
+    // MARK: - Unified 1-up viewer — carousel + true aspect (Row I device feedback)
+
+    func test_unifiedPeek_carouselNeighbours_resolveFromVisibleOrder() {
+        let ids = (0..<5).map { _ in UUID() }
+        let cards = StreamTriageCarousel.cards(focusedID: ids[2], in: ids)
+        XCTAssertEqual(cards.count, 4, "centre photo exposes up to four wheel neighbours")
+        XCTAssertEqual(cards.map(\.id), [ids[0], ids[1], ids[3], ids[4]])
+    }
+
+    func test_unifiedPeek_feedFrame_respectsPortraitAspect() {
+        let aperture = CGSize(width: 390, height: 844)
+        let tall = StreamPeekGeometry.feedFrame(imageSize: CGSize(width: 1080, height: 1920), in: aperture)
+        let wide = StreamPeekGeometry.feedFrame(imageSize: CGSize(width: 1920, height: 1080), in: aperture)
+        XCTAssertGreaterThan(tall.height / tall.width, wide.height / wide.width,
+                             "portrait aspect ratio exceeds landscape at feed-scale")
     }
 
     // MARK: helpers

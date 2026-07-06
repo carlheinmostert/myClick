@@ -427,8 +427,18 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         }
         var out: [StreamEntry] = []
         for c in clickWorld {
-            if let page = try? await listStream(clickID: c.id, side: side, cursor: nil) {
+            // FAIL LOUD (K27 instrumentation): a bare `try?` here used to swallow a whole Click's entries on
+            // any throw with no signal anywhere — the suspected root cause of older inbound photos silently
+            // never appearing. Log the concrete outcome (success + count, or the thrown error) to
+            // `StreamListDiagnostic` and KEEP GOING to the next Click either way — this is instrumentation, not
+            // a behaviour change; one Click's failure must not blank the others.
+            do {
+                let page = try await listStream(clickID: c.id, side: side, cursor: nil)
+                StreamListDiagnostic.recordClickFetch(clickID: c.id, side: side, count: page.entries.count,
+                                                      entitled: !page.entitlementGated, error: nil)
                 out.append(contentsOf: page.entries)
+            } catch {
+                StreamListDiagnostic.recordClickFetch(clickID: c.id, side: side, count: nil, entitled: nil, error: error)
             }
         }
         return out.sorted { $0.uploadedAt > $1.uploadedAt }
@@ -436,7 +446,12 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
 
     // MARK: Receive — the BYTE path via the stream-blob-url edge function
 
-    public func fetchStreamBlobCiphertext(blobID: BlobID) async throws -> StreamBlobCiphertextRef {
+    public func fetchStreamBlobCiphertext(blobID: BlobID, knownClickID: ClickID? = nil) async throws -> StreamBlobCiphertextRef {
+        // R2 — DECOUPLE the Click id from which side was last listed. If the caller (the view-model) already
+        // holds the blob's Click id, seed the learned map with it so the decrypt below can pick the group key
+        // even when this blob was listed under a Click the current side isn't showing. The list loops still
+        // populate the map from BOTH sides; this is the authoritative override.
+        if let knownClickID { blobClickID[blobID] = knownClickID }
         let signed = try await invokeStreamBlobURL(blobID: blobID, path: "deliver")
         // REAL decrypt path (PROTOCOL.md §11.3) when crypto is present AND the deliver response carried the
         // group-key version + wrapped key + we know the blob's Click: download the ciphertext from the
@@ -469,11 +484,11 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             do {
                 let jpeg: Data = try await Task.detached(priority: .userInitiated) {
                     let ciphertext = try await Self.downloadCiphertextDetached(from: signedURL)
-                    guard let wrapped = Data(base64Encoded: wrappedB64, options: .ignoreUnknownCharacters) else {
-                        throw StreamCrypto.StreamCryptoError.malformedWrappedBlobKey
-                    }
-                    let contentKey = try BlobCrypto.unwrap(wrapped, under: groupKey)
-                    return try BlobCrypto.open(ciphertext, with: contentKey)
+                    // The SAME pure-symmetric unwrap+open as `StreamCrypto.open` (#549): one home for the
+                    // wrap-decode + `BlobCrypto` steps, so this off-main path and `open` cannot drift, and the
+                    // explicit `malformedWrappedBlobKey` throw is shared rather than re-expressed inline.
+                    return try StreamCrypto.decryptWithGroupKey(
+                        ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64, groupKey: groupKey)
                 }.value
                 return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL, decryptedJPEG: jpeg)
             } catch {
@@ -484,6 +499,17 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         }
         // Stub / no-crypto path: return the REAL signed URL but no plaintext — the view keeps the honest
         // "Encrypted — decryption pending" placeholder. (Also the path when the bucket has no object yet.)
+        // R2 — LOG WHY we fell here so a blank cell isn't a mystery: distinguish "no crypto core" (a rig
+        // fallback) from "Click id unknown for this blob" (the decouple bug this fix targets) from "the deliver
+        // response omitted the wrapped key / version" (a metadata-only stub row). Never logs a URL or bytes.
+        if crypto != nil {
+            let reason: String
+            if blobClickID[blobID] == nil { reason = "click-id-unknown" }
+            else if signed.groupKeyVersionID == nil { reason = "no-group-key-version-in-deliver" }
+            else if signed.wrappedBlobKeyB64 == nil { reason = "no-wrapped-key-in-deliver" }
+            else { reason = "stub-row" }
+            Self.log.error("fetchStreamBlobCiphertext: no plaintext for blob \(blobID, privacy: .public) — reason=\(reason, privacy: .public) clickKnown=\(self.blobClickID[blobID] != nil, privacy: .public)")
+        }
         return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL)
     }
 
@@ -741,39 +767,63 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     //
     // The RPCs raise with SQLSTATE codes: 42501 (authz: membership/can_capture/guardian),
     // 40001 (serialization-failure class — stale group key on publish), and a CAS conflict on
-    // retract/republish. PostgREST surfaces these as an error whose message/code we sniff. We keep
-    // this conservative: an UNRECOGNISED error rethrows verbatim (fail loud, never a silent wrong map).
+    // retract/republish. PostgREST surfaces these as a typed `PostgrestError` whose `code` field carries
+    // the SQLSTATE directly — we read it STRUCTURALLY (`sqlState(e) == .insufficientPrivilege`), never by
+    // substring-sniffing the stringified error (#526: a coincidental "42501" in a URL / row count / message
+    // must not classify, and an SDK message-format change must not silently break the map). The RPCs' custom
+    // `RAISE` MESSAGE text (e.g. "not a member", "guardian", "scope not permitted") has no structured field,
+    // so those semantic hints stay as message-substring checks — matching text the RPC authored on purpose,
+    // not a wire-format code. We keep this conservative: an UNRECOGNISED error rethrows verbatim (fail loud,
+    // never a silent wrong map).
 
+    /// SQLSTATE codes the stream RPCs raise. Read structurally off `PostgrestError.code` (the SDK's typed
+    /// SQLSTATE field) so classification never depends on the error's stringified description (#526).
+    private enum SQLState: String {
+        case insufficientPrivilege = "42501"   // authz: membership / can_capture / guardian
+        case serializationFailure = "40001"    // stale group-key version on publish; CAS conflict class
+    }
+
+    /// The SQLSTATE the RPC raised with, if this is a typed PostgREST error carrying a recognised code.
+    /// `nil` for a transport error, a decode error, or a code we don't classify — the caller then falls
+    /// through to the RPC's message text or rethrows verbatim.
+    private func sqlState(_ error: Error) -> SQLState? {
+        guard let code = (error as? PostgrestError)?.code else { return nil }
+        return SQLState(rawValue: code)
+    }
+
+    /// Lower-cased error text, for matching the RPCs' custom `RAISE` MESSAGE strings ONLY (never a SQLSTATE
+    /// code — those go through `sqlState(_:)`).
     private func text(_ error: Error) -> String { String(describing: error).lowercased() }
 
     private var memberErrorMap: (Error) -> StreamRelayError? {
-        { e in self.text(e).contains("42501") || self.text(e).contains("not a member") ? .notAMember : nil }
+        { e in self.sqlState(e) == .insufficientPrivilege || self.text(e).contains("not a member") ? .notAMember : nil }
     }
     private var guardianErrorMap: (Error) -> StreamRelayError? {
-        { e in self.text(e).contains("42501") || self.text(e).contains("guardian") ? .notAMember : nil }
+        { e in self.sqlState(e) == .insufficientPrivilege || self.text(e).contains("guardian") ? .notAMember : nil }
     }
     private var scopeErrorMap: (Error) -> StreamRelayError? {
         { e in
+            let denied = self.sqlState(e) == .insufficientPrivilege
             let t = self.text(e)
-            if t.contains("scope") && (t.contains("not permitted") || t.contains("42501") || t.contains("asymmetric") || t.contains("school")) {
+            if t.contains("scope") && (t.contains("not permitted") || denied || t.contains("asymmetric") || t.contains("school")) {
                 return .scopeNotPermitted
             }
-            return t.contains("42501") ? .notAMember : nil
+            return denied ? .notAMember : nil
         }
     }
     private var publishErrorMap: (Error) -> StreamRelayError? {
         { e in
             let t = self.text(e)
-            if t.contains("40001") || t.contains("not current") || t.contains("re-sync") { return .staleGroupKeyVersion }
+            if self.sqlState(e) == .serializationFailure || t.contains("not current") || t.contains("re-sync") { return .staleGroupKeyVersion }
             if t.contains("can_capture") { return .notAMember }
-            if t.contains("42501") || t.contains("not an active member") { return .notAMember }
+            if self.sqlState(e) == .insufficientPrivilege || t.contains("not an active member") { return .notAMember }
             return nil
         }
     }
     private func casErrorMap(_ expected: Int) -> (Error) -> StreamRelayError? {
         { e in
             let t = self.text(e)
-            if t.contains("conflict") || t.contains("version") || t.contains("40001") {
+            if self.sqlState(e) == .serializationFailure || t.contains("conflict") || t.contains("version") {
                 return .versionConflict(currentVersion: expected)
             }
             if t.contains("not live") || t.contains("shredded") || t.contains("superseded") || t.contains("no_data") {

@@ -141,6 +141,7 @@ final class JoinViewModel: ObservableObject {
             // store it, so the admin sees who's waiting. BEST-EFFORT — the join already succeeded, so
             // a failure here must not fail the join (it just leaves the pending name unset).
             await writePendingName(inviterPubkeyBase64: row.inviterIdentityPubkeyBase64)
+            NotifKeyCacheRefresher.scheduleRefresh()
             // Prefer the link-carried Click name (server-blind, the inviter told us) over the server's
             // id-stub placeholder, so the confirmation can name what you asked to join in English.
             state = .joined(linkClickName ?? row.clickNamePlaceholder)

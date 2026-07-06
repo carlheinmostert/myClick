@@ -70,5 +70,35 @@ final class KeyWrapTests: XCTestCase {
         XCTAssertEqual(try KeyWrap.unwrap(a, with: identity).rawBytes,
                        try KeyWrap.unwrap(b, with: identity).rawBytes)
     }
+
+    /// After the ECIES dedup (#522/#548), `sealToPublicKey`/`openFromIdentity` must still round-trip
+    /// arbitrary plaintext through the SAME shared primitives as `wrap`/`unwrap`.
+    func test_sealToPublicKey_roundTripsArbitraryPlaintext() throws {
+        let identity = softwareIdentityKey()
+        let name = Data("Greenfield 3B".utf8)
+
+        let sealed = try KeyWrap.sealToPublicKey(name, under: identity.publicKey)
+        let opened = try KeyWrap.openFromIdentity(sealed, with: identity)
+
+        XCTAssertEqual(opened, name)
+        XCTAssertNil(sealed.range(of: name), "plaintext must be sealed, not encoded")
+    }
+
+    // MARK: - Sensitive-byte zeroing helpers (Refs #610)
+
+    /// `Data.zeroize()` overwrites the buffer in place — the scrub the crypto boundary relies on.
+    func test_dataZeroize_overwritesBytesInPlace() {
+        var d = Data([0x11, 0x22, 0x33, 0x44, 0x55])
+        d.zeroize()
+        XCTAssertEqual(d, Data(repeating: 0, count: 5))
+    }
+
+    /// `SymmetricKey.withRawBytes` exposes the same bytes as `rawBytes` without materialising a
+    /// persistent copy, so existing crypto-boundary callers can move off the lingering-`Data` path.
+    func test_symmetricKeyWithRawBytes_matchesRawBytes() {
+        let key = SymmetricKey(size: .bits256)
+        let viaClosure = key.withRawBytes { Data($0) }
+        XCTAssertEqual(viaClosure, key.rawBytes)
+    }
 }
 

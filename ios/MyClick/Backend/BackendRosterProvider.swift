@@ -335,7 +335,8 @@ final class ServerBackedNameSource: RosterNameSource, @unchecked Sendable {
 ///
 /// Recognition is the gate that keeps a child VISIBLE; everything else is obscured. Every failure
 /// path yields an EMPTY roster (`RosterSnapshot.empty`), never a fallback to the local plaintext
-/// roster. Per-Click failures are COMPOSITIONAL: one Click failing to decrypt (transport error, no
+/// roster — **except** the family-only emergency path when `list_my_clicks` fails with no hub
+/// snapshot (docs/protocol/clicks-hub-offline-sync.md §Hard expiry). Per-Click failures are COMPOSITIONAL: one Click failing to decrypt (transport error, no
 /// held key, the SIMULATOR's software-key unwrap failure) removes only THAT Click's contribution;
 /// the union of the survivors is still correct and safe. `.decryptFailed` is reported only when
 /// applicable Clicks existed and EVERY decrypt failed.
@@ -347,6 +348,10 @@ struct BackendRosterProvider {
     private let premises: PremisesListing
     private let location: LocationResolving
     private let names: RosterNameSource
+    private let homeClick: HomeClickStore
+    /// Local enrolled people — used ONLY for family-only emergency capture when membership RPCs fail
+    /// with no persisted hub snapshot (offline hard expiry).
+    private let localRoster: @Sendable () -> [EnrolledPerson]
     /// Injected clock for the event-window evaluation — `Date()` in production, a fixed instant in
     /// tests so the `event` premises window gate is deterministic.
     private let now: @Sendable () -> Date
@@ -360,6 +365,8 @@ struct BackendRosterProvider {
          premises: PremisesListing,
          location: LocationResolving,
          names: RosterNameSource,
+         homeClick: HomeClickStore = AppSettingsHomeClickStore(),
+         localRoster: @escaping @Sendable () -> [EnrolledPerson] = { [] },
          now: @escaping @Sendable () -> Date = { Date() }) {
         self.accountIDs = accountIDs
         self.crypto = crypto
@@ -368,6 +375,8 @@ struct BackendRosterProvider {
         self.premises = premises
         self.location = location
         self.names = names
+        self.homeClick = homeClick
+        self.localRoster = localRoster
         self.now = now
     }
 
@@ -384,13 +393,15 @@ struct BackendRosterProvider {
             accountIDs: AuthServiceAccountIDProvider(),
             crypto: Backend.crypto,
             clickNames: Backend.crypto,
-            memberships: Backend.api,
-            premises: Backend.api,
+            memberships: Backend.cachedMemberships,
+            premises: Backend.cachedPremises,
             location: location,
             // #473: names are SERVER-sourced (and reinstall-surviving), not read from the wiped-on-
             // uninstall local roster. The server source seeds its cache from `store` (so a just-enrolled
             // or offline person still shows) and rebuilds it from `fetch_my_persons` on every refresh.
-            names: ServerBackedNameSource())
+            names: ServerBackedNameSource(),
+            homeClick: AppSettingsHomeClickStore(),
+            localRoster: { store.all() })
     }
 
     /// A Click contributing (or eligible to contribute) to recognition — id + display name, the
@@ -616,8 +627,8 @@ struct BackendRosterProvider {
     /// Fetch and reconstruct the recognition roster as the premises-scoped union, fail-closed
     /// throughout. Never throws — every error is folded into a `.empty(...)` snapshot (or, for a
     /// per-Click decrypt error, drops only that Click), because the only safe handling of a
-    /// recognition error is "obscure everyone." The local plaintext roster is NEVER read for
-    /// templates on any path.
+    /// recognition error is "obscure everyone." The local plaintext roster is read for templates
+    /// ONLY on the family-only emergency path (no hub snapshot + membership RPC failure).
     ///
     /// `mutedClickIDs` is the SESSION-ONLY mute set the My Clicks hub's eye-off toggle drives: an
     /// applicable Click whose id is in this set is dropped from the decrypt loop BEFORE the union, so
@@ -631,7 +642,6 @@ struct BackendRosterProvider {
         guard let accountID = await accountIDs.currentAccountID() else {
             return .empty(.signedOut)
         }
-        _ = accountID  // resolved for the signed-in gate; the union reads memberships server-side via auth.uid().
 
         // (2) List my Clicks; keep only the ones I can CAPTURE under right now (can_capture +
         //     an active membership). can_capture reflects capture ELIGIBILITY by the Click's ACL
@@ -643,7 +653,9 @@ struct BackendRosterProvider {
         do {
             myClicks = try await memberships.listMyClicks()
         } catch {
-            // The membership read failing is a transport fault on the recognition path — fail-closed.
+            if let emergency = familyEmergencySnapshot(accountID: accountID, mutedClickIDs: mutedClickIDs) {
+                return emergency
+            }
             Self.log.error(
                 "listMyClicks failed (fail-closed: empty roster, everyone obscured): \(String(describing: error), privacy: .public)")
             return .empty(.decryptFailed)
@@ -934,6 +946,26 @@ struct BackendRosterProvider {
                               // ITEM #3: the placements behind the My Clicks hub's Here/Elsewhere sections,
                               // refined by who actually contributed + which Clicks are orphaned.
                               clickPlacements: placements(Set(merged.contributingClickIDs), orphanedClickIDs))
+    }
+
+    /// Family-only emergency capture when membership RPCs fail and no hub snapshot backs the list
+    /// (docs/protocol/clicks-hub-offline-sync.md). Uses the local RosterStore templates only — no
+    /// school/peer Clicks, no server roster ciphertext.
+    private func familyEmergencySnapshot(accountID: UUID,
+                                         mutedClickIDs: Set<UUID>) -> RosterSnapshot? {
+        guard let homeClickID = homeClick.homeClickID(forAccount: accountID) else { return nil }
+        guard !mutedClickIDs.contains(homeClickID) else { return nil }
+        let roster = localRoster()
+        guard !roster.isEmpty else { return nil }
+        Self.log.notice(
+            "listMyClicks failed with no hub snapshot — family-only emergency roster from local store")
+        let familyRef = ClickRef(clickID: homeClickID, name: ClicksListModel.familyClickDisplayName)
+        return RosterSnapshot(
+            roster: roster,
+            outcome: .ready(contributing: [familyRef]),
+            familyClickIDs: [homeClickID],
+            streamingClickIDs: [],
+            streamingClickRefs: [])
     }
 
     /// The neutral chip label for a Click whose name could not be decrypted (fail-closed on the name,

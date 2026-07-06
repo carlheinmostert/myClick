@@ -64,12 +64,16 @@ struct StreamingClickRowBackdrop<Content: View>: View {
     let streamingEnabled: Bool
     /// Per-Click seed so each row's rain falls on its own phase/speed (not lock-step across the list).
     var seed: Int = 0
+    /// Shared animation clock (e.g. the hub's ONE `TimelineView`) — one driver for every row's rain instead
+    /// of N independent `TimelineView`s while scrolling. When `nil`, `MatrixFlowView` owns its own clock.
+    var rainNow: TimeInterval? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         ZStack(alignment: .leading) {
             if streamingEnabled {
-                MatrixFlowView(seed: seed, maxOpacity: StreamingClickRowBackdropStyle.hubRainMaxOpacity)
+                MatrixFlowView(now: rainNow, seed: seed,
+                               maxOpacity: StreamingClickRowBackdropStyle.hubRainMaxOpacity)
             }
             content()
                 .shadow(color: streamingEnabled ? .black.opacity(0.75) : .clear,

@@ -131,23 +131,22 @@ enum PillNavDepth: Int, CaseIterable {
 /// a tab, not a bar button. The out handle survives only at the loupe rungs, where it steps back one rung. The
 /// VIEWFINDER never had one (its leading slot hosted the drill-IN handle, itself removed earlier).
 enum PillOutRoute: Equatable {
-    case none           // viewfinder / strip — no out handle here (leave the table via the surface tabs)
-    case loupeToStrip   // loupe at fit -> close the loupe back to the strip (`inspecting = nil`)
-    case loupeZoomToFit // loupe zoomed -> animate the photo back to fit (stay in the loupe)
+    case none           // no out handle here
+    case loupeToStrip   // (retained for the host's drillOut switch) loupe -> close back to the strip
 
     /// The single-press route for a surface. The LONG-PRESS (handled in the view) is always "go straight to the
     /// camera" regardless of depth, so it is not modelled here.
+    ///
+    /// K36 — the loupe's back-chevron OUT HANDLE is REMOVED. Double-tap at fit/100% now dismisses the loupe back
+    /// to the film strip (K32), so the bar's back-chevron is redundant chrome and Carl asked for it gone. NO
+    /// surface mounts an out handle any more: the viewfinder/strip/Stream never did (F16), and the loupe now
+    /// exits via double-tap (and pinch-out floors at fit). `.loupeToStrip` is kept on the enum only so the host's
+    /// `drillOut` switch stays exhaustive if a future affordance re-wires it.
     static func single(for surface: PillSurface) -> PillOutRoute {
-        switch surface {
-        case .viewfinder:  return .none
-        case .table:       return .none     // F16: the strip's power out handle was removed; tabs are the way out
-        case .loupeAtFit:  return .loupeToStrip
-        case .loupeZoomed: return .loupeZoomToFit
-        case .stream:      return .none     // the Stream pill carries no drill-out handle
-        }
+        .none
     }
 
-    /// Whether this surface shows an OUT handle at all — only the loupe rungs now (F16 removed the strip's).
+    /// Whether this surface shows an OUT handle at all — NONE now (K36 removed the loupe's back-chevron).
     static func showsOutHandle(for surface: PillSurface) -> Bool {
         single(for: surface) != .none
     }
@@ -351,6 +350,38 @@ struct ToggleSpec: Equatable {
         cardIcon: .faceMarkers)               // card draws the face in a square solid box (AH19)
 }
 
+/// THE PILL'S LEADING SYSTEM CONTROLS (K36) — the myClick (Clicks-hub) button and the Settings button that
+/// now ride the FAR LEFT of the floating toolbar so they are reachable on every surface the pill spans, not
+/// just the viewfinder's old top menu. Ordered left-to-right on the bar: myClick, then Settings, then (across
+/// the divider / left zone) the surface's own toggles and the chevron-down anchor on the right.
+///
+/// A pure value type carrying only display state + closures, so the pill stays decoupled from the viewfinder
+/// model, the connectivity machine, and the navigation stack — everything is Int / Bool / closures. Left nil on
+/// surfaces that don't vend these controls (the Light Table / Stream pills), where the bar renders exactly as
+/// before. The myClick button preserves ALL four behaviours the viewfinder button carried: the member/contributing
+/// COUNT, opening the Clicks hub, the K14 OFFLINE indicator (a `wifi.slash` glyph), and the tap-to-reconnect
+/// route (a tap while offline offers reconnect instead of opening the hub — the host wires `onMyClick` to branch).
+struct PillSystemControls {
+    /// The live contributing / member COUNT shown beside the myClick glyph.
+    var clicksCount: Int
+    /// Whether that count is the calm 0-state (everyone blurred) — drawn muted, not alarming.
+    var clicksIsEmpty: Bool
+    /// K14 OFFLINE indicator: when true the myClick glyph becomes `wifi.slash` and the tap offers reconnect.
+    var isOffline: Bool
+    /// The summed owed-approvals count riding the myClick button's corner (0 -> no badge). White-on-red via the
+    /// shared `CountBadge` — the one sanctioned non-monochrome exception (actionable counts only).
+    var owedCount: Int
+    /// Whether the owed count is last-known-stale (offline / failed reload) — drives the badge's hollow treatment.
+    var owedIsStale: Bool
+    /// VoiceOver label for the myClick button (folds the count, offline state, and owed total into one phrase).
+    var myClickAccessibilityLabel: String
+    /// Tap the myClick button. The host branches: online -> open the Clicks hub; offline (K14) -> present the
+    /// reconnect dialog. The pill just calls this — it never decides the branch.
+    var onMyClick: () -> Void
+    /// Tap the Settings button — the host opens Settings (the same control the viewfinder top menu carried).
+    var onSettings: () -> Void
+}
+
 /// One tool the pill presents inside the TOOL CARD. The pill/card is STATELESS about behaviour — it only
 /// presents the tool and routes the gesture to it. Two kinds:
 ///   - `.toggle`  — a single TAP flips a reversible on/off state. Reads `isOn` LIVE (a closure, never a cached
@@ -523,6 +554,10 @@ struct StreamPillChrome {
     /// pills.
     var heartFilterOn: Bool
     var setHeartFilter: (Bool) -> Void
+
+    /// SHOW HIDDEN PHOTOS (Row E): when true, photos hidden from the timeline reappear dimmed for unhide.
+    var showHiddenPhotos: Bool
+    var setShowHiddenPhotos: (Bool) -> Void
 
     // TRULY-CONTINUOUS ZOOM (2026-06-30): the zoom ladder labels + index + `setZoom` were REMOVED from the chrome.
     // The Stream zoom is a continuous size axis driven only by the pinch — there is no discrete level to surface in

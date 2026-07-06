@@ -23,9 +23,9 @@ import Combine
 //     photo's provenance set includes it. My Photos is always valid.
 //   - RED / GREEN states (INV-2, functional colour, approved): a RED band label = armed but this photo has
 //     ZERO recognised faces for that Click — ADVISORY ONLY, it STILL PUBLISHES (a scenery shot with no kids
-//     must still stream). A GREEN band label = a CANDIDATE: not armed, but this photo HAS faces for it; it
-//     floats UP directly below the armed bands. Band order: armed (stable), then green candidates, then the
-//     rest, then My Photos.
+//     must still stream). A GREEN band label = a CANDIDATE: not armed, but this photo HAS faces for it.
+//     Band order: Live/armed destinations first (including My Photos), then non-live Clicks by matching-face
+//     coverage for the centred photo, then non-live My Photos. There is no separate manual pin state.
 //   - A downward flick dispatches to the CURRENT sticky armed set (intersected with this photo's valid
 //     targets). It does NOT recompute arming at flick time. A flick with nothing armed-and-valid FAILS LOUD
 //     (the view bounces, fires one rejection haptic, shows "Pick a stream to publish to") — never a silent
@@ -97,6 +97,10 @@ final class LightTablePublishModel: ObservableObject {
     /// sharing-off child as clear). The SAME closure backs the seal path, so the chip and the pixels agree.
     private let distributeByClick: (UUID) async -> [UUID: Bool]
 
+    /// K28: durable persistence for the sticky armed INTENT. Restored into `armedIntent` at init (so the armed
+    /// state is already live the instant the rebuilt model mounts) and written on every arm/disarm change.
+    private let armedStore: ArmedClicksStore
+
     /// Build 901: per-flicked-frame delivery tally — how many armed destinations are still outstanding, and
     /// whether any has already failed/cancelled. When `remaining` hits 0 the aggregate outcome fires
     /// `onPublishOutcome` exactly once. Keyed by frame id (a multi-arm flick shares one tally).
@@ -109,18 +113,23 @@ final class LightTablePublishModel: ObservableObject {
     /// coverage display + flick validity — NEVER to re-derive `armedClicks` (the sticky-arming guard).
     @Published private(set) var currentFrameID: UUID?
 
-    /// The STICKY armed Click ids (or the My Photos pseudo-id). Keyed by identity, inherited across paging
-    /// (INV-1). A Click stays here until the user manually disarms it; disarm is sticky too.
-    @Published private(set) var armedClicks: Set<UUID> = []
+    /// The STICKY armed INTENT — the durable set of Click ids (or the My Photos pseudo-id) the user has
+    /// switched on. Keyed by identity, inherited across paging (INV-1) AND persisted across surface navigation
+    /// and app kill (K28: `armedStore`). A Click stays here until the user manually disarms it; disarm is
+    /// sticky too. This is NEVER pruned by a transient gate (e.g. K14 offline gating emptying the active
+    /// streaming targets) — the intent survives so it re-applies the moment the destinations return. The
+    /// EFFECTIVE armed set (intent intersected with the currently-valid destinations) is `armedClicks`.
+    @Published private(set) var armedIntent: Set<UUID> = []
 
-    /// ADR-0028: the PINNED stream ids. Pin governs POSITION + VISIBILITY in the selection — a pinned stream
-    /// HOLDS its slot (it does not reorder as you page between photos) and is always reachable. Distinct from
-    /// `armedClicks` (which governs whether a flick PUBLISHES to it): a stream can be pinned-but-not-armed
-    /// (always visible, not a target) or armed-but-not-pinned (a target that still floats by relevance).
-    /// Apple Photos is pinned BY DEFAULT through this SAME set (not a special-cased slot) and is UNPINNABLE —
-    /// `togglePin` refuses to remove it, so it always holds its position. Seeded with `myPhotosID` so My Photos
-    /// ships pinned with no parallel code path. Keyed by identity, inherited across paging like `armedClicks`.
-    @Published private(set) var pinnedClicks: Set<UUID> = [LightTablePublishModel.myPhotosID]
+    /// The EFFECTIVE armed set: the durable `armedIntent` narrowed to destinations that are valid RIGHT NOW —
+    /// My Photos (always valid) plus every currently streaming-on, non-family destination Click. Everything
+    /// that reads "is this armed / what will the flick publish to" reads THIS, so a stale id (a Click the user
+    /// has since left) or a gate that has emptied the streaming targets never arms a real destination, while
+    /// the durable intent behind it is untouched.
+    var armedClicks: Set<UUID> {
+        let live = Set(streamingClickIDs.filter { !isFamilyClick($0) })
+        return armedIntent.filter { $0 == myPhotosID || live.contains($0) }
+    }
 
     /// The flowing-river glyphs per band id (a freshly published copy drifting downstream as it uploads).
     @Published private(set) var flowing: [UUID: [LightTableFlowingGlyph]] = [:]
@@ -168,7 +177,10 @@ final class LightTablePublishModel: ObservableObject {
     /// The minimum on-band life of a delivered glyph after server ack, so a fast upload still reads as a
     /// flow rather than a flicker. The glyph holds at the right edge (ring full) for this final beat then
     /// departs. Tunable on device.
-    private let departureBeat: TimeInterval = 0.45 * LightTablePublishModel.publishSlowmo
+    /// K34 (Carl, 2026-07-06): 0.45s -> 0.225s — halved as part of the broader publish-gesture animation cut
+    /// (the shared Click-stream departure beat, distinct from the My-Photos-specific `myPhotos*Duration`
+    /// beats which K23 already halved and this change does NOT touch again).
+    private let departureBeat: TimeInterval = 0.225 * LightTablePublishModel.publishSlowmo
 
     /// The progress at/above which all bytes are considered sent, so the glyph flips from the determinate
     /// FILL to the indeterminate CHASE (awaiting the server ack). Not exactly 1.0 so a callback that lands a
@@ -181,26 +193,29 @@ final class LightTablePublishModel: ObservableObject {
     /// parallel and the glyph departs only on its confirmed success (or freezes + errors on failure). Tunable.
     /// Build 901: 5s → 4s — the Apple Photos "streaming" stage felt too long next to the snappier 1s prep.
     /// Build 911: 4s → 3s — the TRAVEL (middle) beat of the Apple Photos lane's precise IN-LANE 3-beat shape.
+    /// K23 (Carl, 2026-07-06): 3s → 1.5s — halved again, the whole My Photos run still read as too slow.
     /// That shape runs AFTER the ~1s teleport entry (which is the SEPARATE drain/reconstitution, unchanged):
-    /// teleport(~1s) → 1s PREP (`myPhotosPrepDuration`, a chase beat) → 3s TRAVEL (this fill) → 1s ACK
+    /// teleport(~1s) → 0.5s PREP (`myPhotosPrepDuration`, a chase beat) → 1.5s TRAVEL (this fill) → 0.5s ACK
     /// (`myPhotosAckDuration`, a chase/hold) → depart. APPLE-PHOTOS ONLY; the Click STREAM lanes keep their
-    /// REAL byte-driven timing (untouched). (Build 903: ×`publishSlowmo` for slow-mo — base value is 3.)
-    private let myPhotosSimDuration: TimeInterval = 3 * LightTablePublishModel.publishSlowmo
+    /// REAL byte-driven timing (untouched). (Build 903: ×`publishSlowmo` for slow-mo — base value is now 1.5.)
+    private let myPhotosSimDuration: TimeInterval = 1.5 * LightTablePublishModel.publishSlowmo
 
     /// Build 911: the Apple Photos lane's PREP beat (seconds) — a distinct "preparing" hold that runs IN-LANE
     /// AFTER the teleport reconstitution and BEFORE the determinate fill begins. Mirrors the stream lanes'
     /// `.sealing` phase: the glyph chases the comet (indeterminate) for this beat so the fill doesn't start the
     /// instant the teleport lands. APPLE-PHOTOS ONLY (streams seal for real, off-main). The opening beat of the
-    /// in-lane 1s PREP + 3s TRAVEL + 1s ACK shape. (×`publishSlowmo` so slow-mo scales it — base value is 1.0.)
-    private let myPhotosPrepDuration: TimeInterval = 1.0 * LightTablePublishModel.publishSlowmo
+    /// in-lane 0.5s PREP + 1.5s TRAVEL + 0.5s ACK shape (K23: halved from 1s/3s/1s). (×`publishSlowmo` so
+    /// slow-mo scales it — base value is now 0.5.)
+    private let myPhotosPrepDuration: TimeInterval = 0.5 * LightTablePublishModel.publishSlowmo
 
     /// Build 911: the Apple Photos lane's ACK beat (seconds) — a confirmation/hold AFTER the fill completes and
-    /// BEFORE departure, the closing beat of the in-lane 1s PREP + 3s TRAVEL + 1s ACK shape. Mirrors the
-    /// streams' `.chasing` (awaiting-ack) phase: full border + lapping comet. APPLE-PHOTOS ONLY: the Click
-    /// STREAM lanes keep their shorter shared `departureBeat` (real-ack flow). The depart still GATES on the
-    /// REAL `saveToMyPhotos` outcome — on a save FAILURE the glyph freezes + error badge (fail-loud), no ack/
-    /// depart. (×`publishSlowmo` like the others, so a future slow-mo scales it too — base value is 1.0.)
-    private let myPhotosAckDuration: TimeInterval = 1.0 * LightTablePublishModel.publishSlowmo
+    /// BEFORE departure, the closing beat of the in-lane 0.5s PREP + 1.5s TRAVEL + 0.5s ACK shape (K23: halved
+    /// from 1s/3s/1s). Mirrors the streams' `.chasing` (awaiting-ack) phase: full border + lapping comet.
+    /// APPLE-PHOTOS ONLY: the Click STREAM lanes keep their shorter shared `departureBeat` (real-ack flow). The
+    /// depart still GATES on the REAL `saveToMyPhotos` outcome — on a save FAILURE the glyph freezes + error
+    /// badge (fail-loud), no ack/depart. (×`publishSlowmo` like the others, so a future slow-mo scales it too —
+    /// base value is now 0.5.)
+    private let myPhotosAckDuration: TimeInterval = 0.5 * LightTablePublishModel.publishSlowmo
 
     /// Build 898: the publish TELEPORT ENTRY duration (seconds) — the SHARED drain + converging channel +
     /// bottom-up reconstitution for ALL lanes, run off one `p:0→1` over this window, after which the glyph hands
@@ -210,7 +225,10 @@ final class LightTablePublishModel: ObservableObject {
     /// (The relay/seal Task runs in parallel, so by the time this ends the seal may be done + bytes flowing.)
     /// (Build 903: ×`publishSlowmo` for the temporary screenshot slow-mo — base value is 0.5. This flows into
     /// `teleport.duration`, so it slows BOTH the drain AND the bottom-up reconstitution `p`.)
-    private let teleportDuration: TimeInterval = 0.5 * LightTablePublishModel.publishSlowmo
+    /// K34 (Carl, 2026-07-06): 0.5s -> 0.25s — halved again as part of the broader publish-gesture animation
+    /// cut (this is the SHARED entry for every lane, Click stream and My Photos alike — not a My-Photos-only
+    /// duration, so it is in scope here even though it also shortens the My Photos entry).
+    private let teleportDuration: TimeInterval = 0.25 * LightTablePublishModel.publishSlowmo
 
     /// Clicks already shown their one-time first-publish blast-radius confirm this session.
     private var confirmedClicks: Set<UUID> = []
@@ -236,7 +254,8 @@ final class LightTablePublishModel: ObservableObject {
          onPublishOutcome: @escaping (_ frameID: UUID, _ success: Bool) -> Void = { _, _ in },
          onTeleportEnd: @escaping (_ frameID: UUID) -> Void = { _ in },
          blastRadius: [UUID: Int] = [:],
-         distributeByClick: @escaping (UUID) async -> [UUID: Bool] = { _ in [:] }) {
+         distributeByClick: @escaping (UUID) async -> [UUID: Bool] = { _ in [:] },
+         armedStore: ArmedClicksStore = ArmedClicksStore()) {
         self.relay = relay
         self.clickName = clickName
         self.isFamilyClick = isFamilyClick
@@ -246,15 +265,22 @@ final class LightTablePublishModel: ObservableObject {
         self.onTeleportEnd = onTeleportEnd
         self.blastRadius = blastRadius
         self.distributeByClick = distributeByClick
+        self.armedStore = armedStore
+        // K28: restore the durable armed INTENT so the armed state is already active when this (freshly rebuilt
+        // on every surface (re)mount, or on a cold app launch) model appears. NOT pruned here to the live
+        // destinations — the durable intent is kept whole; `armedClicks` derives the effective set against the
+        // current streaming memberships at read time, so a stale id is dropped from the effective set without
+        // ever being erased from the durable intent.
+        self.armedIntent = armedStore.load()
     }
 
-    // MARK: Current photo + valid bands (ordered: armed, green candidates, rest by coverage, My Photos)
+    // MARK: Current photo + valid bands (ordered: Live, then coverage, then non-live My Photos)
 
-    /// The valid destination streams for `frame`, ORDERED per ADR-0028 over ALL streaming-on destination Clicks
-    /// (not provenance-limited): PINNED streams first (stable in streaming list order, then Apple Photos last
-    /// in the pinned group), then UNPINNED streams with green candidates (faces present) floating up, then the
-    /// remaining unpinned streams sorted by coverage descending. PIN vs ARM are orthogonal: order follows pin;
-    /// colour + publish target follow arm + faces (INV-2).
+    /// The valid destination streams for `frame`, ORDERED over ALL streaming-on destination Clicks
+    /// (not provenance-limited): Live/armed destinations first, then every non-live stream sorted by coverage
+    /// descending for the centred photo. My Photos remains available after the Click rows when not Live, but
+    /// promotes with the same Live signal as a Click once armed.
+    /// There is deliberately no separate manual pin state: Live is the sole promotion signal.
     func validBands(for frame: LightTableFrame?) -> [LightTablePublishBand] {
         // Only streaming-on destinations appear — the roster snapshot already filters `streaming_enabled`.
         // Non-streaming Clicks are hidden entirely (not shown disabled). An empty light table (nil frame)
@@ -264,30 +290,31 @@ final class LightTablePublishModel: ObservableObject {
             LightTablePublishBand(id: id, name: clickName(id), isMyPhotos: false,
                                   armed: armedClicks.contains(id),
                                   hasFaces: frame.map { coverage(of: $0, in: id) > 0 } ?? false,
-                                  pinned: pinnedClicks.contains(id),
                                   streamingEnabled: true)
         }
         let clickBands = destinations.map(band)
-        // PINNED group (stable): pinned streaming Clicks in list order, then Apple Photos (always pinned).
-        let pinnedClickBands = clickBands.filter { $0.pinned }
-        let pinnedGroup = pinnedClickBands + [myPhotosBand]
-        // UNPINNED group: green candidates (faces present) float up, then the rest by coverage descending.
-        let unpinned = clickBands.filter { !$0.pinned }
-        let greenCandidates = unpinned.filter { $0.hasFaces }
-        let rest: [LightTablePublishBand]
+        let photosBand = myPhotosBand
+        let live = (photosBand.armed ? [photosBand] : []) + clickBands.filter { $0.armed }
+        let nonLive = clickBands.filter { !$0.armed }
+        let sortedNonLive: [LightTablePublishBand]
         if let frame {
-            rest = unpinned.filter { !$0.hasFaces }
-                .sorted { coverage(of: frame, in: $0.id) > coverage(of: frame, in: $1.id) }
+            sortedNonLive = nonLive.sorted { lhs, rhs in
+                let lhsCoverage = coverage(of: frame, in: lhs.id)
+                let rhsCoverage = coverage(of: frame, in: rhs.id)
+                if lhsCoverage != rhsCoverage { return lhsCoverage > rhsCoverage }
+                let lhsIndex = destinations.firstIndex(of: lhs.id) ?? Int.max
+                let rhsIndex = destinations.firstIndex(of: rhs.id) ?? Int.max
+                return lhsIndex < rhsIndex
+            }
         } else {
-            rest = unpinned.filter { !$0.hasFaces }
+            sortedNonLive = nonLive
         }
-        return pinnedGroup + greenCandidates + rest
+        return live + sortedNonLive + (photosBand.armed ? [] : [photosBand])
     }
 
     private var myPhotosBand: LightTablePublishBand {
         LightTablePublishBand(id: myPhotosID, name: "My Photos", isMyPhotos: true,
-                              armed: armedClicks.contains(myPhotosID), hasFaces: false,
-                              pinned: true)   // ADR-0028: Apple Photos is pinned by default + unpinnable.
+                              armed: armedClicks.contains(myPhotosID), hasFaces: false)
     }
 
     func isMyPhotos(_ id: UUID) -> Bool { id == myPhotosID }
@@ -391,37 +418,25 @@ final class LightTablePublishModel: ObservableObject {
     func toggleArm(_ id: UUID, for frame: LightTableFrame?) {
         let valid = Set(validBands(for: frame).map(\.id))
         guard valid.contains(id) else { return }
-        if armedClicks.contains(id) { armedClicks.remove(id) } else { armedClicks.insert(id) }
+        if armedIntent.contains(id) { armedIntent.remove(id) } else { armedIntent.insert(id) }
+        armedStore.save(armedIntent)   // K28: persist the durable intent on every arm/disarm change
     }
 
     /// Live-update streaming destination bands when the hub toggles streaming or `refreshRoster()` lands.
-    /// Prunes sticky arm/pin state for Clicks that dropped off; refreshes distribute reads for survivors.
+    /// Refreshes distribute reads for the new destinations. K28: the durable `armedIntent` is DELIBERATELY NOT
+    /// pruned here — a destination that drops off (whether the user really left the Click, or a transient K14
+    /// offline gate has emptied the active streaming targets) falls out of the EFFECTIVE `armedClicks` on its
+    /// own (it is a computed intersection with the live destinations), while the intent survives so it
+    /// re-applies the instant the destination returns. A Click the user genuinely left never matches a valid
+    /// destination again, so it stays dormant in the intent and is silently dropped from every effective read
+    /// (no leak, no surprise arm).
     func updateStreamingDestinations(_ ids: [UUID]) {
         guard ids != streamingClickIDs else { return }
         streamingClickIDs = ids
-        let allowed = Set(ids)
-        armedClicks = armedClicks.filter { $0 == myPhotosID || allowed.contains($0) }
-        pinnedClicks = pinnedClicks.filter { $0 == myPhotosID || allowed.contains($0) }
-        if pinnedClicks.isEmpty { pinnedClicks = [myPhotosID] }
         refreshDistributeForStreamingDestinations()
     }
 
     func isArmed(_ id: UUID) -> Bool { armedClicks.contains(id) }
-
-    // MARK: Pin (ADR-0028 — position/visibility; orthogonal to arm; Apple Photos pinned + unpinnable)
-
-    /// Toggle a stream's PINNED state. Pinning sticks across photos (like arming): a pinned stream holds its
-    /// slot until the user manually un-pins it. APPLE PHOTOS IS UNPINNABLE — `togglePin(myPhotosID)` is a
-    /// deliberate no-op, so My Photos always holds its position through the SAME pin machinery (a flag that
-    /// forbids un-pinning, not a parallel special case). Only valid streams toggle.
-    func togglePin(_ id: UUID, for frame: LightTableFrame?) {
-        guard id != myPhotosID else { return }   // Apple Photos cannot be un-pinned (it ships pinned).
-        let valid = Set(validBands(for: frame).map(\.id))
-        guard valid.contains(id) else { return }
-        if pinnedClicks.contains(id) { pinnedClicks.remove(id) } else { pinnedClicks.insert(id) }
-    }
-
-    func isPinned(_ id: UUID) -> Bool { pinnedClicks.contains(id) }
 
     /// Build 1115: resolves a band id (a Click id, or the My Photos pseudo-id) to its display name — used by
     /// the rack to title the tap-on-red-icon failure popup. My Photos resolves to "My Photos"; a Click id
@@ -430,10 +445,6 @@ final class LightTablePublishModel: ObservableObject {
     func name(for bandID: UUID) -> String {
         bandID == myPhotosID ? "My Photos" : clickName(bandID)
     }
-
-    /// Apple Photos is pinned-and-UNPINNABLE; every other stream's pin can be toggled. The selection view reads
-    /// this to suppress the un-pin affordance on the Apple Photos chip (it shows pinned, with no toggle).
-    func isPinUnchangeable(_ id: UUID) -> Bool { id == myPhotosID }
 
     /// The visual lane (0…2) an in-flight band's glyphs ride in the unified streams panel.
     func visualLane(for band: UUID) -> Int { bandVisualLane[band] ?? 0 }
@@ -1174,11 +1185,8 @@ struct LightTablePublishBand: Identifiable, Equatable {
     /// Sticky-armed for this photo (INV-1) — the SOUTH-flick publish target.
     let armed: Bool
     /// This photo has at least one recognised face for this Click (drives the green-candidate state, INV-2,
-    /// and the faces-in-this-photo reorder of unpinned streams, ADR-0028).
+    /// and the faces-in-this-photo reorder of non-live streams).
     let hasFaces: Bool
-    /// ADR-0028: pinned holds the stream's position in the selection (orthogonal to `armed`). Apple Photos is
-    /// always pinned. Defaulted false so existing constructors / tests that don't pass it compile unchanged.
-    var pinned: Bool = false
     /// False when this Click's streaming is off — the band is visible but not armable (LT-3).
     var streamingEnabled: Bool = true
 }

@@ -115,6 +115,11 @@ column CHECK. They are documented at the relevant table and enforced in the RPCs
 
 ## Migration files
 
+**Out-of-band applies:** `0070_get_my_clicks_hub_revision.sql` was patched on staging
+(2026-07-05) with `extensions.digest(...)` before the repo migration landed — see the
+STAGING NOTE in that file. Do not run destructive `schema_migrations` reconciliation;
+fresh projects apply the committed file in order.
+
 | File | Implements | Tables / types |
 |------|-----------|----------------|
 | [`0001_enums_and_core_entities.sql`](migrations/0001_enums_and_core_entities.sql) | data-model.md §3 | enums (`auth_provider`, `age_band`, `guardianship_role`, `click_category`, `membership_state`, `optin_state`); `account`, `person`, `guardianship`, `click`, `membership`, `optin` |

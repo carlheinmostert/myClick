@@ -257,7 +257,8 @@ public final class MockStreamRelayApiClient: StreamRelayApiClient, StreamArrival
         return out.sorted { $0.uploadedAt > $1.uploadedAt }
     }
 
-    public func fetchStreamBlobCiphertext(blobID: BlobID) async throws -> StreamBlobCiphertextRef {
+    public func fetchStreamBlobCiphertext(blobID: BlobID, knownClickID: ClickID? = nil) async throws -> StreamBlobCiphertextRef {
+        _ = knownClickID   // the mock resolves the Click from its in-memory world; the hint is unused here.
         guard blobs[blobID] != nil else { throw StreamRelayError.notLive }
         if entitlement == .lapsed || entitlement == .none { throw StreamRelayError.noEntitlement }
         // Real client: trial-bootstrap stamp happens in the same transaction here.

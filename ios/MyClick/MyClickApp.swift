@@ -2,18 +2,87 @@ import SwiftUI
 import UIKit
 import RecognitionKit
 import UserNotifications
+import NotificationCryptoKit
 
 // MARK: - AppDelegate — the supported-orientation seam (#F19)
 //
 // SwiftUI's `App` has no orientation-mask hook, so a thin UIKit AppDelegate is adopted purely to answer iOS's
-// per-frame `supportedInterfaceOrientationsFor` query from the shared `OrientationGate`. The gate's mask is
-// `.allButUpsideDown` on the camera (landscape allowed) and `.portrait` on the Stream / Light Table surfaces;
-// `RingNavShell` flips it as the active surface changes and asks UIKit to re-query. The delegate does NOTHING
-// else — no lifecycle overrides, no notification handling — so it can't disturb the existing SwiftUI scene.
-final class AppDelegate: NSObject, UIApplicationDelegate {
+// per-frame `supportedInterfaceOrientationsFor` query from the shared `OrientationGate`. It now also owns the
+// small APNs handoff points SwiftUI does not expose: device-token callbacks, foreground presentation,
+// and notification-tap routing.
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        LiveActivityBrandIconCache.syncFromMainAppBundle()
+        Task { @MainActor in
+            _ = StreamLiveActivityManager.shared
+        }
+        return true
+    }
+
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         OrientationGate.shared.mask
+    }
+
+    func application(_ application: UIApplication,
+                     didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        Task { await AppNotificationRegistrar.shared.handleDeviceToken(deviceToken) }
+    }
+
+    func application(_ application: UIApplication,
+                     didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        Task { @MainActor in AppNotificationRegistrar.shared.handleRegistrationFailure(error) }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        let userInfo = notification.request.content.userInfo
+        if let poke = StreamPokePayload(userInfo: userInfo) {
+            StreamPokePrefetcher.schedulePrefetch(userInfo: userInfo)
+            StreamLiveActivityManager.shared.recordStreamPokeMetadata(poke)
+            await StreamLiveActivityManager.shared.handleStreamPoke(poke)
+            await MainActor.run {
+                NotificationCenter.default.post(name: .streamPokeReceived, object: poke)
+            }
+        }
+        if ApprovalDeepLink.parse(userInfo: userInfo) != nil || StreamDeepLink.parse(userInfo: userInfo) != nil {
+            return [.banner, .list, .sound]
+        }
+        return []
+    }
+
+    func application(_ application: UIApplication,
+                     didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void) {
+        Task {
+            let result = await StreamPokePrefetcher.handleRemoteNotification(userInfo: userInfo)
+            if let poke = StreamPokePayload(userInfo: userInfo) {
+                StreamLiveActivityManager.shared.recordStreamPokeMetadata(poke)
+                await StreamLiveActivityManager.shared.handleStreamPoke(poke)
+            }
+            completionHandler(result)
+        }
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse) async {
+        let userInfo = response.notification.request.content.userInfo
+        if let route = ApprovalDeepLink.parse(userInfo: userInfo) {
+            await MainActor.run {
+                NotificationCenter.default.post(name: .approvalDeepLinkReceived, object: route)
+            }
+            return
+        }
+        if StreamPokePayload(userInfo: userInfo) != nil {
+            _ = await StreamPokePrefetcher.prefetchFromPush(userInfo: userInfo)
+        }
+        if let route = StreamDeepLink.parse(userInfo: userInfo) {
+            await MainActor.run {
+                NotificationCenter.default.post(name: .streamDeepLinkReceived, object: route)
+            }
+        }
     }
 }
 
@@ -47,6 +116,11 @@ struct MyClickApp: App {
     // Constructed in `init()` so its sign-in roster-rehydrate seam can bind to the shared
     // `RosterAuthority` (Phase 1 #473 heal).
     @StateObject private var session: AuthSessionModel
+    /// The app-level online/offline state machine (Feature K14 — Offline Mode). Owns the single
+    /// `mode` the top My Clicks button indicator and the publish/stream gate branch on. Constructed in
+    /// `init()` so its re-engage runner can drive the shared session + viewfinder, and injected over
+    /// the whole nav stack. See docs/engineering/offline-mode-design.md.
+    @StateObject private var connectivity: ConnectivityModel
 
     #if MYCLICK_DEVELOPER
     // DEBUG / internal-build multi-account switcher: holds N signed-in accounts on one phone so the
@@ -61,6 +135,11 @@ struct MyClickApp: App {
     /// `myclick://join?code=…` scheme (via `onOpenURL`). Setting it presents the join sheet over
     /// whatever's on screen; cleared when the sheet dismisses. Identifiable so it drives `.sheet(item:)`.
     @State private var pendingJoin: JoinToken?
+    /// Set by approval-required APNs taps or `myclick://approvals/...` URLs. Presented as an
+    /// authenticated in-app sheet; the notification itself never carries Approve/Reject actions.
+    @State private var pendingApprovalRoute: ApprovalDeepLink?
+    /// Set by Stream publish APNs taps or `myclick://stream?click_id=...` URLs. Routed to RingNavShell.
+    @State private var pendingStreamRoute: StreamDeepLink?
 
     #if DEBUG
     /// The TRUE GLASS WIDTH for the `-RingNav` prototype mount, measured at the app ROOT (above the
@@ -89,13 +168,79 @@ struct MyClickApp: App {
     init() {
         let authority = RosterAuthority.production()
         _roster = StateObject(wrappedValue: authority)
-        _viewfinder = StateObject(wrappedValue: ViewfinderModel(store: authority.store))
+        let viewfinderModel = ViewfinderModel(store: authority.store)
+        _viewfinder = StateObject(wrappedValue: viewfinderModel)
+
+        // Offline Mode (K14): the connectivity model's re-engage runner drives the SAME idempotent
+        // reconnect path the app uses everywhere — provision, refresh the camera roster, sync the hub.
+        // It reads the session lazily (constructed just below) so a tap re-runs the live flow. Returns
+        // true when we genuinely came back online.
+        let connectivityModel = ConnectivityModel()
+        _connectivity = StateObject(wrappedValue: connectivityModel)
+
         // Wire the auth session's sign-in roster-rehydrate seam to the shared authority, so a sign-in heals
-        // the local roster from the server (#473) on the SAME object the rest of the app reads.
-        _session = StateObject(wrappedValue: AuthSessionModel(
+        // the local roster from the server (#473) on the SAME object the rest of the app reads. Its
+        // offline seam engages offline mode (over the blocking gate) whenever a usable last-known cache
+        // exists — a persisted Clicks-hub snapshot OR a non-empty local recognition roster.
+        let sessionModel = AuthSessionModel(
             rehydrateRoster: { [authority] accountID in
                 await authority.rehydrateFromServerIfNeeded(accountID: accountID)
-            }))
+            },
+            engageOfflineIfPossible: { [authority] in
+                // "Last known set of Click data" = a non-empty local recognition roster. This is the
+                // synchronous, reliable signal that we have something to run the camera on offline (the
+                // Clicks-hub snapshot is also hydrated at launch, but the roster is what recognition reads).
+                // No cache at all → return false and fall through to the loud tap-to-retry gate.
+                guard !authority.store.all().isEmpty else { return false }
+                connectivityModel.engageOffline()
+                return true
+            })
+        _session = StateObject(wrappedValue: sessionModel)
+
+        // The re-engage runner is set after both models exist so it can drive them. The MANUAL
+        // reconnect (top-button "Try to reconnect" / banner "Try again") and the AUTOMATIC one
+        // (foreground scenePhase, below) run the IDENTICAL routine — `performReconnect` — so the two
+        // can never diverge. See `performReconnect` for why the online verdict is the hub-sync
+        // freshness (`!isStale`), not `accountID != nil`.
+        connectivityModel.setReengage { [weak sessionModel, weak viewfinderModel] in
+            guard let sessionModel, let viewfinderModel else { return false }
+            return await MyClickApp.performReconnect(session: sessionModel, viewfinder: viewfinderModel)
+        }
+    }
+
+    /// The ONE reconnect routine shared by the manual tap-to-reconnect (Offline Mode K14 top-button /
+    /// banner) and the automatic foreground path. Extracted so the two CANNOT diverge — the manual
+    /// no-op bug was exactly that divergence: the manual path early-returned false whenever
+    /// `refreshAndProvision()` threw or silently no-op'd (the `.dismissed`-gate guard return), and it
+    /// judged success on `accountID != nil` — which is non-nil even offline (the session id is read
+    /// from the LOCAL Supabase session, no network) — so it could never actually flip online, while
+    /// the foreground path (which only syncs the hub and checks `!isStale`) eventually did.
+    ///
+    /// This routine does BOTH pieces of work and takes the RELIABLE verdict:
+    ///   1. best-effort `refreshAndProvision()` — a throw is logged loud, NOT fatal to the reconnect
+    ///      (we still attempt the hub sync, which is the real "are we back online?" probe);
+    ///   2. refresh the camera roster;
+    ///   3. `ClicksHubSyncCoordinator.sync()` — the network round-trip that sets `isStale` true on
+    ///      failure (and `lastSyncError`, the fail-loud signal the hub renders) or false on success;
+    ///   4. online IFF the hub sync came back fresh (`!isStale`) — the SAME criterion the foreground
+    ///      path uses. Returns that verdict so `ConnectivityModel.reengage()` flips to `.online` on
+    ///      success or stays `.offlineEngaged` (fail loud, never a silent success) on failure.
+    @MainActor
+    static func performReconnect(session: AuthSessionModel, viewfinder: ViewfinderModel) async -> Bool {
+        // Best-effort provision. A throw here (still offline / server unreachable) must NOT abort the
+        // routine — the hub sync below is the authoritative connectivity probe, and failing here early
+        // was the original manual-reconnect no-op. Fail loud (log), then carry on to the real probe.
+        do { try await session.refreshAndProvision() }
+        catch {
+            AuthDiagnostics.log.error("reconnect: provision step failed (continuing to hub sync): \(error.localizedDescription, privacy: .private)")
+        }
+        await viewfinder.refreshRoster()
+        // The authoritative probe: a full bundle refresh from the server. It is fail-soft internally
+        // (keeps the last snapshot) and sets `isStale`/`lastSyncError` so the verdict below is honest.
+        await ClicksHubSyncCoordinator.shared.sync(accountID: session.accountID)
+        // Online IFF the hub sync genuinely reached the server (fresh, not stale). Identical to the
+        // foreground path's criterion, so manual and automatic reconnect agree.
+        return !ClicksHubSyncCoordinator.shared.isStale
     }
 
     /// True when a DEBUG rig / probe launch arg is present (any `-…Rig` / `-…Repro` / probe flag). Used to suppress
@@ -151,6 +296,14 @@ struct MyClickApp: App {
                                                 inviterName: ctx.inviterName)
                         return
                     }
+                    if let approvalRoute = ApprovalDeepLink.parse(url) {
+                        pendingApprovalRoute = approvalRoute
+                        return
+                    }
+                    if let streamRoute = StreamDeepLink.parse(url) {
+                        pendingStreamRoute = streamRoute
+                        return
+                    }
                     Task {
                         do {
                             _ = try await Backend.auth.handle(url: url)
@@ -178,6 +331,11 @@ struct MyClickApp: App {
                             // active Click + held group key, so re-decrypt the backend roster to bring the
                             // camera's recognition set up to date. Fail-closed — never reads the local roster.
                             await viewfinder.refreshRoster()
+                            await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
+                        await NotifKeyCacheRefresher().refresh()
+                        if !NotifCache.fileExistsOnDisk() {
+                            await NotifKeyCacheRefresher.warmCacheForStreamClicks()
+                        }
                         } catch {
                             // Fail loud: the provisioning failure is already published to
                             // `session.provisioning` (mapped to a public message in SignInView);
@@ -247,13 +405,32 @@ struct MyClickApp: App {
                         // ONLY place the gate is opened; a later sign-in from Settings (gate already
                         // dismissed) never re-raises it.
                         await session.beginLaunchGate()
+                        // Offline hub resilience: paint from persisted snapshot before network provisioning
+                        // completes so a cold launch without signal still shows Clicks + capture context.
+                        if let accountID = await Backend.auth.currentAccountID() {
+                            ClicksHubSyncCoordinator.shared.hydrateFromDisk(accountID: accountID)
+                        }
                         try await session.refreshAndProvision()
                         // Slice 3 refresh trigger (cold-launch sign-in): once the restored session is
                         // provisioned and the crypto is bootstrapped, re-decrypt the backend roster so the
-                        // camera recognises the active Click from launch. The model's own init fetch may have
-                        // run before this completed (landing fail-closed); this catches it up. Fail-closed —
-                        // never reads the local plaintext roster.
+                        // camera recognises the active Click from launch. Uses cached snapshot when offline.
                         await viewfinder.refreshRoster()
+                        await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
+                        // Hub sync before the NSE cache refresh so group-key wraps are local before we wrap
+                        // them for the extension (launch used to refresh first, then sync in background).
+                        if let accountID = session.accountID {
+                            await ClicksHubSyncCoordinator.shared.sync(accountID: accountID)
+                            // Offline Mode (K14): if provisioning + sync succeeded on this launch we are
+                            // genuinely online — clear any offline mode a previous launch left set. A no-op
+                            // when already online.
+                            if !ClicksHubSyncCoordinator.shared.isStale {
+                                connectivity.markOnline()
+                            }
+                        }
+                        await NotifKeyCacheRefresher().refresh()
+                        if !NotifCache.fileExistsOnDisk() {
+                            await NotifKeyCacheRefresher.warmCacheForStreamClicks()
+                        }
                         // Server-blind member name (migration 0027 / design §7 item 3): now that the
                         // account is provisioned and the crypto is bootstrapped, reconcile the account's
                         // stored display name into every Click it is now an ACTIVE member of. This is the
@@ -288,12 +465,84 @@ struct MyClickApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     switch phase {
                     case .background:
-                        Task { await refreshAppIconBadge() }
+                        Task {
+                            var bgTask = UIBackgroundTaskIdentifier.invalid
+                            bgTask = UIApplication.shared.beginBackgroundTask(withName: "NotifKeyCacheRefresh") {
+                                if bgTask != .invalid {
+                                    UIApplication.shared.endBackgroundTask(bgTask)
+                                    bgTask = .invalid
+                                }
+                            }
+                            await NotifKeyCacheRefresher.awaitRefresh()
+                            if !NotifCache.fileExistsOnDisk() {
+                                await NotifKeyCacheRefresher.warmCacheForStreamClicks()
+                            }
+                            await refreshAppIconBadge()
+                            if bgTask != .invalid {
+                                UIApplication.shared.endBackgroundTask(bgTask)
+                                bgTask = .invalid
+                            }
+                        }
                     case .active:
-                        // Coming back: recompute so the badge reflects what the user has since resolved.
-                        Task { await refreshAppIconBadge() }
+                        // Coming back: recompute so the badge reflects what the user has since resolved,
+                        // reconcile member names into any Click admitted while backgrounded (the admin
+                        // distributes the group key at admit, but only this device can seal + write
+                        // `set_member_name` — without this, co-members see "Member <id-stub>" until relaunch),
+                        // and re-register for APNs if permission was granted while backgrounded.
+                        Task {
+                            await refreshAppIconBadge()
+                            // Offline Mode (K14): if we are offline, run the SAME reconnect routine the
+                            // manual tap uses — `connectivity.reengage()` drives `performReconnect`, which
+                            // provisions, refreshes the roster, syncs the hub, and flips to `.online` iff the
+                            // sync came back fresh. Routing the automatic foreground recovery through the
+                            // identical routine is what keeps the two paths from ever diverging again (the
+                            // manual no-op bug). When already online we keep the light hub-sync refresh below.
+                            if connectivity.isOffline {
+                                await connectivity.reengage()
+                            }
+                            if let accountID = session.accountID {
+                                await ProfileNameModel.reconcileMemberName(accountID: accountID)
+                                if !connectivity.isOffline {
+                                    await ClicksHubSyncCoordinator.shared.sync(accountID: accountID)
+                                    // Belt-and-braces: a normal-online foreground sync still clears any
+                                    // residual offline flag without a tap. `reengage()` already handled the
+                                    // offline case above.
+                                    if !ClicksHubSyncCoordinator.shared.isStale {
+                                        connectivity.markOnline()
+                                    }
+                                }
+                            }
+                            await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
+                        await NotifKeyCacheRefresher().refresh()
+                        if !NotifCache.fileExistsOnDisk() {
+                            await NotifKeyCacheRefresher.warmCacheForStreamClicks()
+                        }
+                        }
                     default:
                         break
+                    }
+                }
+                .onChange(of: session.accountID) { _, accountID in
+                    if accountID == nil {
+                        _ = NotifCache.clear()
+                        return
+                    }
+                    // Do not scheduleRefresh here — accountID is published at the START of
+                    // refreshAndProvision(), before crypto bootstrap, and a fire-and-forget refresh
+                    // can finish late with zero entries and wipe a good cache. Launch, foreground,
+                    // Stream/Click entry, and explicit post-key-change hooks refresh instead.
+                    Task {
+                        await AppNotificationRegistrar.shared.ensureRegisteredIfPossible()
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .approvalDeepLinkReceived)) { note in
+                    if let route = note.object as? ApprovalDeepLink {
+                        pendingApprovalRoute = route
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .streamDeepLinkReceived)) { note in
+                    if let route = note.object as? StreamDeepLink {
+                        pendingStreamRoute = route
                     }
                 }
                 // Plan 3 — present the Click-invite join sheet when a `myclick://join?code=…` link
@@ -316,6 +565,15 @@ struct MyClickApp: App {
                             return AppSettings.storedDisplayName(forAccount: accountID) ?? AccountProvisioner.defaultDisplayName
                         }))
                         .environmentObject(session)
+                }
+                .sheet(item: $pendingApprovalRoute) { route in
+                    if route.isRequesterOutcome {
+                        RequestOutcomeNotificationDestinationView(route: route)
+                            .environmentObject(session)
+                    } else {
+                        ApprovalNotificationDestinationView(route: route)
+                            .environmentObject(session)
+                    }
                 }
         }
     }
@@ -489,11 +747,15 @@ struct MyClickApp: App {
                 // camera sizes itself and full-bleeds exactly like the direct mount; the overlays measure their own
                 // width for the off-screen offset, so no injected glass width is needed.
                 NavigationStack {
-                    RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
+                    RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings,
+                             pendingStreamRoute: $pendingStreamRoute)
                         .toolbar(.hidden, for: .navigationBar)
                 }
                 .environmentObject(settings)
                 .environmentObject(session)
+                // Offline Mode (K14): inject connectivity into the dev RingNav scene too so its viewfinder
+                // resolves the same `@EnvironmentObject ConnectivityModel` the default scene does.
+                .environmentObject(connectivity)
                 // Phase 1: the single roster publisher, injected so the Clicks opt-in picker (and any
                 // surface that wants the live, reinstall-healed list) reads it. Recognition is unaffected —
                 // it reads `authority.store` directly via the viewfinder.
@@ -522,7 +784,8 @@ struct MyClickApp: App {
                 // the portrait value; fixed in CameraSession.orientation(for:position:)). This replaces the bare
                 // `ViewfinderView` mount that the peer-nav revert had restored; the ring graduated from the
                 // `-RingNav` dev gate to the default once it was proven on glass. docs/myclick-streaming.md §15.
-                RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings)
+                RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings,
+                             pendingStreamRoute: $pendingStreamRoute)
                     // No coral anywhere (issue #135). The viewfinder's People / Clicks / Settings glyphs are
                     // tinted plain white to match the rest of the viewfinder chrome — but that tint is scoped
                     // INSIDE ViewfinderView (on the floating nav-chip cluster, see `navChips`), NOT applied here
@@ -549,6 +812,9 @@ struct MyClickApp: App {
             // Inject the auth session so Settings -> Account (SignInView) binds to the same model the
             // onOpenURL magic-link handler refreshes — the view flips signed-in after the callback.
             .environmentObject(session)
+            // Offline Mode (K14): inject the connectivity model so the top My Clicks button shows the
+            // offline indicator + tap-to-reconnect, and so the offline banner can present over the camera.
+            .environmentObject(connectivity)
             // Phase 1: inject the single roster publisher over the whole nav stack so the Clicks browse +
             // detail screens read the live, reinstall-healed list (the bug fix: the opt-in picker no longer
             // shows an empty roster right after a reinstall). Recognition still reads `authority.store`

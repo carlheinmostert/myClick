@@ -150,10 +150,8 @@ struct LightTableView: View {
     /// non-host callers (the repro harness / previews) compile with no import pipeline.
     ///
     /// `onProgress(done, total)` fires on the main actor after each image is processed (`done` counts 1...N over
-    /// `total`), so the table can show an honest "Importing N of M…" affordance while the heavy recognise+obscure
-    /// work runs off the main thread and the photos trickle in one-by-one. `onTick(ProgressTick)` is the richer
-    /// per-image signal (ADR-0026): same count plus the cumulative FAILED count (for ERROR cells) and a rolling
-    /// time estimate, which the filling-grid progress surface consumes.
+    /// `total`). The attended UI does not show that as a global header; `onTick(ProgressTick)` drives the
+    /// filling-grid cell states and cumulative FAILED count while photos trickle in one-by-one.
     var onImport: (_ batch: ModeBImportBatch,
                    _ onProgress: @escaping @MainActor (_ done: Int, _ total: Int) -> Void,
                    _ onTick: @escaping @MainActor (_ tick: ModeBImporter.ProgressTick) -> Void) async -> ModeBImporter.Result = { _, _, _ in .blocked(reason: "Import isn't available here.") }
@@ -161,6 +159,14 @@ struct LightTableView: View {
     /// this to `ViewfinderModel.cancelImport()`; the Cancel control on the progress surface calls it. A no-op for
     /// non-host callers (previews / rigs).
     var onCancelImport: () -> Void = {}
+    /// K36b — the pill's LEADING SYSTEM CONTROLS (myClick + Settings) threaded through so they ride THIS surface's
+    /// FloatingToolPill too, matching Carl's intent that they be reachable independent of surface (K36 wired only the
+    /// viewfinder pill). The host (ViewfinderView's showReview mount, RingNavShell's Light Table panel) builds it the
+    /// SAME way `viewfinderSystemControls` does — the contributing-Clicks count, the K14 offline `wifi.slash` +
+    /// tap-to-reconnect, the owed-approvals badge, opening the Clicks hub, and opening Settings — since all that
+    /// state lives on the host's viewfinder model + app-wide connectivity, not on this view. Defaulted nil so the
+    /// repro harness / previews / tests compile unchanged and render the bar exactly as before (no system controls).
+    var systemControls: PillSystemControls? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -208,10 +214,11 @@ struct LightTableView: View {
     /// Build 902: the latest captured strip-photo rect (in `teleportSpace`), snapshotted onto a teleport at
     /// flick so the drain survives the immediate removal of the frame. Updated by the geometry preference.
     @State private var lastStripPhotoRect: CGRect?
-    /// AH16 — the manual mask to select when the loupe opens, so the loupe shows it with its dashed outline +
-    /// handles. AH34b made strip placement STAY ON THE STRIP (no auto-open-the-loupe), so this is now always nil
-    /// in practice — but the plumbing to `LightTableInspectEditor.initialSelection` is kept so a future caller can
-    /// open the loupe pre-selecting a mask without re-threading it. nil for a plain double-tap open. Cleared on close.
+    /// AH16 / K16 — the manual mask to select when the loupe opens, so the loupe shows it with its dashed outline +
+    /// handles. K16 (Carl's corrected spec) revives this: PLACING a blur at the FILMSTRIP level auto-advances to
+    /// that photo at 100% (the loupe) with the new mask selected — the strip single-tap sets this to the placed
+    /// mask's id and calls `openInspect`, and the loupe (mounting at fit/100%) seeds `selectedFaceId` from it. nil
+    /// for a plain double-tap open (no pre-selection). Cleared on close.
     @State private var loupeInitialSelection: UUID?
     /// AH34a — the detected face the strip's "Who is this?" menu is open over, or nil when no menu is up. A
     /// single tap on a detected-face marker on the strip sets this (instead of zooming into the loupe), so the
@@ -242,13 +249,8 @@ struct LightTableView: View {
     /// the floating-tool-pill surface can switch between `.loupeAtFit` and `.loupeZoomed` (each with its own
     /// persisted rest). 1 (fit) at rest; only meaningful while `inspecting != nil`.
     @State private var loupeZoom: CGFloat = 1
-    /// A monotonic COMMAND tick the bar's drill-OUT handle bumps to ask the loupe to animate the photo back to
-    /// fit WITHOUT exiting (part 3 — the `.loupeZoomed` single-press route). The loupe observes it via
-    /// `zoomToFitTrigger` and runs its existing `animateToFit()` zoom path. A tick (not a bool) so repeated
-    /// presses each fire even if the value would otherwise be unchanged. The xmark + zoom-out button inside the
-    /// loupe are GONE; their behaviour moves to the bar out-handle, but the loupe's gesture paths (double-tap,
-    /// pinch) are kept.
-    @State private var loupeZoomToFitTick = 0
+    // K33 — `loupeZoomToFitTick` (the bar's zoom-back-to-fit command) is RETIRED: double-tap toggles
+    // fit <-> zoom (K32) and pinch handles finer zoom, so the bar carries no zoom-out control any more.
     /// THE UNDO DISC'S DRAINING-RING TRIM (issue #153 item 32). The fraction of the ring still drawn around the
     /// top-right undo disc: driven 1 → 0 with a linear animation of `undoWindowSeconds` the instant a shred arms,
     /// reset to 0 on cancel (tap) and on auto-confirm (window elapsed). The stroke EMPTYING reads the take-back
@@ -282,12 +284,12 @@ struct LightTableView: View {
     /// an alert. nil at rest.
     @State private var importBlockedReason: String?
     /// Live import progress while a batch is being recognised + obscured off the main thread, or nil at rest.
-    /// Drives the attended-import progress surface (ADR-0026, item #19): a count, a Cancel control, a rolling
-    /// "about N min left" estimate, and the cumulative FAILED count so failures read as ERROR cells. Set as each
-    /// image is processed and cleared when the import finishes. The photos themselves trickle onto the strip in
-    /// place as they're sealed (the importer appends each one on the main actor) — the grid IS the canonical
-    /// progress; this surface is the count/cancel/ETA chrome over it.
+    /// Drives ADR-0026's attended filling grid: the grid is the progress surface, while chrome is limited to
+    /// cancel + failures. No global top count/progress bar is shown.
     @State private var importProgress: ModeBImporter.ProgressTick?
+    /// The number of on-table frames already present before the current import started. During attended import the
+    /// filling grid shows only the batch being imported, while the normal Light Table review state returns after it.
+    @State private var importBaseFrameCount = 0
     /// True once the user has tapped Cancel on an in-flight import (ADR-0026): finish-current-then-stop is in
     /// motion, so the label switches to "Stopping…" and the Cancel control disables. Cleared when the run ends.
     @State private var importCancelling = false
@@ -986,7 +988,10 @@ struct LightTableView: View {
                     .opacity(roomLit ? 1 : 0)
                     .brightness(roomLit ? 0 : 0.12)
 
-                if current != nil {
+                if let progress = importProgress {
+                    attendedImportSurface(progress, size: geo.size)
+                        .opacity(roomLit ? 1 : 0)
+                } else if current != nil {
                     // The filmstrip spills past both edges on purpose. Host it inside a `Color.clear` so the
                     // spill is VISUAL ONLY and does not expand the pinned surface.
                     Color.clear
@@ -1046,7 +1051,11 @@ struct LightTableView: View {
                         .offset(y: centreOffset)
                         .allowsHitTesting(false)
                 } else {
+                    // K18 — lift the empty cluster (glyph + "Nothing left on the table" + Import) UP to just
+                    // NORTH of screen centre so it stands proud in its own space instead of crowding the Streams
+                    // UI docked in the lower ~38% of the glass. A fraction of the glass height above dead-centre.
                     emptyState
+                        .offset(y: -geo.size.height * 0.14)
                 }
 
                 // ALWAYS-ON FIXTURES (issue #153 item 6). The table's permanent furniture — anything that is
@@ -1088,7 +1097,7 @@ struct LightTableView: View {
                              reduceMotion: reduceMotion)
                     .frame(width: geo.size.width, height: geo.size.height)
                     .offset(y: centreOffset)
-                    .opacity(roomLit && inspecting == nil ? 1 : 0)
+                    .opacity(roomLit && inspecting == nil && importProgress == nil ? 1 : 0)
                     .allowsHitTesting(false)
 
                 // Item 8 — the hand-driven verdict HINT. Only while the FINGER is down on a vertical drag: the
@@ -1099,7 +1108,7 @@ struct LightTableView: View {
                 // strip's gesture is disabled then, so this can't fire, but gating it keeps the table chrome
                 // fully hidden behind the inspect surface. Placed below the filmstrip so it sits over the
                 // surface, above the plate.
-                if inspecting == nil, dragActive, dragAxis == .vertical, drag.height != 0 {
+                if inspecting == nil, importProgress == nil, dragActive, dragAxis == .vertical, drag.height != 0 {
                     dragHint
                         .offset(y: centreOffset)
                 }
@@ -1212,11 +1221,9 @@ struct LightTableView: View {
             // else a short "Imported N photos" confirmation). Reuses the SAME `errorBanner` chrome as the session's
             // own notices so the two read as one; auto-clears.
             .overlay(alignment: .top) {
-                // MODE B — while a batch imports, the "Importing N of M…" spinner; otherwise the post-import banner.
-                // They share the top slot and never co-exist (the banner only shows after progress clears).
-                if let progress = importProgress {
-                    importProgressView(progress)
-                } else if let banner = importBanner {
+                // MODE B — after import, show the plain completion banner. During import there is deliberately no
+                // top/global progress card; the filling grid plus Cancel chrome is the attended progress surface.
+                if importProgress == nil, let banner = importBanner {
                     importBannerView(banner)
                 }
             }
@@ -1361,7 +1368,7 @@ struct LightTableView: View {
                 // always EmptyView, just above). So the moment the loupe opens the strip rack unmounts (and
                 // with it every per-lane Matrix `Canvas`/`TimelineView` — no lingering animation/CPU), and on
                 // close it returns. Warmed in with the room (off `roomLit`) exactly as the line was.
-                if inspecting == nil, let publishModel = publishHost.model {
+                if inspecting == nil, importProgress == nil, let publishModel = publishHost.model {
                     let boxH = geo.size.height
                     let stripRenderedBottom = boxH / 2 + centreOffset + plateSize.height / 2
                     let gapPx = refH * LightTableBands.gapShare              // b1 == B1, a share of the full glass
@@ -1438,45 +1445,47 @@ struct LightTableView: View {
                 // `pillSafeFrame` ALL share one basis. DEVICE-VERIFY PENDING: the sim reports `geo == device`, so
                 // this correction is invisible there and can only be confirmed on real glass (drag the pill, check
                 // it stays under the finger + snaps to the true edge). Do not try to verify it on the sim.
-                FloatingToolPill(
-                    surface: currentPillSurface,
-                    tools: lightTableTools(for: currentPillSurface),
-                    safeFrame: pillSafeFrame(geo: geo),
-                    // The pill is ONE overlay on the TABLE's GeometryReader, above BOTH the strip and the loupe
-                    // (the loupe `inspectOverlay` is mounted INSIDE this ZStack, below this overlay). So the pill
-                    // always lives in the TABLE's coordinate space, even when the loupe surface is showing —
-                    // hence one stable space for every surface.
-                    coordinateSpaceName: Self.tablePillSpace,
-                    restFor: { AppSettings.storedPillRest(for: $0, orientation: $1) },
-                    onRestChanged: { AppSettings.storedSetPillRest($2, for: $0, orientation: $1) },
-                    // Model B refactor: no glyph rotation is threaded into the pill — the UI auto-rotates,
-                    // so the tool-card tile glyphs and the chevron stay upright on their own.
-                    // Lift the tool card's content up by the pill frame's vertical overhang (AH15) so its bottom
-                    // row sits on the VISIBLE bottom, not below it — the bar stays put; only the card moves.
-                    cardBottomInset: pillVerticalOverhang(geo: geo),
-                    // THE DRILL-OUT HANDLE (part 3) — the single back control on the loupe surfaces (nil on the
-                    // strip since F16 removed its power out handle; the surface tabs are the way out now).
-                    // Single-press steps back one rung within the loupe; long-press goes straight to the camera.
-                    outHandle: outHandleState(for: currentPillSurface),
-                    // THE THREE-DOT DEPTH BREADCRUMB (F15 — restored) — reads `PillNavDepth` (the drill ladder),
-                    // NOT `LoupeZoomLevel` (the loupe's internal zoom rung). Mounts on ALL three Light Table
-                    // surfaces: `.table` (L1, the strip + streams) standalone, `.loupeAtFit` (L2, double-tap to
-                    // fit fullscreen) and `.loupeZoomed` (L3, pinch beyond fullscreen) beside the out-handle.
-                    // Every dot up to and including the current depth is filled (a depth gauge).
-                    depth: PillNavDepth.from(surface: currentPillSurface),
-                    // THE TEMPORARY UNDO (part 4) — a dashed-ring chip on the bar while a shred can be taken back,
-                    // gone the instant there's nothing to undo. Backed by the SAME undo state as the card's Undo
-                    // action, so the bar chip and the card action clear together.
-                    undoAvailable: undoAvailable,
-                    onUndo: { performUndo() }
-                )
-                .id(currentPillSurface)
-                // The device-true layout frame: the pill positions + drags inside THIS, not the inflated `geo`.
-                .frame(width: pillLayoutSize(geo: geo).width, height: pillLayoutSize(geo: geo).height,
-                       alignment: .topLeading)
-                // The pill measures its own rect + drag-start in this named space — now device-true sized, the
-                // same basis `pillSafeFrame` (and so `restingCenter`) is expressed in. ONE basis, end to end.
-                .coordinateSpace(name: Self.tablePillSpace)
+                if importProgress == nil {
+                    FloatingToolPill(
+                        surface: currentPillSurface,
+                        tools: lightTableTools(for: currentPillSurface),
+                        safeFrame: pillSafeFrame(geo: geo),
+                        // The pill is ONE overlay on the TABLE's GeometryReader, above BOTH the strip and the loupe
+                        // (the loupe `inspectOverlay` is mounted INSIDE this ZStack, below this overlay). So the pill
+                        // always lives in the TABLE's coordinate space, even when the loupe surface is showing —
+                        // hence one stable space for every surface.
+                        coordinateSpaceName: Self.tablePillSpace,
+                        restFor: { AppSettings.storedPillRest(for: $0, orientation: $1) },
+                        onRestChanged: { AppSettings.storedSetPillRest($2, for: $0, orientation: $1) },
+                        // Model B refactor: no glyph rotation is threaded into the pill — the UI auto-rotates,
+                        // so the tool-card tile glyphs and the chevron stay upright on their own.
+                        // Lift the tool card's content up by the pill frame's vertical overhang (AH15) so its bottom
+                        // row sits on the VISIBLE bottom, not below it — the bar stays put; only the card moves.
+                        cardBottomInset: pillVerticalOverhang(geo: geo),
+                        // THE DRILL-OUT HANDLE (part 3) — the single back control on the loupe surfaces (nil on the
+                        // strip since F16 removed its power out handle; the surface tabs are the way out now).
+                        // Single-press steps back one rung within the loupe; long-press goes straight to the camera.
+                        outHandle: outHandleState(for: currentPillSurface),
+                        // K33 — the three-dot DEPTH BREADCRUMB (F15) is RETIRED (depth stays nil): with the
+                        // double-tap a pure fit <-> zoom toggle (K32) and pinch owning finer zoom, the zoom-level
+                        // indicator was redundant chrome. The out handle above remains the loupe's DISMISS.
+                        // THE TEMPORARY UNDO (part 4) — a dashed-ring chip on the bar while a shred can be taken back,
+                        // gone the instant there's nothing to undo. Backed by the SAME undo state as the card's Undo
+                        // action, so the bar chip and the card action clear together.
+                        undoAvailable: undoAvailable,
+                        onUndo: { performUndo() },
+                        // K36b: the myClick (Clicks-hub) + Settings controls ride the toolbar on THIS surface too,
+                        // so they are reachable independent of surface. nil on non-host callers (harness/previews).
+                        systemControls: systemControls
+                    )
+                    .id(currentPillSurface)
+                    // The device-true layout frame: the pill positions + drags inside THIS, not the inflated `geo`.
+                    .frame(width: pillLayoutSize(geo: geo).width, height: pillLayoutSize(geo: geo).height,
+                           alignment: .topLeading)
+                    // The pill measures its own rect + drag-start in this named space — now device-true sized, the
+                    // same basis `pillSafeFrame` (and so `restingCenter`) is expressed in. ONE basis, end to end.
+                    .coordinateSpace(name: Self.tablePillSpace)
+                }
             }
         }
     }
@@ -1665,12 +1674,19 @@ struct LightTableView: View {
                 // EMPTY-PHOTO placement is gated on Blur mode: with the mode OFF a single tap on empty picture is a
                 // pure no-op (browse/pan only — never a stray mask, the same browse-safe gate the loupe enforces).
                 guard session.manualObscureMode else { return }
-                // AH34b — PLACE the coarse mask and STAY ON THE STRIP (reverses AH16's old auto-open-the-loupe).
-                // The founder's principle: place blurs IN PLACE on the strip; no single-tap interaction zooms. The
-                // strip plate re-renders with the new obscured blur via the session publish (`applyFaceFix`), so the
-                // placement is visible immediately; a DOUBLE-tap still opens the loupe to fine-tune the same persisted
-                // region. A fail-closed bail (nil) places + persists nothing and never surfaces the clear original.
-                session.placeManualMask(atImagePoint: imagePoint, on: frame.id)
+                // K16 (Carl's corrected spec) — PLACING a blur at the FILMSTRIP level AUTO-ADVANCES to that photo
+                // at the 100% single-photo level (the loupe), with the new blur SELECTED there so its
+                // move/resize/delete toolbar shows. Carl: "At the filmstrip level, if I place a blur, it should
+                // automatically go to the 100% level and select the blur there." This supersedes AH34b's
+                // "place and STAY ON THE STRIP": the strip places the persisted mask (`placeManualMask` returns its
+                // id), then we seed `loupeInitialSelection` with it and open the loupe — which mounts at fit/100%
+                // (`defaultOpenLevel = .fit`) and seeds `selectedFaceId` from `initialSelection`, so the mask is
+                // placed AND selected at 100%. A fail-closed bail (nil id) places nothing and does NOT open the
+                // loupe. The auto-advance happens ONLY here (filmstrip -> 100%); a tap already at 100% edits in place.
+                if let newId = session.placeManualMask(atImagePoint: imagePoint, on: frame.id) {
+                    loupeInitialSelection = newId
+                    openInspect(frame)
+                }
             }
             // INSTANT EXIT (the build-359 video fix — the "ghost"). A frame removed from the model must
             // vanish THE SAME FRAME it leaves: SwiftUI's default exit is a ~half-second opacity fade during
@@ -1755,51 +1771,71 @@ struct LightTableView: View {
         .transition(.move(edge: .top).combined(with: .opacity))
     }
 
-    /// MODE B — the in-flight ATTENDED import affordance (ADR-0026, item #19). The Light Table's filling grid is
-    /// the canonical progress surface — each photo lands as its obscured thumbnail the instant it is sealed — so
-    /// this overlay is the count/cancel/ETA chrome over it: a spinner + "Importing N of M…", a rolling "about N
-    /// min left", a count of any ERROR cells (failed photos, never a silent skip), and a Cancel control that
-    /// finishes the current photo then stops. Same frosted chrome as the import banner so the table's notices read
-    /// as one surface; NO auto-clear (it clears when the import finishes). Monochrome / single-accent — a white
-    /// spinner + grey labels, no colour-coding.
-    private func importProgressView(_ progress: ModeBImporter.ProgressTick) -> some View {
-        VStack {
-            VStack(spacing: 8) {
-                HStack(spacing: 10) {
-                    ProgressView()
-                        .progressViewStyle(.circular)
-                        .tint(.white)
-                    // Until the first image finishes (the gate / roster-resolve phase, done == 0) show a neutral
-                    // "Preparing…"; switch to the honest "Importing N of M…" once underway. While a cancel is in
-                    // motion, "Stopping…" — the current photo finishes, then the run stops.
-                    Text(importCancelling ? "Stopping…"
-                         : progress.done == 0 ? "Preparing…"
-                         : "Importing \(progress.done) of \(progress.total)…")
-                        .font(.subheadline.weight(.medium))
-                        // Grey, not white: frosted `.ultraThinMaterial` surface — grey-on-frosted / white-on-solid.
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+    /// MODE B — ADR-0026's attended filling grid. During import the normal strip + streams are replaced by this
+    /// scrollable batch grid; each successfully sealed photo appears as a picture cell, failures occupy visible
+    /// failure cells, and the current work cell carries an animated edge stroke. There is no global top progress
+    /// bar or "N of M" header — progress is read from the filling cells themselves.
+    @ViewBuilder
+    private func attendedImportSurface(_ progress: ModeBImporter.ProgressTick, size: CGSize) -> some View {
+        let importedFrames = Array(session.onTableFrames.dropFirst(min(importBaseFrameCount, session.onTableFrames.count)))
+        let states = ModeBImportGrid.cellStates(total: progress.total,
+                                                done: progress.done,
+                                                failed: progress.failed,
+                                                sealedCount: importedFrames.count)
+        let activeIndex = ModeBImportGrid.activeCellIndex(total: progress.total, done: progress.done)
+        VStack(spacing: 14) {
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 92, maximum: 132), spacing: 10)],
+                              spacing: 10) {
+                        ForEach(states.indices, id: \.self) { index in
+                            ModeBImportGridCell(state: states[index],
+                                                frame: importedFrames.indices.contains(index) ? importedFrames[index] : nil,
+                                                label: "\(index + 1)",
+                                                activeFraction: states[index] == .active ? progress.activeFraction : 0)
+                                .id(index)
+                        }
+                    }
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 14)
                 }
-                // The rolling time estimate + any error-cell tally, shown only once they are meaningful. The ETA
-                // degrades gracefully — absent for the first one or two images / high variance (the importer
-                // returns nil then), so we simply don't draw the line rather than show a bogus number.
-                if let detail = importDetailLine(progress) {
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
+                .frame(maxHeight: max(220, size.height - 168))
+                .onAppear {
+                    if let activeIndex { proxy.scrollTo(activeIndex, anchor: .center) }
                 }
-                // CANCEL — finish-current-then-stop. Disables itself the instant it is tapped (the run is already
-                // winding down) so it can't be double-fired.
+                .onChange(of: activeIndex) { _, index in
+                    guard let index else { return }
+                    withAnimation(.easeInOut(duration: 0.22)) {
+                        proxy.scrollTo(index, anchor: .center)
+                    }
+                }
+                .onChange(of: session.onTableFrames.count) { _, _ in
+                    if let activeIndex {
+                        withAnimation(.easeInOut(duration: 0.22)) {
+                            proxy.scrollTo(activeIndex, anchor: .center)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("lighttable.import.grid")
+            }
+
+            HStack(spacing: 12) {
+                if progress.failed > 0 {
+                    Text("\(progress.failed) couldn't be processed")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("lighttable.import.failures")
+                }
+                Spacer(minLength: 0)
                 Button {
                     Haptics.tap()
                     importCancelling = true
                     onCancelImport()
                 } label: {
-                    Text("Cancel")
+                    Text(importCancelling ? "Stopping..." : "Cancel")
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 16).padding(.vertical, 6)
+                        .padding(.horizontal, 18).padding(.vertical, 9)
                         .overlay(Capsule().stroke(.secondary.opacity(0.9), lineWidth: 1.5))
                 }
                 .buttonStyle(.plain)
@@ -1807,35 +1843,11 @@ struct LightTableView: View {
                 .opacity(importCancelling ? 0.5 : 1)
                 .accessibilityIdentifier("lighttable.import.cancel")
             }
-            .padding(.horizontal, 18).padding(.vertical, 12)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .padding(.horizontal, 24)
-            .padding(.top, 60)
-            .accessibilityElement(children: .contain)
-            .accessibilityIdentifier("lighttable.import.progress")
-            Spacer()
+            .padding(.horizontal, 22)
+            .padding(.bottom, 18)
         }
-        .transition(.move(edge: .top).combined(with: .opacity))
-    }
-
-    /// The secondary progress line under the count: the rolling time estimate and/or the error-cell tally, joined
-    /// with a middle dot. Returns nil when neither is meaningful yet (no honest ETA AND no failures), so the
-    /// progress card stays compact early on. The ETA is rounded UP to whole minutes above a minute, else seconds,
-    /// so "about 3 min left" reads plainly rather than as a false-precision countdown.
-    private func importDetailLine(_ progress: ModeBImporter.ProgressTick) -> String? {
-        var parts: [String] = []
-        if let eta = progress.etaSeconds, eta.isFinite, eta >= 1 {
-            if eta >= 60 {
-                let mins = Int((eta / 60).rounded(.up))
-                parts.append("about \(mins) min left")
-            } else {
-                parts.append("about \(Int(eta.rounded(.up)))s left")
-            }
-        }
-        if progress.failed > 0 {
-            parts.append("\(progress.failed) couldn't be processed")
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: "  ·  ")
+        .frame(width: size.width, height: size.height, alignment: .center)
+        .accessibilityIdentifier("lighttable.import.surface")
     }
 
     // MARK: the plate (static at rest; render hidden while its own strips shred)
@@ -2025,9 +2037,8 @@ struct LightTableView: View {
                                 // Mirror the loupe's live zoom UP so the floating tool pill's surface flips
                                 // between `.loupeAtFit` and `.loupeZoomed` (each its own persisted rest).
                                 loupeZoomBinding: $loupeZoom,
-                                // The bar's drill-OUT handle bumps this to ask the loupe to zoom back to fit
-                                // (the `.loupeZoomed` single-press route) without exiting (part 3).
-                                zoomToFitTrigger: loupeZoomToFitTick,
+                                // K33 — no `zoomToFitTrigger` any more: the bar's zoom-back-to-fit command is
+                                // retired (double-tap toggles fit <-> zoom, K32; pinch does finer zoom).
                                 initialSelection: loupeInitialSelection,   // AH16 — select a just-placed strip mask
                                 onClose: { closeInspect() },
                                 // Item I — the loupe's vertical decision swipe at fit, routed to the SAME keep /
@@ -2200,6 +2211,9 @@ struct LightTableView: View {
         let ids = session.negativeFrames.map(\.id)   // undecided-only by construction — the drying line is untouched
         guard !ids.isEmpty else { return }
         for id in ids { session.requestShred(id) }
+        // The same sharp "film tear" cue the per-photo laser cut fires on commit (Haptics.cutTear) — this bulk
+        // arm is itself a shred commit (behind the two-tap confirm gate) and had gone silent (regression: K20).
+        Haptics.cutTear()
         pendingBulkShred = ids
         bulkUndoTask?.cancel()
         bulkUndoTask = Task { @MainActor in
@@ -2259,22 +2273,19 @@ struct LightTableView: View {
             onToCamera: { drillOutToCamera() })
     }
 
-    /// SINGLE-press drill-out: step back exactly one rung from `surface` (part 3). The pure `PillOutRoute`
-    /// decides which transition; the host runs the matching effect:
-    ///   - `.loupeToStrip`   -> close the loupe back to the strip (`closeInspect()`, the loupe's own close path).
-    ///   - `.loupeZoomToFit` -> animate the loupe photo back to fit (bump the command tick; the loupe stays open).
-    /// `.none` (viewfinder and, since F16, the strip) never reaches here — those surfaces mount no out handle.
-    /// Leaving the table entirely is now the left/right surface tabs' job (F16 removed the strip's power button);
-    /// the deliberate publish still lives ONLY behind the gated Develop card action (`developTable()`). The loupe
-    /// routes are pure navigation and never develop.
+    /// SINGLE-press drill-out (K33 — one route now): the out handle is the whole-loupe DISMISS at any zoom —
+    /// `.loupeToStrip` closes the loupe back to the strip (`closeInspect()`, the loupe's own close path). The
+    /// old `.loupeZoomToFit` rung is retired: double-tap TOGGLES fit <-> zoom (K32) and pinch handles finer
+    /// zoom, so the bar carries no zoom-out control any more. `.none` (viewfinder and, since F16, the strip)
+    /// never reaches here — those surfaces mount no out handle. Leaving the table entirely is the surface tabs'
+    /// job; the deliberate publish still lives ONLY behind the gated Develop card action (`developTable()`).
+    /// The loupe route is pure navigation and never develops.
     private func drillOut(from surface: PillSurface) {
         switch PillOutRoute.single(for: surface) {
         case .none:
             break
         case .loupeToStrip:
             closeInspect()
-        case .loupeZoomToFit:
-            loupeZoomToFitTick += 1   // the loupe observes this and runs animateToFit() — stays in the loupe
         }
     }
 
@@ -3279,9 +3290,9 @@ struct LightTableView: View {
     private func runImport(_ batch: ModeBImportBatch) {
         importSource = nil
         guard !batch.isEmpty else { return }
-        // Seed the progress affordance immediately so the spinner + "Importing 1 of M…" shows the instant the
-        // batch starts (before the first lazily-decoded image finishes), then advances per image and clears at
-        // the end. `batch.count` is known up front (the picked-item count) — only the DECODE is deferred.
+        // Seed the attended grid immediately so the first active cell is visible while the gate / first lazy
+        // decode runs. `batch.count` is known up front (the picked-item count) — only the DECODE is deferred.
+        importBaseFrameCount = session.onTableFrames.count
         importProgress = ModeBImporter.ProgressTick(done: 0, total: batch.count, failed: 0, etaSeconds: nil)
         importCancelling = false
         Task {
@@ -3398,6 +3409,136 @@ struct LightTableView: View {
         /// The name the face is CURRENTLY identified as (a recognised match), or nil if it isn't identified yet —
         /// drives the menu's "(identified)" mark + message, mirroring the loupe.
         let currentName: String?
+    }
+}
+
+// MARK: - Mode B attended import grid cells
+
+private struct ModeBImportGridCell: View {
+    let state: ModeBImportGrid.CellState
+    let frame: LightTableFrame?
+    let label: String
+    /// K19 — the ACTIVE tile's own honest lifecycle progress, 0…1 (decode -> recognise/obscure -> seal). Ignored
+    /// for non-active cells. This is the fraction the perimeter ring fills to; it advances in real beats as the
+    /// importer works THIS one photo, then the next tile becomes active and starts at 0 — the grid of rings reads
+    /// as one progress bar sweeping across the tiles (Carl's intent). Defaulted for the queued/ready/failed cells.
+    var activeFraction: Double = 0
+
+    @ViewBuilder
+    var body: some View {
+        switch state {
+        case .active:
+            // The ring reflects the photo's real progress, not a cosmetic spin. Animate the fill so the three
+            // honest stage steps (decode/seal/done) read as a smooth sweep rather than a jump, using only
+            // SwiftUI's implicit animation on the passed fraction.
+            cell(edgeProgress: min(max(activeFraction, 0), 1))
+                .animation(.easeInOut(duration: 0.3), value: activeFraction)
+        case .ready:
+            cell(edgeProgress: 1)
+        case .failed:
+            cell(edgeProgress: 1)
+        case .queued:
+            cell(edgeProgress: 0)
+        }
+    }
+
+    private func cell(edgeProgress: Double) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(fill)
+            content
+            edgeStroke(progress: edgeProgress)
+            Text(label)
+                .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white.opacity(state == .queued ? 0.45 : 0.85))
+                .padding(.horizontal, 5).padding(.vertical, 2)
+                .background(.black.opacity(0.42), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .padding(7)
+        }
+        .aspectRatio(1, contentMode: .fit)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(border, lineWidth: 1))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityIdentifier("lighttable.import.cell.\(label)")
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if state == .ready, let frame {
+            StripPicture(image: frame.displayRender, faces: frame.faces, showMarkers: false)
+        } else if state == .failed {
+            VStack(spacing: 7) {
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 20, weight: .semibold))
+                Text("Couldn't process")
+                    .font(.caption2.weight(.medium))
+            }
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(.center)
+            .padding(8)
+        } else {
+            Circle()
+                .stroke(state == .active ? Color.white.opacity(0.75) : Color.secondary.opacity(0.35),
+                        lineWidth: state == .active ? 2 : 1.5)
+                .frame(width: 34, height: 34)
+        }
+    }
+
+    private var fill: Color {
+        switch state {
+        case .ready: return Color(white: 0.06)
+        case .active: return Color.white.opacity(0.08)
+        case .failed: return Color.white.opacity(0.06)
+        case .queued: return Color.white.opacity(0.025)
+        }
+    }
+
+    private var border: Color {
+        switch state {
+        case .ready, .active: return .white.opacity(0.7)
+        case .failed: return .secondary.opacity(0.8)
+        case .queued: return .secondary.opacity(0.25)
+        }
+    }
+
+    private var accessibilityLabel: String {
+        switch state {
+        case .ready: return "Imported photo \(label)"
+        case .active: return "Importing photo \(label)"
+        case .failed: return "Photo \(label) could not be processed"
+        case .queued: return "Photo \(label) queued"
+        }
+    }
+
+    private func edgeStroke(progress: Double) -> some View {
+        GeometryReader { geo in
+            let s = ModeBImportGrid.edgeFractions(progress: progress)
+            let w = geo.size.width
+            let h = geo.size.height
+            let line: CGFloat = 3
+            let color = state == .failed ? Color.secondary.opacity(0.9) : Color.white.opacity(0.9)
+            ZStack {
+                Rectangle()
+                    .fill(color)
+                    .frame(width: w * CGFloat(s.top), height: line)
+                    .position(x: (w * CGFloat(s.top)) / 2, y: line / 2)
+                Rectangle()
+                    .fill(color)
+                    .frame(width: line, height: h * CGFloat(s.right))
+                    .position(x: w - line / 2, y: (h * CGFloat(s.right)) / 2)
+                Rectangle()
+                    .fill(color)
+                    .frame(width: w * CGFloat(s.bottom), height: line)
+                    .position(x: w - (w * CGFloat(s.bottom)) / 2, y: h - line / 2)
+                Rectangle()
+                    .fill(color)
+                    .frame(width: line, height: h * CGFloat(s.left))
+                    .position(x: line / 2, y: h - (h * CGFloat(s.left)) / 2)
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 

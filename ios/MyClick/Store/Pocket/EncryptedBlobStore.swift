@@ -14,11 +14,8 @@ struct EncryptedBlobStore {
     }
 
     func write(_ ciphertext: Data, name: String) throws {
-        var url = directory.appendingPathComponent(name)
-        try ciphertext.write(to: url, options: [.atomic, .completeFileProtection])
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = true
-        try url.setResourceValues(values)
+        // Shared at-rest primitive (issue #449): `NSFileProtectionComplete` + backup exclusion, atomically.
+        try FileProtection.writeProtected(ciphertext, to: directory.appendingPathComponent(name))
     }
 
     func read(name: String) throws -> Data {

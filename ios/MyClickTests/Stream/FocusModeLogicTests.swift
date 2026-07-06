@@ -395,14 +395,14 @@ final class FocusModeLogicTests: XCTestCase {
 
     func test_aspectFit_wideImageLetterboxesVertically() {
         // 4:3 image into a square aperture: width fills, height letterboxes.
-        let fit = FocusModeView.aspectFitSize(imageSize: CGSize(width: 400, height: 300),
+        let fit = FocusGeometry.aspectFitSize(imageSize: CGSize(width: 400, height: 300),
                                               in: CGSize(width: 200, height: 200))
         XCTAssertEqual(fit.width, 200, accuracy: 0.001)
         XCTAssertEqual(fit.height, 150, accuracy: 0.001, "the short axis letterboxes")
     }
 
     func test_aspectFit_tallImageLetterboxesHorizontally() {
-        let fit = FocusModeView.aspectFitSize(imageSize: CGSize(width: 300, height: 400),
+        let fit = FocusGeometry.aspectFitSize(imageSize: CGSize(width: 300, height: 400),
                                               in: CGSize(width: 200, height: 200))
         XCTAssertEqual(fit.height, 200, accuracy: 0.001)
         XCTAssertEqual(fit.width, 150, accuracy: 0.001)
@@ -410,7 +410,49 @@ final class FocusModeLogicTests: XCTestCase {
 
     func test_aspectFit_degenerateInputsReturnBounds() {
         let bounds = CGSize(width: 200, height: 300)
-        XCTAssertEqual(FocusModeView.aspectFitSize(imageSize: .zero, in: bounds), bounds)
-        XCTAssertEqual(FocusModeView.aspectFitSize(imageSize: bounds, in: .zero), .zero)
+        XCTAssertEqual(FocusGeometry.aspectFitSize(imageSize: .zero, in: bounds), bounds)
+        XCTAssertEqual(FocusGeometry.aspectFitSize(imageSize: bounds, in: .zero), .zero)
+    }
+
+    // MARK: - StreamPeekGeometry (true-aspect feed-scale centre frame)
+
+    func test_peekFeedFrame_portraitIsTallerThanLandscape() {
+        let aperture = CGSize(width: 390, height: 844)
+        let portrait = StreamPeekGeometry.feedFrame(imageSize: CGSize(width: 3, height: 4), in: aperture)
+        let landscape = StreamPeekGeometry.feedFrame(imageSize: CGSize(width: 4, height: 3), in: aperture)
+        XCTAssertEqual(portrait.width, landscape.width, accuracy: 0.5, "both fill the feed content width")
+        XCTAssertGreaterThan(portrait.height, landscape.height, "portrait is taller than landscape at feed-scale")
+        XCTAssertNotEqual(portrait.height, portrait.width * 3.0 / 4.0, accuracy: 1,
+                          "feed-scale frame must not force 4:3 landscape")
+    }
+
+    func test_peekFeedFrame_unknownAspectFallsBackToSquare() {
+        let aperture = CGSize(width: 390, height: 844)
+        let frame = StreamPeekGeometry.feedFrame(imageSize: .zero, in: aperture)
+        let contentWidth = aperture.width - StreamPeekGeometry.horizontalPadding * 2
+        XCTAssertEqual(frame.width, contentWidth, accuracy: 0.001)
+        XCTAssertEqual(frame.height, contentWidth, accuracy: 0.001)
+    }
+
+    // MARK: - StreamTriageCarousel (five-photo vertical wheel)
+
+    func test_triageCarousel_middlePhotoExposesFourNeighbours() {
+        let ids = (0..<7).map { _ in UUID() }
+        let cards = StreamTriageCarousel.cards(focusedID: ids[3], in: ids)
+        XCTAssertEqual(cards.map(\.slot), [-2, -1, 1, 2])
+        XCTAssertEqual(cards.map(\.id), [ids[1], ids[2], ids[4], ids[5]])
+    }
+
+    func test_triageCarousel_nearEdgesReturnsAvailableNeighboursOnly() {
+        let ids = (0..<5).map { _ in UUID() }
+        XCTAssertEqual(StreamTriageCarousel.cards(focusedID: ids[0], in: ids).map(\.slot), [1, 2])
+        XCTAssertEqual(StreamTriageCarousel.cards(focusedID: ids[4], in: ids).map(\.slot), [-2, -1])
+    }
+
+    func test_triageCarousel_sidecarTreatmentMutesDeeperCardsMoreThanNearCards() {
+        let near = StreamTriageCarousel.sidecarTreatment(for: 1)
+        let far = StreamTriageCarousel.sidecarTreatment(for: 2)
+        XCTAssertLessThan(far.saturation, near.saturation)
+        XCTAssertGreaterThan(far.tintOpacity, near.tintOpacity)
     }
 }

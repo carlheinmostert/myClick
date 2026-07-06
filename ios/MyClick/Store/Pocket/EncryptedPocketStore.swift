@@ -1,6 +1,7 @@
 import Foundation
 import CryptoKit
 import CoreGraphics
+import os
 
 /// The encrypted pocket — the persistent backing store for undecided Light Table
 /// frames. Headless: no camera, no UI. Per ADR-0006 / PROTOCOL.md §8.8-8.9.
@@ -23,6 +24,10 @@ final class EncryptedPocketStore: @unchecked Sendable {
     private let storeKey: SymmetricKey
     private let directory: URL
 
+    /// Always-on logger. A migration/reconcile failure is a data-integrity signal (pending local frames may
+    /// be unreachable) and must be visible in device logs, never silent. Ids/counts only — no pixels, no keys.
+    private static let log = Logger(subsystem: "camera.myclick", category: "pocket-store")
+
     init(directory: URL, keyProvider: StoreKeyProviding) throws {
         self.directory = directory
         self.storeKey = try keyProvider.storeKey()
@@ -33,7 +38,19 @@ final class EncryptedPocketStore: @unchecked Sendable {
         // One-time migration off any legacy monolithic `journal.enc` left by a pre-ADR-0008 build (idempotent +
         // crash-safe — see `migrateLegacyJournalIfPresent`). Runs on init so a fresh instance over an old store
         // sees sidecars immediately; `reconcile` (also run on launch) then prunes torn/orphan files.
-        try journal.migrateLegacyJournalIfPresent()
+        //
+        // FAIL LOUD, with migration context (issue #532): a migration failure means an upgrading user's
+        // pending local frames may be unreachable — a data-integrity event, not a benign one. `init` is
+        // `throws` (every call site already uses `try` — the production path in `ViewfinderModel` catches it,
+        // logs, and leaves the Light Table unavailable rather than crashing the camera), so the RIGHT posture
+        // is to propagate. We log at `.fault` first so the failure is attributable to the migration step
+        // specifically, then rethrow so the caller decides — never swallow it into an unmigrated store.
+        do {
+            try journal.migrateLegacyJournalIfPresent()
+        } catch {
+            Self.log.fault("EncryptedPocketStore: legacy journal migration failed on init; pending local frames may be unreachable: \(error.localizedDescription, privacy: .public)")
+            throw error
+        }
     }
 
     /// The thumbnail's longest-side cap in pixels (wave-lazy-render). Small enough that holding one per frame
@@ -314,11 +331,20 @@ final class EncryptedPocketStore: @unchecked Sendable {
         // Orphan blobs: any `*.enc` that is NOT a metadata sidecar (`*.meta.enc`) and is referenced by no kept
         // record — a torn write that wrote blobs but never its commit-marker sidecar (ADR-0008 §Atomicity).
         let referenced = Set(kept.flatMap { [$0.originalBlob, $0.renderBlob] + ($0.thumbnailBlob.map { [$0] } ?? []) })
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        for name in names where name.hasSuffix(".enc")
-            && !name.hasSuffix(PocketJournal.sidecarSuffix)
-            && !referenced.contains(name) {
-            try blobs.delete(name: name)
+        // Log, don't silently swallow (issue #554): a `try?` here turned a `contentsOfDirectory` failure
+        // (transient I/O, a permission change, the directory momentarily unavailable) into a zero-iteration
+        // sweep with no signal, so torn-write blobs accumulated across every subsequent launch unnoticed.
+        // reconcile is a best-effort launch sweep, so we do NOT throw (that would block launch); we surface
+        // the skip in the log so it is visible instead of invisible.
+        do {
+            let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            for name in names where name.hasSuffix(".enc")
+                && !name.hasSuffix(PocketJournal.sidecarSuffix)
+                && !referenced.contains(name) {
+                try blobs.delete(name: name)
+            }
+        } catch {
+            Self.log.error("pocket reconcile: orphan-blob sweep skipped, contentsOfDirectory failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 

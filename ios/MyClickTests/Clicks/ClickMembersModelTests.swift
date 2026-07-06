@@ -31,6 +31,7 @@ private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     func setReceiveScope(clickID: UUID, scope: ReceiveScope) async throws {
         setScopeCalls.append(scope); try setScopeResult.get()
     }
+    func setStreamNotificationsEnabled(clickID: UUID, enabled: Bool) async throws {}
     func requestCapture(clickID: UUID) async throws {
         requestedRole.append(clickID); try requestRoleResult.get()
     }
@@ -40,6 +41,7 @@ private final class FakeMembersApi: ClickMembersApi, @unchecked Sendable {
     func declineCapture(clickID: UUID, accountID: UUID) async throws {
         declinedRole.append(accountID); try declineRoleResult.get()
     }
+    func revokeCapture(clickID: UUID, accountID: UUID) async throws {}
     func listPendingCaptureRequests(clickID: UUID) async throws -> [CaptureRequestRow] {
         try captureRequests.get()
     }
@@ -66,6 +68,20 @@ private final class FakeRotator: GroupKeyRotating, @unchecked Sendable {
 
 @MainActor
 final class ClickMembersModelTests: XCTestCase {
+    /// remove/rotate + photographer approve/revoke are gated by
+    /// `ClicksHubFreshnessGate.requireFreshForAdmin` (added with the offline-resilience slices), which
+    /// reads `ClicksHubSyncCoordinator.shared`. These tests exercise the remove-then-rotate ordering and
+    /// fail-loud behaviour, not the freshness gate, so we arrange the "recent sync" precondition — a
+    /// fresh hub bundle — via the DEBUG test seam. Reset in tearDown for isolation.
+    override func setUp() {
+        super.setUp()
+        ClicksHubSyncCoordinator.testForcedAdminActionsAllowed = true
+    }
+
+    override func tearDown() {
+        ClicksHubSyncCoordinator.testForcedAdminActionsAllowed = nil
+        super.tearDown()
+    }
 
     /// A member row whose name is E2EE at rest (migration 0027): the read carries the name as
     /// ciphertext, never plaintext. The test base64-encodes the name into the ciphertext field and

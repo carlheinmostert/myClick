@@ -307,6 +307,12 @@ Opaque ciphertext and IDs only. This is the only family the protocol adapter cal
 | `fetch_audit_log(click_id, filters)` | Returns the activity feed |
 | ~~`export_click_consent_csv(click_id)`~~ | **Removed (migration 0032).** It assembled a consent CSV server-side from the now-placeholder `display_name` and the door-closed `consent_ref` — the last server-side plaintext-PII read — and had no live consumer. A correct consent export is **client-assembled** from decrypted name ciphertext + consent metadata, part of the deferred encrypted-consent-record slice ([§9.5](#95-e2ee-at-rest-pii--names-first-migration-0020)). |
 
+### 7.10 Clicks Hub offline sync revision
+
+| Function | Effect |
+|----------|--------|
+| `get_my_clicks_hub_revision()` (migration 0070) | Returns an opaque `revision` (SHA-256 hex digest of a deterministic aggregate over every Click the caller belongs to — membership flags, streaming settings, max group-key version, premises count, approved/pending opt-in counts) plus a `changed_at` hint. Membership-scoped via `auth.uid()`. Lets the client skip a full hub-bundle refetch when nothing changed since the last persisted snapshot. Spec: `docs/protocol/clicks-hub-offline-sync.md`. |
+
 ## 8. Access control (D5)
 
 `SECURITY DEFINER` functions run privileged and bypass row-level security, so the access-control model places one authorisation predicate inside each RPC, checked before the function acts.

@@ -159,7 +159,11 @@ final class ModeBImporterTests: XCTestCase {
         _ = await importer.importImages([img(), img(), img(), img()], onProgress: { _, _ in }) { tick in
             ticks.append(tick)
         }
-        XCTAssertEqual(ticks.map(\.failed), [1, 2, 3, 4])         // every failure counted, none silently skipped
+        // K19 emits several ticks per photo (the per-photo ring passes decode -> seal -> done stages). The
+        // cumulative failed count at each per-photo boundary (done == 1,2,3,4) must climb 1,2,3,4 — every failure
+        // counted, none silently skipped. Take the highest `failed` seen at each `done`.
+        let failedByDone = (1...4).map { d in ticks.filter { $0.done == d }.map(\.failed).max() ?? -1 }
+        XCTAssertEqual(failedByDone, [1, 2, 3, 4])
         XCTAssertEqual(ticks.last?.done, 4)
         // The first tick has too few samples to project an honest time (nil); a later one, with the final image
         // done, has no remaining work so its ETA is also nil — the count is what matters for the failed-cell test.

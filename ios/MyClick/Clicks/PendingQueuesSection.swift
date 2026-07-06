@@ -62,7 +62,10 @@ struct PendingMemberApprovalRow: View {
                     Button("Approve") {
                         Task { await model.admit(member.accountID); if model.admitFailure == nil { onChanged() } }
                     }
-                    .buttonStyle(.borderless)
+                    // `.plain` + `.primary`: `.borderless` inherits `CardSurfacePalette.panel` tint and
+                    // renders dark-on-dark on the card plate.
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.primary)
                     .disabled(busy)
                 }
             }
@@ -73,6 +76,26 @@ struct PendingMemberApprovalRow: View {
     /// two rows apart without inventing a name.
     static func shortID(_ id: UUID) -> String {
         String(id.uuidString.prefix(8))
+    }
+}
+
+/// Read-only pending row for an invite creator who is not an admin — they can see who is waiting but
+/// cannot admit (admit_member remains admin-gated server-side).
+struct PendingMemberInviterRow: View {
+    @ObservedObject var model: PendingMembersModel
+    let member: PendingMemberRow
+
+    var body: some View {
+        let name = model.displayName(forAccount: member.accountID)
+        VStack(alignment: .leading, spacing: 2) {
+            Text(name ?? "New member · \(PendingMemberApprovalRow.shortID(member.accountID))")
+                .font(.body)
+                .foregroundStyle(.primary)
+            Text("Asked to join")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

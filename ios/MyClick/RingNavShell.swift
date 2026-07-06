@@ -1,9 +1,10 @@
-#if DEBUG
 import SwiftUI
 import CoreGraphics
+import Combine
 import os
+import NotificationCryptoKit
 
-// MARK: - RingNavShell — a THREE-surface RING: Stream — Camera — Light Table (prototype, dev-gated)
+// MARK: - RingNavShell — a THREE-surface RING: Stream — Camera — Light Table (the default camera shell)
 //
 // A throwaway prototype extending the proven two-surface `CameraStreamShell` peer pattern to THREE surfaces
 // arranged as a RING that WRAPS at the ends:
@@ -84,19 +85,22 @@ import os
 //
 // The heavy VIEW must keep unmounting (a co-mounted Stream view collapses the live camera — see the body
 // comments ~lines 120-160). So this holder keeps the MODEL + caches alive for the app session, while
-// `StreamView` still mounts/unmounts with the surface. It builds the client / read-state / model EXACTLY
-// as the rig's non-seeded in-app live path does — `StreamingUIRig.liveStreamClient()` mirrors
-// `StreamingUIRoot`'s `forceLive:true` `else` branch (live `SupabaseStreamRelayApiClient` WITH
-// `crypto: Backend.crypto`, NO `StreamingLiveRealPocket` seeding, the launch-arg world + group-key
-// resolver) — and constructs the `ReadStateStore` + `StreamViewModel` once. Net effect: leaving and
-// returning to the Stream reuses the same model, so filters AND decrypted photos persist.
+// `StreamView` still mounts/unmounts with the surface. It builds the client / read-state / model via the
+// PRODUCTION `ProductionStreamClient.liveStreamClient()` factory (#630) — a non-DEBUG home for the live
+// `SupabaseStreamRelayApiClient` WITH `crypto: Backend.crypto`, NO `StreamingLiveRealPocket` seeding, empty
+// seed worlds (the account-driven `subscribedClicks()` replaces `clickWorld`), and the real held-group-key
+// resolver. This is the SAME client `StreamingUIRoot`'s `forceLive:true` non-seeded `else` branch builds;
+// lifting it out of the `#if DEBUG` `StreamingUIRig` is what lets this shell compile into a Release archive.
+// The `ReadStateStore` + `StreamViewModel` are constructed once. Net effect: leaving and returning to the
+// Stream reuses the same model, so filters AND decrypted photos persist.
 @MainActor
 final class StreamHolder: ObservableObject {
     let readState: ReadStateStore
     let model: StreamViewModel
+    private var modelChangeCancellable: AnyCancellable?
 
     init() {
-        let client = StreamingUIRig.liveStreamClient()
+        let client = ProductionStreamClient.liveStreamClient()
         let readState = ReadStateStore()
         self.readState = readState
         // The encrypted on-disk DISPLAY cache (Part a, PROTOCOL.md §8.x) — built at
@@ -107,7 +111,7 @@ final class StreamHolder: ObservableObject {
         // (liveBlobIDs: nil => "live set not known yet" => drop only expired / orphan-key / orphan-blob
         // entries and KEEP the rest; the first `reload` then reconciles against the real live listing).
         // `nil` cache if it can't open — the feed simply runs cache-less (fail-soft; non-load-bearing).
-        let cache = StreamHolder.makeDisplayCache()
+        let cache = StreamDisplayCacheStore.openDefault()
         if let cache {
             // Launch reconcile: sweep expired / orphan-key / orphan-blob entries up front. Pass nil (NOT [])
             // so the cache is PRESERVED across relaunch — an empty Set would mean "nothing is live" and nuke
@@ -120,43 +124,20 @@ final class StreamHolder: ObservableObject {
             catch { StreamHolder.cacheLog.error("display-cache launch size-cap incomplete: \(String(describing: error), privacy: .public)") }
         }
         self.model = StreamViewModel(api: client, readState: readState, displayCache: cache)
+        modelChangeCancellable = model.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
     }
 
     private static let cacheLog = Logger(subsystem: "camera.myclick", category: "stream-display-cache")
-
-    /// Build the encrypted on-disk display cache at <ApplicationSupport>/displaycache with the DISTINCT
-    /// display-cache device key. Returns nil (fail-soft) if Application Support / the Keychain key is
-    /// unavailable — the feed then runs cache-less.
-    @MainActor
-    private static func makeDisplayCache() -> StreamDisplayCacheStore? {
-        do {
-            let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                   appropriateFor: nil, create: true)
-            let dir = base.appendingPathComponent("displaycache", isDirectory: true)
-            // DISTINCT service/account from the pocket's `com.myclick.pocket` so the cache key (and thus the
-            // whole cache) can drop without touching the pocket. Device-bound, non-synchronizable (free from
-            // KeychainStoreKeyProvider's defaults). On the simulator use the dev key so a seeded cache
-            // survives relaunch the same way the pocket does.
-            let keyProvider: StoreKeyProviding = {
-                #if targetEnvironment(simulator)
-                if SimulatorDevStoreKeys.isActive {
-                    return InMemoryStoreKeyProvider(key: SimulatorDevStoreKeys.displayCache)
-                }
-                #endif
-                return KeychainStoreKeyProvider(service: "com.myclick.displaycache", account: "device-store-key")
-            }()
-            return try StreamDisplayCacheStore(directory: dir, keyProvider: keyProvider)
-        } catch {
-            cacheLog.error("display-cache open failed (running cache-less): \(String(describing: error), privacy: .public)")
-            return nil
-        }
-    }
 }
 
 struct RingNavShell: View {
     @ObservedObject var model: ViewfinderModel
     @ObservedObject var queue: ReviewQueue
     @ObservedObject var settings: AppSettings
+    /// Stream APNs / deep-link tap — open the Stream surface for this Click (nil = no pending route).
+    @Binding var pendingStreamRoute: StreamDeepLink?
 
     /// The LONG-LIVED Stream composition (Task A). Owned here as a `@StateObject` so the
     /// `StreamViewModel` (with its `decryptedImages` / `displayDecrypting` / `side` / `zoom` /
@@ -164,6 +145,43 @@ struct RingNavShell: View {
     /// persist for the app session. `streamPanel` hands this model to a fresh `StreamView` on each mount;
     /// only the heavy view comes and goes with the surface, never the model or its caches.
     @StateObject private var streamHolder = StreamHolder()
+
+    // K36b — the pill's LEADING SYSTEM CONTROLS (myClick + Settings) must be reachable on the ring's Stream and
+    // Light Table surfaces too, not only the camera (K36 wired the viewfinder pill; K36b threads them onto every
+    // surface's pill). Those two overlay surfaces are RingNavShell SIBLINGS of the camera — their pill's
+    // `onMyClick` / `onSettings` can't reach ViewfinderView's own hub/Settings/offline destinations, so the shell
+    // owns its OWN copies here. The controls are built from the SAME sources the viewfinder uses: the live
+    // contributing-Clicks union (`model.contributingClicks`), the app-wide `ConnectivityModel` (K14), and the
+    // shell's own `ActionableCountsModel` (the owed-approvals summed badge). The three view-models/env below are
+    // exactly what `viewfinderSystemControls` reads.
+
+    /// K14 connectivity, injected app-wide over the whole NavigationStack (MyClickApp) — the same instance the
+    /// camera's ViewfinderView resolves. Drives the myClick button's offline `wifi.slash` + tap-to-reconnect.
+    @EnvironmentObject private var connectivity: ConnectivityModel
+    /// The signed-in session — the Clicks hub sheet the shell presents binds it (ClickDetailView / invite share).
+    @EnvironmentObject private var session: AuthSessionModel
+    /// The single roster publisher — re-injected into the hub sheet so its pushed ClickDetailView resolves
+    /// `@EnvironmentObject RosterAuthority`, exactly as ViewfinderView's hub sheet does.
+    @EnvironmentObject private var roster: RosterAuthority
+
+    /// The server-blind owed-approval counts behind the myClick button's summed badge on the ring's overlay
+    /// pills. The shell owns its own instance (the viewfinder owns a separate one for the camera pill); both
+    /// read the same backend, so the badge total agrees. Loaded on appear, fail-soft (keeps last-known).
+    @StateObject private var actionableCounts = ActionableCountsModel()
+
+    /// The Clicks hub sheet, presented from the myClick button on the Stream / Light Table pills (mirrors
+    /// ViewfinderView's `showHub`). The shell hosts its own copy because the overlay surfaces can't reach the
+    /// camera's sheet.
+    @State private var showHub = false
+    /// Settings push target for the Settings button on the overlay pills (mirrors ViewfinderView's `showSettings`).
+    @State private var showSettings = false
+    /// K14 offline-options dialog (Try to reconnect / Open My Clicks), presented when the myClick button is
+    /// tapped while offline (mirrors ViewfinderView's `showOfflineOptions`).
+    @State private var showOfflineOptions = false
+    /// The one-shot "Offline mode engaged" banner state for the shell's `OfflineModeChrome` (mirrors the
+    /// viewfinder). The camera's ViewfinderView shows its own banner over the camera; this one covers the
+    /// overlay surfaces, so the offline fact is honest on every surface.
+    @State private var showOfflineBanner = false
 
     /// Dismiss handle for the Settings fullScreenCover entry. nil when mounted as the app root (the `-RingNav`
     /// launch-arg path), where there is nothing to dismiss back to.
@@ -210,6 +228,29 @@ struct RingNavShell: View {
 
     /// Width of the live edge strip recognising the cross-drag (Camera + Stream only). Matches CameraStreamShell.
     static let edgeStripWidth: CGFloat = 32
+
+    /// Leading-edge inset for the Stream wrap handle while the timeline spine is EXPANDED wide — keeps the spine
+    /// column gesture-free. The tab sits `offEdgeFraction` of its width off-screen, so reserve spine width PLUS
+    /// that overhang or the handle still steals spine taps/drags. Zero when the spine is collapsed/hidden.
+    private static let streamSpineExpandedLeadingReserve: CGFloat =
+        StreamingTheme.Metrics.spineWidth
+        + PeanutHandle.R * PeanutHandle.widthFactor * PeanutHandle.offEdgeFraction
+
+    /// Dynamic leading inset for the Stream wrap peanut handle — non-zero ONLY while the timeline spine overlay
+    /// is expanded wide; collapsed sliver and hidden states keep the handle on the true left edge.
+    private var streamWrapHandleLeadingInset: CGFloat {
+        guard streamHolder.model.timelineSpineVisibleForRingNav,
+              streamHolder.model.timelineSpineExpandedForRingNav else { return 0 }
+        return Self.streamSpineExpandedLeadingReserve
+    }
+
+    /// Stream edge peanut handles (Light Table wrap + back-to-camera). Hidden while `streamBeansHidden` — the
+    /// same gate as the floating toolbar pill and per-photo metadata capsules (E2/E7/E10). Carl's "folder + 0"
+    /// / "camera + 0" on the left/right screen edges during spine-expanded grid were these handles, not pill
+    /// chips or `StreamGridCellMetadataBean`.
+    private var streamPeanutHandlesVisible: Bool {
+        surface == .stream && !streamHolder.model.streamBeansHidden
+    }
 
     var body: some View {
         // CONFIRMED (build 946): the bare ViewfinderView body full-bleeds. The ring is restored via a SIMPLE
@@ -283,8 +324,61 @@ struct RingNavShell: View {
             // own). This is separate from `model.physicalOrientation`, the shutter-anchor signal: the mask
             // decides whether landscape is even PERMITTED for this surface; `physicalOrientation` reacts to the
             // device within what's allowed. Seeded on appear so a remount re-syncs to the current surface.
-            .onAppear { applyOrientationGate(for: surface) }
-            .onChange(of: surface) { _, newSurface in applyOrientationGate(for: newSurface) }
+            .onAppear { applyOrientationGate(for: surface)
+                if surface == .stream {
+                    Task { await NotifKeyCacheRefresher.warmCacheForStreamClicks() }
+                }
+            }
+            .onChange(of: surface) { _, newSurface in
+                applyOrientationGate(for: newSurface)
+                if newSurface == .stream {
+                    Task { await NotifKeyCacheRefresher.warmCacheForStreamClicks() }
+                }
+            }
+            .onChange(of: pendingStreamRoute) { _, route in
+                guard let route else { return }
+                openStream(for: route)
+                pendingStreamRoute = nil
+            }
+            // K36b — the Clicks hub sheet + Settings push + K14 offline chrome for the myClick/Settings controls on
+            // the SHELL's overlay pills (Stream + Light Table). These mirror ViewfinderView's own copies so the two
+            // controls behave identically no matter which surface the pill rides. Load the owed counts on appear so
+            // the myClick button's summed badge is current (fail-soft; keeps last-known).
+            .onAppear { Task { await actionableCounts.load() } }
+            // Settings pushed from the overlay pills' Settings button. Both current configs define
+            // MYCLICK_DEVELOPER, so hand the dev SettingsView the live RosterStore + viewfinder model, matching
+            // ViewfinderView's developer branch. (The `#else` public-build path compiles only when a future App
+            // Store config drops MYCLICK_DEVELOPER — verify then.)
+            .navigationDestination(isPresented: $showSettings) {
+                #if MYCLICK_DEVELOPER
+                SettingsView(settings: settings, rosterStore: model.store, viewfinder: model)
+                #else
+                SettingsView(settings: settings)
+                #endif
+            }
+            // The My Clicks hub — presented from the overlay pills' myClick button. Re-inject the same environment
+            // ViewfinderView's hub sheet does, so the hub's pushed destinations (ClickDetailView / RosterListView)
+            // resolve `session` / `settings` / `RosterAuthority` and frost the live camera feed.
+            .sheet(isPresented: $showHub) {
+                MyClicksHubView(model: model,
+                                session: session,
+                                counts: actionableCounts,
+                                rosterMatchThreshold: ringRosterMatchThreshold,
+                                accountGeneration: ringLocalRosterGeneration)
+                    .environmentObject(session)
+                    .environmentObject(settings)
+                    .environmentObject(roster)
+                    .liveFrameStore(model.liveFrameStore)
+                    .cardSurfaceOpacity(settings.cardOpacity)
+            }
+            // K14 offline chrome: the reconnect dialog (tap the offline myClick button) + the "offline engaged"
+            // banner over the overlay surfaces. Shares the shell's own state so it never fights the camera's copy.
+            .modifier(OfflineModeChrome(
+                connectivity: connectivity,
+                showOfflineOptions: $showOfflineOptions,
+                showOfflineBanner: $showOfflineBanner,
+                showHub: $showHub,
+                bannerTopPadding: model.deviceSafeArea.top + 44))
     }
 
     /// Set the shared orientation mask for the active surface (camera = landscape-allowed, everything else =
@@ -305,6 +399,35 @@ struct RingNavShell: View {
         if surface != .camera {
             scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
         }
+    }
+
+    /// Open the Stream surface for a Click (Stream APNs tap / deep link). Unhides the Click filter if needed.
+    private func openStream(for route: StreamDeepLink) {
+        if streamHolder.model.isHidden(route.clickID) {
+            streamHolder.model.hiddenClicks.remove(route.clickID)
+            AppSettings.storeStreamHiddenClicks(streamHolder.model.hiddenClicks)
+        }
+        if let blobID = route.blobID {
+            streamHolder.model.prioritizeDisplayBlob(blobID)
+        }
+
+        // Live Activity tile Tap-to-View: focus the exact arrivals the tile announced (read from the
+        // App Group cache — app-side only, never the widget) and drop straight into one-up on the newest.
+        // Empty cache ⇒ fall back to today's behaviour (open the Click stream, no filter, no forced one-up).
+        if route.focusArrivals {
+            let arrivalStrings = LiveActivityRecentBlobCache.recentBlobIDs(for: route.clickID)
+            let arrivalIDs = arrivalStrings.compactMap { UUID(uuidString: $0) }   // newest-first
+            streamHolder.model.setArrivalsFilter(arrivalIDs)
+            streamHolder.model.pendingArrivalsPeek = arrivalIDs.first   // newest; nil ⇒ no forced one-up
+        } else {
+            streamHolder.model.clearArrivalsFilter()
+        }
+
+        streamHolder.model.side = .inbound
+        withAnimation(crossAnimation) {
+            surface = .stream
+        }
+        Task { await streamHolder.model.refresh() }
     }
 
     /// The horizontal offset (points) for an OVERLAY surface, given the current `surface` and the off-screen
@@ -353,13 +476,67 @@ struct RingNavShell: View {
     /// layer above the clip). Mounts a fresh `StreamView` bound to the HOISTED, long-lived `StreamViewModel`
     /// (Task A) so leaving + returning reuses the same filters AND decrypted-photo cache (no re-list /
     /// re-decrypt). The back handle is wired to slide the shell home to the camera (the ring's
-    /// `externalStreamBack`). The model is built exactly as the rig's non-seeded live path builds it (live
-    /// relay + `Backend.crypto`, no pocket seed) — see `StreamHolder`.
+    /// `externalStreamBack`). The model is built by the production `ProductionStreamClient.liveStreamClient()`
+    /// factory (live relay + `Backend.crypto`, no pocket seed) — see `StreamHolder`.
     @ViewBuilder
     private var streamPanel: some View {
-        StreamView(model: streamHolder.model, onBack: { cross(to: .camera) })
+        StreamView(model: streamHolder.model,
+                   onBack: { cross(to: .camera) },
+                   // K36b: the myClick + Settings controls ride the Stream pill too, reachable independent of surface.
+                   systemControls: ringSystemControls)
             .environment(\.colorScheme, .dark)
             .preferredColorScheme(.dark)
+    }
+
+    // MARK: - K36b system controls (myClick + Settings) for the overlay pills
+
+    /// The leading SYSTEM CONTROLS (myClick + Settings) handed to the ring's Stream and Light Table pills, so
+    /// those controls are reachable regardless of surface (K36b). Built the SAME way `viewfinderSystemControls`
+    /// is: the contributing-Clicks count + 0-state from the live union, the K14 offline `wifi.slash` +
+    /// tap-to-reconnect, the summed owed-approvals badge, opening the Clicks hub, and opening Settings. The nav
+    /// closures route through the shell's OWN `showHub` / `showOfflineOptions` / `showSettings` state, since the
+    /// overlay surfaces are shell siblings of the camera and can't reach ViewfinderView's destinations.
+    private var ringSystemControls: PillSystemControls {
+        let p = ContributingClicksPresentation(model.contributingClicks)
+        var a11y = "My Clicks. \(p.pillAccessibilityLabel)"
+        if connectivity.isOffline {
+            a11y += " Offline mode — running on last-known Clicks. Tap to try to reconnect."
+        }
+        let owed = actionableCounts.grandTotal
+        if owed > 0 {
+            a11y += actionableCounts.isStale ? " \(owed) waiting on you, last known." : " \(owed) waiting on you."
+        }
+        return PillSystemControls(
+            clicksCount: p.count,
+            clicksIsEmpty: p.isEmpty,
+            isOffline: connectivity.isOffline,
+            owedCount: owed,
+            owedIsStale: actionableCounts.isStale,
+            myClickAccessibilityLabel: a11y,
+            onMyClick: {
+                // K14: offline -> offer reconnect first; else open the hub. Same branch as the viewfinder.
+                if connectivity.isOffline { showOfflineOptions = true } else { showHub = true }
+            },
+            onSettings: { showSettings = true })
+    }
+
+    /// The DEBUG account-switch stamp / enrolment threshold the hub sheet threads into its family
+    /// `RosterListView`, mirroring ViewfinderView's `localRosterGenerationValue` / `rosterMatchThreshold`.
+    /// Both current configs define MYCLICK_DEVELOPER, so the developer branches are in force here (the `#else`
+    /// public-build path compiles only when a future App Store config drops MYCLICK_DEVELOPER — verify then).
+    private var ringRosterMatchThreshold: Double {
+        #if MYCLICK_DEVELOPER
+        settings.effectiveMatchThreshold
+        #else
+        RecognitionConfig.default.matchThreshold
+        #endif
+    }
+    private var ringLocalRosterGeneration: Int {
+        #if MYCLICK_DEVELOPER
+        model.localRosterGeneration
+        #else
+        0
+        #endif
     }
 
     // MARK: - Light Table surface (overlay, ring index 2 — parks off the RIGHT)
@@ -408,7 +585,10 @@ struct RingNavShell: View {
                                    await model.importImages(images, onProgress: onProgress, onTick: onTick)
                                },
                                // MODE B — finish-current-then-stop for the attended import (ADR-0026, item #19).
-                               onCancelImport: { model.cancelImport() })
+                               onCancelImport: { model.cancelImport() },
+                               // K36b: the myClick + Settings controls ride the Light Table pill too, reachable
+                               // independent of surface. Same builder as the Stream panel above.
+                               systemControls: ringSystemControls)
             } else {
                 // The session is nil ONLY if the encrypted pocket couldn't open (no Keychain key, etc.) — the
                 // same fail-soft state the camera shows. Calm placeholder, never a crash.
@@ -451,7 +631,8 @@ struct RingNavShell: View {
                 PeanutHandle(edge: .trailing, destination: .lightTable,
                              count: lightTableReviewCount,
                              label: "Open the Light Table",
-                             identifier: "ring-handle-camera-to-lighttable") { cross(to: .lightTable) },
+                             identifier: "ring-handle-camera-to-lighttable",
+                             active: surface == .camera) { cross(to: .lightTable) },
                 alignment: .trailing,
                 visible: surface == .camera
             )
@@ -459,23 +640,27 @@ struct RingNavShell: View {
             handleOnly(
                 PeanutHandle(edge: .trailing, destination: .camera, count: 0,
                              label: "Back to the camera",
-                             identifier: "ring-handle-stream-to-camera") { cross(to: .camera) },
+                             identifier: "ring-handle-stream-to-camera",
+                             active: streamPeanutHandlesVisible) { cross(to: .camera) },
                 alignment: .trailing,
-                visible: surface == .stream
+                visible: streamPeanutHandlesVisible
             )
             handleOnly(
                 PeanutHandle(edge: .leading, destination: .lightTable,
                              count: lightTableReviewCount,
                              label: "Wrap to the Light Table",
-                             identifier: "ring-handle-stream-to-lighttable") { wrap(to: .lightTable) },
+                             identifier: "ring-handle-stream-to-lighttable",
+                             active: streamPeanutHandlesVisible) { wrap(to: .lightTable) },
                 alignment: .leading,
-                visible: surface == .stream
+                visible: streamPeanutHandlesVisible,
+                edgeInset: streamWrapHandleLeadingInset
             )
 
             handleOnly(
                 PeanutHandle(edge: .leading, destination: .camera, count: 0,
                              label: "Back to the camera",
-                             identifier: "ring-handle-lighttable-to-camera") { cross(to: .camera) },
+                             identifier: "ring-handle-lighttable-to-camera",
+                             active: surface == .lightTable) { cross(to: .camera) },
                 alignment: .leading,
                 visible: surface == .lightTable
             )
@@ -504,11 +689,15 @@ struct RingNavShell: View {
                               handle: PeanutHandle,
                               alignment: Alignment,
                               visible: Bool,
-                              commit: @escaping (_ shouldCross: Bool) -> Void) -> some View {
+                              commit: @escaping (_ shouldCross: Bool) -> Void,
+                              edgeInset: CGFloat = 0) -> some View {
         // #F14b: mount the handle as a ZStack SIBLING of the 32pt drag strip — not as an `.overlay` on the strip.
         // An overlay inherits the strip's 32pt layout proposal; on device that still squeezed the tab chrome even
         // after PeanutHandle's outer `.frame(width: shapeWidth)` fix. The drag zone stays 32pt; the handle gets
         // the full-screen proposal and holds its 60pt width.
+        //
+        // `edgeInset` pushes the handle inward from its pinned edge (Stream's leading wrap handle reserves the
+        // timeline spine column so peanut taps/drags don't steal spine gestures).
         ZStack(alignment: alignment) {
             Color.clear
                 .frame(width: Self.edgeStripWidth)
@@ -517,6 +706,8 @@ struct RingNavShell: View {
                 .crossDragStrip(edge: edge.crossEdge, translation: $dragTranslation, commit: commit)
 
             handle
+                .padding(.leading, alignment == .leading ? edgeInset : 0)
+                .padding(.trailing, alignment == .trailing ? edgeInset : 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
         .opacity(visible ? 1 : 0)
@@ -528,8 +719,10 @@ struct RingNavShell: View {
     /// without re-implementing the pin/visible/hit-test plumbing). The peanut handle alone, NO cross-drag strip.
     /// Pinned to its screen edge via `alignment` and mounted/hit-testable only when its surface is in view.
     @ViewBuilder
-    private func handleOnly(_ handle: PeanutHandle, alignment: Alignment, visible: Bool) -> some View {
+    private func handleOnly(_ handle: PeanutHandle, alignment: Alignment, visible: Bool, edgeInset: CGFloat = 0) -> some View {
         handle
+            .padding(.leading, alignment == .leading ? edgeInset : 0)
+            .padding(.trailing, alignment == .trailing ? edgeInset : 0)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
             .opacity(visible ? 1 : 0)
             .allowsHitTesting(visible)
@@ -688,18 +881,29 @@ struct PeanutHandle: View {
     /// Content inset from the VISIBLE (inner) edge, as a fraction of W: the optical centre of the visible slice.
     static let contentInsetFraction: CGFloat = 0.275
     /// Per-axis nudge after the base placement (founder's tuning): X toward the SCREEN EDGE; the glyph up, the
-    /// count down. Mirrored in sign on the opposite edge so both handles stay mirror images. Set to 0 (was +2
-    /// toward the VISIBLE/inner side) so the founder's tuned content now sits 2pt CLOSER to the screen edge —
-    /// applied symmetrically to both mirrored edges via `inwardSign` in `contentX`.
-    static let contentNudgeX: CGFloat = 0
-    static let glyphNudgeY: CGFloat = -2
-    static let countNudgeY: CGFloat = 2
-    /// Glyph + count point sizes, fixed in points. Grown with the ~50% wider tab (#15): the destination icon is
-    /// "slightly bigger" (18pt, was 13pt), and the count is sized so a THREE-DIGIT numeral ("999") fits within
-    /// the ~33pt visible reveal — 15pt bold monospaced digits are ~9pt each, so "999" ≈ 27pt < 33pt. Beyond three
-    /// digits the value is capped to "999+" (`countText`), which is intentionally a touch tighter (the rare 1000+
-    /// case), the "+" overhanging toward the off-screen edge.
-    static let glyphPointSize: CGFloat = 18
+    /// count down. Mirrored in sign on the opposite edge so both handles stay mirror images.
+    /// K21 CORRECTION (Carl, 2026-07-06, device feedback): the original K21 change pushed content OUTWARD
+    /// (toward the docked screen edge), which device testing showed jams the glyph + count against the outer
+    /// edge of the bean on both left- and right-docked handles. Flipped back to an INWARD nudge (toward the
+    /// screen centre / inner side of the bean) via `contentX`'s `+ inwardSign * contentNudgeX`, so the content
+    /// sits balanced/centred within the bean instead of hugging the edge. Value halved from the reverted 6pt to
+    /// 3pt inward — a full 6pt swing the other way risked overshooting past centre; 3pt is a gentle centring
+    /// nudge. `inwardSign` still mirrors, so left and right docks stay symmetric.
+    static let contentNudgeX: CGFloat = 3
+    /// K21: both lobes also move DOWN ~15% of the tab's own height (`heightFactor · R` ≈ 96pt → ~14.4pt), on top
+    /// of the existing up/down glyph/count split, so the whole content block sits lower in the tab.
+    static let verticalDockNudge: CGFloat = 0.15 * heightFactor * R   // ≈14.4pt (15% of shapeHeight)
+    static let glyphNudgeY: CGFloat = -2 + verticalDockNudge
+    static let countNudgeY: CGFloat = 2 + verticalDockNudge
+    /// Destination glyph canvas. All three destinations now share the same taller rectangular box, so Stream,
+    /// Camera, and Light Table spend the same vertical space in the top lobe instead of mixing a tall Stream mark
+    /// with square SF Symbols. The width still fits within the visible reveal; the height gives each mock
+    /// animation enough room to read on glass.
+    static let glyphCanvasWidth: CGFloat = 22
+    static let glyphCanvasHeight: CGFloat = 38
+    /// Backward-compatible aliases for the DEBUG rig and any local probes that still reference the old names.
+    static let glyphPointSize: CGFloat = glyphCanvasWidth
+    static let streamGlyphHeight: CGFloat = glyphCanvasHeight
     static let countPointSize: CGFloat = 15
 
     private var R: CGFloat { Self.R }
@@ -724,12 +928,14 @@ struct PeanutHandle: View {
         return edge == .leading ? -off : off
     }
 
-    /// Shared content X (glyph + count): 0.275·W in from the visible edge, then +2pt nudge TOWARD the visible
-    /// side. Expressed in the shape's local frame so `.position(x:)` lands it identically (mirrored) on both edges.
+    /// Shared content X (glyph + count): 0.275·W in from the visible edge, then a nudge TOWARD the INNER side
+    /// (screen centre) — K21 CORRECTION: device feedback showed the prior outward nudge jammed content against
+    /// the docked screen edge. Expressed in the shape's local frame so `.position(x:)` lands it identically
+    /// (mirrored) on both edges.
     private var contentX: CGFloat {
         let base = visibleEdgeX + inwardSign * (shapeWidth * Self.contentInsetFraction)
-        // Toward the visible side = opposite of inward.
-        return base - inwardSign * Self.contentNudgeX
+        // Toward the inner/centre side = same direction as inward.
+        return base + inwardSign * Self.contentNudgeX
     }
     /// Glyph Y = 0.3125·H (top third) − 2pt up.
     private var glyphY: CGFloat { shapeHeight * 0.3125 + Self.glyphNudgeY }
@@ -762,19 +968,22 @@ struct PeanutHandle: View {
         }
     }
 
-    /// The TOP-lobe destination glyph. `.camera` / `.lightTable` render their SF Symbol at `glyphPointSize`;
-    /// `.stream` renders the bespoke `StreamMatrixGlyph` matrix-waterfall (#F11), sized into the SAME glyph
-    /// box so it sits in the lobe exactly where an SF Symbol would. Both edges are mirror images because the
-    /// glyph is positioned via the shared `contentX` above, not by anything inside this view.
+    /// The TOP-lobe destination glyph. Every destination renders inside the same tall rectangle:
+    /// Stream keeps the matrix-waterfall, Light Table shuffles a tiny photo stack, and Camera pulses a calm
+    /// focus/aperture mark. Both edges are mirror images because the glyph is positioned via the shared `contentX`
+    /// above, not by anything inside this view.
     @ViewBuilder
     private var destinationGlyph: some View {
-        if destination == .stream {
+        switch destination {
+        case .stream:
             StreamMatrixGlyph(active: active)
-                .frame(width: Self.glyphPointSize, height: Self.glyphPointSize)
-        } else if let symbol = destination.symbol {
-            Image(systemName: symbol)
-                .font(.system(size: Self.glyphPointSize, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.92))
+                .frame(width: Self.glyphCanvasWidth, height: Self.glyphCanvasHeight)
+        case .lightTable:
+            LightTableStackGlyph(active: active)
+                .frame(width: Self.glyphCanvasWidth, height: Self.glyphCanvasHeight)
+        case .camera:
+            CameraFocusGlyph(active: active)
+                .frame(width: Self.glyphCanvasWidth, height: Self.glyphCanvasHeight)
         }
     }
 
@@ -843,7 +1052,7 @@ struct PeanutHandle: View {
 // handle is off-screen (`visible` false) the caller flips `active` false and the whole `TimelineView` tears
 // down, so the animated nav glyph never animates off-screen and never tanks the battery. When inactive a
 // single STATIC frame is drawn (one draw, then nothing) so the layer still occupies its space at zero
-// per-frame cost. The glyph fills whatever square frame it is given.
+// per-frame cost. The glyph fills whatever frame it is given; the ring handle gives it a tall rectangle.
 private struct StreamMatrixGlyph: View {
     /// Whether the waterfall animates. Tie to the handle's `visible` flag at the call site so the
     /// `TimelineView(.animation)` clock only runs while the handle is on-screen. Matches `MatrixBackdrop`'s
@@ -853,15 +1062,14 @@ private struct StreamMatrixGlyph: View {
     /// Number of vertical columns. Thinned to 3 at nav size so the falling-glyph shape stays legible in the
     /// small lobe box (the full `MatrixBackdrop` uses ~14 across a whole screen).
     private let columnCount = 3
-    /// Glyph-strokes stacked per column (head + tail). 4 reads as a short comet at this size.
-    private let cellsPerColumn = 4
+    /// Dot cells per column, mirroring the canvas mock's dense rain columns.
+    private let cellsPerColumn = 12
 
-    // Per-column fall params — deterministic, in the same spirit as `MatrixField`'s seeded columns but tiny
-    // and inline (3 columns don't justify the full splitmix field). Periods 2.4–3.8s are SNAPPIER than the
-    // backdrop's 4–10s because this is an 18pt nav mark — a fall has to be visible without staring — but
-    // still calm enough not to distract. Phases stagger so the three columns don't fall in lockstep.
-    private static let periods: [Double] = [3.1, 2.4, 3.8]
-    private static let phases:  [Double] = [0.0, 0.33, 0.18]
+    // The mock's rhythm: three columns starting above the 22x38 canvas, falling 58px every 2.6s with staggered
+    // negative delays. Expressed as ratios so the glyph still scales if the shared canvas size changes later.
+    private static let period: Double = 2.6
+    private static let delayOffsets: [Double] = [0.2, 0.65, 1.0]
+    private static let columnLeftFractions: [CGFloat] = [1 / 22, 8 / 22, 15 / 22]
 
     var body: some View {
         Group {
@@ -882,41 +1090,354 @@ private struct StreamMatrixGlyph: View {
     private func canvas(now: Double) -> some View {
         Canvas { context, size in
             guard size.width > 0, size.height > 0 else { return }
-            let columnPitch = size.width / CGFloat(columnCount)
-            let cellPitch = size.height / CGFloat(cellsPerColumn)
-            // A short vertical dash per cell — a glyph-STROKE, not a character, so it stays crisp when tiny.
-            let dashWidth = max(1, size.width * 0.12)
-            let dashHeight = cellPitch * 0.62
-            // The head travels one full height + a cell's worth of lead so cells enter/exit cleanly and the
-            // wrap (modulo) recycles a cell leaving the bottom back to the top — a continuous downward stream.
-            let travel = size.height + cellPitch
+            let dot = max(1.5, size.width * (3 / 22))
+            let gap = size.height * (3 / 38)
+            let step = dot + gap
+            let startY = -size.height * (42 / 38)
+            let travel = size.height * (58 / 38)
+
             for c in 0..<columnCount {
-                let period = Self.periods[c % Self.periods.count]
-                let phase = Self.phases[c % Self.phases.count]
-                // Same fall law as MatrixColumn.headProgress: fractional part of (t/period + phase) in [0, 1).
-                let cycles = now / period + phase
-                let headProgress = cycles - cycles.rounded(.down)
-                let headY = CGFloat(headProgress) * travel
-                let cx = columnPitch * (CGFloat(c) + 0.5)
+                let offset = Self.delayOffsets[c % Self.delayOffsets.count]
+                let cycles = (now + offset) / Self.period
+                let progress = CGFloat(cycles - cycles.rounded(.down))
+                let columnY = startY + progress * travel
+                let x = size.width * Self.columnLeftFractions[c % Self.columnLeftFractions.count]
+
                 for cell in 0..<cellsPerColumn {
-                    // Each trailing cell sits one cellPitch BEHIND the head; the whole column wraps modulo
-                    // travel so a cell leaving the bottom re-enters the top — the comet recycles continuously.
-                    let raw = headY - CGFloat(cell) * cellPitch
-                    let y = (raw.truncatingRemainder(dividingBy: travel) + travel)
-                        .truncatingRemainder(dividingBy: travel) - cellPitch / 2
-                    // Head (cell 0) is brightest; each trailing cell fades linearly toward the tail — the same
-                    // comet fade as MatrixBackdrop, just on strokes instead of characters.
-                    let fade = 1.0 - Double(cell) / Double(cellsPerColumn)
-                    let ink = cell == 0 ? StreamingTheme.Palette.lit : StreamingTheme.Palette.inkFaint
-                    // Skip cells just outside the visible band so edges stay clean during the wrap.
-                    if y < -dashHeight || y > size.height + dashHeight { continue }
-                    let rect = CGRect(x: cx - dashWidth / 2, y: y - dashHeight / 2,
-                                      width: dashWidth, height: dashHeight)
-                    context.fill(Path(roundedRect: rect, cornerRadius: dashWidth / 2),
-                                 with: .color(ink.opacity(0.35 + 0.6 * fade)))
+                    let y = columnY + CGFloat(cell) * step
+                    if y < -dot || y > size.height + dot { continue }
+
+                    // Matches the mock's repeating opacity cadence while keeping the app monochrome.
+                    let ordinal = cell + 1
+                    let opacity: Double = ordinal.isMultiple(of: 3) ? 0.55 : (ordinal.isMultiple(of: 2) ? 0.9 : 0.25)
+                    let ink = opacity > 0.8 ? StreamingTheme.Palette.lit : StreamingTheme.Palette.inkFaint
+                    let rect = CGRect(x: x, y: y, width: dot, height: dot)
+                    context.fill(Path(ellipseIn: rect), with: .color(ink.opacity(opacity)))
                 }
             }
         }
+    }
+}
+
+// MARK: - LightTableStackGlyph - the Light Table destination's animated mini-carousel glyph
+//
+// A small monochrome vertical photo carousel that uses the same tall rectangular nav canvas as the Stream and
+// Camera glyphs. It matches the approved canvas: three tiny photo cards pass through the rectangle, fading in from
+// below, centring briefly, and fading out above. This is intentionally NOT a breathing stack shuffle.
+private struct LightTableStackGlyph: View {
+    var active: Bool = true
+
+    var body: some View {
+        Group {
+            if active {
+                TimelineView(.animation) { timeline in
+                    frame(now: timeline.date.timeIntervalSinceReferenceDate)
+                }
+            } else {
+                frame(now: 0)
+            }
+        }
+        .drawingGroup()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func frame(now: Double) -> some View {
+        Canvas { context, size in
+            guard size.width > 0, size.height > 0 else { return }
+
+            let plate = CGSize(width: size.width * (18 / 22), height: size.height * (20 / 38))
+            let left = size.width * (2 / 22)
+            let radius = max(2, size.width * (4 / 22))
+            let stroke = max(0.85, size.width * (1.5 / 22))
+
+            for phaseOffset in [0.0, 1.4, 2.8] {
+                let phase = positiveRemainder(now - phaseOffset, modulo: 4.2) / 4.2
+                let pose = carouselPose(phase: phase, size: size)
+                let rect = CGRect(x: left + (plate.width * (1 - pose.scale) / 2),
+                                  y: pose.y + (plate.height * (1 - pose.scale) / 2),
+                                  width: plate.width * pose.scale,
+                                  height: plate.height * pose.scale)
+                drawPlate(in: &context, rect: rect, radius: radius * pose.scale,
+                          stroke: stroke, opacity: pose.opacity)
+            }
+        }
+    }
+
+    private func positiveRemainder(_ value: Double, modulo: Double) -> Double {
+        let remainder = value.truncatingRemainder(dividingBy: modulo)
+        return remainder >= 0 ? remainder : remainder + modulo
+    }
+
+    private func carouselPose(phase: Double, size: CGSize) -> (y: CGFloat, scale: CGFloat, opacity: Double) {
+        let frames: [(phase: Double, y: CGFloat, scale: CGFloat, opacity: Double)] = [
+            (0.00, size.height * (38 / 38), 0.82, 0.0),
+            (0.12, size.height * (23 / 38), 0.90, 0.35),
+            (0.34, size.height * (10 / 38), 1.00, 0.95),
+            (0.56, -size.height * (3 / 38), 0.90, 0.35),
+            (0.68, -size.height * (18 / 38), 0.82, 0.0),
+            (1.00, -size.height * (18 / 38), 0.82, 0.0)
+        ]
+
+        for index in 0..<(frames.count - 1) where phase >= frames[index].phase && phase <= frames[index + 1].phase {
+            let start = frames[index]
+            let end = frames[index + 1]
+            let raw = (phase - start.phase) / (end.phase - start.phase)
+            let eased = 0.5 - 0.5 * cos(raw * Double.pi)
+            return (lerp(start.y, end.y, eased),
+                    lerp(start.scale, end.scale, eased),
+                    lerp(start.opacity, end.opacity, eased))
+        }
+
+        return (frames[0].y, frames[0].scale, frames[0].opacity)
+    }
+
+    private func lerp(_ start: CGFloat, _ end: CGFloat, _ phase: Double) -> CGFloat {
+        start + (end - start) * CGFloat(phase)
+    }
+
+    private func lerp(_ start: Double, _ end: Double, _ phase: Double) -> Double {
+        start + (end - start) * phase
+    }
+
+    private func drawPlate(in context: inout GraphicsContext,
+                           rect: CGRect,
+                           radius: CGFloat,
+                           stroke: CGFloat,
+                           opacity: Double) {
+        let path = Path(roundedRect: rect, cornerRadius: radius)
+        context.fill(path, with: .color(Color.black.opacity(0.18)))
+        context.stroke(path, with: .color(Color.white.opacity(opacity)), lineWidth: stroke)
+
+        let topLine = CGRect(x: rect.minX + rect.width * 0.17,
+                             y: rect.minY + rect.height * 0.20,
+                             width: rect.width * 0.66,
+                             height: max(1, rect.height * 0.18))
+        context.fill(Path(roundedRect: topLine, cornerRadius: topLine.height / 2),
+                     with: .color(Color.white.opacity(opacity * 0.35)))
+
+        let bottomLine = CGRect(x: rect.minX + rect.width * 0.17,
+                                y: rect.maxY - rect.height * 0.28,
+                                width: rect.width * 0.56,
+                                height: max(0.75, rect.height * 0.075))
+        context.fill(Path(roundedRect: bottomLine, cornerRadius: bottomLine.height / 2),
+                     with: .color(Color.white.opacity(opacity * 0.55)))
+    }
+}
+
+// MARK: - CameraFocusGlyph - the Camera destination's animated iris-shutter glyph
+//
+// Native SwiftUI translation of origin/main's canonical `iris-shutter-22x38.svg`: six physical blades in a
+// 22x38 crop and the seam-patch repaint that restores the cyclic blade overlap near open. In the bean-handle
+// nav glyph, the dark blade/backplate areas are deliberately translucent so the frosted handle material reads
+// through; only the iris edge detail stays crisp. The host still supplies the same shared taller glyph canvas.
+private struct CameraFocusGlyph: View {
+    var active: Bool = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// Horizontal nudge for the iris mechanism centre within the 22 x 38 slot (fraction of
+    /// width). At the rest/open swing pose the aperture opening sits ~1.8 pt right of optical
+    /// centre; shifting left balances left/right margins within the glyph canvas on glass.
+    private static let mechanismCenterOffsetX: CGFloat = -1.8 / 22
+
+    var body: some View {
+        Group {
+            if active && !reduceMotion {
+                TimelineView(.animation) { timeline in
+                    canvas(now: timeline.date.timeIntervalSinceReferenceDate)
+                }
+            } else {
+                canvas(now: 0)
+            }
+        }
+        .drawingGroup()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func canvas(now: Double) -> some View {
+        Canvas { context, size in
+            guard size.width > 0, size.height > 0 else { return }
+
+            let center = CGPoint(x: size.width / 2 + size.width * Self.mechanismCenterOffsetX,
+                                 y: size.height / 2)
+            let scale = 2.6 * size.width / 22
+            let swing = swingAngle(at: now)
+            let seamOpacity = seamPatchOpacity(at: now)
+            let slotRadius = max(2, size.width * (3 / 22))
+            let slot = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: slotRadius)
+
+            context.clip(to: slot)
+
+            let mechanismTransform = CGAffineTransform.identity
+                .translatedBy(x: center.x, y: center.y)
+                .rotated(by: .pi / 6)
+                .scaledBy(x: scale, y: scale)
+
+            for bladeIndex in 0..<6 {
+                drawBlade(in: &context, mechanismTransform: mechanismTransform, bladeIndex: bladeIndex,
+                          swingDegrees: swing, opacity: 1)
+            }
+
+            context.drawLayer { layer in
+                layer.concatenate(mechanismTransform)
+                layer.clip(to: seamPatchPath())
+                drawBlade(in: &layer, mechanismTransform: .identity, bladeIndex: 0,
+                          swingDegrees: swing, opacity: seamOpacity)
+            }
+
+            context.stroke(Path(roundedRect: CGRect(x: 0.25, y: 0.25, width: size.width - 0.5, height: size.height - 0.5),
+                                cornerRadius: max(1, slotRadius - 0.25)),
+                           with: .color(Color(red: 154 / 255, green: 154 / 255, blue: 164 / 255).opacity(0.6)),
+                           lineWidth: max(0.35, size.width * (0.5 / 22)))
+        }
+    }
+
+    private func drawBlade(in context: inout GraphicsContext,
+                           mechanismTransform: CGAffineTransform,
+                           bladeIndex: Int,
+                           swingDegrees: Double,
+                           opacity: Double) {
+        let bladeTransform = mechanismTransform
+            .rotated(by: Double(bladeIndex) * .pi / 3)
+            .translatedBy(x: 9.6, y: 0)
+            .rotated(by: swingDegrees * .pi / 180)
+            .translatedBy(x: -9.6, y: 0)
+        let scale = hypot(bladeTransform.a, bladeTransform.c)
+        let origin = CGPoint.zero.applying(bladeTransform)
+
+        context.fill(bladePath().applying(bladeTransform),
+                     with: .radialGradient(Gradient(stops: [
+                        .init(color: Color.white.opacity(0.03 * opacity), location: 0),
+                        .init(color: Color.white.opacity(0.08 * opacity), location: 0.55),
+                        .init(color: Color(red: 154 / 255, green: 154 / 255, blue: 164 / 255).opacity(0.14 * opacity), location: 1)
+                     ]), center: origin, startRadius: 0, endRadius: 12 * scale))
+
+        let bevel = Color(red: 154 / 255, green: 154 / 255, blue: 164 / 255)
+        let strokeWidth = max(0.25, 0.16 * scale)
+        context.stroke(leadingEdgePath().applying(bladeTransform),
+                       with: .linearGradient(Gradient(stops: [
+                        .init(color: bevel.opacity(0), location: 0),
+                        .init(color: bevel.opacity(0.3 * opacity), location: 0.5),
+                        .init(color: bevel.opacity(0.85 * opacity), location: 0.8),
+                        .init(color: bevel.opacity(0.95 * opacity), location: 1)
+                       ]),
+                       startPoint: CGPoint(x: -2.4, y: -2.42).applying(bladeTransform),
+                       endPoint: CGPoint(x: 2.74, y: 10.24).applying(bladeTransform)),
+                       style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
+
+        context.stroke(cuttingEdgePath().applying(bladeTransform),
+                       with: .linearGradient(Gradient(stops: [
+                        .init(color: bevel.opacity(1 * opacity), location: 0),
+                        .init(color: bevel.opacity(1 * opacity), location: 0.42),
+                        .init(color: bevel.opacity(0.25 * opacity), location: 0.7),
+                        .init(color: bevel.opacity(0), location: 1)
+                       ]),
+                       startPoint: CGPoint(x: 8.38, y: -2.89).applying(bladeTransform),
+                       endPoint: CGPoint(x: -2.4, y: -2.42).applying(bladeTransform)),
+                       style: StrokeStyle(lineWidth: strokeWidth, lineCap: .round))
+    }
+
+    private func bladePath() -> Path {
+        var path = cuttingEdgePath()
+        path.addQuadCurve(to: CGPoint(x: 2.74, y: 10.24), control: CGPoint(x: -1.87, y: 4.74))
+        path.addArc(center: .zero, radius: 10.6, startAngle: .degrees(75), endAngle: .degrees(-18),
+                    clockwise: true)
+        path.addQuadCurve(to: CGPoint(x: 8.38, y: -2.89), control: CGPoint(x: 9.4, y: -3.6))
+        path.closeSubpath()
+        return path
+    }
+
+    private func cuttingEdgePath() -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: 8.38, y: -2.89))
+        path.addArc(center: CGPoint(x: 2.812, y: -6.788), radius: 6.8,
+                    startAngle: .degrees(35), endAngle: .degrees(140), clockwise: false)
+        return path
+    }
+
+    private func leadingEdgePath() -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: -2.4, y: -2.42))
+        path.addQuadCurve(to: CGPoint(x: 2.74, y: 10.24), control: CGPoint(x: -1.87, y: 4.74))
+        return path
+    }
+
+    private func seamPatchPath() -> Path {
+        var path = Path()
+        path.move(to: .zero)
+        path.addLine(to: CGPoint(x: 12.98, y: -5.25))
+        path.addArc(center: .zero, radius: 14,
+                    startAngle: .degrees(atan2(-5.25, 12.98) * 180 / .pi),
+                    endAngle: .degrees(atan2(9, 10.72) * 180 / .pi),
+                    clockwise: false)
+        path.closeSubpath()
+        return path
+    }
+
+    private func swingAngle(at now: Double) -> Double {
+        let t = positiveRemainder(now, modulo: 3) / 3
+        switch t {
+        case 0..<0.12:
+            return -25.5
+        case 0.12..<0.38:
+            return interpolate(from: -25.5, to: -5.5, phase: (t - 0.12) / 0.26,
+                               c1x: 0.55, c1y: 0, c2x: 0.45, c2y: 1)
+        case 0.38..<0.55:
+            return -5.5
+        case 0.55..<0.85:
+            return interpolate(from: -5.5, to: -25.5, phase: (t - 0.55) / 0.30,
+                               c1x: 0.3, c1y: 0, c2x: 0.25, c2y: 1)
+        default:
+            return -25.5
+        }
+    }
+
+    private func seamPatchOpacity(at now: Double) -> Double {
+        let t = positiveRemainder(now, modulo: 3) / 3
+        switch t {
+        case 0..<0.12:
+            return 1
+        case 0.12..<0.30:
+            return 1 - ((t - 0.12) / 0.18)
+        case 0.30..<0.62:
+            return 0
+        case 0.62..<0.85:
+            return (t - 0.62) / 0.23
+        default:
+            return 1
+        }
+    }
+
+    private func positiveRemainder(_ value: Double, modulo: Double) -> Double {
+        let remainder = value.truncatingRemainder(dividingBy: modulo)
+        return remainder >= 0 ? remainder : remainder + modulo
+    }
+
+    private func interpolate(from start: Double, to end: Double, phase: Double,
+                             c1x: Double, c1y: Double, c2x: Double, c2y: Double) -> Double {
+        start + (end - start) * cubicBezierY(forX: phase, c1x: c1x, c1y: c1y, c2x: c2x, c2y: c2y)
+    }
+
+    private func cubicBezierY(forX x: Double, c1x: Double, c1y: Double, c2x: Double, c2y: Double) -> Double {
+        var lower = 0.0
+        var upper = 1.0
+        var t = x
+        for _ in 0..<8 {
+            let estimate = cubicBezier(t, 0, c1x, c2x, 1)
+            if estimate < x {
+                lower = t
+            } else {
+                upper = t
+            }
+            t = (lower + upper) / 2
+        }
+        return cubicBezier(t, 0, c1y, c2y, 1)
+    }
+
+    private func cubicBezier(_ t: Double, _ p0: Double, _ p1: Double, _ p2: Double, _ p3: Double) -> Double {
+        let u = 1 - t
+        return u * u * u * p0 + 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t * p3
     }
 }
 
@@ -1023,15 +1544,15 @@ struct StreamGlyphRig: View {
                     .font(.system(size: 15, weight: .semibold, design: .default))
                     .foregroundStyle(Color.white.opacity(0.7))
 
-                // The glyph at its true nav size (18pt), on the dark ground it reads against in the handle.
+                // The glyph at its true nav size, on the dark ground it reads against in the handle.
                 StreamMatrixGlyph(active: active)
-                    .frame(width: PeanutHandle.glyphPointSize, height: PeanutHandle.glyphPointSize)
+                    .frame(width: PeanutHandle.glyphPointSize, height: PeanutHandle.streamGlyphHeight)
                     .background(Color.black.opacity(0.5))
                     .border(Color.white.opacity(0.15), width: 0.5)
 
                 // A 3× scaled-up copy so the streaming strokes are easy to see in a screenshot.
                 StreamMatrixGlyph(active: active)
-                    .frame(width: 72, height: 72)
+                    .frame(width: 72, height: 144)
                     .background(Color.black.opacity(0.5))
                     .border(Color.white.opacity(0.15), width: 0.5)
 
@@ -1056,6 +1577,4 @@ struct StreamGlyphRig: View {
         }
     }
 }
-#endif
-
 #endif

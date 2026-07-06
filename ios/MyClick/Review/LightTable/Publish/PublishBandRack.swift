@@ -59,7 +59,7 @@ struct PublishBandRack: View {
                 Text("STREAMS").font(StreamingTheme.Fonts.label()).tracking(1)
                     .foregroundStyle(StreamingTheme.Palette.ink)
                 Spacer()
-                Text("Live · pin to hold · flick photo down to publish")
+                Text("Live Clicks rise · flick photo down to publish")
                     .font(StreamingTheme.Fonts.caption(10))
                     .foregroundStyle(StreamingTheme.Palette.inkDim)
                     .lineLimit(1).minimumScaleFactor(0.8)
@@ -313,12 +313,11 @@ private struct StreamLaneRow: View {
     }
 }
 
-// MARK: - StreamSelection — the compact, row-major-wrapping pin + arm chip grid (ADR-0028 §2.3)
+// MARK: - StreamSelection — the compact, row-major-wrapping Live chip grid (ADR-0028 §2.3)
 //
-// One chip per the current photo's valid destination streams, in `validBands` order: pinned streams hold their
-// slots (stable), unpinned streams reorder by faces-in-this-photo. Each chip pairs a PIN affordance
-// (position/visibility — a tap pins/un-pins; Apple Photos shows pinned with no toggle) with the ARM switch (the
-// separate publish toggle). The coverage count carries the red/green functional signal.
+// One chip per the current photo's valid destination streams, in `validBands` order: Live destinations sit first,
+// non-live Click streams reorder by faces-in-this-photo, and non-live My Photos stays available after the Click
+// rows. Each chip has a leading Live switch; the separate manual Pin affordance is gone.
 //
 // LAYOUT (LT-2b): chips wrap ROW-MAJOR — left-to-right across the row, then onto a new row when the next chip
 // won't fit. The grid lives inside a VERTICAL ScrollView, so a large number of destinations adds rows that scroll
@@ -347,14 +346,10 @@ private struct StreamSelection: View {
                         coverage: coverageCount(band),
                         chipColour: chipColour(band),
                         chipHeight: PublishMetrics.chipHeight,
-                        pinUnchangeable: model.isPinUnchangeable(band.id),
                         armDisabled: false,
                         pulseTick: model.rejectionPulse,
                         onArmToggle: {
                             withAnimation(.easeInOut(duration: 0.12)) { model.toggleArm(band.id, for: frame) }
-                        },
-                        onPinToggle: {
-                            withAnimation(.easeInOut(duration: 0.18)) { model.togglePin(band.id, for: frame) }
                         }
                     )
                 }
@@ -386,12 +381,11 @@ private struct StreamSelection: View {
     }
 }
 
-// MARK: - StreamChip — one selection chip: a name + coverage, a PIN affordance, and a Live chip
+// MARK: - StreamChip — one selection chip: Live, name, and coverage
 //
-// Compact, fixed-height. The PIN affordance (a small pin glyph, leading) toggles position/visibility; Apple
-// Photos shows it filled + inert (unpinnable). The Live chip (trailing) is the publish toggle — compact
-// "Live" badge in both states (filled when on, muted outline when off). An armed chip gets a faint white
-// wash; a pinned chip carries a brighter pin glyph.
+// Compact, fixed-height. The leading Live chip is the publish toggle and the only promotion signal: when on, the
+// model places the stream in the top Live group; when off, it falls back into the coverage-sorted non-live rows.
+// An armed chip gets a faint white wash.
 private struct StreamChip: View {
     let band: LightTablePublishBand
     let coverage: Int
@@ -399,36 +393,24 @@ private struct StreamChip: View {
     /// Fixed chip height — row-major wrap uses the standard `PublishMetrics.chipHeight`; extra rows scroll
     /// vertically inside the polls half rather than each chip stretching to fill it.
     var chipHeight: CGFloat = PublishMetrics.chipHeight
-    /// True for Apple Photos — the pin glyph shows filled and does not toggle (pinned + unpinnable).
-    let pinUnchangeable: Bool
     /// True when streaming is off for this Click — the chip stays visible but the arm toggle is inert.
     let armDisabled: Bool
     let pulseTick: Int
     let onArmToggle: () -> Void
-    let onPinToggle: () -> Void
 
     @State private var pulse: CGFloat = 1
 
     private var laneName: String { band.isMyPhotos ? "Apple Photos" : band.name }
 
     /// The name is ALWAYS monochrome (the red/green signal lives on the coverage count). Armed → primary, idle
-    /// → secondary.
-    private var labelColour: Color { band.armed ? Color.primary : Color.secondary }
+    /// → the theme's dimmest ink (K22: was `.secondary`, which read too close to white next to the live state;
+    /// `inkFaint` widens the idle/live contrast so an inert stream button reads clearly dimmer at a glance).
+    private var labelColour: Color { band.armed ? Color.primary : StreamingTheme.Palette.inkFaint }
 
     var body: some View {
         HStack(spacing: 8) {
-            // PIN affordance (leading) — position/visibility. Apple Photos shows it filled + inert.
-            Button(action: { if !pinUnchangeable { onPinToggle() } }) {
-                Image(systemName: band.pinned ? "pin.fill" : "pin")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(band.pinned ? Color.primary : Color.secondary)
-                    .rotationEffect(.degrees(band.pinned ? 0 : 32))   // an un-pinned pin tilts; pinned sits upright
-                    .frame(width: 22, height: 22)
-            }
-            .buttonStyle(.plain)
-            .disabled(pinUnchangeable)
-            .accessibilityLabel(pinUnchangeable ? "Pinned" : (band.pinned ? "Unpin" : "Pin"))
-            .accessibilityIdentifier("lt-stream-pin-\(laneName)")
+            LiveChip(isLive: band.armed, disabled: armDisabled, onToggle: onArmToggle)
+                .accessibilityIdentifier("lt-publish-live-\(laneName)")
 
             HStack(spacing: 5) {
                 Text(laneName)
@@ -440,9 +422,6 @@ private struct StreamChip: View {
                     CoverageChip(count: coverage, colour: chipColour)
                 }
             }
-
-            LiveChip(isLive: band.armed, disabled: armDisabled, onToggle: onArmToggle)
-                .accessibilityIdentifier("lt-publish-live-\(laneName)")
         }
         .padding(.horizontal, 11)
         .frame(height: chipHeight)
@@ -454,13 +433,12 @@ private struct StreamChip: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: PublishMetrics.chipCorner, style: .continuous)
-                .stroke(band.pinned ? StreamingTheme.Palette.hairline : StreamingTheme.Palette.hairline2,
+                .stroke(band.armed ? StreamingTheme.Palette.hairline : StreamingTheme.Palette.hairline2,
                         lineWidth: 1)
         )
         .scaleEffect(pulse)
         .contentShape(Rectangle())
         // A whole-chip tap arms/disarms (the switch is the explicit affordance; the chip body is a convenience).
-        // The pin button consumes its own taps (a plain Button), so this never fires for a pin tap.
         .onTapGesture { if !armDisabled { onArmToggle() } }
         // The nothing-armed rejection pulses the chips once. Device-only feel — first pass.
         .onChange(of: pulseTick) { _, _ in
@@ -490,17 +468,24 @@ private struct LiveChip: View {
     var body: some View {
         Text("Live")
             .font(Self.labelFont)
-            .foregroundStyle(isLive ? Color.black.opacity(0.88) : StreamingTheme.Palette.inkDim)
+            // K15 — maximise the live/idle DELTA within the streaming theme's WHITE accent (no new colour):
+            //  · LIVE  → a SOLID white capsule with SOLID BLACK ink (the accent asserted at full strength).
+            //  · idle  → NO fill, dim ink, a faint outline (a quiet, clearly-off ghost).
+            // The old idle used a near-invisible white wash that read almost the same as the pale lit fill, so
+            // the two states washed together; the solid-vs-outline split now reads at a glance in both states.
+            // K22: idle text stepped down again from `inkDim` to `inkFaint` — Carl wanted a bigger contrast gap
+            // between the idle "Live" label and the solid-white lit state.
+            .foregroundStyle(isLive ? Color.black : StreamingTheme.Palette.inkFaint)
             .padding(.horizontal, Self.padH)
             .padding(.vertical, Self.padV)
             .background {
                 Capsule()
-                    .fill(isLive ? StreamingTheme.Palette.lit : Color.white.opacity(0.04))
+                    .fill(isLive ? Color.white : Color.clear)
             }
             .overlay {
                 if !isLive {
                     Capsule()
-                        .stroke(Color.white.opacity(0.22), lineWidth: 1)
+                        .stroke(Color.white.opacity(0.30), lineWidth: 1)
                 }
             }
             .contentShape(Capsule())

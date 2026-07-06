@@ -1,6 +1,11 @@
 import Foundation
 import CryptoKit
 
+/// Fail-loud when an explicit user Love/Hide action targets a blob with no cached sidecar yet.
+enum StreamDisplayCacheStoreError: Error {
+    case sidecarNotCached(BlobID)
+}
+
 // MARK: - StreamDisplayCacheStore — the encrypted on-disk DISPLAY cache for the Stream feed
 //
 // A near-clone of `EncryptedPocketStore` (the proven §8 / ADR-0006 / ADR-0008 capture-pocket posture),
@@ -177,6 +182,16 @@ final class StreamDisplayCacheStore {
         return zeroed
     }
 
+    /// Zero ONE cached record's persisted ViewTime in place. Used when the user clears a filled heart: the
+    /// photo returns to auto-love eligibility from an empty gauge, without writing an explicit un-heart.
+    /// ON-DEVICE ONLY: same sidecar re-seal posture as `addViewTime`; no server write, ever.
+    func resetViewTime(_ blobID: BlobID) throws {
+        guard var record = try journal.loadOne(blobID) else { return }
+        guard record.viewTime != 0 else { return }
+        record.viewTime = 0
+        try journal.upsert(record)
+    }
+
     /// ADD `delta` seconds of ViewTime onto `blobID`'s persisted total — the periodic flush from the
     /// in-memory ViewTime accumulator (ADR-0022 §2.6). Idempotent-by-accumulation: each flush ADDS the
     /// seconds accrued since the last flush, never overwrites. A `delta <= 0` is a no-op. A blob with no
@@ -220,10 +235,41 @@ final class StreamDisplayCacheStore {
     /// `addViewTime` re-seal posture. A blob with no cached sidecar yet is SKIPPED (the heart rides the
     /// display-cache record's lifecycle, like ViewTime, and is crypto-shredded WITH it). ON-DEVICE ONLY: never a
     /// server write, never synced, never a receipt. Fail-loud on a true I/O/crypto error.
-    func setFavourite(_ blobID: BlobID, _ favourite: Bool?) throws {
-        guard var record = try journal.loadOne(blobID) else { return }
+    func setFavourite(_ blobID: BlobID, _ favourite: Bool?, requireCached: Bool = false) throws {
+        guard var record = try journal.loadOne(blobID) else {
+            if requireCached { throw StreamDisplayCacheStoreError.sidecarNotCached(blobID) }
+            return
+        }
         guard record.favourite != favourite else { return }
         record.favourite = favourite
+        try journal.upsert(record)
+    }
+
+    // MARK: Hidden from stream (Row E — on-device-only display filter, mirrors the heart)
+
+    /// Whether `blobID` is hidden from the user's stream timeline. False on a cache miss / absent field.
+    func hiddenFromStream(_ blobID: BlobID) -> Bool {
+        (try? journal.loadOne(blobID))?.hiddenFromStream ?? false
+    }
+
+    /// Every cached entry's id where `hiddenFromStream == true` — the hide filter's source of truth.
+    func hiddenPhotoIDs() -> Set<BlobID> {
+        var out = Set<BlobID>()
+        for record in (try? loadRecords()) ?? [] where record.hiddenFromStream {
+            out.insert(record.blobID)
+        }
+        return out
+    }
+
+    /// SET whether `blobID` is hidden from the stream timeline. Re-seals the sidecar in place (no shred). A blob
+    /// with no cached sidecar yet is SKIPPED. ON-DEVICE ONLY.
+    func setHiddenFromStream(_ blobID: BlobID, _ hidden: Bool, requireCached: Bool = false) throws {
+        guard var record = try journal.loadOne(blobID) else {
+            if requireCached { throw StreamDisplayCacheStoreError.sidecarNotCached(blobID) }
+            return
+        }
+        guard record.hiddenFromStream != hidden else { return }
+        record.hiddenFromStream = hidden
         try journal.upsert(record)
     }
 
@@ -290,6 +336,27 @@ final class StreamDisplayCacheStore {
         try journal.upsert(record)     // commit marker, written LAST
         // Size cap (must-fix 3) — opportunistic LRU eviction after the write so a hot store stays bounded.
         try enforceSizeCap()
+    }
+
+    /// Open the production display cache at `<ApplicationSupport>/displaycache` (same path/key as StreamHolder).
+    /// Returns nil fail-soft when Application Support or the Keychain store key is unavailable.
+    static func openDefault() -> StreamDisplayCacheStore? {
+        do {
+            let base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                   appropriateFor: nil, create: true)
+            let dir = base.appendingPathComponent("displaycache", isDirectory: true)
+            let keyProvider: StoreKeyProviding = {
+                #if targetEnvironment(simulator)
+                if SimulatorDevStoreKeys.isActive {
+                    return InMemoryStoreKeyProvider(key: SimulatorDevStoreKeys.displayCache)
+                }
+                #endif
+                return KeychainStoreKeyProvider(service: "com.myclick.displaycache", account: "device-store-key")
+            }()
+            return try StreamDisplayCacheStore(directory: dir, keyProvider: keyProvider)
+        } catch {
+            return nil
+        }
     }
 
     // MARK: Crypto-shred (KEY-FIRST — must-fix 2)
@@ -493,6 +560,11 @@ struct DisplayCacheRecord: Codable, Equatable {
     /// written into a developed photo's EXIF/XMP, shares this record's lifecycle and is crypto-shredded WITH
     /// the record. Default `nil` so an older sidecar written before this field decodes as "no explicit choice".
     var favourite: Bool? = nil
+    /// HIDDEN FROM STREAM (Row E) — when true the photo is omitted from the user's timeline unless "show hidden"
+    /// is on (then it renders dimmed). NOT deleted from the relay — a pure on-device display filter, same privacy
+    /// posture as `favourite` / `viewTime`: rides inside the encrypted sidecar, server-invisible, never synced,
+    /// never written to EXIF/XMP, crypto-shredded WITH the record. Default false ⇒ visible.
+    var hiddenFromStream: Bool = false
     /// DISPLAY ASPECT (true-aspect crop-relax) — the photo's `width / height`, computed from the decrypted
     /// display image's size on the FIRST decrypt (when the photo first streams into the cache) and persisted
     /// here so the masonry layout (<=2 columns) paints the photo's real shape on the FIRST frame — including
@@ -503,6 +575,51 @@ struct DisplayCacheRecord: Codable, Equatable {
     /// before this field decodes as "aspect not yet known" (the layout falls back to 1:1 until the next decrypt
     /// records it).
     var displayAspect: Double? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case blobID, wrappedContentKey, displayBlob, cachedAt, expiresAt, lastReadAt, version
+        case viewTime, favourite, hiddenFromStream, displayAspect
+    }
+
+    init(blobID: BlobID, wrappedContentKey: Data, displayBlob: String, cachedAt: Date,
+         expiresAt: Date, lastReadAt: Date, version: Int,
+         viewTime: Double = 0, favourite: Bool? = nil, hiddenFromStream: Bool = false,
+         displayAspect: Double? = nil) {
+        self.blobID = blobID
+        self.wrappedContentKey = wrappedContentKey
+        self.displayBlob = displayBlob
+        self.cachedAt = cachedAt
+        self.expiresAt = expiresAt
+        self.lastReadAt = lastReadAt
+        self.version = version
+        self.viewTime = viewTime
+        self.favourite = favourite
+        self.hiddenFromStream = hiddenFromStream
+        self.displayAspect = displayAspect
+    }
+
+    /// EXPLICIT decoder so the ADDITIVE on-device fields (`viewTime`, `favourite`, `hiddenFromStream`,
+    /// `displayAspect`) fall back to their defaults when a sidecar written by an OLDER app version omits
+    /// them — the documented backward-compat contract for each field above. The Swift 5 synthesized
+    /// decoder does NOT honour a stored-property default for a MISSING key here (it throws `keyNotFound`),
+    /// which would make every pre-existing on-disk sidecar undecodable — silently losing ViewTime / heart /
+    /// hidden / aspect and (in the throwing load paths) raising `journalCorrupt`. `decodeIfPresent ?? default`
+    /// restores forward-compatible decoding without changing the on-disk format (the encoder still writes
+    /// every field).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        blobID = try c.decode(BlobID.self, forKey: .blobID)
+        wrappedContentKey = try c.decode(Data.self, forKey: .wrappedContentKey)
+        displayBlob = try c.decode(String.self, forKey: .displayBlob)
+        cachedAt = try c.decode(Date.self, forKey: .cachedAt)
+        expiresAt = try c.decode(Date.self, forKey: .expiresAt)
+        lastReadAt = try c.decode(Date.self, forKey: .lastReadAt)
+        version = try c.decode(Int.self, forKey: .version)
+        viewTime = try c.decodeIfPresent(Double.self, forKey: .viewTime) ?? 0
+        favourite = try c.decodeIfPresent(Bool.self, forKey: .favourite)
+        hiddenFromStream = try c.decodeIfPresent(Bool.self, forKey: .hiddenFromStream) ?? false
+        displayAspect = try c.decodeIfPresent(Double.self, forKey: .displayAspect)
+    }
 }
 
 // MARK: - DisplayCacheJournal — one sealed sidecar per cached entry (modelled on PocketJournal / ADR-0008)

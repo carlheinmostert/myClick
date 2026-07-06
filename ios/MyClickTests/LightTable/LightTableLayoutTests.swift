@@ -203,6 +203,34 @@ final class LightTableLayoutTests: XCTestCase {
         XCTAssertEqual(RoomStaging.undoWindowRemaining(elapsed: 1, window: -4), 0, accuracy: 1e-9)
     }
 
+    // MARK: - Mode B attended import grid
+
+    func test_modeBImportGrid_mapsSealedFailuresActiveAndQueuedCells() {
+        let states = ModeBImportGrid.cellStates(total: 6, done: 3, failed: 1, sealedCount: 2)
+        XCTAssertEqual(states, [.ready, .ready, .failed, .active, .queued, .queued])
+    }
+
+    func test_modeBImportGrid_activeCellTracksCurrentWork_thenLastCellAtCompletion() {
+        XCTAssertEqual(ModeBImportGrid.activeCellIndex(total: 24, done: 0), 0)
+        XCTAssertEqual(ModeBImportGrid.activeCellIndex(total: 24, done: 7), 7)
+        XCTAssertEqual(ModeBImportGrid.activeCellIndex(total: 24, done: 24), 23)
+        XCTAssertNil(ModeBImportGrid.activeCellIndex(total: 0, done: 0))
+    }
+
+    func test_modeBImportGrid_edgeFractionsRunClockwiseAroundCell() {
+        let half = ModeBImportGrid.edgeFractions(progress: 0.5)
+        XCTAssertEqual(half.top, 1, accuracy: 1e-9)
+        XCTAssertEqual(half.right, 1, accuracy: 1e-9)
+        XCTAssertEqual(half.bottom, 0, accuracy: 1e-9)
+        XCTAssertEqual(half.left, 0, accuracy: 1e-9)
+
+        let full = ModeBImportGrid.edgeFractions(progress: 2)
+        XCTAssertEqual(full.top, 1, accuracy: 1e-9)
+        XCTAssertEqual(full.right, 1, accuracy: 1e-9)
+        XCTAssertEqual(full.bottom, 1, accuracy: 1e-9)
+        XCTAssertEqual(full.left, 1, accuracy: 1e-9)
+    }
+
     // MARK: - laser feed fraction (geographic cut progress)
 
     func test_feedFraction_zeroWhilePlateTopBelowBeam() {
@@ -1199,6 +1227,19 @@ final class LightTableLayoutTests: XCTestCase {
         XCTAssertEqual(PhotoTapRouter.route(imagePoint: nil, regions: [], hasSelection: false), .none)
     }
 
+    func test_tapRouter_hitSlop_selectsANearMissMask_K16() {
+        // K16 — a tap just OUTSIDE a small manual mask still SELECTS it when a hit slop is supplied (the fit/
+        // level-1 case where taps land coarsely), but with no slop the same near-miss falls through to add/deselect.
+        let manual = manualRegion(CGRect(x: 100, y: 100, width: 40, height: 40))   // rect maxX/maxY = 140
+        let nearMiss = CGPoint(x: 150, y: 120)                                     // 10pt right of the rect
+        // No slop: the near-miss is off the region -> add (nothing selected).
+        XCTAssertEqual(PhotoTapRouter.route(imagePoint: nearMiss, regions: [manual], hasSelection: false, hitSlop: 0),
+                       .addManual)
+        // With 20pt slop the grown rect (80…160) contains the point -> select the existing mask.
+        XCTAssertEqual(PhotoTapRouter.route(imagePoint: nearMiss, regions: [manual], hasSelection: false, hitSlop: 20),
+                       .selectManual(manual.id))
+    }
+
     func test_tapRouter_emptyPictureTap_addsOrDeselects() {
         // A tap on the picture but on NO region: with a selection present it deselects first (swallow the add);
         // with nothing selected it adds a new manual blur at the point.
@@ -2182,5 +2223,68 @@ final class LightTableLayoutTests: XCTestCase {
         // The face's x (1200 full-res px) scaled by the thumbnail scale would place it far past where the same
         // physical point sits under the correct full-res scale — the markers would drift.
         XCTAssertNotEqual(displayedAgainstThumb, displayedFull.minX, accuracy: 1.0)
+    }
+}
+
+// MARK: - K31 — the placement clearance routing (a near-miss must NEVER place a new mask)
+
+/// The K31 placement clearance (`PhotoTapRouter.route(..., placementClearance:)`) — pinned so the "a near-miss
+/// on an existing marker ACTS ON it, never drops a stray new mask" rule can never silently regress. (K16's tap
+/// QUALIFICATION now lives in UIKit's `UITapGestureRecognizer` — `LoupeTapCatcher` — not a pure Swift law, so
+/// there is no verdict enum to pin here; the recogniser's stationary-press-and-lift semantics are the guarantee.)
+final class LoupePlacementClearanceTests: XCTestCase {
+
+    private func region(_ id: UUID, _ rect: CGRect, manual: Bool = true) -> PhotoTapRouter.Region {
+        PhotoTapRouter.Region(id: id, rect: rect, isManual: manual)
+    }
+
+    func test_nearMiss_insideClearance_selectsInsteadOfPlacing() {
+        let id = UUID()
+        let mask = region(id, CGRect(x: 100, y: 100, width: 50, height: 50))
+        // 30px off the mask edge: outside the 10px select slop, inside the 60px clearance.
+        let tap = CGPoint(x: 180, y: 125)
+        let routed = PhotoTapRouter.route(imagePoint: tap, regions: [mask], hasSelection: false,
+                                          hitSlop: 10, placementClearance: 60)
+        XCTAssertEqual(routed, .selectManual(id))
+    }
+
+    func test_clearSpace_beyondClearance_stillPlaces() {
+        let mask = region(UUID(), CGRect(x: 100, y: 100, width: 50, height: 50))
+        let tap = CGPoint(x: 400, y: 400)   // far from everything
+        let routed = PhotoTapRouter.route(imagePoint: tap, regions: [mask], hasSelection: false,
+                                          hitSlop: 10, placementClearance: 60)
+        XCTAssertEqual(routed, .addManual)
+    }
+
+    func test_nearMissOnDetectedFace_actsOnIt_neverPlaces() {
+        let id = UUID()
+        let face = region(id, CGRect(x: 100, y: 100, width: 50, height: 50), manual: false)
+        let tap = CGPoint(x: 180, y: 125)
+        let routed = PhotoTapRouter.route(imagePoint: tap, regions: [face], hasSelection: false,
+                                          hitSlop: 10, placementClearance: 60)
+        XCTAssertEqual(routed, .toggleDetected(id))
+    }
+
+    func test_directHit_unchangedByClearance() {
+        let id = UUID()
+        let mask = region(id, CGRect(x: 100, y: 100, width: 50, height: 50))
+        let routed = PhotoTapRouter.route(imagePoint: CGPoint(x: 125, y: 125), regions: [mask],
+                                          hasSelection: false, hitSlop: 10, placementClearance: 60)
+        XCTAssertEqual(routed, .selectManual(id))
+    }
+
+    func test_offPicture_unchangedByClearance() {
+        let mask = region(UUID(), CGRect(x: 100, y: 100, width: 50, height: 50))
+        XCTAssertEqual(PhotoTapRouter.route(imagePoint: nil, regions: [mask], hasSelection: false,
+                                            hitSlop: 10, placementClearance: 60), .none)
+        XCTAssertEqual(PhotoTapRouter.route(imagePoint: nil, regions: [mask], hasSelection: true,
+                                            hitSlop: 10, placementClearance: 60), .deselect)
+    }
+
+    func test_rectDistance() {
+        let r = CGRect(x: 0, y: 0, width: 10, height: 10)
+        XCTAssertEqual(PhotoTapRouter.distance(from: CGPoint(x: 5, y: 5), to: r), 0)       // inside
+        XCTAssertEqual(PhotoTapRouter.distance(from: CGPoint(x: 20, y: 5), to: r), 10)     // right of
+        XCTAssertEqual(PhotoTapRouter.distance(from: CGPoint(x: 13, y: 14), to: r), 5)     // corner 3-4-5
     }
 }

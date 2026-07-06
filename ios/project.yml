@@ -9,6 +9,9 @@ options:
 packages:
   RecognitionKit:
     path: RecognitionKit
+  # NotificationCryptoKit — extension-safe crypto bridge for Stream live notifications (ADR-0030).
+  NotificationCryptoKit:
+    path: NotificationCryptoKit
   # Slice 2 (2d) — the iOS gateway to the backend RPC door. supabase-swift gives
   # the Supabase client (auth + PostgREST .rpc(...)) the Backend layer wraps.
   Supabase:
@@ -34,6 +37,8 @@ targets:
         excludes:
           - "BuildInfo.swift.template"
           - "BuildNumber.xcconfig"
+      - path: Shared
+        name: SharedLiveActivity
     # CFBundleVersion (CURRENT_PROJECT_VERSION) is read from the generated xcconfig so
     # it stays in lock-step with the on-screen build number. The pre-build script
     # phase below regenerates both before each build from the git commit count.
@@ -49,6 +54,25 @@ targets:
         basedOnDependencyAnalysis: false
         script: |
           "${SRCROOT}/scripts/generate-build-info.sh"
+      - name: Generate dev app icon with build number badge
+        # Debug (.dev) home-screen icon shows CFBundleVersion in the red banner
+        # (AppIcon-Dev + StreamLiveActivity BrandIcon-Dev). Skips Release.
+        basedOnDependencyAnalysis: false
+        script: |
+          "${SRCROOT}/scripts/generate-dev-icon-badge.sh"
+    postBuildScripts:
+      - name: Embed LA brand icons in app bundle
+        # Main app copies the 120px icon into the App Group on launch for the widget fallback.
+        basedOnDependencyAnalysis: false
+        script: |
+          RES="${SRCROOT}/StreamLiveActivityExtension/Resources"
+          APP="${BUILT_PRODUCTS_DIR}/${WRAPPER_NAME}"
+          for name in BrandIcon-Dev-120.png BrandIcon-120.png; do
+            src="${RES}/${name}"
+            if [ -f "${src}" ]; then
+              /bin/cp -f "${src}" "${APP}/"
+            fi
+          done
     # XcodeGen generates the Info.plist from the `properties` below (the source of
     # truth) into MyClick/Info.plist; that generated file is git-ignored and recreated
     # by `xcodegen generate`, exactly like the .xcodeproj.
@@ -104,10 +128,26 @@ targets:
         # logged, or saved with a photo.
         NSLocationTemporaryUsageDescriptionDictionary:
           PremisesRecognition: "myClick needs your precise location to tell which of your places you're in, so it knows whose faces to recognise — it's used on-device and never leaves your phone."
+        # Custom URL scheme, per build configuration. The scheme carries BOTH the
+        # Click-invite deep-link (`<scheme>://join?code=…`) and the Supabase
+        # magic-link auth callback (`<scheme>://login-callback`). DEV and PROD MUST
+        # NOT share a scheme — otherwise tapping an invite (or a magic link) opens
+        # whichever flavour iOS happens to pick (often the .dev build), so a tester's
+        # link silently routes to the wrong app. URL_SCHEME is a per-config build
+        # setting (defined below): `myclick` for Release/prod, `myclickdev` for the
+        # Debug/.dev build. Xcode resolves the $(URL_SCHEME) substitution while
+        # processing the Info.plist, so each build registers only its own scheme.
+        # CFBundleURLName follows the bundle id so the two flavours' URL-type entries
+        # are also distinct in the registry.
         CFBundleURLTypes:
-          - CFBundleURLName: camera.myclick.ios
+          - CFBundleURLName: "$(PRODUCT_BUNDLE_IDENTIFIER)"
             CFBundleURLSchemes:
-              - myclick
+              - "$(URL_SCHEME)"
+        # Remote-notification background mode (Stream live notifications Flavor A, ADR-0030).
+        UIBackgroundModes:
+          - remote-notification
+        # Live Activities (ADR-0029 Flavor C).
+        NSSupportsLiveActivities: true
     # Associated Domains entitlement for passkeys (ADR-0017, passkey design spec §4) and
     # universal links for Click invites. `webcredentials:myclick.camera` binds the app's
     # passkeys to the relying-party domain `myclick.camera` — the FOREVER RP id; it must
@@ -115,15 +155,27 @@ targets:
     # route a tapped https://myclick.camera/join?code=… invite link straight to the app
     # when installed (and to the website when not). The matching apple-app-site-association
     # `webcredentials` + `applinks` sections must be hosted at
-    # https://myclick.camera/.well-known/apple-app-site-association (see web/). XcodeGen
-    # writes MyClick/MyClick.entitlements (git-ignored, regenerated) and wires
+    # https://myclick.camera/.well-known/apple-app-site-association (see web/).
+    #
+    # Push Notifications entitlement: Debug uses the `.dev` bundle ID and APNs sandbox;
+    # Release uses the production/TestFlight bundle ID and APNs production. The matching
+    # App IDs must still have Push Notifications enabled in Apple Developer.
+    #
+    # XcodeGen writes MyClick/MyClick.entitlements (git-ignored, regenerated) and wires
     # CODE_SIGN_ENTITLEMENTS automatically.
     entitlements:
       path: MyClick/MyClick.entitlements
       properties:
+        aps-environment: $(APS_ENVIRONMENT)
         com.apple.developer.associated-domains:
           - webcredentials:myclick.camera
           - applinks:myclick.camera
+        # App Group + shared keychain for the notification keypair cache (ADR-0030). Same group for
+        # dev (`camera.myclick.ios.dev`) and release — register once in Apple Developer.
+        com.apple.security.application-groups:
+          - group.camera.myclick.ios
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)camera.myclick.shared
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios
@@ -146,20 +198,112 @@ targets:
         # Developer section are compiled out of a shipped release (privacy posture, ADR-0004).
         Debug:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER"
-          # Debug device builds ship under a separate .dev bundle + a DEV-badged icon +
-          # "myClick dev" name, so they never collide with — or be mistaken for — the
-          # production app / its TestFlight builds on the same phone.
+          APS_ENVIRONMENT: development
+          # Debug device builds ship under a separate .dev bundle + a build-number-
+          # badged icon + "myClick dev" name, so they never collide with — or be
+          # mistaken for — the production app / its TestFlight builds on the same phone.
           PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.dev
           ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon-Dev
           APP_DISPLAY_NAME: "myClick dev"
+          # DEV gets its OWN custom URL scheme so its invite + magic-link deep-links
+          # never collide with the production app on the same phone (see CFBundleURLTypes).
+          URL_SCHEME: myclickdev
         Release:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MYCLICK_DEVELOPER"
+          APS_ENVIRONMENT: production
           APP_DISPLAY_NAME: "myClick"
+          # PROD keeps the original `myclick` scheme — the one configured on the
+          # production Supabase redirect-URL allow-list and shared in real invites.
+          URL_SCHEME: myclick
     dependencies:
       - package: RecognitionKit
         product: RecognitionKit
+      - package: NotificationCryptoKit
+        product: NotificationCryptoKit
       - package: Supabase
         product: Supabase
+      - target: NotificationServiceExtension
+        embed: true
+      - target: StreamLiveActivityExtension
+        embed: true
+
+  StreamLiveActivityExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: StreamLiveActivityExtension
+      - path: Shared
+        name: SharedLiveActivity
+    resources:
+      - path: StreamLiveActivityExtension/Resources
+    preBuildScripts:
+      - name: Stamp build number from git commit count
+        basedOnDependencyAnalysis: false
+        script: |
+          "${SRCROOT}/scripts/generate-build-info.sh"
+      - name: Generate dev app icon with build number badge
+        # Extension asset catalog compiles before MyClick embeds it — stamp BrandIcon-Dev here.
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - $(SRCROOT)/MyClick/BuildNumber.xcconfig
+          - $(SRCROOT)/MyClick/Assets.xcassets/AppIcon.appiconset/icon-1024.png
+        outputFiles:
+          - $(SRCROOT)/StreamLiveActivityExtension/Resources/BrandIcon-Dev-120.png
+          - $(SRCROOT)/StreamLiveActivityExtension/Resources/BrandIcon-120.png
+          - $(SRCROOT)/StreamLiveActivityExtension/Assets.xcassets/BrandIcon-Dev.imageset/brand-icon-dev-1024.png
+        script: |
+          "${SRCROOT}/scripts/generate-dev-icon-badge.sh"
+    postBuildScripts:
+      - name: Embed LA brand icons in appex
+        # Xcode may skip optional/generated Copy Bundle Resources when files were absent at
+        # dependency analysis — force the 120px PNGs into the appex after the link step.
+        basedOnDependencyAnalysis: false
+        script: |
+          RES="${SRCROOT}/StreamLiveActivityExtension/Resources"
+          APPEX="${BUILT_PRODUCTS_DIR}/${WRAPPER_NAME}"
+          for name in BrandIcon-Dev-120.png BrandIcon-120.png; do
+            src="${RES}/${name}"
+            if [ -f "${src}" ]; then
+              /bin/cp -f "${src}" "${APPEX}/"
+            else
+              echo "warning: missing ${src} for Live Activity brand icon" >&2
+            fi
+          done
+    configFiles:
+      Debug: MyClick/BuildNumber.xcconfig
+      Release: MyClick/BuildNumber.xcconfig
+    info:
+      path: StreamLiveActivityExtension/Info.plist
+      properties:
+        CFBundleDisplayName: "myClick Live"
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        NSSupportsLiveActivities: true
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: StreamLiveActivityExtension/StreamLiveActivityExtension.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.camera.myclick.ios
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)camera.myclick.shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.StreamLiveActivity
+        MARKETING_VERSION: "0.1"
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+      configs:
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.dev.StreamLiveActivity
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG MYCLICK_DEVELOPER"
+        Release:
+          PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.StreamLiveActivity
+    dependencies:
+      - package: NotificationCryptoKit
+        product: NotificationCryptoKit
 
   MyClickTests:
     type: bundle.unit-test
@@ -187,6 +331,47 @@ targets:
       # SupabaseClient), so the test target must also link the Supabase product.
       - package: Supabase
         product: Supabase
+
+  NotificationServiceExtension:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: NotificationServiceExtension
+    configFiles:
+      Debug: MyClick/BuildNumber.xcconfig
+      Release: MyClick/BuildNumber.xcconfig
+    info:
+      path: NotificationServiceExtension/Info.plist
+      properties:
+        CFBundleDisplayName: "myClick Notifications"
+        # Must match the host app's CFBundleVersion — iOS may skip an embedded NSE when they diverge.
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    entitlements:
+      path: NotificationServiceExtension/NotificationServiceExtension.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.camera.myclick.ios
+        keychain-access-groups:
+          - $(AppIdentifierPrefix)camera.myclick.shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.NotificationService
+        MARKETING_VERSION: "0.1"
+        GENERATE_INFOPLIST_FILE: NO
+        TARGETED_DEVICE_FAMILY: "1"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+      configs:
+        Debug:
+          PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.dev.NotificationService
+        Release:
+          PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.NotificationService
+    dependencies:
+      - package: NotificationCryptoKit
+        product: NotificationCryptoKit
 
 schemes:
   MyClick:

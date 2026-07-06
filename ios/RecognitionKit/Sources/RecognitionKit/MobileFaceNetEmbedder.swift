@@ -130,15 +130,15 @@ public final class MobileFaceNetEmbedder {
             log.error("cosineSimilarity size mismatch: a=\(a.count, privacy: .public) b=\(b.count, privacy: .public) expected=\(embeddingByteLength, privacy: .public); failing closed (non-match)")
             return -1.0
         }
-        return a.withUnsafeBytes { aBuf -> Double in
-            b.withUnsafeBytes { bBuf -> Double in
-                let aPtr = aBuf.bindMemory(to: Float32.self)
-                let bPtr = bBuf.bindMemory(to: Float32.self)
-                var dot: Float = 0.0
-                vDSP_dotpr(aPtr.baseAddress!, 1, bPtr.baseAddress!, 1, &dot, vDSP_Length(embeddingDimension))
-                return Double(dot)
-            }
-        }
+        // Decode the two wire blobs to Float vectors and route the dot product through the SINGLE
+        // shared implementation (`Embedding.unitDotProduct`) so this raw-blob path and the
+        // `Embedding`-typed path can never drift on a precision fix applied to only one (issue #614).
+        // The size guard above preserves the fail-closed (-1.0) contract for mismatched inputs (#174).
+        var aFloats = [Float](repeating: 0, count: embeddingDimension)
+        var bFloats = [Float](repeating: 0, count: embeddingDimension)
+        _ = aFloats.withUnsafeMutableBytes { a.copyBytes(to: $0) }
+        _ = bFloats.withUnsafeMutableBytes { b.copyBytes(to: $0) }
+        return Embedding.unitDotProduct(aFloats, bFloats)
     }
 
     // MARK: - Loading
@@ -284,6 +284,17 @@ public final class MobileFaceNetEmbedder {
             )
         }
 
+        // The dtype branches below all read `dataPointer` as a FLAT, contiguous, unit-stride buffer.
+        // `MLMultiArray.dataPointer` does not guarantee that layout: a `[1, 512]` output could carry
+        // strides like `[1024, 1]` (padding between "rows"), and the flat read would then interleave
+        // garbage bytes into the embedding. Validate the innermost stride is 1 before reading, and
+        // fail loud rather than silently packing a corrupt vector (issue #615).
+        guard output.strides.last?.intValue == 1 else {
+            throw MobileFaceNetEmbedderError.outputShapeMismatch(
+                "model output is not unit-stride contiguous (strides=\(output.strides)); refusing flat read"
+            )
+        }
+
         var floats = [Float32](repeating: 0, count: totalElements)
         switch output.dataType {
         case .float32:
@@ -328,16 +339,41 @@ public final class MobileFaceNetEmbedder {
             )
         }
 
+        // Reject a degenerate (zero / sub-epsilon norm) vector rather than emitting an unnormalised
+        // one. Cosine similarity assumes unit-norm inputs (PROTOCOL.md §4); a zero-norm blob is not
+        // L2-normalised and silently breaks every downstream comparison — and, worse, a near-zero
+        // norm from a model/CoreML mismatch would make a real person's face ALWAYS obscured with no
+        // diagnostic. The caller already fails closed on this throw (obscures the face), so this is
+        // on the correct error path (issue #445).
         var sumSq: Float = 0.0
         vDSP_svesq(floats, 1, &sumSq, vDSP_Length(totalElements))
         let norm = sqrt(sumSq)
-        if norm > 1e-9 {
-            var invNorm = 1.0 / norm
-            vDSP_vsmul(floats, 1, &invNorm, &floats, 1, vDSP_Length(totalElements))
+        guard norm > 1e-9 else {
+            // Zero the biometric buffer before throwing — a degenerate embedding is still face-derived
+            // bytes we must not leave resident (issue #610).
+            zeroFloatBuffer(&floats)
+            throw MobileFaceNetEmbedderError.inferenceFailed(
+                "embedding norm too small (\(norm)) — degenerate model output for this input"
+            )
         }
+        l2NormalizeInPlace(&floats)   // single shared L2 implementation (issue #614)
 
-        return floats.withUnsafeBufferPointer { buf in
-            Data(buffer: buf)
+        let data = floats.withUnsafeBufferPointer { Data(buffer: $0) }
+        // Scrub the plaintext biometric vector from the heap now that it is packed into `data`.
+        // For a stranger face this `floats` buffer is the only place their biometric ever
+        // materialised, and the architecture invariant requires it be zeroed immediately (issue #610).
+        zeroFloatBuffer(&floats)
+        return data
+    }
+
+    /// Overwrite a `[Float]` buffer with zeroes in place. Used to scrub transient biometric vectors
+    /// from the heap the moment they are no longer needed (issue #610). `memset`-equivalent via a
+    /// mutable byte view so the compiler cannot elide the write as dead (the buffer is observed as
+    /// raw bytes).
+    private func zeroFloatBuffer(_ floats: inout [Float]) {
+        floats.withUnsafeMutableBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            memset_s(base, raw.count, 0, raw.count)
         }
     }
 }

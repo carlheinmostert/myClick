@@ -126,6 +126,15 @@ final class AuthSessionModel: ObservableObject {
     /// throws into the provisioning flow and never blocks sign-in.
     private let rehydrateRoster: @MainActor (UUID) async -> Void
 
+    /// Offline-mode entry seam (Feature K14). When a cold-launch restore has a SAVED session but the
+    /// provision/restore fails (offline), we call this INSTEAD of trapping the user behind the blocking
+    /// `.timedOut` gate. It engages offline mode (which dismisses the gate) so the camera runs on the
+    /// last-known Click data cache. Returns `true` when offline mode was engaged — in which case this
+    /// model dismisses its gate rather than raising the loud tap-to-retry card. Defaults to a no-op that
+    /// returns `false`, so a test / preview without an offline coordinator keeps the original gate
+    /// behaviour (this is purely additive). See docs/engineering/offline-mode-design.md.
+    private let engageOfflineIfPossible: @MainActor () -> Bool
+
     /// Build the model over the app's shared `AuthService` + `AccountProvisioner` (+ the back-fill
     /// collaborators, item 7). Defaults to the `Backend` singletons so call sites stay terse; explicit
     /// collaborators are injectable for tests.
@@ -134,13 +143,15 @@ final class AuthSessionModel: ObservableObject {
          enrolmentWriter: EnrolmentWriting = Backend.enrolmentWriter,
          localRoster: @escaping @Sendable () -> [EnrolledPerson] = { RosterStore.production().all() },
          modelVersion: String = Backend.embedderModelVersion,
-         rehydrateRoster: @escaping @MainActor (UUID) async -> Void = { _ in }) {
+         rehydrateRoster: @escaping @MainActor (UUID) async -> Void = { _ in },
+         engageOfflineIfPossible: @escaping @MainActor () -> Bool = { false }) {
         self.auth = auth
         self.provisioner = provisioner
         self.enrolmentWriter = enrolmentWriter
         self.localRoster = localRoster
         self.modelVersion = modelVersion
         self.rehydrateRoster = rehydrateRoster
+        self.engageOfflineIfPossible = engageOfflineIfPossible
     }
 
     /// Opt every locally-enrolled person not yet on the family Click into it (item 7) — the idempotent
@@ -275,8 +286,18 @@ final class AuthSessionModel: ObservableObject {
             if gate == .restoring {
                 restoreWatchdog?.cancel()
                 restoreWatchdog = nil
-                gate = .timedOut
-                AuthDiagnostics.log.error("sign-in gate: saved session resolved no account — failing fast to tap-to-retry instead of waiting the restore watchdog")
+                // Offline Mode (K14): a saved session blob existed (that's why we were restoring) but it
+                // couldn't resolve a live account — the classic "logged in on the phone but the server
+                // won't sign me in" case. Prefer offline mode (run on the last-known Click data cache)
+                // over the blocking tap-to-retry card, when a fallback cache exists. Only fall through to
+                // the loud `.timedOut` gate if there is genuinely nothing cached to run on.
+                if engageOfflineIfPossible() {
+                    gate = .dismissed
+                    AuthDiagnostics.log.error("sign-in gate: saved session resolved no account — engaging offline mode on last-known Click data")
+                } else {
+                    gate = .timedOut
+                    AuthDiagnostics.log.error("sign-in gate: saved session resolved no account and no offline cache — failing to tap-to-retry")
+                }
             }
             return
         }
@@ -287,6 +308,9 @@ final class AuthSessionModel: ObservableObject {
         provisioning = .provisioning
         do {
             _ = try await provisioner.ensureProvisioned(accountID: accountID, authRef: authRef)
+            // Issue #609: seed a stored display name from the email local-part when unset, so member-name
+            // reconcile has a real name to fan out (the inline "You" default was never persisted).
+            await ProfileNameModel.ensureDefaultDisplayName(accountID: accountID, email: authRef)
             provisioning = .provisioned
             // Root sign-in gate (#14): the account row exists and the identity key is published —
             // enough to let the user into the app. Dismiss the app-level gate HERE (not at
@@ -309,6 +333,9 @@ final class AuthSessionModel: ObservableObject {
             // the stamp against the source of truth instead of trusting it blind.
             _ = try await provisioner.ensureFirstClick(accountID: accountID)
             provisioning = .clickReady
+
+            // Issue #609: fan the stored display name into every active Click (idempotent, fail-soft).
+            await ProfileNameModel.reconcileMemberName(accountID: accountID)
 
             // Item 7: idempotent local-roster back-fill. Enrolment already auto-opts each person into the
             // family Click as it is enrolled, so the only gap is people enrolled while SIGNED OUT (no
@@ -339,7 +366,15 @@ final class AuthSessionModel: ObservableObject {
             if gate == .restoring {
                 restoreWatchdog?.cancel()
                 restoreWatchdog = nil
-                gate = .timedOut
+                // Offline Mode (K14): a cold-launch RESTORE failed (e.g. offline at launch) but we hold a
+                // saved session. Rather than trap the user behind the blocking tap-to-retry card, engage
+                // offline mode so the camera runs on last-known Click data; publish/stream stay blocked and
+                // fail loud. Fall through to `.timedOut` only when there is no offline cache to fall back on.
+                if engageOfflineIfPossible() {
+                    gate = .dismissed
+                } else {
+                    gate = .timedOut
+                }
             }
             throw error
         }

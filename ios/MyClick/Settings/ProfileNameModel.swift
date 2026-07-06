@@ -134,13 +134,35 @@ final class ProfileNameModel: ObservableObject {
         }
     }
 
+    /// Seed the account's display name from the signed-in email when none is stored yet (issue #609).
+    /// Persists locally, writes `set_my_display_name` (fail-soft), and is idempotent — a no-op when a
+    /// name was already saved in Settings. Run after key bootstrap so the vault seal succeeds, and
+    /// before the first Click is minted so the creator's member name is not the bare `"You"` default.
+    static func ensureDefaultDisplayName(
+        accountID: UUID,
+        email: String,
+        api: DisplayNameWriteApi = Backend.api,
+        sealer: DisplayNameSealing = Backend.crypto,
+        persistLocal: @escaping (String, UUID) -> Void = { name, id in
+            AppSettings.storeDisplayName(name, forAccount: id)
+        }
+    ) async {
+        guard AppSettings.storedDisplayName(forAccount: accountID) == nil else { return }
+        let name = AccountProvisioner.defaultDisplayName(fromEmail: email)
+        guard !name.isEmpty else { return }
+        persistLocal(name, accountID)
+        // SELF write (fail-soft) — must never block sign-in; local store is the source for reconcile.
+        guard let selfCiphertext = try? sealer.sealOwnDisplayName(name) else { return }
+        try? await api.setMyDisplayName(nameCiphertextBase64: selfCiphertext.base64EncodedString())
+    }
+
     /// Launch-time (and post-admission) reconcile of the account's member name across every Click it
     /// is now an ACTIVE member of (migration 0027 / design §7 item 3). This is the seam that names a
     /// freshly-ADMITTED member to their co-members: at admission the admin distributes the group key
     /// to the new member, but the admin can't seal the member's NAME for them — only the member's own
-    /// device can. So on the member's next launch (when they hold the now-distributed group key) this
-    /// seals their stored name into the newly-active Click. Idempotent and fail-soft: a Click whose
-    /// key isn't held yet is skipped and retried next launch. No-op when the account has set no name.
+    /// device can. Called on launch, foreground, and when the Members list loads so admission while the
+    /// app is running doesn't wait for a relaunch. Idempotent and fail-soft: a Click whose key isn't
+    /// held yet is skipped and retried on the next trigger. No-op when the account has set no name.
     static func reconcileMemberName(
         accountID: UUID,
         api: DisplayNameWriteApi = Backend.api,
@@ -150,5 +172,19 @@ final class ProfileNameModel: ObservableObject {
         // shared Click on a silent launch (that would mislabel a member who never chose a name).
         guard let name = AppSettings.storedDisplayName(forAccount: accountID), !name.isEmpty else { return }
         await fanOutMemberName(name, api: api, sealer: sealer)
+    }
+
+    /// Reconcile the account's member name for ONE Click — the targeted path used when the Members
+    /// list loads (so a freshly-admitted member seals their name as soon as they open the roster,
+    /// without fanning out to every Click). Same fail-soft / idempotent contract as the full fan-out.
+    static func reconcileMemberName(
+        forClick clickID: UUID,
+        accountID: UUID,
+        api: DisplayNameWriteApi = Backend.api,
+        sealer: DisplayNameSealing = Backend.crypto
+    ) async {
+        guard let name = AppSettings.storedDisplayName(forAccount: accountID), !name.isEmpty else { return }
+        guard let sealed = try? await sealer.sealMemberName(name, forClick: clickID) else { return }
+        try? await api.setMemberName(clickID: clickID, nameCiphertextBase64: sealed.base64EncodedString())
     }
 }

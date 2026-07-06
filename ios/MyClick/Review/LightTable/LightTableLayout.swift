@@ -112,6 +112,52 @@ enum RoomStaging {
     }
 }
 
+// MARK: - Mode B attended import grid
+
+/// Pure state law for ADR-0026's attended Mode B filling grid. The view owns the pictures and animation; this
+/// namespace owns the testable mapping from importer ticks + sealed frames to cell states and edge progress.
+enum ModeBImportGrid {
+    enum CellState: Equatable {
+        case ready
+        case active
+        case queued
+        case failed
+    }
+
+    /// Build exactly one cell per picked item. Sealed frames occupy the front of the grid as real pictures;
+    /// attempted-but-unsealed items become visible failures; the next unattempted item is the active work area.
+    static func cellStates(total: Int, done: Int, failed: Int, sealedCount: Int) -> [CellState] {
+        let total = max(0, total)
+        guard total > 0 else { return [] }
+        let done = min(max(0, done), total)
+        let sealed = min(max(0, sealedCount), done)
+        let failed = min(max(0, failed), max(0, done - sealed))
+        return (0..<total).map { index in
+            if index < sealed { return .ready }
+            if index < sealed + failed { return .failed }
+            if index == done, done < total { return .active }
+            return .queued
+        }
+    }
+
+    /// The cell a long attended import should keep visible: the current active item, or the last item once done.
+    static func activeCellIndex(total: Int, done: Int) -> Int? {
+        guard total > 0 else { return nil }
+        return min(max(0, done), total - 1)
+    }
+
+    /// Split a 0...1 progress value into the four clockwise edge segments used by the import cells.
+    static func edgeFractions(progress: Double) -> (top: Double, right: Double, bottom: Double, left: Double) {
+        let p = min(max(progress, 0), 1)
+        return (
+            top: min(p, 0.25) / 0.25,
+            right: min(max(p - 0.25, 0), 0.25) / 0.25,
+            bottom: min(max(p - 0.5, 0), 0.25) / 0.25,
+            left: min(max(p - 0.75, 0), 0.25) / 0.25
+        )
+    }
+}
+
 // MARK: - the laser feed (geographic cut progress)
 
 /// The laser-curtain cut's GEOGRAPHY — how much of the plate has fed up past the beam, clamped 0…1. Extracted
@@ -565,9 +611,19 @@ enum PhotoTapRouter {
     /// (the letterbox margin). `regions` is `editFaces` IN ORDER (oldest first); the router walks them topmost-
     /// first so a later manual ellipse wins an overlap. `hasSelection` is whether a face is currently selected.
     static func route(imagePoint: CGPoint?, regions: [Region], hasSelection: Bool) -> Action {
+        route(imagePoint: imagePoint, regions: regions, hasSelection: hasSelection, hitSlop: 0)
+    }
+
+    /// K16 — the same routing with a per-region HIT SLOP (image pixels): each region's rect is grown by `hitSlop`
+    /// before the containment test, so a tap that lands just OUTSIDE a small on-screen mask still selects it rather
+    /// than dropping a stray new mask. The caller derives the slop from a fixed ON-SCREEN tolerance divided by the
+    /// live display scale — so at fit (level-1), where the photo is small and taps are coarse, the image-space slop
+    /// is generous, and zoomed-in (where the mask is already a big target) it shrinks to near nothing. This is why
+    /// selecting an existing mask "works when zoomed in" but missed at fit; the slop closes that gap.
+    static func route(imagePoint: CGPoint?, regions: [Region], hasSelection: Bool, hitSlop: CGFloat) -> Action {
         guard let p = imagePoint else { return hasSelection ? .deselect : .none }
-        // Topmost existing region wins (reversed == last-added first), any source.
-        if let hit = regions.reversed().first(where: { $0.rect.contains(p) }) {
+        // Topmost existing region wins (reversed == last-added first), any source; grown by the hit slop.
+        if let hit = regions.reversed().first(where: { $0.rect.insetBy(dx: -hitSlop, dy: -hitSlop).contains(p) }) {
             return hit.isManual ? .selectManual(hit.id) : .toggleDetected(hit.id)
         }
         // No region under the finger: a present selection clears first (swallow the add), else add a new blur.
@@ -1005,5 +1061,43 @@ enum CutHaptics {
         let i = intensity(upVelocity: velocity)
         let s = sharpness(upVelocity: velocity)
         return playing ? .update(intensity: i, sharpness: s) : .start(intensity: i, sharpness: s)
+    }
+}
+
+// MARK: - placement clearance (K31 — a near-miss on an existing marker must NEVER place a new one)
+
+extension PhotoTapRouter {
+    /// The rect-distance from a point to a region (0 when inside). Pure helper for the clearance rule.
+    static func distance(from p: CGPoint, to rect: CGRect) -> CGFloat {
+        let dx = max(rect.minX - p.x, 0, p.x - rect.maxX)
+        let dy = max(rect.minY - p.y, 0, p.y - rect.maxY)
+        return hypot(dx, dy)
+    }
+
+    /// The nearest region to an image point, with its rect-distance (nil when there are no regions).
+    static func nearestRegion(to p: CGPoint, regions: [Region]) -> (region: Region, distance: CGFloat)? {
+        var best: (Region, CGFloat)? = nil
+        // Topmost-first (reversed) so an exact tie goes to the later-added region, matching `route`'s priority.
+        for r in regions.reversed() {
+            let d = distance(from: p, to: r.rect)
+            if best == nil || d < best!.1 { best = (r, d) }
+        }
+        return best
+    }
+
+    /// K31 — the routing with BOTH the select hit-slop AND a wider PLACEMENT CLEARANCE (all in image pixels).
+    /// Priority: hit a control (the caller excludes control taps before routing) > hit an existing region within
+    /// `hitSlop` (select / identity-menu) > within `placementClearance` of a region (still select/act on it —
+    /// NEVER place a new mask on a near-miss) > genuinely clear space (place / deselect per the base rules).
+    /// `placementClearance >= hitSlop`; the band between them is the "meant that one" zone that used to spawn
+    /// accidental duplicate masks (K31: missing the delete button placed a NEW element).
+    static func route(imagePoint: CGPoint?, regions: [Region], hasSelection: Bool,
+                      hitSlop: CGFloat, placementClearance: CGFloat) -> Action {
+        let base = route(imagePoint: imagePoint, regions: regions, hasSelection: hasSelection, hitSlop: hitSlop)
+        // Only the would-be ADD/DESELECT outcomes are re-examined: a direct hit already acted on its region.
+        guard base == .addManual || base == .deselect, let p = imagePoint,
+              let nearest = nearestRegion(to: p, regions: regions),
+              nearest.distance <= placementClearance else { return base }
+        return nearest.region.isManual ? .selectManual(nearest.region.id) : .toggleDetected(nearest.region.id)
     }
 }

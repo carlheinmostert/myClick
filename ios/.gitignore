@@ -1,4 +1,11 @@
 .DS_Store
+
+# Dev icon PNGs are generated at build time with the git commit count badge.
+.generated/
+MyClick/Assets.xcassets/AppIcon-Dev.appiconset/icon-1024.png
+StreamLiveActivityExtension/Assets.xcassets/BrandIcon-Dev.imageset/brand-icon-dev-1024.png
+StreamLiveActivityExtension/Resources/BrandIcon-Dev-120.png
+StreamLiveActivityExtension/Resources/BrandIcon-120.png
 xcuserdata/
 *.xcuserstate
 DerivedData/
@@ -18,6 +25,8 @@ MyClick/Info.plist
 # associated-domains / passkey config, ADR-0017), same as the .xcodeproj — regenerate
 # with `xcodegen generate`.
 MyClick/MyClick.entitlements
+NotificationServiceExtension/Info.plist
+NotificationServiceExtension/NotificationServiceExtension.entitlements
 
 # Fastlane / signing: never commit the API key, certs, profiles, or run artifacts.
 *.p8

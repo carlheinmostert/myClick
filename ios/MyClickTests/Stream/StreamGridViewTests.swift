@@ -19,7 +19,6 @@ final class StreamGridViewTests: XCTestCase {
         AppSettings.storeStreamSide(.inbound)
         AppSettings.storeStreamHiddenClicks([])
         AppSettings.storeStreamHeartFilter(false)
-        AppSettings.storeStreamUseCollectionViewGrid(false)
         // Deterministic zoom too — a prior sim run can leave a coarse persisted level, which the model seeds
         // its scale from at init. Reset to the Feed floor so the guard test starts on a known rung.
         AppSettings.storeStreamZoom(.feed)
@@ -252,6 +251,90 @@ final class StreamGridViewTests: XCTestCase {
                        "a same-zone re-apply (a retract) reconfigures nothing — zone unchanged")
     }
 
+    /// THE STALE-BEANS FIX (device repro: HUD hidden=1 but metadata capsules still painted on grid photos).
+    /// `streamBeansHidden` flipping must re-apply the snapshot with NEW diffable item ids (`Item.beansHidden`)
+    /// and pass `beansHidden` as an EXPLICIT stored value at config time — the same pattern as `isFeed`.
+    /// `reconfigureItems` / `reloadItems` alone (builds 1173 / 1179 / #589) re-ran registration but
+    /// `UIHostingConfiguration` kept stale capsule subtrees on device (build 1181).
+    func test_beansHiddenFlip_reconfiguresAllCells_sameHiddenDoesNot() async throws {
+        let click = UUID()
+        let now = Date()
+        let a = entry(UUID(), click: click, at: now)
+        let b = entry(UUID(), click: click, at: now.addingTimeInterval(-50))
+        let c = entry(UUID(), click: click, at: now.addingTimeInterval(-100))
+        let model = await loadedModel([a, b, c])
+        model.setZoom(.feed)
+        let (coordinator, cv) = makeCoordinator(model)
+        coordinator.attach(collectionView: cv)
+
+        coordinator.rebuildSnapshot(animatingDifferences: false)
+        XCTAssertEqual(coordinator.currentItems().count, 3)
+        XCTAssertEqual(coordinator.lastBeansHiddenReconfiguredCount, 0,
+                       "the first build has no prior beans-hidden state to flip from")
+
+        // Spine expand -> streamBeansHidden true. The post-snapshot refresh path re-applies every item id.
+        model.publishTimelineSpineRingNavState(shows: true, expanded: true)
+        XCTAssertTrue(model.streamBeansHidden)
+        coordinator.refreshVisibleCellsIfBeansHiddenChanged()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(coordinator.lastBeansHiddenReconfiguredCount, 3,
+                       "a hide flip re-applies every snapshot item (so capsules unmount in place)")
+
+        // Collapse -> show again. A second flip re-applies all items back.
+        model.publishTimelineSpineRingNavState(shows: true, expanded: false)
+        XCTAssertFalse(model.streamBeansHidden)
+        coordinator.refreshVisibleCellsIfBeansHiddenChanged()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(coordinator.lastBeansHiddenReconfiguredCount, 3,
+                       "a show flip re-applies every snapshot item back")
+
+        // Idempotent: calling refresh again at the SAME hidden state re-applies NOTHING.
+        coordinator.refreshVisibleCellsIfBeansHiddenChanged()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(coordinator.lastBeansHiddenReconfiguredCount, 3,
+                       "a same-hidden `update` tick is a no-op — hidden unchanged")
+    }
+
+    /// Snapshot item ids must carry the beans-hidden epoch so diffable deletes + inserts fresh cells (device repro
+    /// proxy — UIHostingConfiguration accessibility is not materialised in unit tests without a live render pass).
+    func test_beansHiddenFlip_reappliesSnapshotWithNewItemIdentifiers() async throws {
+        let click = UUID()
+        let now = Date()
+        let a = entry(UUID(), click: click, at: now)
+        let b = entry(UUID(), click: click, at: now.addingTimeInterval(-50))
+        let model = await loadedModel([a, b])
+        model.setZoom(.feed)
+        let (coordinator, cv) = makeGridLayoutCoordinator(model)
+        coordinator.rebuildSnapshot(animatingDifferences: false)
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        let visibleIDs = Set(model.visible.map(\.id))
+        let before = coordinator.currentDiffableItems()
+        XCTAssertEqual(before.count, 2)
+        XCTAssertTrue(before.allSatisfy { !$0.beansHidden && visibleIDs.contains($0.blobID) },
+                       "precondition: snapshot items start at beansHidden=false")
+
+        model.publishTimelineSpineRingNavState(shows: true, expanded: true)
+        coordinator.refreshVisibleCellsIfBeansHiddenChanged()
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        let afterHide = coordinator.currentDiffableItems()
+        XCTAssertEqual(afterHide.count, 2)
+        XCTAssertTrue(afterHide.allSatisfy { $0.beansHidden && visibleIDs.contains($0.blobID) },
+                      "spine expand must re-apply snapshot items at beansHidden=true")
+        XCTAssertNotEqual(Set(before), Set(afterHide),
+                          "beans flip must change diffable item identifiers (delete + insert), not reuse cells")
+
+        model.publishTimelineSpineRingNavState(shows: true, expanded: false)
+        coordinator.refreshVisibleCellsIfBeansHiddenChanged()
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        let afterShow = coordinator.currentDiffableItems()
+        XCTAssertTrue(afterShow.allSatisfy { !$0.beansHidden },
+                      "spine collapse must re-apply snapshot items at beansHidden=false")
+        withExtendedLifetime(cv) {}
+    }
+
     // MARK: Tap routing — single tap = peek, double-tap = Focus, both gated on select mode
 
     /// The CORE routing contract (peek/Focus re-host): with SELECT OFF a single tap on a cell PEEKS that photo
@@ -463,29 +546,6 @@ final class StreamGridViewTests: XCTestCase {
         withExtendedLifetime(cv) {}   // keep the cv alive through the whole sweep above
     }
 
-    // MARK: Dev flag — default ON, persists, model mirror seeds from it
-
-    func test_devFlag_defaultsOn() {
-        // A fresh key (absent) reads true — the new UICollectionView grid is the default (the wave's stock
-        // behaviour after the flip); the legacy eager grid is kept only as a one-flip fallback.
-        let suite = UserDefaults(suiteName: "grid-flag-\(UUID().uuidString)")!
-        XCTAssertTrue(AppSettings.storedStreamUseCollectionViewGrid(defaults: suite))
-    }
-
-    func test_devFlag_persistsAndModelMirrorSeeds() {
-        // Default OFF → the model mirror seeds OFF.
-        AppSettings.storeStreamUseCollectionViewGrid(false)
-        let offModel = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
-        XCTAssertFalse(offModel.useCollectionViewGrid)
-
-        // Flip ON → a fresh model seeds its mirror ON from the persisted flag.
-        AppSettings.storeStreamUseCollectionViewGrid(true)
-        XCTAssertTrue(AppSettings.storedStreamUseCollectionViewGrid())
-        let onModel = StreamViewModel(api: CountingFakeRelay(entries: []), readState: ReadStateStore())
-        XCTAssertTrue(onModel.useCollectionViewGrid)
-
-        // Leave the flag explicitly OFF so the global UserDefaults isn't left dirty for other tests (setUp
-        // also re-establishes this before each test; this just avoids leaking the ON state out of this one).
-        AppSettings.storeStreamUseCollectionViewGrid(false)
-    }
+    // (The dev-flag tests are gone with the flag itself — the UICollectionView grid is the Stream's one
+    // photo render path since 2026-07-03; the legacy eager grid renders only the gate/empty states.)
 }

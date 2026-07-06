@@ -99,4 +99,22 @@ final class EmbeddingTests: XCTestCase {
         // Symmetric: order must not change the score.
         XCTAssertEqual(b.cosineSimilarity(to: a), 0.6, accuracy: 1e-6)
     }
+
+    // MARK: - Single cosine implementation (Refs #614)
+
+    /// The raw-blob `MobileFaceNetEmbedder.cosineSimilarity` and the `Embedding.cosineSimilarity`
+    /// path must return byte-identical scores for the same two vectors — both now funnel through the
+    /// single `Embedding.unitDotProduct` implementation, so a precision change to one can never leave
+    /// the other behind (the bench/phone drift the consolidation prevents). #614.
+    func test_rawBlobAndEmbeddingCosine_agreeExactly() throws {
+        var aRaw = [Float](repeating: 0, count: 512); aRaw[0] = 3; aRaw[1] = 4
+        var bRaw = [Float](repeating: 0, count: 512); bRaw[0] = 1; bRaw[7] = 2
+        let a = try Embedding(values: aRaw)
+        let b = try Embedding(values: bRaw)
+
+        let viaEmbedding = a.cosineSimilarity(to: b)
+        let viaBlob = MobileFaceNetEmbedder.cosineSimilarity(a.blob, b.blob)
+        XCTAssertEqual(viaEmbedding, viaBlob, accuracy: 0,
+                       "the two cosine paths must be the SAME implementation, not merely close")
+    }
 }

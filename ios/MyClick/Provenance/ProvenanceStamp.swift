@@ -44,8 +44,18 @@ struct ProvenanceStamp: Equatable {
         return f
     }()
 
+    /// Raised when the stamp could not be serialised to its JSON token. Fail-loud, never a silent empty
+    /// string: an empty token is indistinguishable from an unstamped photo (`init?(token:)` returns nil for
+    /// it), so a serialization failure MUST propagate — `ProvenanceWriter.embed(_:into:)` already throws, so
+    /// the failure surfaces up the develop chain rather than writing an absent stamp (CLAUDE.md "no silent
+    /// fallbacks"). In practice the fields are all JSON-serialisable primitives, so this cannot fire — but
+    /// the throw closes the door on a future field slipping in a non-serialisable value silently.
+    struct EncodeError: Error {}
+
     /// Encode to a compact, self-contained JSON token. `v` first by convention (the reader keys on it).
-    func encode() -> String {
+    /// THROWS rather than returning an empty string on a serialization failure (#550): an empty token reads
+    /// back as "no stamp", so swallowing the error would silently drop the provenance claim with no signal.
+    func encode() throws -> String {
         let obj: [String: Any] = [
             "v": schemaVersion,
             "mode": mode.rawValue,
@@ -55,8 +65,11 @@ struct ProvenanceStamp: Equatable {
             "ts": Self.iso.string(from: timestamp),
             "app": appVersion,
         ]
-        // sortedKeys keeps `v` deterministically placed and the token stable for tests.
-        let data = (try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys])) ?? Data()
+        // sortedKeys keeps `v` deterministically placed and the token stable for tests. A serialization
+        // failure throws (fail loud) — never a silent empty-string token that reads back as "unstamped".
+        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) else {
+            throw EncodeError()
+        }
         return String(decoding: data, as: UTF8.self)
     }
 
