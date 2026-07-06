@@ -2201,6 +2201,9 @@ struct LightTableView: View {
         let ids = session.negativeFrames.map(\.id)   // undecided-only by construction — the drying line is untouched
         guard !ids.isEmpty else { return }
         for id in ids { session.requestShred(id) }
+        // The same sharp "film tear" cue the per-photo laser cut fires on commit (Haptics.cutTear) — this bulk
+        // arm is itself a shred commit (behind the two-tap confirm gate) and had gone silent (regression: K20).
+        Haptics.cutTear()
         pendingBulkShred = ids
         bulkUndoTask?.cancel()
         bulkUndoTask = Task { @MainActor in
