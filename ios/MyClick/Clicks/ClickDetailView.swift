@@ -639,8 +639,24 @@ private struct ClickDetailStreamingSection: View {
             .cardSurface()
 
             if isActiveMember, viewerAccountID != nil, let member = prefsModel.viewerMember {
+                // BOX 4 — Receive, its own standalone box, now shown BEFORE Notifications (K11 #1): you
+                // can't receive notifications for a Click you aren't receiving, so the setting that gates
+                // the other reads first. Heading is a normal section header (K11 #2 — no longer the
+                // oversized title font from the prior round) and carries no value on the right (K11 #3 —
+                // the segmented control below already shows the selection; the redundant label is gone).
+                Section {
+                    receiveRow(member)
+                } header: {
+                    Text("Receive")
+                        .onFrostedBackdrop(.header)
+                }
+                .cardSurface()
+
                 // BOX 3 — Notifications, its own standalone grey box, a peer of Retention. Heading dropped
-                // from "Click notifications" to just "Notifications" per the restructure.
+                // from "Click notifications" to just "Notifications" per the restructure. K11 #4: disabled
+                // (non-interactive, greyed) whenever Receive is off — `notificationsRow` already computes
+                // `pushDisabled` from `member.receiveScope == .off` and applies `.disabled(...)` to both the
+                // toggle and (via this section-level disable) the row as a whole.
                 Section {
                     notificationsRow(member)
                 } header: {
@@ -648,24 +664,7 @@ private struct ClickDetailStreamingSection: View {
                         .onFrostedBackdrop(.header)
                 }
                 .cardSurface()
-
-                // BOX 4 — Receive, its own standalone box. Heading uses the same big white heading font as
-                // other section headings, with the current value (Off / My family / Everything) shown to
-                // its right on the same line.
-                Section {
-                    receiveRow(member)
-                } header: {
-                    HStack {
-                        Text("Receive")
-                        Spacer()
-                        Text(Self.receiveValueLabel(member.receiveScope))
-                            .foregroundStyle(.secondary)
-                    }
-                    .font(.title3.weight(.semibold))
-                    .textCase(nil)
-                    .onFrostedBackdrop(.header)
-                }
-                .cardSurface()
+                .disabled(member.receiveScope == .off)
             } else if isActiveMember, viewerAccountID != nil, case .loading = prefsModel.state {
                 Section {
                     HStack(spacing: 8) {
@@ -690,16 +689,6 @@ private struct ClickDetailStreamingSection: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(prefsModel.notificationsFailure ?? "")
-        }
-    }
-
-    /// The Receive value shown to the right of the "Receive" heading (Box 4). Mirrors the labels used in
-    /// the picker below (Off / My family / Everything).
-    private static func receiveValueLabel(_ scope: ReceiveScope) -> String {
-        switch scope {
-        case .off: return "Off"
-        case .mine: return "My family"
-        case .all: return "Everything"
         }
     }
 

@@ -864,15 +864,16 @@ private struct HubRowList: View, Equatable {
     }
 
     /// Compact role indicators on the meta line — `is_admin` then `can_capture`, matching hub card style.
+    /// No explicit font: the glyphs INHERIT the `.caption` set on the whole `scopeCaption` HStack, so they
+    /// match the other icons in the row (face.smiling, globe/mappin) exactly. The old `.font(.system(size:
+    /// 10))` overrides rendered these two at roughly half the others' size — the K25 mismatch.
     @ViewBuilder private func hubRoleGlyphs(for row: MyClickRow) -> some View {
         if row.isAdmin {
             Image(systemName: "person.fill.checkmark")
-                .font(.system(size: 10))
                 .accessibilityLabel("Admin")
         }
         if row.canCapture {
             Image(systemName: "viewfinder")
-                .font(.system(size: 10))
                 .accessibilityLabel("Photographer")
         }
     }
