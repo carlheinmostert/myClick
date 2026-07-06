@@ -48,17 +48,16 @@ struct EnrolmentView: View {
     /// The inline-editable LOOK name shown on the add-a-look journey's first screen (item 53). Seeded from the
     /// minted default the journey was scoped to (`scopedLookName`, in hand at init); committed (renaming the
     /// active variant) when the field loses focus or on submit — no Save button (house rule). Only used when
-    /// `addingNewLook` is true.
+    /// `addingNewLook` is true. Bound into the shared `InlineNameField`, which owns that field's focus + the
+    /// one-shot auto-focus; `commitLookName` reads this buffer.
     @State private var editedLookName = ""
-    @FocusState private var lookNameFocused: Bool
-    /// #5 — focus the PERSON-name field (a new enrolment mints a fresh person). Distinct from
-    /// `lookNameFocused` so the two create paths never share focus state.
+    /// #5 — focus the PERSON-name field (a new enrolment mints a fresh person). The person name stays an
+    /// inline live-binding field (not the shared component), so it keeps its own focus state here.
     @FocusState private var personNameFocused: Bool
-    /// #5 — one-shot latches so each create-transition auto-focus + select-all fires EXACTLY once, never on
-    /// a re-render / re-appear. Separate latches for the two mutually-exclusive create paths (the new
-    /// enrolment's person name, and the add-a-look journey's look name) so neither can swallow the other.
+    /// #5 — one-shot latch so the person-name create-transition auto-focus + select-all fires EXACTLY once,
+    /// never on a re-render / re-appear. (The add-a-look look name's own latch now lives inside its
+    /// `InlineNameField`.)
     @State private var didAutoFocusPersonName = false
-    @State private var didAutoFocusLookName = false
 
     /// Whether the "add an eyewear variant" picker is expanded on the review screen (Refs #92). Collapsed by
     /// default so the review screen stays quiet; expands to the quick-picks + custom-name field on tap.
@@ -260,10 +259,8 @@ struct EnrolmentView: View {
             voice.activate()
             speakCurrentPrompt()
         }
-        // Commit the inline LOOK name when its field loses focus (no Save button — house rule).
-        .onChange(of: lookNameFocused) { _, focused in
-            if addingNewLook, !focused { commitLookName() }
-        }
+        // The inline LOOK name commits on focus-loss / return inside its shared `InlineNameField` (no Save
+        // button — house rule); the commit routes back to `commitLookName` via the component's `onCommit`.
         .onChange(of: settings.captureThreshold) { _, newValue in
             model.setCaptureThreshold(newValue)
         }
@@ -1071,11 +1068,12 @@ struct EnrolmentView: View {
 
     // MARK: - Shared pieces
 
-    /// The measured rendered width of the editable name text, so the dashed underline below it HUGS the name
-    /// (item 3) instead of spanning a fixed 150pt that overshoots a short name. Seeded to a small non-zero
-    /// width so the dash never collapses to nothing on the first frame before the measurement lands; it then
-    /// tracks the live text width as the name is typed. Both the inline-name fields write into this via a
-    /// width-reading background (`NameWidthKey`); the underline reads it back.
+    /// The measured rendered width of the new-enrolment PERSON-name text, so the dashed underline below it
+    /// HUGS the name (item 3) instead of spanning a fixed 150pt that overshoots a short name. Seeded to a
+    /// small non-zero width so the dash never collapses to nothing on the first frame before the measurement
+    /// lands; it then tracks the live text width as the name is typed. The person-name field publishes its
+    /// width via the shared `measuresInlineNameWidth()` / `InlineNameWidthKey`; the underline reads it back.
+    /// (The add-a-look look-name field manages its own width inside the shared `InlineNameField`.)
     @State private var nameUnderlineWidth: CGFloat = 80
 
     private var nameField: some View {
@@ -1083,57 +1081,48 @@ struct EnrolmentView: View {
             if addingNewLook {
                 // ADD-A-LOOK journey (item 53): the FIRST screen surfaces the minted default LOOK name under a
                 // dashed underline so it is renamable inline — never a blank form, never a Save button (house
-                // rule). Committing renames the active variant in the model, so every capture this pass goes on
-                // to record is tagged with the chosen name. The person's name lives on the person card, not here.
-                TextField("", text: $editedLookName)
-                    .multilineTextAlignment(.center)
-                    .font(.headline)
-                    .textFieldStyle(.plain)
-                    .fixedSize()
-                    .focused($lookNameFocused)
-                    .submitLabel(.done)
-                    .onSubmit { commitLookName() }
-                    .accessibilityIdentifier("look-name-field")
-                    .background(nameWidthReader)
-                // The dash hugs the name TEXT's width (item 3): pinned to the measured name width and, sitting in
-                // the centre-aligned VStack with the centred text above it, left-aligns to the name's first
-                // character. Only the dash WIDTH changes — the layout column is untouched.
-                DashedUnderline().frame(width: nameUnderlineWidth)
+                // rule). The shared `InlineNameField` owns the focus, the dashed-underline width, and the
+                // one-shot auto-focus + select-all on create; the commit LOGIC stays here in `commitLookName`
+                // (model.renameActiveVariant), which reads the `editedLookName` buffer exactly as before. It
+                // only mounts when `addingNewLook`, so `autoFocus: true` here equals the old
+                // `autoFocusSelectAllOnCreate(addingNewLook, ...)`. `spacing: 1` preserves the original field↔
+                // dash gap this branch had inside the enclosing `VStack(spacing: 1)`.
+                InlineNameField(text: $editedLookName,
+                                placeholder: "",
+                                font: .headline,
+                                alignment: .center,
+                                spacing: 1,
+                                usesPlainStyle: true,
+                                accessibilityID: "look-name-field",
+                                autoFocus: true) { _ in commitLookName() }
             } else if model.isRecapture {
                 Text(model.name).font(.headline)
             } else {
+                // NEW-ENROLMENT person name — a LIVE binding to `model.name` (each keystroke flows straight
+                // into the model, which the spoken-prompt / name-taken / "Find <name> again" machinery reads
+                // live). That live-binding shape is NOT a commit-on-blur editor, so it stays inline rather
+                // than adopting the commit-based `InlineNameField`; only its width plumbing converges onto the
+                // shared `measuresInlineNameWidth()` / `InlineNameWidthKey` (the private `NameWidthKey` retired).
                 TextField("", text: $model.name)
                     .multilineTextAlignment(.center)
                     .font(.headline)
                     .textFieldStyle(.plain)
                     .fixedSize()
                     .focused($personNameFocused)
-                    .background(nameWidthReader)
+                    .measuresInlineNameWidth()
                 DashedUnderline().frame(width: nameUnderlineWidth)
             }
         }
-        .onPreferenceChange(NameWidthKey.self) { width in
+        .onPreferenceChange(InlineNameWidthKey.self) { width in
             // Track the live text width as the name is typed; clamp to a small floor so the dash never vanishes.
             nameUnderlineWidth = max(width, 24)
         }
-        // #5 — AUTO-FOCUS ON CREATE. Two mutually-exclusive create paths, each one-shot:
-        //   • ADD-A-LOOK journey — focus + select-all the minted look name ("New look") so the operator
-        //     types straight over it.
-        //   • NEW ENROLMENT — focus + select-all the minted person name ("Member XXXX") for the same reason.
-        // A plain recapture shows a read-only name and gets neither. Never re-fires (separate latches).
-        .autoFocusSelectAllOnCreate(addingNewLook,
-                                    focus: $lookNameFocused, didRun: $didAutoFocusLookName)
+        // #5 — AUTO-FOCUS ON CREATE for the new-enrolment person name: focus + select-all the minted person
+        // name ("Member XXXX") once so the operator types straight over it. The add-a-look journey's own
+        // auto-focus now lives inside its `InlineNameField` above; a plain recapture shows a read-only name
+        // and gets neither.
         .autoFocusSelectAllOnCreate(!addingNewLook && !model.isRecapture,
                                     focus: $personNameFocused, didRun: $didAutoFocusPersonName)
-    }
-
-    /// A transparent overlay that publishes the rendered name text's width up to `nameField` via `NameWidthKey`,
-    /// so the dashed underline can match it. Because the `TextField` carries `.fixedSize()`, this background is
-    /// exactly the text's rendered width — measuring it gives the dash the same hug-the-text width.
-    private var nameWidthReader: some View {
-        GeometryReader { geo in
-            Color.clear.preference(key: NameWidthKey.self, value: geo.size.width)
-        }
     }
 
     /// Commit the edited LOOK name on the add-a-look journey (item 53): rename the active variant in the model
@@ -1443,16 +1432,6 @@ private struct ReviewThumb: View {
     }
 }
 
-/// Carries the rendered name-text width up from the name field's width-reading background to `nameField`, so
-/// the dashed underline can be sized to HUG the name (item 3) rather than spanning a fixed width. `max` keeps
-/// the largest reported width when more than one reader is present.
-private struct NameWidthKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
-    }
-}
-
 /// A thin dashed horizontal line — the inline-edit affordance under the name.
 struct DashedUnderline: View {
     var body: some View {
@@ -1472,9 +1451,9 @@ struct DashedUnderline: View {
 
 /// Carries the rendered width of an inline-editable name's TEXT up to its container, so the dashed
 /// underline below it can HUG the name (item 3) instead of spanning a hard-coded width that overshoots
-/// a short name. The SHARED key behind `EnrolmentView`'s own `NameWidthKey` pattern — the Click /
-/// Roster / Premises inline-rename fields all read it back the same way. `max` keeps the largest
-/// reported width when more than one reader is present.
+/// a short name. The SHARED width key behind the house inline-rename fields — the Click / Roster /
+/// Premises / Enrolment fields (and the shared `InlineNameField` component) all read it back the same
+/// way. `max` keeps the largest reported width when more than one reader is present.
 struct InlineNameWidthKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {

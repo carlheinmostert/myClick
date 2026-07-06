@@ -34,21 +34,15 @@ struct PersonDetailView: View {
     // SERVER too (migration 0056) — without the server purge the #473 reinstall-heal resurrected the
     // person on next launch — and refreshes the published people. The `store` is the authority's own store.
     @EnvironmentObject private var roster: RosterAuthority
+    /// The person-name edit buffer bound into the app-bar `InlineNameField`; `commitName` reads it. The
+    /// field's focus + dashed-underline width now live inside that shared component, not here.
     @State private var editedName: String
-    @FocusState private var nameFocused: Bool
-    /// Measured rendered width of the person-name text, so its dashed underline HUGS the name (item 3)
-    /// rather than spanning a fixed width that overshoots a short name. Seeded small-but-non-zero so the
-    /// dash never collapses before the first measurement; tracks the live text after.
-    @State private var nameUnderlineWidth: CGFloat = 80
 
     /// The inline-editable name of the SELECTED variant look (item 53: a named look is renamed in place,
     /// no blank form, no Save button). Empty/unused for the bare base set, which carries no name. Seeded
-    /// from the selection and committed when its field loses focus, via `RosterStore.renameVariant`.
+    /// from the selection and committed when its field loses focus, via `RosterStore.renameVariant`. The
+    /// look-name field's focus + underline width live inside the shared `InlineNameField` component.
     @State private var editedLookName: String = ""
-    @FocusState private var lookNameFocused: Bool
-    /// Measured rendered width of the LOOK-name text — its OWN state (distinct from `nameUnderlineWidth`)
-    /// so the two dashes never share a width when both fields are on screen at once (item 3).
-    @State private var lookNameUnderlineWidth: CGFloat = 80
     /// A FAILED variant rename (a clash with an existing look), surfaced loudly — never a silent merge.
     @State private var lookRenameFailure: String?
 
@@ -276,24 +270,20 @@ struct PersonDetailView: View {
         // when focus leaves, house rule). This replaces the old body "Name" Section entirely.
         .toolbar {
             ToolbarItem(placement: .principal) {
-                VStack(spacing: 2) {
-                    TextField("Name", text: $editedName)
-                        .font(.headline)
-                        .multilineTextAlignment(.center)
-                        .fixedSize()
-                        .focused($nameFocused)
-                        .submitLabel(.done)
-                        .onSubmit { commitName() }
-                        .measuresInlineNameWidth()
-                    DashedUnderline().frame(width: nameUnderlineWidth)
+                // The shared inline-name editor owns the focus, the dashed-underline width measurement,
+                // and commit-on-blur/return; the commit LOGIC stays here in `commitName` (roster.rename +
+                // backend syncDisplayName), which reads the `editedName` buffer exactly as before. The
+                // name-clash caption keeps its own wording + red styling in the caption slot.
+                InlineNameField(text: $editedName,
+                                onCommit: { _ in commitName() },
+                                placeholder: "Name",
+                                font: .headline,
+                                alignment: .center,
+                                spacing: 2) {
                     if nameClashes {
                         Text("Another person already uses that name")
                             .font(.caption2).foregroundStyle(.red)
                     }
-                }
-                .onPreferenceChange(InlineNameWidthKey.self) { nameUnderlineWidth = max($0, 24) }
-                .onChange(of: nameFocused) { _, focused in
-                    if !focused { commitName() }
                 }
             }
         }
@@ -468,28 +458,21 @@ struct PersonDetailView: View {
     /// The inline rename field for the selected named look (item 53): the look's name under a dashed
     /// underline, committed when focus leaves (no Save button). A clash with another look fails loud.
     private var lookNameField: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            // `.fixedSize()` + `.measuresInlineNameWidth()` make the dash HUG the look name (item 3)
-            // instead of a fixed 160pt that overshot a short name. Its OWN width state so it never
-            // borrows the wider person-name field's measurement (both can be on screen at once).
-            TextField("Look name", text: $editedLookName)
-                .font(.subheadline)
-                .fixedSize()
-                .focused($lookNameFocused)
-                .submitLabel(.done)
-                .onSubmit { commitLookName() }
-                .accessibilityIdentifier("look-name-field")
-                .measuresInlineNameWidth()
-            DashedUnderline().frame(width: lookNameUnderlineWidth)
+        // The shared inline-name editor (leading, subheadline) — its own focus + width measurement, so the
+        // dash HUGS the look name (item 3) and never borrows the wider person-name field's width even when
+        // both are on screen. The commit LOGIC stays here in `commitLookName` (store.renameVariant), which
+        // reads the `editedLookName` buffer as before; a clash reverts + fails loud via the caption slot.
+        InlineNameField(text: $editedLookName,
+                        onCommit: { _ in commitLookName() },
+                        placeholder: "Look name",
+                        font: .subheadline,
+                        alignment: .leading,
+                        spacing: 4,
+                        accessibilityID: "look-name-field") {
             if let lookRenameFailure {
                 Text(lookRenameFailure).font(.caption).foregroundStyle(.secondary)
             }
         }
-        .onChange(of: lookNameFocused) { _, focused in
-            if !focused { commitLookName() }
-        }
-        // Track the rendered look-name width so the dash hugs it; floor it so the dash never vanishes.
-        .onPreferenceChange(InlineNameWidthKey.self) { lookNameUnderlineWidth = max($0, 24) }
     }
 
     /// Persist an edited LOOK name if it is non-empty and changed; revert the field otherwise. A store
