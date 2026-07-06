@@ -1356,12 +1356,12 @@ struct StreamGridBucketHeader: View {
     let text: String
     var body: some View {
         HStack {
+            Spacer(minLength: 0)
             Text(text)
                 .font(.system(size: 10.5, weight: .semibold)).tracking(0.3)
                 .foregroundStyle(StreamingTheme.Palette.inkFaint)
-            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityIdentifier("stream-grid-bucket-header")
     }
 }
