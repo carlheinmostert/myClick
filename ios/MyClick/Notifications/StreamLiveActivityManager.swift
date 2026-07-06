@@ -25,15 +25,37 @@ final class StreamLiveActivityManager {
     private var pushToStartObserver: Task<Void, Never>?
     private var activityUpdatesObserver: Task<Void, Never>?
 
+    /// EXPERIMENTAL spike (feat/la-unlock-probe-reveal): file name of the NSFileProtectionComplete
+    /// "unlock probe" the widget reads as a lock oracle. Lives at
+    /// `<appGroupContainer>/la-unlock-probe`. A `.complete` file is unreadable while the device is
+    /// locked, so the LA extension can test lock state purely by whether it can read this file.
+    private static let unlockProbeFileName = "la-unlock-probe"
+
     private init() {
         recentBlobIDsByClick = LiveActivityRecentBlobCache.loadAllByClick()
         observeDeviceLock()
         startPushToStartTokenObserver()
         startActivityUpdatesObserver()
         Task {
+            // Seed the unlock probe on launch only if we are already unlocked (a `.complete` write
+            // while locked would fail); the widget cannot reveal the collage until the probe exists.
+            if !self.isDeviceLocked {
+                Self.writeUnlockProbe()
+            }
             await resumeExistingActivities()
             await LiveActivityTokenRegistrar.shared.ensureRegisteredIfPossible()
         }
+    }
+
+    /// EXPERIMENTAL spike (feat/la-unlock-probe-reveal). Best-effort write of a 1-byte
+    /// NSFileProtectionComplete file to `<appGroupContainer>/la-unlock-probe`. This is a lock
+    /// oracle: a `.complete` file is readable ONLY while the device is unlocked, so the LA widget
+    /// tests lock state by whether it can read the probe. Never throws.
+    static func writeUnlockProbe() {
+        guard let container = NotifCache.appGroupContainerURL() else { return }
+        let url = container.appendingPathComponent(unlockProbeFileName)
+        try? FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        try? Data([1]).write(to: url, options: [.completeFileProtection])
     }
 
     /// Persist poke blob id (newest-first) even when Live Activity update is deferred — e.g. locked
@@ -132,6 +154,9 @@ final class StreamLiveActivityManager {
 
     private func handleProtectedDataBecameAvailable() async {
         isDeviceLocked = false
+        // EXPERIMENTAL spike (feat/la-unlock-probe-reveal): device just unlocked — (re)write the
+        // NSFileProtectionComplete probe so the widget's next render can read it and reveal the collage.
+        Self.writeUnlockProbe()
         var bgTask = UIBackgroundTaskIdentifier.invalid
         bgTask = UIApplication.shared.beginBackgroundTask(withName: "LAUnlockBackfill") {
             if bgTask != .invalid {

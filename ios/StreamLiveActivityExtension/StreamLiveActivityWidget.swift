@@ -74,9 +74,31 @@ struct StreamLiveActivityWidget: Widget {
 private struct StreamLiveActivityLockScreenView: View {
     let context: ActivityViewContext<StreamLiveActivityAttributes>
 
+    /// EXPERIMENTAL spike (feat/la-unlock-probe-reveal). Lock oracle: read the app-written
+    /// NSFileProtectionComplete probe at `<appGroupContainer>/la-unlock-probe`. Readable => device
+    /// unlocked; unreadable / throws => locked. It may not fire reliably — that is what we test on device.
+    private var deviceIsUnlocked: Bool {
+        guard let url = NotifCache.appGroupContainerURL()?
+            .appendingPathComponent("la-unlock-probe") else { return false }
+        return (try? Data(contentsOf: url)) != nil
+    }
+
+    /// EXPERIMENTAL spike (feat/la-unlock-probe-reveal). Blob ids the silent poke staged into the
+    /// App Group cache while locked. In the locked-push case `context.state.recentBlobIDs` is empty,
+    /// so the probe-driven reveal reads ids from the cache instead.
+    private var stagedBlobIDs: [String] {
+        guard let clickID = UUID(uuidString: context.attributes.clickID) else { return [] }
+        return Array(LiveActivityRecentBlobCache.recentBlobIDs(for: clickID)
+            .prefix(StreamLiveActivityConstants.maxRecentThumbnails))
+    }
+
     var body: some View {
         Group {
-            if context.state.showThumbnail, !context.state.recentBlobIDs.isEmpty {
+            // Show the collage when EITHER the app-driven path set it, OR (EXPERIMENTAL spike) the
+            // device is unlocked per the probe and we have staged ids from the locked poke.
+            let appDriven = context.state.showThumbnail && !context.state.recentBlobIDs.isEmpty
+            let probeDriven = deviceIsUnlocked && !stagedBlobIDs.isEmpty
+            if appDriven || probeDriven {
                 unlockedCollageLayout
             } else {
                 lockedTextLayout
@@ -157,7 +179,10 @@ private struct StreamLiveActivityLockScreenView: View {
     }
 
     private var visibleBlobIDs: [String] {
-        Array(context.state.recentBlobIDs.prefix(StreamLiveActivityConstants.maxRecentThumbnails))
+        // App-driven ids win when present; otherwise (EXPERIMENTAL spike, probe-driven case) fall back
+        // to the ids the locked poke staged in the cache so the collage has something to render.
+        let appDriven = Array(context.state.recentBlobIDs.prefix(StreamLiveActivityConstants.maxRecentThumbnails))
+        return appDriven.isEmpty ? stagedBlobIDs : appDriven
     }
 }
 
