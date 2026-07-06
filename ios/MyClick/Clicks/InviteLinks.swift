@@ -42,14 +42,17 @@ enum InviteLinks {
 
     /// The app-link an invitee taps once installed.
     ///
-    /// `myclick://join?code=<token>` always; plus `&c=<clickName>` / `&i=<inviterName>` when the
+    /// `<scheme>://join?code=<token>` always; plus `&c=<clickName>` / `&i=<inviterName>` when the
     /// inviter chooses to name the Click and themselves (the default — the share path supplies both).
-    /// Names are base64url-encoded UTF-8 so spaces, punctuation, and unicode survive the round-trip
-    /// without percent-encoding ambiguity. Passing `nil` for a name omits its param (keeps old-link
-    /// shape for tests / callers that don't have a name).
+    /// The scheme is the app's OWN registered scheme (`Bundle.appURLScheme`): the production build
+    /// mints `myclick://join?…`, the Debug/.dev build `myclickdev://join?…`. So a link a tester
+    /// shares from the .dev app re-opens the .dev app, not production — the same flavour-isolation the
+    /// per-config URL scheme buys us. Names are base64url-encoded UTF-8 so spaces, punctuation, and
+    /// unicode survive the round-trip without percent-encoding ambiguity. Passing `nil` for a name
+    /// omits its param (keeps old-link shape for tests / callers that don't have a name).
     static func joinURL(token: String, clickName: String? = nil, inviterName: String? = nil) -> URL {
         var c = URLComponents()
-        c.scheme = "myclick"
+        c.scheme = Bundle.appURLScheme
         c.host = "join"
         var items = [URLQueryItem(name: "code", value: token)]
         if let clickName, let enc = base64urlEncode(clickName) {
@@ -93,14 +96,21 @@ enum InviteLinks {
     }
 
     /// Parse a join link into its token + (optional) link-carried Click name and inviter name.
-    /// Accepts BOTH the custom scheme (`myclick://join?code=…`) and the https universal link
+    /// Accepts BOTH the custom scheme (`<scheme>://join?code=…`) and the https universal link
     /// (`https://myclick.camera/join?code=…`) — the query parsing is identical for both, so a link
     /// opened from Safari as a universal link names the Click on the pending row exactly as the native
     /// deep-link does. Returns nil if the URL is neither. A malformed or absent name param decodes to
     /// `nil` (fail-soft — never throws, never surfaces a half-decoded string): the preview then falls
     /// back to its name-free copy rather than showing garbage.
+    ///
+    /// The custom scheme must be the app's OWN registered scheme (`Bundle.appURLScheme`) — `myclick`
+    /// for the production build, `myclickdev` for the .dev build. Each flavour parses only the
+    /// custom-scheme links it would itself mint; the opposite flavour's scheme (and a foreign scheme)
+    /// is rejected, exactly as an `https` link that isn't the universal-link host/path is. The OS only
+    /// ever hands the app custom-scheme links for a scheme it registered, so in practice the inbound
+    /// scheme always matches; checking it keeps the parser honest and total.
     static func context(from url: URL) -> Context? {
-        let isScheme = url.scheme == "myclick" && url.host == "join"
+        let isScheme = url.scheme == Bundle.appURLScheme && url.host == "join"
         let isWeb = url.scheme == "https" && url.host == webHost && url.path == webJoinPath
         guard isScheme || isWeb,
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
