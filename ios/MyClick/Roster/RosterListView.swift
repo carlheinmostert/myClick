@@ -226,6 +226,7 @@ struct RosterListView: View {
                     }
                 } label: {
                     Label("Enroll a Person", systemImage: "person.crop.circle.badge.plus")
+                        .foregroundStyle(.white)
                 }
             }
             .cardSurface()
@@ -236,25 +237,25 @@ struct RosterListView: View {
 
             // The note persists as a calm standing footer regardless of acknowledgment state. The one-liner
             // is always visible; "Why only family?" expands it inline to the full wording (option C). No
-            // colour-coding, no warning styling — plain secondary text in the founder voice (house rule).
+            // colour-coding, no warning styling — plain grey explainer text in the founder voice (house rule).
+            // This row clears its card panel (`.listRowBackground(Color.clear)`) so it sits directly on the
+            // translucent frosted backdrop — `.onFrostedBackdrop(.body)` is the app's standard legibility
+            // treatment there (K5); plain `.secondary` reads too light on that backdrop (see Theme.swift).
             Section {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(ResponsibilityNote.footerLine)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .onFrostedBackdrop(.body)
                     if footerExpanded {
                         Text(ResponsibilityNote.fullText)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .onFrostedBackdrop(.body)
                     }
                     Button {
                         withAnimation { footerExpanded.toggle() }
                     } label: {
                         Text(footerExpanded ? "Show less" : "Why only family?")
-                            .font(.footnote)
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                    .onFrostedBackdrop(.body)
                 }
                 .padding(.vertical, 2)
                 .listRowBackground(Color.clear)
@@ -504,10 +505,14 @@ struct RosterListView: View {
     }
 
     /// Item 4: the per-person Click-exposure pills. For each REAL Click this person is opted into, a
-    /// pill (in / pending) with an admin marker on the Clicks I administer. When they're in no real
-    /// Click, a calm "Only in My Family" note — they're recognised at home and nowhere shared. No pill
-    /// for the family Click (the exposure read excludes it). The empty note shows only once the read has
-    /// resolved, so it doesn't flash before the first load.
+    /// pill (in / pending). When they're in no real Click, a calm "Only in My Family" note — they're
+    /// recognised at home and nowhere shared. No pill for the family Click (the exposure read excludes
+    /// it). The empty note shows only once the read has resolved, so it doesn't flash before the first
+    /// load.
+    ///
+    /// K7: `showsAdmin` is deliberately omitted here — My Family's pills show Click membership only, never
+    /// an admin marker (the ExposurePill component itself is unchanged and still renders the admin badge
+    /// on the Clicks-hub row-side usage, where it remains meaningful).
     @ViewBuilder private func clickExposurePills(forPerson personID: UUID) -> some View {
         let clicks = exposure.clicks(forPerson: personID)
         if clicks.isEmpty {
@@ -521,8 +526,7 @@ struct RosterListView: View {
                     // (decrypt under the held group key, else the non-PII placeholder — never a leaked
                     // real name for a Click the caller isn't a member of).
                     ExposurePill(label: exposure.clickDisplayName(forClickID: row.clickID),
-                                 status: row.optinState == .approved ? .in : .pending,
-                                 showsAdmin: row.iAdmin)
+                                 status: row.optinState == .approved ? .in : .pending)
                 }
             }
         }
