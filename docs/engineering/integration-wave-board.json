@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "14a74d3a",
+      "tip": "93466838",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -650,92 +650,92 @@
           "label": "K",
           "featureBranch": "feat/cleanup",
           "pr": null,
-          "intoInteg": "Open",
-          "notes": "Branched off integ/light-table-wave-july @ 14a74d3a on 2026-07-06. Feedback stacking wave — K1-K19 stacked 2026-07-06.",
+          "intoInteg": "In progress",
+          "notes": "Branched off integ/light-table-wave-july @ 14a74d3a on 2026-07-06. Feedback stacking wave — K1-K19 stacked 2026-07-06. All 4 sub-branches (clk/fam/lt/off) merged into feat/cleanup; consolidated iPhone 17 Pro simulator build SUCCEEDED; pushed to origin/feat/cleanup. Not merged to staging (awaits Carl privacy review). On-device verification still owed.",
           "tests": [
             {
               "id": "K1",
               "text": "1UP (one-up single-photo) view: the main photo should be edge-to-edge, using the full screen width. Currently it does not span the whole width.",
               "status": "Pending",
-              "notes": "Cause found: LightTableInspectEditor renders via NegativeTrimFrame with trimHidden:false, applying a 6pt-per-side film gutter + rebate bands, narrowing the aperture the photo is aspect-fit into. Fix: pass trimHidden:true at both call sites in LightTableInspectEditor.swift (centreFrame ~639, staticFrame ~718) and zero the paired frameGutter/frameRebate (~1448-1449) so pan/gesture math stays aligned."
+              "notes": "Done — 1UP full-bleed via trimHidden:true + zeroed frameGutter/frameRebate. commit 742197d5. Build green. FLAG: device-verify frame-number chip position now full-bleed. Awaiting on-device verify."
             },
             {
               "id": "K2",
               "text": "1UP view: restore the swipe-left / swipe-right gesture to hide / love a photo (tied to the left- and right-side icons), including the small animation of those icons enlarging during the swipe. This regressed and got lost.",
               "status": "Pending",
-              "notes": "Regression. Find the prior implementation in git history."
+              "notes": "Done — restored swipe-left/right hide/love in 1UP with side-icon enlarge to ~1.5x (StreamView StreamPeekOverlay). commit 6f0f9289. Build green. Awaiting on-device verify (drag feel is device-only)."
             },
             {
               "id": "K3",
               "text": "1UP view: the peek/side card in the carousel (cards either side of the main photo that enable carousel scrolling) is the wrong proportion; it should be narrower and shorter.",
               "status": "Pending",
-              "notes": "'Correct proportion' is ambiguous -> build a mock-up to define it before execution."
+              "notes": "Done — peek cards narrowed 0.84->0.66 width, height capped 170->120pt. commit f1f9b9db. Build green. Tasteful default; awaiting on-device eyeball."
             },
             {
               "id": "K4",
               "text": "Click Hub refresh button (top) should re-cache the Click and all aggregated objects. Footer still reads 'Clicks list last updated 14 hours ago' and never updates on press.",
               "status": "Pending",
-              "notes": "Feature lives on feat/click-hub-redsign, which is included in base integ/light-table-wave-july. Root cause: refresh runs fetchBundle() which likely errors every tap; the error is caught silently (log-only) at ClicksHubSyncCoordinator.swift:93-102 (violates no-silent-fallbacks). Footer only renders when isStale==true, so a successful sync would hide the label rather than update it. Fix: surface sync error to UI + decouple the footer from isStale so it always shows last-updated. Confirm which sub-call fails."
+              "notes": "Done — surface lastSyncError (fail-loud) + footer always shows last-updated (fixes vanish-on-success gate). commits e5003033. Build green. FLAG for Carl: failure shown as quiet inline footer line, not banner/haptic. Awaiting on-device verify."
             },
             {
               "id": "K5",
               "text": "MyFamily screen: bottom explainer text (about people's faces / enroll only / why only the family) is white text on a transparent background -- not allowed. Fix legibility/background.",
               "status": "Pending",
-              "notes": "White-on-transparent contrast fix."
+              "notes": "Done — MyFamily explainer footer to grey via onFrostedBackdrop(.body). commit 14e116ff. Build green. Awaiting on-device verify."
             },
             {
               "id": "K6",
               "text": "MyFamily screen: the 'Enroll a person' button should have white text (it sits on a grey background).",
               "status": "Pending",
-              "notes": ""
+              "notes": "Done — Enroll-a-Person label white text. commit 14e116ff. Build green. Awaiting on-device verify."
             },
             {
               "id": "K7",
               "text": "MyFamily screen: enrolled family cards' Click pills also show an administrator indicator -- unnecessary here, remove it.",
               "status": "Pending",
-              "notes": ""
+              "notes": "Done — admin badge removed from MyFamily Click pills (component untouched elsewhere). commit 14e116ff. Build green. Awaiting on-device verify."
             },
             {
               "id": "K8",
               "text": "Family-member detail form: the member's name must be edited inline in the app bar at the top; remove the separate name section.",
               "status": "Pending",
-              "notes": "House rule: editable name lives in the app bar, never a body field."
+              "notes": "House rule: editable name lives in the app bar, never a body field. Done — member name moved to app-bar inline edit (principal toolbar), body name section removed. commit 6d3dc705. Build green. Awaiting on-device verify."
             },
             {
               "id": "K9",
               "text": "Family-member detail form: section headers (e.g. 'Face', 'Bare Looks') are white text on a transparent background -- not allowed.",
               "status": "Pending",
-              "notes": ""
+              "notes": "Done — member-form section headers (Face / Bare Looks) legible via onFrostedBackdrop(.header). commit 0bf6d358. Build green. Awaiting on-device verify."
             },
             {
               "id": "K10",
               "text": "Family-member detail form: the 'Recapture Bare Looks' button has black text on a grey background; it should be white text.",
               "status": "Pending",
-              "notes": ""
+              "notes": "Done — Recapture Bare Looks button white text. commit 0bf6d358. Build green. Awaiting on-device verify."
             },
             {
               "id": "K11",
               "text": "Click home page / streaming section: pull the notification block out into its own bar (peer to 'retention' and 'streamless click'), relabelled simply 'Notifications'. The receive setting then sits in its own panel with its 'Receive' heading in the big white font and the value (Off / MyFamily / Everyone) to the right of the heading. End state: the streaming section is four grey boxes, one concept each.",
               "status": "Pending",
-              "notes": "Layout restructure -- possible mock-up candidate; confirm at execution."
+              "notes": "Done — streaming split into peer grey boxes: Notifications + Receive (heading + value right). commit 67f2e471. Build green. FLAG for Carl: ended as 3 boxes not 4 — no 'streamless click' concept exists in code; Stream toggle stays with Retention. Awaiting on-device verify."
             },
             {
               "id": "K12",
               "text": "New place / place-edit UI: lots of white text on a transparent background; must all be grey.",
               "status": "Pending",
-              "notes": ""
+              "notes": "Done — place-edit section headers/footers to grey via onFrostedBackdrop. commit 8b8f3763. Build green. Awaiting on-device verify."
             },
             {
               "id": "K13",
               "text": "Place-edit map buttons (Full screen, Re-Center on boundary, Place Boundary here): currently massive with black text on grey; should be white text, smaller, redesigned into elegant compact action buttons.",
               "status": "Pending",
-              "notes": "Redesign -- mock-up candidate."
+              "notes": "Done — three map buttons redesigned to compact white-text MapActionButtonStyle pills in a horizontal ScrollView; 'Recenter on boundary' shortened to 'Recenter'. commit cde930f1. Build green. Awaiting on-device verify (both orientations; MapKit feel device-only)."
             },
             {
               "id": "K14",
               "text": "NEW FEATURE -- Offline mode: on login failure the app must fail into offline mode (aeroplane-mode style) using already-cached biometric + operational data, never locking the user out. Provide a retry-login button under those conditions; surface an offline indicator on the top myClick button that re-engages online mode when tapped; show 'Offline mode engaged' plus a warning that some things are unavailable (no publish, no stream); always allow taking photos using the last-known Click data.",
               "status": "Pending",
-              "notes": "Feature, not cleanup -- needs design/brainstorm and likely its own branch before build."
+              "notes": "Done (design + first-cut) — ConnectivityModel state machine; auth timeout now engages offline on cached roster instead of blocking; offline indicator (wifi.slash) on top My Clicks button + reconnect dialog + 'Offline mode engaged' banner; stream targets emptied offline; develop-to-My-Photos kept. design doc docs/engineering/offline-mode-design.md. commits 316b9fcc + b8a3134c. Build green. DECISION for Carl: publish-vs-develop (blocks streaming-publish, keeps local develop). GAPS: publish gate is UI-layer not deep in relay actor; no NWPathMonitor auto-entry; engage signal is roster-non-empty. Feature — needs Carl review + on-device verify."
             },
             {
               "id": "K15",
@@ -765,7 +765,7 @@
               "id": "K19",
               "text": "Light Table import: the progress bar appears non-functional -- importing five photos, the first took ~5 seconds, then the rest all appeared at once, so the bar does not reflect real progress.",
               "status": "Pending",
-              "notes": "Investigation queued -- launch on Carl's word."
+              "notes": "Diagnosed only (read-only, per Carl). Root cause: invisible SERIAL decode phase in ImagePickers.swift before importProgress is seeded in LightTableView.runImport (~3194); progress bar starts only after all decode done. Fix (NOT built, awaiting Carl go): thread progress through the picker decode loop + seed importProgress at picker-present time for one continuous 0->N. No commit."
             }
           ],
           "onDeviceBuild": "Not merged"
