@@ -1227,6 +1227,19 @@ final class LightTableLayoutTests: XCTestCase {
         XCTAssertEqual(PhotoTapRouter.route(imagePoint: nil, regions: [], hasSelection: false), .none)
     }
 
+    func test_tapRouter_hitSlop_selectsANearMissMask_K16() {
+        // K16 — a tap just OUTSIDE a small manual mask still SELECTS it when a hit slop is supplied (the fit/
+        // level-1 case where taps land coarsely), but with no slop the same near-miss falls through to add/deselect.
+        let manual = manualRegion(CGRect(x: 100, y: 100, width: 40, height: 40))   // rect maxX/maxY = 140
+        let nearMiss = CGPoint(x: 150, y: 120)                                     // 10pt right of the rect
+        // No slop: the near-miss is off the region -> add (nothing selected).
+        XCTAssertEqual(PhotoTapRouter.route(imagePoint: nearMiss, regions: [manual], hasSelection: false, hitSlop: 0),
+                       .addManual)
+        // With 20pt slop the grown rect (80…160) contains the point -> select the existing mask.
+        XCTAssertEqual(PhotoTapRouter.route(imagePoint: nearMiss, regions: [manual], hasSelection: false, hitSlop: 20),
+                       .selectManual(manual.id))
+    }
+
     func test_tapRouter_emptyPictureTap_addsOrDeselects() {
         // A tap on the picture but on NO region: with a selection present it deselects first (swallow the add);
         // with nothing selected it adds a new manual blur at the point.
