@@ -39,10 +39,20 @@ public struct DefaultRecognitionPipeline: RecognitionPipeline {
     private let embedder: FaceEmbedder
     private let matcher: Matcher
 
-    public init(threshold: Double) {
+    /// The occluded and corrected tier thresholds are plumbed through as configurable parameters
+    /// (Refs #335) so a caller can tune them without bypassing this convenience API for a raw
+    /// `Matcher`. Each defaults to its `Matcher` default, so existing call sites — which pass only
+    /// `threshold` — are unaffected. The tuned VALUES remain a separate bench-calibration concern
+    /// (#312); this only exposes the surface. `Matcher.init` still traps if a tier is set below the
+    /// base (Refs #564), so an inverted configuration fails loud here too.
+    public init(threshold: Double,
+                occludedThreshold: Double = Matcher.defaultOccludedThreshold,
+                correctedThreshold: Double = Matcher.defaultCorrectedThreshold) {
         self.detector = FaceDetector()
         self.embedder = FaceEmbedder()
-        self.matcher = Matcher(threshold: threshold)
+        self.matcher = Matcher(threshold: threshold,
+                               occludedThreshold: occludedThreshold,
+                               correctedThreshold: correctedThreshold)
     }
 
     public func detectFaces(in image: CGImage) throws -> [FaceBox] { try detector.detectFaces(in: image) }
