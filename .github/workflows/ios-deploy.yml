@@ -1,25 +1,33 @@
 name: iOS Deploy (TestFlight)
 
-# Ships signed builds to TestFlight. Two triggers:
-#   - workflow_dispatch: a MANUAL "ship it" button. Run it from the `staging`
-#     branch (Actions -> iOS Deploy -> Run workflow -> Branch: staging) to push the
-#     DEV flavour to the myClick-dev TestFlight app for the test team.
-#   - push to main: AUTOMATIC. A promotion to main ships the PROD flavour to the
-#     production TestFlight app.
-# Public App Store submission is intentionally NOT here -- it stays a deliberate
-# manual step (the privacy sign-off) until a live App Store listing exists.
+# Ships signed builds to TestFlight. Two triggers, both hands-off (no button to press):
+#
+#   - push a `deploy-staging-*` TAG: ships the DEV flavour (fastlane beta_dev) to the
+#     myClick-dev TestFlight app. This is the "ship it" action for the test team. A tag
+#     is used deliberately instead of workflow_dispatch: a tag trigger fires from the
+#     staging branch with NO dependency on the repo's default branch, whereas a
+#     workflow_dispatch "Run workflow" button only appears once the file is on the
+#     default branch (main). The tag is pushed on request (e.g. by the assistant), so
+#     nobody has to open the Actions UI.
+#
+#   - push to `main` touching ios/**: AUTOMATIC. A promotion to main ships the PROD
+#     flavour (fastlane beta) to the production TestFlight app. Gated on ios/** actually
+#     changing so routine docs-only commits to main never trigger a build. (Only active
+#     once this file reaches main via the first staging->main promotion.)
+#
+# Public App Store submission is intentionally NOT here -- it stays a deliberate manual
+# step (the privacy sign-off) until a live App Store listing exists.
 #
 # Runs on the self-hosted mac-mini runner and reuses the existing Fastlane lanes
 # (beta_dev for dev, beta for prod). Credentials come from the runner's
-# ~/.config/myclick/asc.env (the same file the manual lanes use); the runner's
-# keychain must hold the team Apple Distribution identity. If either is missing the
-# job fails LOUDLY (no silent skip) -- that is the one-time signing setup for the mini.
+# ~/.config/myclick/asc.env (the same file the manual lanes use); the runner's keychain
+# must hold the team Apple Distribution identity. If either is missing the job fails
+# LOUDLY (no silent skip) -- that is the one-time signing setup for the mini.
 
 on:
-  workflow_dispatch:
   push:
     branches: [main]
-    paths: ['ios/**']
+    tags: ['deploy-staging-*']
 
 concurrency:
   # Never cancel an in-flight upload; let it finish.
@@ -34,16 +42,48 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # Check out the branch by name (not a detached SHA) so the prod `beta`
-          # lane's ensure_git_branch("main") guard is satisfied on a push to main;
-          # full history so the build number (git commit count) is correct.
+          # Check out by ref name (a tag stays detached, which the dev `beta_dev` lane
+          # allows; a main push lands on the `main` branch so the prod `beta` lane's
+          # ensure_git_branch("main") guard is satisfied). Full history so the build
+          # number (git commit count) is correct.
           ref: ${{ github.ref_name }}
           fetch-depth: 0
 
+      - name: Decide lane (and whether to run)
+        id: decide
+        run: |
+          set -euo pipefail
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "lane=beta_dev" >> "$GITHUB_OUTPUT"
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "Tag ${{ github.ref_name }} -> dev lane (beta_dev) -> myClick-dev TestFlight."
+          elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            # main also carries frequent docs-only commits -- only ship prod when ios/** changed.
+            base="${{ github.event.before }}"
+            if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+              changed="ios/UNKNOWN_BASE"   # missing base (e.g. first push) -> fail safe, treat as changed
+            else
+              changed="$(git diff --name-only "$base" "${{ github.sha }}")"
+            fi
+            if echo "$changed" | grep -qE '^ios/'; then
+              echo "lane=beta" >> "$GITHUB_OUTPUT"
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              echo "main push with ios/** changes -> prod lane (beta) -> production TestFlight."
+            else
+              echo "run=false" >> "$GITHUB_OUTPUT"
+              echo "main push with no ios/** changes -> nothing to deploy."
+            fi
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Ref ${{ github.ref }} is neither a deploy-staging-* tag nor main -> skip."
+          fi
+
       - name: Ensure XcodeGen
+        if: steps.decide.outputs.run == 'true'
         run: command -v xcodegen >/dev/null || brew install xcodegen
 
       - name: Load App Store Connect credentials
+        if: steps.decide.outputs.run == 'true'
         run: |
           set -euo pipefail
           creds="$HOME/.config/myclick/asc.env"
@@ -58,18 +98,7 @@ jobs:
             echo "ASC_KEY_PATH=$ASC_KEY_PATH"
           } >> "$GITHUB_ENV"
 
-      - name: Select lane (dev for manual/staging, prod for main)
-        id: lane
-        run: |
-          set -euo pipefail
-          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref }}" = "refs/heads/main" ]; then
-            echo "lane=beta" >> "$GITHUB_OUTPUT"
-            echo "Selected prod lane (beta) -> production TestFlight."
-          else
-            echo "lane=beta_dev" >> "$GITHUB_OUTPUT"
-            echo "Selected dev lane (beta_dev) -> myClick-dev TestFlight."
-          fi
-
-      - name: fastlane ${{ steps.lane.outputs.lane }}
+      - name: fastlane ${{ steps.decide.outputs.lane }}
+        if: steps.decide.outputs.run == 'true'
         working-directory: ios
-        run: fastlane ${{ steps.lane.outputs.lane }}
+        run: fastlane ${{ steps.decide.outputs.lane }}
