@@ -1951,6 +1951,28 @@ private struct StreamPeekOverlay: View {
     /// Points of horizontal pull needed to commit a hide/love. A deliberate flick, clear of an accidental nudge.
     private let swipeCommitDistance: CGFloat = 90
 
+    /// K2 — the side action label ("Love" / "Hide") that grows in beneath its icon as the swipe nears commit.
+    /// Fades + scales up with `swipeProgress`; empty (zero opacity/scale) at rest so it clears on a below-threshold
+    /// release. Aligned under its icon via the same edge inset the HUD uses. Only one inset is set per side.
+    @ViewBuilder
+    private func swipeLabel(_ text: String, showing: Bool, leadingInset: CGFloat = 0,
+                            trailingInset: CGFloat = 0) -> some View {
+        let progress = showing ? CGFloat(swipeProgress) : 0
+        HStack(spacing: 0) {
+            if leadingInset > 0 { Spacer(minLength: 0) }
+            Text(text)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.55), radius: 3, x: 0, y: 1)
+                .padding(.leading, leadingInset)
+                .padding(.trailing, trailingInset)
+            if trailingInset > 0 { Spacer(minLength: 0) }
+        }
+        .opacity(Double(progress))
+        .scaleEffect(0.7 + 0.3 * progress, anchor: leadingInset > 0 ? .leading : .trailing)
+        .allowsHitTesting(false)
+    }
+
     var body: some View {
         GeometryReader { geo in
             let aperture = geo.size
@@ -1978,28 +2000,37 @@ private struct StreamPeekOverlay: View {
                     .zIndex(20)
             }
             .overlay(alignment: .trailing) {
-                StreamHeartHUD(filled: model.effectiveHearted(liveID),
-                               fillFraction: model.heartFillFraction(liveID),
-                               placement: .screenTrailingCenter(trailingInset: 12),
-                               onTap: { model.toggleFavourite(liveID) })
-                    .id(liveID)
-                    // K2 — the heart grows as a swipe-RIGHT (toward it) pulls the photo its way.
-                    .scaleEffect(heartSwipeScale, anchor: .trailing)
-                    .accessibilityIdentifier("stream-peek-heart")
+                VStack(spacing: 6) {
+                    StreamHeartHUD(filled: model.effectiveHearted(liveID),
+                                   fillFraction: model.heartFillFraction(liveID),
+                                   placement: .screenTrailingCenter(trailingInset: 12),
+                                   onTap: { model.toggleFavourite(liveID) })
+                        .id(liveID)
+                        // K2 — the heart grows as a swipe-RIGHT (toward it) pulls the photo its way.
+                        .scaleEffect(heartSwipeScale, anchor: .trailing)
+                        .accessibilityIdentifier("stream-peek-heart")
+                    // K2 — a "Love" label grows in beneath the heart as a swipe-RIGHT nears its commit; it clears
+                    // when the swipe releases below threshold or reverses direction.
+                    swipeLabel("Love", showing: swipeX > 0, trailingInset: 12)
+                }
             }
             .overlay(alignment: .leading) {
-                StreamHideHUD(hidden: model.isPhotoHidden(liveID),
-                              placement: .screenLeadingCenter(leadingInset: 12)) {
-                    if model.isPhotoHidden(liveID) {
-                        model.unhidePhoto(liveID)
-                    } else {
-                        model.hidePhoto(liveID)
-                        onDismiss()
+                VStack(spacing: 6) {
+                    StreamHideHUD(hidden: model.isPhotoHidden(liveID),
+                                  placement: .screenLeadingCenter(leadingInset: 12)) {
+                        if model.isPhotoHidden(liveID) {
+                            model.unhidePhoto(liveID)
+                        } else {
+                            model.hidePhoto(liveID)
+                            onDismiss()
+                        }
                     }
+                    // K2 — the eye grows as a swipe-LEFT (toward it) pulls the photo its way.
+                    .scaleEffect(hideSwipeScale, anchor: .leading)
+                    .accessibilityIdentifier("stream-peek-hide")
+                    // K2 — a "Hide" label grows in beneath the eye as a swipe-LEFT nears its commit.
+                    swipeLabel("Hide", showing: swipeX < 0, leadingInset: 12)
                 }
-                // K2 — the eye grows as a swipe-LEFT (toward it) pulls the photo its way.
-                .scaleEffect(hideSwipeScale, anchor: .leading)
-                .accessibilityIdentifier("stream-peek-hide")
             }
             .simultaneousGesture(pinch(aperture: aperture))
             .simultaneousGesture(drag(aperture: aperture))
@@ -2034,7 +2065,7 @@ private struct StreamPeekOverlay: View {
     private func adjacentCard(id: BlobID, slot: Int, aperture: CGSize) -> some View {
         let layout = StreamTriageCarousel.layout(for: slot, apertureHeight: aperture.height)
         let treatment = StreamTriageCarousel.sidecarTreatment(for: slot)
-        let sidecar = StreamPeekGeometry.sidecarFrame(in: aperture)
+        let sidecar = StreamPeekGeometry.sidecarFrame(in: aperture, slot: slot)
         return Group {
             if let img = model.decryptedImage(id) {
                 Image(uiImage: img).resizable().scaledToFill()
@@ -2167,17 +2198,23 @@ private struct StreamPeekOverlay: View {
                     let committed = abs(swipeX) >= swipeCommitDistance
                     if committed {
                         if swipeX > 0 {
-                            model.toggleFavourite(liveID)   // swipe-RIGHT toward the heart LOVES
+                            if !model.effectiveHearted(liveID) { model.toggleFavourite(liveID) }  // swipe-RIGHT LOVES
                             Haptics.tap()
-                        } else {
-                            if !model.isPhotoHidden(liveID) {
-                                model.hidePhoto(liveID)     // swipe-LEFT toward the eye HIDES
-                                Haptics.tap()
-                                onDismiss()
-                            }
+                        } else if !model.isPhotoHidden(liveID) {
+                            model.hidePhoto(liveID)         // swipe-LEFT toward the eye HIDES
+                            Haptics.tap()
                         }
+                        // The photo has been dealt with — scroll it away. Advance to the NEXT (older) photo, the
+                        // same next-item move the vertical browse makes. Reset the slide offset instantly (no
+                        // spring-back — the card is leaving) so the advance transition reads cleanly.
+                        swipeX = 0
+                        lastBrowse = .older
+                        withAnimation(.easeInOut(duration: 0.22)) {
+                            if !model.peekNeighbour(.older) { onDismiss() }  // no older neighbour ⇒ close
+                        }
+                    } else {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { swipeX = 0 }
                     }
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { swipeX = 0 }
                 }
                 horizontalSwipeLatched = false
             }
