@@ -55,19 +55,27 @@ public struct EncryptedScenePlaceholder: View {
     /// When true the photo is actively fetching + unlocking on-device (display-decrypt in flight): show a
     /// SPINNER over the lock and a "Decrypting…" caption, so a row that scrolls in reads as working, not frozen.
     var loading: Bool = false
-    public init(big: Bool, loading: Bool = false) { self.big = big; self.loading = loading }
+    /// R2 — when true the display decrypt FAILED for this blob: show a distinct broken-lock "Couldn't decrypt
+    /// — tap to retry" state instead of the pending placeholder (which was indistinguishable from "no photo",
+    /// the "no silent fallbacks" violation). `failed` wins over `loading`. Tapping calls `onRetry`.
+    var failed: Bool = false
+    /// The retry action for the FAILED state (clears the failure mark and re-attempts the decrypt).
+    var onRetry: (() -> Void)? = nil
+    public init(big: Bool, loading: Bool = false, failed: Bool = false, onRetry: (() -> Void)? = nil) {
+        self.big = big; self.loading = loading; self.failed = failed; self.onRetry = onRetry
+    }
 
     public var body: some View {
         ZStack {
             StreamingTheme.sceneGradient(7)
-                .overlay(Color.black.opacity(0.45))
+                .overlay(Color.black.opacity(failed ? 0.55 : 0.45))
             VStack(spacing: big ? 8 : 3) {
                 ZStack {
-                    Image(systemName: "lock.fill")
+                    Image(systemName: failed ? "lock.trianglebadge.exclamationmark" : "lock.fill")
                         .font(.system(size: big ? 26 : 14, weight: .semibold))
                         .foregroundStyle(StreamingTheme.Palette.inkDim)
-                        .opacity(loading ? 0.35 : 1)
-                    if loading {
+                        .opacity(loading && !failed ? 0.35 : 1)
+                    if loading && !failed {
                         // The "it's working" cue Carl asked for — an on-glyph spinner while the row decrypts.
                         ProgressView()
                             .progressViewStyle(.circular)
@@ -76,19 +84,47 @@ public struct EncryptedScenePlaceholder: View {
                     }
                 }
                 if big {
-                    Text(loading ? "Decrypting…" : "Encrypted")
+                    Text(failed ? "Couldn't decrypt" : (loading ? "Decrypting…" : "Encrypted"))
                         .font(StreamingTheme.Fonts.body(13).weight(.semibold))
                         .foregroundStyle(StreamingTheme.Palette.ink)
-                    Text(loading ? "fetching + unlocking on your device" : "decryption pending the crypto pipeline")
+                    Text(failed ? "Tap to retry"
+                                : (loading ? "fetching + unlocking on your device"
+                                           : "decryption pending the crypto pipeline"))
                         .font(StreamingTheme.Fonts.caption(10))
                         .foregroundStyle(StreamingTheme.Palette.inkFaint)
                         .multilineTextAlignment(.center)
+                } else if failed {
+                    // Compact cells have no room for two lines — a single short "Retry" cue keeps the affordance
+                    // legible without crowding the small thumb.
+                    Text("Retry")
+                        .font(StreamingTheme.Fonts.caption(9).weight(.semibold))
+                        .foregroundStyle(StreamingTheme.Palette.ink)
                 }
             }
             .padding(6)
         }
         .clipped()
-        .accessibilityIdentifier(loading ? "stream-decrypting-placeholder" : "stream-encrypted-placeholder")
+        .contentShape(Rectangle())
+        // Only the FAILED state is tappable-to-retry; pending / stub placeholders keep their normal tap
+        // routing (peek / select) untouched, so this adds an affordance without stealing existing gestures.
+        .modifier(RetryTapModifier(active: failed, action: onRetry))
+        .accessibilityIdentifier(failed ? "stream-decrypt-failed-placeholder"
+                                         : (loading ? "stream-decrypting-placeholder"
+                                                    : "stream-encrypted-placeholder"))
+    }
+}
+
+/// Attaches a tap-to-retry gesture ONLY when the placeholder is in the FAILED state — so the pending and stub
+/// placeholders never intercept the grid's own tap routing (peek / select).
+private struct RetryTapModifier: ViewModifier {
+    let active: Bool
+    let action: (() -> Void)?
+    func body(content: Content) -> some View {
+        if active, let action {
+            content.onTapGesture { action() }
+        } else {
+            content
+        }
     }
 }
 
