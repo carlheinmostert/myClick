@@ -95,6 +95,9 @@ private struct StreamLiveActivityLockScreenView: View {
                 Text(newPhotosLabel)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                Text("Tap to view")
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
             }
             Spacer(minLength: 0)
         }
