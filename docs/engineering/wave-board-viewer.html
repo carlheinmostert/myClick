@@ -860,8 +860,8 @@
             {
               "id": "K5",
               "text": "MyFamily screen: bottom explainer text (about people's faces / enroll only / why only the family) is white text on a transparent background -- not allowed. Fix legibility/background.",
-              "status": "Pending",
-              "notes": "Done — MyFamily explainer footer to grey via onFrostedBackdrop(.body). commit 14e116ff. Build green. Awaiting on-device verify. — R2 fix: solid .underline() on the 'Why only family?' link (RosterListView.swift). commit 573cb2f6. Build green. Re-verify on next device build. On device build 1396 for re-test."
+              "status": "Pass",
+              "notes": "Done — MyFamily explainer footer to grey via onFrostedBackdrop(.body). commit 14e116ff. Build green. Awaiting on-device verify. — R2 fix: solid .underline() on the 'Why only family?' link (RosterListView.swift). commit 573cb2f6. Build green. Re-verify on next device build. On device build 1396 for re-test. — DEVICE-VERIFIED PASS on build 1396 (2026-07-06)."
             },
             {
               "id": "K6",
@@ -896,8 +896,8 @@
             {
               "id": "K11",
               "text": "Click home page / streaming section: pull the notification block out into its own bar (peer to 'retention' and 'streamless click'), relabelled simply 'Notifications'. The receive setting then sits in its own panel with its 'Receive' heading in the big white font and the value (Off / MyFamily / Everyone) to the right of the heading. End state: the streaming section is four grey boxes, one concept each.",
-              "status": "Pending",
-              "notes": "Done — streaming split into peer grey boxes: Notifications + Receive (heading + value right). commit 67f2e471. Build green. FLAG for Carl: ended as 3 boxes not 4 — no 'streamless click' concept exists in code; Stream toggle stays with Retention. Awaiting on-device verify. — Carl DECISION: keep 3 boxes (no 'streamless click' concept in code). Resolved, no further change. — R2 fix: Receive now FIRST, header shrunk to normal, right-side value removed, whole Notifications box .disabled when Receive scope is off (ClickDetailView.swift). commit 6f614795. Build green. Re-verify. On device build 1396 for re-test."
+              "status": "Pass",
+              "notes": "Done — streaming split into peer grey boxes: Notifications + Receive (heading + value right). commit 67f2e471. Build green. FLAG for Carl: ended as 3 boxes not 4 — no 'streamless click' concept exists in code; Stream toggle stays with Retention. Awaiting on-device verify. — Carl DECISION: keep 3 boxes (no 'streamless click' concept in code). Resolved, no further change. — R2 fix: Receive now FIRST, header shrunk to normal, right-side value removed, whole Notifications box .disabled when Receive scope is off (ClickDetailView.swift). commit 6f614795. Build green. Re-verify. On device build 1396 for re-test. — DEVICE-VERIFIED PASS on build 1396 (2026-07-06)."
             },
             {
               "id": "K12",
@@ -908,8 +908,8 @@
             {
               "id": "K13",
               "text": "Place-edit map buttons (Full screen, Re-Center on boundary, Place Boundary here): currently massive with black text on grey; should be white text, smaller, redesigned into elegant compact action buttons.",
-              "status": "Pending",
-              "notes": "Done — three map buttons redesigned to compact white-text MapActionButtonStyle pills in a horizontal ScrollView; 'Recenter on boundary' shortened to 'Recenter'. commit cde930f1. Build green. Awaiting on-device verify (both orientations; MapKit feel device-only). — R2 fix: replaced horizontal ScrollView with a native SwiftUI FlowLayout so the map buttons WRAP (both orientations); no scroll (PremisesEditorView.swift). commit f6a80c3a. Build green. Re-verify. On device build 1396 for re-test."
+              "status": "Pass",
+              "notes": "Done — three map buttons redesigned to compact white-text MapActionButtonStyle pills in a horizontal ScrollView; 'Recenter on boundary' shortened to 'Recenter'. commit cde930f1. Build green. Awaiting on-device verify (both orientations; MapKit feel device-only). — R2 fix: replaced horizontal ScrollView with a native SwiftUI FlowLayout so the map buttons WRAP (both orientations); no scroll (PremisesEditorView.swift). commit f6a80c3a. Build green. Re-verify. On device build 1396 for re-test. — DEVICE-VERIFIED PASS on build 1396 (2026-07-06)."
             },
             {
               "id": "K14",
@@ -974,8 +974,8 @@
             {
               "id": "K24",
               "text": "Click Hub refresh fails every time (list stale 16h+); K4 banner correctly shows the failure but the sync never succeeds.",
-              "status": "Pending",
-              "notes": "ROOT CAUSE (server-side, not client): the refresh calls get_my_clicks_hub_revision(); that Postgres function DOES NOT EXIST on staging (gjwsgizrruxhviuffhqj) — migration 0070_get_my_clicks_hub_revision.sql was never applied (staging history jumps 0067->0071). Every refresh throws on that one RPC and fails the whole cycle; the other 3 RPCs are fine. FIX: apply migration 0070 to staging (additive+idempotent, dependencies preflighted). No app code change. BLOCKED on Carl's approval to apply the staging migration. Migration 0070 APPLIED to staging 2026-07-06; refresh should work on-device now; re-verify on build 1396."
+              "status": "Pass",
+              "notes": "ROOT CAUSE (server-side, not client): the refresh calls get_my_clicks_hub_revision(); that Postgres function DOES NOT EXIST on staging (gjwsgizrruxhviuffhqj) — migration 0070_get_my_clicks_hub_revision.sql was never applied (staging history jumps 0067->0071). Every refresh throws on that one RPC and fails the whole cycle; the other 3 RPCs are fine. FIX: apply migration 0070 to staging (additive+idempotent, dependencies preflighted). No app code change. BLOCKED on Carl's approval to apply the staging migration. Migration 0070 APPLIED to staging 2026-07-06; refresh should work on-device now; re-verify on build 1396. — DEVICE-VERIFIED PASS on build 1396 (2026-07-06)."
             },
             {
               "id": "K25",
