@@ -372,7 +372,7 @@ final class CountingFakeRelay: StreamRelayApiClient, StreamBytesEncrypting {
     func subscribedClicks() async throws -> [StreamClick] {
         Array(Set(entries.map { $0.clickID })).map { StreamClick(id: $0, name: "Click") }
     }
-    func fetchStreamBlobCiphertext(blobID: BlobID) async throws -> StreamBlobCiphertextRef {
+    func fetchStreamBlobCiphertext(blobID: BlobID, knownClickID: ClickID? = nil) async throws -> StreamBlobCiphertextRef {
         fetchCount += 1
         fetchedIDs.insert(blobID)
         return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: "fake://\(blobID)", decryptedJPEG: plaintext)

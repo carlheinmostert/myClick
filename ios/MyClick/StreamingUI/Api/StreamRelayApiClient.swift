@@ -99,7 +99,13 @@ public protocol StreamRelayApiClient: AnyObject {
     /// the caller passes all five gate clauses. The first fetch that passes through the latent-trial arm
     /// stamps the trial open in the same transaction (idempotent). The UI calls this on a Download tap;
     /// it never decrypts here. `[P]`.
-    func fetchStreamBlobCiphertext(blobID: BlobID) async throws -> StreamBlobCiphertextRef
+    ///
+    /// `knownClickID` (R2): the blob's Click id if the CALLER already holds it (the view-model always does —
+    /// it lists the blob's entry with its `clickID`). The live client needs the Click to pick the group key
+    /// for the receive decrypt; historically it learned this ONLY from the last-shown `list_stream` side, so a
+    /// blob whose Click wasn't learned on the current side fell through to a blank placeholder. Passing the
+    /// known id decouples the decrypt from which side was last listed. `nil` ⇒ fall back to the learned map.
+    func fetchStreamBlobCiphertext(blobID: BlobID, knownClickID: ClickID?) async throws -> StreamBlobCiphertextRef
 
     /// `fetch_for_reblur` — the ENTITLEMENT-EXEMPT re-blur fetch. Returns a denied blob's ciphertext so
     /// a withdrawing guardian's device can tighten it, bypassing the entitlement and standing-withdrawal

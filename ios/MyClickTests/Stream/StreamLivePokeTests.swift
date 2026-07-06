@@ -66,7 +66,7 @@ private final class ListingCountRelay: StreamRelayApiClient {
     func subscribedClicks() async throws -> [StreamClick] {
         [StreamClick(id: clickID, name: "Class", streamTTLDays: 30)]
     }
-    func fetchStreamBlobCiphertext(blobID: BlobID) async throws -> StreamBlobCiphertextRef {
+    func fetchStreamBlobCiphertext(blobID: BlobID, knownClickID: ClickID? = nil) async throws -> StreamBlobCiphertextRef {
         throw StreamRelayError.malformedResponse
     }
     func retractStreamBlob(blobID: BlobID, expectedVersion: Int) async throws {}

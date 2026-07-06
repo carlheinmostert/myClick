@@ -444,7 +444,8 @@ final class StreamLiveActivityManager {
                let displayCache,
                let cached = try? displayCache.read(blobUUID, now: Date(), liveVersion: entry.version) {
                 jpeg = cached
-            } else if let ref = try? await client.fetchStreamBlobCiphertext(blobID: blobUUID),
+            } else if let ref = try? await client.fetchStreamBlobCiphertext(
+                        blobID: blobUUID, knownClickID: entry?.clickID),
                       let decrypted = ref.decryptedJPEG {
                 jpeg = decrypted
             }
