@@ -12,7 +12,10 @@ enum ProvenanceWriter {
     struct WriteError: Error {}
 
     static func embed(_ stamp: ProvenanceStamp, into jpeg: Data) throws -> Data {
-        let token = stamp.encode() as CFString
+        // `encode()` throws on a serialization failure (#550) rather than yielding an empty token; the
+        // failure propagates out of `embed` (which already throws), so a stamp is never written absent-yet-
+        // silent. In practice the fields are all JSON primitives, so this never fires.
+        let token = try stamp.encode() as CFString
 
         guard let src = CGImageSourceCreateWithData(jpeg as CFData, nil) else { throw WriteError() }
 

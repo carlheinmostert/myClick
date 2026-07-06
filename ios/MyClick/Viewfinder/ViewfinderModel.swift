@@ -168,13 +168,34 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// path where a capture's compressed bytes could not even be proxy-decoded (corrupt/empty representation). The
     /// placeholder is enqueued and IMMEDIATELY marked failed on that path, so this pixel is never rendered or held —
     /// it exists only so the fail-closed "mark this shot failed" flow can run through the normal placeholder API
-    /// rather than a special case. Built once (a 1x1 is a few bytes); force-unwrapped because a 1x1 RGBA context
-    /// cannot fail to construct on any supported device.
+    /// rather than a special case. Built once (a 1x1 is a few bytes).
+    ///
+    /// FAIL LOUD, NOT FAIL CRASH (#527): a `CGContext` with an unexpected colorspace/pixel-format combination
+    /// returns nil (Apple-documented), so a force-unwrap here would crash the app at launch — a static `let` is
+    /// realised on first touch, and a launch-time crash is far worse than a graceful degrade. A 1x1 RGBA context
+    /// cannot fail on any supported device, so the guard below is belt-and-braces: on the impossible nil it logs a
+    /// fault and falls back to a `UIGraphicsImageRenderer` 1x1 (which draws a real bitmap independent of the
+    /// `CGColorSpaceCreateDeviceRGB` path), so the non-optional contract holds without ever force-unwrapping. If
+    /// the platform cannot produce even a 1x1 bitmap by EITHER path it is fundamentally broken; we trap with a
+    /// clear message (an honest, explained fail-loud) rather than an opaque `!` crash.
     static let tinyPlaceholderPixel: CGImage = {
-        let ctx = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
-                            space: CGColorSpaceCreateDeviceRGB(),
-                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-        return ctx.makeImage()!
+        if let ctx = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: CGColorSpaceCreateDeviceRGB(),
+                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+           let image = ctx.makeImage() {
+            return image
+        }
+        // Unreachable on any supported device; log loudly and degrade rather than crash at launch (#527).
+        os_log("tinyPlaceholderPixel: 1x1 CGContext unavailable; falling back to UIGraphicsImageRenderer",
+               log: .default, type: .fault)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let rendered = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1), format: format).image { _ in }
+        if let cg = rendered.cgImage { return cg }
+        // Both bitmap paths failed — the platform can't make a 1x1 image at all. Fail loud with an explanation
+        // (never an opaque force-unwrap): the placeholder API needs a real CGImage, so there is nothing safe to
+        // return, but at least the crash names its cause.
+        preconditionFailure("tinyPlaceholderPixel: no 1x1 CGImage available via CGContext or UIGraphicsImageRenderer")
     }()
     // Rebuilt on each camera open (`start()`) so a developer threshold change applies on the next open
     // (see `rebuildPipelines`). `var` rather than `let` purely to allow that re-source; the rebuild only
@@ -1316,195 +1337,208 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// free the instant the pass is done. So a long burst's waiting line stacks compressed blobs, not full-res
     /// decodes — the bound that keeps the footprint off the Jetsam ceiling. The placeholder gets a cheap proxy
     /// (a few tens of KB) for sizing, never the full original (the tray never renders a `.processing` placeholder).
+    // MARK: Deferred obscure pass (the capture pipeline, #529 decomposition)
+    //
+    // #529: `processCapture` was one ~190-line `Task` body interleaving nine responsibilities. It is broken
+    // into named steps below — WITHOUT any behaviour change. The pipeline reads as a linear sequence:
+    //
+    //   proxy placeholder → acquire permit → decode → run+obscure → resolve+persist
+    //
+    // The exactly-once contracts are unchanged and now each live in ONE place:
+    //   • processingCount: the press adds +1; EXACTLY ONE of the terminal steps drops it back — the proxy-nil
+    //     path, `failAndRelease(...)` (decode-nil / obscure-nil / thrown), or `resolveAndPersist(...)` (success).
+    //   • the backpressure permit: acquired ONCE in `processCapture`; released ONCE by whichever terminal step
+    //     the flow reaches after acquisition (`failAndRelease` or `resolveAndPersist`). The pre-acquire proxy-nil
+    //     path returns before any permit exists, so it must NOT release — and does not.
+    // The step helpers are the SAME statements as the old inline body, in the SAME order, with the SAME
+    // MainActor hops; only the bracketing moved.
     private func processCapture(id captureID: UUID, captured: CapturedFrame) {
         Task { [weak self] in
             guard let self else { return }
             let roster = self.currentRoster()
-            // (3) Placeholder + free. The frame is in hand (compressed): drop the placeholder and bump the
-            // in-flight count, then this task hands off to the deferred pass. The viewfinder is free for the
-            // next press (which has already fired its own synchronous capture if the user fired again). The
-            // placeholder is enqueued IMMEDIATELY — before any backpressure wait — so NO shot is ever dropped:
-            // every press's frame is captured and safely queued the instant it arrives. The placeholder carries a
-            // CHEAP PROXY (downscaled, ~tens of KB), NOT the full-res decode: the tray never renders a
-            // `.processing` placeholder (fail-closed — only a `.ready` item's obscured render reaches the screen),
-            // so the placeholder needs the original only for sizing, and holding the full 12MP decode here is
-            // exactly the waiting-line stack-up the compressed-hold fix removes. A nil proxy (decode failed) is
-            // surfaced as a failed card rather than holding an unusable shot.
-            guard let proxy = captured.placeholderProxy() else {
-                await MainActor.run {
-                    self.reviewQueue.enqueuePlaceholder(id: captureID, original: Self.tinyPlaceholderPixel)
-                    self.reviewQueue.markFailed(id: captureID)
-                    self.processingCount -= 1   // reconcile the press-time +1 (this shot failed at the proxy)
-                }
-                os_log("capture decode produced no proxy; capture marked failed", log: .default, type: .error)
-                return
-            }
-            await MainActor.run {
-                self.reviewQueue.enqueuePlaceholder(id: captureID, original: proxy)   // press-time +1 already counted this shot
-            }
 
-            // (4a) BACKPRESSURE (the burst-memory cap). Acquire a permit before the heavy detect -> segment
-            // -> composite work. At most `maxInFlightCaptures` captures hold a permit (and so are actively
-            // processing a full-res original) at once; a rapid-fire burst beyond that SUSPENDS here, holding
-            // its already-captured frame safely queued until a permit frees. This bounds how many full-res
-            // originals are in the heavy working set simultaneously, so the burst can't grow the footprint
-            // unbounded. NOTHING is dropped — the placeholder is already in the tray; this only PACES the
-            // heavy work. The serial CapturePipeline actor already runs one at a time; the cap additionally
-            // bounds how many originals are HELD in the active pipeline at once. The permit is released the
-            // instant this capture's obscured render is produced — explicitly at the end of BOTH the success
-            // and the failure branch below (no exception-driven control flow; each path releases exactly once,
-            // so the permit pool can never leak a slot and stall the next burst).
+            // (3) Placeholder + free. Enqueue the cheap proxy placeholder IMMEDIATELY, before any backpressure
+            // wait, so no shot is ever dropped. A nil proxy fails the shot terminally (BEFORE any permit exists),
+            // so this path returns without touching the permit pool.
+            guard await self.enqueuePlaceholderOrFail(id: captureID, captured: captured) else { return }
+
+            // (4a) BACKPRESSURE (the burst-memory cap). Acquire a permit before the heavy work; from HERE on,
+            // every exit path MUST release it exactly once — the terminal helpers below own that release.
             await self.captureBackpressure.acquire()
 
-            // DECODE-ON-DEMAND (compressed-hold fix). Only NOW — after a permit is in hand, just before the heavy
-            // pass — do we decode the full 12MP `CGImage` from the compressed bytes. At most `maxInFlightCaptures`
-            // captures hold a permit at once, so at most that many full-res decodes exist simultaneously; the rest
-            // of the burst waited above holding only compressed blobs. The decode is a local: the obscure pass's
-            // produced `.ready` ReviewItem takes ownership of it (review needs it), and this local reference goes
-            // out of scope as the task ends, so no EXTRA long-lived full-res copy is retained beyond the tray's
-            // `.ready` item. A nil decode (corrupt/empty representation) is handled fail-closed: mark the card
-            // failed and release the permit (no exception-driven control flow — we ASK whether the decode
-            // succeeded, never trap).
+            // DECODE-ON-DEMAND (compressed-hold fix). Decode the full 12MP `CGImage` only now, after a permit is
+            // in hand. A nil decode fails the shot and releases the permit inside `failAndRelease`.
             guard let original = captured.decode() else {
                 os_log("capture pipeline failed: decode produced no image", log: .default, type: .error)
                 ShutterEventLog.shared?.record(.pipelineCompleted)
-                await MainActor.run {
-                    self.processingCount -= 1
-                    self.reviewQueue.markFailed(id: captureID)
-                }
-                await self.captureBackpressure.release()
+                await self.failAndRelease(id: captureID)
                 return
             }
 
-            // (4b) Deferred obscure pass on the serial actor (off the critical path). On success the
-            // placeholder RESOLVES in place to the finished, safe card; on failure it is MARKED failed
-            // (loud, held, never leaked). Either way the in-flight count drops.
-            do {
-                let (item, ms) = try await self.currentCapturePipeline().run(original: original, roster: roster)
-                // The async obscure pass finished — this is the background work (#232). The rig log records it so
-                // a timing rig can prove the pipeline still runs (and is FREE to trail the burst) while NO
-                // feedback fired here: feedback is press-synchronous only (item 55).
-                ShutterEventLog.shared?.record(.pipelineCompleted)
-
-                // OBSCURE ONCE PER SHOT (ADR-0008 follow-on a). The pipeline returns a decided face set
-                // (`blurRects`) but NO rendered image. Render the obscured image HERE, exactly once, with the
-                // real saved/review-path segmentation obscurer (`captureObscurer`) — then reuse that single
-                // render for BOTH the thumbnail (downscaled) AND the pocket blob (stored as-is). This replaces
-                // the old two-obscures-per-shot waste: `makeThumbnail`'s ellipse obscure + `PocketWriter`'s
-                // segmentation obscure both ran full-res on the same original. The render is a value local to
-                // this task scope: it flows into the thumbnail and the persist below and goes out of scope as
-                // the task ends, so no EXTRA long-lived full-res copy is retained (it is NOT stored on the
-                // ReviewItem — that would re-introduce the burst-memory accumulation the cap-of-1 just fixed).
-                // `item.original` is non-nil for a freshly-run capture (the pipeline always builds the item
-                // with the input frame as its original), but we guard rather than force-unwrap so a contract
-                // change can only ever fail CLOSED (mark failed), never crash on a privacy-critical path.
-                //
-                // FAIL-CLOSED: if there is no original, or the obscure returns nil, the capture FAILS — we mark
-                // the card failed and persist/display NOTHING, exactly as the old `PocketWriter.persist` did when
-                // its obscure returned nil (it returned nil, and `persistToPocket` did not append). The raw
-                // original is never surfaced or written. We drop into the same terminal cleanup as the decode-nil
-                // branch: mark failed, decrement the in-flight count, release the permit. No exception-driven
-                // control flow — we ASK whether the obscure succeeded.
-                guard let frame = item.original,
-                      let render = self.captureObscurer.obscure(frame, blurring: item.blurRects) else {
-                    os_log("capture pipeline failed: obscure produced no render; capture marked failed",
-                           log: .default, type: .error)
-                    await MainActor.run {
-                        self.processingCount -= 1
-                        self.reviewQueue.markFailed(id: captureID)
-                    }
-                    await self.captureBackpressure.release()
-                    return
-                }
-                // Build the light box thumbnail off the main thread (we are on the Task here, not main) by
-                // DOWNSCALING the render we just computed — it is already the OBSCURED image, never the raw
-                // original. nil leaves the previous thumbnail in place rather than clearing to a glyph.
-                let thumb = self.makeThumbnail(from: item, render: render)
-                await MainActor.run {
-                    // NOTE: `processingCount -= 1` deliberately does NOT happen here (#256). On the success
-                    // path the badge is the SUM `lightTable.onTableCount + processingCount`, and the Light
-                    // Table count only goes UP later, inside `persistToPocket`'s `appendPersisted`. If we
-                    // decremented the in-flight count HERE — before the on-table count had risen — the combined
-                    // badge would dip by 1 and snap back up on every shot, reading as jitter across a burst.
-                    // We keep the resolve / thumbnail / timing here (they are safe to land early — they do not
-                    // feed the badge sum) and move the in-flight decrement to AFTER the persist appends, so the
-                    // hand-off is on-table +1 THEN processing -1 = a steady, monotone badge (see below).
-                    self.lastCaptureMs = ms
-                    if let thumb { self.lastThumbnail = thumb }
-                    self.reviewQueue.resolve(id: captureID, with: item)
-                    #if DEBUG
-                    RetentionProbe.log("resolved", liveOriginals: self.reviewQueue.liveOriginalCount,
-                                       tray: self.reviewQueue.count)
-                    #endif
-                }
-                // Persist the capture into the Light Table's encrypted pocket so it survives backgrounding /
-                // relaunch. The render written is the OBSCURED image (the same one the review tray shows / would
-                // save) — never the raw original; the original is held encrypted in the pocket for re-review and
-                // crypto-shredded on Develop / cut. Only a fully-decided `.ready` item with both an in-memory
-                // original and a renderable obscured image is written; a `.processing`/`.failed` item has nothing
-                // safe to persist. The AES-encrypt + disk write run OFF the main actor in a `Task.detached`, AND
-                // concurrently across the in-flight burst (burst-perf optimisation #4 — per-item sidecars mean
-                // distinct captures write distinct files, so the old serial `PocketWriter` actor is gone), so the
-                // shutter — which is press-synchronous and decoupled from this Task (item 55) — is never gated;
-                // only the in-memory append hops back to main.
-                //
-                // BURST-MEMORY ROOT-CAUSE FIX (persist holds the permit): the persist still does a full-res
-                // PNG/JPEG-encode + encrypt of the ~48 MB original and is SLOWER than capture. It used to be
-                // spawned fire-and-forget AFTER the permit was released, so a rapid burst queued an UNBOUNDED
-                // number of persist tasks, EACH pinning its 48 MB original while it waited its turn on the serial
-                // writer — ~100 shots ≈ 4.8 GB of originals (compressed, invisible to the resident VM walk,
-                // surfacing as purgeable) → Jetsam. We now AWAIT the persist BEFORE releasing the permit, so at
-                // most `maxInFlightCaptures` decoded originals are alive across the WHOLE obscure+persist
-                // lifecycle; the rest of the burst waits holding only ~5 MB compressed blobs. The drain is a touch
-                // slower under heavy fire, but bounded — captures still queue freely (compressed), nothing drops.
-                // (ADR-0008 follow-on a: the persist no longer RE-obscures — it receives the `render` we computed
-                // once above and stores it, so the heavy segmentation runs exactly once per shot.)
-                //
-                // releaseOriginal runs INSIDE persistToPocket only after the write SUCCEEDS. If the pocket is
-                // unavailable (the ReviewView fallback — `lightTable`/`pocketStore` nil) or the write fails, it
-                // does NOT release — the original stays so the fallback can still render/save it.
-                await self.persistToPocket(item, render: render, releasingTrayOriginalFor: captureID)
-                // MONOTONE-BADGE HAND-OFF (#256): decrement the in-flight count ONLY NOW — after `persistToPocket`
-                // has run, so on the common success path `appendPersisted` has ALREADY bumped the Light Table
-                // count. The badge sum is `onTableCount + processingCount`, so doing on-table +1 (in persist)
-                // THEN processing -1 (here) means the combined value goes up-then-steady, never dipping -1/+1 the
-                // way it did when this decrement sat in the early `MainActor.run` above. Exactly-once-per-path is
-                // preserved: this is the SOLE decrement on the whole success branch (the early block above no
-                // longer decrements). If the persist itself failed to append (pocket unavailable, non-`.ready`,
-                // or a write error — the early-returns inside `persistToPocket`), the on-table count did NOT
-                // rise, so a rare dip is possible in that edge case; that is acceptable (the processing genuinely
-                // finished and the in-flight count MUST come back down so the burst-suspend lever, which reads
-                // `processingCount > 0`, can release). `persistToPocket` never throws (write failures are caught
-                // inside it), so this decrement always runs on the success branch.
-                await MainActor.run {
-                    self.processingCount -= 1
-                }
-                await self.captureBackpressure.release()
-            } catch {
-                // One generic, calm signal in the tray (the failed card carries the user-facing copy);
-                // the engineering signal — WHICH stage — lives in the log, readable from a sysdiagnose
-                // without attaching Xcode. `ProcessingFailed` is CustomStringConvertible (detection /
-                // embedding / matching / obscuring / encoding), so the description names the stage (#19).
-                // We do NOT surface a blocking alert here: the photographer may already be lining up the
-                // next shot, and the held failed card is the durable, reviewable signal (fail-loud in
-                // the tray, never a silent drop).
-                os_log("capture pipeline failed: %{public}@", log: .default, type: .error,
-                       String(describing: error))
-                // A FAILED pass also "completes" the background work for this capture — record it so the rig
-                // sees the pipeline trailing event on both branches. NO feedback fires here (the failure
-                // surfaces loudly as a held card in review; feedback was already given at the press, marking
-                // the user's commitment — item 55).
-                ShutterEventLog.shared?.record(.pipelineCompleted)
-                await MainActor.run {
-                    self.processingCount -= 1
-                    // markFailed drops the held original (an unobscurable frame is not retained), so the
-                    // failed path also releases this capture's full-res original here.
-                    self.reviewQueue.markFailed(id: captureID)
-                }
-                // Lever 3 (failure path): the work for this capture is finished, so free the permit too.
-                await self.captureBackpressure.release()
-            }
+            // (4b) Deferred obscure pass on the serial actor, then obscure-once, then resolve + persist. Each
+            // terminal branch releases the permit exactly once (fail branches via `failAndRelease`; success via
+            // `resolveAndPersist`).
+            await self.runObscurePass(id: captureID, original: original, roster: roster)
         }
+    }
+
+    /// STEP 1 (#529): enqueue the placeholder for a fresh capture, or fail the shot if it can't even be proxied.
+    /// Returns `true` when the placeholder was enqueued and the pipeline should continue; `false` when the shot
+    /// was terminally failed here (nil proxy). Runs BEFORE any backpressure permit exists, so the fail path
+    /// reconciles `processingCount` but touches NO permit (there is none to release yet).
+    ///
+    /// The placeholder carries a CHEAP PROXY (downscaled, ~tens of KB), NOT the full-res decode: the tray never
+    /// renders a `.processing` placeholder (fail-closed — only a `.ready` item's obscured render reaches the
+    /// screen), so the placeholder needs the original only for sizing, and holding the full 12MP decode here is
+    /// exactly the waiting-line stack-up the compressed-hold fix removes. A nil proxy (decode failed) is surfaced
+    /// as a failed card rather than holding an unusable shot.
+    private func enqueuePlaceholderOrFail(id captureID: UUID, captured: CapturedFrame) async -> Bool {
+        guard let proxy = captured.placeholderProxy() else {
+            await MainActor.run {
+                self.reviewQueue.enqueuePlaceholder(id: captureID, original: Self.tinyPlaceholderPixel)
+                self.reviewQueue.markFailed(id: captureID)
+                self.processingCount -= 1   // reconcile the press-time +1 (this shot failed at the proxy)
+            }
+            os_log("capture decode produced no proxy; capture marked failed", log: .default, type: .error)
+            return false
+        }
+        await MainActor.run {
+            self.reviewQueue.enqueuePlaceholder(id: captureID, original: proxy)   // press-time +1 already counted this shot
+        }
+        return true
+    }
+
+    /// STEP 2 (#529): the deferred obscure pass on the serial actor, the obscure-once render, and the resolve +
+    /// persist tail. On success the placeholder RESOLVES in place to the finished, safe card; on any failure it
+    /// is MARKED failed (loud, held, never leaked). Either way the in-flight count drops and the permit is
+    /// released EXACTLY ONCE — the fail branches through `failAndRelease`, the success branch through
+    /// `resolveAndPersist`. No exception-driven control flow: the obscure-nil case is an `ASK`, not a trap.
+    ///
+    /// Called only after a backpressure permit has been acquired; every path out of it releases that permit.
+    private func runObscurePass(id captureID: UUID, original: CGImage, roster: [EnrolledPerson]) async {
+        do {
+            let (item, ms) = try await self.currentCapturePipeline().run(original: original, roster: roster)
+            // The async obscure pass finished — this is the background work (#232). The rig log records it so
+            // a timing rig can prove the pipeline still runs (and is FREE to trail the burst) while NO
+            // feedback fired here: feedback is press-synchronous only (item 55).
+            ShutterEventLog.shared?.record(.pipelineCompleted)
+
+            // OBSCURE ONCE PER SHOT (ADR-0008 follow-on a). The pipeline returns a decided face set
+            // (`blurRects`) but NO rendered image. Render the obscured image HERE, exactly once, with the
+            // real saved/review-path segmentation obscurer (`captureObscurer`) — then reuse that single
+            // render for BOTH the thumbnail (downscaled) AND the pocket blob (stored as-is). This replaces
+            // the old two-obscures-per-shot waste: `makeThumbnail`'s ellipse obscure + `PocketWriter`'s
+            // segmentation obscure both ran full-res on the same original. The render is a value local to
+            // this scope: it flows into the thumbnail and the persist below and goes out of scope as this
+            // method returns, so no EXTRA long-lived full-res copy is retained (it is NOT stored on the
+            // ReviewItem — that would re-introduce the burst-memory accumulation the cap-of-1 just fixed).
+            // `item.original` is non-nil for a freshly-run capture (the pipeline always builds the item
+            // with the input frame as its original), but we guard rather than force-unwrap so a contract
+            // change can only ever fail CLOSED (mark failed), never crash on a privacy-critical path.
+            //
+            // FAIL-CLOSED: if there is no original, or the obscure returns nil, the capture FAILS — we mark
+            // the card failed and persist/display NOTHING, exactly as the old `PocketWriter.persist` did when
+            // its obscure returned nil (it returned nil, and `persistToPocket` did not append). The raw
+            // original is never surfaced or written. We drop into the same terminal cleanup as the decode-nil
+            // branch: mark failed, decrement the in-flight count, release the permit. No exception-driven
+            // control flow — we ASK whether the obscure succeeded.
+            guard let frame = item.original,
+                  let render = self.captureObscurer.obscure(frame, blurring: item.blurRects) else {
+                os_log("capture pipeline failed: obscure produced no render; capture marked failed",
+                       log: .default, type: .error)
+                await self.failAndRelease(id: captureID)
+                return
+            }
+            // Build the light box thumbnail off the main thread (we are on the Task here, not main) by
+            // DOWNSCALING the render we just computed — it is already the OBSCURED image, never the raw
+            // original. nil leaves the previous thumbnail in place rather than clearing to a glyph.
+            let thumb = self.makeThumbnail(from: item, render: render)
+            await self.resolveAndPersist(id: captureID, item: item, ms: ms, render: render, thumb: thumb)
+        } catch {
+            // One generic, calm signal in the tray (the failed card carries the user-facing copy);
+            // the engineering signal — WHICH stage — lives in the log, readable from a sysdiagnose
+            // without attaching Xcode. `ProcessingFailed` is CustomStringConvertible (detection /
+            // embedding / matching / obscuring / encoding), so the description names the stage (#19).
+            // We do NOT surface a blocking alert here: the photographer may already be lining up the
+            // next shot, and the held failed card is the durable, reviewable signal (fail-loud in
+            // the tray, never a silent drop).
+            os_log("capture pipeline failed: %{public}@", log: .default, type: .error,
+                   String(describing: error))
+            // A FAILED pass also "completes" the background work for this capture — record it so the rig
+            // sees the pipeline trailing event on both branches. NO feedback fires here (the failure
+            // surfaces loudly as a held card in review; feedback was already given at the press, marking
+            // the user's commitment — item 55).
+            ShutterEventLog.shared?.record(.pipelineCompleted)
+            await self.failAndRelease(id: captureID)
+        }
+    }
+
+    /// TERMINAL, FAIL (#529): mark a capture failed, drop the in-flight count, and release the backpressure
+    /// permit — the SHARED terminal cleanup for the decode-nil, obscure-nil, and thrown-pipeline paths (they
+    /// were byte-identical inline). `markFailed` drops the held original (an unobscurable frame is not
+    /// retained), so this also releases the capture's full-res original. Exactly one `processingCount` decrement
+    /// and exactly one permit release per capture that reached this point — the permit was acquired before any
+    /// caller of this helper.
+    private func failAndRelease(id captureID: UUID) async {
+        await MainActor.run {
+            self.processingCount -= 1
+            self.reviewQueue.markFailed(id: captureID)
+        }
+        await self.captureBackpressure.release()
+    }
+
+    /// TERMINAL, SUCCESS (#529): resolve the placeholder to the finished card, persist the obscured render into
+    /// the encrypted pocket, then hand off the badge count and release the permit. Unchanged from the old inline
+    /// success tail — same MainActor hops, same #256 monotone-badge ordering, same release point.
+    ///
+    /// Persist the capture into the Light Table's encrypted pocket so it survives backgrounding / relaunch. The
+    /// render written is the OBSCURED image (the same one the review tray shows / would save) — never the raw
+    /// original; the original is held encrypted in the pocket for re-review and crypto-shredded on Develop / cut.
+    /// Only a fully-decided `.ready` item with both an in-memory original and a renderable obscured image is
+    /// written; a `.processing`/`.failed` item has nothing safe to persist. The AES-encrypt + disk write run OFF
+    /// the main actor in a `Task.detached`, AND concurrently across the in-flight burst (burst-perf optimisation
+    /// #4), so the shutter — press-synchronous and decoupled from this Task (item 55) — is never gated; only the
+    /// in-memory append hops back to main.
+    ///
+    /// BURST-MEMORY ROOT-CAUSE FIX (persist holds the permit): we AWAIT the persist BEFORE releasing the permit,
+    /// so at most `maxInFlightCaptures` decoded originals are alive across the WHOLE obscure+persist lifecycle;
+    /// the rest of the burst waits holding only ~5 MB compressed blobs. `releaseOriginal` runs INSIDE
+    /// `persistToPocket` only after the write SUCCEEDS; if the pocket is unavailable or the write fails it does
+    /// NOT release, so the fallback can still render/save the original.
+    private func resolveAndPersist(id captureID: UUID, item: ReviewItem, ms: Int, render: CGImage, thumb: CGImage?) async {
+        await MainActor.run {
+            // NOTE: `processingCount -= 1` deliberately does NOT happen here (#256). On the success
+            // path the badge is the SUM `lightTable.onTableCount + processingCount`, and the Light
+            // Table count only goes UP later, inside `persistToPocket`'s `appendPersisted`. If we
+            // decremented the in-flight count HERE — before the on-table count had risen — the combined
+            // badge would dip by 1 and snap back up on every shot, reading as jitter across a burst.
+            // We keep the resolve / thumbnail / timing here (they are safe to land early — they do not
+            // feed the badge sum) and move the in-flight decrement to AFTER the persist appends, so the
+            // hand-off is on-table +1 THEN processing -1 = a steady, monotone badge (see below).
+            self.lastCaptureMs = ms
+            if let thumb { self.lastThumbnail = thumb }
+            self.reviewQueue.resolve(id: captureID, with: item)
+            #if DEBUG
+            RetentionProbe.log("resolved", liveOriginals: self.reviewQueue.liveOriginalCount,
+                               tray: self.reviewQueue.count)
+            #endif
+        }
+        await self.persistToPocket(item, render: render, releasingTrayOriginalFor: captureID)
+        // MONOTONE-BADGE HAND-OFF (#256): decrement the in-flight count ONLY NOW — after `persistToPocket`
+        // has run, so on the common success path `appendPersisted` has ALREADY bumped the Light Table
+        // count. The badge sum is `onTableCount + processingCount`, so doing on-table +1 (in persist)
+        // THEN processing -1 (here) means the combined value goes up-then-steady, never dipping -1/+1 the
+        // way it did when this decrement sat in the early `MainActor.run` above. Exactly-once-per-path is
+        // preserved: this is the SOLE decrement on the whole success branch. If the persist itself failed to
+        // append (pocket unavailable, non-`.ready`, or a write error — the early-returns inside
+        // `persistToPocket`), the on-table count did NOT rise, so a rare dip is possible in that edge case;
+        // that is acceptable (the processing genuinely finished and the in-flight count MUST come back down so
+        // the burst-suspend lever, which reads `processingCount > 0`, can release). `persistToPocket` never
+        // throws (write failures are caught inside it), so this decrement always runs on the success branch.
+        await MainActor.run {
+            self.processingCount -= 1
+        }
+        await self.captureBackpressure.release()
     }
 
     /// Immediate press-instant feedback (issue #40 / item 55 revert): a visual shutter blink token PLUS the
