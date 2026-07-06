@@ -35,7 +35,7 @@ final class PillNavTests: XCTestCase {
         XCTAssertEqual(PillOutRoute.single(for: .viewfinder), .none)
         XCTAssertEqual(PillOutRoute.single(for: .table), .none)
         XCTAssertEqual(PillOutRoute.single(for: .loupeAtFit), .loupeToStrip)
-        XCTAssertEqual(PillOutRoute.single(for: .loupeZoomed), .loupeZoomToFit)
+        XCTAssertEqual(PillOutRoute.single(for: .loupeZoomed), .loupeToStrip)
     }
 
     func test_outHandle_shownOnlyOnTheLoupe() {
@@ -47,10 +47,10 @@ final class PillNavTests: XCTestCase {
         XCTAssertTrue(PillOutRoute.showsOutHandle(for: .loupeZoomed))
     }
 
-    func test_loupeZoomedRoute_staysInTheLoupe_doesNotExit() {
-        // The zoomed single-press is zoom-to-fit (stay in the loupe), NOT an exit — the structural guarantee that
-        // a zoomed drill-out steps back one rung (to fit) rather than two (out to the strip).
-        XCTAssertEqual(PillOutRoute.single(for: .loupeZoomed), .loupeZoomToFit)
-        XCTAssertNotEqual(PillOutRoute.single(for: .loupeZoomed), .loupeToStrip)
+    func test_loupeZoomedRoute_exitsTheLoupe_K33() {
+        // K33 — the zoomed single-press is now the whole-loupe DISMISS, same as at fit: the old zoom-to-fit
+        // route is retired (double-tap toggles fit <-> zoom per K32; pinch owns finer zoom). The structural
+        // guarantee is that the loupe stays EXITABLE at any zoom via the bar's out handle.
+        XCTAssertEqual(PillOutRoute.single(for: .loupeZoomed), .loupeToStrip)
     }
 }
