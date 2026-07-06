@@ -27,9 +27,12 @@ import CryptoKit
 // FAIL-LOUD / FAIL-CLOSED (CLAUDE.md "no silent fallbacks"; PROTOCOL.md §5.6):
 //   - seal throws `notAMemberOrNoGroupKey` when the account holds no group key for the Click (it can't wrap
 //     under a key it doesn't have) — the publish then aborts rather than uploading wrong-keyed bytes.
-//   - open throws `cannotDecrypt` when the account holds no group key for the blob's version, or the wrap /
-//     ciphertext won't open (AES-GCM is authenticated, so a wrong key or a tampered byte THROWS rather than
-//     yielding junk). The receive path surfaces an explicit error tile, never a blank-but-fine one.
+//   - open throws a DISTINCT decrypt error per root cause (#531), never one collapsed `cannotDecrypt`:
+//     `keyUnavailable` when the account holds no group key for the blob's version (nor a newest fallback) —
+//     the caller's remediation is a resync / rejoin; `authenticationFailed` when a key WAS held but the wrap
+//     or ciphertext won't open under it (AES-GCM is authenticated, so a wrong/rotated key or a tampered byte
+//     THROWS rather than yielding junk). The receive path surfaces an explicit error tile, never a
+//     blank-but-fine one.
 //   - open throws `malformedWrappedBlobKey` when the base64 the relay handed back can't be decoded — a wire
 //     corruption surfaced loudly, never silently treated as empty.
 struct StreamCrypto {
@@ -51,13 +54,31 @@ struct StreamCrypto {
         let groupKeyVersionID: UUID
     }
 
+    /// Distinct decryption failure causes (#531). The receive path used to collapse EVERY decrypt failure
+    /// into a single `cannotDecrypt`, so a caller couldn't tell "no key on this device" (needs a resync /
+    /// rejoin — a user-visible action) from "the bytes won't open" (a wrong/rotated key or a tampered/
+    /// corrupt packet — a single-frame condition a caller may retry). Each root cause the current control
+    /// flow can honestly distinguish now has its own case; a caller can branch on remediation instead of
+    /// treating every failure as one fatal session error.
+    ///
+    /// NB: a dedicated `keyVersionMismatch(expected:received:)` case is deliberately NOT introduced here —
+    /// distinguishing "held a DIFFERENT version of this Click" from "held nothing" would require changing
+    /// the group-key SELECTION semantics in `open` (and in `CryptoCore`), which is a behaviour change beyond
+    /// the error-reporting surface. Until then a stale-version open surfaces honestly as `authenticationFailed`
+    /// (the wrap won't open under a rotated key) or `keyUnavailable` (nothing held at all).
     enum StreamCryptoError: Error, Equatable, CustomStringConvertible {
         /// The account holds no group key for the target Click — it is not a current member, so it cannot
-        /// wrap a per-blob key under the Click's group key. The publish aborts loudly.
+        /// wrap a per-blob key under the Click's group key. The publish aborts loudly. (Seal path.)
         case notAMemberOrNoGroupKey(clickID: UUID)
-        /// The receive path could not decrypt: the account holds no group key for the blob's version, or the
-        /// wrap/ciphertext failed to open (wrong key / tampered — AES-GCM is authenticated). Fail-closed.
-        case cannotDecrypt(blobClickID: UUID, groupKeyVersionID: UUID)
+        /// The account holds NO group key for the blob's version (nor a newest-held fallback) — the key is
+        /// simply not on this device. Remediation is a resync / rejoin / iCloud-Keychain restore — a
+        /// user-visible action, not a per-frame retry. Fail-closed. (Open path.)
+        case keyUnavailable(blobClickID: UUID, groupKeyVersionID: UUID)
+        /// A key WAS held, but the wrap or the ciphertext failed to open under it — a wrong/rotated key or a
+        /// tampered/truncated packet (AES-GCM is authenticated, so this is a genuine auth-tag failure, never
+        /// junk pixels). A single-frame condition a caller may retry; a run of them suggests a key rotation.
+        /// Fail-closed. (Open path.)
+        case authenticationFailed(blobClickID: UUID, groupKeyVersionID: UUID)
         /// The relay handed back a `wrapped_blob_key_b64` that is not valid base64. Wire corruption — loud.
         case malformedWrappedBlobKey
 
@@ -65,8 +86,10 @@ struct StreamCrypto {
             switch self {
             case let .notAMemberOrNoGroupKey(clickID):
                 return "StreamCrypto.seal: no held group key for Click \(clickID) — not a current member"
-            case let .cannotDecrypt(blobClickID, groupKeyVersionID):
-                return "StreamCrypto.open: cannot decrypt blob in Click \(blobClickID) at group-key version \(groupKeyVersionID) — no held key, or wrong/tampered ciphertext"
+            case let .keyUnavailable(blobClickID, groupKeyVersionID):
+                return "StreamCrypto.open: no held group key for Click \(blobClickID) at group-key version \(groupKeyVersionID) — needs resync / rejoin"
+            case let .authenticationFailed(blobClickID, groupKeyVersionID):
+                return "StreamCrypto.open: wrap/ciphertext failed to open for Click \(blobClickID) at group-key version \(groupKeyVersionID) — wrong/rotated key or tampered bytes"
             case .malformedWrappedBlobKey:
                 return "StreamCrypto.open: wrapped_blob_key_b64 is not valid base64"
             }
@@ -122,9 +145,9 @@ struct StreamCrypto {
 
     /// Open a received blob's ciphertext into the plaintext JPEG (PROTOCOL.md §11.3). Recovers the Click
     /// group key for the version the blob names (`groupKeyVersionID`, from the deliver response), unwraps the
-    /// per-blob content key with it, and opens the ciphertext. Throws `cannotDecrypt` (fail-closed) when the
-    /// account holds no key for that version or the bytes won't open, and `malformedWrappedBlobKey` when the
-    /// base64 is bad — never a silent blank.
+    /// per-blob content key with it, and opens the ciphertext. Throws `keyUnavailable` (fail-closed) when the
+    /// account holds no key for that version, `authenticationFailed` when a held key won't open the bytes,
+    /// and `malformedWrappedBlobKey` when the base64 is bad — never a silent blank (#531).
     ///
     /// - Parameters:
     ///   - ciphertext: the bytes downloaded from the blob's signed URL.
@@ -144,18 +167,40 @@ struct StreamCrypto {
         } else if let newest = try await crypto.heldGroupKeyVersion(forClick: clickID)?.key.symmetricKey {
             groupKey = newest
         } else {
-            throw StreamCryptoError.cannotDecrypt(blobClickID: clickID, groupKeyVersionID: groupKeyVersionID)
+            // No key held at all — a distinct root cause (#531): the caller's remediation is a resync /
+            // rejoin / iCloud-Keychain restore, not a per-frame retry.
+            throw StreamCryptoError.keyUnavailable(blobClickID: clickID, groupKeyVersionID: groupKeyVersionID)
         }
+        // A key WAS held. AES-GCM is authenticated: a wrong/rotated group key, a tampered wrap, or tampered
+        // ciphertext THROWS — surface that loudly (#531), distinct from "no key held", never as junk pixels.
+        do {
+            return try Self.decryptWithGroupKey(ciphertext: ciphertext, wrappedBlobKeyB64: wrappedBlobKeyB64,
+                                                groupKey: groupKey)
+        } catch is StreamCryptoError {
+            // `malformedWrappedBlobKey` is already the loud, specific case — surface it verbatim, don't
+            // collapse a bad-base64 wire corruption into the authentication-failure case.
+            throw StreamCryptoError.malformedWrappedBlobKey
+        } catch {
+            // A held key that won't open the bytes — auth-tag failure (wrong/rotated key or tampered packet).
+            throw StreamCryptoError.authenticationFailed(blobClickID: clickID, groupKeyVersionID: groupKeyVersionID)
+        }
+    }
+
+    /// The pure-symmetric half of `open` (#549): given an ALREADY-RECOVERED group key, base64-decode the
+    /// wrap, unwrap the per-blob content key with the group key, and open the ciphertext. `nonisolated
+    /// static` and Enclave-free (no keychain, no actor state), so a caller can run it off the main actor in
+    /// a detached task — this is exactly what the relay client's receive path does to keep the heavy
+    /// download + AES-GCM off `@MainActor`, without re-implementing this step inline. Throws
+    /// `malformedWrappedBlobKey` when the base64 is bad (wire corruption, surfaced loudly, never treated as
+    /// empty); a wrong/tampered key or ciphertext THROWS from `BlobCrypto` (AES-GCM is authenticated) for the
+    /// caller to map onto its fail-closed error. The single home for the wrap-decode + unwrap + open steps,
+    /// so `open` and the relay client cannot drift.
+    nonisolated static func decryptWithGroupKey(ciphertext: Data, wrappedBlobKeyB64: String,
+                                                groupKey: SymmetricKey) throws -> Data {
         guard let wrapped = Data(base64Encoded: wrappedBlobKeyB64, options: .ignoreUnknownCharacters) else {
             throw StreamCryptoError.malformedWrappedBlobKey
         }
-        // AES-GCM is authenticated: a wrong group key, a tampered wrap, or tampered ciphertext THROWS — we
-        // surface that as the loud fail-closed `cannotDecrypt`, never as junk pixels.
-        do {
-            let contentKey = try BlobCrypto.unwrap(wrapped, under: groupKey)
-            return try BlobCrypto.open(ciphertext, with: contentKey)
-        } catch {
-            throw StreamCryptoError.cannotDecrypt(blobClickID: clickID, groupKeyVersionID: groupKeyVersionID)
-        }
+        let contentKey = try BlobCrypto.unwrap(wrapped, under: groupKey)
+        return try BlobCrypto.open(ciphertext, with: contentKey)
     }
 }

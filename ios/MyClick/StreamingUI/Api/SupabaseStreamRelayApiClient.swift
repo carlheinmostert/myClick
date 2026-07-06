@@ -484,11 +484,11 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             do {
                 let jpeg: Data = try await Task.detached(priority: .userInitiated) {
                     let ciphertext = try await Self.downloadCiphertextDetached(from: signedURL)
-                    guard let wrapped = Data(base64Encoded: wrappedB64, options: .ignoreUnknownCharacters) else {
-                        throw StreamCrypto.StreamCryptoError.malformedWrappedBlobKey
-                    }
-                    let contentKey = try BlobCrypto.unwrap(wrapped, under: groupKey)
-                    return try BlobCrypto.open(ciphertext, with: contentKey)
+                    // The SAME pure-symmetric unwrap+open as `StreamCrypto.open` (#549): one home for the
+                    // wrap-decode + `BlobCrypto` steps, so this off-main path and `open` cannot drift, and the
+                    // explicit `malformedWrappedBlobKey` throw is shared rather than re-expressed inline.
+                    return try StreamCrypto.decryptWithGroupKey(
+                        ciphertext: ciphertext, wrappedBlobKeyB64: wrappedB64, groupKey: groupKey)
                 }.value
                 return StreamBlobCiphertextRef(blobID: blobID, ciphertextURL: signed.signedURL, decryptedJPEG: jpeg)
             } catch {
@@ -767,39 +767,63 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
     //
     // The RPCs raise with SQLSTATE codes: 42501 (authz: membership/can_capture/guardian),
     // 40001 (serialization-failure class — stale group key on publish), and a CAS conflict on
-    // retract/republish. PostgREST surfaces these as an error whose message/code we sniff. We keep
-    // this conservative: an UNRECOGNISED error rethrows verbatim (fail loud, never a silent wrong map).
+    // retract/republish. PostgREST surfaces these as a typed `PostgrestError` whose `code` field carries
+    // the SQLSTATE directly — we read it STRUCTURALLY (`sqlState(e) == .insufficientPrivilege`), never by
+    // substring-sniffing the stringified error (#526: a coincidental "42501" in a URL / row count / message
+    // must not classify, and an SDK message-format change must not silently break the map). The RPCs' custom
+    // `RAISE` MESSAGE text (e.g. "not a member", "guardian", "scope not permitted") has no structured field,
+    // so those semantic hints stay as message-substring checks — matching text the RPC authored on purpose,
+    // not a wire-format code. We keep this conservative: an UNRECOGNISED error rethrows verbatim (fail loud,
+    // never a silent wrong map).
 
+    /// SQLSTATE codes the stream RPCs raise. Read structurally off `PostgrestError.code` (the SDK's typed
+    /// SQLSTATE field) so classification never depends on the error's stringified description (#526).
+    private enum SQLState: String {
+        case insufficientPrivilege = "42501"   // authz: membership / can_capture / guardian
+        case serializationFailure = "40001"    // stale group-key version on publish; CAS conflict class
+    }
+
+    /// The SQLSTATE the RPC raised with, if this is a typed PostgREST error carrying a recognised code.
+    /// `nil` for a transport error, a decode error, or a code we don't classify — the caller then falls
+    /// through to the RPC's message text or rethrows verbatim.
+    private func sqlState(_ error: Error) -> SQLState? {
+        guard let code = (error as? PostgrestError)?.code else { return nil }
+        return SQLState(rawValue: code)
+    }
+
+    /// Lower-cased error text, for matching the RPCs' custom `RAISE` MESSAGE strings ONLY (never a SQLSTATE
+    /// code — those go through `sqlState(_:)`).
     private func text(_ error: Error) -> String { String(describing: error).lowercased() }
 
     private var memberErrorMap: (Error) -> StreamRelayError? {
-        { e in self.text(e).contains("42501") || self.text(e).contains("not a member") ? .notAMember : nil }
+        { e in self.sqlState(e) == .insufficientPrivilege || self.text(e).contains("not a member") ? .notAMember : nil }
     }
     private var guardianErrorMap: (Error) -> StreamRelayError? {
-        { e in self.text(e).contains("42501") || self.text(e).contains("guardian") ? .notAMember : nil }
+        { e in self.sqlState(e) == .insufficientPrivilege || self.text(e).contains("guardian") ? .notAMember : nil }
     }
     private var scopeErrorMap: (Error) -> StreamRelayError? {
         { e in
+            let denied = self.sqlState(e) == .insufficientPrivilege
             let t = self.text(e)
-            if t.contains("scope") && (t.contains("not permitted") || t.contains("42501") || t.contains("asymmetric") || t.contains("school")) {
+            if t.contains("scope") && (t.contains("not permitted") || denied || t.contains("asymmetric") || t.contains("school")) {
                 return .scopeNotPermitted
             }
-            return t.contains("42501") ? .notAMember : nil
+            return denied ? .notAMember : nil
         }
     }
     private var publishErrorMap: (Error) -> StreamRelayError? {
         { e in
             let t = self.text(e)
-            if t.contains("40001") || t.contains("not current") || t.contains("re-sync") { return .staleGroupKeyVersion }
+            if self.sqlState(e) == .serializationFailure || t.contains("not current") || t.contains("re-sync") { return .staleGroupKeyVersion }
             if t.contains("can_capture") { return .notAMember }
-            if t.contains("42501") || t.contains("not an active member") { return .notAMember }
+            if self.sqlState(e) == .insufficientPrivilege || t.contains("not an active member") { return .notAMember }
             return nil
         }
     }
     private func casErrorMap(_ expected: Int) -> (Error) -> StreamRelayError? {
         { e in
             let t = self.text(e)
-            if t.contains("conflict") || t.contains("version") || t.contains("40001") {
+            if self.sqlState(e) == .serializationFailure || t.contains("conflict") || t.contains("version") {
                 return .versionConflict(currentVersion: expected)
             }
             if t.contains("not live") || t.contains("shredded") || t.contains("superseded") || t.contains("no_data") {
