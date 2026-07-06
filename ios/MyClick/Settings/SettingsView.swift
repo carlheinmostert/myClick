@@ -112,6 +112,7 @@ struct SettingsView: View {
                 }
             } footer: {
                 Text("Sign in with an email magic link to connect this device to your account. The camera and your local people work without signing in. Your name is end-to-end encrypted — we store it sealed, and only you and the people in your Clicks can read it.")
+                    .onFrostedBackdrop(.body)
             }
             .task { await session.refresh() }
             .cardSurface()
@@ -126,8 +127,10 @@ struct SettingsView: View {
                 Toggle("Read prompts aloud", isOn: $settings.spokenPosePrompts)
             } header: {
                 Text("Enrolment")
+                    .onFrostedBackdrop(.header)
             } footer: {
                 Text("During guided enrolment, a voice reads each instruction aloud — \u{201C}turn your head to the left\u{201D}, \u{201C}find them again\u{201D}, the get-ready count — so you can follow it without watching the screen. Handy when you're enrolling yourself on the front camera. It's on-device, nothing is recorded, and it stays quiet while VoiceOver is running.")
+                    .onFrostedBackdrop(.body)
             }
             .cardSurface()
 
@@ -447,11 +450,13 @@ struct SettingsView: View {
                 }   // end if devToolsRevealed
             } header: {
                 Text("Developer")
+                    .onFrostedBackdrop(.header)
             } footer: {
                 // The per-control explanations now live as inline captions under each control
                 // (above), so this section has no monolithic footer. "Internal builds only" is the
                 // one section-level note worth keeping.
                 Text("Internal builds only. Triple-tap the Build row to reveal the tools.")
+                    .onFrostedBackdrop(.body)
             }
             // Re-collapse the tools every time Settings is reopened: the section reads as just a
             // build stamp until a deliberate triple-tap reveals the rest again.
