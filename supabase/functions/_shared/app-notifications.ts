@@ -65,6 +65,8 @@ export {
   buildStreamLiveActivityApnsRequest,
   buildStreamLiveActivityUpdatePayload,
   buildStreamPokePayload,
+  buildSilentStreamPokePayload,
+  buildSilentStreamApnsRequest,
   classifyApnsFailure,
   isRetryableApnsStatus,
   LIVE_ACTIVITY_BURST_THRESHOLD,
@@ -85,6 +87,7 @@ export {
 import {
   buildApprovalApnsRequest,
   buildStreamApnsRequest,
+  buildSilentStreamApnsRequest,
   buildStreamLiveActivityApnsRequest,
   classifyApnsFailure,
 } from "./app-notifications-core.mjs";
@@ -129,6 +132,22 @@ export async function sendStreamPokeApns(
     // APNs usually returns JSON errors, but statusText is enough if it does not.
   }
 
+  return classifyApnsFailure(response.status, reason);
+}
+
+export async function sendSilentStreamPokeApns(
+  delivery: StreamPokeDelivery,
+  providerToken?: string,
+): Promise<ApnsSendResult> {
+  if (!delivery.signed_url) {
+    throw new Error("app-notifications: silent stream poke requires signed_url at dispatch time");
+  }
+  const token = providerToken ?? await apnsProviderToken();
+  const request = buildSilentStreamApnsRequest(delivery, token);
+  const response = await fetch(request.url, request.init);
+  if (response.ok) return { ok: true, status: response.status, retry: false };
+  let reason = response.statusText;
+  try { const body = await response.json(); if (typeof body?.reason === "string") reason = body.reason; } catch {}
   return classifyApnsFailure(response.status, reason);
 }
 
