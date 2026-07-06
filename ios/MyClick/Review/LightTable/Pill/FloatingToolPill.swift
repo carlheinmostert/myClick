@@ -188,6 +188,11 @@ struct FloatingToolPill: View {
     @State private var armProgress: CGFloat = 0
     @State private var armTask: Task<Void, Never>?
 
+    /// K38 — the transient hint shown briefly when a toggle is flipped DIRECTLY on the bar (card closed). Mirrors
+    /// the card's own flip-time hint (AH17 in ToolCard.swift) so a bar tap and a card tap explain the same "what
+    /// just occurred" — both read from `tool.stateMeaning`, so the two copies can never drift.
+    @State private var barTransient: BarTransientHint?
+
     /// The toggles the BAR renders as chips — the card's toggles MINUS any card-only tool (the mic, this wave).
     /// The card still renders every toggle; this is the bar's stricter subset (`barToggles`).
     private var toggleTools: [PillTool] { ToolCardSections.barToggles(tools) }
@@ -451,6 +456,26 @@ struct FloatingToolPill: View {
                 .position(restingCentre)
                 .opacity(cardOpen ? 0 : 1)        // the card owns the screen while open; the bar steps aside
                 .allowsHitTesting(!cardOpen)
+                // K38 — the same flip-time hint the card shows, floated just above the BAR's own resting spot so
+                // a direct toolbar tap explains itself exactly like the card does. Only shown while the card is
+                // closed (the card owns its own copy of this hint via ToolCard's `transient`).
+                .overlay(alignment: .top) {
+                    if !cardOpen, let hint = barTransient {
+                        Text(hint.text)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: 230)
+                            .padding(.horizontal, 14).padding(.vertical, 7)
+                            .background(.black.opacity(0.92), in: Capsule())
+                            .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+                            .position(x: restingCentre.x, y: restingCentre.y - barHeight / 2 - 28)
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                            .id(hint.id)
+                            .allowsHitTesting(false)
+                    }
+                }
 
             if cardOpen {
                 ToolCard(
@@ -629,6 +654,26 @@ struct FloatingToolPill: View {
         guard PillTapDispatch.activatesOnTap(kind: tool.kind) else { return }
         Haptics.tap()
         tool.activate()
+        showBarTransient(for: tool)   // K38 — mirror the card's flip-time explanation to the direct bar tap
+    }
+
+    /// K38 — float the toggle's `stateMeaning` (the SAME copy the card's flip-time hint reads) above the bar for
+    /// ~2s, then fade. Mirrors `ToolCard.showTransient(for:)` exactly, one-for-one, so the two presentations never
+    /// drift apart. The `id` counter makes a fresh toggle supersede an older one's auto-dismiss.
+    private func showBarTransient(for tool: PillTool) {
+        guard let hint = tool.stateMeaning, !hint.isEmpty else {
+            withAnimation(.easeOut(duration: 0.18)) { barTransient = nil }
+            return
+        }
+        let next = (barTransient?.id ?? 0) + 1
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+            barTransient = BarTransientHint(id: next, text: hint)
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            guard barTransient?.id == next else { return }
+            withAnimation(.easeIn(duration: 0.3)) { barTransient = nil }
+        }
     }
 
     /// The temporary BAR undo chip was tapped (part 4): take back the pending shred with a light haptic (shreds
@@ -973,4 +1018,14 @@ private struct GripBars: Shape {
         }
         return p
     }
+}
+
+/// K38 — the bar's flip-time hint, carried with an incrementing `id` so a fresh toggle's pop-up supersedes an
+/// older one's auto-dismiss timer (rapid toggling never clears the latest hint early). Mirrors `TransientHint`
+/// in ToolCard.swift one-for-one; kept as a separate file-private type rather than shared because each owns its
+/// own presentation surface (bar vs. card) — the COPY itself (`PillTool.stateMeaning`) is the single shared
+/// source of truth, not this wrapper struct.
+private struct BarTransientHint: Equatable {
+    let id: Int
+    let text: String
 }
