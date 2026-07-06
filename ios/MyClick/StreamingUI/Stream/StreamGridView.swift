@@ -87,6 +87,16 @@ struct StreamGridView: UIViewRepresentable {
         collectionView.isPrefetchingEnabled = true
         context.coordinator.attach(collectionView: collectionView)
         context.coordinator.makeDataSource(for: collectionView)
+
+        // PULL-TO-REFRESH — the eager path's SwiftUI `.refreshable` (a native spinning-wheel affordance) never
+        // carried over when the Stream re-hosted onto this `UICollectionView` (the dev flag became effectively
+        // always-on, so `.refreshable` on the now-dead `ScrollView` path stopped ever mounting). A
+        // `UIRefreshControl` is the direct UIKit equivalent: same spinning-wheel affordance, same
+        // `model.refresh()` call (fail-loud on error lives inside `refresh()` itself — a status flash, no
+        // silent swallow), ended on the main actor once the async refresh completes.
+        let refreshControl = UIRefreshControl()
+        refreshControl.addTarget(context.coordinator, action: #selector(Coordinator.handlePullToRefresh), for: .valueChanged)
+        collectionView.refreshControl = refreshControl
         // Install the per-photo aspect provider (true-aspect crop-relax) so the <=2-column zones read each
         // photo's persisted display-cache aspect. ON-DEVICE ONLY — sourced from the encrypted sidecar.
         context.coordinator.installAspectProvider()
@@ -268,6 +278,17 @@ struct StreamGridView: UIViewRepresentable {
         }
 
         func attach(collectionView: UICollectionView) { self.collectionView = collectionView }
+
+        /// PULL-TO-REFRESH — the `UIRefreshControl`'s `.valueChanged` target. Mirrors the eager path's
+        /// `.refreshable { await model.refresh() }` exactly: same model call, same fail-loud behaviour (a status
+        /// flash on error lives inside `refresh()`). Ends the spinner on the main actor once the awaited refresh
+        /// completes, success or failure — otherwise the wheel would spin forever.
+        @objc func handlePullToRefresh() {
+            Task { @MainActor [weak self] in
+                await self?.model.refresh()
+                self?.collectionView?.refreshControl?.endRefreshing()
+            }
+        }
 
         /// Refresh the model reference + the closures from the latest `updateUIView` so a SwiftUI re-init that
         /// handed new values doesn't strand the cells on stale ones. Cheap; called every update tick.
@@ -1356,12 +1377,12 @@ struct StreamGridBucketHeader: View {
     let text: String
     var body: some View {
         HStack {
+            Spacer(minLength: 0)
             Text(text)
                 .font(.system(size: 10.5, weight: .semibold)).tracking(0.3)
                 .foregroundStyle(StreamingTheme.Palette.inkFaint)
-            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .trailing)
         .accessibilityIdentifier("stream-grid-bucket-header")
     }
 }
