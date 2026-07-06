@@ -163,6 +163,23 @@ final class StreamViewModel: ObservableObject {
     /// a duplicate fetch.
     @Published private(set) var displayDecrypting: Set<BlobID> = []
 
+    /// R2 — blobs whose DISPLAY-decrypt FAILED (fetch/decrypt threw, no plaintext came back, or the on-screen
+    /// downsample failed). `@Published` so the cell can render a distinct "Couldn't decrypt — tap to retry"
+    /// state instead of a permanent "pending" placeholder indistinguishable from "no photo" (the "no silent
+    /// fallbacks" violation this fixes). A benign limiter cancellation NEVER lands here — it stays a normal
+    /// pending row so a re-appear re-attempts. Cleared per-blob on a retry tap (`retryDisplayDecrypt`).
+    @Published private(set) var displayDecryptFailed: Set<BlobID> = []
+
+    /// Whether a blob's display-decrypt has failed (drives the cell's FAILED state).
+    func displayDecryptDidFail(_ id: BlobID) -> Bool { displayDecryptFailed.contains(id) }
+
+    /// R2 — the retry affordance on a FAILED cell: clear the failure mark and re-attempt the display decrypt
+    /// at user-initiated priority. Idempotent; a no-op if the blob already decrypted since.
+    func retryDisplayDecrypt(_ id: BlobID) {
+        displayDecryptFailed.remove(id)
+        ensureDecryptedForDisplay(id, priority: .userInitiated)
+    }
+
     /// Set by Stream poke deep link; cleared after a prioritized decrypt is kicked off post-reload.
     private var priorityDisplayBlobID: BlobID?
 
@@ -189,8 +206,16 @@ final class StreamViewModel: ObservableObject {
     func ensureDecryptedForDisplay(_ id: BlobID, priority: TaskPriority = .userInitiated) {
         guard bytesEncrypted, decryptedImages[id] == nil, !displayDecrypting.contains(id) else { return }
         displayDecrypting.insert(id)
+        // A fresh attempt clears any prior failure mark so the cell reads "decrypting" again (a retry, or a
+        // re-appear after a transient failure), not stuck on the FAILED state.
+        displayDecryptFailed.remove(id)
         let cache = displayCache
-        let liveVersion = entries.first(where: { $0.id == id })?.version
+        // Resolve the blob's entry ONCE — its Click id decouples the receive decrypt from which side was last
+        // listed (R2, part 3), and its uploaded day + Click feed the diagnostic when a decrypt fails.
+        let entry = entries.first(where: { $0.id == id })
+        let liveVersion = entry?.version
+        let knownClickID = entry?.clickID
+        let uploadedDay = entry?.uploadedAt
         Task(priority: priority) { @MainActor in
             defer { displayDecrypting.remove(id) }
             // (1) CACHE-FIRST: a hit short-circuits the relay + crypto entirely.
@@ -207,28 +232,62 @@ final class StreamViewModel: ObservableObject {
             }
             // (2) MISS: fetch + decrypt, bounded by the limiter. Acquisition is cancellable (a row scrolled
             // away mid-wait throws and frees the gate); the body is the existing fetch + display downsample.
+            //
+            // R2 — NO SILENT DROP. The lower layer throws LOUD on an undecryptable blob (`.cannotDecrypt`); we
+            // no longer swallow that with a `try?`. On any real failure we MARK the blob failed (so the cell
+            // shows a "Couldn't decrypt — tap to retry" affordance, not a permanent blank) AND record the
+            // concrete details to the diagnostic channel. A benign limiter cancellation is distinguished and
+            // left as a normal pending row (logged at debug only).
             let result: (display: UIImage, jpeg: Data, expiresAt: Date?, version: Int)?
             do {
                 result = try await decryptLimiter.withPermit { [weak self] () -> (UIImage, Data, Date?, Int)? in
                     guard let self else { return nil }
-                    guard let ref = try? await self.api.fetchStreamBlobCiphertext(blobID: id),
-                          let plaintext = ref.decryptedJPEG else { return nil }
+                    // The fetch/decrypt throws LOUD (e.g. `.cannotDecrypt`) — let it propagate to the classifier
+                    // below rather than swallowing it. A ref with a nil `decryptedJPEG` is the stub / no-plaintext
+                    // path; signal it as a distinct thrown reason so the diagnostic can name it.
+                    let ref = try await self.api.fetchStreamBlobCiphertext(blobID: id, knownClickID: knownClickID)
+                    guard let plaintext = ref.decryptedJPEG else {
+                        throw StreamDisplayDecryptError.noPlaintext
+                    }
                     // Task B — DISPLAY downsample: cap the cached + shown image at a sensible on-screen size.
                     // The feed's big rows are ~full-width and the cluster thumbs are 34-104pt, so a
                     // longest-side ~1024px cap is ample yet far cheaper to decode + hold than a multi-MB
                     // full-res frame. SHOULD-FIX: cache the downsampled JPEG BYTES (JPEG-to-JPEG once), not a
                     // re-encode of the UIImage — one plaintext lifetime, and a byte-identical cache round-trip.
                     guard let img = await Self.downsampledImage(jpeg: plaintext, maxPixel: Self.displayMaxPixel)
-                    else { return nil }
+                    else { throw StreamDisplayDecryptError.downsampleFailed }
                     let downJPEG = await Self.downsampledJPEG(jpeg: plaintext, maxPixel: Self.displayMaxPixel)
                         ?? plaintext
                     let entry = await self.entries.first(where: { $0.id == id })
                     return (img, downJPEG, entry?.expiresAt, entry?.version ?? 0)
                 }
+            } catch is CancellationError {
+                // Benign — a row scrolled away mid-wait, or the limiter cancelled the waiter. NOT a failure:
+                // leave the blob as a normal pending row so a re-appear re-attempts. Logged at debug only.
+                StreamDecryptDiagnostic.record(blobID: id, clickID: knownClickID, stage: .cancelled,
+                                               clickIDKnown: knownClickID != nil, day: uploadedDay, error: nil)
+                return
             } catch {
-                return   // cancelled while waiting for a permit, or a permit-bounded failure — fail-soft.
+                // A REAL failure: mark it so the cell surfaces a retry affordance, and record the concrete
+                // details (stage, whether the Click was known, the error text, the day) to the diagnostic.
+                let stage: StreamDecryptDiagnostic.Stage
+                switch error {
+                case StreamDisplayDecryptError.noPlaintext:       stage = .noPlaintext
+                case StreamDisplayDecryptError.downsampleFailed:  stage = .downsampleFailed
+                default:                                          stage = .fetchOrDecryptThrew
+                }
+                StreamDecryptDiagnostic.record(blobID: id, clickID: knownClickID, stage: stage,
+                                               clickIDKnown: knownClickID != nil, day: uploadedDay, error: error)
+                displayDecryptFailed.insert(id)
+                return
             }
-            guard let result else { return }
+            guard let result else {
+                // Defensive: the body returns nil only when `self` deallocated mid-flight (the view model went
+                // away). Not a decrypt failure and no cell remains to show a retry — record and return.
+                StreamDecryptDiagnostic.record(blobID: id, clickID: knownClickID, stage: .fetchOrDecryptThrew,
+                                               clickIDKnown: knownClickID != nil, day: uploadedDay, error: nil)
+                return
+            }
             decryptedImages[id] = result.display
             // (3) POPULATE the on-disk cache (SOFT — must-fix 2: display is non-load-bearing). Keyed with
             // the relay's per-blob version (must-fix 4) so a later re-blur supersede's version bump
@@ -1551,7 +1610,8 @@ final class StreamViewModel: ObservableObject {
     func download(_ id: BlobID, onComplete: (@MainActor (Bool) -> Void)? = nil) {
         Task {
             do {
-                let ref = try await api.fetchStreamBlobCiphertext(blobID: id)
+                let ref = try await api.fetchStreamBlobCiphertext(
+                    blobID: id, knownClickID: entries.first(where: { $0.id == id })?.clickID)
                 // REAL decrypt (PROTOCOL.md §11.3): the client unsealed the ciphertext on-device → plaintext
                 // JPEG. Cache the UIImage so the feed renders the real photo, then DEVELOP it to Apple Photos.
                 guard let jpeg = ref.decryptedJPEG, let img = UIImage(data: jpeg), let cg = img.cgImage else {
