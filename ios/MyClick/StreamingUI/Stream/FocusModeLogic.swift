@@ -293,14 +293,14 @@ enum StreamPeekGeometry {
     }
 
     /// Sidecar card size for the vertical peek wheel neighbours, by DISTANCE from the centred photo (K3, Carl's
-    /// confirmed ratios). Width steps down 80% per rung off the full-bleed centre: the SECOND card (1 away) is
-    /// 80% of screen width, the THIRD (2 away) is 64% (= 80% of the second's width); any deeper rung holds at
-    /// 64%. Both peek cards expose the SAME sliver above/below the main photo — an exposed height of 5% of screen
-    /// height. Screen width/height == the overlay aperture (portrait, no horizontal safe-area inset). These are
-    /// the FINAL rendered sizes: the card layout no longer re-scales them (`CardLayout.scale == 1`).
+    /// confirmed ratios). The SECOND card (1 away) is 90% of screen width (10% in from the full-bleed centre);
+    /// the THIRD (2 away) is 20% narrower than the second — 0.90 * 0.80 = 0.72 of screen width; any deeper rung
+    /// holds at 0.72. Both peek cards expose the SAME sliver above/below the main photo — an exposed height of 5%
+    /// of screen height. Screen width/height == the overlay aperture (portrait, no horizontal safe-area inset).
+    /// These are the FINAL rendered sizes: the card layout no longer re-scales them (`CardLayout.scale == 1`).
     static func sidecarFrame(in aperture: CGSize, slot: Int) -> CGSize {
         let distance = abs(slot)
-        let widthFraction: CGFloat = distance <= 1 ? 0.80 : 0.64
+        let widthFraction: CGFloat = distance <= 1 ? 0.90 : 0.72
         return CGSize(width: aperture.width * widthFraction, height: aperture.height * 0.05)
     }
 }
