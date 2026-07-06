@@ -107,7 +107,7 @@ public struct FaceDetector: FaceDetecting {
                           requireLandmarks: requireLandmarks)
     }
 
-    /// GATE 3 — image-relative size backstop (Refs #127). Rejects boxes whose shorter side is below
+    /// GATE 2 — image-relative size backstop (Refs #127). Rejects boxes whose shorter side is below
     /// `minFraction` of the image's shorter side: implausibly tiny detections are almost always
     /// edge-crop noise, not faces. `minFraction <= 0` disables the gate (returns the input unchanged).
     private static func sizeFiltered(_ faces: [VNFaceObservation],
@@ -127,10 +127,23 @@ public struct FaceDetector: FaceDetecting {
     /// Process-wide cached answer to "can this device run Vision's Revision3 face requests?".
     /// Neural-Engine availability never changes at runtime, so we probe ONCE per launch — the first
     /// time any `FaceDetector` calls `detectFaces(in:)` — and reuse the result for every later call.
-    /// The probe runs a Rev3 `VNDetectFaceRectanglesRequest` over a 1x1 throwaway image: on device it
-    /// succeeds (true); on the Simulator it throws Vision error code 9 (false). Lazy `static let` gives us
-    /// the once-per-process, thread-safe initialisation for free. This preserves the exact revision the
-    /// old per-call try/catch would have selected, so detection output is byte-for-byte identical.
+    ///
+    /// This is a NEURAL-ENGINE capability probe, not an OS-version probe. Rev3 shipped in iOS 15, so
+    /// an `#available(iOS 15, *)` check reads true on the iOS-17+ Simulator — yet Rev3 face requests
+    /// still fail there because the Simulator has no Neural Engine. Only actually RUNNING a Rev3
+    /// request tells us whether it works, so the probe runs a Rev3 `VNDetectFaceRectanglesRequest`
+    /// over a 1x1 throwaway image: on device it succeeds (true); where the engine is absent
+    /// (Simulator) it throws (false).
+    ///
+    /// Robustness (Refs #567): the fallback is triggered by ANY probe failure, not by matching a
+    /// specific error. The earlier code special-cased the undocumented Vision error `code == 9` — a
+    /// private constant Apple can change between releases; if it ever changed, the throw would escape
+    /// and detection would fail silently. We no longer depend on that value: any thrown error (or a
+    /// probe image we cannot even build) means "Rev3 is not usable here, use Rev2". The outcome on
+    /// every supported OS is unchanged — device succeeds → Rev3; Simulator throws → Rev2 — so
+    /// detection output is byte-for-byte identical, without the brittle error-code match.
+    ///
+    /// Lazy `static let` gives us the once-per-process, thread-safe initialisation for free.
     static let supportsRevision3: Bool = {
         var pixel: [UInt8] = [0]
         guard let ctx = CGContext(data: &pixel,
@@ -148,11 +161,10 @@ public struct FaceDetector: FaceDetecting {
         do {
             try handler.perform([probe])
             return true
-        } catch let e as NSError where e.domain == "com.apple.Vision" && e.code == 9 {
-            return false
         } catch {
-            // Any other probe failure: the Rev3 engine is not usable here. Fail to the Rev2 path
-            // rather than letting a probe-only error block real detection.
+            // ANY probe failure means the Rev3 engine is not usable here (typically the Simulator,
+            // which has no Neural Engine). Fall to the Rev2 path rather than letting the error escape
+            // — no dependency on the exact (undocumented) Vision error code that surfaces.
             return false
         }
     }()
@@ -161,7 +173,7 @@ public struct FaceDetector: FaceDetecting {
     // the matched landmarks observation (same order via inputFaceObservations). Eyes nil if unmatched ->
     // FaceAlignment falls back to the square-margin crop.
     //
-    // GATE 2 — landmark gate (Refs #127). When `requireLandmarks` is true, a face is dropped entirely
+    // GATE 3 — landmark gate (Refs #127). When `requireLandmarks` is true, a face is dropped entirely
     // unless its matched landmarks observation actually carries facial landmark regions (a foot/leg
     // false positive yields none; a real face does). Held behind the confidence floor and off by
     // default because the Simulator's Revision2 fallback may leave landmarks empty — enabling it there
@@ -203,14 +215,30 @@ public struct FaceDetector: FaceDetecting {
     /// `VNDetectFaceLandmarksRequest` does not guarantee its result order matches the input
     /// observations; index pairing crosses two nearby faces and swaps their eyes (the IMG_1844
     /// live/still identity mismatch). Inputs are in the same normalised space, so IoU is comparable.
+    ///
+    /// The pairing is one-to-one (greedy-EXCLUSIVE): a landmarks observation, once assigned to a
+    /// pose, is consumed and cannot be reused (Refs #612). Without this, two siblings photographed
+    /// close together — whose pose boxes overlap the SAME landmarks observation most — both pair to
+    /// it; the second child then inherits the first child's eye points, `FaceAlignment.alignByEyes`
+    /// centres the 112×112 crop on the wrong eyes, the embedding craters (cosine ≈ 0), and an
+    /// enrolled child is misclassified a stranger and obscured. Greedy-exclusive is the standard
+    /// practical approximation to optimal bipartite assignment for the typical 1–5 face count here;
+    /// the full Hungarian algorithm is unnecessary at this scale.
+    ///
+    /// Complexity is O(poses × landmarks): each pose scans the still-unconsumed landmark boxes.
+    /// Acceptable for the expected n (a parent + a handful of children). A dense Mode B school
+    /// import (20–40 faces) would make this the place to add a spatial pre-filter (only compare a
+    /// face to landmark boxes whose rectangles intersect); not needed at current scale — Refs #524.
     static func pairLandmarksToPoses(poseBoxes: [CGRect], landmarkBoxes: [CGRect]) -> [Int?] {
-        poseBoxes.map { pose in
+        var consumed = Set<Int>()
+        return poseBoxes.map { pose in
             var bestIdx: Int?
             var bestIoU = 0.0
-            for (j, lm) in landmarkBoxes.enumerated() {
+            for (j, lm) in landmarkBoxes.enumerated() where !consumed.contains(j) {
                 let overlap = BoxMerging.iou(pose, lm)
                 if overlap > bestIoU { bestIoU = overlap; bestIdx = j }
             }
+            if let idx = bestIdx { consumed.insert(idx) }
             return bestIdx
         }
     }
@@ -287,9 +315,14 @@ public struct FaceDetector: FaceDetecting {
         guard mouthWidth > eps else { return nil }
 
         let cornerYAvg = (leftCorner.y + rightCorner.y) / 2
-        // SIGN NOTE: normalizedPoints use a bottom-left origin (higher y = higher on the face), so a smile
-        // should make `lift` POSITIVE (corners above centre). This is a FIRST GUESS confirmable only on
-        // device — if smile reads LOW for an obvious grin, flip the sign on THIS one line (like matches()).
+        // SIGN NOTE (unresolved — Refs #562, requires-device-test): normalizedPoints use a bottom-left
+        // origin (higher y = higher on the face), so on that reasoning a smile should make `lift` POSITIVE
+        // (corners above centre). But the sign is NOT provable from code alone — it depends on how Vision
+        // orders/orients the `outerLips` points on-device, which cannot be observed on the Simulator. It is
+        // left AS-IS deliberately: flipping it blind could invert the enrolment quality signal (good smiling
+        // captures rejected, poor ones kept). Resolve by reading the Diagnostics pose HUD's live `smile`
+        // value while smiling vs neutral on a device; if it reads LOW for an obvious grin, flip the sign on
+        // THIS one line (as `matches()` documents) and delete this note. Do not flip without that check.
         let lift = Double((cornerYAvg - centreY) / max(mouthWidth, eps))
 
         let liftTerm = max(0, min(1, lift / smileLiftRef))
