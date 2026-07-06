@@ -290,6 +290,15 @@ final class StreamLiveActivityManager {
         }
 
         if var tracked = trackedByClick[clickID] {
+            if tracked.activity.id != activity.id {
+                // Duplicate tile for this Click (a second push-to-start racing before the update token
+                // registers, or an app local-start alongside a push-start). End the incoming duplicate
+                // immediately so only the already-tracked tile survives — one tile per Click.
+                await activity.end(
+                    ActivityContent(state: activity.content.state, staleDate: nil),
+                    dismissalPolicy: .immediate)
+                return
+            }
             if tracked.updateTokenTask == nil {
                 tracked.updateTokenTask = observeUpdateToken(activity: activity, clickID: clickID)
                 trackedByClick[clickID] = tracked
