@@ -1047,7 +1047,11 @@ struct LightTableView: View {
                         .offset(y: centreOffset)
                         .allowsHitTesting(false)
                 } else {
+                    // K18 — lift the empty cluster (glyph + "Nothing left on the table" + Import) UP to just
+                    // NORTH of screen centre so it stands proud in its own space instead of crowding the Streams
+                    // UI docked in the lower ~38% of the glass. A fraction of the glass height above dead-centre.
                     emptyState
+                        .offset(y: -geo.size.height * 0.14)
                 }
 
                 // ALWAYS-ON FIXTURES (issue #153 item 6). The table's permanent furniture — anything that is
