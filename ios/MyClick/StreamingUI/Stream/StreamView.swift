@@ -1953,24 +1953,20 @@ private struct StreamPeekOverlay: View {
 
     /// K2 — the side action label ("Love" / "Hide") that grows in beneath its icon as the swipe nears commit.
     /// Fades + scales up with `swipeProgress`; empty (zero opacity/scale) at rest so it clears on a below-threshold
-    /// release. Aligned under its icon via the same edge inset the HUD uses. Only one inset is set per side.
+    /// release. It carries the SAME edge inset as its icon and NO greedy spacer, so the enclosing VStack stays
+    /// icon-width and the label sits directly under its own icon (heart on the right, eye on the left) rather than
+    /// stretching across and landing on the far side.
     @ViewBuilder
-    private func swipeLabel(_ text: String, showing: Bool, leadingInset: CGFloat = 0,
-                            trailingInset: CGFloat = 0) -> some View {
+    private func swipeLabel(_ text: String, showing: Bool, edgeInset: CGFloat) -> some View {
         let progress = showing ? CGFloat(swipeProgress) : 0
-        HStack(spacing: 0) {
-            if leadingInset > 0 { Spacer(minLength: 0) }
-            Text(text)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.55), radius: 3, x: 0, y: 1)
-                .padding(.leading, leadingInset)
-                .padding(.trailing, trailingInset)
-            if trailingInset > 0 { Spacer(minLength: 0) }
-        }
-        .opacity(Double(progress))
-        .scaleEffect(0.7 + 0.3 * progress, anchor: leadingInset > 0 ? .leading : .trailing)
-        .allowsHitTesting(false)
+        Text(text)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.55), radius: 3, x: 0, y: 1)
+            .padding(.horizontal, edgeInset)
+            .opacity(Double(progress))
+            .scaleEffect(0.7 + 0.3 * progress)
+            .allowsHitTesting(false)
     }
 
     var body: some View {
@@ -2000,7 +1996,9 @@ private struct StreamPeekOverlay: View {
                     .zIndex(20)
             }
             .overlay(alignment: .trailing) {
-                VStack(spacing: 6) {
+                // Trailing-aligned column so BOTH the heart and its "Love" label sit at the RIGHT edge (the
+                // HUD's own HStack pushes the icon right; the .trailing alignment keeps the label under it).
+                VStack(alignment: .trailing, spacing: 6) {
                     StreamHeartHUD(filled: model.effectiveHearted(liveID),
                                    fillFraction: model.heartFillFraction(liveID),
                                    placement: .screenTrailingCenter(trailingInset: 12),
@@ -2011,11 +2009,12 @@ private struct StreamPeekOverlay: View {
                         .accessibilityIdentifier("stream-peek-heart")
                     // K2 — a "Love" label grows in beneath the heart as a swipe-RIGHT nears its commit; it clears
                     // when the swipe releases below threshold or reverses direction.
-                    swipeLabel("Love", showing: swipeX > 0, trailingInset: 12)
+                    swipeLabel("Love", showing: swipeX > 0, edgeInset: 12)
                 }
             }
             .overlay(alignment: .leading) {
-                VStack(spacing: 6) {
+                // Leading-aligned column so BOTH the eye and its "Hide" label sit at the LEFT edge.
+                VStack(alignment: .leading, spacing: 6) {
                     StreamHideHUD(hidden: model.isPhotoHidden(liveID),
                                   placement: .screenLeadingCenter(leadingInset: 12)) {
                         if model.isPhotoHidden(liveID) {
@@ -2029,7 +2028,7 @@ private struct StreamPeekOverlay: View {
                     .scaleEffect(hideSwipeScale, anchor: .leading)
                     .accessibilityIdentifier("stream-peek-hide")
                     // K2 — a "Hide" label grows in beneath the eye as a swipe-LEFT nears its commit.
-                    swipeLabel("Hide", showing: swipeX < 0, leadingInset: 12)
+                    swipeLabel("Hide", showing: swipeX < 0, edgeInset: 12)
                 }
             }
             .simultaneousGesture(pinch(aperture: aperture))
@@ -2066,6 +2065,18 @@ private struct StreamPeekOverlay: View {
         let layout = StreamTriageCarousel.layout(for: slot, apertureHeight: aperture.height)
         let treatment = StreamTriageCarousel.sidecarTreatment(for: slot)
         let sidecar = StreamPeekGeometry.sidecarFrame(in: aperture, slot: slot)
+        // K3 — dock each peek sliver just OUTSIDE the (aspect-fit) main photo edge, stacking outward so BOTH
+        // distances actually show. The pure `layout.yOffset` can't know the main card's real half-height (a
+        // portrait photo fills the height cap and would swallow a fixed-ratio offset), so compute the offset from
+        // the live main frame: distance 1 pokes one sliver-height past the main edge; distance 2 sits a full
+        // sliver-height + small gap beyond that. `direction` is up (-1) for newer slots, down (+1) for older.
+        let mainHalf = feedFrame(for: liveID, in: aperture).height / 2
+        let direction: CGFloat = slot < 0 ? -1 : 1
+        let distance = abs(slot)
+        let gap: CGFloat = aperture.height * 0.012
+        let peekOffset = mainHalf + sidecar.height / 2
+            + CGFloat(distance - 1) * (sidecar.height + gap)
+        let yOffset = direction * peekOffset
         return Group {
             if let img = model.decryptedImage(id) {
                 Image(uiImage: img).resizable().scaledToFill()
@@ -2087,7 +2098,7 @@ private struct StreamPeekOverlay: View {
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
             .strokeBorder(StreamingTheme.Palette.hairline2, lineWidth: 1))
         .scaleEffect(layout.scale)
-        .offset(y: layout.yOffset)
+        .offset(y: yOffset)
         .zIndex(layout.zIndex)
     }
 
@@ -2204,13 +2215,16 @@ private struct StreamPeekOverlay: View {
                             model.hidePhoto(liveID)         // swipe-LEFT toward the eye HIDES
                             Haptics.tap()
                         }
-                        // The photo has been dealt with — scroll it away. Advance to the NEXT (older) photo, the
-                        // same next-item move the vertical browse makes. Reset the slide offset instantly (no
-                        // spring-back — the card is leaving) so the advance transition reads cleanly.
+                        // The photo has been dealt with — scroll it away to the NEXT NEWEST photo, exactly the
+                        // item + animation a manual SWIPE-DOWN produces: the current card slides DOWN and the
+                        // newer photo enters from the TOP. In the browse model a finger-DOWN maps to `.newer`
+                        // (FocusBrowse.action), and `.newer` inserts the incoming card from `.top` (the `slide`
+                        // transition) — so `lastBrowse = .newer` drives the downward feel. Reset the slide offset
+                        // instantly (no spring-back — the card is leaving) so the transition reads cleanly.
                         swipeX = 0
-                        lastBrowse = .older
+                        lastBrowse = .newer
                         withAnimation(.easeInOut(duration: 0.22)) {
-                            if !model.peekNeighbour(.older) { onDismiss() }  // no older neighbour ⇒ close
+                            if !model.peekNeighbour(.newer) { onDismiss() }  // no newer neighbour ⇒ close
                         }
                     } else {
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { swipeX = 0 }
