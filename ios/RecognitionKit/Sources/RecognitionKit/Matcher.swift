@@ -62,6 +62,24 @@ public struct Matcher {
     public init(threshold: Double,
                 occludedThreshold: Double = Matcher.defaultOccludedThreshold,
                 correctedThreshold: Double = Matcher.defaultCorrectedThreshold) {
+        // Fail loud on a nonsensical threshold (Refs #564). These are cosine-similarity bars, so a
+        // finite value in [-1, 1] is the only meaningful range; a NaN, an infinity, or an out-of-range
+        // number (e.g. a fraction mistyped as a percentage — 55 instead of 0.55) is a misconfiguration
+        // that must trap under the no-silent-fallback law rather than quietly skewing every decision.
+        //
+        // NOTE ON ORDERING: we deliberately do NOT require `occludedThreshold >= threshold`. The doc
+        // comments call the tiers "always intended to be >= threshold", and `effectiveBar` composes by
+        // `max` so a tier can only ever RAISE the bar — but a base ABOVE a tier is a supported, intended
+        // configuration, not an error: the canonical bench threshold sweep runs the production matcher
+        // at base values up to 0.70 with the tier defaults (0.55 / 0.50) riding along BELOW it
+        // (ThresholdSweep.run). A blanket `tier >= base` precondition would trap that legitimate sweep,
+        // so the invariant we CAN enforce loudly is range validity, not tier ordering.
+        for (name, value) in [("threshold", threshold),
+                              ("occludedThreshold", occludedThreshold),
+                              ("correctedThreshold", correctedThreshold)] {
+            precondition(value.isFinite && value >= -1 && value <= 1,
+                         "\(name) (\(value)) must be a finite cosine-similarity bar in [-1, 1]")
+        }
         self.threshold = threshold
         self.occludedThreshold = occludedThreshold
         self.correctedThreshold = correctedThreshold
