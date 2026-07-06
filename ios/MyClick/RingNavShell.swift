@@ -733,12 +733,16 @@ struct PeanutHandle: View {
     /// Content inset from the VISIBLE (inner) edge, as a fraction of W: the optical centre of the visible slice.
     static let contentInsetFraction: CGFloat = 0.275
     /// Per-axis nudge after the base placement (founder's tuning): X toward the SCREEN EDGE; the glyph up, the
-    /// count down. Mirrored in sign on the opposite edge so both handles stay mirror images. Set to 0 (was +2
-    /// toward the VISIBLE/inner side) so the founder's tuned content now sits 2pt CLOSER to the screen edge —
-    /// applied symmetrically to both mirrored edges via `inwardSign` in `contentX`.
-    static let contentNudgeX: CGFloat = 0
-    static let glyphNudgeY: CGFloat = -2
-    static let countNudgeY: CGFloat = 2
+    /// count down. Mirrored in sign on the opposite edge so both handles stay mirror images.
+    /// K21 (Carl, 2026-07-06): the handle content sat too far toward the centre for his liking — nudged FURTHER
+    /// toward the docked screen edge (was 0, now 6pt outward via `contentX`'s `- inwardSign * contentNudgeX`,
+    /// which points away from centre for a positive value) for a more balanced, edge-hugging look.
+    static let contentNudgeX: CGFloat = 6
+    /// K21: both lobes also move DOWN ~15% of the tab's own height (`heightFactor · R` ≈ 96pt → ~14.4pt), on top
+    /// of the existing up/down glyph/count split, so the whole content block sits lower in the tab.
+    static let verticalDockNudge: CGFloat = 0.15 * heightFactor * R   // ≈14.4pt (15% of shapeHeight)
+    static let glyphNudgeY: CGFloat = -2 + verticalDockNudge
+    static let countNudgeY: CGFloat = 2 + verticalDockNudge
     /// Destination glyph canvas. All three destinations now share the same taller rectangular box, so Stream,
     /// Camera, and Light Table spend the same vertical space in the top lobe instead of mixing a tall Stream mark
     /// with square SF Symbols. The width still fits within the visible reveal; the height gives each mock
