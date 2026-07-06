@@ -444,7 +444,7 @@ actor EnrolmentBackendWriter {
     /// floats as Option B — is a larger cross-cutting change tracked separately; this hardening makes the
     /// failure observable at the seam without that plumbing.)
     @discardableResult
-    func syncDisplayName(personID: UUID, displayName: String, accountID: UUID) async -> Result<Void, Error> {
+    func syncDisplayName(personID: UUID, displayName: String, accountID: UUID) async -> Swift.Result<Void, Error> {
         let trimmed = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .success(()) }
         guard let clickID = homeClick.homeClickID(forAccount: accountID) else { return .success(()) }
