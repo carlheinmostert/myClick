@@ -188,7 +188,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "93466838",
+      "tip": "aa129a1a",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -831,7 +831,7 @@
           "featureBranch": "feat/cleanup",
           "pr": null,
           "intoInteg": "In progress",
-          "notes": "Branched off integ/light-table-wave-july @ 14a74d3a on 2026-07-06. Feedback stacking wave — K1-K19 stacked 2026-07-06. Complete: all K-items built and merged onto feat/cleanup; final iPhone 17 Pro simulator build SUCCEEDED; pushed origin/feat/cleanup @ 6efc2a64. Not on staging (awaits Carl privacy review). On-device verification owed for touch-feel items (K1 chip, K2 swipe, K13 map, K16 handles, K19 rings). Device-test rounds on builds 1354/1357/1359/1361: K1, K2, K3 now PASS. Remaining items (K4-K19 incl. K14) are on device build 1361 awaiting Carl's on-device checks; K14 also awaits Carl privacy review before staging. Round 2 (post device-test on build 1361): K5,K11,K13,K14,K16 refixed + K20-K23,K25 added and built; all merged onto feat/cleanup @ 6223a8db, consolidated iPhone 17 Pro sim build SUCCEEDED, pushed. Next device build would be 1376 (held for Carl's go). K24 is BLOCKED on applying staging migration 0070 (Carl approval).",
+          "notes": "Branched off integ/light-table-wave-july @ 14a74d3a on 2026-07-06. Feedback stacking wave — K1-K19 stacked 2026-07-06. Complete: all K-items built and merged onto feat/cleanup; final iPhone 17 Pro simulator build SUCCEEDED; pushed origin/feat/cleanup @ 6efc2a64. Not on staging (awaits Carl privacy review). On-device verification owed for touch-feel items (K1 chip, K2 swipe, K13 map, K16 handles, K19 rings). Device-test rounds on builds 1354/1357/1359/1361: K1, K2, K3 now PASS. Remaining items (K4-K19 incl. K14) are on device build 1361 awaiting Carl's on-device checks; K14 also awaits Carl privacy review before staging. Round 2 (post device-test on build 1361): K5,K11,K13,K14,K16 refixed + K20-K23,K25 added and built; all merged onto feat/cleanup @ 6223a8db, consolidated iPhone 17 Pro sim build SUCCEEDED, pushed. Next device build would be 1376 (held for Carl's go). K24 is BLOCKED on applying staging migration 0070 (Carl approval). Build 1396 (feat/cleanup e7d08fea) installed on iPhone CHM 2026-07-06: caught up to latest integ + all round-2 fixes + K26/K27/K28; K24 migration 0070 applied to staging. Awaiting Carl device re-test.",
           "tests": [
             {
               "id": "K1",
@@ -861,7 +861,7 @@
               "id": "K5",
               "text": "MyFamily screen: bottom explainer text (about people's faces / enroll only / why only the family) is white text on a transparent background -- not allowed. Fix legibility/background.",
               "status": "Pending",
-              "notes": "Done — MyFamily explainer footer to grey via onFrostedBackdrop(.body). commit 14e116ff. Build green. Awaiting on-device verify. — R2 fix: solid .underline() on the 'Why only family?' link (RosterListView.swift). commit 573cb2f6. Build green. Re-verify on next device build."
+              "notes": "Done — MyFamily explainer footer to grey via onFrostedBackdrop(.body). commit 14e116ff. Build green. Awaiting on-device verify. — R2 fix: solid .underline() on the 'Why only family?' link (RosterListView.swift). commit 573cb2f6. Build green. Re-verify on next device build. On device build 1396 for re-test."
             },
             {
               "id": "K6",
@@ -897,7 +897,7 @@
               "id": "K11",
               "text": "Click home page / streaming section: pull the notification block out into its own bar (peer to 'retention' and 'streamless click'), relabelled simply 'Notifications'. The receive setting then sits in its own panel with its 'Receive' heading in the big white font and the value (Off / MyFamily / Everyone) to the right of the heading. End state: the streaming section is four grey boxes, one concept each.",
               "status": "Pending",
-              "notes": "Done — streaming split into peer grey boxes: Notifications + Receive (heading + value right). commit 67f2e471. Build green. FLAG for Carl: ended as 3 boxes not 4 — no 'streamless click' concept exists in code; Stream toggle stays with Retention. Awaiting on-device verify. — Carl DECISION: keep 3 boxes (no 'streamless click' concept in code). Resolved, no further change. — R2 fix: Receive now FIRST, header shrunk to normal, right-side value removed, whole Notifications box .disabled when Receive scope is off (ClickDetailView.swift). commit 6f614795. Build green. Re-verify."
+              "notes": "Done — streaming split into peer grey boxes: Notifications + Receive (heading + value right). commit 67f2e471. Build green. FLAG for Carl: ended as 3 boxes not 4 — no 'streamless click' concept exists in code; Stream toggle stays with Retention. Awaiting on-device verify. — Carl DECISION: keep 3 boxes (no 'streamless click' concept in code). Resolved, no further change. — R2 fix: Receive now FIRST, header shrunk to normal, right-side value removed, whole Notifications box .disabled when Receive scope is off (ClickDetailView.swift). commit 6f614795. Build green. Re-verify. On device build 1396 for re-test."
             },
             {
               "id": "K12",
@@ -909,13 +909,13 @@
               "id": "K13",
               "text": "Place-edit map buttons (Full screen, Re-Center on boundary, Place Boundary here): currently massive with black text on grey; should be white text, smaller, redesigned into elegant compact action buttons.",
               "status": "Pending",
-              "notes": "Done — three map buttons redesigned to compact white-text MapActionButtonStyle pills in a horizontal ScrollView; 'Recenter on boundary' shortened to 'Recenter'. commit cde930f1. Build green. Awaiting on-device verify (both orientations; MapKit feel device-only). — R2 fix: replaced horizontal ScrollView with a native SwiftUI FlowLayout so the map buttons WRAP (both orientations); no scroll (PremisesEditorView.swift). commit f6a80c3a. Build green. Re-verify."
+              "notes": "Done — three map buttons redesigned to compact white-text MapActionButtonStyle pills in a horizontal ScrollView; 'Recenter on boundary' shortened to 'Recenter'. commit cde930f1. Build green. Awaiting on-device verify (both orientations; MapKit feel device-only). — R2 fix: replaced horizontal ScrollView with a native SwiftUI FlowLayout so the map buttons WRAP (both orientations); no scroll (PremisesEditorView.swift). commit f6a80c3a. Build green. Re-verify. On device build 1396 for re-test."
             },
             {
               "id": "K14",
               "text": "NEW FEATURE -- Offline mode: on login failure the app must fail into offline mode (aeroplane-mode style) using already-cached biometric + operational data, never locking the user out. Provide a retry-login button under those conditions; surface an offline indicator on the top myClick button that re-engages online mode when tapped; show 'Offline mode engaged' plus a warning that some things are unavailable (no publish, no stream); always allow taking photos using the last-known Click data.",
               "status": "Pending",
-              "notes": "Done (design + first-cut) — ConnectivityModel state machine; auth timeout now engages offline on cached roster instead of blocking; offline indicator (wifi.slash) on top My Clicks button + reconnect dialog + 'Offline mode engaged' banner; stream targets emptied offline; develop-to-My-Photos kept. design doc docs/engineering/offline-mode-design.md. commits 316b9fcc + b8a3134c. Build green. DECISION for Carl: publish-vs-develop (blocks streaming-publish, keeps local develop). GAPS: publish gate is UI-layer not deep in relay actor; no NWPathMonitor auto-entry; engage signal is roster-non-empty. Feature — needs Carl review + on-device verify. — Carl CONFIRMED publish-vs-develop rule (block streaming-publish, keep develop-to-My-Photos). Gaps (deep relay gate + NWPathMonitor) filed as issue #616 for a follow-up wave. — R2 fix: manual reconnect was a no-op (fake accountID success check + early-return guard); now manual + auto share one performReconnect routine that does a real sync probe, markOnline only on real success, fails loud otherwise (MyClickApp.swift). commit 350df3a6. Build green. Re-verify."
+              "notes": "Done (design + first-cut) — ConnectivityModel state machine; auth timeout now engages offline on cached roster instead of blocking; offline indicator (wifi.slash) on top My Clicks button + reconnect dialog + 'Offline mode engaged' banner; stream targets emptied offline; develop-to-My-Photos kept. design doc docs/engineering/offline-mode-design.md. commits 316b9fcc + b8a3134c. Build green. DECISION for Carl: publish-vs-develop (blocks streaming-publish, keeps local develop). GAPS: publish gate is UI-layer not deep in relay actor; no NWPathMonitor auto-entry; engage signal is roster-non-empty. Feature — needs Carl review + on-device verify. — Carl CONFIRMED publish-vs-develop rule (block streaming-publish, keep develop-to-My-Photos). Gaps (deep relay gate + NWPathMonitor) filed as issue #616 for a follow-up wave. — R2 fix: manual reconnect was a no-op (fake accountID success check + early-return guard); now manual + auto share one performReconnect routine that does a real sync probe, markOnline only on real success, fails loud otherwise (MyClickApp.swift). commit 350df3a6. Build green. Re-verify. Migration 0070 APPLIED to staging 2026-07-06; refresh should work on-device now; re-verify on build 1396."
             },
             {
               "id": "K15",
@@ -927,7 +927,7 @@
               "id": "K16",
               "text": "Light Table level-1 zoom: placing a face blur shows no handles/toolbar; trying to select it creates another face blur instead (not in select mode). Works when zoomed in further. Regression.",
               "status": "Pending",
-              "notes": "Select mode / handles missing specifically at level-1 zoom. — R2 DEEP fix: the loupe tap was a descendant .onTapGesture starved by the container high-priority pan drag (loupe opens at medium zoom, drift became a pan, tap never fired) so nothing placed/selected and the prior hit-slop never ran. Now a container-level SpatialTapGesture as high-priority after the double-tap; place auto-selects (toolbar shows immediately) and select works at fit (LightTableInspectEditor.swift). commit 362f61b6. Build green. Needs on-device gesture verify."
+              "notes": "Select mode / handles missing specifically at level-1 zoom. — R2 DEEP fix: the loupe tap was a descendant .onTapGesture starved by the container high-priority pan drag (loupe opens at medium zoom, drift became a pan, tap never fired) so nothing placed/selected and the prior hit-slop never ran. Now a container-level SpatialTapGesture as high-priority after the double-tap; place auto-selects (toolbar shows immediately) and select works at fit (LightTableInspectEditor.swift). commit 362f61b6. Build green. Needs on-device gesture verify. On device build 1396 for re-test."
             },
             {
               "id": "K17",
@@ -951,37 +951,55 @@
               "id": "K20",
               "text": "Light Table: restore tactile haptic when shredding a photo (regression).",
               "status": "Pending",
-              "notes": "R2 fix: per-photo shred already fired Haptics.cutTear(); the missing one was the bulk 'Shred All' pill (shredTable) — added Haptics.cutTear() on the bulk shred commit (LightTableView.swift). commit cd5ea1f3. Build green. Device-verify."
+              "notes": "R2 fix: per-photo shred already fired Haptics.cutTear(); the missing one was the bulk 'Shred All' pill (shredTable) — added Haptics.cutTear() on the bulk shred commit (LightTableView.swift). commit cd5ea1f3. Build green. Device-verify. On device build 1396 for re-test."
             },
             {
               "id": "K21",
               "text": "Light Table bean/peanut handles: nudge toward the docked edge (left dock -> more left, right dock -> more right) and ~15% down for a more centred look.",
               "status": "Pending",
-              "notes": "R2 fix: PeanutHandle (RingNavShell.swift) contentNudgeX 0->6 (pushes toward docked edge, mirrored) + verticalDockNudge ~15% of tab height added to glyph and count Y. commit fcd7aaf7. Build green. Device-verify (aesthetic)."
+              "notes": "R2 fix: PeanutHandle (RingNavShell.swift) contentNudgeX 0->6 (pushes toward docked edge, mirrored) + verticalDockNudge ~15% of tab height added to glyph and count Y. commit fcd7aaf7. Build green. Device-verify (aesthetic). On device build 1396 for re-test."
             },
             {
               "id": "K22",
               "text": "Light Table stream buttons: idle/not-live text should be greyer for bigger contrast vs the live state.",
               "status": "Pending",
-              "notes": "R2 fix: idle label colours -> StreamingTheme inkFaint (#74787e), live unchanged (PublishBandRack.swift). commit c9bff40b. Build green. Device-verify."
+              "notes": "R2 fix: idle label colours -> StreamingTheme inkFaint (#74787e), live unchanged (PublishBandRack.swift). commit c9bff40b. Build green. Device-verify. On device build 1396 for re-test."
             },
             {
               "id": "K23",
               "text": "Light Table publish-to-My-Photos animation: cut the artificial timing by 50%.",
               "status": "Pending",
-              "notes": "R2 fix: halved the three My-Photos staged durations (prep 1.0->0.5, sim 3.0->1.5, ack 1.0->0.5) in LightTablePublishModel.swift; shared teleport/departure untouched. commit 14121cb2. Build green. Device-verify."
+              "notes": "R2 fix: halved the three My-Photos staged durations (prep 1.0->0.5, sim 3.0->1.5, ack 1.0->0.5) in LightTablePublishModel.swift; shared teleport/departure untouched. commit 14121cb2. Build green. Device-verify. On device build 1396 for re-test."
             },
             {
               "id": "K24",
               "text": "Click Hub refresh fails every time (list stale 16h+); K4 banner correctly shows the failure but the sync never succeeds.",
-              "status": "Blocked",
-              "notes": "ROOT CAUSE (server-side, not client): the refresh calls get_my_clicks_hub_revision(); that Postgres function DOES NOT EXIST on staging (gjwsgizrruxhviuffhqj) — migration 0070_get_my_clicks_hub_revision.sql was never applied (staging history jumps 0067->0071). Every refresh throws on that one RPC and fails the whole cycle; the other 3 RPCs are fine. FIX: apply migration 0070 to staging (additive+idempotent, dependencies preflighted). No app code change. BLOCKED on Carl's approval to apply the staging migration."
+              "status": "Pending",
+              "notes": "ROOT CAUSE (server-side, not client): the refresh calls get_my_clicks_hub_revision(); that Postgres function DOES NOT EXIST on staging (gjwsgizrruxhviuffhqj) — migration 0070_get_my_clicks_hub_revision.sql was never applied (staging history jumps 0067->0071). Every refresh throws on that one RPC and fails the whole cycle; the other 3 RPCs are fine. FIX: apply migration 0070 to staging (additive+idempotent, dependencies preflighted). No app code change. BLOCKED on Carl's approval to apply the staging migration. Migration 0070 APPLIED to staging 2026-07-06; refresh should work on-device now; re-verify on build 1396."
             },
             {
               "id": "K25",
               "text": "myClick card: admin + photographer rights icons are ~half the size of the other icons in the row; make them match.",
               "status": "Pending",
-              "notes": "R2 fix: the admin/photographer glyphs had a hard-coded .font(.system(size:10)); removed it so they inherit the row's .caption like the siblings (MyClicksHubView.swift scopeCaption). commit f5935f08. Build green. Device-verify."
+              "notes": "R2 fix: the admin/photographer glyphs had a hard-coded .font(.system(size:10)); removed it so they inherit the row's .caption like the siblings (MyClicksHubView.swift scopeCaption). commit f5935f08. Build green. Device-verify. On device build 1396 for re-test."
+            },
+            {
+              "id": "K26",
+              "text": "Settings UI: lots of white text on a clear/frosted background — make legible.",
+              "status": "Pending",
+              "notes": "R2 fix: SettingsView section headers/footers -> onFrostedBackdrop grey (row content already on solid panels). commit 53f99b91. Build green. On device build 1396."
+            },
+            {
+              "id": "K27",
+              "text": "Stream UI shows only recent photos; older days appear blank though the data exists on the server.",
+              "status": "Pending",
+              "notes": "Diagnosed: NOT data loss — all 205 blobs live on staging, deliverable, keys held, no window. Root cause: client display-decrypt fails SILENT (StreamViewModel.ensureDecryptedForDisplay catch{return}) so older cells stay placeholders — a no-silent-fallbacks violation. R2 fix: fail loud + per-cell 'couldn't decrypt / tap to retry' + StreamDecryptDiagnostic (stream-decrypt-diag.txt: stage/clickKnown/day/error) + decoupled blobClickID. commits 421c0d03,e51bdb5b,eb1af51c. Build green. On device build 1396 — reproduce blank cells then pull the diag to pin the concrete cause."
+            },
+            {
+              "id": "K28",
+              "text": "Light Table: arming/activating a Click must be sticky across surfaces AND app kill/reopen.",
+              "status": "Pending",
+              "notes": "R2 fix: armed set now a durable armedIntent (UserDefaults, ids only) restored on launch; armedClicks computed as intent-intersect-valid-destinations; offline gate no longer prunes the intent. commit 399e17d0. Build green. On device build 1396 — verify arm+force-quit+relaunch persistence."
             }
           ],
           "onDeviceBuild": "Not merged"
