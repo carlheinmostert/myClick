@@ -651,25 +651,25 @@
           "featureBranch": "feat/cleanup",
           "pr": null,
           "intoInteg": "In progress",
-          "notes": "Branched off integ/light-table-wave-july @ 14a74d3a on 2026-07-06. Feedback stacking wave — K1-K19 stacked 2026-07-06. Complete: all K-items built and merged onto feat/cleanup; final iPhone 17 Pro simulator build SUCCEEDED; pushed origin/feat/cleanup @ 6efc2a64. Not on staging (awaits Carl privacy review). On-device verification owed for touch-feel items (K1 chip, K2 swipe, K13 map, K16 handles, K19 rings).",
+          "notes": "Branched off integ/light-table-wave-july @ 14a74d3a on 2026-07-06. Feedback stacking wave — K1-K19 stacked 2026-07-06. Complete: all K-items built and merged onto feat/cleanup; final iPhone 17 Pro simulator build SUCCEEDED; pushed origin/feat/cleanup @ 6efc2a64. Not on staging (awaits Carl privacy review). On-device verification owed for touch-feel items (K1 chip, K2 swipe, K13 map, K16 handles, K19 rings). Device-test rounds on builds 1354/1357/1359/1361: K1, K2, K3 now PASS. Remaining items (K4-K19 incl. K14) are on device build 1361 awaiting Carl's on-device checks; K14 also awaits Carl privacy review before staging.",
           "tests": [
             {
               "id": "K1",
               "text": "1UP (one-up single-photo) view: the main photo should be edge-to-edge, using the full screen width. Currently it does not span the whole width.",
-              "status": "Pending",
-              "notes": "Done — 1UP full-bleed via trimHidden:true + zeroed frameGutter/frameRebate. commit 742197d5. Build green. FLAG: device-verify frame-number chip position now full-bleed. Awaiting on-device verify."
+              "status": "Pass",
+              "notes": "Done — 1UP full-bleed via trimHidden:true + zeroed frameGutter/frameRebate. commit 742197d5. Build green. FLAG: device-verify frame-number chip position now full-bleed. Awaiting on-device verify. — DEVICE-VERIFIED on build 1361 (feat/cleanup @ 7e276967). Refix: the real surface was the Stream peek view (StreamPeekGeometry.horizontalPadding 16->0), not the loupe. Full-width confirmed on device."
             },
             {
               "id": "K2",
               "text": "1UP view: restore the swipe-left / swipe-right gesture to hide / love a photo (tied to the left- and right-side icons), including the small animation of those icons enlarging during the swipe. This regressed and got lost.",
-              "status": "Pending",
-              "notes": "Done — restored swipe-left/right hide/love in 1UP with side-icon enlarge to ~1.5x (StreamView StreamPeekOverlay). commit 6f0f9289. Build green. Awaiting on-device verify (drag feel is device-only)."
+              "status": "Pass",
+              "notes": "Done — restored swipe-left/right hide/love in 1UP with side-icon enlarge to ~1.5x (StreamView StreamPeekOverlay). commit 6f0f9289. Build green. Awaiting on-device verify (drag feel is device-only). — DEVICE-VERIFIED build 1361. Final behaviour: Love/Hide labels on correct side, scale in lockstep with the icon (9pt, tight spacing), both love AND hide advance to the next-newest photo (swipe-down feel), 1-up only closes when no next photo."
             },
             {
               "id": "K3",
               "text": "1UP view: the peek/side card in the carousel (cards either side of the main photo that enable carousel scrolling) is the wrong proportion; it should be narrower and shorter.",
-              "status": "Pending",
-              "notes": "Done — peek cards narrowed 0.84->0.66 width, height capped 170->120pt. commit f1f9b9db. Build green. Tasteful default; awaiting on-device eyeball."
+              "status": "Pass",
+              "notes": "Done — peek cards narrowed 0.84->0.66 width, height capped 170->120pt. commit f1f9b9db. Build green. Tasteful default; awaiting on-device eyeball. — DEVICE-VERIFIED build 1361. Final ratios: main full width; second card 90% of screen width; third 72%; both peek 5% of screen height; peek cards use UnevenRoundedRectangle (square inner corners) and tuck behind each other (third behind second, both behind main) via overlap + zIndex."
             },
             {
               "id": "K4",
