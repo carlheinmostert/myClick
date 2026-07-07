@@ -715,7 +715,23 @@
       "kind": "lane",
       "integrationBranch": "staging",
       "waveStatus": "Standing lane",
-      "rows": [],
+      "rows": [
+        {
+          "label": "A",
+          "featureBranch": "feat/wb-writepath-selftest",
+          "base": "staging",
+          "mergeTarget": "staging",
+          "intoInteg": "In progress",
+          "worktree": "/tmp/wb-selftest-gone-does-not-exist",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
+        }
+      ],
       "tip": "ba00a392",
       "deviceBuild": null
     },
@@ -725,7 +741,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b9c449f5",
+      "tip": "f774a8a6",
       "deviceBuild": null
     }
   ],
