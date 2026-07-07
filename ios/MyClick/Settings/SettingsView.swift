@@ -134,6 +134,10 @@ struct SettingsView: View {
             }
             .cardSurface()
 
+            // Stranger style (Obscure Styles v2) — the app default, picked from live-rendered
+            // swatches on a synthetic sample face (never a real person). Ships in every build.
+            ObscureStyleSection(settings: settings)
+
             // Developer tooling. The whole section is compiled out of the public App Store build via the
             // MYCLICK_DEVELOPER flag, so end users never see capture internals (ADR-0004).
             #if MYCLICK_DEVELOPER
