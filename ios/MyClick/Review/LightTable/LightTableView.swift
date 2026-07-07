@@ -3843,6 +3843,20 @@ private struct LensedCentrePicture: View {
         let awaiting = key.map { engine.image(for: $0) == nil && !engine.hasFailed($0) } ?? false
         ZStack {
             StripPicture(image: lensImage ?? frame.displayRender, faces: frame.faces, showMarkers: showMarkers)
+            #if MYCLICK_DEVELOPER
+            // Lens decision overlay (dev-only; Settings > Developer > "Lens decision overlay"): badge each
+            // face with its LIVE verdict, computed from the CURRENT inputs by the same pure function the
+            // pixels come from. If a badge disagrees with the visible render, the presented pixels were
+            // computed from different inputs than the current ones — the exact signature being hunted.
+            if let destination = activeDestination, AppSettings.storedLensDecisionOverlay() {
+                let displayed = lensImage ?? frame.displayRender
+                LensDecisionOverlayLayer(
+                    faces: frame.faces,
+                    distribute: model.distributeCache[destination] ?? [:],
+                    distributeSource: model.distributeDiagnosticSource(for: destination),
+                    imagePixelSize: CGSize(width: displayed.width, height: displayed.height))
+            }
+            #endif
             if awaiting, let key, veiledKey == key {
                 LensPendingVeil()
             }
@@ -3862,7 +3876,9 @@ private struct LensedCentrePicture: View {
         }
         guard let destination = activeDestination else { return }
         engine.request(key, reviewed: frame.displayRender, faces: frame.faces,
-                       distribute: model.distributeCache[destination] ?? [:], style: effectiveStyle)
+                       distribute: model.distributeCache[destination] ?? [:], style: effectiveStyle,
+                       // Diagnostic label only (the decision ledger's distSource) — never a decision input.
+                       distributeSource: model.distributeDiagnosticSource(for: destination))
         guard engine.isPending(key) else { return }   // cache hit / known-failed — no veil
         try? await Task.sleep(for: Self.veilThreshold)
         guard !Task.isCancelled, engine.isPending(key) else { return }
@@ -3886,6 +3902,58 @@ private struct LensPendingVeil: View {
         .accessibilityIdentifier("lens.pendingVeil")
     }
 }
+
+#if MYCLICK_DEVELOPER
+/// The LENS DECISION OVERLAY (dev-only; build-1513 verdict-nondeterminism root-cause). While a destination
+/// lens is active, badges each face region with its compact live verdict — the person's initial, the reason
+/// enum, and the keep/obscure decision (e.g. "L: no-mem -> obscure") — computed by
+/// `DestinationRender.verdicts` over the CURRENT (faces, distribute) inputs: the same pure function, same
+/// inputs, as the lens render key. A footer line shows the destination's consent-map status ("map:
+/// cached(2)+refreshing"). Monochrome (white on black), tiny, non-interactive. Projection matches
+/// `StripMarkerLayer` exactly (same `StripFaceProjection`), so a badge sits on its face.
+private struct LensDecisionOverlayLayer: View {
+    let faces: [FaceRecord]
+    let distribute: [PersonID: Bool]
+    let distributeSource: String
+    /// The DISPLAYED image's pixel size — the space `FaceRecord.rect` lives in.
+    let imagePixelSize: CGSize
+
+    var body: some View {
+        let verdicts = DestinationRender.verdicts(faces: faces, distributeByPerson: distribute)
+        GeometryReader { geo in
+            let picture = geo.size
+            ForEach(verdicts, id: \.faceIndex) { verdict in
+                let r = StripFaceProjection.projectedRect(imageRect: faces[verdict.faceIndex].rect,
+                                                          imageSize: imagePixelSize,
+                                                          picture: picture)
+                Text(tag(for: verdict))
+                    .font(.system(size: 8, weight: .semibold).monospaced())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 4).padding(.vertical, 1)
+                    .background(.black.opacity(0.75), in: Capsule())
+                    .fixedSize()
+                    .position(x: r.midX, y: max(6, r.minY - 6))
+            }
+            Text("map: \(distributeSource)")
+                .font(.system(size: 8, weight: .semibold).monospaced())
+                .foregroundStyle(.white)
+                .padding(.horizontal, 4).padding(.vertical, 1)
+                .background(.black.opacity(0.75), in: Capsule())
+                .fixedSize()
+                .position(x: picture.width / 2, y: picture.height - 10)
+        }
+        .clipped()
+        .allowsHitTesting(false)
+    }
+
+    /// "L: member -> keep" / "L: no-mem -> obscure" / "?: id? -> obscure" — initial, reason, decision.
+    private func tag(for verdict: DestinationRender.FaceVerdict) -> String {
+        let name = faces[verdict.faceIndex].name ?? ""
+        let initial = name.isEmpty ? "?" : String(name.prefix(1))
+        return "\(initial): \(verdict.reason.rawValue) -> \(verdict.decision.rawValue)"
+    }
+}
+#endif
 
 private struct StripPicture: View {
     let image: CGImage
