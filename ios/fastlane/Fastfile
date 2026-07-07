@@ -208,6 +208,20 @@ platform :ios do
     # SIGNING: manual app-store profiles for all three .dev ids (see provision_all), mapped in
     # export. Fetching all three is what lets -exportArchive sign the two embedded appex.
     profiles = provision_all(key: key, identifiers: dev_ids)
+    # DEV-archive xcargs. The ReleaseDev config now sets CODE_SIGN_STYLE=Manual + a per-target
+    # PROVISIONING_PROFILE_SPECIFIER (project.yml), so the archive no longer needs
+    # -allowProvisioningUpdates (manual signing doesn't auto-provision) — we start from the
+    # auth-key flags only. In CI we ALSO pin CODE_SIGN_IDENTITY to the exact SHA-1 of the CI
+    # cert imported into the throwaway keychain (exported as SIGNING_IDENTITY_SHA by the
+    # workflow). The runner's login keychain holds several certs sharing the "Apple
+    # Distribution: carl-hein Mostert (J9R837QRR6)" common name, so signing-by-name is
+    # ambiguous ("Found more than one code signing identity"); the SHA-1 removes the ambiguity.
+    dev_archive_xcargs = "-authenticationKeyID #{ENV.fetch('ASC_KEY_ID')} " \
+                         "-authenticationKeyIssuerID #{ENV.fetch('ASC_ISSUER_ID')} " \
+                         "-authenticationKeyPath #{ENV.fetch('ASC_KEY_PATH')}"
+    if ENV["MYCLICK_CI"] == "1" && !(ENV["SIGNING_IDENTITY_SHA"].to_s.empty?)
+      dev_archive_xcargs = "CODE_SIGN_IDENTITY=#{ENV['SIGNING_IDENTITY_SHA']} " + dev_archive_xcargs
+    end
     build_app(
       project: PROJECT,
       scheme: "MyClick",
@@ -216,7 +230,7 @@ platform :ios do
       output_directory: File.join(IOS_DIR, "build"),
       output_name: "myClick-dev.ipa",
       clean: ENV["MYCLICK_CI"] != "1", # in CI we clear DerivedData externally; a `clean archive` in one xcodebuild invocation races SwiftPM C-module resolution (swift-crypto CCryptoBoringSSL)
-      xcargs: asc_auth_xcargs,
+      xcargs: dev_archive_xcargs,
       export_options: {
         method: "app-store",
         signingStyle: "manual",

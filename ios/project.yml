@@ -245,6 +245,15 @@ targets:
           ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon-Dev
           APP_DISPLAY_NAME: "myClick dev"
           URL_SCHEME: myclickdev
+          # EXPLICIT manual signing for the CI dev archive (only this config; Debug/Release
+          # stay Automatic, so Carl's laptop prod builds are untouched). The self-hosted
+          # runner's login keychain has multiple certs sharing the "Apple Distribution:
+          # carl-hein Mostert (J9R837QRR6)" common name, so signing-by-name is ambiguous.
+          # CODE_SIGN_IDENTITY is NOT set here — it's dynamic (the CI cert's unique SHA-1,
+          # injected by the Fastfile from SIGNING_IDENTITY_SHA). The profile name is exactly
+          # what `sigh` creates: "<bundle_id> AppStore".
+          CODE_SIGN_STYLE: Manual
+          PROVISIONING_PROFILE_SPECIFIER: "camera.myclick.ios.dev AppStore"
     dependencies:
       - package: RecognitionKit
         product: RecognitionKit
@@ -338,6 +347,10 @@ targets:
         ReleaseDev:
           PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.dev.StreamLiveActivity
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MYCLICK_DEVELOPER MYCLICK_STAGING"
+          # Explicit manual signing for the CI dev archive (see the MyClick target's
+          # ReleaseDev note). CODE_SIGN_IDENTITY is injected dynamically by the Fastfile.
+          CODE_SIGN_STYLE: Manual
+          PROVISIONING_PROFILE_SPECIFIER: "camera.myclick.ios.dev.StreamLiveActivity AppStore"
     dependencies:
       - package: NotificationCryptoKit
         product: NotificationCryptoKit
@@ -417,6 +430,10 @@ targets:
         ReleaseDev:
           PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.dev.NotificationService
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "MYCLICK_STAGING"
+          # Explicit manual signing for the CI dev archive (see the MyClick target's
+          # ReleaseDev note). CODE_SIGN_IDENTITY is injected dynamically by the Fastfile.
+          CODE_SIGN_STYLE: Manual
+          PROVISIONING_PROFILE_SPECIFIER: "camera.myclick.ios.dev.NotificationService AppStore"
     dependencies:
       - package: NotificationCryptoKit
         product: NotificationCryptoKit
