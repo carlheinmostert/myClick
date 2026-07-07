@@ -351,6 +351,13 @@ struct SettingsView: View {
                 Toggle("Stream beans diagnostic HUD", isOn: $settings.showStreamBeansDiagnostic)
                 devCaption("On-screen badge on the Stream tab: streamBeansHidden, peek, Focus, spine state, grid path, ViewModel id. Logs every flip to Console (subsystem camera.myclick, category stream-beans). For E2/E7/E10 third-failure debug — if badge shows hidden=1 but beans still visible, the render path is wrong, not the state machine.")
 
+                // Lens decision overlay (build-1513 verdict-nondeterminism root-cause). Badges every face
+                // in an ACTIVE destination lens with its live fail-closed verdict + reason, computed by the
+                // SAME pure function the pixels come from. A badge that disagrees with the visible render
+                // means the presented pixels were computed from DIFFERENT inputs than the current ones.
+                Toggle("Lens decision overlay", isOn: $settings.lensDecisionOverlay)
+                devCaption("While viewing a destination lens on the Light Table, badges each face with its live verdict — e.g. \"L: member -> keep\", \"L: no-mem -> obscure\", \"L: id? -> obscure\" — plus the destination's consent-map status. Every lens resolve is also appended to lens-decisions.jsonl in Application Support (dev builds always; this toggle only controls the on-screen badges).")
+
                 // Pause live detection during a burst (wave-suspend-detect — the rapid-fire MEMORY lever).
                 // ON (the default) skips the LIVE PREVIEW overlay detection while a capture burst is being
                 // obscured, freeing its Vision + MobileFaceNet working set for the obscure pass that tips

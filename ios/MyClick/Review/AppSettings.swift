@@ -30,6 +30,7 @@ final class AppSettings: ObservableObject {
     #if MYCLICK_DEVELOPER
     private static let matchThresholdOverrideKey = "matchThresholdOverride"
     private static let minFaceRatioOverrideKey = "minFaceRatioOverride"
+    private static let lensDecisionOverlayKey = "lt.lensDecisionOverlay"
     #endif
 
     /// The default composite capture threshold (0...1) on the enrolment harvest score. Mirrors the
@@ -209,6 +210,24 @@ final class AppSettings: ObservableObject {
     @Published var minFaceRatioOverride: Double {
         didSet { defaults.set(minFaceRatioOverride, forKey: Self.minFaceRatioOverrideKey) }
     }
+
+    /// Developer-only: badge each face region in an ACTIVE destination lens with its compact verdict tag
+    /// (e.g. "L: no-mem -> obscure" / "L: member -> keep" / "L: id? -> obscure") — the on-glass companion to
+    /// the lens decision ledger (build-1513 verdict-nondeterminism root-cause). The badges read the SAME
+    /// pure `DestinationRender.verdicts` the pixels are produced from, over the SAME live inputs, so a badge
+    /// that disagrees with what the eye sees means the presented render was computed from DIFFERENT inputs
+    /// than the current ones. Monochrome, tiny, dev-only (the UI reading this is `#if MYCLICK_DEVELOPER`).
+    /// Default OFF. UserDefaults-backed so it survives relaunch.
+    @Published var lensDecisionOverlay: Bool {
+        didSet { defaults.set(lensDecisionOverlay, forKey: Self.lensDecisionOverlayKey) }
+    }
+
+    /// Construction-free reader for the lens-decision-overlay toggle, so the Light Table (which does NOT
+    /// hold an `AppSettings` instance) can gate the overlay — the same idiom as `storedShowMarkers`.
+    /// Absent key -> false (overlay OFF by default).
+    static func storedLensDecisionOverlay(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: lensDecisionOverlayKey)
+    }
     #endif
 
     // NOTE (2026-07-03): `streamUseCollectionViewGrid` is GONE — the UICollectionView grid IS the Stream and
@@ -321,6 +340,8 @@ final class AppSettings: ObservableObject {
         } else {
             self.minFaceRatioOverride = defaults.double(forKey: Self.minFaceRatioOverrideKey)
         }
+        // Absent key -> false (the lens decision overlay is a diagnostic; the default lens stays clean).
+        self.lensDecisionOverlay = defaults.bool(forKey: Self.lensDecisionOverlayKey)
         #endif
         // Absent key -> muted, so a fresh install never seizes the audio channel.
         self.micEnabled = (defaults.object(forKey: Self.micKey) as? Bool) ?? false
