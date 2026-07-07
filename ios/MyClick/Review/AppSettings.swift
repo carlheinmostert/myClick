@@ -26,6 +26,7 @@ final class AppSettings: ObservableObject {
     private static let pillRestsKey = "pillRests"
     private static let spokenPosePromptsKey = "spokenPosePrompts"
     private static let micKey = "micEnabled"
+    private static let obscureStyleKey = "obscureStyle"
     #if MYCLICK_DEVELOPER
     private static let matchThresholdOverrideKey = "matchThresholdOverride"
     private static let minFaceRatioOverrideKey = "minFaceRatioOverride"
@@ -244,6 +245,15 @@ final class AppSettings: ObservableObject {
         didSet { defaults.set(micEnabled, forKey: Self.micKey) }
     }
 
+    /// The APP-DEFAULT obscure style (Obscure Styles v2, spec section 5 layer 2) — what strangers look
+    /// like in every render unless a photo carries its own Light Table override. Persisted as the
+    /// vocabulary token string. A production setting (ships in every build); the Settings picker shows
+    /// live-rendered swatches, never a dropdown of words. Factory default: mosaic square — Gaussian is
+    /// retired and cannot be selected or stored.
+    @Published var obscureStyle: ObscureStyle {
+        didSet { defaults.set(obscureStyle.token, forKey: Self.obscureStyleKey) }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         self.showCaptureDebug = defaults.bool(forKey: Self.captureDebugKey)   // absent key -> false
@@ -314,6 +324,14 @@ final class AppSettings: ObservableObject {
         #endif
         // Absent key -> muted, so a fresh install never seizes the audio channel.
         self.micEnabled = (defaults.object(forKey: Self.micKey) as? Bool) ?? false
+        // Absent / unknown / legacy ("gaussian") token -> the factory default. Gaussian is retired:
+        // a stored legacy token can never resurrect as a live style.
+        if let raw = defaults.string(forKey: Self.obscureStyleKey),
+           let style = ObscureStyle(token: raw) {
+            self.obscureStyle = style
+        } else {
+            self.obscureStyle = .factoryDefault
+        }
     }
 
     /// Reader for the live-detection burst-suspend lever for call sites without an `AppSettings` instance in
@@ -330,6 +348,15 @@ final class AppSettings: ObservableObject {
     /// (the Light Table) can gate the HUD too. Absent key reads back as `false` (HUD OFF by default).
     static func storedShowPeakMemory(defaults: UserDefaults = .standard) -> Bool {
         defaults.bool(forKey: showPeakMemoryKey)
+    }
+
+    /// Construction-free reader for the app-default obscure style, for call sites without an
+    /// `AppSettings` instance in hand — the `ImageObscuring` compatibility extension, the capture
+    /// path, Mode B, and the Light Table session. Absent / unknown / legacy token -> factory default.
+    static func storedObscureStyle(defaults: UserDefaults = .standard) -> ObscureStyle {
+        guard let raw = defaults.string(forKey: obscureStyleKey),
+              let style = ObscureStyle(token: raw) else { return .factoryDefault }
+        return style
     }
 
     // MARK: - Light Table toggle persistence (AH11)
