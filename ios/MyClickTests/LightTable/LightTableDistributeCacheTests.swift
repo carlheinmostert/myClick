@@ -2,21 +2,21 @@ import XCTest
 import CoreGraphics
 @testable import MyClick
 
-/// The distribute (consent) cache's population timing — the PRIME SUSPECT probes for the build-1513 lens
-/// verdict nondeterminism. These tests pin, with gated async reads, exactly how `distributeCache` behaves
-/// when reads land partially, out of order, or degraded — and DOCUMENT (not endorse) the two conflations
-/// the instrumentation exposes:
+/// The distribute (consent) cache's population timing — the build-1513 lens verdict nondeterminism probes,
+/// now pinning the FIX for the two conflations the original instrumentation exposed:
 ///
-///   CONFLATION 1 (absence vs not-loaded): `distributeCache[click] ?? [:]` — a Click whose read has not
-///   landed (cold, cancelled mid-sweep) is indistinguishable at the decision site from a Click whose read
-///   landed with "nobody consented". Both over-blur (fail-closed, no leak), but they render DIFFERENTLY
-///   from the settled truth, keyed to per-photo refresh timing.
+///   FIXED CONFLATION 1 (not-loaded vs loaded-empty): the cache distinguishes them — a Click ABSENT from
+///   `distributeCache` has never had a successful read land (not loaded); a Click PRESENT with `[:]` was
+///   successfully read as "nobody consented" (valid data). `distributeLoadState(for:)` exposes the
+///   distinction (`.notLoaded` / `.loaded` / `.stale`). Both still obscure-by-default (fail-closed, no
+///   leak) until a successful load whose map confirms the member.
 ///
-///   CONFLATION 2 (error vs empty): `PublishContext.live`'s `distributeByClick` maps ANY thrown read to
-///   `[:]`, and `refreshDistributeForStreamingDestinations` writes that `[:]` INTO the cache — clobbering a
-///   previously-good map. One transient read failure during any later photo swap makes a TRUE member
-///   render obscured until a subsequent successful refresh, which is exactly a "randomly wrong per photo"
-///   signature (over-blur direction only).
+///   FIXED CONFLATION 2 (error vs empty): `PublishContext.live`'s `distributeByClick` now returns nil on a
+///   FAILED read (distinct from a successful empty map), and the refresh sweep NEVER writes a failure into
+///   the cache — the last-known-good map is KEPT (the Click is marked stale via `distributeStaleClicks`)
+///   and only a SUCCESSFUL read may replace a Click's map. A transient read failure during a photo
+///   re-centre can no longer clobber a good map and re-blur a true member (the old "randomly wrong per
+///   photo" over-blur signature).
 @MainActor
 final class LightTableDistributeCacheTests: XCTestCase {
 
@@ -34,11 +34,12 @@ final class LightTableDistributeCacheTests: XCTestCase {
         return ArmedClicksStore(defaults: defaults)
     }
 
-    /// A per-Click gate: `distributeByClick` suspends until the test releases that Click's read with a map.
+    /// A per-Click gate: `distributeByClick` suspends until the test releases that Click's read with a map
+    /// (or `nil` — a FAILED read, distinct from a successful empty map).
     @MainActor
     private final class DistributeGate {
-        private var waiting: [UUID: [CheckedContinuation<[UUID: Bool], Never>]] = [:]
-        var read: (UUID) async -> [UUID: Bool] {
+        private var waiting: [UUID: [CheckedContinuation<[UUID: Bool]?, Never>]] = [:]
+        var read: (UUID) async -> [UUID: Bool]? {
             { [weak self] clickID in
                 await withCheckedContinuation { continuation in
                     guard let self else { continuation.resume(returning: [:]); return }
@@ -46,7 +47,7 @@ final class LightTableDistributeCacheTests: XCTestCase {
                 }
             }
         }
-        func land(_ clickID: UUID, map: [UUID: Bool]) async {
+        func land(_ clickID: UUID, map: [UUID: Bool]?) async {
             var attempts = 0
             while waiting[clickID, default: []].isEmpty, attempts < 200 { await Task.yield(); attempts += 1 }
             guard var queue = waiting[clickID], !queue.isEmpty else {
@@ -60,7 +61,7 @@ final class LightTableDistributeCacheTests: XCTestCase {
     }
 
     private func model(streamingClickIDs: [UUID],
-                       distributeByClick: @escaping (UUID) async -> [UUID: Bool]) -> LightTablePublishModel {
+                       distributeByClick: @escaping (UUID) async -> [UUID: Bool]?) -> LightTablePublishModel {
         LightTablePublishModel(
             relay: DistributeCacheTestRelay(),
             clickName: { _ in "Click" },
@@ -110,7 +111,8 @@ final class LightTableDistributeCacheTests: XCTestCase {
         XCTAssertEqual(m.distributeDiagnosticSource(for: b), "absent+refreshing")
 
         await gate.land(b, map: [:])
-        XCTAssertEqual(m.distributeCache[b], [:], "B landed EMPTY — now indistinguishable from a failed read")
+        XCTAssertEqual(m.distributeCache[b], [:], "B landed a SUCCESSFUL empty read — loaded-empty, not failed")
+        XCTAssertEqual(m.distributeLoadState(for: b), .loaded([:]))
         XCTAssertEqual(m.distributeDiagnosticSource(for: b), "cached(0)")
     }
 
@@ -132,14 +134,16 @@ final class LightTableDistributeCacheTests: XCTestCase {
         XCTAssertEqual(m.distributeCache[a], [lauren: true])
     }
 
-    // MARK: CONFLATION 2 — a degraded (error->empty) re-read clobbers a good map (DOCUMENTED, not endorsed)
+    // MARK: FIXED CONFLATION 2 — a FAILED re-read keeps the last-known-good map (never clobbers)
 
-    /// DOCUMENTS the flagged behaviour: the live `distributeByClick` maps any error to `[:]`, and the
-    /// refresh writes that `[:]` over a previously-good cache entry. Coverage for a TRUE member drops
-    /// 1 -> 0 on a transient failure, and the destination lens re-blurs her, until a later successful
-    /// refresh restores the map — the "randomly wrong per photo" over-blur signature. If this behaviour is
-    /// ever fixed (e.g. errors preserve the last-good map), THIS test should be updated to pin the fix.
-    func test_CONFLATION_failedReread_clobbersGoodMapWithEmpty_memberRendersObscured() async {
+    /// PINS THE FIX (this test previously documented the bug as
+    /// `test_CONFLATION_failedReread_clobbersGoodMapWithEmpty_memberRendersObscured`): a FAILED re-read
+    /// (the live `distributeByClick` now returns nil on error) NEVER overwrites a previously-good cached
+    /// map. Coverage for a TRUE member stays 1 across the transient failure, the destination lens keeps
+    /// her clear, and the Click is merely marked STALE until the next successful refresh — no more
+    /// "randomly wrong per photo" over-blur. A genuinely-empty SUCCESSFUL read still replaces the map
+    /// ("nobody consented" is valid data — asserted at the end).
+    func test_failedReread_keepsLastKnownGoodMap_memberStillRendersKept() async {
         let a = UUID(), lauren = UUID()
         let gate = DistributeGate()
         let m = model(streamingClickIDs: [a], distributeByClick: gate.read)
@@ -148,23 +152,92 @@ final class LightTableDistributeCacheTests: XCTestCase {
         m.setCurrentFrame(f)
         await gate.land(a, map: [lauren: true])    // good read: Lauren is a confirmed member
         XCTAssertEqual(m.coverage(of: f, in: a), 1)
+        XCTAssertEqual(m.distributeLoadState(for: a), .loaded([lauren: true]))
         XCTAssertEqual(DestinationRender.verdicts(faces: f.faces,
                                                   distributeByPerson: m.distributeCache[a] ?? [:])[0].decision,
                        .keep)
 
         m.setCurrentFrame(f)                       // any photo re-centre triggers a re-read...
-        await gate.land(a, map: [:])               // ...which fails transiently -> the error-as-empty map
-        XCTAssertEqual(m.distributeCache[a], [:],
-                       "CONFLATION: the failed read CLOBBERED the good map (error indistinguishable from empty)")
-        XCTAssertEqual(m.coverage(of: f, in: a), 0)
+        await gate.land(a, map: nil)               // ...which FAILS transiently (nil, not an empty map)
+        XCTAssertEqual(m.distributeCache[a], [lauren: true],
+                       "THE FIX: the failed re-read did NOT clobber the last-known-good map")
+        XCTAssertEqual(m.distributeLoadState(for: a), .stale([lauren: true]),
+                       "the Click is marked stale — last-known-good data, honestly labelled")
+        XCTAssertEqual(m.coverage(of: f, in: a), 1, "the TRUE member's coverage survives the transient failure")
         let verdict = DestinationRender.verdicts(faces: f.faces,
                                                  distributeByPerson: m.distributeCache[a] ?? [:])[0]
-        XCTAssertEqual(verdict.decision, .obscure, "the TRUE member now renders obscured (over-blur, no leak)")
-        XCTAssertEqual(verdict.reason, .absentFromMap)
+        XCTAssertEqual(verdict.decision, .keep, "the TRUE member still renders KEPT through the lens")
+        XCTAssertEqual(verdict.reason, .member)
+        XCTAssertEqual(m.distributeDiagnosticSource(for: a), "cached(1)+stale")
+
+        // FINGERPRINT: the kept last-known-good map does NOT change the lens-engine key — the cached lens
+        // render stays addressable across the failed refresh (no spurious re-resolve, no veil flicker).
+        // A SUCCESSFUL update that changes the map DOES mint a new key (the lens re-resolves).
+        let reviewed = tinyImage()
+        func lensKey() -> DestinationLensEngine.Key {
+            DestinationLensEngine.Key(photoID: f.id, destinationID: a, style: .mosaic(.square),
+                                      faces: f.faces, distribute: m.distributeCache[a] ?? [:],
+                                      reviewed: reviewed)
+        }
+        let keyAfterFailedRefresh = lensKey()
 
         m.setCurrentFrame(f)
-        await gate.land(a, map: [lauren: true])    // the next successful refresh heals it
-        XCTAssertEqual(m.coverage(of: f, in: a), 1, "…and heals only on the NEXT successful refresh")
+        await gate.land(a, map: [lauren: true])    // the next successful refresh clears the staleness
+        XCTAssertEqual(m.distributeLoadState(for: a), .loaded([lauren: true]))
+        XCTAssertEqual(m.distributeDiagnosticSource(for: a), "cached(1)")
+        XCTAssertEqual(lensKey(), keyAfterFailedRefresh,
+                       "same map (kept through the failure, then re-confirmed) -> same key/fingerprint")
+
+        m.setCurrentFrame(f)
+        await gate.land(a, map: [:])               // a SUCCESSFUL genuinely-empty read is valid data...
+        XCTAssertEqual(m.distributeCache[a], [:], "...and MAY replace the map (nobody consented)")
+        XCTAssertEqual(m.distributeLoadState(for: a), .loaded([:]))
+        XCTAssertEqual(m.coverage(of: f, in: a), 0)
+        XCTAssertNotEqual(lensKey(), keyAfterFailedRefresh,
+                          "a SUCCESSFUL update changed the map -> new key -> the lens re-resolves")
+    }
+
+    /// NOT-LOADED vs LOADED-EMPTY are distinguishable (`distributeLoadState`), both obscure-by-default
+    /// (fail-closed) until a successful load — and a successful load with the member present keeps her.
+    func test_notLoadedVsLoadedEmpty_distinguishable_bothObscure_untilSuccessfulLoadKeepsMember() async {
+        let a = UUID(), lauren = UUID()
+        let gate = DistributeGate()
+        let m = model(streamingClickIDs: [a], distributeByClick: gate.read)
+        let f = frame(faces: [laurenFace(lauren)])
+
+        // NOT LOADED: no read has ever landed — absent from the cache, obscure-by-default.
+        XCTAssertEqual(m.distributeLoadState(for: a), .notLoaded)
+        XCTAssertEqual(m.coverage(of: f, in: a), 0)
+        XCTAssertEqual(DestinationRender.verdicts(faces: f.faces,
+                                                  distributeByPerson: m.distributeCache[a] ?? [:])[0].decision,
+                       .obscure, "not-loaded: unconfirmed -> obscure (fail-closed)")
+
+        // A FAILED first read is still NOT LOADED (no data ever) — never a phantom loaded-empty map.
+        m.setCurrentFrame(f)
+        await gate.land(a, map: nil)
+        XCTAssertEqual(m.distributeLoadState(for: a), .notLoaded,
+                       "a failed read on a never-loaded Click leaves it not-loaded (no error artefact cached)")
+        XCTAssertNil(m.distributeCache[a])
+        XCTAssertEqual(m.distributeDiagnosticSource(for: a), "absent+stale")
+
+        // LOADED EMPTY: a successful "nobody consented" read — distinguishable from not-loaded, same obscure.
+        m.setCurrentFrame(f)
+        await gate.land(a, map: [:])
+        XCTAssertEqual(m.distributeLoadState(for: a), .loaded([:]),
+                       "loaded-empty is REAL data, distinct from not-loaded")
+        XCTAssertEqual(m.coverage(of: f, in: a), 0)
+        XCTAssertEqual(DestinationRender.verdicts(faces: f.faces,
+                                                  distributeByPerson: m.distributeCache[a] ?? [:])[0].decision,
+                       .obscure, "loaded-empty: membership lookup decides -> absent -> obscure")
+
+        // A successful load WITH the member present keeps her clear.
+        m.setCurrentFrame(f)
+        await gate.land(a, map: [lauren: true])
+        XCTAssertEqual(m.distributeLoadState(for: a), .loaded([lauren: true]))
+        XCTAssertEqual(m.coverage(of: f, in: a), 1)
+        XCTAssertEqual(DestinationRender.verdicts(faces: f.faces,
+                                                  distributeByPerson: m.distributeCache[a] ?? [:])[0].decision,
+                       .keep, "a successful load with the member present KEEPS her")
     }
 
     /// The refresh-in-flight diagnostic counter returns to zero once a sweep finishes (and survives
