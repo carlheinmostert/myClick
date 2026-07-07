@@ -1,0 +1,983 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myClick — the WB-session-* workline lifecycle</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
+    --accent:#e6b34d; --leave:#d98a5b;
+    --node:#1b212b; --node-stroke:#3a4452;
+    --flow:#5b6675; --flowhead:#8a93a1;
+    /* ===== instructive colour layer: WHERE the state lives ===== */
+    --spine:#e6b34d;   /* gold   — the WB-* lifecycle spine (the six skills)                 */
+    --board:#5aa9e6;   /* blue   — the wave board REGISTRY, canonical on origin/main         */
+    --scratch:#5fbf8f; /* green  — LOCAL scratch (stack + handovers) — never git             */
+    --writer:#b08ad9;  /* violet — the ephemeral detached-worktree WRITER + waveboard.py     */
+    --stop:#d9654f;    /* red    — the baseMismatch STOP (fail-closed guard)                 */
+    --handle:#d98a5b;  /* warm   — the <label>-<branch> handle surfaced for manual paste     */
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--bg);color:var(--ink);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:26px;-webkit-font-smoothing:antialiased}
+  .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
+  h1{font-size:22px;margin:0 0 2px;font-weight:650}
+  .sub{color:var(--dim);margin:0 0 16px;max-width:1040px}
+  .sub b{color:var(--ink)} .sub .gold{color:var(--accent);font-weight:600}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .stage{position:relative}
+  svg{display:block;width:100%;height:auto}
+  .row{display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:22px;align-items:start;margin-top:18px}
+  @media(max-width:1080px){.row{grid-template-columns:1fr}}
+  h2.h{font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);margin:0 0 12px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  td{padding:6px 4px;border-bottom:1px solid var(--line);vertical-align:top}
+  tr:last-child td{border-bottom:0}
+  td:first-child{color:var(--dim);white-space:nowrap;padding-right:10px}
+  .legend li{margin:7px 0;color:var(--dim);font-size:13px}
+  .legend b{color:var(--ink)} .legend .key{color:var(--accent);font-weight:700}
+  .foot{color:var(--dim);font-size:12px;margin-top:16px;max-width:1040px}
+  .foot b{color:var(--ink)} .foot code{color:#cdd5e0;background:#12161c;padding:1px 4px;border-radius:4px;font-size:11px}
+
+  /* ===== pan/zoom control cluster ===== */
+  .zoomctl{
+    position:absolute;top:14px;right:14px;z-index:30;
+    display:flex;flex-direction:column;gap:6px;align-items:stretch;
+    background:rgba(12,14,18,.82);border:1px solid var(--node-stroke);
+    border-radius:11px;padding:6px;backdrop-filter:blur(6px);
+    box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  .zoomctl button{
+    appearance:none;cursor:pointer;font:600 15px -apple-system,Segoe UI,Roboto,sans-serif;
+    color:var(--ink);background:#1b212b;border:1px solid var(--node-stroke);
+    border-radius:8px;width:34px;height:30px;line-height:1;
+    display:flex;align-items:center;justify-content:center;
+    transition:background .12s ease,border-color .12s ease}
+  .zoomctl button:hover{background:#232c39;border-color:var(--accent)}
+  .zoomctl button:active{background:#2a3543}
+  .zoomctl button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .zoomctl .reset{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;
+    width:34px;height:26px;color:var(--dim)}
+  .zoomctl .reset:hover{color:var(--ink)}
+  .zoomlevel{font:600 10px ui-monospace,Menlo,monospace;color:var(--dim);
+    text-align:center;padding:1px 0 2px;user-select:none}
+
+  /* drag affordance on the diagram surface */
+  #diagram{touch-action:none}
+  #diagram.grab{cursor:grab}
+  #diagram.grabbing{cursor:grabbing}
+
+  /* tooltip */
+  #tip{
+    position:fixed;z-index:50;max-width:370px;pointer-events:none;opacity:0;
+    transform:translateY(4px);transition:opacity .09s ease, transform .09s ease;
+    background:#0c0e12;color:var(--ink);border:1px solid var(--node-stroke);
+    border-left:3px solid var(--accent);border-radius:9px;
+    padding:11px 13px;font-size:12.5px;line-height:1.5;
+    box-shadow:0 10px 30px rgba(0,0,0,.55)}
+  #tip.show{opacity:1;transform:translateY(0)}
+  #tip .tt-title{font-weight:700;font-size:13px;margin:0 0 5px;color:var(--ink)}
+  #tip .tt-title .num{display:inline-block;min-width:18px;height:18px;line-height:18px;
+    text-align:center;border-radius:50%;background:var(--accent);color:#0f1115;
+    font-weight:800;font-size:11px;margin-right:7px}
+  #tip .tt-title .num.edge{border-radius:4px}
+  #tip .tt-body{color:#cfd6df}
+  #tip.kind-board  { border-left-color:var(--board)   } #tip.kind-board  .tt-title .num{background:var(--board)}
+  #tip.kind-scratch{ border-left-color:var(--scratch) } #tip.kind-scratch .tt-title .num{background:var(--scratch)}
+  #tip.kind-writer { border-left-color:var(--writer)  } #tip.kind-writer .tt-title .num{background:var(--writer)}
+  #tip.kind-stop   { border-left-color:var(--stop)    } #tip.kind-stop   .tt-title .num{background:var(--stop)}
+  #tip.kind-handle { border-left-color:var(--handle)  } #tip.kind-handle .tt-title .num{background:var(--handle)}
+
+  /* svg interactive affordance */
+  g.node-g{cursor:default}
+  g.node-g:hover .node-bg{stroke:var(--accent)}
+</style>
+</head>
+<body>
+  <h2 class="sr-only">This diagram traces the lifecycle of a work session on the myClick wave board, driven by six WB-session skills. Every skill begins with the same Step Zero, the registration guard, which asks the board helper whether this branch is already a registered workline: if the branch was cut off the wrong base the guard reports a base mismatch and the skill stops fail-closed, and if the branch is not yet registered the skill lazy-runs the start flow first. WB-session-start picks a worktree, picks the work type which fixes the base branch and the branch prefix, cuts a correctly named branch off the confirmed base, and registers the workline as one row on the board, then surfaces a session handle of the form label-dash-branch for the user to paste as the session name because a session cannot be renamed programmatically. From there the session runs WB-session-update any number of times to record status, pull-request number, build number, or a test verdict onto its row, and eventually WB-session-close to prune or mark the row and optionally remove the worktree and archive the session; the myclick continuous-integration pipeline also calls close at merge time. A parallel rendezvous lets a long session hand off: WB-session-handover writes a handoff document into local scratch, stores it against the row, and marks the row Handover; then in a fresh session WB-session-continue finds the Handover row, enters its worktree, reads the stored document into context, and flips the row back to In progress. WB-session-stack keeps a local, per-session stack of parked ideas that never executes until an explicit go. The wave board itself is the live registry on origin-slash-main: an array of integration waves plus two standing lanes, one for staging and one for main which documents and bench share; each row carries a base and a merge target and a letter label that is the workline. Reads use git show of origin-slash-main; every write goes through an ephemeral detached worktree off origin-slash-main, serialized with fetch and retry, and the only writer is the helper script waveboard-dot-py, always invoked branch-independently by piping the copy that lives on main. Local scratch under the user projects directory holds the per-workline stack file and the handover documents and never touches git; the board row only carries a pointer and a count to them. Colour marks where each thing lives: gold is the lifecycle spine of the six skills, blue is the board registry on origin-slash-main, green is local scratch that never touches git, violet is the ephemeral writer, red is the fail-closed base-mismatch stop, and warm marks the session handle surfaced for manual paste. The colour only reinforces; the numbering and the solid-versus-dashed lines carry the diagram with no colour at all. The diagram can be zoomed, panned by dragging, and reset; every step carries a round number, every solid flow edge a square F badge, and every dashed access edge a square A badge.</h2>
+
+  <h1>myClick — the WB-session-* workline lifecycle</h1>
+  <p class="sub">The six <b>WB-session-*</b> skills manage a work session's whole life against the <b>wave board</b> — the live registry of every line of work. Colour marks <b>where each thing lives</b>: <b style="color:var(--spine)">gold = the lifecycle spine</b> (the six skills), <b style="color:var(--board)">blue = the board registry</b> (canonical on <code style="color:#bcd">origin/main</code>), <b style="color:var(--scratch)">green = local scratch</b> (stack + handovers, never git), <b style="color:var(--writer)">violet = the ephemeral writer</b> (a throwaway detached worktree + <code style="color:#bcd">waveboard.py</code>), <b style="color:var(--stop)">red = the fail-closed STOP</b>. Every skill starts with the same <b style="color:var(--stop)">registration guard (0)</b>. Numbers and solid-vs-dashed lines carry the diagram; colour just reinforces it. Hover any node or edge for the detail; zoom top-right (or scroll / pinch), drag to pan, Reset returns to the start.</p>
+
+  <div class="card stage">
+    <!-- ===== floating zoom / pan controls ===== -->
+    <div class="zoomctl" role="group" aria-label="Diagram zoom and pan controls">
+      <button id="zoomIn"  type="button" aria-label="Zoom in"  title="Zoom in">+</button>
+      <div class="zoomlevel" id="zoomLevel" aria-hidden="true">100%</div>
+      <button id="zoomOut" type="button" aria-label="Zoom out" title="Zoom out">&minus;</button>
+      <button id="zoomReset" class="reset" type="button" aria-label="Reset zoom and pan to default" title="Reset view">Reset</button>
+    </div>
+
+    <svg id="diagram" viewBox="0 0 1340 1180" role="img"
+         aria-label="The WB-session lifecycle: a shared registration guard, the six WB-session skills as a spine, the handover-continue rendezvous, and the board-plus-scratch data panel. Zoomable and pannable.">
+      <defs>
+        <marker id="flowhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#8a93a1"/></marker>
+        <marker id="spinehead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#e6b34d"/></marker>
+        <marker id="boardhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5aa9e6"/></marker>
+        <marker id="scratchhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5fbf8f"/></marker>
+        <marker id="writerhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#b08ad9"/></marker>
+        <marker id="stophead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#d9654f"/></marker>
+      </defs>
+      <style>
+        .node-bg{fill:#1b212b;stroke:#3a4452;stroke-width:1.4}
+        .dia-bg{fill:#12161c;stroke:#6b7686;stroke-width:1.4}
+        .lane-bg{fill:#12161c;stroke:#3a4452;stroke-width:1.2}
+
+        /* ===== INSTRUCTIVE COLOUR LAYER — node tints (colour REINFORCES; numbers/shape carry it) ===== */
+        .spine-bg{stroke:var(--spine);stroke-width:1.9}       /* the six skills + start sub-steps */
+        .guard-bg{stroke:var(--stop);stroke-width:2.2}        /* the shared registration guard */
+        .board-bg{stroke:var(--board);stroke-width:1.7}       /* the registry on origin/main */
+        .scratch-bg{stroke:var(--scratch);stroke-width:1.7}   /* local scratch, never git */
+        .writer-bg{stroke:var(--writer);stroke-width:1.8}     /* ephemeral writer + waveboard.py */
+        .handle-bg{stroke:var(--handle);stroke-width:1.7}     /* the surfaced session handle */
+        g.node-g:hover .spine-bg{stroke:var(--spine)}
+        g.node-g:hover .guard-bg{stroke:var(--stop)}
+        g.node-g:hover .board-bg{stroke:var(--board)}
+        g.node-g:hover .scratch-bg{stroke:var(--scratch)}
+        g.node-g:hover .writer-bg{stroke:var(--writer)}
+        g.node-g:hover .handle-bg{stroke:var(--handle)}
+
+        .t{fill:#e7ebf0;font:600 13.5px -apple-system,Segoe UI,Roboto,sans-serif}
+        .ts{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .tcode{fill:#cdd5e0;font:10.5px ui-monospace,Menlo,monospace}
+        .skillname{fill:#e7ebf0;font:700 13px ui-monospace,Menlo,monospace}
+        .sectlbl{fill:#6f7886;font:700 10px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.12em}
+
+        /* edges */
+        .fl{stroke:#5b6675;stroke-width:1.8;fill:none;stroke-linejoin:round;stroke-linecap:round}
+        .fl.spine{stroke:var(--spine);stroke-width:2}
+        .fl.board{stroke:var(--board);stroke-width:2}
+        .fl.scratch{stroke:var(--scratch);stroke-width:2}
+        .fl.stop{stroke:var(--stop);stroke-width:2}
+        .ac{stroke:#b08ad9;stroke-width:1.5;stroke-dasharray:5 4;fill:none;stroke-linejoin:round}
+        .edgelbl{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .nd{fill:#c5a6e6;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif}
+
+        /* round step badges */
+        .badge{fill:#e6b34d}
+        .badge-stop{fill:#d9654f}
+        .badge-board{fill:#5aa9e6}
+        .badge-scratch{fill:#5fbf8f}
+        .badge-handle{fill:#d98a5b}
+        .bt{fill:#0f1115;font:800 12px -apple-system,Segoe UI,Roboto,sans-serif}
+
+        /* connector reference badges (square, to read distinctly from round step badges) */
+        .ebadge-bg{fill:#0f1115;stroke-width:1.3}
+        .ebadge-flow{stroke:#8a93a1}
+        .ebadge-acc{stroke:#b08ad9}
+        .ebt{font:800 10px ui-monospace,Menlo,monospace}
+        .ebt-flow{fill:#c4ccd8}
+        .ebt-acc{fill:#d9c1ef}
+        g.edge-g{cursor:default}
+        g.edge-g:focus{outline:none}
+        g.edge-g:focus-visible .ebadge-bg{stroke:var(--accent);stroke-width:2}
+      </style>
+
+      <!-- ============================================================
+           VIEWPORT: every diagram element lives inside this single <g>.
+           Pan/zoom is applied as transform="translate(tx,ty) scale(s)"
+           on #viewport — the layout never changes, only the transform.
+           ============================================================ -->
+      <g id="viewport">
+
+      <!-- ================= section labels ================= -->
+      <text class="sectlbl" x="330" y="20" text-anchor="middle">SESSION LIFECYCLE (the six WB-session-* skills)</text>
+      <text class="sectlbl" x="1085" y="20" text-anchor="middle">THE REGISTRY &amp; SCRATCH</text>
+
+      <!-- ================= SOLID FLOW EDGES (orthogonal) ================= -->
+      <!-- guard -> registered? -->
+      <path class="fl stop flowedge" data-edge="F1" data-tip="F1" d="M330,120 L330,150" marker-end="url(#stophead)"/>
+      <!-- registered? YES -> proceed to start body -->
+      <path class="fl spine flowedge" data-edge="F2" data-tip="F2" d="M330,258 L330,292" marker-end="url(#spinehead)"/>
+      <!-- start: pick worktree/type -> cut branch -->
+      <path class="fl spine flowedge" data-edge="F3" data-tip="F3" d="M330,360 L330,392" marker-end="url(#spinehead)"/>
+      <!-- cut branch -> register -->
+      <path class="fl spine flowedge" data-edge="F4" data-tip="F4" d="M330,460 L330,492" marker-end="url(#spinehead)"/>
+      <!-- register -> handle -->
+      <path class="fl spine flowedge" data-edge="F5" data-tip="F5" d="M330,560 L330,592" marker-end="url(#spinehead)"/>
+      <!-- handle -> update -->
+      <path class="fl spine flowedge" data-edge="F6" data-tip="F6" d="M330,652 L330,700" marker-end="url(#spinehead)"/>
+      <!-- update self-loop (record more) : right side out and back -->
+      <path class="fl spine flowedge" data-edge="F7" data-tip="F7" d="M470,724 L520,724 L520,690 L470,690" marker-end="url(#spinehead)"/>
+      <!-- update -> close -->
+      <path class="fl spine flowedge" data-edge="F8" data-tip="F8" d="M330,762 L330,900" marker-end="url(#spinehead)"/>
+
+      <!-- update -> handover (branch left-down to the rendezvous column) -->
+      <path class="fl spine flowedge" data-edge="F9" data-tip="F9" d="M190,731 L120,731 L120,802" marker-end="url(#spinehead)"/>
+      <!-- handover -> continue (the cross-session rendezvous, dotted-feel but solid) -->
+      <path class="fl spine flowedge" data-edge="F10" data-tip="F10" d="M120,870 L120,930" marker-end="url(#spinehead)"/>
+      <!-- continue -> back into update (resume; flips row to In progress) -->
+      <path class="fl spine flowedge" data-edge="F11" data-tip="F11" d="M120,998 L120,1060 L640,1060 L640,724 L470,724" marker-end="url(#spinehead)"/>
+
+      <!-- myclick-ci -> close (external caller) -->
+      <path class="fl flowedge" data-edge="F12" data-tip="F12" d="M690,931 L560,931" marker-end="url(#flowhead)"/>
+
+      <!-- stack sits beside the spine; a light tie from update region -->
+      <path class="fl spine flowedge" data-edge="F13" data-tip="F13" d="M470,769 L720,769" marker-end="url(#spinehead)"/>
+
+      <!-- ================= NODES ================= -->
+
+      <!-- 0 registration guard (diamond) — the shared Step 0, fail-closed (red) -->
+      <g class="node-g" data-tip="t0" data-kind="stop">
+        <polygon class="dia-bg guard-bg" points="330,44 452,82 330,120 208,82"/>
+        <text class="t" x="330" y="78" text-anchor="middle">Step 0 · registration guard</text>
+        <text class="ts" x="330" y="95" text-anchor="middle">waveboard.py status</text>
+        <circle class="badge-stop" cx="234" cy="60" r="12"/><text class="bt" x="234" y="64" text-anchor="middle">0</text>
+      </g>
+      <text class="edgelbl" x="470" y="66" text-anchor="middle" fill="#d9654f">baseMismatch → STOP</text>
+
+      <!-- registered? diamond -->
+      <g class="node-g" data-tip="tReg" data-kind="node">
+        <polygon class="dia-bg" points="330,150 420,204 330,258 240,204"/>
+        <text class="t" x="330" y="200" text-anchor="middle">registered?</text>
+        <text class="ts" x="330" y="217" text-anchor="middle">is this branch a row?</text>
+      </g>
+      <text class="edgelbl" x="352" y="280" text-anchor="middle">yes</text>
+      <text class="edgelbl" x="150" y="200" text-anchor="middle">no → lazy-run start</text>
+
+      <!-- 1 WB-session-start · pick worktree + work type -->
+      <g class="node-g" data-tip="t1" data-kind="node">
+        <rect class="node-bg spine-bg" x="180" y="292" width="300" height="68" rx="9"/>
+        <text class="skillname" x="330" y="316" text-anchor="middle">WB-session-start</text>
+        <text class="ts" x="330" y="334" text-anchor="middle">pick worktree · pick work type</text>
+        <text class="ts" x="330" y="350" text-anchor="middle">type fixes the base + branch prefix</text>
+        <circle class="badge" cx="198" cy="313" r="12"/><text class="bt" x="198" y="317" text-anchor="middle">1</text>
+      </g>
+
+      <!-- 2 cut the branch off the confirmed base (fail loud) -->
+      <g class="node-g" data-tip="t2" data-kind="node">
+        <rect class="node-bg spine-bg" x="180" y="392" width="300" height="68" rx="9"/>
+        <text class="t" x="330" y="416" text-anchor="middle">cut branch off base (fail loud)</text>
+        <text class="tcode" x="330" y="434" text-anchor="middle">git switch -c &lt;prefix&gt;/&lt;slug&gt; origin/&lt;base&gt;</text>
+        <text class="ts" x="330" y="450" text-anchor="middle">dirty tree / orphan commits → HALT + ask</text>
+        <circle class="badge" cx="198" cy="413" r="12"/><text class="bt" x="198" y="417" text-anchor="middle">2</text>
+      </g>
+
+      <!-- 3 register the workline (writes a row) -->
+      <g class="node-g" data-tip="t3" data-kind="node">
+        <rect class="node-bg spine-bg" x="180" y="492" width="300" height="68" rx="9"/>
+        <text class="t" x="330" y="516" text-anchor="middle">register the workline</text>
+        <text class="tcode" x="330" y="534" text-anchor="middle">waveboard.py register --base --merge-target</text>
+        <text class="ts" x="330" y="550" text-anchor="middle">idempotent · assigns the next letter label</text>
+        <circle class="badge" cx="198" cy="513" r="12"/><text class="bt" x="198" y="517" text-anchor="middle">3</text>
+      </g>
+
+      <!-- 4 surface the <label>-<branch> handle (warm) -->
+      <g class="node-g" data-tip="t4" data-kind="handle">
+        <rect class="node-bg handle-bg" x="180" y="592" width="300" height="60" rx="9"/>
+        <text class="t" x="330" y="616" text-anchor="middle">surface handle · &lt;label&gt;-&lt;branch&gt;</text>
+        <text class="ts" x="330" y="634" text-anchor="middle">paste as the session name (no auto-rename)</text>
+        <circle class="badge-handle" cx="198" cy="613" r="12"/><text class="bt" x="198" y="617" text-anchor="middle">4</text>
+      </g>
+
+      <!-- 5 WB-session-update (repeatable) -->
+      <g class="node-g" data-tip="t5" data-kind="node">
+        <rect class="node-bg spine-bg" x="190" y="700" width="280" height="62" rx="9"/>
+        <text class="skillname" x="330" y="724" text-anchor="middle">WB-session-update</text>
+        <text class="ts" x="330" y="742" text-anchor="middle">status · PR · build · test verdict → row</text>
+        <text class="ts" x="330" y="757" text-anchor="middle" fill="#e0c98a">repeatable — record any time</text>
+        <circle class="badge" cx="208" cy="721" r="12"/><text class="bt" x="208" y="725" text-anchor="middle">5</text>
+      </g>
+
+      <!-- 6 WB-session-close -->
+      <g class="node-g" data-tip="t6" data-kind="node">
+        <rect class="node-bg spine-bg" x="190" y="900" width="280" height="66" rx="9"/>
+        <text class="skillname" x="330" y="924" text-anchor="middle">WB-session-close</text>
+        <text class="ts" x="330" y="942" text-anchor="middle">prune / mark row · remove worktree?</text>
+        <text class="ts" x="330" y="958" text-anchor="middle">archive session? (only on explicit yes)</text>
+        <circle class="badge" cx="208" cy="921" r="12"/><text class="bt" x="208" y="925" text-anchor="middle">6</text>
+      </g>
+
+      <!-- 7 WB-session-handover (rendezvous, session A) -->
+      <g class="node-g" data-tip="t7" data-kind="node">
+        <rect class="node-bg spine-bg" x="20" y="802" width="200" height="68" rx="9"/>
+        <text class="skillname" x="120" y="824" text-anchor="middle" style="font-size:12px">WB-session-handover</text>
+        <text class="ts" x="120" y="841" text-anchor="middle">wraps the handoff skill</text>
+        <text class="ts" x="120" y="857" text-anchor="middle">store doc · row → Handover</text>
+        <circle class="badge" cx="38" cy="823" r="12"/><text class="bt" x="38" y="827" text-anchor="middle">7</text>
+      </g>
+      <text class="edgelbl" x="200" y="892" text-anchor="middle" fill="#9aa4b2">— session ends —</text>
+
+      <!-- 8 WB-session-continue (rendezvous, session B / fresh) -->
+      <g class="node-g" data-tip="t8" data-kind="node">
+        <rect class="node-bg spine-bg" x="20" y="930" width="200" height="68" rx="9"/>
+        <text class="skillname" x="120" y="952" text-anchor="middle" style="font-size:12px">WB-session-continue</text>
+        <text class="ts" x="120" y="969" text-anchor="middle">FRESH session · find Handover</text>
+        <text class="ts" x="120" y="985" text-anchor="middle">EnterWorktree · read doc · resume</text>
+        <circle class="badge" cx="38" cy="951" r="12"/><text class="bt" x="38" y="955" text-anchor="middle">8</text>
+      </g>
+      <text class="edgelbl" x="120" y="918" text-anchor="middle" fill="#9aa4b2">a NEW session picks it up</text>
+
+      <!-- 9 WB-session-stack (local-only holding list) -->
+      <g class="node-g" data-tip="t9" data-kind="node">
+        <rect class="node-bg spine-bg" x="720" y="738" width="270" height="66" rx="9"/>
+        <text class="skillname" x="855" y="762" text-anchor="middle">WB-session-stack</text>
+        <text class="ts" x="855" y="780" text-anchor="middle">hold ideas as a table · id &lt;label&gt;&lt;n&gt;</text>
+        <text class="ts" x="855" y="796" text-anchor="middle" fill="#e0c98a">nothing runs until an explicit "go"</text>
+        <circle class="badge" cx="738" cy="759" r="12"/><text class="bt" x="738" y="763" text-anchor="middle">9</text>
+      </g>
+
+      <!-- 10 myclick-ci (external caller of close) -->
+      <g class="node-g" data-tip="t10" data-kind="node">
+        <rect class="lane-bg" x="690" y="900" width="220" height="62" rx="9"/>
+        <text class="t" x="800" y="924" text-anchor="middle">myclick-ci pipeline</text>
+        <text class="ts" x="800" y="942" text-anchor="middle">at merge → calls WB-session-close</text>
+        <text class="ts" x="800" y="958" text-anchor="middle">retires the merged wave/row</text>
+        <circle class="badge" cx="708" cy="921" r="12"/><text class="bt" x="708" y="925" text-anchor="middle">10</text>
+      </g>
+
+      <!-- ============================================================
+           RIGHT COLUMN — THE REGISTRY (blue) and LOCAL SCRATCH (green)
+           ============================================================ -->
+
+      <!-- 11 the wave board registry (origin/main) — a container -->
+      <g class="node-g" data-tip="t11" data-kind="board">
+        <rect class="node-bg board-bg" x="760" y="60" width="530" height="72" rx="10"/>
+        <text class="t" x="1025" y="86" text-anchor="middle">the wave board · the live registry</text>
+        <text class="tcode" x="1025" y="104" text-anchor="middle">integration-wave-board.json · canonical on origin/main</text>
+        <text class="ts" x="1025" y="120" text-anchor="middle">reads via git show origin/main · never the working-tree copy</text>
+        <circle class="badge-board" cx="778" cy="81" r="12"/><text class="bt" x="778" y="85" text-anchor="middle">11</text>
+      </g>
+
+      <!-- 12 waves[] : integration waves + two standing lanes -->
+      <g class="node-g" data-tip="t12" data-kind="board">
+        <rect class="node-bg board-bg" x="760" y="164" width="530" height="120" rx="10"/>
+        <text class="t" x="1025" y="188" text-anchor="middle">waves[] — two kinds of entry</text>
+        <!-- inner: a wave -->
+        <rect class="lane-bg" x="776" y="200" width="240" height="70" rx="7"/>
+        <text class="ts" x="896" y="220" text-anchor="middle" fill="#cbd3de">integration wave</text>
+        <text class="ts" x="896" y="237" text-anchor="middle">one integ/* branch</text>
+        <text class="ts" x="896" y="253" text-anchor="middle">feature rows merge into it</text>
+        <!-- inner: standing lanes -->
+        <rect class="lane-bg" x="1030" y="200" width="244" height="70" rx="7"/>
+        <text class="ts" x="1152" y="220" text-anchor="middle" fill="#cbd3de">2 standing lanes · kind:"lane"</text>
+        <text class="tcode" x="1152" y="237" text-anchor="middle">staging  ·  main</text>
+        <text class="ts" x="1152" y="253" text-anchor="middle">docs + bench share main</text>
+        <circle class="badge-board" cx="778" cy="185" r="12"/><text class="bt" x="778" y="189" text-anchor="middle">12</text>
+      </g>
+
+      <!-- 13 a ROW: the workline record -->
+      <g class="node-g" data-tip="t13" data-kind="board">
+        <rect class="node-bg board-bg" x="760" y="316" width="530" height="118" rx="10"/>
+        <text class="t" x="1025" y="340" text-anchor="middle">a row = one workline</text>
+        <text class="tcode" x="1025" y="360" text-anchor="middle">label (A,B,C…)  ·  featureBranch  ·  intoInteg (status)</text>
+        <text class="tcode" x="1025" y="378" text-anchor="middle">base → mergeTarget   (usually equal, overridable)</text>
+        <text class="tcode" x="1025" y="396" text-anchor="middle">worktree · pr/prs · build · tests[]</text>
+        <text class="ts" x="1025" y="416" text-anchor="middle">the letter label IS the workline; base drives the guard</text>
+        <circle class="badge-board" cx="778" cy="337" r="12"/><text class="bt" x="778" y="341" text-anchor="middle">13</text>
+      </g>
+
+      <!-- 14 the ONLY writer: waveboard.py via an ephemeral detached worktree (violet) -->
+      <g class="node-g" data-tip="t14" data-kind="writer">
+        <rect class="node-bg writer-bg" x="760" y="466" width="530" height="118" rx="10"/>
+        <text class="t" x="1025" y="490" text-anchor="middle">the ONLY writer · scripts/waveboard.py</text>
+        <text class="tcode" x="1025" y="510" text-anchor="middle">python3 &lt;(git show origin/main:scripts/waveboard.py) …</text>
+        <text class="ts" x="1025" y="528" text-anchor="middle">writes via an EPHEMERAL detached worktree off origin/main</text>
+        <text class="ts" x="1025" y="545" text-anchor="middle">apply → rebuild viewer → commit → push; serialized fetch+retry (×5)</text>
+        <text class="ts" x="1025" y="562" text-anchor="middle">branch-independent · one source on main · temp worktree removed in finally</text>
+        <circle class="badge-scratch" cx="778" cy="487" r="12" style="fill:#b08ad9"/><text class="bt" x="778" y="491" text-anchor="middle">14</text>
+      </g>
+
+      <!-- 15 LOCAL scratch — stack file + handovers (green, never git) -->
+      <g class="node-g" data-tip="t15" data-kind="scratch">
+        <rect class="node-bg scratch-bg" x="760" y="616" width="530" height="150" rx="10"/>
+        <text class="t" x="1025" y="640" text-anchor="middle">LOCAL scratch · never git</text>
+        <text class="tcode" x="1025" y="660" text-anchor="middle">~/.claude/projects/-Users-chm-dev-myClick/</text>
+        <!-- inner: stack -->
+        <rect class="lane-bg" x="776" y="674" width="244" height="78" rx="7"/>
+        <text class="ts" x="898" y="694" text-anchor="middle" fill="#cbd3de">stacks/&lt;branch-slug&gt;.json</text>
+        <text class="ts" x="898" y="711" text-anchor="middle">items id &lt;label&gt;&lt;n&gt;</text>
+        <text class="ts" x="898" y="727" text-anchor="middle">states: stacked / building / done</text>
+        <text class="ts" x="898" y="743" text-anchor="middle" fill="#7fbf9a">nothing executes till "go"</text>
+        <!-- inner: handovers -->
+        <rect class="lane-bg" x="1030" y="674" width="244" height="78" rx="7"/>
+        <text class="ts" x="1152" y="694" text-anchor="middle" fill="#cbd3de">handovers/&lt;branch-slug&gt;.md</text>
+        <text class="ts" x="1152" y="711" text-anchor="middle">a copy of the handoff doc</text>
+        <text class="ts" x="1152" y="727" text-anchor="middle">read back in on continue</text>
+        <text class="ts" x="1152" y="743" text-anchor="middle" fill="#7fbf9a">row carries a pointer + count</text>
+        <circle class="badge-scratch" cx="778" cy="637" r="12"/><text class="bt" x="778" y="641" text-anchor="middle">15</text>
+      </g>
+
+      <!-- ================= DASHED ACCESS EDGES (orthogonal, N/D or read/write) ================= -->
+      <!-- guard reads the board -->
+      <path class="ac accedge" data-edge="A1" data-tip="A1" d="M452,82 L620,82 L620,90 L760,90" marker-end="url(#boardhead)"/>
+      <text class="nd" x="626" y="74" text-anchor="middle">READ (status)</text>
+
+      <!-- register writes a row via the writer -->
+      <path class="ac accedge" data-edge="A2" data-tip="A2" d="M480,526 L700,526 L700,524 L760,524" marker-end="url(#writerhead)"/>
+      <text class="nd" x="628" y="518" text-anchor="middle">register → WRITE</text>
+
+      <!-- update writes the row via the writer -->
+      <path class="ac accedge" data-edge="A3" data-tip="A3" d="M470,712 L700,712 L700,560 L760,560" marker-end="url(#writerhead)"/>
+      <text class="nd" x="640" y="704" text-anchor="middle">update-row → WRITE</text>
+
+      <!-- close prunes the row via the writer -->
+      <path class="ac accedge" data-edge="A4" data-tip="A4" d="M470,912 L680,912 L680,576 L760,576" marker-end="url(#writerhead)"/>
+      <text class="nd" x="612" y="905" text-anchor="middle">prune / mark → WRITE</text>
+
+      <!-- the writer commits+pushes the board JSON to the registry (up the clear right corridor x=1305) -->
+      <path class="ac accedge" data-edge="A5" data-tip="A5" d="M1290,500 L1305,500 L1305,96 L1290,96" marker-end="url(#boardhead)"/>
+      <text class="nd" x="1319" y="300" text-anchor="middle" transform="rotate(90 1319 300)">commit + push origin/main</text>
+
+      <!-- handover stores the doc into local scratch (corridor x=560 between spine and right column) -->
+      <path class="ac accedge" data-edge="A6" data-tip="A6" d="M220,836 L560,836 L560,690 L760,690" marker-end="url(#scratchhead)"/>
+      <text class="nd" x="470" y="682" text-anchor="middle">store handoff doc → scratch</text>
+
+      <!-- continue reads the doc from local scratch (out t15 left at y=640, down corridor x=540, along y=1020, up to t8) -->
+      <path class="ac accedge" data-edge="A7" data-tip="A7" d="M760,640 L540,640 L540,1020 L120,1020 L120,998" marker-end="url(#scratchhead)"/>
+      <text class="nd" x="330" y="1012" text-anchor="middle">read handover doc ← scratch</text>
+
+      <!-- stack read/writes the local stack file -->
+      <path class="ac accedge" data-edge="A8" data-tip="A8" d="M990,760 L1010,760 L1010,730 L1020,730" marker-end="url(#scratchhead)"/>
+
+      <!-- handover marks the row Handover on the board -->
+      <path class="ac accedge" data-edge="A9" data-tip="A9" d="M220,818 L720,818 L720,410 L760,410" marker-end="url(#writerhead)"/>
+      <text class="nd" x="470" y="810" text-anchor="middle">row → Handover</text>
+
+      <!-- connector reference badges are injected here by script, inside #viewport -->
+      <g id="edgeBadges"></g>
+
+      </g><!-- /#viewport -->
+    </svg>
+  </div>
+
+  <!-- ===================== READ PANELS ===================== -->
+  <div class="row">
+    <div class="card legend">
+      <h2 class="h">What the colours mean</h2>
+      <ul style="padding-left:18px;margin:0 0 14px">
+        <li><b style="color:var(--spine)">Gold = the lifecycle spine.</b> Steps 1–9: the six WB-session-* skills (start, update, close, handover, continue, stack) and the sub-steps of start. They <i>orchestrate</i>; the helper does the mechanics.</li>
+        <li><b style="color:var(--stop)">Red = the fail-closed STOP.</b> Step 0, the registration guard every skill runs first. If the branch's <code>base</code> is provably not an ancestor of the branch → <code>baseMismatch</code> → the skill stops before work compounds on a wrongly-based branch.</li>
+        <li><b style="color:var(--board)">Blue = the board registry.</b> Steps 11–13: the JSON that is canonical on <code>origin/main</code> — waves + two standing lanes, each holding rows. Reads use <code>git show origin/main:</code>, never the working-tree copy.</li>
+        <li><b style="color:var(--writer)">Violet = the one writer.</b> Step 14: <code>waveboard.py</code>, invoked branch-independently, writing through an ephemeral detached worktree off <code>origin/main</code>, serialized with fetch+retry. It is the ONLY thing that mutates the board.</li>
+        <li><b style="color:var(--scratch)">Green = local scratch.</b> Step 15: the per-workline stack file and the handover docs, under the user projects dir — they NEVER touch git. The row only carries a pointer + a count to them.</li>
+        <li><b style="color:var(--handle)">Warm = the session handle.</b> Step 4: <code>&lt;label&gt;-&lt;branch&gt;</code>, surfaced for the user to paste as the session name (we can't rename a session programmatically).</li>
+        <li><b>Greyscale-safe:</b> colour only reinforces — numbers and the solid-vs-dashed lines carry the whole diagram with no colour at all.</li>
+      </ul>
+      <h2 class="h">How to read it</h2>
+      <ul style="padding-left:18px;margin:0">
+        <li><b>Numbered boxes</b> = the flow, steps 0–15. Reference them by number.</li>
+        <li><b>Connector badges</b> (square): <span class="key">F#</span> = a solid flow edge; <span style="color:var(--writer);font-weight:700">A#</span> = a dashed access edge (a read/write against the registry or scratch). Round number = a step. Say "step 3 / flow F4 / access A2".</li>
+        <li><b>The registration guard (0)</b> is Step 0 of <i>every</i> skill — the diagram draws it once. Unregistered → the skill lazy-runs start (1–4) first; base mismatch → STOP.</li>
+        <li><b>The handover rendezvous</b> spans two sessions: 7 (handover) ends session A; 8 (continue), in a FRESH session, re-enters the worktree and resumes.</li>
+        <li><b>Line-jumps:</b> where a connector hops over another with a little arc, the two lines cross but do <i>not</i> connect.</li>
+        <li><b>Pan &amp; zoom:</b> +/− buttons or scroll / pinch to zoom; drag the background to pan; <b>Reset</b> restores the default view.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2 class="h">The registration guard (Step 0)</h2>
+      <table>
+        <tr><td><code>baseMismatch</code></td><td>branch cut off the wrong base → <b style="color:var(--stop)">STOP</b></td></tr>
+        <tr><td><code>registered:false</code></td><td>lazy-run WB-session-start, then continue</td></tr>
+        <tr><td><code>registered:true</code></td><td>proceed</td></tr>
+      </table>
+      <h2 class="h" style="margin-top:14px">Work type fixes the base</h2>
+      <table>
+        <tr><td>App code</td><td>base <code>staging</code> · <code>feat/</code> · staging lane</td></tr>
+        <tr><td>Integration wave</td><td>base <code>integ/*</code> · <code>feat/</code> · that wave</td></tr>
+        <tr><td>Document</td><td>base <code>main</code> · <code>docs/</code> · main lane</td></tr>
+        <tr><td>Bench</td><td>base <code>main</code> · <code>chore/</code> · main lane</td></tr>
+      </table>
+      <h2 class="h" style="margin-top:14px">Row status values</h2>
+      <table>
+        <tr><td>In progress</td><td>active work on the row</td></tr>
+        <tr><td>Handover</td><td>paused; a doc is stored, awaiting pickup</td></tr>
+        <tr><td>Merged / Closed</td><td>retired by close (or myclick-ci)</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <p class="foot"><b>The board is a document.</b> It follows the same "docs live on main" discipline as the rest of the repo — canonical on <code>origin/main</code>, read with <code>git show</code>, and mutated only through <code>waveboard.py</code>, which does its write in a throwaway detached worktree off <code>origin/main</code> and pushes there. That single-writer + fetch-retry protocol is what lets many concurrent sessions edit one board safely. <b>The letter label is the workline</b>; the session handle <code>&lt;label&gt;-&lt;branch&gt;</code> is what a session pastes as its name so the transcript and the board line up. <b>Local scratch</b> (the stack file and the handover docs) never touches git — the row carries only a pointer and a count, refreshed at meaningful moments, never per stack edit. This diagram is the follow-up flagged in the wave board contract doc ("A polished house-standard diagram of the registry … belongs in the Library under How it works").</p>
+
+  <div id="tip" role="tooltip" aria-hidden="true"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* ============================================================
+     1) TOOLTIP CONTENT — every tooltip is self-contained:
+        each acronym is expanded inline the first time it appears
+        within that tooltip.
+     ============================================================ */
+  var TIPS = {
+    t0: { n:"0", title:"Step 0 — the registration guard", kind:"stop", body:
+      "Every WB-session-* skill runs this first, before doing anything. It asks the board helper 'is this worktree + branch already a registered workline?' by running waveboard.py status (the board's only tool, run straight from the copy on main). Three outcomes: baseMismatch true → the branch was cut off the WRONG base (its recorded base is provably not an ancestor of the branch), so the skill STOPS fail-closed and warns, before work compounds on a mis-based branch; registered false → the skill lazy-runs the WB-session-start flow (steps 1-4) first, then continues; registered true → proceed. Fail-closed = when unsure, halt rather than risk the wrong action." },
+
+    tReg: { title:"registered?", body:
+      "The guard's core question: does a row on the board already exist for this branch? The board is the live registry, so 'no row' means this session isn't tracked yet. YES → drop into the requested skill's own steps. NO → run WB-session-start (1-4) to create the row first, then come back." },
+
+    t1: { n:"1", title:"WB-session-start — worktree + work type", body:
+      "Gives a session a home on the board. First it picks the git worktree (an independent checkout of the repo, so parallel sessions never share one tree) — the current one, a recently-active one, or a pasted path. Then it picks the WORK TYPE, which fixes both the base branch and the branch-name prefix: App code → base staging, feat/; Integration wave → base a chosen integ/* branch, feat/; Document → base main, docs/; Bench → base main, chore/. The base is never guessed — anything ambiguous is asked." },
+
+    t2: { n:"2", title:"cut the branch off the base (fail loud)", body:
+      "Cuts the correctly-named branch off the CONFIRMED base: git switch -c <prefix>/<slug> origin/<base>. Preconditions HALT rather than paper over: a dirty working tree (uncommitted changes) → stop and ask (never reset/stash silently); a throwaway branch that already carries commits not on the base → stop and ask (those commits would be orphaned). Any git error fails loud — it never proceeds to registration with a half-created branch." },
+
+    t3: { n:"3", title:"register the workline", kind:"board", body:
+      "Creates (or idempotently updates) this branch's ROW on the board via waveboard.py register, passing --base and --merge-target. Idempotent = running it again on an already-registered branch updates the existing row instead of duplicating. It prunes dead rows first, creates the standing lane (staging or main) if the target is a lane and it's missing, assigns the next free uppercase LETTER label (A, B, C…), and appends the row. The board write itself goes through the single writer (step 14)." },
+
+    t4: { n:"4", title:"surface the <label>-<branch> handle", kind:"handle", body:
+      "The workline's LETTER label plus its branch — e.g. K-feat/recognition-cold-start — is surfaced for the user to paste as the session name, so the transcript and the board line up. We CANNOT rename a session programmatically (the CCD session name is user-owned), so this is an explicit manual paste. Start ends with a summary table and this handle." },
+
+    t5: { n:"5", title:"WB-session-update — record onto the row", body:
+      "Records what changed onto this session's row: a status (In progress / Merged / Handover / Open / Closed), a PR (pull-request) number (also folded into the prs[] array), a build number a fix shipped in, a changed merge target, or a per-test verdict (Pending / Pass / Fail / Blocked / Deferred). It maps each to a waveboard.py update-row flag and touches only the fields that actually changed. REPEATABLE — a session updates its row any number of times across its life." },
+
+    t6: { n:"6", title:"WB-session-close — retire the workline", body:
+      "Retires a finished workline. For a standing-lane row whose branch is merged (or whose worktree is being removed), it runs waveboard.py prune to drop the row cleanly; if the branch is abandoned unmerged, it MARKS the row (e.g. status Closed) so the board reads honestly rather than faking a merge. Then it offers — each only on an explicit yes — to remove the worktree (via ExitWorktree) and to archive the session. Integration-WAVE rows are retired by the myclick-ci wave-close flow, not here." },
+
+    t7: { n:"7", title:"WB-session-handover — package for pickup", body:
+      "Packages a long session so a fresh one can take over. It invokes the existing 'handoff' skill to write a compact handoff document (capturing PRs, plans, diffs by path), then waveboard.py handover-store copies that doc into LOCAL scratch (~/.claude/projects/-Users-chm-dev-myClick/handovers/<branch-slug>.md), sets the row status to Handover, and records the pointer on the row. The doc itself never touches git — only the row status + pointer land on the board. This is where session A ends." },
+
+    t8: { n:"8", title:"WB-session-continue — resume in a FRESH session", body:
+      "Run at the top of a NEW session to take over paused work. It reads the board, finds the row(s) whose status is Handover, enters the right worktree with the EnterWorktree tool (offering to recreate it from the branch if the path is gone), runs the registration guard now that it's in the worktree, reads the stored handover doc fully into context (that doc is the brief), and flips the row back to In progress. It never starts fresh work under an old handover — the doc says what to do next." },
+
+    t9: { n:"9", title:"WB-session-stack — a held list that never runs", body:
+      "Keeps this session's STACK: a captured-but-not-executed list of ideas and to-dos, stored in LOCAL scratch (no git write). Each item gets the id <label><n> (e.g. K4) from the workline label and a state (stacked / building / done / dropped). After ANY change it reflects the whole stack back as a markdown table — the load-bearing habit. Stacking NEVER executes, builds, merges, or deploys until an explicit 'go'; feedback ('looks good') is not a go. Only 'go' graduates an item into real work." },
+
+    t10:{ n:"10", title:"myclick-ci pipeline (external caller)", body:
+      "The ship pipeline that promotes a wave from an integration branch to staging and out to TestFlight (Apple's beta-distribution service), and releases staging to production. At MERGE time it calls WB-session-close / waveboard.py prune to retire the merged wave or row — so wave rows are retired by CI, not by a hand-edit of the board." },
+
+    t11:{ n:"11", title:"the wave board — the live registry", kind:"board", body:
+      "The single registry of every active line of work in the repo. The canonical DATA is integration-wave-board.json on origin/main; the human-readable schema is the contract doc. It is regenerated into a self-contained HTML viewer so anyone can open it and see every workline in flight. READS use git show origin/main:… after a git fetch — never the working-tree copy on a feature branch, which drifts and is not the registry." },
+
+    t12:{ n:"12", title:"waves[] — waves + two standing lanes", kind:"board", body:
+      "The board's waves[] array holds two kinds of entry, rendered with the same table shape. An INTEGRATION WAVE is one integ/* integration branch with feature-branch rows that merge INTO it; it is promoted to staging as a unit and carries the phone-build plumbing. A STANDING LANE (tagged kind:\"lane\") is just a long-lived target branch with rows — there are exactly two: 'staging' (app/engineering code straight to staging) and 'main' (DOCUMENTS and BENCH work, which both merge to main and share this one lane). Lanes are created on demand the first time something targets them." },
+
+    t13:{ n:"13", title:"a row = one workline", kind:"board", body:
+      "Every row — in a wave or a lane — is one workline. Load-bearing fields: label (the workline LETTER, unique in its wave/lane), featureBranch (the branch it lives on), base (the branch it was cut FROM — drives the registration guard), mergeTarget (the branch it merges TO — usually equal to base, independently overridable), intoInteg (the row status), worktree (absolute path), pr/prs, build, tests[] (per-test verdicts), and stack {count, building} (a cheap summary of the local stack, refreshed at meaningful moments only). The letter label IS the workline." },
+
+    t14:{ n:"14", title:"the only writer — scripts/waveboard.py", kind:"writer", body:
+      "The ONE thing that mutates the board — Python-3 stdlib-only, deterministic, safe under concurrency. It is invoked branch-independently by piping the copy that lives on main: python3 <(git show origin/main:scripts/waveboard.py) … — so every worktree runs the one canonical copy with no per-branch drift. Each WRITE: fetch main; create a throwaway DETACHED worktree at origin/main; apply the mutation there; regenerate the viewer; commit; push to main; on a non-fast-forward rejection, reset and RE-APPLY from scratch, retrying up to five times. The temp worktree is always removed in a finally. A --dry-run flag does everything except commit/push." },
+
+    t15:{ n:"15", title:"LOCAL scratch — stack + handovers (never git)", kind:"scratch", body:
+      "Two per-session artifacts under ~/.claude/projects/-Users-chm-dev-myClick/ that NEVER touch git. STACKS: stacks/<branch-slug>.json — the held to-do list, items id'd <label><n>, states stacked / building / done / dropped; nothing in it executes until an explicit 'go'. HANDOVERS: handovers/<branch-slug>.md — a copy of the handoff doc, pointed to by the row's handover field and read back in by continue. branch-slug is the branch name with every / replaced by _. The board only ever sees a summary count + pointer, refreshed at meaningful moments — never per stack edit." },
+
+    /* ---- connector reference edges: solid flow F#, dashed access A# ---- */
+    F1: { n:"F1", edge:true, title:"flow F1 · guard → registered?", body:
+      "Solid flow edge. The registration guard's result feeds the branch that decides whether this session already has a row." },
+    F2: { n:"F2", edge:true, title:"flow F2 · registered YES → into the skill", body:
+      "Solid flow edge. Already a workline: drop into the requested skill's own steps (shown here continuing down the start body as the worked example)." },
+    F3: { n:"F3", edge:true, title:"flow F3 · pick worktree/type → cut branch", body:
+      "Solid flow edge. Once the worktree and work type are chosen (fixing the base + prefix), start moves to cutting the branch." },
+    F4: { n:"F4", edge:true, title:"flow F4 · cut branch → register", body:
+      "Solid flow edge. With the branch safely cut off the confirmed base, the workline is registered as a row." },
+    F5: { n:"F5", edge:true, title:"flow F5 · register → surface handle", body:
+      "Solid flow edge. After the row exists, start surfaces the <label>-<branch> handle for the user to paste as the session name." },
+    F6: { n:"F6", edge:true, title:"flow F6 · start → update", body:
+      "Solid flow edge. Registered and named, the session now does real work and records what changes with WB-session-update." },
+    F7: { n:"F7", edge:true, title:"flow F7 · update repeats", body:
+      "Solid flow edge — the self-loop. WB-session-update is repeatable: a session records status / PR / build / test verdicts onto its row any number of times across its life." },
+    F8: { n:"F8", edge:true, title:"flow F8 · update → close", body:
+      "Solid flow edge. When the work is finished, the session runs WB-session-close to retire the workline." },
+    F9: { n:"F9", edge:true, title:"flow F9 · update → handover", body:
+      "Solid flow edge. Instead of closing, a long session can hand off: it branches to WB-session-handover to package the work for a fresh session." },
+    F10:{ n:"F10", edge:true, title:"flow F10 · handover → continue (rendezvous)", body:
+      "Solid flow edge — the cross-session rendezvous. Handover ends session A with the row marked Handover; WB-session-continue, in a FRESH session, picks that row up. The gap between the two boxes is a new session boundary." },
+    F11:{ n:"F11", edge:true, title:"flow F11 · continue → resume (row → In progress)", body:
+      "Solid flow edge. Continue re-enters the worktree, reads the stored doc, and resumes the work — flipping the row status back to In progress and rejoining the update loop." },
+    F12:{ n:"F12", edge:true, title:"flow F12 · myclick-ci → close", body:
+      "Solid flow edge. The myclick-ci ship pipeline calls WB-session-close at merge time to retire the merged wave/row — an external entry into close." },
+    F13:{ n:"F13", edge:true, title:"flow F13 · session → stack", body:
+      "Solid flow edge. At any point a session can park ideas with WB-session-stack — a held list that sits beside the active work and never executes until an explicit go." },
+
+    A1: { n:"A1", edge:true, title:"access A1 · guard READS the board", kind:"board", body:
+      "Dashed access edge. The registration guard READS the registry (waveboard.py status) via git show origin/main — a read, never a write." },
+    A2: { n:"A2", edge:true, title:"access A2 · register WRITES a row", kind:"writer", body:
+      "Dashed access edge. register mutates the board — routed through the single writer (step 14), which does the actual commit + push to origin/main." },
+    A3: { n:"A3", edge:true, title:"access A3 · update-row WRITES", kind:"writer", body:
+      "Dashed access edge. update-row changes the present fields on the matching row — again through the single writer." },
+    A4: { n:"A4", edge:true, title:"access A4 · close prunes / marks", kind:"writer", body:
+      "Dashed access edge. close either prunes the standing-lane row (branch merged / worktree gone) or marks it (abandoned unmerged) — through the single writer." },
+    A5: { n:"A5", edge:true, title:"access A5 · writer commits + pushes", kind:"board", body:
+      "Dashed access edge. The single writer's output: it commits the regenerated board JSON in its ephemeral detached worktree and PUSHES to origin/main — the only path by which the registry changes." },
+    A6: { n:"A6", edge:true, title:"access A6 · handover STORES the doc → scratch", kind:"scratch", body:
+      "Dashed access edge. handover-store copies the handoff doc into LOCAL scratch (handovers/<branch-slug>.md) — a local write that never touches git." },
+    A7: { n:"A7", edge:true, title:"access A7 · continue READS the doc ← scratch", kind:"scratch", body:
+      "Dashed access edge. continue reads the stored handover doc back out of local scratch into context — the brief for the rest of the work." },
+    A8: { n:"A8", edge:true, title:"access A8 · stack read/writes its local file", kind:"scratch", body:
+      "Dashed access edge. The stack subcommands (stack-add / stack-set / stack-list) touch ONLY the local stacks/<branch-slug>.json — no git write. The board's stack count is refreshed separately at meaningful moments." },
+    A9: { n:"A9", edge:true, title:"access A9 · handover marks row → Handover", kind:"writer", body:
+      "Dashed access edge. Alongside storing the doc locally, handover marks the row's status Handover (through the single writer) and records the pointer, so a fresh session can find and pick it up." }
+  };
+
+  /* ============================================================
+     2) HOVER TOOLTIP SYSTEM — positioned HTML div (not SVG <title>)
+        The tooltip reads screen-space cursor coordinates
+        (evt.clientX/Y) and getBoundingClientRect(), which already
+        reflect the viewport transform — so hover detection and
+        placement stay correct at any zoom or pan.
+     ============================================================ */
+  var tip = document.getElementById('tip');
+  var current = null;
+
+  function showTip(key, evt){
+    var data = TIPS[key];
+    if(!data){ return; }
+    var numClass = 'num' + (data.edge ? ' edge' : '');
+    var numHtml = data.n ? '<span class="'+numClass+'">'+escapeHtml(data.n)+'</span>' : '';
+    var kindCls = data.kind ? (' kind-' + data.kind) : '';
+    tip.className = 'show' + kindCls;
+    tip.innerHTML =
+      '<div class="tt-title">'+numHtml+escapeHtml(data.title)+'</div>'+
+      '<div class="tt-body">'+escapeHtml(data.body)+'</div>';
+    tip.setAttribute('aria-hidden','false');
+    positionTip(evt);
+  }
+  function hideTip(){
+    tip.className = '';
+    tip.setAttribute('aria-hidden','true');
+    current = null;
+  }
+  function positionTip(evt){
+    var pad = 16;
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var x = evt.clientX + 18;
+    var y = evt.clientY + 18;
+    if(x + tw + pad > window.innerWidth){ x = evt.clientX - tw - 18; }
+    if(x < pad){ x = pad; }
+    if(y + th + pad > window.innerHeight){ y = evt.clientY - th - 18; }
+    if(y < pad){ y = pad; }
+    tip.style.left = x + 'px';
+    tip.style.top  = y + 'px';
+  }
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"']/g, function(c){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+    });
+  }
+
+  // Shared wiring for any element that carries a data-tip key (nodes + edges + badges).
+  function wireTip(el, key, role){
+    el.addEventListener('mouseenter', function(e){ current = key; showTip(key, e); });
+    el.addEventListener('mousemove',  function(e){ if(current === key){ positionTip(e); } });
+    el.addEventListener('mouseleave', hideTip);
+    el.setAttribute('tabindex','0');
+    el.setAttribute('role', role || 'img');
+    var d = TIPS[key];
+    if(d){ el.setAttribute('aria-label', (d.n? d.n+'. ':'') + d.title + '. ' + d.body); }
+    el.addEventListener('focus', function(){
+      var r = el.getBoundingClientRect();
+      showTip(key, { clientX:r.left + r.width/2, clientY:r.top + r.height/2 });
+    });
+    el.addEventListener('blur', hideTip);
+  }
+
+  var groups = document.querySelectorAll('#diagram g.node-g');
+  Array.prototype.forEach.call(groups, function(g){
+    wireTip(g, g.getAttribute('data-tip'), 'img');
+  });
+
+  /* ============================================================
+     3) CONNECTOR REFERENCE BADGES
+        Every routed connector (solid flow F#, dashed access A#)
+        gets a small SQUARE badge at a clear point on the path so it
+        reads distinctly from the ROUND step badges 0-15.
+        Computed from the ORIGINAL path geometry, BEFORE the
+        line-jump pass rebuilds the "d" — and injected inside
+        #viewport so badges pan/zoom with everything else.
+     ============================================================ */
+  var svg = document.getElementById('diagram');
+  var badgeLayer = document.getElementById('edgeBadges');
+
+  // Parse a path "d" made only of M/L commands into a list of points.
+  function parsePts(d){
+    var pts = [];
+    var re = /([ML])\s*(-?\d+(?:\.\d+)?)[ ,]+(-?\d+(?:\.\d+)?)/g, m;
+    while((m = re.exec(d))){ pts.push({x:parseFloat(m[2]), y:parseFloat(m[3])}); }
+    return pts;
+  }
+  // Build axis-aligned segments from a point list.
+  function segsOf(pts){
+    var segs = [];
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      if(Math.abs(a.x-b.x) < 0.01 || Math.abs(a.y-b.y) < 0.01){
+        segs.push({a:a, b:b,
+          horiz: Math.abs(a.y-b.y) < 0.01,
+          vert:  Math.abs(a.x-b.x) < 0.01});
+      }
+    }
+    return segs;
+  }
+
+  // Choose a badge anchor: the midpoint of the LONGEST segment of the path.
+  function badgeAnchor(pts){
+    var segs = segsOf(pts);
+    if(!segs.length){
+      var a0 = pts[0], b0 = pts[pts.length-1];
+      return { x:(a0.x+b0.x)/2, y:(a0.y+b0.y)/2 };
+    }
+    var best = segs[0], bestLen = -1;
+    segs.forEach(function(s){
+      var len = s.horiz ? Math.abs(s.b.x-s.a.x) : Math.abs(s.b.y-s.a.y);
+      if(len > bestLen){ bestLen = len; best = s; }
+    });
+    return { x:(best.a.x+best.b.x)/2, y:(best.a.y+best.b.y)/2 };
+  }
+
+  var EDGE_W = 19, EDGE_H = 15; // square-ish badge (clearly not a round step badge)
+
+  function makeEdgeBadge(p, label, isFlow, tipKey){
+    var g = document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.setAttribute('class','edge-g');
+    g.setAttribute('data-tip', tipKey);
+    var rect = document.createElementNS('http://www.w3.org/2000/svg','rect');
+    rect.setAttribute('x', (p.x - EDGE_W/2).toFixed(1));
+    rect.setAttribute('y', (p.y - EDGE_H/2).toFixed(1));
+    rect.setAttribute('width', EDGE_W);
+    rect.setAttribute('height', EDGE_H);
+    rect.setAttribute('rx', 3);
+    rect.setAttribute('class', 'ebadge-bg ' + (isFlow ? 'ebadge-flow' : 'ebadge-acc'));
+    var txt = document.createElementNS('http://www.w3.org/2000/svg','text');
+    txt.setAttribute('x', p.x.toFixed(1));
+    txt.setAttribute('y', (p.y + 3.5).toFixed(1));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('class', 'ebt ' + (isFlow ? 'ebt-flow' : 'ebt-acc'));
+    txt.textContent = label;
+    g.appendChild(rect);
+    g.appendChild(txt);
+    return g;
+  }
+
+  // Build badges from original geometry BEFORE the line-jump rebuild.
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p){
+      var label = p.getAttribute('data-edge');
+      var tipKey = p.getAttribute('data-tip');
+      if(!label){ return; }
+      var isFlow = p.classList.contains('flowedge');
+      var pts = parsePts(p.getAttribute('d'));
+      var anchor = badgeAnchor(pts);
+      var badge = makeEdgeBadge(anchor, label, isFlow, tipKey);
+      badgeLayer.appendChild(badge);
+      wireTip(badge, tipKey, 'img');
+    });
+
+  /* ============================================================
+     4) LINE-JUMPS — post-process every orthogonal connector.
+        (must run AFTER badges are computed, since it mutates
+        each path's "d".)
+     ============================================================ */
+  function crossHV(h, v){
+    var hx1 = Math.min(h.a.x, h.b.x), hx2 = Math.max(h.a.x, h.b.x);
+    var hy  = h.a.y;
+    var vy1 = Math.min(v.a.y, v.b.y), vy2 = Math.max(v.a.y, v.b.y);
+    var vx  = v.a.x;
+    var eps = 2;
+    var insideH = vx > hx1 + eps && vx < hx2 - eps;
+    var insideV = hy > vy1 + eps && hy < vy2 - eps;
+    if(insideH && insideV){ return {x:vx, y:hy}; }
+    return null;
+  }
+
+  var edges = [];
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p, idx){
+      var d = p.getAttribute('d');
+      var pts = parsePts(d);
+      edges.push({ el:p, idx:idx, pts:pts, segs:segsOf(pts) });
+    });
+
+  var R = 7;
+
+  edges.forEach(function(later){
+    var hops = [];
+    later.segs.forEach(function(ls, si){
+      edges.forEach(function(earlier){
+        if(earlier.idx >= later.idx){ return; }
+        earlier.segs.forEach(function(es){
+          var cp = null;
+          if(ls.horiz && es.vert){ cp = crossHV(ls, es); }
+          else if(ls.vert && es.horiz){ cp = crossHV(es, ls); }
+          if(cp){
+            var onH = ls.horiz && Math.abs(cp.y - ls.a.y) < 0.5 &&
+                      cp.x > Math.min(ls.a.x,ls.b.x)+0.5 && cp.x < Math.max(ls.a.x,ls.b.x)-0.5;
+            var onV = ls.vert && Math.abs(cp.x - ls.a.x) < 0.5 &&
+                      cp.y > Math.min(ls.a.y,ls.b.y)+0.5 && cp.y < Math.max(ls.a.y,ls.b.y)-0.5;
+            if(onH || onV){ hops.push({segIndex:si, point:cp, horiz:ls.horiz}); }
+          }
+        });
+      });
+    });
+    if(hops.length){ rebuildWithHops(later, hops); }
+  });
+
+  function rebuildWithHops(edge, hops){
+    var pts = edge.pts;
+    var bySeg = {};
+    hops.forEach(function(h){
+      (bySeg[h.segIndex] = bySeg[h.segIndex] || []).push(h);
+    });
+
+    var d = 'M' + fmt(pts[0]);
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      var segHops = bySeg[i];
+      if(!segHops || !segHops.length){
+        d += ' L' + fmt(b);
+        continue;
+      }
+      var horiz = Math.abs(a.y-b.y) < 0.01;
+      var dir = horiz ? Math.sign(b.x-a.x) : Math.sign(b.y-a.y);
+      var seen = {};
+      segHops = segHops.filter(function(h){
+        var k = Math.round(h.point.x)+','+Math.round(h.point.y);
+        if(seen[k]) return false; seen[k]=1; return true;
+      }).sort(function(p,q){
+        return horiz ? (p.point.x-q.point.x)*dir : (p.point.y-q.point.y)*dir;
+      });
+      segHops.forEach(function(h){
+        if(horiz){
+          var preX = h.point.x - dir*R;
+          var postX = h.point.x + dir*R;
+          d += ' L' + fmt({x:preX, y:a.y});
+          var sweep = dir > 0 ? 1 : 0;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweep + ' ' + fmt({x:postX, y:a.y});
+        } else {
+          var preY = h.point.y - dir*R;
+          var postY = h.point.y + dir*R;
+          d += ' L' + fmt({x:a.x, y:preY});
+          var sweepV = dir > 0 ? 0 : 1;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweepV + ' ' + fmt({x:a.x, y:postY});
+        }
+      });
+      d += ' L' + fmt(b);
+    }
+    edge.el.setAttribute('d', d);
+  }
+  function fmt(p){ return (Math.round(p.x*100)/100) + ',' + (Math.round(p.y*100)/100); }
+
+  /* ============================================================
+     5) PAN + ZOOM  (one transform on #viewport)
+     ============================================================ */
+  var viewport = document.getElementById('viewport');
+  var zoomLevelEl = document.getElementById('zoomLevel');
+
+  var VB_W = 1340, VB_H = 1180;     // viewBox user units
+  var MIN_S = 0.4, MAX_S = 4, STEP = 1.2;
+  var state = { s:1, tx:0, ty:0 };
+
+  function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+
+  function applyTransform(){
+    viewport.setAttribute('transform',
+      'translate(' + r2(state.tx) + ',' + r2(state.ty) + ') scale(' + r4(state.s) + ')');
+    zoomLevelEl.textContent = Math.round(state.s * 100) + '%';
+    svg.setAttribute('aria-label',
+      'The WB-session lifecycle diagram. Zoom ' + Math.round(state.s*100) + ' percent.');
+  }
+  function r2(n){ return Math.round(n*100)/100; }
+  function r4(n){ return Math.round(n*10000)/10000; }
+
+  function clientToUser(clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    var ux = (clientX - rect.left) / rect.width  * VB_W;
+    var uy = (clientY - rect.top)  / rect.height * VB_H;
+    return { x:(ux - state.tx) / state.s, y:(uy - state.ty) / state.s };
+  }
+
+  function zoomBy(factor, clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    if(clientX == null){ clientX = rect.left + rect.width/2; }
+    if(clientY == null){ clientY = rect.top  + rect.height/2; }
+    var fx = (clientX - rect.left) / rect.width  * VB_W;
+    var fy = (clientY - rect.top)  / rect.height * VB_H;
+    var newS = clamp(state.s * factor, MIN_S, MAX_S);
+    if(newS === state.s){ return; }
+    var cx = (fx - state.tx) / state.s;
+    var cy = (fy - state.ty) / state.s;
+    state.tx = fx - cx * newS;
+    state.ty = fy - cy * newS;
+    state.s  = newS;
+    applyTransform();
+  }
+
+  function resetView(){
+    state.s = 1; state.tx = 0; state.ty = 0;
+    applyTransform();
+  }
+
+  document.getElementById('zoomIn').addEventListener('click', function(){ zoomBy(STEP); });
+  document.getElementById('zoomOut').addEventListener('click', function(){ zoomBy(1/STEP); });
+  document.getElementById('zoomReset').addEventListener('click', resetView);
+
+  svg.addEventListener('wheel', function(e){
+    e.preventDefault();
+    var factor = e.deltaY < 0 ? STEP : 1/STEP;
+    factor = Math.pow(factor, Math.min(1, Math.abs(e.deltaY)/100 + 0.25));
+    zoomBy(factor, e.clientX, e.clientY);
+  }, { passive:false });
+
+  /* ============================================================
+     6) DRAG-TO-PAN
+     ============================================================ */
+  var panning = false, panStart = null, moved = false;
+
+  svg.classList.add('grab');
+
+  function isInteractive(target){
+    return !!(target.closest && (target.closest('g.node-g') || target.closest('g.edge-g')));
+  }
+
+  svg.addEventListener('pointerdown', function(e){
+    if(e.button !== 0) return;
+    if(isInteractive(e.target)) return;
+    panning = true; moved = false;
+    panStart = { x:e.clientX, y:e.clientY, tx:state.tx, ty:state.ty };
+    svg.classList.add('grabbing');
+    svg.classList.remove('grab');
+    hideTip();
+    try { svg.setPointerCapture(e.pointerId); } catch(_){}
+  });
+
+  svg.addEventListener('pointermove', function(e){
+    if(!panning) return;
+    var rect = svg.getBoundingClientRect();
+    var dx = (e.clientX - panStart.x) / rect.width  * VB_W;
+    var dy = (e.clientY - panStart.y) / rect.height * VB_H;
+    if(Math.abs(e.clientX-panStart.x) + Math.abs(e.clientY-panStart.y) > 3){ moved = true; }
+    state.tx = panStart.tx + dx;
+    state.ty = panStart.ty + dy;
+    applyTransform();
+  });
+
+  function endPan(e){
+    if(!panning) return;
+    panning = false;
+    svg.classList.remove('grabbing');
+    svg.classList.add('grab');
+    try { svg.releasePointerCapture(e.pointerId); } catch(_){}
+  }
+  svg.addEventListener('pointerup', endPan);
+  svg.addEventListener('pointercancel', endPan);
+  svg.addEventListener('pointerleave', function(e){ if(panning) endPan(e); });
+
+  svg.setAttribute('tabindex','0');
+  svg.addEventListener('keydown', function(e){
+    var pan = 40;
+    if(e.key === '+' || e.key === '='){ zoomBy(STEP); e.preventDefault(); }
+    else if(e.key === '-' || e.key === '_'){ zoomBy(1/STEP); e.preventDefault(); }
+    else if(e.key === '0'){ resetView(); e.preventDefault(); }
+    else if(e.key === 'ArrowLeft'){ state.tx += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowRight'){ state.tx -= pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowUp'){ state.ty += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowDown'){ state.ty -= pan; applyTransform(); e.preventDefault(); }
+  });
+
+  applyTransform();
+
+})();
+</script>
+</body>
+</html>
