@@ -192,7 +192,18 @@ struct PersonDetailView: View {
                     lookNameField
                 }
 
-                compassGrid
+                // The compass pose-grid is `CompassPoseGrid`; it renders from the read-only captures + the
+                // parent-owned decrypted `crops`, and requests actions through callbacks. A contested-cell tap
+                // hands up a built `ExpandedCell` for `expandedCell`; a captured/greyed tap hands up the pose
+                // for the parent's per-tile recapture routing (haptic fires inside the grid, unchanged).
+                CompassPoseGrid(captures: person.captures,
+                                crops: crops,
+                                selectedSet: selectedSet,
+                                onExpand: { cell in expandedCell = cell },
+                                onRecaptureTile: { pose in
+                                    recaptureTargetPose = pose
+                                    startScopedRecapture = true
+                                })
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
 
@@ -423,159 +434,7 @@ struct PersonDetailView: View {
         lookRenameFailure = nil
     }
 
-    // MARK: - The compass pose-grid (item 53; CompassGrid law shared with the review grid)
-
-    /// The fixed 3x3 compass for the SELECTED set: Front dead-centre, every other look in its geometric cell
-    /// (`CompassGrid`), well-sized crops, NEVER re-flowing. An uncaptured or irrelevant look renders greyed
-    /// in its own slot. Laid out row-major (the law's reading order) over a three-column grid so the slots
-    /// land exactly where the law places them.
-    private var compassGrid: some View {
-        // STORED-CROP placement (#287): iterate the L/R-mirrored ordering so each true-orientation crop lands
-        // in the cell matching its real gaze (an up-right look sits top-LEFT). The crop, its embedding, and its
-        // stored pose label are unchanged — only the on-screen cell position is flipped, and only here on the
-        // stored-crop surfaces. Each cell still binds to the SAME pose whose crop it shows, so a tap to re-take
-        // targets exactly the look displayed (the flip moves the crop and its retake-target together).
-        VStack(spacing: Self.compassSpacing) {
-            LazyVGrid(columns: Self.compassColumns, spacing: Self.compassSpacing) {
-                ForEach(CompassGrid.orderedCellPosesMirrored) { pose in
-                    compassCell(pose: pose, set: selectedSet)
-                }
-            }
-            // The frontal smile's DEDICATED tile, row 4 centre — directly below the 3x3 (its own tile per
-            // CompassGrid, never co-resident with the centre). Centre-column, so the #287 L/R mirror is a no-op
-            // on it; it sits centre here exactly as it does on the live + review grids. Same per-tile recapture
-            // tap as every other cell.
-            HStack {
-                Spacer()
-                compassCell(pose: CompassGrid.smilePose, set: selectedSet)
-                    .frame(width: Self.compassCellSide)
-                Spacer()
-            }
-        }
-    }
-
-    /// One compass cell, well-sized, state carried by shape/fill alone — no colour (house rule):
-    ///   - CONTESTED (both §4.7 seats held): the enrolled sweep crop in front, the taught crop peeking
-    ///     behind it (the #219 stacked peek, kept INSIDE the grid). Tap -> the two-up.
-    ///   - CAPTURED (one seat): the stored crop. The frontal `smile` is no longer peeked behind the centre —
-    ///     it owns its own dedicated row-4-centre tile (`CompassGrid.smilePose`), drawn beneath the 3x3. Tap
-    ///     -> per-tile recapture.
-    ///   - GREYED (uncaptured / irrelevant): a dimmed dashed placeholder in its correct slot, so the grid
-    ///     never re-flows. A tap re-records the set so the look can be filled.
-    @ViewBuilder
-    private func compassCell(pose: EnrolmentPose, set: EnrolledPerson.CaptureSet) -> some View {
-        let sweep = PersonCardModel.seatCapture(in: person.captures, pose: pose.name,
-                                                variant: set.variant, isCorrection: false)
-        let taught = PersonCardModel.seatCapture(in: person.captures, pose: pose.name,
-                                                 variant: set.variant, isCorrection: true)
-        Group {
-            if let sweep, let taught {
-                // CONTESTED CELL: the sweep is the face of the cell, the taught look's card edge behind it
-                // is the depth cue (#219 stacked peek, inside the grid). Tap -> the two-up.
-                Button {
-                    expandedCell = ExpandedCell(id: sweep.id,
-                                                pose: pose,
-                                                poseLabel: pose.label,
-                                                setName: set.isBase ? "bare" : set.variant!,
-                                                sweep: seat(for: sweep),
-                                                taught: seat(for: taught))
-                } label: {
-                    ZStack {
-                        seatCard(for: taught, pose: pose, side: Self.compassCellSide).offset(x: 5, y: 5)
-                        seatCard(for: sweep, pose: pose, side: Self.compassCellSide)
-                    }
-                    // The collapsed contested tile shows the SEATED (front) sweep capture, so its badge is the
-                    // sweep's score (item 2); the two-up shows BOTH seats' scores. Sized to the front card.
-                    .overlay(alignment: .bottomTrailing) {
-                        SidecarCropViews.scoreBadge(sweep.score).frame(width: Self.compassCellSide, alignment: .bottomTrailing)
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(pose.label): enrolled look with a taught look behind it. Tap to see both.")
-            } else if let solo = sweep ?? taught, let sidecar = crops[solo.id] {
-                // CAPTURED CELL: one tap re-takes just this look (per-tile recapture, item 53). The frontal
-                // smile has its own row-4-centre tile now, so the centre no longer peeks it behind Front.
-                Button {
-                    recaptureTile(pose)
-                } label: {
-                    ZStack {
-                        SidecarCropViews.cropCard(sidecar, side: Self.compassCellSide)
-                    }
-                    // This look's stored quality score (item 2), the SAME neutral badge the in-session review's
-                    // ReviewThumb shows — small black capsule, white monospaced 0-100, no colour scale.
-                    .overlay(alignment: .bottomTrailing) {
-                        SidecarCropViews.scoreBadge(solo.score).frame(width: Self.compassCellSide, alignment: .bottomTrailing)
-                    }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(pose.label) look. Tap to re-record this look's set.")
-            } else {
-                // GREYED CELL: the look isn't on file for this set. A dimmed dashed placeholder in its own
-                // slot (no re-flow); a tap re-records the set so the look can be captured.
-                Button {
-                    recaptureTile(pose)
-                } label: {
-                    SidecarCropViews.dashedCell(pose: pose, side: Self.compassCellSide)
-                        .opacity(Self.greyedCellOpacity)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(pose.label): not captured yet. Tap to re-record this look's set.")
-            }
-        }
-        .accessibilityIdentifier(Self.tileIdentifier(pose: pose))
-    }
-
-    /// Per-tile recapture (item 53, the data-loss fix): target the tapped look and push the recapture for the
-    /// selected set. The non-nil `recaptureTargetPose` routes the destination's `EnrolmentView` into
-    /// `seedSingleLookRecapture`, which seeds the set complete and re-records ONLY this look — every other
-    /// look in the set and every other set survive untouched (no whole-set overwrite, no data loss). DISTINCT
-    /// from the whole-set "Recapture <set> looks" row, which clears the target to nil to redo them all.
-    private func recaptureTile(_ pose: EnrolmentPose) {
-        Haptics.tap()
-        recaptureTargetPose = pose
-        startScopedRecapture = true
-    }
-
-    /// The stable accessibility identifier for a compass tile, naming its pose and the slot it is ACTUALLY
-    /// drawn in so a rig can frame-grab the compass and real-tap a specific cell (e.g. "compass-tile-left-r1c2").
-    /// Uses the L/R-mirrored slot (#287) because this stored-crop grid places each true-orientation crop in its
-    /// mirrored cell — the identifier names where the tile really sits, not the un-flipped geometric slot.
-    private static func tileIdentifier(pose: EnrolmentPose) -> String {
-        let slot = CompassGrid.mirroredSlot(for: pose)
-        return "compass-tile-\(pose.name)-r\(slot.row)c\(slot.col)"
-    }
-
-    /// The compass layout knobs (named constants, no magic numbers): three flexible columns, a well-sized
-    /// cell (the rejected ring used 52pt icons; the compass cells are larger and square), and the dim a
-    /// greyed (uncaptured) slot reads at so it stays visible in place without colour.
-    private static let compassColumns = Array(repeating: GridItem(.flexible(), spacing: compassSpacing),
-                                              count: 3)
-    private static let compassSpacing: CGFloat = 12
-    private static let compassCellSide: CGFloat = 92
-    private static let greyedCellOpacity: Double = 0.4
-
-    /// The capture holding one SEAT of the cell, as the expanded sheet carries it: its id, its decrypted
-    /// sidecar when one is stored, and its capture date (nil = the honest "date not recorded" sentinel).
-    private func seat(for capture: QualityCapture?) -> ExpandedCell.Seat? {
-        guard let capture else { return nil }
-        return ExpandedCell.Seat(captureID: capture.id,
-                                 sidecar: crops[capture.id],
-                                 capturedAt: capture.hasKnownCaptureDate ? capture.capturedAt : nil,
-                                 score: capture.score)
-    }
-
-    /// One card of a stacked (contested) cell: the seat's stored crop, or — when no crop is stored — an
-    /// OPAQUE dashed card (opaque so the front card still occludes the one peeking behind it).
-    @ViewBuilder
-    private func seatCard(for capture: QualityCapture, pose: EnrolmentPose, side: CGFloat) -> some View {
-        if let sidecar = crops[capture.id] {
-            SidecarCropViews.cropCard(sidecar, side: side)
-        } else {
-            SidecarCropViews.dashedCell(pose: pose, side: side)
-                .background(Color(.systemBackground),
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        }
-    }
+    // MARK: - Selected set (feeds the compass grid, the section header, and the recapture rows)
 
     /// The set the constellation is showing: the chip-selected one, falling back to the base entry
     /// (always present in `captureSets`) if the selection no longer names a set the person carries.
