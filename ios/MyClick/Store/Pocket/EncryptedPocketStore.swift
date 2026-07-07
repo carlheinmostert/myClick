@@ -242,14 +242,17 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// It does NOT mutate the pocket: no state change, no shred, no Photos write. Develop (the leak boundary)
     /// stays a separate, explicitly-gated act — this is the opposite, an on-device read that produces bytes to
     /// hand to the E2EE streaming pipeline, never to Apple Photos.
-    func sealableReviewedCopy(for id: UUID) throws -> (jpeg: Data, faces: [FaceRecord]) {
+    func sealableReviewedCopy(for id: UUID) throws -> (jpeg: Data, faces: [FaceRecord], styleToken: String?) {
         guard let record = try journal.loadOne(id) else {     // O(1) — one sidecar
             throw StoreError.itemNotFound(id)
         }
         let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
         let render = try ImageCodec.decode(try BlobCrypto.open(try blobs.read(name: record.renderBlob), with: key))
         let jpeg = try ImageCodec.encodeJPEG(render)
-        return (jpeg, record.faces)
+        // Surface the frame's persisted style so the seal-time consent re-blur renders in the SAME texture the
+        // reviewed copy used (Obscure Styles v2, spec section 7.3 corollary). Nil = a legacy record with no
+        // recorded style; the seal caller falls back to the app-default style, never Gaussian (fail-closed).
+        return (jpeg, record.faces, record.styleToken)
     }
 
     /// Decrypt an item's original on demand (for re-review / manual face-fix).

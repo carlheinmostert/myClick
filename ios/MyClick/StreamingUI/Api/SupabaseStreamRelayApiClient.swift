@@ -289,11 +289,17 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
         //     is already a recovered `SymmetricKey` here. `pocket` is `@unchecked Sendable`; `groupKey`/`Data`/
         //     ids are Sendable; we build a fresh `StreamSharedCopy()` inside rather than capture `self`.
         let sealed: StreamCrypto.SealedBlob = try await Task.detached(priority: .userInitiated) {
-            // 1. The reviewed obscured copy + its face set (no Photos write, no shred).
+            // 1. The reviewed obscured copy + its face set + its persisted style (no Photos write, no shred).
             let reviewed = try pocket.sealableReviewedCopy(for: pocketID)
-            // 2. The per-Click shared copy: blur any sharing-off / unknown subject (fail-closed).
+            // The frame's effective style — the same texture the reviewed copy used. Absent token (a legacy
+            // record) falls back to the app default, never Gaussian (fail-closed). So the seal-time consent
+            // re-blur matches the on-screen lens (spec section 7.3 corollary).
+            let style = reviewed.styleToken.flatMap(ObscureStyle.init(token:))
+                ?? AppSettings.storedObscureStyle()
+            // 2. The per-Click shared copy: blur any sharing-off / unknown subject (fail-closed), in the
+            //    copy's STYLE (spec section 7.3 corollary — texture matches the rest of the copy).
             let shared = try StreamSharedCopy().build(reviewedJPEG: reviewed.jpeg, faces: reviewed.faces,
-                                                      distributeByPerson: distribute)
+                                                      distributeByPerson: distribute, style: style)
             // 3. The face-region sidecar: the COMPLETE subject set with blurred flags matching the pixels.
             let sidecar = FaceRegionSidecar.from(faces: reviewed.faces, blurredPersonIDs: shared.blurredPersonIDs)
             let faceRegions = try sidecar.encoded()
