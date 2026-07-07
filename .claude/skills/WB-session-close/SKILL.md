@@ -1,0 +1,64 @@
+---
+name: WB-session-close
+description: Waveboard session close — retire this session's workline from the board once its branch is merged or abandoned, optionally remove the worktree and archive the session. Use when Carl says "close this session", "wrap up the workline", "this is done", "clean up the board", or after a branch has merged and the session's work is finished.
+argument-hint: "[optional note on the outcome]"
+---
+
+# WB-session-close
+
+Retire a finished workline: drop its board row, and optionally tidy the worktree
+and archive the session. The helper does the board mutation; this skill confirms
+each destructive step with Carl first.
+
+## Step 0 — registration guard
+
+```bash
+python3 scripts/waveboard.py status --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"
+```
+
+- `baseMismatch: true` → **STOP** and warn Carl.
+- `registered: false` → nothing to close; tell Carl this session isn't on the
+  board and stop.
+- `registered: true` → proceed.
+
+## 1. Confirm with Carl
+
+Show the row (status, merge target, worktree) and confirm he wants to close it.
+Note the `target` from the guard output: **only standing-lane rows** (target
+`staging` / `main`) are pruned here. An integration-**wave** row is retired by
+the myclick-ci wave-close flow, not this skill — if this is a wave row, say so
+and stop unless Carl explicitly wants the row marked merged.
+
+## 2. Drop the row
+
+For a standing-lane workline whose branch is merged (or whose worktree will be
+removed), prune it:
+
+```bash
+python3 scripts/waveboard.py prune
+```
+
+`prune` drops standing-lane rows whose branch is merged into its `mergeTarget`
+(or gone from origin) or whose `worktree` path is gone. If the branch is merged,
+this removes the row cleanly.
+
+If the branch is **not yet merged** but Carl is abandoning it, mark the row so
+the board reads honestly (e.g. `update-row --status "Closed"`), rather than
+faking a merge.
+
+## 3. Offer to remove the worktree
+
+Ask first. If yes, use the **ExitWorktree** tool to leave and remove this
+session's worktree. (Removing the worktree path is itself a prune trigger on the
+next `prune`.)
+
+## 4. Offer to archive the session
+
+Only after an explicit "yes" from Carl, archive the CCD session with the
+**archive_session** tool. Never archive on your own initiative.
+
+## Rules
+
+- Confirm before every destructive step (prune, worktree removal, archive).
+- Never prune an integration-wave row here — that's the wave-close flow's job.
+- Fail loud if `prune` errors; never claim a close that didn't happen.
