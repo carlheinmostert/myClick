@@ -118,15 +118,24 @@ def attach_latest_dev_build_to_internal_group
   group = (body["data"] || []).find { |g| g.dig("attributes", "isInternalGroup") && g.dig("attributes", "name") == INTERNAL_DEV_GROUP }
   UI.user_error!("no internal group named '#{INTERNAL_DEV_GROUP}' on #{APP_ID_DEV} (HTTP #{code})") unless group
 
+  # Target the EXACT version we just built (stamped into BuildNumber.xcconfig by
+  # generate-build-info.sh), not "the newest build". Right after upload the new build can
+  # take up to a minute to register in ASC, so "newest" is often still the PREVIOUS build
+  # and we'd attach the wrong one (that's what happened to build 1484 vs 1482). Poll by
+  # exact version; fall back to newest only if we can't read the stamped version.
+  xcconfig = File.join(IOS_DIR, "MyClick", "BuildNumber.xcconfig")
+  want_ver = (File.exist?(xcconfig) ? File.read(xcconfig)[/CURRENT_PROJECT_VERSION\s*=\s*(\d+)/, 1] : nil)
+
   build_id = build_ver = nil
-  8.times do
-    code, body = asc_rest(jwt, :get, "/v1/builds?filter[app]=#{app_id}&limit=1&sort=-uploadedDate&fields[builds]=version")
+  12.times do
+    query = want_ver ? "filter[version]=#{want_ver}" : "sort=-uploadedDate"
+    code, body = asc_rest(jwt, :get, "/v1/builds?filter[app]=#{app_id}&#{query}&limit=1&fields[builds]=version")
     build_id = body.dig("data", 0, "id")
     build_ver = body.dig("data", 0, "attributes", "version")
     break if build_id
-    sleep 10
+    sleep 15
   end
-  UI.user_error!("no dev build found to attach (HTTP #{code})") unless build_id
+  UI.user_error!("dev build #{want_ver || '(newest)'} not visible in ASC yet to attach (HTTP #{code})") unless build_id
 
   code, body = asc_rest(jwt, :post, "/v1/betaGroups/#{group['id']}/relationships/builds", { data: [{ type: "builds", id: build_id }] })
   UI.user_error!("attach failed (HTTP #{code}): #{body}") unless [200, 201, 204].include?(code)
