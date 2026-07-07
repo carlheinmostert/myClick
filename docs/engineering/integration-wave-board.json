@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "5b73d58f",
+      "tip": "800a7b54",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -651,7 +651,7 @@
           "featureBranch": "feat/general2",
           "pr": null,
           "intoInteg": "Open",
-          "notes": "General work/polish worktree — successor to row I (feat/General). Branched off integ/light-table-wave-july @ 5b73d58f; worktree /Users/chm/dev/WT_General2. No scope committed yet.",
+          "notes": "Obscure styles v2 + destination lenses. Workshop 2026-07-07; design doc docs/superpowers/specs/2026-07-07-obscure-styles-and-destination-lenses-design.md. Styles: mosaic/watercolor/dots/sticker (Gaussian retired); options: DoF + removal (row J); Light Table destination lenses w/ press-to-peek.",
           "tests": [],
           "onDeviceBuild": "Not merged"
         },
