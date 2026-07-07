@@ -40,6 +40,11 @@ IPA     = File.join(IOS_DIR, "build", "myClick.ipa")
 # both app extensions onto the app's .dev id, colliding at codesign and failing the archive.
 APP_ID_DEV = "camera.myclick.ios.dev"
 IPA_DEV    = File.join(IOS_DIR, "build", "myClick-dev.ipa")
+# The dev app's internal TestFlight group. upload_to_testflight uploads the binary but
+# does NOT attach it to any group, and a group's "access to all builds" flag is
+# create-time-only, so we attach each dev build to this group ourselves after upload
+# (see attach_latest_dev_build_to_internal_group) — otherwise internal testers never see it.
+INTERNAL_DEV_GROUP = "Internal"
 
 # Retry Apple-API-touching operations through the self-hosted runner's intermittent SSL drops
 # to developer.apple.com ("SSL_read: unexpected eof while reading"): a dropped connection on a
@@ -67,6 +72,65 @@ def asc_key
     key_filepath: ENV.fetch("ASC_KEY_PATH"),
     in_house: false
   )
+end
+
+# Mint a short-lived ES256 JWT for the raw App Store Connect REST API, from the same
+# ASC_KEY_ID / ASC_ISSUER_ID / ASC_KEY_PATH env the rest of the lane uses. (We hit the
+# REST API directly for build->group attachment, which fastlane's actions don't cover.)
+def asc_rest_jwt
+  require "openssl"; require "json"; require "base64"
+  pkey = OpenSSL::PKey.read(File.read(File.expand_path(ENV.fetch("ASC_KEY_PATH"))))
+  b64 = ->(x) { Base64.urlsafe_encode64(x).delete("=") }
+  now = Time.now.to_i
+  header = b64.call({ alg: "ES256", kid: ENV.fetch("ASC_KEY_ID"), typ: "JWT" }.to_json)
+  payload = b64.call({ iss: ENV.fetch("ASC_ISSUER_ID"), iat: now, exp: now + 900, aud: "appstoreconnect-v1" }.to_json)
+  signing_input = "#{header}.#{payload}"
+  der = pkey.dsa_sign_asn1(OpenSSL::Digest::SHA256.digest(signing_input))
+  asn1 = OpenSSL::ASN1.decode(der)
+  r = asn1.value[0].value.to_s(2).rjust(32, "\x00")
+  s = asn1.value[1].value.to_s(2).rjust(32, "\x00")
+  "#{signing_input}.#{b64.call(r + s)}"
+end
+
+def asc_rest(jwt, method, path, body = nil)
+  require "net/http"; require "uri"; require "json"
+  uri = URI("https://api.appstoreconnect.apple.com#{path}")
+  req = (method == :post ? Net::HTTP::Post : Net::HTTP::Get).new(uri)
+  req["Authorization"] = "Bearer #{jwt}"
+  req["Content-Type"] = "application/json"
+  req.body = body.to_json if body
+  res = Net::HTTP.start(uri.host, uri.port, use_ssl: true) { |h| h.request(req) }
+  [res.code.to_i, (res.body.to_s.strip.empty? ? {} : (JSON.parse(res.body) rescue res.body))]
+end
+
+# Attach the just-uploaded dev build to the internal dev group so QA testers see it.
+# Best-effort: raises are caught by the caller (the binary is already uploaded, so a
+# failure here just means it needs a manual attach, never a failed deploy). Resolves
+# the app id (by bundle), the group (by name), and the newest build (polled, since it
+# can take a few seconds to register right after upload) — no hardcoded numeric ids.
+def attach_latest_dev_build_to_internal_group
+  jwt = asc_rest_jwt
+  code, body = asc_rest(jwt, :get, "/v1/apps?filter[bundleId]=#{APP_ID_DEV}&limit=1&fields[apps]=bundleId")
+  app_id = body.dig("data", 0, "id")
+  UI.user_error!("could not resolve app id for #{APP_ID_DEV} (HTTP #{code})") unless app_id
+
+  code, body = asc_rest(jwt, :get, "/v1/apps/#{app_id}/betaGroups?limit=100&fields[betaGroups]=name,isInternalGroup")
+  group = (body["data"] || []).find { |g| g.dig("attributes", "isInternalGroup") && g.dig("attributes", "name") == INTERNAL_DEV_GROUP }
+  UI.user_error!("no internal group named '#{INTERNAL_DEV_GROUP}' on #{APP_ID_DEV} (HTTP #{code})") unless group
+
+  build_id = build_ver = nil
+  8.times do
+    code, body = asc_rest(jwt, :get, "/v1/builds?filter[app]=#{app_id}&limit=1&sort=-uploadedDate&fields[builds]=version")
+    build_id = body.dig("data", 0, "id")
+    build_ver = body.dig("data", 0, "attributes", "version")
+    break if build_id
+    sleep 10
+  end
+  UI.user_error!("no dev build found to attach (HTTP #{code})") unless build_id
+
+  code, body = asc_rest(jwt, :post, "/v1/betaGroups/#{group['id']}/relationships/builds", { data: [{ type: "builds", id: build_id }] })
+  UI.user_error!("attach failed (HTTP #{code}): #{body}") unless [200, 201, 204].include?(code)
+  UI.success("Attached dev build #{build_ver} to internal group '#{INTERNAL_DEV_GROUP}' (HTTP #{code})")
 end
 
 def regenerate_project
@@ -259,6 +323,17 @@ platform :ios do
         skip_waiting_for_build_processing: true,
         distribute_external: false
       )
+    end
+    # Auto-distribute to the internal dev group. Non-fatal by design: the binary is
+    # already uploaded, so if this can't complete (e.g. a transient API hiccup) the
+    # deploy still succeeds and the build can be attached by hand. Wrapped in the
+    # SSL-retry helper for the same flaky-runner reason as the upload itself.
+    begin
+      with_apple_retry("attach dev build to '#{INTERNAL_DEV_GROUP}'") do
+        attach_latest_dev_build_to_internal_group
+      end
+    rescue => e
+      UI.important("Dev build auto-attach to '#{INTERNAL_DEV_GROUP}' skipped: #{e.message}")
     end
   end
 
