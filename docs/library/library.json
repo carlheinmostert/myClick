@@ -526,6 +526,11 @@
           "title": "Spec — Authentication (passkey-primary, email-anchored)"
         },
         {
+          "file": "docs/superpowers/specs/2026-07-07-obscure-styles-and-destination-lenses-design.md",
+          "title": "Spec — Obscure styles & destination lenses",
+          "desc": "Design from the 2026-07-07 workshop: Gaussian retired from the picker (censorship-smudge feedback); Styles (touch only stranger heads, cascade: factory/app/per-Click/per-photo — mosaic, watercolor, paint dots, sticker; soft-focus on probation) vs Options (deliberate per-photo Light Table moments: fake depth-of-field via person-instance segmentation, LaMa removal); the Light Table destination-lens mechanic (press-to-peek, hold-drag-up to pin) that makes every outgoing per-Click render — including the consent re-blur — visible before send; per-style anonymity-gate floors."
+        },
+        {
           "file": "docs/superpowers/plans/2026-06-22-mode-b-core-ingress-plan.md",
           "title": "Plan — Mode B core ingress",
           "desc": "Bite-sized TDD plan for Slice 6 Mode B Plan 1: import into the Light Table. Adds a second ingress to the existing Light Table — pick photos (Photos + Files), recognise them against the importer's active context exactly as the camera does, seal them fail-closed into the encrypted pocket, review on the same Light Table, develop behind a bulk gate. Mode B is NOT a new pipeline: a ModeBImporter resolves context via BackendRosterProvider, gates on the outcome (block-with-reason vs obscure-everyone), then runs each image through the existing CaptureProcessor → obscure → putUndecided → appendPersisted. New code is a pure presence gate, a recognition seam, the importer, the pickers, and the empty-state affordance; everything downstream is reused. Seven tasks, unit-tested on the iPhone 17 Pro simulator. Provenance is Plan 2; the share extension is Plan 3."

@@ -84,4 +84,4 @@ The decision pipeline already has coverage; tests here target mask composition, 
 
 - Changing *which* faces are blurred (recall passes live in the capture-pipeline spec).
 - Per-face landmark contour masks (considered, rejected: Vision landmarks cover the face, not hair/skull).
-- The obscure *fill* style (blur vs icon vs pixelate) — this spec is about shape only.
+- The obscure *fill* style (blur vs icon vs pixelate) — this spec is about shape only. *Superseded 2026-07-07: the fill style is now designed in [Obscure Styles and Destination Lenses](2026-07-07-obscure-styles-and-destination-lenses-design.md) (Gaussian retired from the picker; mosaic/watercolor/dots/sticker).*
