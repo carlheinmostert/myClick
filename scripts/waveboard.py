@@ -1,0 +1,821 @@
+#!/usr/bin/env python3
+"""waveboard.py — the private helper that mutates the integration wave board.
+
+This is the ONLY thing that writes `docs/engineering/integration-wave-board.json`.
+The WB-* session skills call it; they orchestrate, this does the mechanics.
+
+Design contract (locked — see docs/engineering/integration-wave-board.md):
+
+- The canonical board is `docs/engineering/integration-wave-board.json` on
+  **origin/main**. We NEVER read or write the working-tree copy on a feature
+  branch — that copy drifts and is not the registry. Reads use `git show
+  origin/main:<path>`; writes happen in a throwaway detached worktree checked
+  out at origin/main, then push to main.
+
+- The board's `waves[]` array holds two kinds of entry:
+    * integration WAVES (the original meaning — one `integ/*` branch with
+      feature-branch rows merging into it), and
+    * standing LANES, tagged `"kind": "lane"`, one per long-lived target
+      branch: id "staging" (integrationBranch "staging") and id "main"
+      (integrationBranch "main"). Docs and bench work both target main and
+      share the "main" lane.
+
+- Every ROW carries explicit `base` and `mergeTarget` branch names. Usually
+  they equal the parent wave/lane's target branch, but either can be
+  overridden per row.
+
+- The registry is LIVE. `prune` drops a STANDING-LANE row once its branch is
+  merged into its mergeTarget, or its worktree path is gone. Integration-wave
+  rows are pruned by the wave-close flow (myclick-ci), never here.
+
+- Local, per-session scratch (the stack and the copied handover docs) lives
+  under ~/.claude/projects/-Users-chm-dev-myClick/ and NEVER touches git.
+
+Everything fails loud: a load-bearing step that cannot complete raises with an
+actionable message rather than degrading silently.
+
+Stdlib only (argparse, json, subprocess, pathlib, os, sys, string, datetime).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+# --- Locations --------------------------------------------------------------
+
+BOARD_PATH = "docs/engineering/integration-wave-board.json"
+BUILD_SCRIPT = "scripts/build-wave-board.py"
+
+# Local scratch base (per-project, per the memory convention). Never committed.
+SCRATCH_BASE = Path.home() / ".claude" / "projects" / "-Users-chm-dev-myClick"
+HANDOVERS_DIR = SCRATCH_BASE / "handovers"
+STACKS_DIR = SCRATCH_BASE / "stacks"
+
+WRITE_RETRIES = 5
+
+
+# --- Fail-loud helper -------------------------------------------------------
+
+
+class WaveboardError(RuntimeError):
+    """A load-bearing step could not complete. Message is user-actionable."""
+
+
+def die(msg: str) -> "None":
+    raise WaveboardError(msg)
+
+
+# --- git plumbing -----------------------------------------------------------
+
+
+def repo_root() -> Path:
+    """The top of the git working tree this script is invoked from."""
+    out = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if out.returncode != 0:
+        die("not inside a git repository (git rev-parse --show-toplevel failed)")
+    return Path(out.stdout.strip())
+
+
+def git(args: list[str], *, cwd: Path | None = None, check: bool = True) -> str:
+    """Run a git command; return stdout. On failure with check, fail loud."""
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(cwd) if cwd else None,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if check and proc.returncode != 0:
+        die(
+            "git "
+            + " ".join(args)
+            + f" failed (exit {proc.returncode}):\n{proc.stderr.strip() or proc.stdout.strip()}"
+        )
+    return proc.stdout
+
+
+def git_ok(args: list[str], *, cwd: Path | None = None) -> bool:
+    """Run a git command; True on exit 0, False otherwise (no raise)."""
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(cwd) if cwd else None,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode == 0
+
+
+def fetch_main(root: Path) -> None:
+    git(["fetch", "origin", "main"], cwd=root)
+
+
+def is_ancestor(ancestor: str, descendant: str, *, root: Path) -> bool | None:
+    """True if ancestor is contained in descendant. None if a ref is unknown."""
+    proc = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", ancestor, descendant],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0:
+        return True
+    if proc.returncode == 1:
+        return False
+    return None  # 128 etc — a ref does not exist
+
+
+def ref_exists(ref: str, *, root: Path) -> bool:
+    return git_ok(["rev-parse", "--verify", "--quiet", ref], cwd=root)
+
+
+# --- Board read (always from origin/main) -----------------------------------
+
+
+def read_board(root: Path, *, fetch: bool = True) -> dict:
+    """Load the canonical board JSON from origin/main. Never the working tree."""
+    if fetch:
+        fetch_main(root)
+    proc = subprocess.run(
+        ["git", "show", f"origin/main:{BOARD_PATH}"],
+        cwd=str(root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        die(
+            f"could not read {BOARD_PATH} from origin/main "
+            f"(git show failed): {proc.stderr.strip()}"
+        )
+    try:
+        return json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        die(f"canonical board JSON on origin/main is invalid: {exc}")
+    return {}  # unreachable
+
+
+# --- Board write (serialized, via a throwaway detached worktree) ------------
+
+
+def _tmp_worktree_dir(root: Path) -> Path:
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+    return root / ".claude" / "worktrees" / f"wb-write-{os.getpid()}-{stamp}"
+
+
+def apply_write(root: Path, mutate, commit_msg: str, *, dry_run: bool) -> dict:
+    """Apply `mutate(board) -> board` to the canonical board and push to main.
+
+    Serialized-with-retry: each attempt starts from a fresh detached worktree at
+    origin/main, RE-APPLIES the mutation from scratch (so a concurrent push does
+    not clobber), regenerates the embedded viewer, commits, and pushes. On a
+    non-fast-forward rejection it retries up to WRITE_RETRIES times.
+
+    Returns the mutated board (the in-memory result of the last apply). With
+    dry_run=True it does everything except commit/push and prints the board.
+    """
+    if dry_run:
+        board = read_board(root)
+        result = mutate(board)
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return result
+
+    last_err = ""
+    for attempt in range(1, WRITE_RETRIES + 1):
+        fetch_main(root)
+        tmp = _tmp_worktree_dir(root)
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+        created = False
+        try:
+            git(["worktree", "add", "--detach", str(tmp), "origin/main"], cwd=root)
+            created = True
+
+            board_file = tmp / BOARD_PATH
+            board = json.loads(board_file.read_text(encoding="utf-8"))
+            result = mutate(board)
+            board_file.write_text(
+                json.dumps(result, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+
+            # Regenerate the embedded viewer snapshot from the freshly-written JSON.
+            build = subprocess.run(
+                [sys.executable, BUILD_SCRIPT],
+                cwd=str(tmp),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if build.returncode != 0:
+                die(
+                    "build-wave-board.py failed while regenerating the viewer:\n"
+                    + (build.stderr.strip() or build.stdout.strip())
+                )
+
+            git(
+                [
+                    "add",
+                    BOARD_PATH,
+                    "docs/engineering/wave-board-viewer.html",
+                ],
+                cwd=tmp,
+            )
+            # Nothing staged means the mutation was a no-op — skip the commit.
+            if git_ok(["diff", "--cached", "--quiet"], cwd=tmp):
+                return result
+
+            git(["commit", "-m", commit_msg], cwd=tmp)
+
+            push = subprocess.run(
+                ["git", "push", "origin", "HEAD:main"],
+                cwd=str(tmp),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if push.returncode == 0:
+                return result
+
+            last_err = push.stderr.strip() or push.stdout.strip()
+            # Non-fast-forward / rejected: loop and re-apply from the new tip.
+            if "fast-forward" in last_err or "rejected" in last_err or "fetch first" in last_err:
+                continue
+            die(f"git push to main failed:\n{last_err}")
+        finally:
+            if created:
+                subprocess.run(
+                    ["git", "worktree", "remove", "--force", str(tmp)],
+                    cwd=str(root),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+    die(
+        f"could not push board update after {WRITE_RETRIES} attempts "
+        f"(last error: {last_err or 'unknown'})"
+    )
+    return {}  # unreachable
+
+
+# --- Board queries ----------------------------------------------------------
+
+
+def all_waves(board: dict) -> list[dict]:
+    return board.get("waves", []) or []
+
+
+def find_row(board: dict, *, branch: str | None = None, label: str | None = None):
+    """Return (wave, row) for the first row matching branch or label, or (None, None)."""
+    for wave in all_waves(board):
+        for row in wave.get("rows", []) or []:
+            if branch is not None and row.get("featureBranch") == branch:
+                return wave, row
+            if label is not None and row.get("label") == label:
+                return wave, row
+    return None, None
+
+
+def find_wave_by_id(board: dict, wave_id: str):
+    for wave in all_waves(board):
+        if wave.get("id") == wave_id:
+            return wave
+    return None
+
+
+def is_lane(wave: dict) -> bool:
+    return wave.get("kind") == "lane"
+
+
+def next_label_for_wave(wave: dict) -> str:
+    """Next unused uppercase letter among a wave/lane's row labels."""
+    used = {
+        str(r.get("label", "")).upper()
+        for r in wave.get("rows", []) or []
+        if r.get("label")
+    }
+    for code in range(ord("A"), ord("Z") + 1):
+        letter = chr(code)
+        if letter not in used:
+            return letter
+    die("no free single-letter workline label remains in this wave/lane (A-Z exhausted)")
+    return ""  # unreachable
+
+
+def ensure_standing_lane(board: dict, lane_id: str) -> dict:
+    """Return the standing lane with this id, creating it if absent."""
+    if lane_id not in ("staging", "main"):
+        die(f"standing lane id must be 'staging' or 'main', got '{lane_id}'")
+    lane = find_wave_by_id(board, lane_id)
+    if lane is not None:
+        return lane
+    lane = {
+        "id": lane_id,
+        "kind": "lane",
+        "integrationBranch": lane_id,
+        "waveStatus": "Standing lane",
+        "rows": [],
+    }
+    board.setdefault("waves", []).append(lane)
+    return lane
+
+
+def touch_meta(board: dict) -> None:
+    board.setdefault("meta", {})["updatedAt"] = datetime.now().strftime("%Y-%m-%d")
+
+
+# --- Local scratch (stack + handover) --------------------------------------
+
+
+def branch_slug(branch: str) -> str:
+    return branch.replace("/", "_")
+
+
+def stack_path(branch: str) -> Path:
+    return STACKS_DIR / f"{branch_slug(branch)}.json"
+
+
+def load_stack(branch: str) -> dict:
+    path = stack_path(branch)
+    if not path.exists():
+        return {}
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        die(f"local stack file is corrupt ({path}): {exc}")
+    return {}
+
+
+def save_stack(stack: dict) -> None:
+    STACKS_DIR.mkdir(parents=True, exist_ok=True)
+    stack_path(stack["branch"]).write_text(
+        json.dumps(stack, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+
+# --- Subcommands ------------------------------------------------------------
+
+
+def cmd_read(args) -> int:
+    root = repo_root()
+    board = read_board(root)
+    print(json.dumps(board, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_status(args) -> int:
+    root = repo_root()
+    board = read_board(root)
+    branch = args.branch
+    _, row = find_row(board, branch=branch)
+
+    result = {
+        "registered": row is not None,
+        "workline": None,
+        "target": None,
+        "base": None,
+        "mergeTarget": None,
+        "rowStatus": None,
+        "baseMismatch": False,
+    }
+    if row is not None:
+        wave, _ = find_row(board, branch=branch)
+        result["workline"] = row.get("label")
+        result["target"] = wave.get("id") if wave else None
+        result["base"] = row.get("base")
+        result["mergeTarget"] = row.get("mergeTarget")
+        result["rowStatus"] = row.get("intoInteg")
+        base = row.get("base")
+        if base:
+            # Fetch the base so the ancestry check is against the real tip.
+            git(["fetch", "origin", base], cwd=root, check=False)
+            anc = is_ancestor(f"origin/{base}", branch, root=root)
+            # baseMismatch only when we can prove base is NOT an ancestor.
+            result["baseMismatch"] = anc is False
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_next_label(args) -> int:
+    root = repo_root()
+    board = read_board(root)
+    wave = find_wave_by_id(board, args.target)
+    if wave is None:
+        # A not-yet-created standing lane starts at A.
+        if args.target in ("staging", "main"):
+            print("A")
+            return 0
+        die(f"no wave or lane with id '{args.target}'")
+    print(next_label_for_wave(wave))
+    return 0
+
+
+def _prune_lane_rows(board: dict, root: Path) -> bool:
+    """Drop standing-lane rows whose branch is merged or whose worktree is gone.
+
+    Returns True if anything changed. Integration-wave rows are never touched.
+    """
+    changed = False
+    for wave in all_waves(board):
+        if not is_lane(wave):
+            continue
+        kept = []
+        for row in wave.get("rows", []) or []:
+            branch = row.get("featureBranch")
+            merge_target = row.get("mergeTarget") or wave.get("integrationBranch")
+            worktree = row.get("worktree")
+
+            drop = False
+            reason = ""
+
+            # Merged into its mergeTarget? (missing branch counts as "gone".)
+            if branch and merge_target:
+                git(["fetch", "origin", branch], cwd=root, check=False)
+                git(["fetch", "origin", merge_target], cwd=root, check=False)
+                if not ref_exists(f"origin/{branch}", root=root):
+                    drop, reason = True, "branch gone from origin"
+                else:
+                    anc = is_ancestor(
+                        f"origin/{branch}", f"origin/{merge_target}", root=root
+                    )
+                    if anc is True:
+                        drop, reason = True, f"merged into {merge_target}"
+
+            # Worktree path no longer on disk?
+            if not drop and worktree and not Path(worktree).exists():
+                drop, reason = True, "worktree gone"
+
+            if drop:
+                changed = True
+            else:
+                kept.append(row)
+        wave["rows"] = kept
+    return changed
+
+
+def cmd_prune(args) -> int:
+    root = repo_root()
+
+    def mutate(board: dict) -> dict:
+        if _prune_lane_rows(board, root):
+            touch_meta(board)
+        return board
+
+    apply_write(
+        root,
+        mutate,
+        "docs(wave-board): prune merged/dead worklines",
+        dry_run=args.dry_run,
+    )
+    return 0
+
+
+def cmd_register(args) -> int:
+    root = repo_root()
+    branch = args.branch
+
+    def mutate(board: dict) -> dict:
+        # Idempotent: if a row for this branch already exists anywhere, update it.
+        wave, row = find_row(board, branch=branch)
+        if row is not None:
+            if args.base:
+                row["base"] = args.base
+            if args.merge_target:
+                row["mergeTarget"] = args.merge_target
+            if args.worktree:
+                row["worktree"] = args.worktree
+            touch_meta(board)
+            mutate.result_label = row.get("label")  # type: ignore[attr-defined]
+            return board
+
+        # Not present — prune standing lanes first, then append a fresh row.
+        _prune_lane_rows(board, root)
+
+        target = args.target
+        wave = find_wave_by_id(board, target)
+        if wave is None:
+            if target in ("staging", "main"):
+                wave = ensure_standing_lane(board, target)
+            else:
+                die(
+                    f"no wave or lane with id '{target}'. Integration waves must "
+                    f"already exist; only 'staging'/'main' lanes are auto-created."
+                )
+
+        base = args.base or wave.get("integrationBranch")
+        merge_target = args.merge_target or wave.get("integrationBranch")
+        label = args.label or next_label_for_wave(wave)
+
+        row = {
+            "label": label,
+            "featureBranch": branch,
+            "base": base,
+            "mergeTarget": merge_target,
+            "intoInteg": "In progress",
+            "worktree": args.worktree,
+            "tests": [],
+            "stack": {"count": 0, "building": 0},
+            "notes": "",
+        }
+        wave.setdefault("rows", []).append(row)
+        touch_meta(board)
+        mutate.result_label = label  # type: ignore[attr-defined]
+        return board
+
+    mutate.result_label = None  # type: ignore[attr-defined]
+    apply_write(
+        root,
+        mutate,
+        f"docs(wave-board): register {branch}",
+        dry_run=args.dry_run,
+    )
+    label = getattr(mutate, "result_label", None)
+    if label is None:
+        # dry-run path recomputes label from the printed board.
+        board = read_board(root)
+        _, row = find_row(board, branch=branch)
+        label = row.get("label") if row else "?"
+    handle = f"{label}-{branch}"
+    print(json.dumps({"label": label, "handle": handle}, ensure_ascii=False))
+    return 0
+
+
+def _apply_row_updates(row: dict, args) -> None:
+    if args.status is not None:
+        row["intoInteg"] = args.status
+    if args.pr is not None:
+        row["pr"] = args.pr
+        prs = set(row.get("prs", []) or [])
+        prs.add(args.pr)
+        row["prs"] = sorted(prs)
+    if args.build is not None:
+        row["build"] = str(args.build)
+    if args.merge_target is not None:
+        row["mergeTarget"] = args.merge_target
+    if args.handover is not None:
+        row["handover"] = args.handover
+    if args.worktree is not None:
+        row["worktree"] = args.worktree
+    if args.stack_count is not None or args.stack_building is not None:
+        stack = row.get("stack") or {"count": 0, "building": 0}
+        if args.stack_count is not None:
+            stack["count"] = args.stack_count
+        if args.stack_building is not None:
+            stack["building"] = args.stack_building
+        row["stack"] = stack
+    if args.test is not None:
+        # Format: "ID:STATUS:notes" (notes optional, may contain colons).
+        parts = args.test.split(":", 2)
+        if len(parts) < 2:
+            die('--test must be "ID:STATUS[:notes]"')
+        tid, status = parts[0].strip(), parts[1].strip()
+        notes = parts[2] if len(parts) == 3 else None
+        tests = row.setdefault("tests", [])
+        existing = next((t for t in tests if t.get("id") == tid), None)
+        if existing is None:
+            existing = {"id": tid, "text": "", "status": status}
+            tests.append(existing)
+        existing["status"] = status
+        if notes is not None:
+            existing["notes"] = notes
+
+
+def cmd_update_row(args) -> int:
+    root = repo_root()
+    if not args.branch and not args.label:
+        die("update-row needs --branch or --label")
+
+    def mutate(board: dict) -> dict:
+        _, row = find_row(board, branch=args.branch, label=args.label)
+        if row is None:
+            key = args.branch or args.label
+            die(f"no row found for '{key}' — register it first")
+        _apply_row_updates(row, args)
+        touch_meta(board)
+        return board
+
+    key = args.branch or args.label
+    apply_write(
+        root,
+        mutate,
+        f"docs(wave-board): update {key}",
+        dry_run=args.dry_run,
+    )
+    if not args.dry_run:
+        board = read_board(root)
+        _, row = find_row(board, branch=args.branch, label=args.label)
+        print(json.dumps(row, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_handover_store(args) -> int:
+    root = repo_root()
+    src = Path(args.from_path)
+    if not src.is_file():
+        die(f"handover source not found: {src}")
+    HANDOVERS_DIR.mkdir(parents=True, exist_ok=True)
+    dest = HANDOVERS_DIR / f"{branch_slug(args.branch)}.md"
+    dest.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+
+    # Reflect on the board: mark this row Handover + record the pointer.
+    def mutate(board: dict) -> dict:
+        _, row = find_row(board, branch=args.branch)
+        if row is None:
+            die(f"no row for '{args.branch}' — register it first")
+        row["intoInteg"] = "Handover"
+        row["handover"] = str(dest)
+        touch_meta(board)
+        return board
+
+    apply_write(
+        root,
+        mutate,
+        f"docs(wave-board): update {args.branch}",
+        dry_run=args.dry_run,
+    )
+    print(str(dest))
+    return 0
+
+
+def cmd_handover_get(args) -> int:
+    root = repo_root()
+    board = read_board(root)
+    _, row = find_row(board, branch=args.branch)
+    if row is None:
+        die(f"no row for '{args.branch}'")
+    print(
+        json.dumps(
+            {
+                "handover": row.get("handover"),
+                "rowStatus": row.get("intoInteg"),
+                "worktree": row.get("worktree"),
+                "label": row.get("label"),
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+def _resolve_label(root: Path, branch: str) -> str:
+    """Resolve the workline label for a branch, failing loud if unregistered."""
+    board = read_board(root)
+    _, row = find_row(board, branch=branch)
+    if row is None:
+        die(
+            f"'{branch}' is not registered on the wave board — run WB-session-start "
+            f"(or waveboard.py register) first before stacking."
+        )
+    return row.get("label") or "?"
+
+
+def cmd_stack_add(args) -> int:
+    root = repo_root()
+    branch = args.branch
+    label = _resolve_label(root, branch)
+    stack = load_stack(branch)
+    if not stack:
+        stack = {"workline": label, "branch": branch, "items": []}
+    stack.setdefault("items", [])
+    n = len(stack["items"]) + 1
+    item = {
+        "id": f"{label}{n}",
+        "text": args.text,
+        "type": args.type,
+        "state": "stacked",
+        "link": None,
+        "ts": datetime.now(timezone.utc).isoformat(),
+    }
+    stack["items"].append(item)
+    save_stack(stack)
+    print(json.dumps(item, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_stack_list(args) -> int:
+    stack = load_stack(args.branch)
+    if not stack:
+        print(json.dumps({"workline": None, "branch": args.branch, "items": []}))
+        return 0
+    print(json.dumps(stack, indent=2, ensure_ascii=False))
+    return 0
+
+
+def cmd_stack_set(args) -> int:
+    stack = load_stack(args.branch)
+    if not stack:
+        die(f"no local stack for '{args.branch}'")
+    item = next((i for i in stack.get("items", []) if i.get("id") == args.id), None)
+    if item is None:
+        die(f"no stack item with id '{args.id}' on '{args.branch}'")
+    item["state"] = args.state
+    save_stack(stack)
+    print(json.dumps(item, indent=2, ensure_ascii=False))
+    return 0
+
+
+# --- argparse wiring --------------------------------------------------------
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="waveboard.py",
+        description="Mutate the integration wave board (the workline registry).",
+    )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="do everything except commit/push; print the resulting board JSON",
+    )
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sp = sub.add_parser("read", help="print the canonical board JSON (origin/main)")
+    sp.set_defaults(func=cmd_read)
+
+    sp = sub.add_parser("status", help="registration status of a branch/worktree")
+    sp.add_argument("--worktree", required=True)
+    sp.add_argument("--branch", required=True)
+    sp.set_defaults(func=cmd_status)
+
+    sp = sub.add_parser("next-label", help="next free workline letter for a wave/lane")
+    sp.add_argument("--target", required=True)
+    sp.set_defaults(func=cmd_next_label)
+
+    sp = sub.add_parser("register", help="idempotently register a branch as a workline")
+    sp.add_argument("--branch", required=True)
+    sp.add_argument("--base", default=None)
+    sp.add_argument("--merge-target", dest="merge_target", default=None)
+    sp.add_argument("--target", required=True, help="wave/lane id (or staging/main)")
+    sp.add_argument("--label", default=None)
+    sp.add_argument("--worktree", default=None)
+    sp.set_defaults(func=cmd_register)
+
+    sp = sub.add_parser("update-row", help="mutate present fields on a workline row")
+    sp.add_argument("--branch", default=None)
+    sp.add_argument("--label", default=None)
+    sp.add_argument("--status", default=None)
+    sp.add_argument("--pr", type=int, default=None)
+    sp.add_argument("--build", default=None)
+    sp.add_argument("--merge-target", dest="merge_target", default=None)
+    sp.add_argument("--handover", default=None)
+    sp.add_argument("--stack-count", dest="stack_count", type=int, default=None)
+    sp.add_argument("--stack-building", dest="stack_building", type=int, default=None)
+    sp.add_argument("--test", default=None, help='"ID:STATUS[:notes]"')
+    sp.add_argument("--worktree", default=None)
+    sp.set_defaults(func=cmd_update_row)
+
+    sp = sub.add_parser("prune", help="drop merged/dead standing-lane rows")
+    sp.set_defaults(func=cmd_prune)
+
+    sp = sub.add_parser("handover-store", help="store a handoff doc + mark row Handover")
+    sp.add_argument("--branch", required=True)
+    sp.add_argument("--from", dest="from_path", required=True)
+    sp.set_defaults(func=cmd_handover_store)
+
+    sp = sub.add_parser("handover-get", help="print stored handover path + row status")
+    sp.add_argument("--branch", required=True)
+    sp.set_defaults(func=cmd_handover_get)
+
+    sp = sub.add_parser("stack-add", help="add a local stack item (no git write)")
+    sp.add_argument("--branch", required=True)
+    sp.add_argument("--text", required=True)
+    sp.add_argument("--type", required=True)
+    sp.set_defaults(func=cmd_stack_add)
+
+    sp = sub.add_parser("stack-list", help="print the local stack (no git write)")
+    sp.add_argument("--branch", required=True)
+    sp.set_defaults(func=cmd_stack_list)
+
+    sp = sub.add_parser("stack-set", help="set a local stack item's state (no git write)")
+    sp.add_argument("--branch", required=True)
+    sp.add_argument("--id", required=True)
+    sp.add_argument("--state", required=True)
+    sp.set_defaults(func=cmd_stack_set)
+
+    return p
+
+
+def main(argv: list[str]) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except WaveboardError as exc:
+        print(f"waveboard: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

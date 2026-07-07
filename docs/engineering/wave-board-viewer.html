@@ -96,6 +96,14 @@
       font-size: 13px;
       padding: 8px 14px;
     }
+    tr.wave-header.lane td {
+      background: #14312a;
+      color: #d6f5e6;
+    }
+    tr.wave-meta.lane td {
+      background: #1d4438;
+      color: #cdeadd;
+    }
     tr.backlog td {
       background: #14171c;
       color: var(--muted);
@@ -889,6 +897,24 @@
           "onDeviceBuild": "On phone"
         }
       ]
+    },
+    {
+      "id": "staging",
+      "kind": "lane",
+      "integrationBranch": "staging",
+      "waveStatus": "Standing lane",
+      "rows": [],
+      "tip": "ba00a392",
+      "deviceBuild": null
+    },
+    {
+      "id": "main",
+      "kind": "lane",
+      "integrationBranch": "main",
+      "waveStatus": "Standing lane",
+      "rows": [],
+      "tip": "b9c449f5",
+      "deviceBuild": null
     }
   ],
   "history": []
@@ -1038,6 +1064,7 @@
 
     function renderWave(w) {
       const branch = w.integrationBranch || '';
+      const isLane = w.kind === 'lane';
       const db = normalizeDeviceBuild(w.deviceBuild);
       const metaParts = [
         w.tip ? `integ tip <code>${esc(w.tip)}</code>` : null,
@@ -1061,9 +1088,18 @@
         const fb = r.featureBranch ? `<code>${esc(r.featureBranch)}</code>` : '<em>(whole stack)</em>';
         const st = rollUpStatus(r.tests, testById);
         const mergedSha = r.mergedAtSha ? `<code>${esc(r.mergedAtSha)}</code>` : '';
-        const intoInteg = r.intoInteg
-          ? `${esc(r.intoInteg)}${mergedSha ? ' ' + mergedSha : ''}`
-          : '—';
+        // On a standing lane, the "into integ" column shows base → mergeTarget
+        // (the row's own routing), since a lane has no single integration tip.
+        let intoInteg;
+        if (isLane) {
+          const base = r.base ? `<code>${esc(r.base)}</code>` : '—';
+          const mt = r.mergeTarget ? `<code>${esc(r.mergeTarget)}</code>` : '—';
+          intoInteg = `${base} → ${mt}${mergedSha ? ' ' + mergedSha : ''}`;
+        } else {
+          intoInteg = r.intoInteg
+            ? `${esc(r.intoInteg)}${mergedSha ? ' ' + mergedSha : ''}`
+            : '—';
+        }
         return `<tr>
           <td>${esc(r.label)}</td>
           <td>${fb}</td>
@@ -1075,6 +1111,40 @@
           <td>${esc(r.notes)}</td>
         </tr>`;
       }).join('');
+
+      if (isLane) {
+        const laneLabel = `Lane: ${esc(branch)}`;
+        const laneRows = (w.rows && w.rows.length)
+          ? rows
+          : `<tr><td colspan="${COLS}"><em class="device-not-set">No active worklines on this lane.</em></td></tr>`;
+        return `<table class="wave-table">
+          <colgroup>
+            <col class="col-label">
+            <col class="col-feature">
+            <col class="col-pr">
+            <col class="col-integ">
+            <col class="col-device">
+            <col class="col-test">
+            <col class="col-status">
+            <col class="col-notes">
+          </colgroup>
+          <tbody>
+            <tr class="wave-header lane"><td colspan="${COLS}">${laneLabel}</td></tr>
+            <tr class="wave-meta lane"><td colspan="${COLS}">Standing lane — long-lived target branch <code>${esc(branch)}</code>; rows are live worklines, pruned when merged or their worktree is gone.</td></tr>
+            <tr>
+              <th>Workline</th>
+              <th>Feature branch</th>
+              <th>PR</th>
+              <th>Base → merge target</th>
+              <th>On your phone?</th>
+              <th>Test</th>
+              <th>Status</th>
+              <th>Notes</th>
+            </tr>
+            ${laneRows}
+          </tbody>
+        </table>`;
+      }
 
       return `<table class="wave-table">
         <colgroup>

@@ -2,12 +2,212 @@
 
 **Short name:** Wave board
 
+The wave board is the **live registry of every active line of work** in the
+repo. It began life tracking only integration waves; it now also tracks
+standing worklines against `staging` and `main`. A family of **WB-\*** session
+skills manages a work session's whole lifecycle against it.
+
+## Table of contents
+
+- [What the board is](#what-the-board-is)
+- [Where it lives](#where-it-lives)
+- [Waves and lanes](#waves-and-lanes)
+- [Rows: the workline record](#rows-the-workline-record)
+- [The workline letter and the session handle](#the-workline-letter-and-the-session-handle)
+- [The read/write protocol](#the-readwrite-protocol)
+- [The helper: scripts/waveboard.py](#the-helper-scriptswaveboardpy)
+- [The WB-\* skill family](#the-wb-skill-family)
+- [The registration guard](#the-registration-guard)
+- [Pruning: keeping the registry live](#pruning-keeping-the-registry-live)
+- [Local scratch: stack and handovers](#local-scratch-stack-and-handovers)
+- [Open the board](#open-the-board)
+- [Legacy fields (integration waves)](#legacy-fields-integration-waves)
+- [diagram: follow-up](#diagram-follow-up)
+
+## What the board is
+
+Every session that does real work registers itself on the board as one **row**
+(a "workline") under a **wave** or a **lane**. The row records where the work
+branches from, where it merges to, its status, its PRs, its device-build state,
+its per-test verdicts, and pointers to the session's local stack and any
+handover doc. Because the board is regenerated into a self-contained HTML
+viewer, anyone can open it and see, at a glance, every line of work in flight
+and how far along each is.
+
+The single human-readable source of truth for the schema and the protocol is
+this document. The single source of *data* is the JSON (below).
+
+## Where it lives
+
 | What | Where |
 | --- | --- |
-| **Source of truth (edit this)** | `docs/engineering/integration-wave-board.json` |
-| **View** | `docs/engineering/wave-board-viewer.html` |
+| **Canonical data (never hand-edit on a feature branch)** | `docs/engineering/integration-wave-board.json` on **origin/main** |
+| **Viewer (self-contained HTML snapshot)** | `docs/engineering/wave-board-viewer.html` |
+| **The only writer** | `scripts/waveboard.py` |
+| **The viewer generator** | `scripts/build-wave-board.py` |
+| **The lifecycle skills** | `.claude/skills/WB-session-*/` |
 
-## Open the board (one command)
+## Waves and lanes
+
+The board's `waves[]` array holds two kinds of entry. The viewer iterates them
+generically, so both render with the same table shape.
+
+**Integration wave** — the original meaning. One `integ/*` integration branch,
+with feature-branch rows that merge *into* it. A wave is promoted to `staging`
+as a unit and closed by the myclick-ci pipeline. Waves carry the phone-build
+plumbing (`deviceBuild`, `tip`, `stagingBase`, per-row `onDeviceBuild`).
+
+**Standing lane** — tagged `"kind": "lane"`. A lane is just a **long-lived
+target branch with rows**. There are exactly two:
+
+| Lane id | `integrationBranch` | Used by |
+| --- | --- | --- |
+| `staging` | `staging` | app / engineering code that goes straight to staging (not via an integration wave) |
+| `main` | `main` | **documents and bench work** — both merge to main and share this one lane |
+
+Lanes are created on demand by `waveboard.py register` the first time something
+targets them; you never hand-add them. A lane row shows **base → merge target**
+in place of the wave's "into integ" column, because a lane has no single
+integration tip.
+
+## Rows: the workline record
+
+Every row — in a wave or a lane — carries these fields. The load-bearing
+additions for the registry are **`base`** and **`mergeTarget`**.
+
+| Field | Meaning |
+| --- | --- |
+| `label` | The **workline letter** (A, B, C…), unique within its wave/lane |
+| `featureBranch` | The branch this workline lives on |
+| `base` | The branch this workline was cut **from**. Usually the parent wave/lane's target branch; independently overridable. Drives the [registration guard](#the-registration-guard). |
+| `mergeTarget` | The branch this workline merges **to**. Usually equal to `base`/the parent target; independently overridable. |
+| `intoInteg` | Row status — `In progress`, `Merged`, `Handover`, `Open`, … |
+| `worktree` | Absolute path to the session's git worktree |
+| `pr` / `prs` | Primary PR and the full PR set (see [legacy fields](#legacy-fields-integration-waves)) |
+| `build` | Build number a fix shipped in (when relevant) |
+| `handover` | Path to the stored handover doc, when the row is in `Handover` |
+| `stack` | `{count, building}` — a cheap summary of the local stack, refreshed at meaningful moments only (never per stack edit) |
+| `tests` | Per-test verdicts (`{id, text, status, notes}`) |
+| `notes` | Free-text |
+
+`base` and `mergeTarget` are set at register time (defaulting to the parent
+wave/lane's `integrationBranch`) and can be changed later with
+`update-row --merge-target`. Existing integration-wave rows predate these
+fields and are not backfilled; new rows always carry them.
+
+## The workline letter and the session handle
+
+The **workline number** is the row's letter label. The **session handle** shown
+to the user is `<label>-<featureBranch>` — e.g. `K-feat/recognition-cold-start`.
+That handle is what a session pastes as its name so the transcript and the board
+line up. (We cannot rename a CCD session programmatically; the skills surface
+the handle for the user to paste manually.)
+
+## The read/write protocol
+
+The board is edited by many concurrent sessions, so the protocol is strict:
+
+- **Reads** use `git show origin/main:docs/engineering/integration-wave-board.json`
+  after a `git fetch origin main`. The board is read from **origin/main**, never
+  from the working-tree copy on a feature branch (that copy drifts and is not
+  the registry).
+- **Writes** are serialized with retry. Each write: fetch main; create a
+  throwaway **detached worktree** at `origin/main`; apply the mutation there;
+  regenerate the viewer with `build-wave-board.py`; commit; push to main. On a
+  non-fast-forward rejection, reset to the new tip, **re-apply the mutation from
+  scratch**, and retry (up to five attempts). The temp worktree is always
+  removed in a `finally`.
+- **Never edit the working-tree copy** of the board on a feature branch and
+  never commit it there. All board changes go through `waveboard.py`, which
+  targets main.
+
+This is the same "docs live on main" discipline the rest of the repo follows —
+the board is a document, and it is canonical on main.
+
+## The helper: scripts/waveboard.py
+
+`waveboard.py` is the **only** thing that mutates the board. It is Python-3
+stdlib-only, deterministic, and safe under concurrency. The skills call it; it
+does the mechanics. A global `--dry-run` flag does everything except
+commit/push and prints the resulting board — use it for testing so the live
+board is never polluted.
+
+| Subcommand | Job |
+| --- | --- |
+| `read` | Print the canonical board JSON (from origin/main). |
+| `status --worktree P --branch B` | Print `{registered, workline, target, base, mergeTarget, rowStatus, baseMismatch}`. `baseMismatch` is true only when the row's `base` is provably **not** an ancestor of the branch — the guard's trip wire. |
+| `next-label --target ID` | Next free uppercase letter for that wave/lane. |
+| `register --branch --base --merge-target --target ID [--label L] --worktree P` | **Idempotent.** Updates the existing row if the branch is already registered (never duplicates); otherwise prunes, creates the standing lane if `--target` is `staging`/`main` and missing, assigns the next label, and appends the row. Prints the label and the `<label>-<branch>` handle. |
+| `update-row (--branch\|--label) [--status] [--pr] [--build] [--merge-target] [--handover] [--stack-count] [--stack-building] [--test "ID:STATUS:notes"] [--worktree]` | Mutate present fields on the matching row. |
+| `prune` | Drop **standing-lane** rows whose branch is merged into its `mergeTarget` (or gone from origin) or whose `worktree` path no longer exists. Integration-wave rows are untouched. |
+| `handover-store --branch --from P` | Copy the handoff doc into local scratch, mark the row `Handover`, record the pointer. |
+| `handover-get --branch` | Print the stored handover path + row status. |
+| `stack-add / stack-list / stack-set` | Manage the **local** per-session stack. These do **not** commit to main — they only touch local scratch. The board's `stack` count is refreshed separately via `update-row --stack-count/--stack-building` at meaningful moments. |
+
+Every load-bearing step fails loud with an actionable message; nothing degrades
+silently.
+
+## The WB-\* skill family
+
+Six skills manage a session's lifecycle against the board. They orchestrate;
+`waveboard.py` does the mechanics. Each skill's **Step 0 is the registration
+guard** (below).
+
+| Skill | Job |
+| --- | --- |
+| **WB-session-start** | Pick the worktree, pick the work type (App code → staging/feat; Integration wave → chosen `integ/*`/feat; Document → main/docs; Bench → main/chore), take a one-line description, slugify it to `<prefix>/<slug>`, cut the branch fail-loud off the confirmed base, and register the workline. Ends with a summary table and the `<label>-<branch>` handle to paste as the session name. |
+| **WB-session-update** | Gather what changed (status / PR / build / test) and call `update-row`. Show the updated row. |
+| **WB-session-close** | Confirm, prune this branch's lane row (or mark it merged), and offer to remove the worktree and archive the session. |
+| **WB-session-handover** | Invoke the existing `handoff` skill to produce the doc, store it with `handover-store`, and tell the user how to continue in a fresh session. |
+| **WB-session-continue** | Find `Handover` rows, enter the right worktree, read the stored handover into context, continue, and flip the row back to `In progress`. |
+| **WB-session-stack** | Manage the local per-session stack conversationally — after any change, reflect the full stack back as a table. **Stacking never executes/builds until an explicit "go";** feedback is not a go. |
+
+## The registration guard
+
+Every WB-\* skill runs the same Step 0 before doing anything:
+
+```
+python3 scripts/waveboard.py status --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"
+```
+
+- **`baseMismatch` true** → STOP. The branch was forked off the wrong base;
+  warn the user and do not proceed.
+- **`registered` false** → run the WB-session-start registration flow first,
+  then continue the requested action.
+- **`registered` true** → proceed.
+
+This keeps every session honestly represented on the board and catches
+branches cut from the wrong place before work compounds on them.
+
+## Pruning: keeping the registry live
+
+The registry is **live**: it should reflect only work that is actually in
+flight. `waveboard.py prune` (also run automatically before a fresh `register`)
+removes a **standing-lane** row when either:
+
+- its `featureBranch` is merged into its `mergeTarget` (an ancestor check; a
+  branch missing from origin counts as "gone"), or
+- its `worktree` path no longer exists on disk.
+
+Integration-wave rows are **not** pruned here — those are retired by the
+wave-close flow in the myclick-ci pipeline (which now calls WB-session-close /
+`waveboard.py prune` rather than hand-editing the board).
+
+## Local scratch: stack and handovers
+
+Two per-session artifacts live under
+`~/.claude/projects/-Users-chm-dev-myClick/` and never touch git:
+
+- **Stacks** — `stacks/<branch-slug>.json`, schema
+  `{workline, branch, items:[{id, text, type, state, link, ts}]}`. Item ids are
+  `<label><n>`. Managed by the `stack-*` subcommands. The board only ever sees a
+  summary count.
+- **Handovers** — `handovers/<branch-slug>.md`, a copy of the handoff doc
+  produced by the `handoff` skill, pointed to by the row's `handover` field.
+
+`branch-slug` is the branch name with `/` replaced by `_`.
+
+## Open the board
 
 From repo root:
 
@@ -15,146 +215,35 @@ From repo root:
 ./scripts/open-wave-board.sh
 ```
 
-That **builds an embedded snapshot**, ensures the local server on port **8792**, and prints two URLs:
-
-| URL | When to use |
-| --- | --- |
-| **`VIEW (reliable, no server)`** — `file://…/wave-board-viewer.html` | **Default.** Always works in Cursor Simple Browser. Shows embedded snapshot; no server needed. |
-| **`LIVE JSON`** — http://127.0.0.1:8792/wave-board-viewer.html | Auto-refresh every 5s while agents edit JSON. Requires server. |
-
-Open the **file URL** for day-to-day viewing. Use the **http URL** only when you want live updates without re-running the open script.
-
-### Server management (launchd)
-
-The server runs as a macOS **LaunchAgent** so it survives Cursor terminal sessions (ephemeral `nohup` processes were getting **SIGKILL / exit 137** when shells exited).
-
-```bash
-./scripts/wave-board-server.sh install   # once per machine / after moving the repo
-./scripts/wave-board-server.sh status    # is it running?
-./scripts/wave-board-server.sh start     # start or restart
-./scripts/wave-board-server.sh stop      # stop
-```
-
-`open-wave-board.sh` calls `start` automatically. **Install once** after clone or if the server keeps dying.
-
-## Server reliability
-
-**Root cause (2026-07):** The old pattern started `python3 -m http.server` as a background job in Cursor agent shells. When those shells exited, macOS sent **SIGKILL (exit 137)** to the child — the server died between sessions. Stale `.wave-board-server.pid` files pointed at dead PIDs; port 8792 looked free but nothing was listening → white screen when the viewer tried live fetch first.
-
-| Symptom | Cause | Fix |
-| --- | --- | --- |
-| Exit 137 in logs | Shell session ended; child killed | **launchd** LaunchAgent (`wave-board-server.sh install`) |
-| Server not running on open | Ephemeral nohup died overnight | Same — launchd `KeepAlive` restarts it |
-| White / blank board | Live fetch failed before embed rendered | Viewer **boots embedded snapshot first**; file URL always works |
-| Stale data with server down | JSON edited but embed not rebuilt | Agents run `build-wave-board.py` after every JSON edit |
-| Port 8792 conflict | Another process bound the port | `wave-board-server.sh status`; stop the other process or change `PORT` in both scripts |
-
-**Viewing does not require the server.** The embedded snapshot in `wave-board-viewer.html` is rebuilt on every `open-wave-board.sh` / `build-wave-board.py` run. Header shows **embedded snapshot (no server required)** or **live JSON (server)**.
-
-## Reliability — quick reference
-
-| Problem (old pattern) | Fix |
-| --- | --- |
-| Server not running → blank board | Embedded snapshot + boot-before-fetch; **file:// URL** |
-| Forgot to start server | `open-wave-board.sh` starts launchd server; file URL works anyway |
-| JSON edited but viewer stale | **`python3 scripts/build-wave-board.py`** after every JSON edit |
-| Port already in use | `wave-board-server.sh status` shows holder; install uses fixed port 8792 |
-
-Manual rebuild after editing JSON:
+That builds an embedded snapshot, ensures the local server on port **8792**, and
+prints a `file://` URL (always works, no server) and a live `http://` URL
+(auto-refresh while agents edit). See the server-management notes at the bottom
+of this doc's history for launchd details. Manual rebuild after any change:
 
 ```bash
 python3 scripts/build-wave-board.py
 ```
 
-## Ask the agent
+## Legacy fields (integration waves)
 
-| You say | Agent does |
-| --- | --- |
-| **Show the wave board** | Summarize JSON; run `open-wave-board.sh` and give you the URL. |
-| **Update the wave board** | Edit JSON → **run build-wave-board.py** → commit both files. |
-| **Wave board: integ/… — #573 B2 fail** | Update row in JSON + rebuild embed. |
-| **Refresh wave board from GitHub** | Sync PR state into JSON + rebuild. |
-| **Open the wave board** | Run `./scripts/open-wave-board.sh`. |
+The integration-wave machinery is unchanged. In brief:
 
-**Status values:** `Pending` · `Pass` · `Fail` · `Blocked` · `Deferred` (per test in `tests[]`; row **Status** column is roll-up)
+- **Status values** (per test in `tests[]`): `Pending` · `Pass` · `Fail` ·
+  `Blocked` · `Deferred`. The row Status column is a roll-up.
+- **`pr` / `prs`** — `pr` is the primary Tier-1 PR; `prs` is the full array of
+  related PR numbers (main + fixes). Fix branches (`fix/*`) are not
+  auto-discovered — set `prs` explicitly.
+- **`linkedTestId`** — when two test ids describe the same device feedback, the
+  duplicate inherits the canonical test's status on rebuild.
+- **Phone-build tracking** — `deviceBuild.{number,integTip,installedAt}` on the
+  wave and the computed per-row `onDeviceBuild` answer "is this merge on my
+  phone, or do I need a new install?" `onDeviceBuild` is computed by
+  `build-wave-board.py` — do not edit it by hand.
 
-Each **feature branch = one row**. Tests live in `tests[]` as a bullet list in the viewer. Feedback: *Wave board: B2 fail* updates `tests` where `id` is `B2`.
+Related: [Git and PR workflow (two tiers)](git-pr-integration-workflow.md).
 
-### PR fields (`pr` and `prs`)
+## diagram: follow-up
 
-A feature row often has one main Tier-1 PR plus follow-up fix PRs on `fix/*` branches.
-
-| Field | Meaning |
-| --- | --- |
-| `pr` | Primary Tier-1 PR (backward compatible). Usually the first `feat/*` PR into integ. |
-| `prs` | Optional array of **all** related PR numbers for this row (main + fixes). Viewer shows every link. |
-
-If `prs` is omitted, the viewer and build script treat `pr` as the only PR. When you add fix PRs, set `prs` explicitly — fix branches are not auto-discovered because their head is `fix/*`, not the feature branch.
-
-On `build-wave-board.py` (when `gh` is available):
-
-- Merges `prs[]` with PRs returned by `gh pr list --head <featureBranch> --base <integrationBranch>`
-- Fills `mergedAtSha` from the **latest merged** PR in `prs` (highest number with a merge commit)
-
-Example (row E — stream spine + fixes):
-
-```json
-"pr": 577,
-"prs": [577, 582, 583, 584, 585]
-```
-
-### Linked tests (`linkedTestId`)
-
-When two test ids describe the **same device feedback** (e.g. B2 and A3), set `linkedTestId` on the duplicate so only one fix track runs:
-
-| Field | Meaning |
-| --- | --- |
-| `linkedTestId` | Optional. Id of the canonical test in the same wave (e.g. `"A3"`). |
-| `notes` on linked test | Brief pointer only — full notes live on the canonical test. |
-
-On `build-wave-board.py`, linked tests **inherit status** from the canonical test (when A3 passes, B2 auto-passes on rebuild). The viewer shows **→ see A3** and uses the linked test's status for display and row roll-up. Agents: on Fail, check `linkedTestId` before investigating on a second feature branch.
-
-## Phone build vs merged features
-
-The board answers: *"I'm on build N — are merged features already on my phone, or do I need a new install?"*
-
-| Field | Where | Meaning |
-| --- | --- | --- |
-| `deviceBuild.number` | wave | The build number on your phone (Settings corner readout / `CFBundleVersion`) |
-| `deviceBuild.integTip` | wave | Short SHA of the `integ/*` branch **when you installed** that build |
-| `deviceBuild.installedAt` | wave | Optional date (YYYY-MM-DD) |
-| `mergedAtSha` | row | Short SHA of integ tip **after** that Tier-1 PR merged |
-| `onDeviceBuild` | row | **Computed** by `build-wave-board.py` — do not edit by hand |
-
-**Per-row `onDeviceBuild` values:**
-
-| Value | Meaning |
-| --- | --- |
-| `On phone` | This merge is included in your recorded phone build |
-| `Needs rebuild` | Merged into integ **after** your phone build — request a new install |
-| `Not merged` | Still open / not in integ yet |
-| *(empty)* | Phone build not recorded yet — banner prompts you |
-
-**When you install from an integ branch**, tell the agent (or edit JSON):
-
-> Wave board: phone build **1104** from integ @ **132083fb**
-
-The agent sets:
-
-```json
-"deviceBuild": {
-  "number": "1104",
-  "integTip": "132083fb",
-  "installedAt": "2026-07-02"
-}
-```
-
-Then runs `python3 scripts/build-wave-board.py` — status columns update automatically.
-
-**When a feature merges to integ after your last install**, `onDeviceBuild` flips to **Needs rebuild** on the next build (no manual row edit unless `mergedAtSha` is missing).
-
-**Build number source:** iOS stamps `CFBundleVersion` from the git commit count via `ios/scripts/generate-build-info.sh` (also shown in-app). You read the number from the phone; the board does not auto-sync it.
-
-**Into integ = Merged** alone does not mean "on your phone" — check the **On your phone?** column or the yellow banner count.
-
-Related: [Git and PR workflow (two tiers)](git-pr-integration-workflow.md) · [§11 Tracking which feature you are testing](git-pr-integration-workflow.md#11-tracking-which-feature-you-are-testing)
+A polished house-standard diagram of the registry (waves + lanes + the WB-\*
+lifecycle) is a separate follow-up, not built here. When it lands it belongs in
+the Library under "How it works".

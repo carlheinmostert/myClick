@@ -709,6 +709,24 @@
           "onDeviceBuild": "On phone"
         }
       ]
+    },
+    {
+      "id": "staging",
+      "kind": "lane",
+      "integrationBranch": "staging",
+      "waveStatus": "Standing lane",
+      "rows": [],
+      "tip": "ba00a392",
+      "deviceBuild": null
+    },
+    {
+      "id": "main",
+      "kind": "lane",
+      "integrationBranch": "main",
+      "waveStatus": "Standing lane",
+      "rows": [],
+      "tip": "b9c449f5",
+      "deviceBuild": null
     }
   ],
   "history": []
