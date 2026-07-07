@@ -12,7 +12,7 @@
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1498",
+        "number": "1505",
         "integTip": "8464478e",
         "installedAt": "2026-07-07"
       },
@@ -651,7 +651,7 @@
           "featureBranch": "feat/general2",
           "pr": null,
           "intoInteg": "Merged",
-          "notes": "Obscure styles v2 + destination lenses. Workshop 2026-07-07; design doc docs/superpowers/specs/2026-07-07-obscure-styles-and-destination-lenses-design.md. Styles: mosaic/watercolor/dots/sticker (Gaussian retired); options: DoF + removal (row J); Light Table destination lenses w/ press-to-peek. Merged (Phase 1) 8464478e; build 1498 @ 8464478e (installed to iPhone 17 Pro (iPhone CHM) 2026-07-07).",
+          "notes": "Obscure styles v2 + destination lenses. Workshop 2026-07-07; design doc docs/superpowers/specs/2026-07-07-obscure-styles-and-destination-lenses-design.md. Styles: mosaic/watercolor/dots/sticker (Gaussian retired); options: DoF + removal (row J); Light Table destination lenses w/ press-to-peek. Merged (Phase 1) 8464478e; build 1498 @ 8464478e (installed to iPhone 17 Pro (iPhone CHM) 2026-07-07). Multi-level select toolbar (radial wheel superseded): T1-T7 device PASS on build 1505 (iPhone 17 Pro) — anchors below the floating pill, drill/apply/sticker/double-tap/transient-label all working. Cosmetic follow-up in progress: fold cascade rows into the pill's single container (currently reads as a separate panel).",
           "tests": [
             {
               "id": "K1",
@@ -725,7 +725,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d43be950",
+      "tip": "ba909e91",
       "deviceBuild": null
     }
   ],
