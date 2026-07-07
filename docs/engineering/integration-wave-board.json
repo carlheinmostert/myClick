@@ -651,7 +651,11 @@
           "featureBranch": "feat/general2",
           "pr": null,
           "intoInteg": "Merged",
-          "notes": "Obscure styles v2 + destination lenses. Workshop 2026-07-07; design doc docs/superpowers/specs/2026-07-07-obscure-styles-and-destination-lenses-design.md. Styles: mosaic/watercolor/dots/sticker (Gaussian retired); options: DoF + removal (row J); Light Table destination lenses w/ press-to-peek. Merged (Phase 1) 8464478e; build 1498 @ 8464478e (installed to iPhone 17 Pro (iPhone CHM) 2026-07-07). Multi-level select toolbar (radial wheel superseded): T1-T7 device PASS on build 1505 (iPhone 17 Pro) — anchors below the floating pill, drill/apply/sticker/double-tap/transient-label all working. Cosmetic follow-up in progress: fold cascade rows into the pill's single container (currently reads as a separate panel). Cosmetic follow-up DONE — cascade rows folded into the pill's single container (no seam, no protruding corner); device PASS on build 1506. Multi-level select toolbar COMPLETE and blessed (styles picker = its first consumer; component is generic/reusable).",
+          "notes": "Obscure styles v2 + destination lenses. Workshop 2026-07-07; design doc docs/superpowers/specs/2026-07-07-obscure-styles-and-destination-lenses-design.md. Styles: mosaic/watercolor/dots/sticker (Gaussian retired); options: DoF + removal (row J); Light Table destination lenses w/ press-to-peek. Merged (Phase 1) 8464478e; build 1498 @ 8464478e (installed to iPhone 17 Pro (iPhone CHM) 2026-07-07). Multi-level select toolbar (radial wheel superseded): T1-T7 device PASS on build 1505 (iPhone 17 Pro) — anchors below the floating pill, drill/apply/sticker/double-tap/transient-label all working. Cosmetic follow-up in progress: fold cascade rows into the pill's single container (currently reads as a separate panel). Cosmetic follow-up DONE — cascade rows folded into the pill's single container (no seam, no protruding corner); device PASS on build 1506. Multi-level select toolbar COMPLETE and blessed (styles picker = its first consumer; component is generic/reusable). Phase 2 destination lenses built (build 1511). L4 device FAIL: consent re-blur fail-open — a recognised person with an unresolved server person-id was left visible in a non-member Click's copy (affected BOTH the lens preview AND the sealed published bytes; they share DestinationRender.reblurRects). FIXED fail-closed in build 1512 (commit a035b521): only positively-confirmed members stay clear; unresolved/absent/cold-cache => obscure; regression test added; 2150 tests green. Awaiting device re-verify of L4/L5 on 1512.",
+          "deviceBuild": {
+            "number": "1512",
+            "installedAt": "2026-07-07"
+          },
           "tests": [
             {
               "id": "K1",
@@ -741,7 +745,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "80e3c6f2",
+      "tip": "1f9e9de1",
       "deviceBuild": null
     }
   ],
