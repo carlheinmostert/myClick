@@ -694,7 +694,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// it can run from `start()` on whatever thread `.onAppear` delivers.
     private static func buildPipelines(threshold: Double, minFaceRatio: Double) -> (FrameProcessor, CapturePipeline) {
         let pipeline = DefaultRecognitionPipeline(threshold: threshold)
-        let processor = FrameProcessor(pipeline: pipeline, obscurer: EllipseObscurer())
+        let processor = FrameProcessor(pipeline: pipeline, obscurer: EllipseObscurer(),
+                                       liveStyle: AppSettings.storedObscureStyle())
         // STILL (capture) path only. The recall lever lands here and NOT on the live viewfinder's
         // `FrameProcessor` (which stays the fast single-pass path): the tiled first pass uses the
         // (dev-tunable) small-face floor `minFaceRatio` (#130 / #51).
@@ -1442,8 +1443,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // original is never surfaced or written. We drop into the same terminal cleanup as the decode-nil
             // branch: mark failed, decrement the in-flight count, release the permit. No exception-driven
             // control flow — we ASK whether the obscure succeeded.
+            // The style this capture DEVELOPS in — read once so the render and the persisted
+            // styleToken can never disagree (a Settings flip mid-burst affects the NEXT capture).
+            let captureStyle = AppSettings.storedObscureStyle()
             guard let frame = item.original,
-                  let render = self.captureObscurer.obscure(frame, blurring: item.blurRects) else {
+                  let render = self.captureObscurer.obscure(frame, blurring: item.blurRects,
+                                                            style: captureStyle, quality: .develop) else {
                 os_log("capture pipeline failed: obscure produced no render; capture marked failed",
                        log: .default, type: .error)
                 await self.failAndRelease(id: captureID)
@@ -1453,7 +1458,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // DOWNSCALING the render we just computed — it is already the OBSCURED image, never the raw
             // original. nil leaves the previous thumbnail in place rather than clearing to a glyph.
             let thumb = self.makeThumbnail(from: item, render: render)
-            await self.resolveAndPersist(id: captureID, item: item, ms: ms, render: render, thumb: thumb)
+            await self.resolveAndPersist(id: captureID, item: item, ms: ms, render: render, thumb: thumb,
+                                         styleToken: captureStyle.token)
         } catch {
             // One generic, calm signal in the tray (the failed card carries the user-facing copy);
             // the engineering signal — WHICH stage — lives in the log, readable from a sysdiagnose
@@ -1505,7 +1511,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// the rest of the burst waits holding only ~5 MB compressed blobs. `releaseOriginal` runs INSIDE
     /// `persistToPocket` only after the write SUCCEEDS; if the pocket is unavailable or the write fails it does
     /// NOT release, so the fallback can still render/save the original.
-    private func resolveAndPersist(id captureID: UUID, item: ReviewItem, ms: Int, render: CGImage, thumb: CGImage?) async {
+    private func resolveAndPersist(id captureID: UUID, item: ReviewItem, ms: Int, render: CGImage,
+                                   thumb: CGImage?, styleToken: String) async {
         await MainActor.run {
             // NOTE: `processingCount -= 1` deliberately does NOT happen here (#256). On the success
             // path the badge is the SUM `lightTable.onTableCount + processingCount`, and the Light
@@ -1523,7 +1530,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
                                tray: self.reviewQueue.count)
             #endif
         }
-        await self.persistToPocket(item, render: render, releasingTrayOriginalFor: captureID)
+        await self.persistToPocket(item, render: render, releasingTrayOriginalFor: captureID,
+                                   styleToken: styleToken)
         // MONOTONE-BADGE HAND-OFF (#256): decrement the in-flight count ONLY NOW — after `persistToPocket`
         // has run, so on the common success path `appendPersisted` has ALREADY bumped the Light Table
         // count. The badge sum is `onTableCount + processingCount`, so doing on-table +1 (in persist)
@@ -1607,7 +1615,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// still render/save it. A write FAILURE (persist returns nil) likewise does not release.
     @MainActor
     private func persistToPocket(_ item: ReviewItem, render: CGImage,
-                                 releasingTrayOriginalFor captureID: UUID) async {
+                                 releasingTrayOriginalFor captureID: UUID,
+                                 styleToken: String) async {
         guard let session = lightTable, let store = pocketStore else { return }
         guard item.status == .ready, let original = item.original else { return }
         let faces = item.faces.map(FaceBridge.record)
@@ -1642,7 +1651,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
             defer { sharedObscurerContext.clearCaches() }
             do {
                 return try store.putUndecided(original: original, render: render, faces: faces,
-                                              mode: ProvenanceStamp.Mode.capture.rawValue, clickRefs: clickIDs)
+                                              mode: ProvenanceStamp.Mode.capture.rawValue,
+                                              clickRefs: clickIDs, styleToken: styleToken)
             } catch {
                 os_log("failed to persist capture to the Light Table pocket: %{public}@",
                        log: .default, type: .error, String(describing: error))
@@ -1651,7 +1661,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         }.value
         guard let writtenID else { return }   // write failed (logged loud above); do NOT release — keep the original
         // Resumed on the main actor (this func is @MainActor; the await hopped to the detached task and back).
-        session.appendPersisted(id: writtenID, render: render, faces: faces)
+        session.appendPersisted(id: writtenID, render: render, faces: faces, styleToken: styleToken)
         // The pocket now durably holds the obscured render AND the encrypted original for this capture, so the
         // tray's in-RAM decoded original is redundant — drop it. Keeps the item `.ready` + its faces + the
         // ring/badge counts (releaseOriginal touches neither count nor readyCount); the Light Table re-fetches

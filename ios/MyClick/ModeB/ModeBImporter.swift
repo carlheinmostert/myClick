@@ -137,6 +137,9 @@ final class ModeBImporter {
             // The checkpoint is best-effort: a write failure must never abort an import (it only loses the
             // resume hint), so all checkpoint I/O is `try?`. Cleared on every exit path below.
             try? checkpoint?.begin(token: batchToken, total: total)
+            // The style this BATCH develops in — read once at batch start so an 800-photo school import
+            // renders uniformly even if Settings changes mid-import.
+            let style = AppSettings.storedObscureStyle()
             for offset in 0..<total {                // incremental: one original at a time (spec §6, §12)
                 let started = Date()
                 // The active photo's ring restarts at 0 as this image's lifecycle begins (K19). `done == offset`
@@ -169,14 +172,16 @@ final class ModeBImporter {
                 // Heavy CPU (recognise + obscure + bridge faces) OFF the main thread. Returns a small value
                 // bundle (render + face records) or nil to fail closed — see `computeSeal`.
                 let sealable = await Task.detached(priority: .userInitiated) {
-                    Self.computeSeal(image, roster: roster, recognizer: recognizer, obscurer: obscurer)
+                    Self.computeSeal(image, roster: roster, recognizer: recognizer,
+                                     obscurer: obscurer, style: style)
                 }.value
                 // Recognise + obscure done — advance the active ring to its second stage (K19).
                 onTick(ProgressTick(done: offset, total: total, failed: failed,
                                     etaSeconds: eta.secondsRemaining(remaining: total - offset),
                                     activeFraction: Self.sealFraction))
                 // Store write OFF-main, then the SwiftUI append back on the main actor — see `persist`.
-                if let sealable, await persist(sealable, original: image, clickIDs: clickIDs) {
+                if let sealable, await persist(sealable, original: image, clickIDs: clickIDs,
+                                               styleToken: style.token) {
                     sealed += 1
                     // Track the last successfully sealed obscured render — the "last introduced onto the table"
                     // for the viewfinder's Light Table icon thumbnail (#329). Obscured render only, never raw.
@@ -238,13 +243,15 @@ final class ModeBImporter {
     /// unobscured original (doing so would leak the exact faces that needed hiding; the shutter path refuses it
     /// too, ViewfinderModel:918). `nonisolated static` so it has no implicit `self` to hop back to the main actor.
     private nonisolated static func computeSeal(_ image: CGImage, roster: [EnrolledPerson],
-                                                recognizer: StillRecognizing, obscurer: ImageObscuring) -> Sealable? {
+                                                recognizer: StillRecognizing, obscurer: ImageObscuring,
+                                                style: ObscureStyle) -> Sealable? {
         let item = recognizer.process(image, roster: roster)
             ?? ReviewItem(id: UUID(), original: image,
                           faces: [ReviewFace(rect: CGRect(origin: .zero,
                                                           size: CGSize(width: image.width, height: image.height)),
                                              isMatch: false, isHidden: true)])
-        guard let render = obscurer.obscure(image, blurring: item.blurRects) else {
+        guard let render = obscurer.obscure(image, blurring: item.blurRects,
+                                            style: style, quality: .develop) else {
             log.error("Mode B: obscure produced no render (faces present) — skipping to fail closed; the unobscured original is never written")
             return nil
         }
@@ -257,7 +264,8 @@ final class ModeBImporter {
     /// for the one SwiftUI mutation (`appendPersisted`). Returns true when sealed, false when the write threw
     /// (the photo is dropped — still fail-closed, nothing unobscured is written). The `clearCaches()` defer drops
     /// the shared CoreImage GPU caches after each write so they don't ratchet up across a large school batch.
-    private func persist(_ sealable: Sealable, original: CGImage, clickIDs: [UUID]) async -> Bool {
+    private func persist(_ sealable: Sealable, original: CGImage, clickIDs: [UUID],
+                         styleToken: String) async -> Bool {
         let store = self.store   // Sendable (all-immutable members); captured by value into the detached write
         let writtenID: UUID? = await Task.detached(priority: .userInitiated) {
             defer { sharedObscurerContext.clearCaches() }
@@ -265,14 +273,15 @@ final class ModeBImporter {
                 return try store.putUndecided(original: original, render: sealable.render,
                                               faces: sealable.faces,
                                               mode: ProvenanceStamp.Mode.import.rawValue,
-                                              clickRefs: clickIDs)
+                                              clickRefs: clickIDs, styleToken: styleToken)
             } catch {
                 Self.log.error("Mode B: failed to write imported photo to the pocket — dropping it (still fail-closed; no unobscured original written)")
                 return nil
             }
         }.value
         guard let id = writtenID else { return false }
-        session.appendPersisted(id: id, render: sealable.render, faces: sealable.faces)   // back on the main actor
+        session.appendPersisted(id: id, render: sealable.render, faces: sealable.faces,
+                                styleToken: styleToken)   // back on the main actor
         return true
     }
 }

@@ -190,11 +190,12 @@ final class LightTableSession: ObservableObject {
     /// write that preceded this call, so opening + scrolling the table hydrates it on demand from disk.
     func appendPersisted(id: UUID, render: CGImage, state: PocketState = .undecided,
                          createdAt: Date = Date(), faces: [FaceRecord] = [],
-                         displayOrder: Double? = nil) {
+                         displayOrder: Double? = nil, styleToken: String? = nil) {
         let order = displayOrder
             ?? PocketOrder.appendOrder(after: frames.map(\.displayOrder), now: createdAt.timeIntervalSince1970)
         let item = PocketItem(id: id, thumbnail: EncryptedPocketStore.thumbnail(of: render), state: state,
-                              createdAt: createdAt, faces: faces, displayOrder: order)
+                              createdAt: createdAt, faces: faces, displayOrder: order,
+                              styleToken: styleToken)
         frames.append(LightTableFrame(item))
         frames.sort { $0.displayOrder < $1.displayOrder }
         // `clampIndex()` re-reconciles the window. A fresh append can shift which frames fall inside it if the
