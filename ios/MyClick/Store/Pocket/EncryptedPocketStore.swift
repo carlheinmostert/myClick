@@ -80,7 +80,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// exists and references existing blobs.
     @discardableResult
     func putUndecided(original: CGImage, render: CGImage, faces: [FaceRecord],
-                      mode: String? = nil, clickRefs: [UUID]? = nil) throws -> UUID {
+                      mode: String? = nil, clickRefs: [UUID]? = nil,
+                      styleToken: String? = nil) throws -> UUID {
         let id = UUID()
         let contentKey = SymmetricKey(size: .bits256)
         let originalName = "\(id).orig.enc"
@@ -105,7 +106,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
             id: id, state: .undecided, createdAt: now, decidedAt: nil, savedToPhotos: false,
             wrappedContentKey: try BlobCrypto.wrap(contentKey, under: storeKey),
             originalBlob: originalName, renderBlob: renderName, thumbnailBlob: thumbName,
-            faces: faces, displayOrder: order, mode: mode, clickRefs: clickRefs)
+            faces: faces, displayOrder: order, mode: mode, clickRefs: clickRefs,
+            styleToken: styleToken)
         try journal.upsert(record)     // commit marker, written LAST
         return id
     }
@@ -136,7 +138,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
                 }
                 return PocketItem(id: record.id, thumbnail: thumbnail, state: record.state,
                                   createdAt: record.createdAt, faces: record.faces,
-                                  displayOrder: record.effectiveOrder, clickRefs: record.clickRefs)
+                                  displayOrder: record.effectiveOrder, clickRefs: record.clickRefs,
+                                  styleToken: record.styleToken)
             }
     }
 
@@ -213,7 +216,7 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// render is re-encrypted under the same content key, and the THUMBNAIL is regenerated from the new render so
     /// the strip plate reflects the fix even when the frame is dehydrated (wave-lazy-render). A legacy record
     /// with no thumbnail blob gains one here (lazy migration on its first face-fix write).
-    func update(_ id: UUID, render: CGImage, faces: [FaceRecord]) throws {
+    func update(_ id: UUID, render: CGImage, faces: [FaceRecord], styleToken: String? = nil) throws {
         guard var record = try journal.loadOne(id) else {     // O(1) — rewrite ONE sidecar
             throw StoreError.itemNotFound(id)
         }
@@ -224,6 +227,7 @@ final class EncryptedPocketStore: @unchecked Sendable {
         try blobs.write(try BlobCrypto.seal(ImageCodec.encodeJPEG(thumb), with: key), name: thumbName)
         record.thumbnailBlob = thumbName
         record.faces = faces
+        if let styleToken { record.styleToken = styleToken }   // nil = leave the recorded style unchanged
         try journal.upsert(record)
     }
 
@@ -377,4 +381,7 @@ struct PocketItem: Identifiable {
     /// never auto-fan" rule the streaming model enforces at the gesture. nil/empty for a legacy or a
     /// zero-Click (solo / Normal-Mode) capture, which is publishable only to the My Photos band.
     var clickRefs: [UUID]? = nil
+    /// The obscure-style token the persisted render is in (nil = pre-styles legacy), surfaced from
+    /// the sidecar so the Light Table session can seed its per-photo style map across relaunches.
+    var styleToken: String? = nil
 }

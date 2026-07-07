@@ -49,4 +49,33 @@ final class ProvenanceStampTests: XCTestCase {
         XCTAssertNil(ProvenanceStamp(token: "not json"))
         XCTAssertNil(ProvenanceStamp(token: "{\"mode\":\"c\"}"))   // missing v and required fields
     }
+
+    /// The stamp carries the obscure-style vocabulary token and round-trips it.
+    func test_style_roundTrips() throws {
+        let stamp = ProvenanceStamp(mode: .capture, style: "mosaic.square", clickIDs: [],
+                                    kept: 1, obscured: 2, timestamp: Date(), appVersion: "1")
+        let decoded = try XCTUnwrap(ProvenanceStamp(token: try stamp.encode()))
+        XCTAssertEqual(decoded.style, "mosaic.square")
+    }
+
+    /// A PRE-STYLES token (no "style" key) decodes as the legacy Gaussian — old photos keep a name.
+    func test_absentStyle_decodesAsLegacyGaussian() throws {
+        let legacy = """
+        {"app":"1","clicks":[],"kept":1,"mode":"c","obscured":0,"ts":"2026-06-01T10:00:00Z","v":1}
+        """
+        let decoded = try XCTUnwrap(ProvenanceStamp(token: legacy))
+        XCTAssertEqual(decoded.style, "gaussian")
+        XCTAssertEqual(decoded.style, ProvenanceStamp.legacyStyleToken)
+    }
+
+    /// Assembly from a pocket record: styleToken flows through; a legacy nil token stamps legacy.
+    func test_fromRecord_styleTokenFlows_nilIsLegacy() {
+        var record = PocketRecord(
+            id: UUID(), state: .undecided, createdAt: Date(), decidedAt: nil, savedToPhotos: false,
+            wrappedContentKey: Data(), originalBlob: "o", renderBlob: "r", thumbnailBlob: nil,
+            faces: [], displayOrder: nil, mode: "c", clickRefs: nil)
+        XCTAssertEqual(ProvenanceStamp.from(record: record, appVersion: "1").style, "gaussian")
+        record.styleToken = "sticker.heart"
+        XCTAssertEqual(ProvenanceStamp.from(record: record, appVersion: "1").style, "sticker.heart")
+    }
 }

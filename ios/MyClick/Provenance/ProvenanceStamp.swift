@@ -17,8 +17,16 @@ struct ProvenanceStamp: Equatable {
     /// new optional field is forward/backward tolerant via the codec below.
     static let currentSchemaVersion = 1
 
+    /// The legacy style vocabulary value: photos developed BEFORE Obscure Styles v2 were Gaussian-
+    /// blurred; their stamps have no "style" key and decode as this. Kept so old photos always
+    /// resolve to a name (spec section 1). Never written by new develops.
+    static let legacyStyleToken = ObscureStyle.legacyToken
+
     let schemaVersion: Int
     let mode: Mode
+    /// The obscure-style vocabulary token the render was developed in (e.g. "mosaic.square");
+    /// `legacyStyleToken` for pre-styles photos. Identity-free — a look, not a person.
+    let style: String
     /// The FULL set of contributing Click ids (opaque UUIDs, no names). Empty when nothing contributed.
     let clickIDs: [UUID]
     let kept: Int
@@ -27,10 +35,12 @@ struct ProvenanceStamp: Equatable {
     /// `BuildInfo.number` + environment, e.g. "734 · staging". Free-form; carried verbatim.
     let appVersion: String
 
-    init(schemaVersion: Int = currentSchemaVersion, mode: Mode, clickIDs: [UUID],
+    init(schemaVersion: Int = currentSchemaVersion, mode: Mode,
+         style: String = ProvenanceStamp.legacyStyleToken, clickIDs: [UUID],
          kept: Int, obscured: Int, timestamp: Date, appVersion: String) {
         self.schemaVersion = schemaVersion
         self.mode = mode
+        self.style = style
         self.clickIDs = clickIDs
         self.kept = kept
         self.obscured = obscured
@@ -59,6 +69,7 @@ struct ProvenanceStamp: Equatable {
         let obj: [String: Any] = [
             "v": schemaVersion,
             "mode": mode.rawValue,
+            "style": style,
             "clicks": clickIDs.map { $0.uuidString },
             "kept": kept,
             "obscured": obscured,
@@ -86,7 +97,11 @@ struct ProvenanceStamp: Equatable {
               let app = obj["app"] as? String
         else { return nil }
         let clickStrings = (obj["clicks"] as? [String]) ?? []
-        self.init(schemaVersion: v, mode: mode, clickIDs: clickStrings.compactMap(UUID.init(uuidString:)),
+        // A pre-styles stamp has no "style" key: it decodes as the legacy Gaussian so old photos
+        // always resolve to a name (never "tampered").
+        let style = (obj["style"] as? String) ?? Self.legacyStyleToken
+        self.init(schemaVersion: v, mode: mode, style: style,
+                  clickIDs: clickStrings.compactMap(UUID.init(uuidString:)),
                   kept: kept, obscured: obscured, timestamp: ts, appVersion: app)
     }
 }
@@ -101,7 +116,8 @@ extension ProvenanceStamp {
         let kept = record.faces.filter { $0.isMatch && !$0.isHidden }.count
         let obscured = record.faces.filter { $0.isHidden }.count
         let mode: Mode = (record.mode == "i") ? .import : .capture
-        return ProvenanceStamp(mode: mode, clickIDs: record.clickRefs ?? [],
+        return ProvenanceStamp(mode: mode, style: record.styleToken ?? Self.legacyStyleToken,
+                               clickIDs: record.clickRefs ?? [],
                                kept: kept, obscured: obscured,
                                timestamp: record.createdAt, appVersion: appVersion)
     }

@@ -77,7 +77,7 @@ struct ProvenanceReportView: View {
                         if let stamp {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(stamp.mode == .capture ? "Photographed" : "Import").font(.headline)
-                                Text("Kept \(stamp.kept) · Obscured \(stamp.obscured)")
+                                Text("Kept \(stamp.kept) · Obscured \(stamp.obscured) · \(ObscureStyle.displayName(forToken: stamp.style))")
                                 Text(stamp.clickIDs.map(clickName).joined(separator: ", "))
                                     .font(.footnote).foregroundStyle(.secondary)
                                 Text("\(stamp.timestamp.formatted()) · \(stamp.appVersion)")
