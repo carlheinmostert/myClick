@@ -38,19 +38,13 @@ struct MultiLevelSelectBar<Value: Equatable, Chip: View>: View {
     private static var toastDwell: TimeInterval { 1.8 }
     private static var animDuration: Double { 0.18 }
 
-    /// The panel's rounded shape — only the BOTTOM corners are rounded so its flat top butts seamlessly
-    /// against the pill's bottom edge above it (the two read as one continuous panel that grows south).
-    private var panelShape: some Shape {
-        UnevenRoundedRectangle(
-            cornerRadii: .init(topLeading: 0, bottomLeading: 20, bottomTrailing: 20, topTrailing: 0),
-            style: .continuous)
-    }
-
     var body: some View {
-        // THE SEAMLESS CASCADE PANEL — cascade ROWS ONLY, stacked top-to-bottom. NO base row of its own
-        // (the host's FloatingToolPill is the one base toolbar; this panel extends it downward). One
-        // backing, no gaps; the flat top butts against the pill above, the bottom corners rounded. The
-        // height animates as rows unroll south. Nothing renders when closed.
+        // THE CASCADE ROWS ONLY — stacked top-to-bottom, with NO background, NO corners, NO stroke and NO
+        // shadow of their own. This is NOT a separate panel: the host's `FloatingToolPill` folds these rows
+        // INTO its ONE continuous container (a single VStack sharing one background + one clip shape), so the
+        // rows inherit the pill's fill and its rounded OUTER corners. Removing the panel background / clip /
+        // stroke / shadow here is what erases the old seam + the protruding top-left corner — the bar row and
+        // these rows now read as one toolbar that simply grew taller. Nothing renders when closed.
         VStack(spacing: 0) {
             if isOpen {
                 ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, row in
@@ -61,16 +55,12 @@ struct MultiLevelSelectBar<Value: Equatable, Chip: View>: View {
                 }
             }
         }
-        .background(panelBackground)
-        .clipShape(panelShape)
-        .overlay(panelShape.stroke(Color.white.opacity(0.14), lineWidth: 1))
-        .shadow(color: .black.opacity(0.4), radius: 11, y: 6)
-        // TRANSIENT SELECTION LABEL — attached as an OVERLAY on the panel (NOT a sibling in a
-        // layout-flow VStack, which the previous build let the height animation collapse/clip). It is
-        // z-raised and offset just below the panel's bottom edge via `alignment: .bottom` + a downward
-        // offset, so it floats free of the cascade's height tween and can never be clipped by it. The
-        // label is the only text near the toolbar; chips stay text-free. Its VISIBILITY is opacity-
-        // driven so a fresh apply fades it back in reliably; `allowsHitTesting(false)` keeps it inert.
+        // TRANSIENT SELECTION LABEL — attached as an OVERLAY on the rows (NOT a sibling in a layout-flow
+        // VStack, which the previous build let the height animation collapse/clip). It is z-raised and offset
+        // just below the rows' bottom edge via `alignment: .bottom` + a downward offset, so it floats free of
+        // the cascade's height tween and can never be clipped by it. It is deliberately kept as a floating
+        // flash (an overlay), not folded into the pill's clipped container — a fleeting label, not a row. The
+        // label is the only text near the toolbar; chips stay text-free.
         .overlay(alignment: .bottom) { toastOverlay }
         .animation(.timingCurve(0.2, 0.9, 0.3, 1.02, duration: Self.animDuration), value: model.rows)
         .animation(.timingCurve(0.2, 0.9, 0.3, 1.02, duration: Self.animDuration), value: isOpen)
@@ -96,12 +86,6 @@ struct MultiLevelSelectBar<Value: Equatable, Chip: View>: View {
                 .allowsHitTesting(false)
                 .accessibilityIdentifier("multiLevelSelect.toast")
         }
-    }
-
-    private var panelBackground: some View {
-        panelShape
-            .fill(.ultraThinMaterial)
-            .overlay(panelShape.fill(Color(white: 0.08).opacity(0.9)))
     }
 
     // MARK: cascade row

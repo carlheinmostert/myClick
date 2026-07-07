@@ -461,31 +461,35 @@ struct FloatingToolPill: View {
     }
 
     private var barBody: some View {
-        ZStack {
+        ZStack(alignment: .topLeading) {
+            // TOP-LEADING anchored (not `.position`, which centres): the unified container's TOP edge is
+            // pinned so the pill grows DOWNWARD as cascade rows unroll — the bar row stays exactly put
+            // whether the cascade is open or closed, and the whole taller container drags together.
             barWithCascade
-                .position(restingCentre)
+                .offset(x: barTopLeading.x, y: barTopLeading.y)
                 .opacity(cardOpen ? 0 : 1)        // the card owns the screen while open; the bar steps aside
                 .allowsHitTesting(!cardOpen)
-                // K38 — the same flip-time hint the card shows, floated just above the BAR's own resting spot so
-                // a direct toolbar tap explains itself exactly like the card does. Only shown while the card is
-                // closed (the card owns its own copy of this hint via ToolCard's `transient`).
-                .overlay(alignment: .top) {
-                    if !cardOpen, let hint = barTransient {
-                        Text(hint.text)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(.white)
-                            .multilineTextAlignment(.center)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(maxWidth: 230)
-                            .padding(.horizontal, 14).padding(.vertical, 7)
-                            .background(.black.opacity(0.92), in: Capsule())
-                            .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
-                            .position(x: restingCentre.x, y: restingCentre.y - barHeight / 2 - 28)
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
-                            .id(hint.id)
-                            .allowsHitTesting(false)
-                    }
-                }
+
+            // K38 — the same flip-time hint the card shows, floated just above the BAR's own resting spot so
+            // a direct toolbar tap explains itself exactly like the card does. A SIBLING of the container in the
+            // ZStack (host coordinate space via `.position`), not an overlay on the now-offset container, so its
+            // absolute placement is unaffected by the container's top-leading offset. Only shown while the card is
+            // closed (the card owns its own copy of this hint via ToolCard's `transient`).
+            if !cardOpen, let hint = barTransient {
+                Text(hint.text)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 230)
+                    .padding(.horizontal, 14).padding(.vertical, 7)
+                    .background(.black.opacity(0.92), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 1))
+                    .position(x: restingCentre.x, y: restingCentre.y - barHeight / 2 - 28)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .id(hint.id)
+                    .allowsHitTesting(false)
+            }
 
             if cardOpen {
                 ToolCard(
@@ -501,44 +505,84 @@ struct FloatingToolPill: View {
                 )
             }
         }
+        // Fill the host's layout frame so the `.topLeading` alignment + the container's `.offset` place the pill
+        // in absolute host coordinates (matching the space `restingCentre` / `barTopLeading` are measured in).
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .animation(.spring(response: 0.32, dampingFraction: 0.86), value: cardOpen)
+    }
+
+    /// The unified container's TOP-LEADING corner in the host's coordinate space: the bar row's resting centre
+    /// stepped left by half the bar width and up by half the bar height. The container is `.fixedSize()` and
+    /// top-anchored, so pinning its top-leading keeps the bar row exactly where it rested while the cascade rows
+    /// unroll DOWNWARD below it (the top edge never moves when the picker opens).
+    private var barTopLeading: CGPoint {
+        CGPoint(x: restingCentre.x - barSize.width / 2,
+                y: restingCentre.y - barHeight / 2)
     }
 
     // MARK: the bar
 
-    /// The bar capsule PLUS its southward cascade extension (when present). The cascade is an OVERLAY on
-    /// the bar — so it does NOT change the bar's own size or shift its `.position(restingCentre)`; the bar
-    /// stays exactly put whether the cascade is open or closed. The overlay is pinned to the bar capsule's
-    /// bottom-LEADING corner and dropped just below it (`.top` guided to the bar's `.bottom`), so the rows
-    /// hang directly under the capsule's left edge — clear of the grip overhang on the right — reading as
-    /// one seamless panel that grows the pill south. When the cascade is nil (or its rows collapse) the
-    /// bar is exactly the plain capsule + grip.
-    private var barWithCascade: some View {
-        toolbarBar
-            .overlay(alignment: .topLeading) {
-                if let cascade {
-                    cascade
-                        .fixedSize()
-                        // Anchor the panel's TOP-LEFT to the capsule's top-left, then push it straight down by
-                        // exactly the bar height so its flat top butts against the capsule's BOTTOM edge — no
-                        // gap, growing south, the two reading as one continuous panel. An OFFSET (not an
-                        // alignment guide) is used so the drop is deterministic and never re-centres the panel
-                        // over the bar. The overlay never changes `toolbarBar`'s own size, so the bar stays put
-                        // at `restingCentre` whether the cascade is open or closed.
-                        .offset(y: barHeight)
-                        .allowsHitTesting(!cardOpen)
-                        .accessibilityIdentifier("toolpill.cascade.\(surface.rawValue)")
-                }
-            }
+    /// The pill's SINGLE clip + background shape. A `RoundedRectangle` with a CONTINUOUS corner radius equal to
+    /// half the bar-row height, so when the cascade is CLOSED (one row) it reads EXACTLY like the old capsule
+    /// (a pill), and when the cascade is OPEN it grows taller with the SAME corner radius on its outermost
+    /// corners only — one continuous surface, never a capsule-plus-panel. The whole container clips to this,
+    /// so the cascade rows inherit the pill's background and its rounded outer corners with NO seam and NO
+    /// protruding top corner between the bar row and the first cascade row.
+    private var pillShape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: barHeight / 2, style: .continuous)
     }
 
-    private var toolbarBar: some View {
-        HStack(spacing: gripGap) {
-            // THE CAPSULE — the LEFT zone (toggles, then the temporary undo chip), the divider seam, the fixed
-            // RIGHT zone (the nav cluster), and the tool button tucked TIGHT into the right corner (AH13). The
-            // navigation is RIGHT-anchored so it always nestles against the tool button, rather than being shoved
-            // about by however many toggles + the transient undo chip occupy the left zone.
-            HStack(spacing: barSpacing) {
+    /// THE UNIFIED PILL + CASCADE CONTAINER. The bar row and the cascade rows are ONE `VStack(spacing: 0)`
+    /// wrapped in a SINGLE background + a SINGLE clip shape (`pillShape`), so the whole thing is one surface
+    /// that simply grows TALLER when the picker opens — the toolbar unrolling a second (and third) ROW OF
+    /// ITSELF, never a separate panel stuck onto it. The cascade rows carry NO background, NO corners, and NO
+    /// top-corner treatment of their own (that styling was removed from `MultiLevelSelectBar`); they inherit
+    /// this container's fill + clip. Only the OUTERMOST corners are rounded (the pill's radius at the very top,
+    /// the same radius at the last row's bottom). The height change animates (~180ms) so it looks like the
+    /// toolbar unrolling downward. The grip is a top-aligned SIBLING (see `barWithCascade`), outside this
+    /// container, hugging the bar row's right cap exactly as before.
+    private var unifiedContainer: some View {
+        VStack(spacing: 0) {
+            barRowInner
+                .frame(height: barHeight)
+            if let cascade {
+                cascade
+                    .allowsHitTesting(!cardOpen)
+                    .accessibilityIdentifier("toolpill.cascade.\(surface.rawValue)")
+            }
+        }
+        .background(pillShape.fill(.black.opacity(0.62)))
+        .overlay(pillShape.stroke(.white.opacity(0.18), lineWidth: 1))
+        .clipShape(pillShape)
+        // The container's HEIGHT change (cascade rows unrolling / rolling up) animates like the toolbar growing
+        // rows — the same feel as the old panel, now applied to the one continuous surface.
+        .animation(.timingCurve(0.2, 0.9, 0.3, 1.02, duration: 0.18), value: cascade == nil)
+    }
+
+    /// The pill's bar row PLUS the grip, laid out with the grip TOP-ALIGNED against the bar row so the grip
+    /// keeps hugging the bar row's right cap even when the container grows taller (the grip belongs to the bar
+    /// row, not the cascade). The whole thing is `.fixedSize()` so it sizes to its content; the host offset
+    /// (`barTopLeading`) pins its top-leading corner. When the cascade is nil the container is exactly the plain
+    /// pill (one row) + grip — indistinguishable from the old closed pill.
+    private var barWithCascade: some View {
+        HStack(alignment: .top, spacing: gripGap) {
+            unifiedContainer
+            // THE GRIP — OUTSIDE the container, transparent (no fill behind it), its two arcs concentric with the
+            // bar row's rounded right cap (AH12). Top-aligned (its own frame is `barHeight` tall) so it always
+            // wraps the bar row's cap and never stretches down the taller cascade body.
+            dragGrip
+        }
+        .fixedSize()
+    }
+
+    /// The bar ROW's inner content — the LEFT zone (toggles, then the temporary undo chip), the divider seam,
+    /// the fixed RIGHT zone (the nav cluster + anchor system controls), and the tool button tucked TIGHT into
+    /// the right corner (AH13). This carries NO background of its own now — the single `unifiedContainer`
+    /// supplies the one shared fill + clip for the bar row and the cascade rows together. The navigation is
+    /// RIGHT-anchored so it always nestles against the tool button, rather than being shoved about by however
+    /// many toggles + the transient undo chip occupy the left zone.
+    private var barRowInner: some View {
+        HStack(spacing: barSpacing) {
                 // LEFT ZONE — the surface's BAR toggle set, then the temporary undo chip. This run grows leftward
                 // as items are added (it ends right against the divider).
                 ForEach(toggleTools) { tool in
@@ -593,18 +637,6 @@ struct FloatingToolPill: View {
             .padding(.leading, hPad)
             .padding(.trailing, cornerTuck)
             .frame(height: barHeight)
-            .background(
-                Capsule()
-                    .fill(.black.opacity(0.62))
-                    .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
-            )
-
-            // THE GRIP — OUTSIDE the capsule, transparent (no fill behind it), its two arcs concentric with the
-            // capsule's rounded right cap (AH12). Drawn at full bar height so the arcs wrap from the flat top to
-            // the flat bottom without poking past them.
-            dragGrip
-        }
-        .fixedSize()
     }
 
     /// The tool button — the DOWNWARD CHEVRON anchor (K36): the glyph now signals "opens the card, which rises
