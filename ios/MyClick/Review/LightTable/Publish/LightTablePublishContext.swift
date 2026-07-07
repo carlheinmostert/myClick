@@ -25,19 +25,22 @@ struct PublishContext {
     /// The publish model's destination bands read this (not `LightTableFrame.contributingClickIDs`).
     let streamingClickIDs: [UUID]
     /// A FRESH per-Click read of per-CHILD distribution consent, keyed by SERVER person id → `distribute`.
-    /// Given a Click id, returns `[personID: distribute]` for that Click's recognised people. FAIL-CLOSED:
-    /// on ANY error it returns an EMPTY map, so every subject resolves unknown → blurred (over-blur, never a
-    /// leak). The SAME read backs both the seal path (the relay's `distributeByPerson`) and the on-device
-    /// coverage chip, so the green/red band count and the published pixels agree. Defaults to the
-    /// always-empty reader so the mock / repro contexts compile (and read everyone as sharing-off — safe).
-    let distributeByClick: (UUID) async -> [UUID: Bool]
+    /// Given a Click id, returns `[personID: distribute]` for that Click's recognised people — or `nil` when
+    /// the read FAILED (network/server error), which is DISTINCT from a successful read that is genuinely
+    /// empty ("nobody consented" is valid data). The publish model's cache uses this distinction: a failed
+    /// read keeps the last-known-good map (marked stale) instead of clobbering it with an error artefact,
+    /// while a never-loaded Click stays fail-closed (zero coverage, subjects obscured). The SAME underlying
+    /// server read backs the seal path (the relay's `distributeByPerson`, where an error still resolves as
+    /// empty → over-blur, never a leak) and the on-device coverage chip. Defaults to the always-empty
+    /// SUCCESSFUL reader so the mock / repro contexts compile (and read everyone as sharing-off — safe).
+    let distributeByClick: (UUID) async -> [UUID: Bool]?
 
     init(relay: StreamRelayApiClient,
          clickName: @escaping (UUID) -> String,
          isFamilyClick: @escaping (UUID) -> Bool = { _ in false },
          blastRadius: [UUID: Int] = [:],
          streamingClickIDs: [UUID] = [],
-         distributeByClick: @escaping (UUID) async -> [UUID: Bool] = { _ in [:] }) {
+         distributeByClick: @escaping (UUID) async -> [UUID: Bool]? = { _ in [:] }) {
         self.relay = relay
         self.clickName = clickName
         self.isFamilyClick = isFamilyClick
@@ -99,13 +102,21 @@ struct PublishContext {
         let clickName: (UUID) -> String = { liveClickName($0) ?? String($0.uuidString.prefix(8)) }
 
         // THE ONE real per-Click distribution read — keyed by SERVER person id → `distribute` — shared by the
-        // seal path (the relay) and the on-device coverage chip (the model), so they never disagree. FAIL-
-        // CLOSED: any thrown read returns an EMPTY map, so every subject resolves unknown and stays blurred
-        // (over-blur, never a leak). `list_click_recognised_people` is member-gated server-side and already
-        // carries `distribute` (migration 0052).
-        let distributeByClick: (UUID) async -> [UUID: Bool] = { clickID in
-            guard let rows = try? await Backend.api.listClickRecognisedPeople(clickID: clickID) else { return [:] }
+        // seal path (the relay) and the on-device coverage chip (the model), so they never disagree. A read
+        // FAILURE returns nil (distinct from a successful empty map): the model keeps the last-known-good
+        // map for that Click instead of clobbering it with an error artefact (the build-1513 "randomly
+        // wrong per photo" over-blur), while a never-loaded Click stays fail-closed (zero coverage, subjects
+        // obscured). `list_click_recognised_people` is member-gated server-side and already carries
+        // `distribute` (migration 0052).
+        let distributeByClick: (UUID) async -> [UUID: Bool]? = { clickID in
+            guard let rows = try? await Backend.api.listClickRecognisedPeople(clickID: clickID) else { return nil }
             return Dictionary(rows.map { ($0.personID, $0.distribute) }, uniquingKeysWith: { $1 })
+        }
+        // The SEAL path's view of the same read: an error resolves as EMPTY there (every subject unknown →
+        // re-blurred at seal — over-blur, never a leak). The seal must never publish against last-known-good
+        // consent it can't re-verify, so it deliberately does NOT inherit the model's keep-stale behaviour.
+        let sealDistributeByPerson: (UUID) async -> [UUID: Bool] = { clickID in
+            await distributeByClick(clickID) ?? [:]
         }
 
         if useMockRelay || pocket == nil {
@@ -129,7 +140,7 @@ struct PublishContext {
             crypto: Backend.crypto,
             pocket: pocket,
             captureToPocketID: { $0 },   // StreamCapture.id == frame.id == pocket id
-            distributeByPerson: distributeByClick)   // the REAL per-child read (fail-closed empty on error)
+            distributeByPerson: sealDistributeByPerson)   // the REAL per-child read (fail-closed empty on error at SEAL)
         return PublishContext(relay: relay, clickName: clickName,
                               isFamilyClick: liveFamilyClick, streamingClickIDs: streamingClickIDs,
                               distributeByClick: distributeByClick)

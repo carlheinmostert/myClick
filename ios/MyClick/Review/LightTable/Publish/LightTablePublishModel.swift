@@ -92,10 +92,14 @@ final class LightTablePublishModel: ObservableObject {
     /// The ASYNC per-Click read of per-CHILD distribution consent (keyed by SERVER person id → `distribute`).
     /// `coverage(of:in:)` is SYNC and runs in hot render paths, but this read is async, so the model CACHES
     /// the result per Click (`distributeCache`) and refreshes it off `setCurrentFrame`; `coverage()` only ever
-    /// reads the cache. FAIL-CLOSED: the read returns an EMPTY map on any error and a Click absent from the
-    /// cache counts ZERO coverage, so an unread/failed Click can only ever UNDER-count (never over-count a
-    /// sharing-off child as clear). The SAME closure backs the seal path, so the chip and the pixels agree.
-    private let distributeByClick: (UUID) async -> [UUID: Bool]
+    /// reads the cache. Returns `nil` when the read FAILED — distinct from a successful read that is genuinely
+    /// EMPTY ("nobody consented" is valid data). A FAILED read NEVER overwrites a previously-cached map (the
+    /// Click is marked stale instead), so a transient error can't re-blur a true member mid-session; only a
+    /// SUCCESSFUL read (including a successful empty one) may replace a Click's map. FAIL-CLOSED: a Click
+    /// absent from the cache (no successful read has EVER landed) counts ZERO coverage, so a never-read Click
+    /// can only ever UNDER-count (never over-count a sharing-off child as clear). The seal path shares the
+    /// same underlying server read (wrapped error→empty there — over-blur at seal, never a leak).
+    private let distributeByClick: (UUID) async -> [UUID: Bool]?
 
     /// K28: durable persistence for the sticky armed INTENT. Restored into `armedIntent` at init (so the armed
     /// state is already live the instant the rebuilt model mounts) and written on every arm/disarm change.
@@ -162,11 +166,42 @@ final class LightTablePublishModel: ObservableObject {
 
     /// The CACHED per-Click distribute map (`clickID → [personID: distribute]`), refreshed off
     /// `setCurrentFrame` from the async `distributeByClick` read. `coverage()` reads ONLY this cache (it is
-    /// sync + on the hot path). FAIL-CLOSED: a Click absent here, or a person absent from a Click's inner map,
-    /// or a person whose flag is not an explicit `true`, is NOT counted as clear coverage — so an unread /
-    /// failed read can only under-count, never present a sharing-off child as clear. Published so the bands
-    /// re-render the moment the read lands.
+    /// sync + on the hot path). NOT-LOADED vs LOADED-EMPTY are distinct: a Click ABSENT from this map has
+    /// never had a successful read land (not loaded — fail-closed, zero coverage); a Click PRESENT with an
+    /// empty inner map was successfully read as "nobody consented" (valid data, also zero coverage). A FAILED
+    /// refresh NEVER writes here — the last-known-good map is kept (see `distributeStaleClicks`), so a
+    /// transient read error can't clobber a good map and re-blur a true member. FAIL-CLOSED: a Click absent
+    /// here, or a person absent from a Click's inner map, or a person whose flag is not an explicit `true`,
+    /// is NOT counted as clear coverage — so an unread Click can only under-count, never present a
+    /// sharing-off child as clear. Published so the bands re-render the moment a read lands.
     @Published private(set) var distributeCache: [UUID: [UUID: Bool]] = [:]
+    /// Clicks whose MOST RECENT distribute read FAILED. A failed re-read keeps the last-known-good map in
+    /// `distributeCache` (never clobbers it with an error artefact) and lands the Click here instead; the
+    /// next SUCCESSFUL read clears it. A Click here with a cached map serves last-known-good (stale) data;
+    /// one here with NO cached map has never loaded (fail-closed, zero coverage). Diagnostic surfaces
+    /// (`distributeDiagnosticSource`, the dev overlay) show "+stale"; decisions read the cache as usual.
+    @Published private(set) var distributeStaleClicks: Set<UUID> = []
+
+    /// The per-Click distribute LOAD STATE — the not-loaded vs loaded-empty vs stale disambiguation the
+    /// `distributeCache[click] ?? [:]` read sites can't express on their own. Consumers that need to tell
+    /// "no data ever" (obscure-by-default until a successful load) from "loaded, nobody consented" (valid
+    /// data) from "kept last-known-good after a failed refresh" read this.
+    enum DistributeLoadState: Equatable {
+        /// No successful read has EVER landed for this Click. Fail-closed: zero coverage, every subject
+        /// unconfirmed → obscured, until a successful load.
+        case notLoaded
+        /// A successful read landed and is current (the most recent refresh succeeded). The map may be
+        /// genuinely empty — that is valid "nobody consented" data.
+        case loaded([UUID: Bool])
+        /// The most recent refresh FAILED; this is the kept last-known-good map (never clobbered by the
+        /// error). Decisions still read it — over-blur-safe, and strictly better than an empty artefact.
+        case stale([UUID: Bool])
+    }
+
+    func distributeLoadState(for click: UUID) -> DistributeLoadState {
+        guard let map = distributeCache[click] else { return .notLoaded }
+        return distributeStaleClicks.contains(click) ? .stale(map) : .loaded(map)
+    }
     /// The in-flight distribute refresh, cancelled + replaced when the centred frame changes so a stale read
     /// never clobbers a newer one.
     private var distributeRefreshTask: Task<Void, Never>?
@@ -176,13 +211,15 @@ final class LightTablePublishModel: ObservableObject {
     /// read by any decision.
     private(set) var distributeRefreshesInFlight = 0
 
-    /// DIAGNOSTIC ONLY: where the distribute map handed to a lens resolve came from — "absent" (no read has
-    /// landed for this Click: not loaded, cancelled mid-sweep, or the Click was never refreshed) vs
-    /// "cached(n)" (a read landed; n entries — note a FAILED read also lands as cached(0), the
-    /// absence-vs-empty conflation this instrumentation exposes), plus "+refreshing" while a sweep is
-    /// in flight. Feeds the decision ledger + dev overlay; never a decision input.
+    /// DIAGNOSTIC ONLY: where the distribute map handed to a lens resolve came from — "absent" (no
+    /// SUCCESSFUL read has ever landed for this Click: not loaded, cancelled mid-sweep, or the Click was
+    /// never refreshed) vs "cached(n)" (a successful read landed; n entries — a genuinely-empty successful
+    /// read is cached(0), and a FAILED re-read no longer masquerades as one: it keeps the last-known-good
+    /// map and adds "+stale"), plus "+refreshing" while a sweep is in flight. Feeds the decision ledger +
+    /// dev overlay; never a decision input.
     func distributeDiagnosticSource(for click: UUID) -> String {
-        let base = distributeCache[click].map { "cached(\($0.count))" } ?? "absent"
+        var base = distributeCache[click].map { "cached(\($0.count))" } ?? "absent"
+        if distributeStaleClicks.contains(click) { base += "+stale" }
         return distributeRefreshesInFlight > 0 ? base + "+refreshing" : base
     }
 
@@ -281,7 +318,7 @@ final class LightTablePublishModel: ObservableObject {
          onPublishOutcome: @escaping (_ frameID: UUID, _ success: Bool) -> Void = { _, _ in },
          onTeleportEnd: @escaping (_ frameID: UUID) -> Void = { _ in },
          blastRadius: [UUID: Int] = [:],
-         distributeByClick: @escaping (UUID) async -> [UUID: Bool] = { _ in [:] },
+         distributeByClick: @escaping (UUID) async -> [UUID: Bool]? = { _ in [:] },
          armedStore: ArmedClicksStore = ArmedClicksStore()) {
         self.relay = relay
         self.clickName = clickName
@@ -421,8 +458,12 @@ final class LightTablePublishModel: ObservableObject {
 
     /// Refresh `distributeCache` for every streaming-on destination Click from the async `distributeByClick`
     /// read, off the hot path. Cancels any in-flight refresh so a stale read never clobbers a newer centred frame.
-    /// Each Click writes into the cache as its read lands (an empty map on a failed/empty read — fail-closed,
-    /// so that Click's bands read zero coverage until a successful read replaces it).
+    /// Each Click writes into the cache as its read lands — but ONLY a SUCCESSFUL read may replace a Click's
+    /// map (including a successful read that is genuinely empty: "nobody consented" is valid data). A FAILED
+    /// read (nil) NEVER overwrites: the last-known-good map is kept and the Click is marked stale
+    /// (`distributeStaleClicks`), so a transient error during a photo re-centre can't clobber a good map and
+    /// re-blur a true member. A Click that has never successfully loaded stays ABSENT (fail-closed: zero
+    /// coverage, every subject obscured) until its first successful read.
     private func refreshDistribute(for frame: LightTableFrame?) {
         guard frame != nil else { return }
         refreshDistributeForStreamingDestinations()
@@ -440,7 +481,12 @@ final class LightTablePublishModel: ObservableObject {
                 guard let self else { return }
                 let map = await self.distributeByClick(clickID)
                 if Task.isCancelled { return }
-                self.distributeCache[clickID] = map
+                if let map {
+                    self.distributeCache[clickID] = map           // SUCCESS (possibly genuinely empty) replaces
+                    self.distributeStaleClicks.remove(clickID)
+                } else {
+                    self.distributeStaleClicks.insert(clickID)    // FAILURE never overwrites — keep last-known-good
+                }
             }
         }
     }
