@@ -59,10 +59,20 @@ struct PublishBandRack: View {
                 Text("STREAMS").font(StreamingTheme.Fonts.label()).tracking(1)
                     .foregroundStyle(StreamingTheme.Palette.ink)
                 Spacer()
-                Text("Live Clicks rise · flick photo down to publish")
-                    .font(StreamingTheme.Fonts.caption(10))
-                    .foregroundStyle(StreamingTheme.Palette.inkDim)
-                    .lineLimit(1).minimumScaleFactor(0.8)
+                if let caption = model.lensCaption {
+                    // The active lens names itself on the table (spec section 7.2) — blue accent so it reads as
+                    // "what you are looking at" against the grey helper copy it replaces.
+                    Text(caption)
+                        .font(StreamingTheme.Fonts.caption(10))
+                        .foregroundStyle(Color.accentColor)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .accessibilityIdentifier("lt-publish-lens-caption")
+                } else {
+                    Text("Live Clicks rise · flick photo down to publish")
+                        .font(StreamingTheme.Fonts.caption(10))
+                        .foregroundStyle(StreamingTheme.Palette.inkDim)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                }
             }
             .padding(.horizontal, 12)
             .frame(height: headerH, alignment: .center)
@@ -348,8 +358,12 @@ private struct StreamSelection: View {
                         chipHeight: PublishMetrics.chipHeight,
                         armDisabled: false,
                         pulseTick: model.rejectionPulse,
+                        isViewing: model.isViewing(band.id),
                         onArmToggle: {
                             withAnimation(.easeInOut(duration: 0.12)) { model.toggleArm(band.id, for: frame) }
+                        },
+                        onViewToggle: {
+                            withAnimation(.easeInOut(duration: 0.12)) { model.toggleViewing(band.id, for: frame) }
                         }
                     )
                 }
@@ -396,7 +410,12 @@ private struct StreamChip: View {
     /// True when streaming is off for this Click — the chip stays visible but the arm toggle is inert.
     let armDisabled: Bool
     let pulseTick: Int
+    /// True when the table is currently showing THIS destination's outgoing render (the active lens). Marked
+    /// with the single blue accent ring — unmistakable (Obscure Styles v2 spec section 7.2).
+    let isViewing: Bool
     let onArmToggle: () -> Void
+    /// The chip-body tap: toggle THIS destination as the active view (radio). Independent of arming.
+    let onViewToggle: () -> Void
 
     @State private var pulse: CGFloat = 1
 
@@ -436,10 +455,19 @@ private struct StreamChip: View {
                 .stroke(band.armed ? StreamingTheme.Palette.hairline : StreamingTheme.Palette.hairline2,
                         lineWidth: 1)
         )
+        .overlay(
+            // ACTIVE-VIEW mark — the single blue accent ring, unmistakable (spec section 7.2). Layered OVER the
+            // functional-colour coverage tint (INV-2) and the armed hairline, so "where you are looking" and
+            // "what is armed" stay two independently-legible signals.
+            RoundedRectangle(cornerRadius: PublishMetrics.chipCorner, style: .continuous)
+                .strokeBorder(isViewing ? Color.accentColor : Color.clear, lineWidth: 2)
+        )
         .scaleEffect(pulse)
         .contentShape(Rectangle())
-        // A whole-chip tap arms/disarms (the switch is the explicit affordance; the chip body is a convenience).
-        .onTapGesture { if !armDisabled { onArmToggle() } }
+        // TWO-ZONE toggle chip (spec section 7.2): the leading Live capsule (its own tap gesture) arms/disarms;
+        // a tap on the chip BODY toggles this destination as the active VIEW (the table flips to its outgoing
+        // render). Viewing is independent of arming.
+        .onTapGesture { onViewToggle() }
         // The nothing-armed rejection pulses the chips once. Device-only feel — first pass.
         .onChange(of: pulseTick) { _, _ in
             withAnimation(.interpolatingSpring(stiffness: 600, damping: 10)) { pulse = 1.04 }
