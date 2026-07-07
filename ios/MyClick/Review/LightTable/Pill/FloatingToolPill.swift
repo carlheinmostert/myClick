@@ -139,6 +139,16 @@ struct FloatingToolPill: View {
     /// tap-to-reconnect, the owed-approvals badge, and opening the Clicks hub.
     var systemControls: PillSystemControls? = nil
 
+    /// THE SOUTHWARD CASCADE EXTENSION (Obscure Styles v2). An optional panel — the multi-level style
+    /// select rows (`StylePickerBar` over `MultiLevelSelectBar`) — rendered DIRECTLY BELOW the bar
+    /// capsule, anchored to the pill's actual on-screen frame, so it reads as ONE seamless panel that
+    /// grows the pill southward as rows are added. nil on every surface that has no cascade; when nil the
+    /// pill behaves exactly as before (just its single bar row). The host supplies the rows; the pill
+    /// owns the base row (the palette toggle lives here), so the cascade never draws a base toolbar of
+    /// its own. Leading-aligned under the capsule (matching the bar's left edge), clear of the grip
+    /// overhang on the right.
+    var cascade: AnyView? = nil
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// THE DRILL-OUT HANDLE inputs (part 3) — the single consistent back button on the loupe surfaces.
@@ -452,7 +462,7 @@ struct FloatingToolPill: View {
 
     private var barBody: some View {
         ZStack {
-            toolbarBar
+            barWithCascade
                 .position(restingCentre)
                 .opacity(cardOpen ? 0 : 1)        // the card owns the screen while open; the bar steps aside
                 .allowsHitTesting(!cardOpen)
@@ -495,6 +505,32 @@ struct FloatingToolPill: View {
     }
 
     // MARK: the bar
+
+    /// The bar capsule PLUS its southward cascade extension (when present). The cascade is an OVERLAY on
+    /// the bar — so it does NOT change the bar's own size or shift its `.position(restingCentre)`; the bar
+    /// stays exactly put whether the cascade is open or closed. The overlay is pinned to the bar capsule's
+    /// bottom-LEADING corner and dropped just below it (`.top` guided to the bar's `.bottom`), so the rows
+    /// hang directly under the capsule's left edge — clear of the grip overhang on the right — reading as
+    /// one seamless panel that grows the pill south. When the cascade is nil (or its rows collapse) the
+    /// bar is exactly the plain capsule + grip.
+    private var barWithCascade: some View {
+        toolbarBar
+            .overlay(alignment: .topLeading) {
+                if let cascade {
+                    cascade
+                        .fixedSize()
+                        // Anchor the panel's TOP-LEFT to the capsule's top-left, then push it straight down by
+                        // exactly the bar height so its flat top butts against the capsule's BOTTOM edge — no
+                        // gap, growing south, the two reading as one continuous panel. An OFFSET (not an
+                        // alignment guide) is used so the drop is deterministic and never re-centres the panel
+                        // over the bar. The overlay never changes `toolbarBar`'s own size, so the bar stays put
+                        // at `restingCentre` whether the cascade is open or closed.
+                        .offset(y: barHeight)
+                        .allowsHitTesting(!cardOpen)
+                        .accessibilityIdentifier("toolpill.cascade.\(surface.rawValue)")
+                }
+            }
+    }
 
     private var toolbarBar: some View {
         HStack(spacing: gripGap) {

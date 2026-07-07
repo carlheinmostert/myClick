@@ -1,27 +1,26 @@
 import SwiftUI
 
-/// THE GENERIC SOUTH-GROWING MULTI-LEVEL SELECT TOOLBAR (`MultiLevelSelectBar`). A thin SwiftUI
-/// renderer over the pure `MultiLevelSelectModel<Value>`: it draws ONE cohesive floating panel docked
-/// near the TOP that grows SOUTH — a base action row at the top, then one cascade row per active
-/// drill level APPENDED BELOW it, seamlessly (same backing, no gaps, only the outer corners rounded).
-/// It reproduces `toolbar-proto-3.html` natively.
+/// THE GENERIC SOUTH-GROWING MULTI-LEVEL SELECT CASCADE (`MultiLevelSelectBar`). A thin SwiftUI
+/// renderer over the pure `MultiLevelSelectModel<Value>`: it draws the cascade ROWS ONLY — one row per
+/// active drill level, stacked top-to-bottom, seamlessly (same backing, no gaps). It draws NO base
+/// toolbar row of its own: the host's `FloatingToolPill` is the ONE base toolbar, and this panel is an
+/// EXTENSION of it, rendered directly below the pill's bottom edge as one continuous panel that grows
+/// south as rows are added. It reproduces `toolbar-proto-3.html`'s cascade natively.
 ///
 /// It is DOMAIN-FREE: it knows nothing about styles. The host supplies
 ///   - the `model` (the tree + navigation state),
-///   - a `baseButtons` view (the always-visible action row incl. the palette toggle),
 ///   - a `chipContent` provider that turns one chip (`value` + `isLeaf`) into its round disc art,
 ///   - and the callbacks `onSelect` (single-tap a leaf) / `onCommit` (double-tap a leaf) / `onDrill`.
 /// A single tap on a leaf fires `onSelect` and keeps the panel open; a double tap (two same-target
 /// taps within 320ms, or a trackpad double-click) fires `onCommit`; a tap on a parent drills. On any
 /// leaf selection a transient ~1.8s label ("Variant · Category") flashes below the panel; the timer
 /// resets on every re-select. Monochrome chrome; the single blue accent marks the active/selected chip.
-struct MultiLevelSelectBar<Value: Equatable, Base: View, Chip: View>: View {
+struct MultiLevelSelectBar<Value: Equatable, Chip: View>: View {
     /// The live navigation state. The bar mutates it on drill/select; the host seeds + reads it.
     @Binding var model: MultiLevelSelectModel<Value>
-    /// True while the cascade is shown (the palette is toggled on). When false only `baseButtons` shows.
+    /// True while the cascade is shown (the palette is toggled on). When false nothing renders — the
+    /// host's pill returns to its single base row.
     let isOpen: Bool
-    /// The always-visible base action row (top of the panel), including the host's palette toggle.
-    @ViewBuilder let baseButtons: () -> Base
     /// The round-disc art for one chip, given its display model. The host renders style swatches /
     /// glyph discs here; the bar only frames it (44pt round) + overlays the accent + "more inside" mark.
     @ViewBuilder let chipContent: (MultiLevelSelectChip<Value>) -> Chip
@@ -39,27 +38,32 @@ struct MultiLevelSelectBar<Value: Equatable, Base: View, Chip: View>: View {
     private static var toastDwell: TimeInterval { 1.8 }
     private static var animDuration: Double { 0.18 }
 
-    var body: some View {
-        // THE SEAMLESS PANEL — base row at the top, cascade rows appended below. One backing, no
-        // gaps, only the outer corners rounded; the height animates as rows unroll south.
-        VStack(spacing: 0) {
-            HStack(spacing: 8) { baseButtons() }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
+    /// The panel's rounded shape — only the BOTTOM corners are rounded so its flat top butts seamlessly
+    /// against the pill's bottom edge above it (the two read as one continuous panel that grows south).
+    private var panelShape: some Shape {
+        UnevenRoundedRectangle(
+            cornerRadii: .init(topLeading: 0, bottomLeading: 20, bottomTrailing: 20, topTrailing: 0),
+            style: .continuous)
+    }
 
+    var body: some View {
+        // THE SEAMLESS CASCADE PANEL — cascade ROWS ONLY, stacked top-to-bottom. NO base row of its own
+        // (the host's FloatingToolPill is the one base toolbar; this panel extends it downward). One
+        // backing, no gaps; the flat top butts against the pill above, the bottom corners rounded. The
+        // height animates as rows unroll south. Nothing renders when closed.
+        VStack(spacing: 0) {
             if isOpen {
-                ForEach(model.rows) { row in
-                    Divider().overlay(Color.white.opacity(0.07))
+                ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, row in
+                    if index > 0 {
+                        Divider().overlay(Color.white.opacity(0.07))
+                    }
                     cascadeRow(row)
                 }
             }
         }
         .background(panelBackground)
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(Color.white.opacity(0.14), lineWidth: 1)
-        )
+        .clipShape(panelShape)
+        .overlay(panelShape.stroke(Color.white.opacity(0.14), lineWidth: 1))
         .shadow(color: .black.opacity(0.4), radius: 11, y: 6)
         // TRANSIENT SELECTION LABEL — attached as an OVERLAY on the panel (NOT a sibling in a
         // layout-flow VStack, which the previous build let the height animation collapse/clip). It is
@@ -95,9 +99,9 @@ struct MultiLevelSelectBar<Value: Equatable, Base: View, Chip: View>: View {
     }
 
     private var panelBackground: some View {
-        RoundedRectangle(cornerRadius: 22, style: .continuous)
+        panelShape
             .fill(.ultraThinMaterial)
-            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color(white: 0.08).opacity(0.9)))
+            .overlay(panelShape.fill(Color(white: 0.08).opacity(0.9)))
     }
 
     // MARK: cascade row

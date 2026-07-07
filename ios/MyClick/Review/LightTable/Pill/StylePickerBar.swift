@@ -51,16 +51,19 @@ enum StylePickerTree {
     }
 }
 
-/// The Styles consumer of the generic toolbar. Seeds a `MultiLevelSelectModel<ObscureStyle>` from the
-/// applied + app-default looks, renders the base action row (with the host's palette toggle) and the
-/// style chips, and forwards single/double taps to the host's per-photo override + live re-render. This
-/// is the drop-in replacement for `StyleWheelView`: same `onSelect` / `onCommit` / `onDismiss` contract.
+/// The Styles consumer of the generic cascade. Seeds a `MultiLevelSelectModel<ObscureStyle>` from the
+/// applied + app-default looks, renders the style chip DISCS (rows only — NO base row of its own; the
+/// host's FloatingToolPill owns the one base toolbar and its palette toggle), and forwards single/double
+/// taps to the host's per-photo override + live re-render. This is the drop-in replacement for
+/// `StyleWheelView`: same `onSelect` / `onCommit` / `onDismiss` contract. The host mounts this directly
+/// below the pill's bottom edge so the cascade reads as one seamless southward extension of the pill.
 struct StylePickerBar: View {
     /// The current photo's EFFECTIVE style (override or app default) — the applied look on open.
     let selected: ObscureStyle
     /// The app-wide default look — what the App default chip applies + previews.
     let appDefault: ObscureStyle
-    /// Whether the picker is open (palette toggled on). Bound to the host's toggle.
+    /// Whether the picker is open (the pill's palette toggle is on). Bound to the host's toggle; the
+    /// double-tap commit untoggles it to close the cascade.
     @Binding var isOpen: Bool
     /// Apply a look (single tap): the host pins the per-photo override + live re-renders. Bar stays open.
     let onSelect: (ObscureStyle) -> Void
@@ -88,44 +91,9 @@ struct StylePickerBar: View {
         MultiLevelSelectBar(
             model: $model,
             isOpen: isOpen,
-            baseButtons: { baseRow },
             chipContent: { chip in StyleChipDisc(chip: chip) },
             onSelect: onSelect,
             onCommit: { style in onCommit(style); isOpen = false })
-    }
-
-    /// The base action row: a Frame decoration button (inert placeholder, matching the proto), the
-    /// palette toggle (opens/closes the cascade), and a More affordance. Icon-only, monochrome.
-    private var baseRow: some View {
-        Group {
-            baseButton(system: "camera.viewfinder", accessibility: "Frame", enabled: false) {}
-            Button {
-                isOpen.toggle()
-            } label: {
-                Image(systemName: "paintpalette")
-                    .font(.system(size: 20))
-                    .frame(width: 40, height: 40)
-                    .foregroundStyle(isOpen ? Color.white : Color(white: 0.81))
-                    .background(
-                        Circle().fill(isOpen ? Color.accentColor.opacity(0.92) : Color.clear))
-            }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("multiLevelSelect.palette")
-            .accessibilityLabel("Styles")
-            baseButton(system: "ellipsis", accessibility: "More", enabled: false) {}
-        }
-    }
-
-    private func baseButton(system: String, accessibility: String, enabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: system)
-                .font(.system(size: 19))
-                .frame(width: 40, height: 40)
-                .foregroundStyle(Color(white: 0.81))
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
-        .accessibilityLabel(accessibility)
     }
 }
 
