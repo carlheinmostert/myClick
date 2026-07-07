@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>myClick — the WB-session-* workline lifecycle</title>
+<title>myClick — the wb-session-* workline lifecycle</title>
 <style>
   :root{
     --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
@@ -11,7 +11,7 @@
     --node:#1b212b; --node-stroke:#3a4452;
     --flow:#5b6675; --flowhead:#8a93a1;
     /* ===== instructive colour layer: WHERE the state lives ===== */
-    --spine:#e6b34d;   /* gold   — the WB-* lifecycle spine (the six skills)                 */
+    --spine:#e6b34d;   /* gold   — the wb-* lifecycle spine (the six skills)                 */
     --board:#5aa9e6;   /* blue   — the wave board REGISTRY, canonical on origin/main         */
     --scratch:#5fbf8f; /* green  — LOCAL scratch (stack + handovers) — never git             */
     --writer:#b08ad9;  /* violet — the ephemeral detached-worktree WRITER + waveboard.py     */
@@ -97,10 +97,10 @@
 </style>
 </head>
 <body>
-  <h2 class="sr-only">This diagram traces the lifecycle of a work session on the myClick wave board, driven by six WB-session skills. Every skill begins with the same Step Zero, the registration guard, which asks the board helper whether this branch is already a registered workline: if the branch was cut off the wrong base the guard reports a base mismatch and the skill stops fail-closed, and if the branch is not yet registered the skill lazy-runs the start flow first. WB-session-start picks a worktree, picks the work type which fixes the base branch and the branch prefix, cuts a correctly named branch off the confirmed base, and registers the workline as one row on the board, then surfaces a session handle of the form label-dash-branch for the user to paste as the session name because a session cannot be renamed programmatically. From there the session runs WB-session-update any number of times to record status, pull-request number, build number, or a test verdict onto its row, and eventually WB-session-close to prune or mark the row and optionally remove the worktree and archive the session; the myclick continuous-integration pipeline also calls close at merge time. A parallel rendezvous lets a long session hand off: WB-session-handover writes a handoff document into local scratch, stores it against the row, and marks the row Handover; then in a fresh session WB-session-continue finds the Handover row, enters its worktree, reads the stored document into context, and flips the row back to In progress. WB-session-stack keeps a local, per-session stack of parked ideas that never executes until an explicit go. The wave board itself is the live registry on origin-slash-main: an array of integration waves plus two standing lanes, one for staging and one for main which documents and bench share; each row carries a base and a merge target and a letter label that is the workline. Reads use git show of origin-slash-main; every write goes through an ephemeral detached worktree off origin-slash-main, serialized with fetch and retry, and the only writer is the helper script waveboard-dot-py, always invoked branch-independently by piping the copy that lives on main. Local scratch under the user projects directory holds the per-workline stack file and the handover documents and never touches git; the board row only carries a pointer and a count to them. Colour marks where each thing lives: gold is the lifecycle spine of the six skills, blue is the board registry on origin-slash-main, green is local scratch that never touches git, violet is the ephemeral writer, red is the fail-closed base-mismatch stop, and warm marks the session handle surfaced for manual paste. The colour only reinforces; the numbering and the solid-versus-dashed lines carry the diagram with no colour at all. The diagram can be zoomed, panned by dragging, and reset; every step carries a round number, every solid flow edge a square F badge, and every dashed access edge a square A badge.</h2>
+  <h2 class="sr-only">This diagram traces the lifecycle of a work session on the myClick wave board, driven by six wb-session skills. Every skill begins with the same Step Zero, the registration guard, which asks the board helper whether this branch is already a registered workline: if the branch was cut off the wrong base the guard reports a base mismatch and the skill stops fail-closed, and if the branch is not yet registered the skill lazy-runs the start flow first. wb-session-start picks a worktree, picks the work type which fixes the base branch and the branch prefix, cuts a correctly named branch off the confirmed base, and registers the workline as one row on the board, then surfaces a session handle of the form label-dash-branch for the user to paste as the session name because a session cannot be renamed programmatically. From there the session runs wb-session-update any number of times to record status, pull-request number, build number, or a test verdict onto its row, and eventually wb-session-close to prune or mark the row and optionally remove the worktree and archive the session; the myclick continuous-integration pipeline also calls close at merge time. A parallel rendezvous lets a long session hand off: wb-session-handover writes a handoff document into local scratch, stores it against the row, and marks the row Handover; then in a fresh session wb-session-continue finds the Handover row, enters its worktree, reads the stored document into context, and flips the row back to In progress. wb-session-stack keeps a local, per-session stack of parked ideas that never executes until an explicit go. The wave board itself is the live registry on origin-slash-main: an array of integration waves plus two standing lanes, one for staging and one for main which documents and bench share; each row carries a base and a merge target and a letter label that is the workline. Reads use git show of origin-slash-main; every write goes through an ephemeral detached worktree off origin-slash-main, serialized with fetch and retry, and the only writer is the helper script waveboard-dot-py, always invoked branch-independently by piping the copy that lives on main. Local scratch under the user projects directory holds the per-workline stack file and the handover documents and never touches git; the board row only carries a pointer and a count to them. Colour marks where each thing lives: gold is the lifecycle spine of the six skills, blue is the board registry on origin-slash-main, green is local scratch that never touches git, violet is the ephemeral writer, red is the fail-closed base-mismatch stop, and warm marks the session handle surfaced for manual paste. The colour only reinforces; the numbering and the solid-versus-dashed lines carry the diagram with no colour at all. The diagram can be zoomed, panned by dragging, and reset; every step carries a round number, every solid flow edge a square F badge, and every dashed access edge a square A badge.</h2>
 
-  <h1>myClick — the WB-session-* workline lifecycle</h1>
-  <p class="sub">The six <b>WB-session-*</b> skills manage a work session's whole life against the <b>wave board</b> — the live registry of every line of work. Colour marks <b>where each thing lives</b>: <b style="color:var(--spine)">gold = the lifecycle spine</b> (the six skills), <b style="color:var(--board)">blue = the board registry</b> (canonical on <code style="color:#bcd">origin/main</code>), <b style="color:var(--scratch)">green = local scratch</b> (stack + handovers, never git), <b style="color:var(--writer)">violet = the ephemeral writer</b> (a throwaway detached worktree + <code style="color:#bcd">waveboard.py</code>), <b style="color:var(--stop)">red = the fail-closed STOP</b>. Every skill starts with the same <b style="color:var(--stop)">registration guard (0)</b>. Numbers and solid-vs-dashed lines carry the diagram; colour just reinforces it. Hover any node or edge for the detail; zoom top-right (or scroll / pinch), drag to pan, Reset returns to the start.</p>
+  <h1>myClick — the wb-session-* workline lifecycle</h1>
+  <p class="sub">The six <b>wb-session-*</b> skills manage a work session's whole life against the <b>wave board</b> — the live registry of every line of work. Colour marks <b>where each thing lives</b>: <b style="color:var(--spine)">gold = the lifecycle spine</b> (the six skills), <b style="color:var(--board)">blue = the board registry</b> (canonical on <code style="color:#bcd">origin/main</code>), <b style="color:var(--scratch)">green = local scratch</b> (stack + handovers, never git), <b style="color:var(--writer)">violet = the ephemeral writer</b> (a throwaway detached worktree + <code style="color:#bcd">waveboard.py</code>), <b style="color:var(--stop)">red = the fail-closed STOP</b>. Every skill starts with the same <b style="color:var(--stop)">registration guard (0)</b>. Numbers and solid-vs-dashed lines carry the diagram; colour just reinforces it. Hover any node or edge for the detail; zoom top-right (or scroll / pinch), drag to pan, Reset returns to the start.</p>
 
   <div class="card stage">
     <!-- ===== floating zoom / pan controls ===== -->
@@ -112,7 +112,7 @@
     </div>
 
     <svg id="diagram" viewBox="0 0 1340 1180" role="img"
-         aria-label="The WB-session lifecycle: a shared registration guard, the six WB-session skills as a spine, the handover-continue rendezvous, and the board-plus-scratch data panel. Zoomable and pannable.">
+         aria-label="The wb-session lifecycle: a shared registration guard, the six wb-session skills as a spine, the handover-continue rendezvous, and the board-plus-scratch data panel. Zoomable and pannable.">
       <defs>
         <marker id="flowhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
           <path d="M0,0 L7.5,3 L0,6 Z" fill="#8a93a1"/></marker>
@@ -190,7 +190,7 @@
       <g id="viewport">
 
       <!-- ================= section labels ================= -->
-      <text class="sectlbl" x="330" y="20" text-anchor="middle">SESSION LIFECYCLE (the six WB-session-* skills)</text>
+      <text class="sectlbl" x="330" y="20" text-anchor="middle">SESSION LIFECYCLE (the six wb-session-* skills)</text>
       <text class="sectlbl" x="1085" y="20" text-anchor="middle">THE REGISTRY &amp; SCRATCH</text>
 
       <!-- ================= SOLID FLOW EDGES (orthogonal) ================= -->
@@ -244,10 +244,10 @@
       <text class="edgelbl" x="352" y="280" text-anchor="middle">yes</text>
       <text class="edgelbl" x="150" y="200" text-anchor="middle">no → lazy-run start</text>
 
-      <!-- 1 WB-session-start · pick worktree + work type -->
+      <!-- 1 wb-session-start · pick worktree + work type -->
       <g class="node-g" data-tip="t1" data-kind="node">
         <rect class="node-bg spine-bg" x="180" y="292" width="300" height="68" rx="9"/>
-        <text class="skillname" x="330" y="316" text-anchor="middle">WB-session-start</text>
+        <text class="skillname" x="330" y="316" text-anchor="middle">wb-session-start</text>
         <text class="ts" x="330" y="334" text-anchor="middle">pick worktree · pick work type</text>
         <text class="ts" x="330" y="350" text-anchor="middle">type fixes the base + branch prefix</text>
         <circle class="badge" cx="198" cy="313" r="12"/><text class="bt" x="198" y="317" text-anchor="middle">1</text>
@@ -279,48 +279,48 @@
         <circle class="badge-handle" cx="198" cy="613" r="12"/><text class="bt" x="198" y="617" text-anchor="middle">4</text>
       </g>
 
-      <!-- 5 WB-session-update (repeatable) -->
+      <!-- 5 wb-session-update (repeatable) -->
       <g class="node-g" data-tip="t5" data-kind="node">
         <rect class="node-bg spine-bg" x="190" y="700" width="280" height="62" rx="9"/>
-        <text class="skillname" x="330" y="724" text-anchor="middle">WB-session-update</text>
+        <text class="skillname" x="330" y="724" text-anchor="middle">wb-session-update</text>
         <text class="ts" x="330" y="742" text-anchor="middle">status · PR · build · test verdict → row</text>
         <text class="ts" x="330" y="757" text-anchor="middle" fill="#e0c98a">repeatable — record any time</text>
         <circle class="badge" cx="208" cy="721" r="12"/><text class="bt" x="208" y="725" text-anchor="middle">5</text>
       </g>
 
-      <!-- 6 WB-session-close -->
+      <!-- 6 wb-session-close -->
       <g class="node-g" data-tip="t6" data-kind="node">
         <rect class="node-bg spine-bg" x="190" y="900" width="280" height="66" rx="9"/>
-        <text class="skillname" x="330" y="924" text-anchor="middle">WB-session-close</text>
+        <text class="skillname" x="330" y="924" text-anchor="middle">wb-session-close</text>
         <text class="ts" x="330" y="942" text-anchor="middle">prune / mark row · remove worktree?</text>
         <text class="ts" x="330" y="958" text-anchor="middle">archive session? (only on explicit yes)</text>
         <circle class="badge" cx="208" cy="921" r="12"/><text class="bt" x="208" y="925" text-anchor="middle">6</text>
       </g>
 
-      <!-- 7 WB-session-handover (rendezvous, session A) -->
+      <!-- 7 wb-session-handover (rendezvous, session A) -->
       <g class="node-g" data-tip="t7" data-kind="node">
         <rect class="node-bg spine-bg" x="20" y="802" width="200" height="68" rx="9"/>
-        <text class="skillname" x="120" y="824" text-anchor="middle" style="font-size:12px">WB-session-handover</text>
+        <text class="skillname" x="120" y="824" text-anchor="middle" style="font-size:12px">wb-session-handover</text>
         <text class="ts" x="120" y="841" text-anchor="middle">wraps the handoff skill</text>
         <text class="ts" x="120" y="857" text-anchor="middle">store doc · row → Handover</text>
         <circle class="badge" cx="38" cy="823" r="12"/><text class="bt" x="38" y="827" text-anchor="middle">7</text>
       </g>
       <text class="edgelbl" x="200" y="892" text-anchor="middle" fill="#9aa4b2">— session ends —</text>
 
-      <!-- 8 WB-session-continue (rendezvous, session B / fresh) -->
+      <!-- 8 wb-session-continue (rendezvous, session B / fresh) -->
       <g class="node-g" data-tip="t8" data-kind="node">
         <rect class="node-bg spine-bg" x="20" y="930" width="200" height="68" rx="9"/>
-        <text class="skillname" x="120" y="952" text-anchor="middle" style="font-size:12px">WB-session-continue</text>
+        <text class="skillname" x="120" y="952" text-anchor="middle" style="font-size:12px">wb-session-continue</text>
         <text class="ts" x="120" y="969" text-anchor="middle">FRESH session · find Handover</text>
         <text class="ts" x="120" y="985" text-anchor="middle">EnterWorktree · read doc · resume</text>
         <circle class="badge" cx="38" cy="951" r="12"/><text class="bt" x="38" y="955" text-anchor="middle">8</text>
       </g>
       <text class="edgelbl" x="120" y="918" text-anchor="middle" fill="#9aa4b2">a NEW session picks it up</text>
 
-      <!-- 9 WB-session-stack (local-only holding list) -->
+      <!-- 9 wb-session-stack (local-only holding list) -->
       <g class="node-g" data-tip="t9" data-kind="node">
         <rect class="node-bg spine-bg" x="720" y="738" width="270" height="66" rx="9"/>
-        <text class="skillname" x="855" y="762" text-anchor="middle">WB-session-stack</text>
+        <text class="skillname" x="855" y="762" text-anchor="middle">wb-session-stack</text>
         <text class="ts" x="855" y="780" text-anchor="middle">hold ideas as a table · id &lt;label&gt;&lt;n&gt;</text>
         <text class="ts" x="855" y="796" text-anchor="middle" fill="#e0c98a">nothing runs until an explicit "go"</text>
         <circle class="badge" cx="738" cy="759" r="12"/><text class="bt" x="738" y="763" text-anchor="middle">9</text>
@@ -330,7 +330,7 @@
       <g class="node-g" data-tip="t10" data-kind="node">
         <rect class="lane-bg" x="690" y="900" width="220" height="62" rx="9"/>
         <text class="t" x="800" y="924" text-anchor="middle">myclick-ci pipeline</text>
-        <text class="ts" x="800" y="942" text-anchor="middle">at merge → calls WB-session-close</text>
+        <text class="ts" x="800" y="942" text-anchor="middle">at merge → calls wb-session-close</text>
         <text class="ts" x="800" y="958" text-anchor="middle">retires the merged wave/row</text>
         <circle class="badge" cx="708" cy="921" r="12"/><text class="bt" x="708" y="925" text-anchor="middle">10</text>
       </g>
@@ -455,7 +455,7 @@
     <div class="card legend">
       <h2 class="h">What the colours mean</h2>
       <ul style="padding-left:18px;margin:0 0 14px">
-        <li><b style="color:var(--spine)">Gold = the lifecycle spine.</b> Steps 1–9: the six WB-session-* skills (start, update, close, handover, continue, stack) and the sub-steps of start. They <i>orchestrate</i>; the helper does the mechanics.</li>
+        <li><b style="color:var(--spine)">Gold = the lifecycle spine.</b> Steps 1–9: the six wb-session-* skills (start, update, close, handover, continue, stack) and the sub-steps of start. They <i>orchestrate</i>; the helper does the mechanics.</li>
         <li><b style="color:var(--stop)">Red = the fail-closed STOP.</b> Step 0, the registration guard every skill runs first. If the branch's <code>base</code> is provably not an ancestor of the branch → <code>baseMismatch</code> → the skill stops before work compounds on a wrongly-based branch.</li>
         <li><b style="color:var(--board)">Blue = the board registry.</b> Steps 11–13: the JSON that is canonical on <code>origin/main</code> — waves + two standing lanes, each holding rows. Reads use <code>git show origin/main:</code>, never the working-tree copy.</li>
         <li><b style="color:var(--writer)">Violet = the one writer.</b> Step 14: <code>waveboard.py</code>, invoked branch-independently, writing through an ephemeral detached worktree off <code>origin/main</code>, serialized with fetch+retry. It is the ONLY thing that mutates the board.</li>
@@ -477,7 +477,7 @@
       <h2 class="h">The registration guard (Step 0)</h2>
       <table>
         <tr><td><code>baseMismatch</code></td><td>branch cut off the wrong base → <b style="color:var(--stop)">STOP</b></td></tr>
-        <tr><td><code>registered:false</code></td><td>lazy-run WB-session-start, then continue</td></tr>
+        <tr><td><code>registered:false</code></td><td>lazy-run wb-session-start, then continue</td></tr>
         <tr><td><code>registered:true</code></td><td>proceed</td></tr>
       </table>
       <h2 class="h" style="margin-top:14px">Work type fixes the base</h2>
@@ -511,12 +511,12 @@
      ============================================================ */
   var TIPS = {
     t0: { n:"0", title:"Step 0 — the registration guard", kind:"stop", body:
-      "Every WB-session-* skill runs this first, before doing anything. It asks the board helper 'is this worktree + branch already a registered workline?' by running waveboard.py status (the board's only tool, run straight from the copy on main). Three outcomes: baseMismatch true → the branch was cut off the WRONG base (its recorded base is provably not an ancestor of the branch), so the skill STOPS fail-closed and warns, before work compounds on a mis-based branch; registered false → the skill lazy-runs the WB-session-start flow (steps 1-4) first, then continues; registered true → proceed. Fail-closed = when unsure, halt rather than risk the wrong action." },
+      "Every wb-session-* skill runs this first, before doing anything. It asks the board helper 'is this worktree + branch already a registered workline?' by running waveboard.py status (the board's only tool, run straight from the copy on main). Three outcomes: baseMismatch true → the branch was cut off the WRONG base (its recorded base is provably not an ancestor of the branch), so the skill STOPS fail-closed and warns, before work compounds on a mis-based branch; registered false → the skill lazy-runs the wb-session-start flow (steps 1-4) first, then continues; registered true → proceed. Fail-closed = when unsure, halt rather than risk the wrong action." },
 
     tReg: { title:"registered?", body:
-      "The guard's core question: does a row on the board already exist for this branch? The board is the live registry, so 'no row' means this session isn't tracked yet. YES → drop into the requested skill's own steps. NO → run WB-session-start (1-4) to create the row first, then come back." },
+      "The guard's core question: does a row on the board already exist for this branch? The board is the live registry, so 'no row' means this session isn't tracked yet. YES → drop into the requested skill's own steps. NO → run wb-session-start (1-4) to create the row first, then come back." },
 
-    t1: { n:"1", title:"WB-session-start — worktree + work type", body:
+    t1: { n:"1", title:"wb-session-start — worktree + work type", body:
       "Gives a session a home on the board. First it picks the git worktree (an independent checkout of the repo, so parallel sessions never share one tree) — the current one, a recently-active one, or a pasted path. Then it picks the WORK TYPE, which fixes both the base branch and the branch-name prefix: App code → base staging, feat/; Integration wave → base a chosen integ/* branch, feat/; Document → base main, docs/; Bench → base main, chore/. The base is never guessed — anything ambiguous is asked." },
 
     t2: { n:"2", title:"cut the branch off the base (fail loud)", body:
@@ -528,23 +528,23 @@
     t4: { n:"4", title:"surface the <label>-<branch> handle", kind:"handle", body:
       "The workline's LETTER label plus its branch — e.g. K-feat/recognition-cold-start — is surfaced for the user to paste as the session name, so the transcript and the board line up. We CANNOT rename a session programmatically (the CCD session name is user-owned), so this is an explicit manual paste. Start ends with a summary table and this handle." },
 
-    t5: { n:"5", title:"WB-session-update — record onto the row", body:
+    t5: { n:"5", title:"wb-session-update — record onto the row", body:
       "Records what changed onto this session's row: a status (In progress / Merged / Handover / Open / Closed), a PR (pull-request) number (also folded into the prs[] array), a build number a fix shipped in, a changed merge target, or a per-test verdict (Pending / Pass / Fail / Blocked / Deferred). It maps each to a waveboard.py update-row flag and touches only the fields that actually changed. REPEATABLE — a session updates its row any number of times across its life." },
 
-    t6: { n:"6", title:"WB-session-close — retire the workline", body:
+    t6: { n:"6", title:"wb-session-close — retire the workline", body:
       "Retires a finished workline. For a standing-lane row whose branch is merged (or whose worktree is being removed), it runs waveboard.py prune to drop the row cleanly; if the branch is abandoned unmerged, it MARKS the row (e.g. status Closed) so the board reads honestly rather than faking a merge. Then it offers — each only on an explicit yes — to remove the worktree (via ExitWorktree) and to archive the session. Integration-WAVE rows are retired by the myclick-ci wave-close flow, not here." },
 
-    t7: { n:"7", title:"WB-session-handover — package for pickup", body:
+    t7: { n:"7", title:"wb-session-handover — package for pickup", body:
       "Packages a long session so a fresh one can take over. It invokes the existing 'handoff' skill to write a compact handoff document (capturing PRs, plans, diffs by path), then waveboard.py handover-store copies that doc into LOCAL scratch (~/.claude/projects/-Users-chm-dev-myClick/handovers/<branch-slug>.md), sets the row status to Handover, and records the pointer on the row. The doc itself never touches git — only the row status + pointer land on the board. This is where session A ends." },
 
-    t8: { n:"8", title:"WB-session-continue — resume in a FRESH session", body:
+    t8: { n:"8", title:"wb-session-continue — resume in a FRESH session", body:
       "Run at the top of a NEW session to take over paused work. It reads the board, finds the row(s) whose status is Handover, enters the right worktree with the EnterWorktree tool (offering to recreate it from the branch if the path is gone), runs the registration guard now that it's in the worktree, reads the stored handover doc fully into context (that doc is the brief), and flips the row back to In progress. It never starts fresh work under an old handover — the doc says what to do next." },
 
-    t9: { n:"9", title:"WB-session-stack — a held list that never runs", body:
+    t9: { n:"9", title:"wb-session-stack — a held list that never runs", body:
       "Keeps this session's STACK: a captured-but-not-executed list of ideas and to-dos, stored in LOCAL scratch (no git write). Each item gets the id <label><n> (e.g. K4) from the workline label and a state (stacked / building / done / dropped). After ANY change it reflects the whole stack back as a markdown table — the load-bearing habit. Stacking NEVER executes, builds, merges, or deploys until an explicit 'go'; feedback ('looks good') is not a go. Only 'go' graduates an item into real work." },
 
     t10:{ n:"10", title:"myclick-ci pipeline (external caller)", body:
-      "The ship pipeline that promotes a wave from an integration branch to staging and out to TestFlight (Apple's beta-distribution service), and releases staging to production. At MERGE time it calls WB-session-close / waveboard.py prune to retire the merged wave or row — so wave rows are retired by CI, not by a hand-edit of the board." },
+      "The ship pipeline that promotes a wave from an integration branch to staging and out to TestFlight (Apple's beta-distribution service), and releases staging to production. At MERGE time it calls wb-session-close / waveboard.py prune to retire the merged wave or row — so wave rows are retired by CI, not by a hand-edit of the board." },
 
     t11:{ n:"11", title:"the wave board — the live registry", kind:"board", body:
       "The single registry of every active line of work in the repo. The canonical DATA is integration-wave-board.json on origin/main; the human-readable schema is the contract doc. It is regenerated into a self-contained HTML viewer so anyone can open it and see every workline in flight. READS use git show origin/main:… after a git fetch — never the working-tree copy on a feature branch, which drifts and is not the registry." },
@@ -573,21 +573,21 @@
     F5: { n:"F5", edge:true, title:"flow F5 · register → surface handle", body:
       "Solid flow edge. After the row exists, start surfaces the <label>-<branch> handle for the user to paste as the session name." },
     F6: { n:"F6", edge:true, title:"flow F6 · start → update", body:
-      "Solid flow edge. Registered and named, the session now does real work and records what changes with WB-session-update." },
+      "Solid flow edge. Registered and named, the session now does real work and records what changes with wb-session-update." },
     F7: { n:"F7", edge:true, title:"flow F7 · update repeats", body:
-      "Solid flow edge — the self-loop. WB-session-update is repeatable: a session records status / PR / build / test verdicts onto its row any number of times across its life." },
+      "Solid flow edge — the self-loop. wb-session-update is repeatable: a session records status / PR / build / test verdicts onto its row any number of times across its life." },
     F8: { n:"F8", edge:true, title:"flow F8 · update → close", body:
-      "Solid flow edge. When the work is finished, the session runs WB-session-close to retire the workline." },
+      "Solid flow edge. When the work is finished, the session runs wb-session-close to retire the workline." },
     F9: { n:"F9", edge:true, title:"flow F9 · update → handover", body:
-      "Solid flow edge. Instead of closing, a long session can hand off: it branches to WB-session-handover to package the work for a fresh session." },
+      "Solid flow edge. Instead of closing, a long session can hand off: it branches to wb-session-handover to package the work for a fresh session." },
     F10:{ n:"F10", edge:true, title:"flow F10 · handover → continue (rendezvous)", body:
-      "Solid flow edge — the cross-session rendezvous. Handover ends session A with the row marked Handover; WB-session-continue, in a FRESH session, picks that row up. The gap between the two boxes is a new session boundary." },
+      "Solid flow edge — the cross-session rendezvous. Handover ends session A with the row marked Handover; wb-session-continue, in a FRESH session, picks that row up. The gap between the two boxes is a new session boundary." },
     F11:{ n:"F11", edge:true, title:"flow F11 · continue → resume (row → In progress)", body:
       "Solid flow edge. Continue re-enters the worktree, reads the stored doc, and resumes the work — flipping the row status back to In progress and rejoining the update loop." },
     F12:{ n:"F12", edge:true, title:"flow F12 · myclick-ci → close", body:
-      "Solid flow edge. The myclick-ci ship pipeline calls WB-session-close at merge time to retire the merged wave/row — an external entry into close." },
+      "Solid flow edge. The myclick-ci ship pipeline calls wb-session-close at merge time to retire the merged wave/row — an external entry into close." },
     F13:{ n:"F13", edge:true, title:"flow F13 · session → stack", body:
-      "Solid flow edge. At any point a session can park ideas with WB-session-stack — a held list that sits beside the active work and never executes until an explicit go." },
+      "Solid flow edge. At any point a session can park ideas with wb-session-stack — a held list that sits beside the active work and never executes until an explicit go." },
 
     A1: { n:"A1", edge:true, title:"access A1 · guard READS the board", kind:"board", body:
       "Dashed access edge. The registration guard READS the registry (waveboard.py status) via git show origin/main — a read, never a write." },
@@ -875,7 +875,7 @@
       'translate(' + r2(state.tx) + ',' + r2(state.ty) + ') scale(' + r4(state.s) + ')');
     zoomLevelEl.textContent = Math.round(state.s * 100) + '%';
     svg.setAttribute('aria-label',
-      'The WB-session lifecycle diagram. Zoom ' + Math.round(state.s*100) + ' percent.');
+      'The wb-session lifecycle diagram. Zoom ' + Math.round(state.s*100) + ' percent.');
   }
   function r2(n){ return Math.round(n*100)/100; }
   function r4(n){ return Math.round(n*10000)/10000; }

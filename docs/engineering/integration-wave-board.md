@@ -4,7 +4,7 @@
 
 The wave board is the **live registry of every active line of work** in the
 repo. It began life tracking only integration waves; it now also tracks
-standing worklines against `staging` and `main`. A family of **WB-\*** session
+standing worklines against `staging` and `main`. A family of **wb-\*** session
 skills manages a work session's whole lifecycle against it.
 
 ## Table of contents
@@ -16,7 +16,7 @@ skills manages a work session's whole lifecycle against it.
 - [The workline letter and the session handle](#the-workline-letter-and-the-session-handle)
 - [The read/write protocol](#the-readwrite-protocol)
 - [The helper: scripts/waveboard.py](#the-helper-scriptswaveboardpy)
-- [The WB-\* skill family](#the-wb-skill-family)
+- [The wb-\* skill family](#the-wb-skill-family)
 - [The registration guard](#the-registration-guard)
 - [Pruning: keeping the registry live](#pruning-keeping-the-registry-live)
 - [Local scratch: stack and handovers](#local-scratch-stack-and-handovers)
@@ -45,7 +45,7 @@ this document. The single source of *data* is the JSON (below).
 | **Viewer (self-contained HTML snapshot)** | `docs/engineering/wave-board-viewer.html` |
 | **The only writer** | `scripts/waveboard.py` |
 | **The viewer generator** | `scripts/build-wave-board.py` |
-| **The lifecycle skills** | `.claude/skills/WB-session-*/` |
+| **The lifecycle skills** | `.claude/skills/wb-session-*/` |
 
 ## Waves and lanes
 
@@ -160,7 +160,7 @@ they all use this `git show origin/main:` idiom.
 Every load-bearing step fails loud with an actionable message; nothing degrades
 silently.
 
-## The WB-\* skill family
+## The wb-\* skill family
 
 Six skills manage a session's lifecycle against the board. They orchestrate;
 `waveboard.py` does the mechanics. Each skill's **Step 0 is the registration
@@ -168,16 +168,16 @@ guard** (below).
 
 | Skill | Job |
 | --- | --- |
-| **WB-session-start** | Pick the worktree, pick the work type (App code → staging/feat; Integration wave → chosen `integ/*`/feat; Document → main/docs; Bench → main/chore), take a one-line description, slugify it to `<prefix>/<slug>`, cut the branch fail-loud off the confirmed base, and register the workline. Ends with a summary table and the `<label>-<branch>` handle to paste as the session name. |
-| **WB-session-update** | Gather what changed (status / PR / build / test) and call `update-row`. Show the updated row. |
-| **WB-session-close** | Confirm, prune this branch's lane row (or mark it merged), and offer to remove the worktree and archive the session. |
-| **WB-session-handover** | Invoke the existing `handoff` skill to produce the doc, store it with `handover-store`, and tell the user how to continue in a fresh session. |
-| **WB-session-continue** | Find `Handover` rows, enter the right worktree, read the stored handover into context, continue, and flip the row back to `In progress`. |
-| **WB-session-stack** | Manage the local per-session stack conversationally — after any change, reflect the full stack back as a table. **Stacking never executes/builds until an explicit "go";** feedback is not a go. |
+| **wb-session-start** | Pick the worktree, pick the work type (App code → staging/feat; Integration wave → chosen `integ/*`/feat; Document → main/docs; Bench → main/chore), take a one-line description, slugify it to `<prefix>/<slug>`, cut the branch fail-loud off the confirmed base, and register the workline. Ends with a summary table and the `<label>-<branch>` handle to paste as the session name. |
+| **wb-session-update** | Gather what changed (status / PR / build / test) and call `update-row`. Show the updated row. |
+| **wb-session-close** | Confirm, prune this branch's lane row (or mark it merged), and offer to remove the worktree and archive the session. |
+| **wb-session-handover** | Invoke the existing `handoff` skill to produce the doc, store it with `handover-store`, and tell the user how to continue in a fresh session. |
+| **wb-session-continue** | Find `Handover` rows, enter the right worktree, read the stored handover into context, continue, and flip the row back to `In progress`. |
+| **wb-session-stack** | Manage the local per-session stack conversationally — after any change, reflect the full stack back as a table. **Stacking never executes/builds until an explicit "go";** feedback is not a go. |
 
 ## The registration guard
 
-Every WB-\* skill runs the same Step 0 before doing anything:
+Every wb-\* skill runs the same Step 0 before doing anything:
 
 ```
 python3 scripts/waveboard.py status --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"
@@ -185,7 +185,7 @@ python3 scripts/waveboard.py status --worktree "$PWD" --branch "$(git rev-parse 
 
 - **`baseMismatch` true** → STOP. The branch was forked off the wrong base;
   warn the user and do not proceed.
-- **`registered` false** → run the WB-session-start registration flow first,
+- **`registered` false** → run the wb-session-start registration flow first,
   then continue the requested action.
 - **`registered` true** → proceed.
 
@@ -203,7 +203,7 @@ removes a **standing-lane** row when either:
 - its `worktree` path no longer exists on disk.
 
 Integration-wave rows are **not** pruned here — those are retired by the
-wave-close flow in the myclick-ci pipeline (which now calls WB-session-close /
+wave-close flow in the myclick-ci pipeline (which now calls wb-session-close /
 `waveboard.py prune` rather than hand-editing the board).
 
 ## Local scratch: stack and handovers
@@ -257,6 +257,6 @@ Related: [Git and PR workflow (two tiers)](git-pr-integration-workflow.md).
 
 ## diagram: follow-up
 
-A polished house-standard diagram of the registry (waves + lanes + the WB-\*
+A polished house-standard diagram of the registry (waves + lanes + the wb-\*
 lifecycle) is a separate follow-up, not built here. When it lands it belongs in
 the Library under "How it works".

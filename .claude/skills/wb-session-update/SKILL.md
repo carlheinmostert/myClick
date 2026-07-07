@@ -1,10 +1,10 @@
 ---
-name: WB-session-update
+name: wb-session-update
 description: Waveboard session update — record what changed on this session's workline (status, PR number, build number, a test verdict) onto the wave board row. Use when Carl says "update the wave board", "mark this merged", "log build N", "record PR #NNN", "mark test X pass/fail", or after a meaningful change to the current line of work.
 argument-hint: "[what changed — e.g. 'PR 612 opened' / 'build 1502' / 'K3 pass']"
 ---
 
-# WB-session-update
+# wb-session-update
 
 Push what changed on this session's workline onto its wave board row. The helper
 does the mutation; this skill gathers the change and confirms.
@@ -17,7 +17,7 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
 
 - `baseMismatch: true` → **STOP.** Warn Carl the branch was forked off the wrong
   base; do not proceed.
-- `registered: false` → run **WB-session-start**'s registration flow first, then
+- `registered: false` → run **wb-session-start**'s registration flow first, then
   come back and continue this update.
 - `registered: true` → proceed.
 

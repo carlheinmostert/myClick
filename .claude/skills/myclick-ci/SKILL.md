@@ -87,11 +87,11 @@ git push origin :refs/tags/deploy-staging-<old>   # delete remote; also git tag 
 ```
 
 ### Close the wave on the board
-Once the wave's feature branches are merged, retire their rows on the [wave board](../../../docs/engineering/integration-wave-board.md) **through the helper — never by hand-editing the JSON.** For each merged feature branch, either run **WB-session-close** for that workline, or prune directly:
+Once the wave's feature branches are merged, retire their rows on the [wave board](../../../docs/engineering/integration-wave-board.md) **through the helper — never by hand-editing the JSON.** For each merged feature branch, either run **wb-session-close** for that workline, or prune directly:
 ```bash
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) prune   # drops standing-lane rows whose branch is merged or worktree is gone
 ```
-`prune` only retires **standing-lane** rows automatically. Integration-**wave** rows (this wave's feature rows) are retired when you close out the wave — mark each merged row and drop it via **WB-session-close** / `waveboard.py update-row` rather than editing `integration-wave-board.json` in place. The helper is the single writer of the board and keeps its embedded viewer regenerated; hand-edits drift and get lost.
+`prune` only retires **standing-lane** rows automatically. Integration-**wave** rows (this wave's feature rows) are retired when you close out the wave — mark each merged row and drop it via **wb-session-close** / `waveboard.py update-row` rather than editing `integration-wave-board.json` in place. The helper is the single writer of the board and keeps its embedded viewer regenerated; hand-edits drift and get lost.
 
 ---
 

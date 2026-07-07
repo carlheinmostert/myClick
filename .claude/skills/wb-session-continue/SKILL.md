@@ -1,10 +1,10 @@
 ---
-name: WB-session-continue
+name: wb-session-continue
 description: Waveboard session continue — pick up a handed-off workline in a fresh session, enter its worktree, read its handover doc into context, and resume. Use when Carl says "continue the handover", "pick up where we left off", "resume workline X", "wave board continue", or at the start of a fresh session meant to take over paused work.
 argument-hint: "[optional branch or workline label to resume]"
 ---
 
-# WB-session-continue
+# wb-session-continue
 
 Resume a handed-off workline. Read the board, find the `Handover` row, enter its
 worktree, load its handover doc, and continue. The helper reads the board and
@@ -46,7 +46,7 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
 
 - `baseMismatch: true` → **STOP** and warn Carl.
 - `registered: false` → unexpected for a handed-off branch; run
-  **WB-session-start**'s registration flow, then continue.
+  **wb-session-start**'s registration flow, then continue.
 - `registered: true` → proceed.
 
 ## 4. Load the handover into context

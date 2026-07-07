@@ -1,10 +1,10 @@
 ---
-name: WB-session-stack
+name: wb-session-stack
 description: Waveboard session stack — hold a running list of this session's ideas and to-dos without executing them, and reflect the full stack back as a table after every change. Use when Carl says "stack this", "add to the stack", "park it on the stack", "show the stack", "graduate that", "wave board stack", or wants to collect items in stack mode without building anything yet.
 argument-hint: "[what to stack, or 'show' / 'go <id>']"
 ---
 
-# WB-session-stack
+# wb-session-stack
 
 Keep this session's running **stack** — a held list of ideas and to-dos that are
 captured but **not executed**. The helper stores the stack locally (no git
@@ -21,7 +21,7 @@ python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/wav
 ```
 
 - `baseMismatch: true` → **STOP** and warn Carl.
-- `registered: false` → run **WB-session-start**'s registration flow first
+- `registered: false` → run **wb-session-start**'s registration flow first
   (the stack needs a workline label), then continue.
 - `registered: true` → proceed.
 

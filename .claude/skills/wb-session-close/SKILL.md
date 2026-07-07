@@ -1,10 +1,10 @@
 ---
-name: WB-session-close
+name: wb-session-close
 description: Waveboard session close — retire this session's workline from the board once its branch is merged or abandoned, optionally remove the worktree and archive the session. Use when Carl says "close this session", "wrap up the workline", "this is done", "clean up the board", or after a branch has merged and the session's work is finished.
 argument-hint: "[optional note on the outcome]"
 ---
 
-# WB-session-close
+# wb-session-close
 
 Retire a finished workline: drop its board row, and optionally tidy the worktree
 and archive the session. The helper does the board mutation; this skill confirms

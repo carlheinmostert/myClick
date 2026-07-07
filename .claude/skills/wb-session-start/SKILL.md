@@ -1,10 +1,10 @@
 ---
-name: WB-session-start
+name: wb-session-start
 description: Waveboard session start — pick a worktree, choose the work type, cut a correctly-named branch off the right base, and register the session as a workline on the wave board. Use when Carl says "start a session", "wave board start", "new workline", "set up a branch for this", or at the top of any substantive piece of work that should be tracked on the board.
 argument-hint: "[one-line description of the work]"
 ---
 
-# WB-session-start
+# wb-session-start
 
 Set a session up as a tracked **workline** on the wave board: the right
 worktree, a correctly-named branch off the right base, and a registered row.
@@ -17,13 +17,13 @@ orchestrates.
 > Invoking it as `python3 <(git show origin/main:scripts/waveboard.py) …` runs
 > the one canonical copy from `main` regardless of the branch you're on — single
 > source, no per-branch copy to drift. The leading `git fetch origin main -q`
-> keeps it current. Every WB-\* skill uses this same idiom.
+> keeps it current. Every wb-\* skill uses this same idiom.
 
 Plain-English framing for Carl: "Let's give this session a home on the board —
 which worktree, what kind of work, what to call it — then I'll cut the branch
 and register it."
 
-## Step 0 — registration guard (every WB-\* skill runs this)
+## Step 0 — registration guard (every wb-\* skill runs this)
 
 ```bash
 python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) status --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"

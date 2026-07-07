@@ -190,8 +190,8 @@
         },
         {
           "file": "docs/diagrams/wb-session-lifecycle.html",
-          "title": "WB-session-* workline lifecycle",
-          "desc": "Interactive flow of how the six WB-session-* skills manage a work session against the wave board. The gold spine runs the shared registration guard (Step 0: waveboard.py status — baseMismatch STOPs fail-closed, unregistered lazy-runs start) then start (worktree + work type fixes the base/prefix, cut branch, register, surface the <label>-<branch> handle to paste as the session name), the repeatable update, and close; plus the handover -> continue rendezvous across a fresh session, the local-only stack, and myclick-ci calling close at merge. Colour marks where each thing lives: blue = the board registry canonical on origin/main (waves + two standing lanes staging/main, rows carrying base -> mergeTarget), violet = the only writer waveboard.py via an ephemeral detached worktree, green = local scratch (stack + handovers) that never touches git, red = the fail-closed guard. Hover any step or connector for a plain-English explanation with every term spelled out."
+          "title": "wb-session-* workline lifecycle",
+          "desc": "Interactive flow of how the six wb-session-* skills manage a work session against the wave board. The gold spine runs the shared registration guard (Step 0: waveboard.py status — baseMismatch STOPs fail-closed, unregistered lazy-runs start) then start (worktree + work type fixes the base/prefix, cut branch, register, surface the <label>-<branch> handle to paste as the session name), the repeatable update, and close; plus the handover -> continue rendezvous across a fresh session, the local-only stack, and myclick-ci calling close at merge. Colour marks where each thing lives: blue = the board registry canonical on origin/main (waves + two standing lanes staging/main, rows carrying base -> mergeTarget), violet = the only writer waveboard.py via an ephemeral detached worktree, green = local scratch (stack + handovers) that never touches git, red = the fail-closed guard. Hover any step or connector for a plain-English explanation with every term spelled out."
         },
         {
           "file": "docs/diagrams/enrolment-idempotency.html",
@@ -448,7 +448,7 @@
         {
           "file": "docs/engineering/integration-wave-board.md",
           "title": "Integration wave board (workline registry)",
-          "desc": "The live registry of every active line of work. Integration waves plus two standing lanes (staging, main) hold rows — worklines — each with an explicit base and merge target, status, PRs, per-test verdicts, and pointers to the session's stack and handover. Documents the read/write protocol (git-show reads, serialized ephemeral-worktree writes via scripts/waveboard.py, never the working-tree copy), the WB-* session skill family, the registration guard, and how the registry is pruned live. A polished diagram is a separate follow-up."
+          "desc": "The live registry of every active line of work. Integration waves plus two standing lanes (staging, main) hold rows — worklines — each with an explicit base and merge target, status, PRs, per-test verdicts, and pointers to the session's stack and handover. Documents the read/write protocol (git-show reads, serialized ephemeral-worktree writes via scripts/waveboard.py, never the working-tree copy), the wb-* session skill family, the registration guard, and how the registry is pruned live. A polished diagram is a separate follow-up."
         },
         {
           "file": "docs/superpowers/specs/2026-05-28-recognition-spike-design.md",
