@@ -2,7 +2,7 @@
 """waveboard.py — the private helper that mutates the integration wave board.
 
 This is the ONLY thing that writes `docs/engineering/integration-wave-board.json`.
-The WB-* session skills call it; they orchestrate, this does the mechanics.
+The wb-* session skills call it; they orchestrate, this does the mechanics.
 
 Design contract (locked — see docs/engineering/integration-wave-board.md):
 
@@ -675,7 +675,7 @@ def _resolve_label(root: Path, branch: str) -> str:
     _, row = find_row(board, branch=branch)
     if row is None:
         die(
-            f"'{branch}' is not registered on the wave board — run WB-session-start "
+            f"'{branch}' is not registered on the wave board — run wb-session-start "
             f"(or waveboard.py register) first before stacking."
         )
     return row.get("label") or "?"
