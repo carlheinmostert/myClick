@@ -121,6 +121,12 @@ final class LightTablePublishModel: ObservableObject {
     /// EFFECTIVE armed set (intent intersected with the currently-valid destinations) is `armedClicks`.
     @Published private(set) var armedIntent: Set<UUID> = []
 
+    /// The destination currently being VIEWED through its lens — the table shows THIS destination's exact
+    /// outgoing render (spec section 7.2). nil = your copy (the local render). RADIO: at most one at a time.
+    /// Viewing is INDEPENDENT of arming (`armedClicks`): peek without arming, arm without peeking. Not
+    /// persisted (a lens is a transient inspection, unlike the sticky armed intent).
+    @Published private(set) var viewingDestinationID: UUID?
+
     /// The EFFECTIVE armed set: the durable `armedIntent` narrowed to destinations that are valid RIGHT NOW —
     /// My Photos (always valid) plus every currently streaming-on, non-family destination Click. Everything
     /// that reads "is this armed / what will the flick publish to" reads THIS, so a stale id (a Click the user
@@ -422,6 +428,33 @@ final class LightTablePublishModel: ObservableObject {
         armedStore.save(armedIntent)   // K28: persist the durable intent on every arm/disarm change
     }
 
+    /// Set (radio) which destination is being viewed through its lens. Passing nil — or the id already
+    /// viewed — returns to your copy. Ignores an id that is not a valid band right now (no phantom lens).
+    /// Viewing NEVER arms (orthogonal to `armedIntent`). A destination's own render is the lens; My Photos
+    /// is a valid view too (its outgoing copy IS your copy — the identity lens — but it stays selectable so
+    /// the radio is uniform).
+    func setViewing(_ id: UUID?, for frame: LightTableFrame?) {
+        guard let id else { viewingDestinationID = nil; return }
+        if viewingDestinationID == id { viewingDestinationID = nil; return }   // re-activate -> your copy
+        let valid = Set(validBands(for: frame).map(\.id))
+        guard valid.contains(id) else { return }
+        viewingDestinationID = id
+    }
+
+    /// Toggle a destination's lens (the chip-body tap). Same radio semantics as `setViewing`.
+    func toggleViewing(_ id: UUID, for frame: LightTableFrame?) {
+        setViewing(id, for: frame)
+    }
+
+    /// True when the table is currently showing `id`'s outgoing render.
+    func isViewing(_ id: UUID) -> Bool { viewingDestinationID == id }
+
+    /// The caption naming the current view, or nil when your copy is shown.
+    var lensCaption: String? {
+        guard let id = viewingDestinationID else { return nil }
+        return "Viewing \(name(for: id))"
+    }
+
     /// Live-update streaming destination bands when the hub toggles streaming or `refreshRoster()` lands.
     /// Refreshes distribute reads for the new destinations. K28: the durable `armedIntent` is DELIBERATELY NOT
     /// pruned here — a destination that drops off (whether the user really left the Click, or a transient K14
@@ -433,6 +466,11 @@ final class LightTablePublishModel: ObservableObject {
     func updateStreamingDestinations(_ ids: [UUID]) {
         guard ids != streamingClickIDs else { return }
         streamingClickIDs = ids
+        // A lens onto a destination that has dropped off (streaming toggled off, or the Click left) returns
+        // to your copy — never a lens onto a vanished destination.
+        if let viewing = viewingDestinationID, viewing != myPhotosID, !ids.contains(viewing) {
+            viewingDestinationID = nil
+        }
         refreshDistributeForStreamingDestinations()
     }
 
