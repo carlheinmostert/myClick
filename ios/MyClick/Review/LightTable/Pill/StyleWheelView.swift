@@ -1,3 +1,4 @@
+// Radial style wheel — device build for on-glass review (supersedes the flat rack).
 import SwiftUI
 import CoreGraphics
 
