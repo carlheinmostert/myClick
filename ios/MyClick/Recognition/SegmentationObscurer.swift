@@ -12,8 +12,12 @@ import CoreGraphics
 /// Coordinates: `boxes` are top-left origin pixel rects; CoreImage is bottom-left origin (Y flip).
 struct SegmentationObscurer: ImageObscuring {
     let segmenter: PersonSegmenting
-    let fallback: ImageObscuring
-    var ellipse: EllipseObscurer
+    /// Whole-frame fallback used whenever the segmentation path can't complete (no silhouette, mask
+    /// canvas fails, feather fails) — itself an ellipse obscurer, which never shrinks coverage.
+    let fallbackObscurer: ImageObscuring
+    /// The feathered ellipse whose mask is unioned with the silhouette on the success path, so faces
+    /// stay fully covered even when the silhouette is imperfect (the coverage-safety pass).
+    let coverageEllipse: EllipseObscurer
 
     // Shared tuning (blur scale/floor, feather scale/floor) lives in RecognitionConfig.
     let config: RecognitionConfig
@@ -46,12 +50,12 @@ struct SegmentationObscurer: ImageObscuring {
     }
 
     init(segmenter: PersonSegmenting = PersonSegmenter(),
-         fallback: ImageObscuring = EllipseObscurer(),
-         ellipse: EllipseObscurer = EllipseObscurer(),
+         fallbackObscurer: ImageObscuring = EllipseObscurer(),
+         coverageEllipse: EllipseObscurer = EllipseObscurer(),
          config: RecognitionConfig = .default) {
         self.segmenter = segmenter
-        self.fallback = fallback
-        self.ellipse = ellipse
+        self.fallbackObscurer = fallbackObscurer
+        self.coverageEllipse = coverageEllipse
         self.config = config
     }
 
@@ -74,7 +78,7 @@ struct SegmentationObscurer: ImageObscuring {
 
         // Segmentation failed -> fall back (ellipse, which itself never shrinks coverage).
         guard let rawSilhouette = segmenter.silhouetteMask(for: image) else {
-            return fallback.obscure(image, blurring: boxes)
+            return fallbackObscurer.obscure(image, blurring: boxes)
         }
 
         let width = image.width, height = image.height
@@ -100,7 +104,7 @@ struct SegmentationObscurer: ImageObscuring {
 
         // Union of head-region rectangles (box grown upward for hair, slightly wider).
         guard var headRegions = MaskCanvas.black(extent: extent) else {
-            return fallback.obscure(image, blurring: boxes)
+            return fallbackObscurer.obscure(image, blurring: boxes)
         }
         let whiteFill = CIImage(color: .white)
         for box in boxes {
@@ -120,8 +124,8 @@ struct SegmentationObscurer: ImageObscuring {
             .cropped(to: extent)
 
         // Coverage safety: union with the feathered ellipse mask so faces are always fully covered.
-        guard let ellipseMask = ellipse.featheredEllipseMask(for: boxes, imageHeight: h, extent: extent) else {
-            return fallback.obscure(image, blurring: boxes)
+        guard let ellipseMask = coverageEllipse.featheredEllipseMask(for: boxes, imageHeight: h, extent: extent) else {
+            return fallbackObscurer.obscure(image, blurring: boxes)
         }
         let union = segMask.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: ellipseMask])
 
@@ -132,7 +136,7 @@ struct SegmentationObscurer: ImageObscuring {
         // head silhouette — the opaque core stays a hard 1.0 so no face pixels leak through a
         // translucent edge (see featherOutward). Fall back to the ellipse path if feathering fails.
         guard let mask = featherOutward(union, radius: radii.feather, config: config, extent: extent) else {
-            return fallback.obscure(image, blurring: boxes)
+            return fallbackObscurer.obscure(image, blurring: boxes)
         }
 
         let blurred = base.clampedToExtent()

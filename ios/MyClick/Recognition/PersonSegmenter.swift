@@ -1,6 +1,7 @@
 import CoreImage
 import CoreGraphics
 import Vision
+import os
 
 /// Produces a person-silhouette mask (white = person) for an image. The protocol lets tests inject
 /// a fake; the real implementation runs Vision's person segmentation synchronously (one-shot still
@@ -29,6 +30,8 @@ struct PersonSegmenter: PersonSegmenting {
     /// knob. A still already at or below this is segmented as-is (no upscale of a small input).
     static let maxSegmentationLongestSide: CGFloat = 1536
 
+    private static let log = Logger(subsystem: "camera.myclick", category: "PersonSegmenter")
+
     func silhouetteMask(for image: CGImage) -> CIImage? {
         let fullW = CGFloat(image.width), fullH = CGFloat(image.height)
         guard fullW > 0, fullH > 0 else { return nil }
@@ -56,6 +59,10 @@ struct PersonSegmenter: PersonSegmenting {
         do {
             try handler.perform([request])
         } catch {
+            // Fail-closed: the caller obscures the whole frame when this returns nil. Log first so a
+            // Vision failure (unsupported pixel format, hardware/thermal, model unavailable) is visible
+            // in Console.app instead of silently manifesting as "everything obscured" field reports.
+            Self.log.error("Vision person segmentation failed: \(error.localizedDescription, privacy: .public)")
             return nil
         }
         guard let result = request.results?.first else { return nil }
@@ -75,9 +82,8 @@ struct PersonSegmenter: PersonSegmenting {
     /// Returns nil if the bitmap context can't be created (caller falls back to the ellipse path).
     private static func downscale(_ image: CGImage, toWidth tw: Int, height th: Int) -> CGImage? {
         guard tw > 0, th > 0,
-              let ctx = CGContext(data: nil, width: tw, height: th, bitsPerComponent: 8,
-                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+              let ctx = makeBitmapContext(width: tw, height: th, space: CGColorSpaceCreateDeviceRGB())
+        else { return nil }
         ctx.interpolationQuality = .medium
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: tw, height: th))
         return ctx.makeImage()
