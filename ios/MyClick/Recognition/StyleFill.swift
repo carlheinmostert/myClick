@@ -106,6 +106,44 @@ enum StyleFill {
         }
     }
 
+    // MARK: sticker decoration (spec section 3.3 — the glyph is decoration; the blur is the guarantee)
+
+    /// How much of the head box's larger dimension the glyph spans.
+    static let stickerGlyphBoxFraction: CGFloat = 0.9
+    /// The slight alternating rotation (radians) that keeps a row of stickers looking hand-placed.
+    static let stickerTiltRadians: CGFloat = 8 * .pi / 180
+
+    /// Composite the sticker glyph OVER the already-masked composite, one glyph per face box, with a
+    /// slight alternating tilt. DECORATION ONLY: a nil `glyphImage` (missing asset) returns the input
+    /// UNCHANGED — the photo is still anonymised by the fill underneath; the caller logs the miss.
+    /// `boxes` are top-left-origin pixel rects (the obscurer's convention); CoreImage is bottom-left,
+    /// so Y flips here exactly as it does for the masks.
+    static func decorateSticker(over composited: CIImage, boxes: [CGRect], glyphImage: CGImage?,
+                                imageHeight: CGFloat, extent: CGRect) -> CIImage {
+        guard let glyphImage, glyphImage.width > 0 else { return composited }
+        let glyph = CIImage(cgImage: glyphImage)
+        var out = composited
+        for (i, box) in boxes.enumerated() {
+            let ciBox = CGRect(x: box.minX, y: imageHeight - box.maxY,
+                               width: box.width, height: box.height)
+            let side = max(ciBox.width, ciBox.height) * stickerGlyphBoxFraction
+            guard side > 0 else { continue }
+            let scale = side / CGFloat(glyphImage.width)
+            let tilt = (i % 2 == 0 ? 1.0 : -1.0) * stickerTiltRadians
+            // Applied right-to-left to a glyph pixel: scale to `side`, centre on the origin, tilt,
+            // then translate the centre onto the box centre.
+            let transform = CGAffineTransform(translationX: ciBox.midX, y: ciBox.midY)
+                .rotated(by: tilt)
+                .translatedBy(x: -side / 2, y: -side / 2)
+                .scaledBy(x: scale, y: scale)
+            out = glyph.transformed(by: transform)
+                .applyingFilter("CISourceOverCompositing",
+                                parameters: [kCIInputBackgroundImageKey: out])
+                .cropped(to: extent)
+        }
+        return out
+    }
+
     /// Apply one geometry filter with `inputCenter` pinned to the extent's origin-side centre so the
     /// block grid is deterministic (CIPixellate-family filters default their centre to (150,150),
     /// which would shift the grid with no functional benefit). Nil when the filter is unavailable.
