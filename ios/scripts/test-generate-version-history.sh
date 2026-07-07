@@ -12,6 +12,9 @@ set -eu
 
 SELF_DIR=$(cd "$(dirname "$0")" && pwd)
 GEN_SCRIPT="$SELF_DIR/generate-version-history.sh"
+# The generator sources its filter from lib/changelog-filter.sh, so the fixture must carry
+# the lib alongside the copied script (this is fixture plumbing; the assertions are unchanged).
+FILTER_LIB="$SELF_DIR/lib/changelog-filter.sh"
 TEMPLATE="$SELF_DIR/../MyClick/PendingChanges.swift.template"
 
 FAILS=0
@@ -24,8 +27,9 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
 # Fixture repo laid out like the real tree so the script resolves IOS_DIR = <tmp>/ios.
-mkdir -p "$TMP/ios/scripts" "$TMP/ios/MyClick/Resources"
+mkdir -p "$TMP/ios/scripts/lib" "$TMP/ios/MyClick/Resources"
 cp "$GEN_SCRIPT" "$TMP/ios/scripts/"
+cp "$FILTER_LIB" "$TMP/ios/scripts/lib/"
 cp "$TEMPLATE" "$TMP/ios/MyClick/"
 
 cd "$TMP/ios"
@@ -75,8 +79,9 @@ assert_contains "$OUT" "sinceVersion = \"0.1\"" "sinceVersion stamped from the l
 echo "Shallow-clone fallback:"
 CLONE="$TMP/shallow"
 git clone -q --depth 1 "file://$TMP/ios/.git" "$CLONE/ios" 2>/dev/null || git clone -q --depth 1 "$TMP/ios" "$CLONE/ios"
-mkdir -p "$CLONE/ios/scripts" "$CLONE/ios/MyClick/Resources"
+mkdir -p "$CLONE/ios/scripts/lib" "$CLONE/ios/MyClick/Resources"
 cp "$GEN_SCRIPT" "$CLONE/ios/scripts/" 2>/dev/null || true
+cp "$FILTER_LIB" "$CLONE/ios/scripts/lib/" 2>/dev/null || true
 cp "$TEMPLATE" "$CLONE/ios/MyClick/" 2>/dev/null || true
 cp "$TMP/ios/MyClick/Resources/releases.json" "$CLONE/ios/MyClick/Resources/" 2>/dev/null || true
 # Remove any file so the shallow guard must write the empty bootstrap fresh.

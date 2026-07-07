@@ -27,6 +27,10 @@ SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 IOS_DIR=$(cd "$SCRIPT_DIR/.." && pwd)
 MYCLICK_DIR="$IOS_DIR/MyClick"
 
+# The sanitization filter (feat/fix eligibility, security denylist, Skip-Changelog: /
+# User-Note: trailers) is shared with draft-release-notes.sh — sourced, never duplicated.
+. "$SCRIPT_DIR/lib/changelog-filter.sh"
+
 TEMPLATE="$MYCLICK_DIR/PendingChanges.swift.template"
 SWIFT_OUT="$MYCLICK_DIR/PendingChanges.swift"
 RELEASES_JSON="$MYCLICK_DIR/Resources/releases.json"
@@ -51,11 +55,8 @@ if [ -f "$RELEASES_JSON" ]; then
     [ -n "$s" ] && SINCE_SHA="$s"
 fi
 
-# The security keyword denylist (case-insensitive, whole-word). Drops a commit REGARDLESS of
-# type when it matches the subject/scope or the final visible text — the sanitization floor.
-DENYLIST='security|crypto|cve|exploit|vuln|leak|key|secret|token|passkey|enclave|biometric'
-
-is_denied() { printf '%s' "$1" | grep -iwqE "($DENYLIST)"; }
+# The security denylist and the feat/fix filter live in the sourced changelog-filter.sh
+# (CHANGELOG_DENYLIST, changelog_is_denied, changelog_filter_range) — shared, not duplicated.
 
 # Escape a string for embedding inside a Swift "..." literal (backslash then doublequote).
 swift_escape() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
@@ -114,52 +115,21 @@ append_literal() {
     fi
 }
 
+# Walk the range through the SHARED filter. changelog_filter_range emits one
+# "<group>\t<text>" record per surviving commit (group = "new" | "fixed"); we read them
+# in the current shell (heredoc, not a pipe) so NEW_LIST/FIXED_LIST persist.
 if [ "$git_range" != "EMPTY" ]; then
-    hashes=$(git -C "$IOS_DIR" log --format=%H "$git_range" 2>/dev/null || echo "")
-    for h in $hashes; do
-        subject=$(git -C "$IOS_DIR" show -s --format=%s "$h" 2>/dev/null || echo "")
-        body=$(git -C "$IOS_DIR" show -s --format=%b "$h" 2>/dev/null || echo "")
-
-        # Eligible only if the subject is a Conventional-Commit feat/fix.
-        echo "$subject" | grep -Eq '^(feat|fix)(\([^)]*\))?!?:' || continue
-
-        # Skip-Changelog: trailer anywhere in the body force-excludes.
-        echo "$body" | grep -qiE '^[[:space:]]*Skip-Changelog:' && continue
-
-        type=$(echo "$subject" | sed -E 's/^(feat|fix).*/\1/')
-
-        # User-Note: <text> trailer overrides the visible line verbatim.
-        note=$(echo "$body" | grep -iE '^[[:space:]]*User-Note:' | head -1 | sed -E 's/^[[:space:]]*[Uu]ser-[Nn]ote:[[:space:]]*//')
-
-        if [ -n "$note" ]; then
-            text="$note"
-        else
-            # Strip the type(scope)!: prefix, drop trailing issue refs, sentence-case, add a period.
-            text=$(printf '%s' "$subject" | sed -E 's/^(feat|fix)(\([^)]*\))?!?:[[:space:]]*//')
-            text=$(printf '%s' "$text" | sed -E 's/[[:space:]]*\(#[0-9]+\)[[:space:]]*$//; s/[[:space:]]*#[0-9]+[[:space:]]*$//')
-            first=$(printf '%s' "$text" | cut -c1 | tr '[:lower:]' '[:upper:]')
-            rest=$(printf '%s' "$text" | cut -c2-)
-            text=$(printf '%s%s' "$first" "$rest")
-            case "$text" in
-                *.|*!|*\?) : ;;
-                '') : ;;
-                *) text="${text}." ;;
-            esac
-        fi
-
-        # Denylist: drop if the subject OR the final visible text mentions anything sensitive.
-        if is_denied "$subject" || is_denied "$text"; then
-            continue
-        fi
-        [ -z "$text" ] && continue
-
+    while IFS='	' read -r group text; do
+        [ -z "$group" ] && continue
         esc=$(swift_escape "$text")
-        if [ "$type" = "feat" ]; then
+        if [ "$group" = "new" ]; then
             NEW_LIST=$(append_literal "$NEW_LIST" "$esc")
         else
             FIXED_LIST=$(append_literal "$FIXED_LIST" "$esc")
         fi
-    done
+    done <<EOF
+$(changelog_filter_range "$IOS_DIR" "$git_range")
+EOF
 fi
 
 if [ -z "$NEW_LIST" ]; then NEW_ARRAY="[]"; else NEW_ARRAY="[$NEW_LIST]"; fi
