@@ -132,6 +132,19 @@ does the mechanics. A global `--dry-run` flag does everything except
 commit/push and prints the resulting board — use it for testing so the live
 board is never polluted.
 
+**Invocation is branch-independent.** The file lives on `main` only, but the
+skills run from any branch (a staging- or integ-based feature branch has no
+`scripts/waveboard.py` in its tree). So the skills run the canonical copy
+straight from `main`:
+
+```
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) <subcommand> …
+```
+
+One source of truth on `main`, no per-branch copy to drift, works from every
+worktree. The commands below show the plain form for readability; in the skills
+they all use this `git show origin/main:` idiom.
+
 | Subcommand | Job |
 | --- | --- |
 | `read` | Print the canonical board JSON (from origin/main). |

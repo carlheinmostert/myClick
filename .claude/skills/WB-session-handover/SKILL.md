@@ -14,7 +14,7 @@ the doc.
 ## Step 0 — registration guard
 
 ```bash
-python3 scripts/waveboard.py status --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) status --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"
 ```
 
 - `baseMismatch: true` → **STOP** and warn Carl.
@@ -31,7 +31,7 @@ The `handoff` skill writes the doc to an `mktemp` path — **capture that path**
 ## 2. Store it against the workline
 
 ```bash
-python3 scripts/waveboard.py handover-store \
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) handover-store \
   --branch "$(git rev-parse --abbrev-ref HEAD)" \
   --from "<the mktemp path from step 1>"
 ```

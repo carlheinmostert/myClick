@@ -12,7 +12,7 @@ does the mutation; this skill gathers the change and confirms.
 ## Step 0 — registration guard
 
 ```bash
-python3 scripts/waveboard.py status --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) status --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"
 ```
 
 - `baseMismatch: true` → **STOP.** Warn Carl the branch was forked off the wrong
@@ -37,7 +37,7 @@ From the argument or by asking briefly. Map to helper flags:
 ## 2. Apply
 
 ```bash
-python3 scripts/waveboard.py update-row --branch "$(git rev-parse --abbrev-ref HEAD)" \
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) update-row --branch "$(git rev-parse --abbrev-ref HEAD)" \
   [--status …] [--pr …] [--build …] [--test "…"] [--merge-target …]
 ```
 

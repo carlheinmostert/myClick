@@ -13,7 +13,7 @@ each destructive step with Carl first.
 ## Step 0 — registration guard
 
 ```bash
-python3 scripts/waveboard.py status --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) status --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"
 ```
 
 - `baseMismatch: true` → **STOP** and warn Carl.
@@ -35,7 +35,7 @@ For a standing-lane workline whose branch is merged (or whose worktree will be
 removed), prune it:
 
 ```bash
-python3 scripts/waveboard.py prune
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) prune
 ```
 
 `prune` drops standing-lane rows whose branch is merged into its `mergeTarget`

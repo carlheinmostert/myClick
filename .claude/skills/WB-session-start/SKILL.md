@@ -11,6 +11,14 @@ worktree, a correctly-named branch off the right base, and a registered row.
 The helper (`scripts/waveboard.py`) does every board mutation; this skill
 orchestrates.
 
+> **Why the commands below run the helper via `git show origin/main:`.**
+> `scripts/waveboard.py` lives on `main` only, but these skills run from any
+> branch (staging/integ feature branches don't have the file in their tree).
+> Invoking it as `python3 <(git show origin/main:scripts/waveboard.py) …` runs
+> the one canonical copy from `main` regardless of the branch you're on — single
+> source, no per-branch copy to drift. The leading `git fetch origin main -q`
+> keeps it current. Every WB-\* skill uses this same idiom.
+
 Plain-English framing for Carl: "Let's give this session a home on the board —
 which worktree, what kind of work, what to call it — then I'll cut the branch
 and register it."
@@ -18,7 +26,7 @@ and register it."
 ## Step 0 — registration guard (every WB-\* skill runs this)
 
 ```bash
-python3 scripts/waveboard.py status --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) status --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"
 ```
 
 - `baseMismatch: true` → **STOP.** The current branch was forked off the wrong
@@ -103,7 +111,7 @@ half-created branch.
 ## 5. Register the workline
 
 ```bash
-python3 scripts/waveboard.py register \
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) register \
   --branch "<prefix>/<slug>" \
   --base "<base>" \
   --merge-target "<target-branch>" \

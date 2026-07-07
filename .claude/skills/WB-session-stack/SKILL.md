@@ -17,7 +17,7 @@ Only an explicit "go" graduates an item into real work.
 ## Step 0 — registration guard
 
 ```bash
-python3 scripts/waveboard.py status --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) status --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"
 ```
 
 - `baseMismatch: true` → **STOP** and warn Carl.
@@ -28,7 +28,7 @@ python3 scripts/waveboard.py status --worktree "$PWD" --branch "$(git rev-parse 
 ## Add an item
 
 ```bash
-python3 scripts/waveboard.py stack-add --branch "$(git rev-parse --abbrev-ref HEAD)" \
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) stack-add --branch "$(git rev-parse --abbrev-ref HEAD)" \
   --text "<the item>" --type "<idea|task|bug|question|…>"
 ```
 
@@ -37,14 +37,14 @@ The helper assigns the id `<label><n>` (e.g. `K4`) from the workline label.
 ## Set an item's state
 
 ```bash
-python3 scripts/waveboard.py stack-set --branch "$(git rev-parse --abbrev-ref HEAD)" \
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) stack-set --branch "$(git rev-parse --abbrev-ref HEAD)" \
   --id "<id>" --state "<stacked|graduated|done|dropped>"
 ```
 
 ## List
 
 ```bash
-python3 scripts/waveboard.py stack-list --branch "$(git rev-parse --abbrev-ref HEAD)"
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) stack-list --branch "$(git rev-parse --abbrev-ref HEAD)"
 ```
 
 ## Reflect the FULL stack after every change
@@ -70,7 +70,7 @@ At a meaningful checkpoint (a handover, a close, or on demand) refresh the
 board's summary count so the row reflects reality:
 
 ```bash
-python3 scripts/waveboard.py update-row --branch "$(git rev-parse --abbrev-ref HEAD)" \
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) update-row --branch "$(git rev-parse --abbrev-ref HEAD)" \
   --stack-count <total> --stack-building <graduated>
 ```
 

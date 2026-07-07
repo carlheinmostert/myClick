@@ -13,7 +13,7 @@ the stored doc; this skill drives the pickup.
 ## 1. Find the handed-off workline
 
 ```bash
-python3 scripts/waveboard.py read
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) read
 ```
 
 Scan every wave/lane's rows for `intoInteg == "Handover"`.
@@ -41,7 +41,7 @@ git worktree add <path> <branch>
 ## 3. Registration guard (now that we're in the worktree)
 
 ```bash
-python3 scripts/waveboard.py status --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) status --worktree "$PWD" --branch "$(git rev-parse --abbrev-ref HEAD)"
 ```
 
 - `baseMismatch: true` → **STOP** and warn Carl.
@@ -52,7 +52,7 @@ python3 scripts/waveboard.py status --worktree "$PWD" --branch "$(git rev-parse 
 ## 4. Load the handover into context
 
 ```bash
-python3 scripts/waveboard.py handover-get --branch "$(git rev-parse --abbrev-ref HEAD)"
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) handover-get --branch "$(git rev-parse --abbrev-ref HEAD)"
 ```
 
 Read the file at the printed `handover` path fully into context. That doc is the
@@ -61,7 +61,7 @@ brief for the rest of the work.
 ## 5. Flip the row back to In progress
 
 ```bash
-python3 scripts/waveboard.py update-row --branch "$(git rev-parse --abbrev-ref HEAD)" --status "In progress"
+python3 <(git fetch origin main -q 2>/dev/null; git show origin/main:scripts/waveboard.py) update-row --branch "$(git rev-parse --abbrev-ref HEAD)" --status "In progress"
 ```
 
 ## 6. Resume
