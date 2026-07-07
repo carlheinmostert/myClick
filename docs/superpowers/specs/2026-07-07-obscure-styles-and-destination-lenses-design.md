@@ -105,28 +105,31 @@ There is also a plain UI problem: destination chips today are arm-only controls.
 
 ### 6.2 The design
 
-The photo on the table opens as **your copy** (local render, [§5](#5-style-cascade)). Each armed destination chip becomes a **lens** onto that destination's exact outgoing render.
+The photo on the table opens as **your copy** (local render, [§5](#5-style-cascade)). Each destination chip becomes a **lens** onto that destination's exact outgoing render — armed or not.
 
-Interaction mechanic — **decided: option A, press-to-peek**:
+Interaction mechanic — **decided: two-zone toggle chips** (revised at the 2026-07-07 prototype review, same workshop — see [§6.4](#64-rejected-alternatives) for the press-to-peek mechanic this replaces):
 
-- **Tap** a chip = arm/disarm. Unchanged from today.
-- **Hold** a chip = the table flips to that Click's exact outgoing render — its house style, its consent set — for as long as the hold lasts. Release snaps back to your copy.
-- **Hold, then drag up** = **pin** the lens for editing. A "Viewing as \<Click\> — Done" bar appears (the done-to-root pattern). While pinned, the style rack edits **that destination's** per-photo-per-Click tweak instead of the local override. Done pops back to your copy.
+- Each destination chip is a **split control** with two tap zones. A compact **"live" zone** at the chip's right end toggles the destination **armed** for publish. Tapping the **chip body** anywhere else toggles that Click as the **active view** — the table flips to that Click's exact outgoing render (its house style, its consent set).
+- **Radio behaviour:** at most one active view at a time. Activating another chip switches the view; tapping the active chip's body again returns the table to your copy.
+- **Viewing is independent of arming.** Peek at a destination without arming it; arm a destination without looking through it.
+- The active-view chip is **unmistakably marked**, and a table caption names the current view. The style rack stays always visible and edits whatever view is active — your copy's per-photo override when no lens is on, that destination's per-photo-per-Click tweak when its lens is.
+- **No hold or drag gestures anywhere in the lens mechanic.** There is no pin state and no "Viewing as — Done" ceremony; switching views is a plain tap, and returning to your copy is another.
 
 ### 6.3 Trust bonus
 
-Called out explicitly because it is the quiet win: the lens makes the **consent layer visible for the first time**. A parent can hold the class-Click chip and *see* that a non-member child is obscured in that Click's copy before sending. Until now the consent re-blur was a promise in the spec; the lens turns it into something you watch happen.
+Called out explicitly because it is the quiet win: the lens makes the **consent layer visible for the first time**. A parent can tap the class-Click chip and *see* that a non-member child is obscured in that Click's copy before sending. Until now the consent re-blur was a promise in the spec; the lens turns it into something you watch happen.
 
 Corollary rule: consent re-blur for a destination renders **in that copy's style**. A mosaic photo gains mosaic'd faces — never a foreign Gaussian smudge appearing only in the outgoing copy. One copy, one coherent texture.
 
 ### 6.4 Rejected alternatives
 
+- **A — press-to-peek:** hold a chip to peek at its render, hold-then-drag-up to pin it for editing behind a "Viewing as \<Click\> — Done" bar. This was the initially decided mechanic; it failed interactive prototype review — hold gestures rejected by founder. Rejected.
 - **B — lens strip:** a persistent row of per-destination thumbnails. Explicit and always-visible, but permanent chrome on a surface whose whole character is an uncluttered table; rejected.
 - **C — flip-the-photo swipe:** swipe the photo sideways to page through destination renders. Beautiful, but the Light Table's sideways gesture already pages the day, the conflict is unresolvable, and the affordance is undiscoverable; rejected.
 
 ### 6.5 Risk to verify
 
-The Light Table gesture surface is crowded (flick-to-dispatch, shred, paging, loupe zoom), and hold gestures are starvation-prone — this codebase has documented SwiftUI child-gesture starvation gotchas. **Device verification is required before the press-to-peek mechanic is final.** If holds prove unreliable on the real gesture stack, the mechanic gets redesigned; the lens concept (per-destination WYSIWYG at the Light Table) stands regardless.
+With no hold or drag gestures in the mechanic, gesture starvation is off the table. The remaining risk is **small tap targets**: the live zone is a compact region at the chip's right end, and both zones of the split control need comfortable hit areas in **both orientations**. **Device verification is required before the two-zone chip is final.** If the zones prove hard to hit reliably on the real gesture stack, the chip layout gets rethought; the lens concept (per-destination WYSIWYG at the Light Table) stands regardless.
 
 ## 7. Multi-person depth-of-field specifics
 
@@ -168,7 +171,7 @@ No photos are embedded here; the renders lived on the workshop board.
 
 - **Soft-focus keep-or-cut:** final call on [§3.5](#35-soft-focus--bokeh--on-probation-likely-cut); default assumption is cut.
 - **Sticker artwork:** per-Click asset design — Cat / the brand sprint.
-- **Peek-gesture device verification:** press-to-peek must survive the real Light Table gesture stack ([§6.5](#65-risk-to-verify)).
+- **Chip tap-target device verification:** both zones of the two-zone chip must be comfortably hittable in both orientations ([§6.5](#65-risk-to-verify)).
 - **DoF depth-tier tuning:** accept both-sharp physics violation vs scale sharpness by distance from primary subject ([§7](#7-multi-person-depth-of-field-specifics)).
 - **Style display names and copy:** founder-voice names for the picker (what does the user call "watercolor"?).
 - **Per-Click style member visibility:** does a member see the Click's house style anywhere outside admin settings (e.g. on the Click's detail screen), or is it admin-only until a photo arrives rendered in it?
