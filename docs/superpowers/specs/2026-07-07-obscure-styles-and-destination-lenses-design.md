@@ -6,7 +6,7 @@
 - [2. Taxonomy: Styles vs Options](#2-taxonomy-styles-vs-options)
 - [3. The v1 Styles](#3-the-v1-styles)
 - [4. The Options](#4-the-options)
-- [5. The style picker: radial style wheel](#5-the-style-picker-radial-style-wheel)
+- [5. The style picker: cascading multi-level select toolbar](#5-the-style-picker-cascading-multi-level-select-toolbar)
 - [6. Style cascade](#6-style-cascade)
 - [7. Destination lenses](#7-destination-lenses)
 - [8. Multi-person depth-of-field specifics](#8-multi-person-depth-of-field-specifics)
@@ -56,7 +56,7 @@ Rejected variant — **comic print** (`CIComicEffect`): rendered at the review a
 
 A friendly face-sticker rendered **over an anonymity blur**. The layering matters: the sticker is decoration; the blur underneath is the privacy layer. If the sticker asset failed to composite, the photo would still be anonymised — the guarantee never rests on artwork.
 
-The style includes **selecting the sticker glyph**: choosing Sticker on the style wheel ([§5](#5-the-style-picker-radial-style-wheel)) drills into the Sticker category, and the ring re-divides into the glyph variants — an initial set of friendly glyphs (smiley, star, heart), with a Click's own mascot artwork as the intended per-Click glyph later. The glyph choice is remembered like any style setting at every cascade level ([§6](#6-style-cascade)): app default, per-Click, per-photo / per-view. A class Click gets its mascot, a school Click its crest-adjacent character. What stays open is the glyph library's contents and brand fit (with Cat), plus the per-Click mascot pipeline ([§12](#12-open-questions)); the selection mechanic itself is decided.
+The style includes **selecting the sticker glyph**: choosing Sticker in the style picker ([§5](#5-the-style-picker-cascading-multi-level-select-toolbar)) opens the Sticker category, appending a row of glyph-variant chips — an initial set of friendly glyphs (smiley, star, heart), with a Click's own mascot artwork as the intended per-Click glyph later. The glyph choice is remembered like any style setting at every cascade level ([§6](#6-style-cascade)): app default, per-Click, per-photo / per-view. A class Click gets its mascot, a school Click its crest-adjacent character. What stays open is the glyph library's contents and brand fit (with Cat), plus the per-Click mascot pipeline ([§12](#12-open-questions)); the selection mechanic itself is decided.
 
 ### 3.4 Soft-focus / bokeh — on probation, likely cut
 
@@ -66,7 +66,7 @@ Live `CIBokehBlur` experiments in the workshop showed that disc bokeh applied to
 
 ## 4. The Options
 
-Two options at v1, both invoked per photo at the Light Table. Access point for both — and for Styles — is the floating **Action Toolbar** (the pill): the Styles toggle blooms the **radial style wheel** ([§5](#5-the-style-picker-radial-style-wheel)), and Depth-of-field and Remove sit alongside it as icon-only toggles, per app convention.
+Two options at v1, both invoked per photo at the Light Table. Access point for both — and for Styles — is the floating **Action Toolbar** (the pill): the Styles button drops the **cascading multi-level select toolbar** ([§5](#5-the-style-picker-cascading-multi-level-select-toolbar)), and Depth-of-field and Remove sit alongside it as icon-only toggles, per app convention.
 
 ### 4.1 Fake depth-of-field
 
@@ -84,50 +84,69 @@ Erase a stranger from the scene entirely via ML inpainting (LaMa — already ben
 
 Rejected: the initially-specified **per-stranger long-press action** — a hidden gesture on an invisible target — replaced by the explicit tool mode.
 
-## 5. The style picker: radial style wheel
+## 5. The style picker: cascading multi-level select toolbar
 
-**Supersedes the flat rack.** Earlier drafts of this doc described the style picker as a **flat rack that "grows from the pill"** — a linear strip of style swatches unfurling from the Action Toolbar. That description is **retired**. In a live prototype workshop with Carl on 2026-07-07 (eight prototype iterations, blessed), the flat rack was replaced by a **radial style wheel**. Every mention of a "style rack" elsewhere in this doc now refers to this wheel.
+**Supersedes the radial style wheel.** Earlier drafts of this doc described the style picker as a **radial style wheel** — a solid donut of wedge segments, drilling by re-center at a constant radius. That wheel was prototyped with Carl on 2026-07-07 and **rejected by the founder — "too round"**. It is retired. The chosen picker is a **cascading multi-level select toolbar**: the floating Action Toolbar pill grows *south* into a stack of option rows as the user drills. Every earlier mention of a "style wheel", "donut", "ring", or "wedge" as the picker now refers to this toolbar. (The wheel is recorded as a rejected iteration in [§11](#11-workshop-record).)
+
+Crucially, this picker is a **generic, reusable component**, not a style-specific control — see [§5.5](#55-architecture-generic-multi-level-select-component). The style picker is merely its first consumer.
 
 ### 5.1 Invocation and glyph
 
-The wheel is invoked by the **Styles toggle in the floating Action Toolbar** (the pill), alongside the Depth-of-field and Remove toggles ([§4](#4-the-options)). The Styles icon is a **painter's-palette glyph**, matching the app's iconography. Toggling Styles on blooms the wheel; toggling it off dismisses (see [§5.4](#54-selection-and-dismissal)).
+The picker is invoked by the **Styles button in the floating Action Toolbar** (the pill), alongside the Depth-of-field and Remove toggles ([§4](#4-the-options)). The Styles icon is a **painter's-palette glyph**, matching the app's iconography. Tapping the palette button drops the picker's first row of options **below the pill**; tapping it again (or committing, [§5.4](#54-selection-and-dismissal)) collapses the picker.
 
-### 5.2 The donut
+### 5.2 Grows south as one seamless panel
 
-The wheel is a **solid donut overlaid on the photo**, positioned **off to the side** so the stranger being obscured stays visible while the user auditions styles. It is one filled shape, not a scatter of controls:
+The Action Toolbar pill is **docked near the top** of the surface. Tapping the palette (Styles) button drops the **level-1 options as a row directly below the pill**. Each drill into a category **appends the next level's row below that** — the toolbar **grows south**, gaining height, as **one seamless panel**:
 
-- A filled **center core disc**.
-- **One concentric ring** around the core, divided into **touching wedge segments** (annular sectors). The wedges abut edge-to-edge — **no gaps, no floating circles, no separated chips**. The ring is a continuous band cut into slices.
+- **No gaps** between the pill and the option rows, or between rows. The pill and every open row read as a single continuous surface that has grown taller, not as separate floating controls.
+- Rows stack top-to-bottom in drill order: the pill, then level-1 (categories), then — once a category is opened — level-2 (that category's variants) below it. Collapsing a level removes its row and the panel shrinks back up.
 
-Each **wedge is filled with a live preview** of that style — the style rendered on a sample face, consistent with the Settings swatches ([§6](#6-style-cascade)), so the wedge shows what the style actually does rather than naming it. **Exception — sticker wedges are glyph-only:** a sticker wedge shows just the **glyph on a plain backing** (smiley, star, heart — no sample face), because a sticker's identity *is* its glyph, not a face treatment. The anonymity blur still applies under the sticker on the real photo ([§3.3](#33-sticker), [§9](#9-anonymity-gate)); the glyph-only wedge is a picker affordance, not a claim that the sticker alone anonymises.
+The panel replaces the retired wheel's donut/ring geometry entirely: there is no radius, no wedge, no re-center. Drilling is **appending a row**, not rotating a ring.
 
-**Root layout:**
+### 5.3 Round chips, no text, live previews
 
-- **Root ring wedges:** App default, Mosaic, Painterly, Sticker.
-- **Root core:** the palette icon.
+Options are **round chips** laid out along each row:
 
-### 5.3 Always two levels — drill by re-center
+- **Style chips show the live preview swatch** — the style rendered on a sample face by the **same renderer as Settings** ([§6](#6-style-cascade)), so the chip shows what the style actually does rather than naming it.
+- **Sticker chips are glyph-only discs** — just the **glyph on a plain backing** (smiley, star, heart — no sample face), because a sticker's identity *is* its glyph, not a face treatment. The anonymity blur still applies under the sticker on the real photo ([§3.3](#33-sticker), [§9](#9-anonymity-gate)); the glyph-only chip is a picker affordance, not a claim that the sticker alone anonymises.
+- **No text on chips.** The chip is the swatch or the glyph; identity is carried visually, never by a label.
+- The **selected chip and its active drill path** carry the **single blue accent** (per the app's blue-for-actions rule) — the chip in each open row that leads to the current selection is accented, so the drill path reads top-to-bottom; all other chips are **grey monochrome**.
 
-Screen space forbids a third ring, so the wheel is **always exactly two levels deep** and navigates by **drill-by-recenter at a constant radius** — the ring never grows a second band. Mechanic:
+**Level-1 (category) row:** App default, Mosaic, Painterly, Sticker.
 
-- Tapping a **wedge that has variants** animates that wedge **into the core**; the ring **re-divides into that category's variants** at the same radius. The core then shows **that category's preview**.
-  - **Mosaic** to Square / Hex / Crystal.
-  - **Painterly** to Watercolor / Dots.
-  - **Sticker** to Smiley / Star / Heart.
-- Tapping the **core** goes **back one level**. At the root level the core is **inert** (the palette icon; nothing to go back to).
+**Level-2 (variant) rows**, appended below when a category is opened:
 
-This replaces the retired flat rack's linear scroll and the earlier Sticker "glyph strip" ([§3.3](#33-sticker)): the Sticker glyphs are now the Sticker category's variant wedges, reached by drilling into Sticker.
+- **Mosaic** to Square / Hex / Crystal.
+- **Painterly** to Watercolor / Dots.
+- **Sticker** to Smiley / Star / Heart.
+
+This replaces both the retired wheel's drill-by-recenter and the earlier Sticker "glyph strip" ([§3.3](#33-sticker)): the Sticker glyphs are now the Sticker category's level-2 variant chips, revealed by opening Sticker.
 
 ### 5.4 Selection and dismissal
 
-- **Single tap a leaf** (a wedge with no further variants) — **applies that style to the photo's strangers live and keeps the wheel open**. The user auditions freely, tapping leaf after leaf, watching the off-to-the-side stranger re-render each time.
-- **Double tap a leaf** — **commits**: closes the wheel and untoggles the Styles pill.
-- **The Styles pill** (toggled off) and a **scrim tap** — **dismiss without an explicit commit**. The last applied style is **kept** (dismissal is not a cancel; auditioning already applied the style live).
+- **Single tap a leaf** (a chip with no further variants) — **applies that style to the photo's strangers live and keeps the picker open**. The user auditions freely, tapping leaf after leaf, watching the stranger re-render each time; the panel stays open at its current depth.
+- **Double tap a leaf** — **applies and collapses**: the picker collapses and the Styles pill deactivates.
+- A **transient label** flashes the selection — **"Variant · Category"** (e.g. "Watercolor · Painterly") — for **~1.5-2 seconds**, then fades. It is a confirmation flash, not persistent chrome, and never a label on the chip itself.
+- Tapping the **Styles pill** (to deactivate) and a **scrim tap** both **dismiss without an explicit commit**. The last applied style is **kept** (dismissal is not a cancel; auditioning already applied the style live).
 
-Chrome and motion:
+Motion: the picker uses the **settings-style scale-in bloom** as each row appears; rows animate in below the pill and the panel height grows with them.
 
-- The **selected leaf** carries the **single blue accent** (per the app's blue-for-actions rule); all other wheel chrome is **grey monochrome**.
-- The wheel uses the **settings-style scale-in bloom** animation on appear.
+### 5.5 Architecture: generic multi-level select component
+
+The picker is a **generic, data-driven component** — there are **no style types baked into it**. It renders and drives a **node tree**, where each node carries:
+
+- an **icon or preview** to render on its chip (an arbitrary view — a live style swatch, a glyph disc, or anything else a consumer supplies),
+- optional **children** (the next level's nodes; a node with children is a drillable category, a node without is a leaf), and
+- a **leaf action** (what applying that leaf does).
+
+The component exposes two callbacks:
+
+- **`onSelect`** — fired on a single tap of a leaf (apply live, keep open).
+- **`onCommit`** — fired on a double tap of a leaf (apply and collapse).
+
+The component owns only the interaction and the south-growing panel layout ([§5.2](#52-grows-south-as-one-seamless-panel)), the round-chip rendering of each node's supplied icon/preview ([§5.3](#53-round-chips-no-text-live-previews)), the active-path accent, and the transient selection label. It knows nothing about ObscureStyle.
+
+The **style picker is the first consumer.** It maps the ObscureStyle catalog into the generic node tree — categories (Mosaic, Painterly, Sticker) become parent nodes whose children are their variants; each style/variant node's icon is its live preview swatch (or glyph disc for stickers); each leaf's action applies that ObscureStyle to the photo's strangers. Other floating-toolbar scenarios (future multi-level selections off the Action Toolbar) reuse the same component by supplying their own node tree and callbacks.
 
 ## 6. Style cascade
 
@@ -136,10 +155,10 @@ Styles cascade because they only touch strangers ([§2](#2-taxonomy-styles-vs-op
 1. **Factory default: pixel mosaic, square variant.** Only touches strangers, self-explanatory, cheapest live render.
 2. **App default:** configurable in Settings via **visual swatches** — a live-rendered sample row showing each style applied to a sample face, never a blank form or a dropdown of words (per repo conventions).
 3. **Per-Click style:** a Click may carry a house style. It applies to (a) that Click's streamed copies and (b) Mode B batch exports under that Click's context. For Mode B, the batch grid previews entirely in the Click's style before export — the preview inherently shows exactly what leaves, WYSIWYG by construction.
-4. **Per-photo override:** the Light Table style wheel, bloomed from the Action Toolbar pill's Styles toggle ([§5](#5-the-style-picker-radial-style-wheel)). Re-renders strangers live, pre-develop. Because originals are held (encrypted) until develop, style switching is **lossless up to the leak boundary** — flip styles freely, nothing is baked. After develop it is locked: develop remains the irreversible gate, unchanged.
+4. **Per-photo override:** the Light Table style picker, dropped from the Action Toolbar pill's Styles button ([§5](#5-the-style-picker-cascading-multi-level-select-toolbar)). Re-renders strangers live, pre-develop. Because originals are held (encrypted) until develop, style switching is **lossless up to the leak boundary** — flip styles freely, nothing is baked. After develop it is locked: develop remains the irreversible gate, unchanged.
 5. **Per-photo-per-Click tweak:** the finest grain, edited through a pinned destination lens ([§7](#7-destination-lenses)).
 
-Style-scoped settings ride the same cascade: the Sticker glyph ([§3.3](#33-sticker)) is remembered at every level — an app-default glyph, a per-Click glyph (the Click's mascot is the intended case), and a per-photo / per-view choice among the wheel's Sticker-category variant wedges ([§5.3](#53-always-two-levels--drill-by-re-center)).
+Style-scoped settings ride the same cascade: the Sticker glyph ([§3.3](#33-sticker)) is remembered at every level — an app-default glyph, a per-Click glyph (the Click's mascot is the intended case), and a per-photo / per-view choice among the picker's Sticker-category variant chips ([§5.3](#53-round-chips-no-text-live-previews)).
 
 Resolution is **per (photo, destination)**:
 
@@ -165,7 +184,7 @@ Interaction mechanic — **decided: two-zone toggle chips** (revised at the 2026
 - Each destination chip is a **split control** with two tap zones. A compact **"live" zone** at the chip's right end toggles the destination **armed** for publish. Tapping the **chip body** anywhere else toggles that Click as the **active view** — the table flips to that Click's exact outgoing render (its house style, its consent set).
 - **Radio behaviour:** at most one active view at a time. Activating another chip switches the view; tapping the active chip's body again returns the table to your copy.
 - **Viewing is independent of arming.** Peek at a destination without arming it; arm a destination without looking through it.
-- The active-view chip is **unmistakably marked**, and a table caption names the current view. The style wheel (bloomed from the Action Toolbar pill's Styles toggle, [§5](#5-the-style-picker-radial-style-wheel)) edits whatever view is active — your copy's per-photo override when no lens is on, that destination's per-photo-per-Click tweak when its lens is.
+- The active-view chip is **unmistakably marked**, and a table caption names the current view. The style picker (dropped from the Action Toolbar pill's Styles button, [§5](#5-the-style-picker-cascading-multi-level-select-toolbar)) edits whatever view is active — your copy's per-photo override when no lens is on, that destination's per-photo-per-Click tweak when its lens is.
 - **No hold or drag gestures anywhere in the lens mechanic.** There is no pin state and no "Viewing as — Done" ceremony; switching views is a plain tap, and returning to your copy is another.
 
 ### 7.3 Trust bonus
@@ -218,7 +237,8 @@ Decisions in this doc were made on a live visual board on 2026-07-07: real bench
 - **Comic print** (`CIComicEffect`): rendered and rejected as a painterly variant — harsh red/black halftone, unfriendly ([§3.2](#32-painterly)).
 - **Scary-painterly** (turbulence displacement): tried and rejected outright; this is where the **no-warping hard rule** ([§3.2](#32-painterly)) was set.
 - **Removal as a per-stranger long-press** ([§4.2](#42-removal)): rejected at the continued review — a hidden gesture on an invisible target — replaced by the pill-toggled tool mode.
-- **Flat style rack** (linear strip growing from the pill): the initially specified style picker; replaced across eight blessed prototype iterations by the **radial style wheel** ([§5](#5-the-style-picker-radial-style-wheel)).
+- **Flat style rack** (linear strip growing from the pill): the initially specified style picker; replaced across eight prototype iterations by the radial style wheel, which was itself then rejected (below).
+- **Radial style wheel** (a solid donut of wedge segments, drilling by re-center at a constant radius): prototyped as the successor to the flat rack, then **rejected by the founder — "too round"**. Replaced by the **cascading multi-level select toolbar** ([§5](#5-the-style-picker-cascading-multi-level-select-toolbar)) — the panel that grows south from the Action Toolbar pill — which is now the decided picker.
 
 No photos are embedded here; the renders lived on the workshop board.
 
