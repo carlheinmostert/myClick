@@ -73,8 +73,6 @@ struct PersonDetailView: View {
     /// never shows a blank form (house rule: mint-with-default, rename inline). Recomputed each time the
     /// chip is tapped so two adds in one visit don't collide on the same default.
     @State private var newLookName = ""
-    /// The remove-taught confirmation (destructive, honest wording) on the expanded two-up.
-    @State private var confirmRemoveTaught = false
     /// A FAILED taught-look removal, surfaced loudly (never silently): nil = no failure pending.
     @State private var removeFailure: String?
     /// The "Remove this look" confirmation (item B) — prune the SELECTED named variant set whole, keeping
@@ -84,26 +82,9 @@ struct PersonDetailView: View {
     /// `removeFailure` (the taught-seat removal) so the two destructive paths never cross wires.
     @State private var removeLookFailure: String?
 
-    /// Everything the expanded-look sheet shows for one tapped constellation cell: the look's label, the
-    /// set it belongs to, and up to two SEATS (PROTOCOL §4.7) — the enrolled sweep capture and the taught
-    /// correction — each with its decrypted crop (nil when no sidecar is stored) and its capture date
-    /// (nil = the pre-feature "date not recorded" sentinel, told honestly).
-    private struct ExpandedCell: Identifiable {
-        struct Seat {
-            let captureID: UUID
-            let sidecar: SidecarImage?
-            let capturedAt: Date?
-            /// The stored composite capture score (0...1; -1 = unknown), shown as the per-seat quality badge
-            /// in the two-up so a contested cell surfaces BOTH scores (item 2).
-            let score: Double
-        }
-        let id: UUID            // the front capture's id
-        let pose: EnrolmentPose // the cell's look, so the two-up's "Re-take" can redo JUST this one (item 3)
-        let poseLabel: String
-        let setName: String
-        let sweep: Seat?        // the enrolled sweep seat (nil for a taught-only cell)
-        let taught: Seat?       // the taught correction seat (nil for a sweep-only cell)
-    }
+    // `ExpandedCell` (and its `Seat`) is a top-level value type in `ExpandedLookSheets.swift`:
+    // `CompassPoseGrid` constructs it on a cell tap and hands it to this parent's `expandedCell` state,
+    // which drives the `ExpandedLookSheets` sheet. Both surfaces reference the same shared shape.
 
     init(person: EnrolledPerson, store: RosterStore, pipeline: RecognitionPipeline,
          onChange: @escaping () -> Void,
@@ -355,7 +336,20 @@ struct PersonDetailView: View {
                 startScopedRecapture = true
             }
         }) { cell in
-            expandedCellSheet(cell)
+            // The expanded-look UI is `ExpandedLookSheets`; it requests actions through callbacks and the
+            // parent keeps the recapture routing. Re-take pre-targets the pose, defers the recapture via the
+            // `pendingRecapture` handoff, and dismisses the sheet (unchanged handshake). Remove-taught routes
+            // to the store call, whose loud failure surfaces through the `removeFailure` binding.
+            ExpandedLookSheets(cell: cell,
+                               personName: person.name,
+                               removeFailure: $removeFailure,
+                               onRetake: { pose in
+                                   recaptureTargetPose = pose
+                                   pendingRecapture = true
+                                   expandedCell = nil
+                               },
+                               onRemoveTaught: { seat in removeTaughtCapture(seat) },
+                               onClose: { expandedCell = nil })
         }
         // REMOVE THIS LOOK confirm (item B): honest, founder-voice wording that names the shred and what
         // survives. The destructive button reads "Remove look"; Cancel is the safe default. The title/message
@@ -606,171 +600,6 @@ struct PersonDetailView: View {
     /// The section title for one set's gallery: "Bare looks" / "Reading glasses looks".
     private static func setTitle(for set: EnrolledPerson.CaptureSet) -> String {
         set.isBase ? "Bare looks" : "\(set.variant!) looks"
-    }
-
-    // MARK: - Expanded looks (solo + contested two-up; item 8)
-
-    /// The expanded look for a tapped cell: the two-up when the cell is contested (both seats), the
-    /// single large crop otherwise.
-    @ViewBuilder
-    private func expandedCellSheet(_ cell: ExpandedCell) -> some View {
-        if let sweep = cell.sweep, let taught = cell.taught {
-            contestedTwoUpSheet(cell, sweep: sweep, taught: taught)
-        } else if let solo = cell.sweep ?? cell.taught {
-            soloLookSheet(cell, seat: solo, isTaught: cell.sweep == nil)
-        }
-    }
-
-    /// A date stated plainly in the established style ("11 June 2026"), or honestly absent.
-    private static func plainDate(_ date: Date?) -> String? {
-        date?.formatted(.dateTime.day().month(.wide).year())
-    }
-
-    /// The expanded SOLO look: the stored crop large, the look + set named, and the provenance stated
-    /// plainly — "Captured 11 June 2026" for an enrolled sweep capture, "Taught from a photo · 11 June
-    /// 2026" for a correction that filled an empty cell (its taught provenance shows here, on expand) —
-    /// or honestly "date not recorded" for a pre-feature capture. The set's recapture affordance lives
-    /// directly under the constellation on the list.
-    private func soloLookSheet(_ cell: ExpandedCell, seat: ExpandedCell.Seat, isTaught: Bool) -> some View {
-        VStack(spacing: 16) {
-            Text("\(cell.setName.capitalized) — \(cell.poseLabel.lowercased())")
-                .font(.headline)
-                .padding(.top, 20)
-
-            if let sidecar = seat.sidecar {
-                SidecarCropViews.sidecarPicture(sidecar, maxSide: 280, cornerRadius: 16)
-                    // The expanded look's stored quality score (item 2), same neutral badge as the tile.
-                    .overlay(alignment: .bottomTrailing) { SidecarCropViews.scoreBadge(seat.score) }
-            }
-
-            Text(provenanceLine(isTaught: isTaught, capturedAt: seat.capturedAt))
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-
-            Text(SidecarCropViews.storedPictureCopy(for: seat.sidecar, personName: person.name))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-
-            Button("Close") { expandedCell = nil }
-                .font(.footnote)
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .padding(.bottom, 16)
-        }
-        .presentationDetents([.medium])
-    }
-
-    /// The solo look's provenance line: enrolled sweep captures keep the established "Captured ..." copy;
-    /// a taught capture names its provenance ("Taught from a photo · ..."), the unknown date told honestly.
-    private func provenanceLine(isTaught: Bool, capturedAt: Date?) -> String {
-        if isTaught {
-            return "Taught from a photo · \(Self.plainDate(capturedAt) ?? "date not recorded")"
-        }
-        return Self.plainDate(capturedAt).map { "Captured \($0)" } ?? "Capture date not recorded"
-    }
-
-    /// The expanded CONTESTED cell (item 8): both seats side by side — the enrolled sweep capture and the
-    /// taught correction, each with its provenance and date — with per-picture actions: Re-take under the
-    /// sweep (re-records that pose via the selected set's scoped recapture) and Remove under the taught
-    /// picture (destructive, confirmed, crypto-shreds the crop with the capture). Honest copy throughout;
-    /// a failed removal is surfaced loudly, never swallowed.
-    private func contestedTwoUpSheet(_ cell: ExpandedCell,
-                                     sweep: ExpandedCell.Seat,
-                                     taught: ExpandedCell.Seat) -> some View {
-        VStack(spacing: 16) {
-            Text("\(cell.setName.capitalized) — \(cell.poseLabel.lowercased())")
-                .font(.headline)
-                .padding(.top, 20)
-
-            Text("This look has two pictures on file: the one recorded at enrolment and the one you taught from a photo. Recognition uses both.")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-
-            HStack(alignment: .top, spacing: 20) {
-                seatColumn(seat: sweep,
-                           caption: "Enrolled · \(Self.plainDate(sweep.capturedAt) ?? "date not recorded")") {
-                    // Re-take redoes JUST this one look (item 3): pre-target this cell's pose so the deferred
-                    // recapture seeds the set complete and hunts only it — every other look and set survive.
-                    Button {
-                        recaptureTargetPose = cell.pose
-                        pendingRecapture = true
-                        expandedCell = nil
-                    } label: {
-                        Label("Re-take", systemImage: "arrow.triangle.2.circlepath.camera")
-                            .font(.footnote)
-                    }
-                    .buttonStyle(.bordered)
-                }
-                seatColumn(seat: taught,
-                           caption: "Taught · \(Self.plainDate(taught.capturedAt) ?? "date not recorded")") {
-                    Button(role: .destructive) {
-                        confirmRemoveTaught = true
-                    } label: {
-                        Label("Remove", systemImage: "trash")
-                            .font(.footnote)
-                    }
-                    .buttonStyle(.bordered)
-                }
-            }
-            .padding(.horizontal, 24)
-
-            Button("Close") { expandedCell = nil }
-                .font(.footnote)
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-                .padding(.bottom, 16)
-        }
-        .presentationDetents([.medium])
-        .confirmationDialog("Remove this taught look? Its picture is deleted.",
-                            isPresented: $confirmRemoveTaught, titleVisibility: .visible) {
-            Button("Remove taught look", role: .destructive) {
-                removeTaughtCapture(taught)
-            }
-            Button("Cancel", role: .cancel) {}
-        }
-        // A FAILED removal fails loud (no silent fallback): the look is still on file and we say so.
-        .alert("Couldn't remove this look",
-               isPresented: Binding(get: { removeFailure != nil },
-                                    set: { if !$0 { removeFailure = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(removeFailure ?? "")
-        }
-    }
-
-    /// One column of the two-up: the seat's picture (or an honest "no stored picture" placeholder), its
-    /// provenance caption, and its per-picture action beneath.
-    private func seatColumn(seat: ExpandedCell.Seat, caption: String,
-                            @ViewBuilder action: () -> some View) -> some View {
-        VStack(spacing: 8) {
-            Group {
-                if let sidecar = seat.sidecar {
-                    SidecarCropViews.sidecarPicture(sidecar, maxSide: 130, cornerRadius: 12)
-                } else {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(style: StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 130, height: 130)
-                        .overlay(
-                            Text("No stored picture")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        )
-                }
-            }
-            // Both seats' scores show here (item 2): the contested two-up surfaces the sweep's AND the taught
-            // capture's quality, each on the same neutral badge the collapsed tile and the review grid use.
-            .overlay(alignment: .bottomTrailing) { SidecarCropViews.scoreBadge(seat.score) }
-            Text(caption)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            action()
-        }
-        .frame(maxWidth: .infinity)
     }
 
     // MARK: - Remove this look (item B: prune a whole named-variant set, keep the bare set + other looks)
