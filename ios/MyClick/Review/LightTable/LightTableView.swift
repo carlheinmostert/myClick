@@ -1910,9 +1910,20 @@ struct LightTableView: View {
             // through the identical fit-or-fill into picture space and draws a compact outline + the recognised
             // person's name. Gated on `session.showMarkers` (the Face Markers toggle), exactly like the loupe's
             // `markerLayer`; purely visual (never written into the saved photo).
-            StripPicture(image: frame.displayRender,
-                         faces: frame.faces,
-                         showMarkers: session.showMarkers)
+            // The CENTRED negative is a DESTINATION LENS (Obscure Styles v2, Phase 2): when a destination chip
+            // body is the active view, it re-renders to that Click's exact outgoing copy (consent re-blur in the
+            // photo's style) via `LensedCentrePicture`. Non-centre plates, or when no publish model is mounted,
+            // draw your copy directly — unchanged, and with zero extra render cost.
+            if index == session.currentIndex, let publishModel = publishHost.model {
+                LensedCentrePicture(model: publishModel,
+                                    frame: frame,
+                                    effectiveStyle: session.effectiveStyle(for: frame.id),
+                                    showMarkers: session.showMarkers)
+            } else {
+                StripPicture(image: frame.displayRender,
+                             faces: frame.faces,
+                             showMarkers: session.showMarkers)
+            }
         }
         // While THIS frame is shredding, hide the WHOLE plate — the rebate bands, the perforations, AND the
         // photo — because the shred snapshot (`wholePlateRender`) tears the entire negative and its strips
@@ -3682,6 +3693,65 @@ private struct StripMarkerLayer: View {
 /// The marker overlay rides the SAME aperture-sized container, so `StripMarkerLayer`'s `geo.size` is the true
 /// picture aperture (not the over-scaled image extent) and `StripFaceProjection.projectedRect` — which makes the
 /// identical fit-or-fill decision — lands every marker exactly on the drawn photo.
+// MARK: - LensedCentrePicture — the CENTRED negative as a DESTINATION LENS (Obscure Styles v2, Phase 2)
+//
+// The centred strip photo is normally "your copy" (`frame.displayRender`). When a destination chip's BODY is
+// tapped, `LightTablePublishModel.viewingDestinationID` names the destination being VIEWED, and this view
+// re-renders the centred photo to THAT destination's exact outgoing copy: its consent set re-blurred (the
+// per-Click Layer-2 re-blur, fail-closed) in the photo's effective STYLE, via `DestinationRender` — the SAME
+// resolver the seal path delegates to, so the on-screen lens and the sealed bytes agree. This makes the
+// consent layer visible BEFORE sending (spec section 7.3 trust bonus).
+//
+// It `@ObservedObject`s the model so a chip tap (which mutates `viewingDestinationID`) reactively flips the
+// centred photo — the top-level table body does not itself observe the nested publish model. FAIL-CLOSED: if
+// the destination render can't be produced, it falls back to your copy AND flashes a loud caption — never a
+// silently under-blurred lens. Your-copy (no lens, or the My Photos identity lens) is the cheap path: it
+// draws `frame.displayRender` untouched and computes nothing.
+private struct LensedCentrePicture: View {
+    @ObservedObject var model: LightTablePublishModel
+    let frame: LightTableFrame
+    let effectiveStyle: ObscureStyle
+    let showMarkers: Bool
+
+    /// The lens-resolved image for the active destination, or nil for your copy / a not-yet-computed lens.
+    @State private var rendered: CGImage?
+
+    /// The destination currently VIEWED, excluding your copy and the My Photos identity lens (whose outgoing
+    /// copy IS your copy — nothing to re-render).
+    private var activeDestination: UUID? {
+        guard let viewing = model.viewingDestinationID, viewing != model.myPhotosID else { return nil }
+        return viewing
+    }
+
+    /// Recompute key: the frame, the active destination, and the style. A change in any re-runs the resolve.
+    private var lensKey: String {
+        "\(frame.id.uuidString)|\(activeDestination?.uuidString ?? "self")|\(effectiveStyle.token)"
+    }
+
+    var body: some View {
+        StripPicture(image: rendered ?? frame.displayRender, faces: frame.faces, showMarkers: showMarkers)
+            .task(id: lensKey) { resolveLens() }
+    }
+
+    private func resolveLens() {
+        guard let destination = activeDestination else { rendered = nil; return }   // your copy — nothing to add
+        // The SAME cached per-Click distribute read the model's coverage uses (on-device, fail-closed): a Click
+        // absent from the cache yields an empty map, so every recognised subject is re-blurred in the preview
+        // (over-blur, never leak). The outgoing sealed bytes are produced independently by the seal path, which
+        // fails loud — this is only the pre-develop preview.
+        let distribute = model.distributeCache[destination] ?? [:]
+        if let result = DestinationRender().resolve(reviewed: frame.displayRender, faces: frame.faces,
+                                                    distributeByPerson: distribute,
+                                                    style: effectiveStyle, quality: .develop) {
+            rendered = result.image
+        } else {
+            // FAIL-CLOSED: show your copy + a loud caption; never a silently under-blurred destination render.
+            rendered = nil
+            model.flash("Couldn't preview that stream — showing your copy")
+        }
+    }
+}
+
 private struct StripPicture: View {
     let image: CGImage
     var faces: [FaceRecord] = []
