@@ -26,7 +26,7 @@ The consequence is a design principle: the **aesthetics of obscuring is product-
 
 The core insight of the workshop (Carl's framing): there are two distinct kinds of "what happens to the photo", and they must not be mixed.
 
-- **Styles** answer *"what do strangers look like?"* A style touches **only stranger heads** — the pixels the pipeline was going to obscure anyway. Because a style can never surprise the user about the rest of the photo, styles are safe to **cascade**: a factory default, an app default, a per-Click house style, a per-photo override (see [§5](#5-style-cascade)). Switching styles changes the texture of the anonymisation, never the decision or the scope.
+- **Styles** answer *"what do strangers look like?"* A style touches **only stranger heads** — the pixels the pipeline was going to obscure anyway. Because a style can never surprise the user about the rest of the photo, styles are safe to **cascade**: a factory default, an app default, a per-Click house style, a per-photo override (see [§5](#5-style-cascade)). Style-scoped settings — such as the Sticker style's glyph choice ([§3.3](#33-sticker)) — cascade with the style. Switching styles changes the texture of the anonymisation, never the decision or the scope.
 
 - **Options** answer *"what should happen to THIS photo?"* An option changes pixels beyond stranger heads — melting a background into bokeh, erasing a person from the scene. Options are **deliberate per-photo moments at the Light Table**: never defaults, never cascaded, never applied by anything other than an explicit user action on the specific photo.
 
@@ -55,7 +55,7 @@ Rejected variant — **comic print** (`CIComicEffect`): rendered at the review a
 
 A friendly face-sticker rendered **over an anonymity blur**. The layering matters: the sticker is decoration; the blur underneath is the privacy layer. If the sticker asset failed to composite, the photo would still be anonymised — the guarantee never rests on artwork.
 
-The variant set is **open**: sticker artwork is **per Click** — a class Click gets its mascot, a school Click its crest-adjacent character. Artwork design is open, likely with Cat as part of the brand track ([§11](#11-open-questions)).
+The style includes **selecting the sticker glyph**: choosing Sticker in the style rack reveals a **glyph strip** — an initial set of friendly glyphs (smiley, star, heart), with a Click's own mascot artwork as the intended per-Click glyph later. The glyph choice is remembered like any style setting at every cascade level ([§5](#5-style-cascade)): app default, per-Click, per-photo / per-view. A class Click gets its mascot, a school Click its crest-adjacent character. What stays open is the glyph library's contents and brand fit (with Cat), plus the per-Click mascot pipeline ([§11](#11-open-questions)); the selection mechanic itself is decided.
 
 ### 3.4 Soft-focus / bokeh — on probation, likely cut
 
@@ -65,7 +65,7 @@ Live `CIBokehBlur` experiments in the workshop showed that disc bokeh applied to
 
 ## 4. The Options
 
-Two options at v1, both invoked per photo at the Light Table.
+Two options at v1, both invoked per photo at the Light Table. Access point for both — and for Styles — is the floating **Action Toolbar** (the pill): the style rack grows from the pill, and Depth-of-field and Remove sit alongside it as icon-only toggles, per app convention.
 
 ### 4.1 Fake depth-of-field
 
@@ -79,7 +79,9 @@ Multi-person and depth-tier specifics in [§7](#7-multi-person-depth-of-field-sp
 
 ### 4.2 Removal
 
-Erase a stranger from the scene entirely via ML inpainting (LaMa — already benched on the wave board's row J, `feature/remove_people`). Invoked as a **per-stranger long-press action** on the Light Table. Honest fallback: when the person is too entangled with a kept subject for a plausible fill (overlapping bodies, held hands), the action declines with a plain-English reason and the stranger stays obscured in the current style. Fail loud, never a silently bad fill.
+Erase a stranger from the scene entirely via ML inpainting (LaMa — already benched on the wave board's row J, `feature/remove_people`). Removal is a **tool, toggled from the Action Toolbar**: toggling Remove enters a removal mode on the Light Table — removable strangers get a visible highlight treatment, and tapping a highlighted person removes them. Toggling the tool off (or Done) exits the mode. The reference model is Apple Photos Clean Up — tool mode, then tap the subject — which users already know. Honest fallback: when the person is too entangled with a kept subject for a plausible fill (overlapping bodies, held hands), the tap declines with a plain-English reason and the stranger stays obscured in the current style. Fail loud, never a silently bad fill. Removal remains a per-photo option — never a style, never cascaded.
+
+Rejected: the initially-specified **per-stranger long-press action** — a hidden gesture on an invisible target — replaced by the explicit tool mode.
 
 ## 5. Style cascade
 
@@ -88,8 +90,10 @@ Styles cascade because they only touch strangers ([§2](#2-taxonomy-styles-vs-op
 1. **Factory default: pixel mosaic, square variant.** Only touches strangers, self-explanatory, cheapest live render.
 2. **App default:** configurable in Settings via **visual swatches** — a live-rendered sample row showing each style applied to a sample face, never a blank form or a dropdown of words (per repo conventions).
 3. **Per-Click style:** a Click may carry a house style. It applies to (a) that Click's streamed copies and (b) Mode B batch exports under that Click's context. For Mode B, the batch grid previews entirely in the Click's style before export — the preview inherently shows exactly what leaves, WYSIWYG by construction.
-4. **Per-photo override:** the Light Table style rack. Re-renders strangers live, pre-develop. Because originals are held (encrypted) until develop, style switching is **lossless up to the leak boundary** — flip styles freely, nothing is baked. After develop it is locked: develop remains the irreversible gate, unchanged.
+4. **Per-photo override:** the Light Table style rack, grown from the Action Toolbar pill ([§4](#4-the-options)). Re-renders strangers live, pre-develop. Because originals are held (encrypted) until develop, style switching is **lossless up to the leak boundary** — flip styles freely, nothing is baked. After develop it is locked: develop remains the irreversible gate, unchanged.
 5. **Per-photo-per-Click tweak:** the finest grain, edited through a pinned destination lens ([§6](#6-destination-lenses)).
+
+Style-scoped settings ride the same cascade: the Sticker glyph ([§3.3](#33-sticker)) is remembered at every level — an app-default glyph, a per-Click glyph (the Click's mascot is the intended case), and a per-photo / per-view choice on the rack's glyph strip.
 
 Resolution is **per (photo, destination)**:
 
@@ -115,7 +119,7 @@ Interaction mechanic — **decided: two-zone toggle chips** (revised at the 2026
 - Each destination chip is a **split control** with two tap zones. A compact **"live" zone** at the chip's right end toggles the destination **armed** for publish. Tapping the **chip body** anywhere else toggles that Click as the **active view** — the table flips to that Click's exact outgoing render (its house style, its consent set).
 - **Radio behaviour:** at most one active view at a time. Activating another chip switches the view; tapping the active chip's body again returns the table to your copy.
 - **Viewing is independent of arming.** Peek at a destination without arming it; arm a destination without looking through it.
-- The active-view chip is **unmistakably marked**, and a table caption names the current view. The style rack stays always visible and edits whatever view is active — your copy's per-photo override when no lens is on, that destination's per-photo-per-Click tweak when its lens is.
+- The active-view chip is **unmistakably marked**, and a table caption names the current view. The style rack (grown from the Action Toolbar pill, [§4](#4-the-options)) edits whatever view is active — your copy's per-photo override when no lens is on, that destination's per-photo-per-Click tweak when its lens is.
 - **No hold or drag gestures anywhere in the lens mechanic.** There is no pin state and no "Viewing as — Done" ceremony; switching views is a plain tap, and returning to your copy is another.
 
 ### 6.3 Trust bonus
@@ -147,7 +151,7 @@ Fail-closed, per style. Every style must destroy identity; a style that merely d
 
 - **Mosaic (all three variants):** a fixed block **count** per face — approximately 9 x 14 blocks regardless of face size in pixels. Block count, not block size: a large face at a fixed block size yields fine-grained pixelation, which is ML-reversible and must be impossible. The face is always reduced to the same coarse grid, whether the blocks are square, hexagonal, or crystal.
 - **Painterly (both variants):** minimum smoothing radius / dot radius **relative to face size**. The gate rejects a too-gentle brush; a lightly-posterised recognisable face never leaves the renderer.
-- **Sticker:** the underlying blur is the guarantee ([§3.3](#33-sticker)); the floor applies to that blur, and the sticker is free decoration above it.
+- **Sticker:** the underlying blur is the guarantee ([§3.3](#33-sticker)); the floor applies to that blur, and the glyph is free decoration above it.
 - **Depth-of-field:** stranger heads get anonymity-grade blur regardless of the scene's bokeh radius. A subtle f/2.8 look on the background never dilutes the anonymisation of a stranger's face.
 
 Unchanged and restated: **no persistent biometric for unconsented faces.** Style rendering consumes the same in-memory-only, zeroed-after-decision embeddings as before; nothing here creates or retains a biometric.
@@ -167,6 +171,7 @@ Decisions in this doc were made on a live visual board on 2026-07-07: real bench
 
 - **Comic print** (`CIComicEffect`): rendered and rejected as a painterly variant — harsh red/black halftone, unfriendly ([§3.2](#32-painterly)).
 - **Scary-painterly** (turbulence displacement): tried and rejected outright; this is where the **no-warping hard rule** ([§3.2](#32-painterly)) was set.
+- **Removal as a per-stranger long-press** ([§4.2](#42-removal)): rejected at the continued review — a hidden gesture on an invisible target — replaced by the pill-toggled tool mode.
 
 No photos are embedded here; the renders lived on the workshop board.
 
@@ -174,7 +179,7 @@ No photos are embedded here; the renders lived on the workshop board.
 
 - **Soft-focus keep-or-cut:** final call on [§3.4](#34-soft-focus--bokeh--on-probation-likely-cut); default assumption is cut.
 - **How variants surface in the UI:** flat swatches where every style+variant pair is one "look", vs nested style-then-variant picking. Not decided at the workshop.
-- **Sticker artwork:** per-Click asset design — Cat / the brand sprint.
+- **Sticker glyphs:** glyph library contents + brand fit (with Cat); the per-Click mascot pipeline. The glyph-selection mechanic itself is decided ([§3.3](#33-sticker)).
 - **Chip tap-target device verification:** both zones of the two-zone chip must be comfortably hittable in both orientations ([§6.5](#65-risk-to-verify)).
 - **DoF depth-tier tuning:** accept both-sharp physics violation vs scale sharpness by distance from primary subject ([§7](#7-multi-person-depth-of-field-specifics)).
 - **Style display names and copy:** founder-voice names for the picker (what does the user call "watercolor"?).
