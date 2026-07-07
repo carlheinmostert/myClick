@@ -116,6 +116,15 @@ final class DestinationLensEngine: ObservableObject {
     /// (it just re-marks the key pending), never a duplicate segmentation pass.
     private var inFlight: Set<Key> = []
 
+    #if DEBUG || MYCLICK_DEVELOPER
+    /// DECISION LEDGER bookkeeping (build-1513 nondeterminism root-cause): per in-flight key, the ledger
+    /// `seq` of the resolve event and its start time, so the completion event can be joined + timed.
+    /// Dev builds only; a release build compiles none of this.
+    private var ledgerInFlight: [Key: (seq: Int, startedAt: Date)] = [:]
+    /// Injectable for tests (defaults to the shared on-disk ledger). `nil` disables recording.
+    var ledger: LensDecisionLedger? = LensDecisionLedger.shared
+    #endif
+
     private let resolver: Resolver
     /// Fail-loud sink — the host wires this to the publish model's `flash`. Fired ONLY for a failure of the
     /// selection still being presented (a superseded failure is silent — its selection is gone).
@@ -143,19 +152,33 @@ final class DestinationLensEngine: ObservableObject {
     /// re-toggle); known-failed → done (your copy + the already-fired caption, no retry loop); otherwise
     /// mark pending and resolve asynchronously. A completion is applied to the presented state ONLY if the
     /// selection it was computed for is still presented; a superseded completion only warms the cache.
+    /// `distributeSource` is a diagnostic label for the ledger only (where the distribute map came from:
+    /// "absent" / "cached(n)", "+refreshing" while a refresh is in flight). It never affects the decision.
     func request(_ key: Key, reviewed: CGImage, faces: [FaceRecord],
-                 distribute: [PersonID: Bool], style: ObscureStyle) {
+                 distribute: [PersonID: Bool], style: ObscureStyle,
+                 distributeSource: String = "?") {
         if cache[key] != nil {
+            recordResolve(key, faces: faces, distribute: distribute,
+                          source: distributeSource, cacheState: "hit")
             touch(key)
             if pendingKey != nil { pendingKey = nil }   // satisfied; any older pending is superseded
             return
         }
         if failedKeys.contains(key) {
+            recordResolve(key, faces: faces, distribute: distribute,
+                          source: distributeSource, cacheState: "known-failed")
             if pendingKey != nil { pendingKey = nil }   // your-copy fallback already flashed; no retry loop
             return
         }
         pendingKey = key
-        guard inFlight.insert(key).inserted else { return }   // already resolving these exact inputs
+        guard inFlight.insert(key).inserted else {
+            recordResolve(key, faces: faces, distribute: distribute,
+                          source: distributeSource, cacheState: "in-flight")
+            return   // already resolving these exact inputs
+        }
+        let seq = recordResolve(key, faces: faces, distribute: distribute,
+                                source: distributeSource, cacheState: "miss")
+        markLedgerStart(key, seq: seq)
         Task { [weak self] in
             guard let self else { return }
             let resolved = await self.resolver(reviewed, faces, distribute, style)
@@ -173,6 +196,7 @@ final class DestinationLensEngine: ObservableObject {
 
     private func complete(_ key: Key, with resolved: CGImage?) {
         inFlight.remove(key)
+        recordComplete(key, ok: resolved != nil, superseded: pendingKey != key)
         if let resolved {
             store(key, resolved)      // ALWAYS cached under its OWN key — free warmth, never mispresented
         } else {
@@ -204,5 +228,36 @@ final class DestinationLensEngine: ObservableObject {
         guard let i = lruOrder.firstIndex(of: key) else { return }
         lruOrder.remove(at: i)
         lruOrder.append(key)
+    }
+
+    // MARK: Decision-ledger hooks (dev builds only; release compiles these to nothing)
+
+    /// Append one ledger resolve event and return its `seq` (0 in release / when disabled). The verdicts
+    /// are computed by `DestinationRender.verdicts` — the SAME pure function that produces the pixels —
+    /// so the ledger can never disagree with what was rendered for these inputs.
+    @discardableResult
+    private func recordResolve(_ key: Key, faces: [FaceRecord], distribute: [PersonID: Bool],
+                               source: String, cacheState: String) -> Int {
+        #if DEBUG || MYCLICK_DEVELOPER
+        return ledger?.recordResolve(key: key, faces: faces, distribute: distribute,
+                                     distributeSource: source, cacheState: cacheState) ?? 0
+        #else
+        return 0
+        #endif
+    }
+
+    private func markLedgerStart(_ key: Key, seq: Int) {
+        #if DEBUG || MYCLICK_DEVELOPER
+        guard ledger != nil else { return }
+        ledgerInFlight[key] = (seq, Date())
+        #endif
+    }
+
+    private func recordComplete(_ key: Key, ok: Bool, superseded: Bool) {
+        #if DEBUG || MYCLICK_DEVELOPER
+        guard let entry = ledgerInFlight.removeValue(forKey: key) else { return }
+        ledger?.recordComplete(seq: entry.seq, duration: Date().timeIntervalSince(entry.startedAt),
+                               ok: ok, superseded: superseded)
+        #endif
     }
 }
