@@ -19,6 +19,7 @@ struct LightTableReproHarness: View {
 
     static var isActive: Bool {
         ProcessInfo.processInfo.arguments.contains("-LightTableRepro")
+            || ProcessInfo.processInfo.arguments.contains("-StyleWheelRepro")
             || publishReproActive
     }
 
