@@ -40,48 +40,58 @@ struct MultiLevelSelectBar<Value: Equatable, Base: View, Chip: View>: View {
     private static var animDuration: Double { 0.18 }
 
     var body: some View {
-        VStack(alignment: .trailing, spacing: 6) {
-            // THE SEAMLESS PANEL — base row at the top, cascade rows appended below. One backing, no
-            // gaps, only the outer corners rounded; the height animates as rows unroll south.
-            VStack(spacing: 0) {
-                HStack(spacing: 8) { baseButtons() }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
+        // THE SEAMLESS PANEL — base row at the top, cascade rows appended below. One backing, no
+        // gaps, only the outer corners rounded; the height animates as rows unroll south.
+        VStack(spacing: 0) {
+            HStack(spacing: 8) { baseButtons() }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
 
-                if isOpen {
-                    ForEach(model.rows) { row in
-                        Divider().overlay(Color.white.opacity(0.07))
-                        cascadeRow(row)
-                    }
+            if isOpen {
+                ForEach(model.rows) { row in
+                    Divider().overlay(Color.white.opacity(0.07))
+                    cascadeRow(row)
                 }
             }
-            .background(panelBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
-            )
-            .shadow(color: .black.opacity(0.4), radius: 11, y: 6)
-            .animation(.timingCurve(0.2, 0.9, 0.3, 1.02, duration: Self.animDuration), value: model.rows)
-            .animation(.timingCurve(0.2, 0.9, 0.3, 1.02, duration: Self.animDuration), value: isOpen)
-
-            // TRANSIENT SELECTION LABEL — the only text near the toolbar; chips stay text-free.
-            if isOpen, let toastText {
-                Text(toastText)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(Color(white: 0.95))
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 6)
-                    .background(Capsule().fill(Color(white: 0.08).opacity(0.9)))
-                    .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.4), radius: 4, y: 1)
-                    .fixedSize()
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                    .id(toastToken)
-                    .accessibilityIdentifier("multiLevelSelect.toast")
-            }
         }
+        .background(panelBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(Color.white.opacity(0.14), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.4), radius: 11, y: 6)
+        // TRANSIENT SELECTION LABEL — attached as an OVERLAY on the panel (NOT a sibling in a
+        // layout-flow VStack, which the previous build let the height animation collapse/clip). It is
+        // z-raised and offset just below the panel's bottom edge via `alignment: .bottom` + a downward
+        // offset, so it floats free of the cascade's height tween and can never be clipped by it. The
+        // label is the only text near the toolbar; chips stay text-free. Its VISIBILITY is opacity-
+        // driven so a fresh apply fades it back in reliably; `allowsHitTesting(false)` keeps it inert.
+        .overlay(alignment: .bottom) { toastOverlay }
+        .animation(.timingCurve(0.2, 0.9, 0.3, 1.02, duration: Self.animDuration), value: model.rows)
+        .animation(.timingCurve(0.2, 0.9, 0.3, 1.02, duration: Self.animDuration), value: isOpen)
         .accessibilityIdentifier("multiLevelSelect")
+    }
+
+    /// The transient "Variant · Category" label, floated below the panel as a z-raised overlay so the
+    /// cascade's height animation can never clip it. Present only when there is text to show.
+    @ViewBuilder
+    private var toastOverlay: some View {
+        if let text = toastText {
+            Text(text)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Color(white: 0.95))
+                .padding(.horizontal, 13)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Color(white: 0.08).opacity(0.9)))
+                .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1))
+                .shadow(color: .black.opacity(0.4), radius: 4, y: 1)
+                .fixedSize()
+                .alignmentGuide(.bottom) { d in d[.top] - 8 }  // sit 8pt BELOW the panel's bottom edge
+                .transition(.opacity)
+                .allowsHitTesting(false)
+                .accessibilityIdentifier("multiLevelSelect.toast")
+        }
     }
 
     private var panelBackground: some View {
