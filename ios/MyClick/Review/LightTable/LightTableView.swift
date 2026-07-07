@@ -1993,6 +1993,7 @@ struct LightTableView: View {
             // draw your copy directly — unchanged, and with zero extra render cost.
             if index == session.currentIndex, let publishModel = publishHost.model {
                 LensedCentrePicture(model: publishModel,
+                                    engine: publishModel.lensEngine,
                                     frame: frame,
                                     effectiveStyle: session.effectiveStyle(for: frame.id),
                                     showMarkers: session.showMarkers)
@@ -3790,14 +3791,29 @@ private struct StripMarkerLayer: View {
 // the destination render can't be produced, it falls back to your copy AND flashes a loud caption — never a
 // silently under-blurred lens. Your-copy (no lens, or the My Photos identity lens) is the cheap path: it
 // draws `frame.displayRender` untouched and computes nothing.
+//
+// BUILD-1512 STALENESS FIX: the resolve now runs through `DestinationLensEngine` — off the main actor,
+// generation-correct (a completed render is presented ONLY under the exact (photo, destination, style,
+// faces, distribute, source) key it was computed for — a stale result is structurally unaddressable, never
+// painted as another selection), and cached (bounded LRU, so toggling A<->B<->A is instant after each
+// side's first compute). The engine key fingerprints the distribute map too, so the lens recomputes when
+// the async consent read lands (pre-fix it stayed stuck on the cold over-blurred render). While a render is
+// in flight past a short flicker threshold, the plate shows a FAIL-CLOSED VEIL (the photo dimmed + a small
+// progress hint) instead of ever presenting another selection's pixels as the chosen lens.
 private struct LensedCentrePicture: View {
     @ObservedObject var model: LightTablePublishModel
+    @ObservedObject var engine: DestinationLensEngine
     let frame: LightTableFrame
     let effectiveStyle: ObscureStyle
     let showMarkers: Bool
 
-    /// The lens-resolved image for the active destination, or nil for your copy / a not-yet-computed lens.
-    @State private var rendered: CGImage?
+    /// The veil only appears once a pending render has outlived this threshold, so a cache-warm or trivially
+    /// fast resolve never flickers the veil in and out.
+    private static let veilThreshold: Duration = .milliseconds(120)
+
+    /// The key currently veiled (pending past the threshold). Compared against the live key so a landed
+    /// render (or a selection change) drops the veil immediately.
+    @State private var veiledKey: DestinationLensEngine.Key?
 
     /// The destination currently VIEWED, excluding your copy and the My Photos identity lens (whose outgoing
     /// copy IS your copy — nothing to re-render).
@@ -3806,32 +3822,68 @@ private struct LensedCentrePicture: View {
         return viewing
     }
 
-    /// Recompute key: the frame, the active destination, and the style. A change in any re-runs the resolve.
-    private var lensKey: String {
-        "\(frame.id.uuidString)|\(activeDestination?.uuidString ?? "self")|\(effectiveStyle.token)"
+    /// The FULL identity of the lens render this plate wants right now — photo, destination, style, face
+    /// set, the destination's distribute map, and the source image identity. Any axis changing produces a
+    /// new key: `.task(id:)` retriggers AND the by-key cache read stops addressing the old pixels.
+    private var lensKey: DestinationLensEngine.Key? {
+        guard let destination = activeDestination else { return nil }
+        return DestinationLensEngine.Key(photoID: frame.id, destinationID: destination,
+                                         style: effectiveStyle, faces: frame.faces,
+                                         distribute: model.distributeCache[destination] ?? [:],
+                                         reviewed: frame.displayRender)
     }
 
     var body: some View {
-        StripPicture(image: rendered ?? frame.displayRender, faces: frame.faces, showMarkers: showMarkers)
-            .task(id: lensKey) { resolveLens() }
+        let key = lensKey
+        // BY-KEY presentation: pixels are shown ONLY if they were computed for exactly this selection +
+        // inputs. A stale render (other lens, other photo, colder distribute map) can never appear here.
+        let lensImage = key.flatMap { engine.image(for: $0) }
+        // Awaiting = a lens is selected, its render hasn't landed, and it hasn't failed (failure falls back
+        // to your copy with the loud caption the engine already flashed).
+        let awaiting = key.map { engine.image(for: $0) == nil && !engine.hasFailed($0) } ?? false
+        ZStack {
+            StripPicture(image: lensImage ?? frame.displayRender, faces: frame.faces, showMarkers: showMarkers)
+            if awaiting, let key, veiledKey == key {
+                LensPendingVeil()
+            }
+        }
+        .task(id: key) { await drive(key) }
     }
 
-    private func resolveLens() {
-        guard let destination = activeDestination else { rendered = nil; return }   // your copy — nothing to add
-        // The SAME cached per-Click distribute read the model's coverage uses (on-device, fail-closed): a Click
-        // absent from the cache yields an empty map, so every recognised subject is re-blurred in the preview
-        // (over-blur, never leak). The outgoing sealed bytes are produced independently by the seal path, which
-        // fails loud — this is only the pre-develop preview.
-        let distribute = model.distributeCache[destination] ?? [:]
-        if let result = DestinationRender().resolve(reviewed: frame.displayRender, faces: frame.faces,
-                                                    distributeByPerson: distribute,
-                                                    style: effectiveStyle, quality: .develop) {
-            rendered = result.image
-        } else {
-            // FAIL-CLOSED: show your copy + a loud caption; never a silently under-blurred destination render.
-            rendered = nil
-            model.flash("Couldn't preview that stream — showing your copy")
+    /// Runs on every key change (photo, lens, style, face set, distribute map, source hydration — BOTH axes
+    /// retrigger): requests the render (cache hit is a sync no-op) and raises the veil if it is still
+    /// pending past the flicker threshold. `.task(id:)` cancels this on the next change, so a superseded
+    /// veil timer never fires.
+    private func drive(_ key: DestinationLensEngine.Key?) async {
+        veiledKey = nil
+        guard let key else {
+            engine.clearSelection()   // your copy — nothing pending to present
+            return
         }
+        guard let destination = activeDestination else { return }
+        engine.request(key, reviewed: frame.displayRender, faces: frame.faces,
+                       distribute: model.distributeCache[destination] ?? [:], style: effectiveStyle)
+        guard engine.isPending(key) else { return }   // cache hit / known-failed — no veil
+        try? await Task.sleep(for: Self.veilThreshold)
+        guard !Task.isCancelled, engine.isPending(key) else { return }
+        veiledKey = key
+    }
+}
+
+/// The fail-closed in-progress state for a destination lens render: the photo dimmed hard under a small
+/// progress hint — clearly "working", never another selection's frame presented as the chosen lens.
+/// Monochrome, minimal chrome.
+private struct LensPendingVeil: View {
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.75)
+            ProgressView()
+                .progressViewStyle(.circular)
+                .tint(.white)
+        }
+        .allowsHitTesting(false)
+        .transition(.opacity)
+        .accessibilityIdentifier("lens.pendingVeil")
     }
 }
 
