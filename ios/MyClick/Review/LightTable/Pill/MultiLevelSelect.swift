@@ -81,13 +81,16 @@ struct MultiLevelSelectModel<Value: Equatable>: Equatable {
         self.appliedLeafID = appliedLeafID
         self.path = [root]
         self.activeIDAt = [nil]
-        // Reopen at the applied leaf's level: rebuild the active parent chain down to that leaf.
+        // Reopen at the applied leaf's level: rebuild the active parent chain down to that leaf. Each
+        // parent in the chain becomes the active id in the row it was drilled from (its slot), then is
+        // appended as the parent of the NEXT row (which opens with no active drill yet — a trailing nil).
         if let leafID = appliedLeafID, let chain = Self.parentChain(to: leafID, in: root), !chain.isEmpty {
             path = [root]
             activeIDAt = [nil]
-            for (idx, parent) in chain.enumerated() {
-                activeIDAt[idx] = parent.id
+            for parent in chain {
+                activeIDAt[activeIDAt.count - 1] = parent.id   // mark active in the current bottom row
                 path.append(parent)
+                activeIDAt.append(nil)                          // the newly appended row starts unselected
             }
         }
     }
