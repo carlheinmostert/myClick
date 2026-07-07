@@ -188,13 +188,13 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "800a7b54",
+      "tip": "8464478e",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1223",
-        "integTip": "bd552a15",
-        "installedAt": "2026-07-05"
+        "number": "1328",
+        "integTip": "8464478e",
+        "installedAt": "2026-07-07"
       },
       "tier2PR": null,
       "backlog": [],
@@ -742,7 +742,7 @@
               "notes": "feat(hub) 36bd4abb: manual refresh control + sync spinner; verify on integ da8f0c63+ after rebuild."
             }
           ],
-          "onDeviceBuild": "Needs rebuild",
+          "onDeviceBuild": "On phone",
           "prs": [],
           "mergedAtSha": "bf4b4785"
         },
@@ -815,7 +815,7 @@
               "notes": "Carl fail 2026-07-05 (portrait clipped to landscape); fix ffc40350; sim-green; device retest pending"
             }
           ],
-          "onDeviceBuild": "Needs rebuild"
+          "onDeviceBuild": "On phone"
         },
         {
           "label": "J",
@@ -830,10 +830,47 @@
           "label": "K",
           "featureBranch": "feat/general2",
           "pr": null,
-          "intoInteg": "Open",
-          "notes": "Obscure styles v2 + destination lenses. Workshop 2026-07-07; design doc docs/superpowers/specs/2026-07-07-obscure-styles-and-destination-lenses-design.md. Styles: mosaic/watercolor/dots/sticker (Gaussian retired); options: DoF + removal (row J); Light Table destination lenses w/ press-to-peek.",
-          "tests": [],
-          "onDeviceBuild": "Not merged"
+          "intoInteg": "Merged",
+          "notes": "Obscure styles v2 + destination lenses. Workshop 2026-07-07; design doc docs/superpowers/specs/2026-07-07-obscure-styles-and-destination-lenses-design.md. Styles: mosaic/watercolor/dots/sticker (Gaussian retired); options: DoF + removal (row J); Light Table destination lenses w/ press-to-peek. Merged (Phase 1) 8464478e; build 1328 @ 8464478e (installed to iPhone CHM 2 2026-07-07 — primary iPhone CHM unavailable).",
+          "tests": [
+            {
+              "id": "K1",
+              "text": "Viewfinder with a stranger in frame — the live preview obscures with a square mosaic (not the old smudge).",
+              "status": "To test"
+            },
+            {
+              "id": "K2",
+              "text": "Settings > Strangers — six swatches render the sample face in each look; tapping one selects it (blue ring); pick Sticker and the glyph row appears.",
+              "status": "To test"
+            },
+            {
+              "id": "K3",
+              "text": "Capture a photo of a stranger — the Light Table render is in the app-default style.",
+              "status": "To test"
+            },
+            {
+              "id": "K4",
+              "text": "Light Table > pill > Styles (palette chip, turns blue) — the rack grows from the bottom; tap Watercolor — the photo’s strangers restyle live; variants strip appears for Mosaic; glyph strip for Sticker.",
+              "status": "To test"
+            },
+            {
+              "id": "K5",
+              "text": "Kill + relaunch — the restyled photo still shows its per-photo style; “App default” chip resets it.",
+              "status": "To test"
+            },
+            {
+              "id": "K6",
+              "text": "Develop the photo — the Photos copy carries the style; Settings > provenance report shows the style name; an OLD (pre-build) developed photo reports “Blur (legacy)”.",
+              "status": "To test"
+            },
+            {
+              "id": "K7",
+              "text": "Mode B import a small batch — imported photos render in the app default.",
+              "status": "To test"
+            }
+          ],
+          "onDeviceBuild": "On phone",
+          "mergedAtSha": "8464478e"
         },
         {
           "label": "S",
@@ -848,7 +885,7 @@
               "status": "Pending"
             }
           ],
-          "onDeviceBuild": "Needs rebuild"
+          "onDeviceBuild": "On phone"
         }
       ]
     }
