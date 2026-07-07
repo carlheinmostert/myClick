@@ -90,6 +90,12 @@ final class VersionHistory: ObservableObject {
         return latest.significance == .major ? .major(latest) : .minor(latest)
     }
 
+    /// Whether the Settings row should show an unread dot: there is a latest release the user has not seen
+    /// yet. Same criterion as `announcement` producing a result — a build-only change never lights the dot.
+    func hasUnseenRelease(lastSeen: String?) -> Bool {
+        announcement(lastSeen: lastSeen) != nil
+    }
+
     // MARK: - Loading
 
     private static func loadEntries(from bundle: Bundle) -> [ReleaseEntry] {

@@ -20,6 +20,7 @@ final class AppSettings: ObservableObject {
     private static let cameraDiagnosticKey = "showCameraDiagnostic"
     private static let captureThresholdKey = "captureThreshold"
     private static let acknowledgedResponsibilityVersionKey = "acknowledgedResponsibilityVersion"
+    private static let lastSeenReleaseVersionKey = "lastSeenReleaseVersion"
     private static let pauseDetectionDuringBurstKey = "pauseDetectionDuringBurst"
     private static let showPeakMemoryKey = "showPeakMemory"
     private static let orientationDiagnosticsKey = "orientationDiagnostics"
@@ -111,6 +112,15 @@ final class AppSettings: ObservableObject {
     /// gate that ships in every build. UserDefaults-backed so it survives relaunch.
     @Published var acknowledgedResponsibilityVersion: Int {
         didSet { defaults.set(acknowledgedResponsibilityVersion, forKey: Self.acknowledgedResponsibilityVersionKey) }
+    }
+
+    /// The marketing version whose "What's New" the user last saw (opened the timeline, or dismissed the
+    /// launch announcement). `nil` (a fresh install) means never seen, so the Settings row shows an unread
+    /// dot and the first launch announces the latest release. Stamped to `latest.version` when the user
+    /// opens the timeline or acknowledges the modal/toast. Not dev-gated — this ships in every build (it
+    /// drives a user-facing surface). UserDefaults-backed so it survives relaunch.
+    @Published var lastSeenReleaseVersion: String? {
+        didSet { defaults.set(lastSeenReleaseVersion, forKey: Self.lastSeenReleaseVersionKey) }
     }
 
     /// The live-detection burst suspend lever (wave-suspend-detect, the rapid-fire MEMORY fix). When TRUE
@@ -288,6 +298,9 @@ final class AppSettings: ObservableObject {
         // Absent key -> 0 ("never acknowledged"), which is exactly the state that forces the first-enrol
         // acknowledgment, so the integer default is correct here with no explicit seeding.
         self.acknowledgedResponsibilityVersion = defaults.integer(forKey: Self.acknowledgedResponsibilityVersionKey)
+        // Absent key -> nil ("never seen"), which is exactly the state that shows the unread dot and fires the
+        // first-launch announcement, so the optional default is correct here with no explicit seeding.
+        self.lastSeenReleaseVersion = defaults.string(forKey: Self.lastSeenReleaseVersionKey)
         // Absent key -> the TRUE default (UserDefaults.bool returns false for a missing key, which would
         // ship the lever OFF on every fresh install — the opposite of the intended fix), so seed explicitly
         // from the constant on first run.
