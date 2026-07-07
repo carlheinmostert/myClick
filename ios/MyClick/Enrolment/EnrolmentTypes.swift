@@ -36,4 +36,13 @@ enum EnrolmentPhase: Equatable {
     case recapturing(EnrolmentPose)
     /// All cells filled (or returned from a recapture); the user names + confirms here.
     case review
+
+    /// The single look a `.recapturing` redo is hunting, or nil in any other phase. A pure derivation of
+    /// the phase's own associated value — the one place the recapture slot is unwrapped, so the capture
+    /// viewport and the control panel (which both need it) read ONE owner instead of each re-deriving it.
+    /// Extracted from `EnrolmentView.activeRecaptureSlot` unchanged (issue #344, phase 2).
+    var recapturingPose: EnrolmentPose? {
+        if case .recapturing(let pose) = self { return pose }
+        return nil
+    }
 }
