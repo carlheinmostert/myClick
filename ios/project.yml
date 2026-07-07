@@ -37,6 +37,11 @@ targets:
         excludes:
           - "BuildInfo.swift.template"
           - "BuildNumber.xcconfig"
+          # PendingChanges.swift is tracked as an empty bootstrap and overwritten by the
+          # version-history pre-build script (below) from the git history; it stays in the
+          # compile sources. Exclude its template from the compile-sources phase, exactly
+          # like BuildInfo.swift.template.
+          - "PendingChanges.swift.template"
       - path: Shared
         name: SharedLiveActivity
     # CFBundleVersion (CURRENT_PROJECT_VERSION) is read from the generated xcconfig so
@@ -54,6 +59,15 @@ targets:
         basedOnDependencyAnalysis: false
         script: |
           "${SRCROOT}/scripts/generate-build-info.sh"
+      - name: Stamp version-history pending delta from git history
+        # Regenerates MyClick/PendingChanges.swift (the dev-only "Coming next" card) from the
+        # feat/fix commits since the latest releases.json entry. Offline, no network, no AI —
+        # the filter is the sanitization. Runs after the build-number stamp, before the
+        # compile-sources phase. Always exits 0 on a shallow/absent repo (empty pending) so
+        # it can never fail a build.
+        basedOnDependencyAnalysis: false
+        script: |
+          "${SRCROOT}/scripts/generate-version-history.sh"
       - name: Generate dev app icon with build number badge
         # Debug (.dev) home-screen icon shows CFBundleVersion in the red banner
         # (AppIcon-Dev + StreamLiveActivity BrandIcon-Dev). Skips Release.
