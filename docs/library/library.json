@@ -546,6 +546,11 @@
           "desc": "Bite-sized TDD plan for Slice 5: the address-search + polygon-draw premises editor (permanent + event), UI-only on the existing RPCs."
         },
         {
+          "file": "docs/superpowers/plans/2026-07-07-obscure-styles-phase1.md",
+          "title": "Plan — Obscure styles v2, Phase 1",
+          "desc": "Bite-sized TDD plan for the device-testable first slice of the Obscure Styles spec: an ObscureStyle model (mosaic square/hex/crystal, watercolor, paint dots, sticker glyphs; gaussian retired to a legacy provenance token), a pluggable StyleFill inside both obscurers (mask/feather machinery unchanged; fixed-block-count mosaic anonymity gate), app-default persistence + a Settings picker with live-rendered swatches on a synthetic face, a per-photo style rack grown from the Light Table pill, and the provenance style vocabulary. Live viewfinder renders mosaic natively; crystal/painterly/sticker degrade to deterministic same-cost live stand-ins. Destination lenses, depth-of-field, removal, and per-Click styles are Phase 2."
+        },
+        {
           "file": "docs/superpowers/plans/2026-05-28-recognition-spike.md",
           "title": "Plan — Recognition spike",
           "desc": "Implementation plan for Slice 1."
