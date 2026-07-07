@@ -154,6 +154,12 @@ final class LightTablePublishModel: ObservableObject {
     /// armed flick replaces it (its own glyphs are freshly spawned `teleporting`).
     @Published private(set) var teleport: LightTableTeleport?
 
+    /// The destination-lens render engine (build 1512 staleness fix): generation-correct application of the
+    /// async per-(photo, destination) lens renders, off-main resolve, bounded per-key cache. Owned here so
+    /// the cache survives paging (the model outlives the per-plate `LensedCentrePicture` instances); the
+    /// view observes it directly. Its fail-loud caption is wired to `flash` in `init`.
+    let lensEngine = DestinationLensEngine()
+
     /// The CACHED per-Click distribute map (`clickID → [personID: distribute]`), refreshed off
     /// `setCurrentFrame` from the async `distributeByClick` read. `coverage()` reads ONLY this cache (it is
     /// sync + on the hot path). FAIL-CLOSED: a Click absent here, or a person absent from a Click's inner map,
@@ -278,6 +284,9 @@ final class LightTablePublishModel: ObservableObject {
         // current streaming memberships at read time, so a stale id is dropped from the effective set without
         // ever being erased from the durable intent.
         self.armedIntent = armedStore.load()
+        // The lens engine's fail-loud sink: an obscurer failure for the PRESENTED selection flashes the same
+        // loud caption the old inline resolve used (never a silently under-blurred lens).
+        lensEngine.onFailure = { [weak self] message in self?.flash(message) }
     }
 
     // MARK: Current photo + valid bands (ordered: Live, then coverage, then non-live My Photos)
