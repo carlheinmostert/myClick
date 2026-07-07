@@ -59,6 +59,7 @@ targets:
     configFiles:
       Debug: MyClick/BuildNumber.xcconfig
       Release: MyClick/BuildNumber.xcconfig
+      ReleaseDev: MyClick/BuildNumber.xcconfig
     preBuildScripts:
       - name: Stamp build number from git commit count
         # Auto-derives the build number so it can never be hand-forgotten or drift
@@ -311,6 +312,7 @@ targets:
     configFiles:
       Debug: MyClick/BuildNumber.xcconfig
       Release: MyClick/BuildNumber.xcconfig
+      ReleaseDev: MyClick/BuildNumber.xcconfig
     info:
       path: StreamLiveActivityExtension/Info.plist
       properties:
@@ -394,6 +396,7 @@ targets:
     configFiles:
       Debug: MyClick/BuildNumber.xcconfig
       Release: MyClick/BuildNumber.xcconfig
+      ReleaseDev: MyClick/BuildNumber.xcconfig
     info:
       path: NotificationServiceExtension/Info.plist
       properties:
