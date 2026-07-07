@@ -75,9 +75,8 @@ struct PersonSegmenter: PersonSegmenting {
     /// Returns nil if the bitmap context can't be created (caller falls back to the ellipse path).
     private static func downscale(_ image: CGImage, toWidth tw: Int, height th: Int) -> CGImage? {
         guard tw > 0, th > 0,
-              let ctx = CGContext(data: nil, width: tw, height: th, bitsPerComponent: 8,
-                                  bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+              let ctx = makeBitmapContext(width: tw, height: th, space: CGColorSpaceCreateDeviceRGB())
+        else { return nil }
         ctx.interpolationQuality = .medium
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: tw, height: th))
         return ctx.makeImage()
