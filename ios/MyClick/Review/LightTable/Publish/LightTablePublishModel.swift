@@ -170,6 +170,21 @@ final class LightTablePublishModel: ObservableObject {
     /// The in-flight distribute refresh, cancelled + replaced when the centred frame changes so a stale read
     /// never clobbers a newer one.
     private var distributeRefreshTask: Task<Void, Never>?
+    /// DIAGNOSTIC ONLY (build-1513 lens-verdict nondeterminism): how many distribute refresh sweeps are
+    /// currently running — feeds the decision ledger's `distSource` label ("+refreshing") so a resolve
+    /// logged against a cold/stale map is distinguishable from one logged against a settled read. Never
+    /// read by any decision.
+    private(set) var distributeRefreshesInFlight = 0
+
+    /// DIAGNOSTIC ONLY: where the distribute map handed to a lens resolve came from — "absent" (no read has
+    /// landed for this Click: not loaded, cancelled mid-sweep, or the Click was never refreshed) vs
+    /// "cached(n)" (a read landed; n entries — note a FAILED read also lands as cached(0), the
+    /// absence-vs-empty conflation this instrumentation exposes), plus "+refreshing" while a sweep is
+    /// in flight. Feeds the decision ledger + dev overlay; never a decision input.
+    func distributeDiagnosticSource(for click: UUID) -> String {
+        let base = distributeCache[click].map { "cached(\($0.count))" } ?? "absent"
+        return distributeRefreshesInFlight > 0 ? base + "+refreshing" : base
+    }
 
     // MARK: Constants
 
@@ -419,6 +434,8 @@ final class LightTablePublishModel: ObservableObject {
         let clicks = streamingClickIDs.filter { !isFamilyClick($0) }
         guard !clicks.isEmpty else { return }
         distributeRefreshTask = Task { [weak self] in
+            self?.distributeRefreshesInFlight += 1
+            defer { self?.distributeRefreshesInFlight -= 1 }
             for clickID in clicks {
                 guard let self else { return }
                 let map = await self.distributeByClick(clickID)
