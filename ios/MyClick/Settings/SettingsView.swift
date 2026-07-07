@@ -11,6 +11,11 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @ObservedObject var settings: AppSettings
 
+    /// The release ledger, loaded once from the bundle. Backs the user-facing "What's New" row (its unread
+    /// dot + the timeline it pushes). Ships in every build; the pending "Coming next" card inside the timeline
+    /// is the only dev-gated part, and that gating lives in the service.
+    @StateObject private var versionHistory = VersionHistory()
+
     /// The auth session, injected from the app root (same model `onOpenURL` refreshes
     /// after the magic-link callback). Backs the "Sign in / Account" row below so its
     /// label tracks the signed-in state without this view holding any session logic.
@@ -137,6 +142,29 @@ struct SettingsView: View {
             // Stranger style (Obscure Styles v2) — the app default, picked from live-rendered
             // swatches on a synthetic sample face (never a real person). Ships in every build.
             ObscureStyleSection(settings: settings)
+
+            // What's New (ships in every build — a real end-user surface, not dev tooling). Pushes the
+            // version-history timeline; an accent dot marks an unseen latest release and clears when the
+            // screen opens (stamping lastSeenReleaseVersion). Opening the timeline is the single tappable
+            // action, so the dot rides on the (blue) navigation row.
+            Section {
+                NavigationLink {
+                    VersionHistoryView(history: versionHistory)
+                        .onAppear { settings.lastSeenReleaseVersion = versionHistory.latest?.version }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("What's New")
+                        Spacer(minLength: 8)
+                        if versionHistory.hasUnseenRelease(lastSeen: settings.lastSeenReleaseVersion) {
+                            Circle()
+                                .fill(Color.accentColor)
+                                .frame(width: 8, height: 8)
+                                .accessibilityLabel("New")
+                        }
+                    }
+                }
+            }
+            .cardSurface()
 
             // Developer tooling. The whole section is compiled out of the public App Store build via the
             // MYCLICK_DEVELOPER flag, so end users never see capture internals (ADR-0004).

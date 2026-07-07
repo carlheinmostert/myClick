@@ -806,6 +806,11 @@ struct MyClickApp: App {
                     // (People / Settings) are separate pushed views and keep their own nav bars + back buttons.
                     .toolbar(.hidden, for: .navigationBar)
             }
+            // Version history "What's New" announcement (PR1). On the first launch after a marketing-version
+            // change, raise the major modal or the minor toast over the camera root, once. A no-op when there
+            // is nothing unseen to announce. Mounted here at the camera root so it presents above the whole
+            // stack. Only a marketing-version bump triggers it — never a build-number-only rebuild.
+            .whatsNewAnnouncement(settings: settings)
             // Inject app settings into the whole navigation stack so destinations pushed from the toolbar
             // (People -> Enroll) can read the gated developer readout flag via @EnvironmentObject.
             .environmentObject(settings)
