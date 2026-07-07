@@ -14,8 +14,13 @@ import CoreGraphics
 /// mask math here so the two never drift.
 ///
 /// FAIL-CLOSED (per-Click distribution consent is a hard invariant): a recognised, not-hidden subject whose
-/// distribute flag is not an explicit `true` (sharing-off OR unknown / absent from the fresh read) is
-/// re-blurred. Only an explicit `true` keeps a face clear. A stale/missing read can only over-blur.
+/// membership-with-consent in the viewed destination CANNOT be POSITIVELY confirmed is re-blurred. A face
+/// that is CLEAR in the reviewed render (a recognised match, not hidden) stays clear ONLY when it carries a
+/// REAL server person id that is present in the destination's fresh distribute map with an explicit `true`.
+/// Everything else re-blurs: a sharing-off flag, a person id absent from the read (a non-member, or an
+/// unread / failed / stale read), OR NO RESOLVABLE PERSON ID AT ALL (the roster / person-id read has not yet
+/// landed for THIS photo — the per-photo fail-open this closes). A stale/missing/cold read can only over-blur,
+/// so the result never depends on per-photo cache warmth and never shows a non-member to a Click.
 struct DestinationRender {
 
     let obscurer: ImageObscuring
@@ -40,14 +45,26 @@ struct DestinationRender {
         var ids: Set<PersonID> = []
         var rects: [CGRect] = []
         for face in faces {
-            // Key on the REAL server person id: distribute consent is keyed by person_id. A face with no
-            // person id is a stranger / manual face — already obscured in the reviewed render, so skip it.
-            guard let personID = face.personID else { continue }
             if face.isHidden { continue }               // already blurred in the reviewed render
-            if !face.isMatch { continue }               // not a recognised subject
-            if distributeByPerson[personID] == true { continue }   // explicit true -> stays clear
-            ids.insert(personID)
-            rects.append(face.rect)
+            if !face.isMatch { continue }               // a stranger / manual face — already obscured in the reviewed render
+            // This face is CLEAR in the reviewed render (a recognised, kept subject). It may stay clear ONLY if
+            // it is a POSITIVELY-confirmed consented member of THIS destination: a REAL server person id present
+            // in the destination's fresh distribute map with an explicit `true`. FAIL-CLOSED — anything we
+            // cannot positively confirm is re-blurred:
+            //   - NO resolvable person id (personID == nil): a recognised-but-unresolved face — the roster /
+            //     person-id read has not yet landed for this photo, so consent cannot be keyed. We CANNOT
+            //     confirm membership → re-blur. (Was: this `continue`d, leaving the face clear — the per-photo
+            //     fail-open where the SAME non-member showed on a warm photo but obscured on a cold one.)
+            //   - person id absent from the map (a non-member, or an unread / failed / stale read) → re-blur.
+            //   - flag present but not an explicit `true` (sharing-off) → re-blur.
+            // Only an explicit `true` keeps a face clear, so a missing / cold read can only ever OVER-blur —
+            // never leak a non-member or a not-yet-confirmed subject to a Click, regardless of cache warmth.
+            guard let personID = face.personID, distributeByPerson[personID] == true else {
+                if let personID = face.personID { ids.insert(personID) }   // stamp only real ids for the sidecar
+                rects.append(face.rect)
+                continue
+            }
+            // explicit true -> a confirmed consented member, stays clear
         }
         return (rects, ids)
     }
