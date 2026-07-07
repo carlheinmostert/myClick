@@ -1,6 +1,7 @@
 import CoreImage
 import CoreGraphics
 import Vision
+import os
 
 /// Produces a person-silhouette mask (white = person) for an image. The protocol lets tests inject
 /// a fake; the real implementation runs Vision's person segmentation synchronously (one-shot still
@@ -29,6 +30,8 @@ struct PersonSegmenter: PersonSegmenting {
     /// knob. A still already at or below this is segmented as-is (no upscale of a small input).
     static let maxSegmentationLongestSide: CGFloat = 1536
 
+    private static let log = Logger(subsystem: "camera.myclick", category: "PersonSegmenter")
+
     func silhouetteMask(for image: CGImage) -> CIImage? {
         let fullW = CGFloat(image.width), fullH = CGFloat(image.height)
         guard fullW > 0, fullH > 0 else { return nil }
@@ -56,6 +59,10 @@ struct PersonSegmenter: PersonSegmenting {
         do {
             try handler.perform([request])
         } catch {
+            // Fail-closed: the caller obscures the whole frame when this returns nil. Log first so a
+            // Vision failure (unsupported pixel format, hardware/thermal, model unavailable) is visible
+            // in Console.app instead of silently manifesting as "everything obscured" field reports.
+            Self.log.error("Vision person segmentation failed: \(error.localizedDescription, privacy: .public)")
             return nil
         }
         guard let result = request.results?.first else { return nil }
