@@ -38,25 +38,28 @@ All styles run on-device. All are subject to the per-style anonymity floors in [
 
 ### 3.1 Pixel mosaic
 
-The classic. Three variants, all native CoreImage: square (`CIPixellate`), hexagonal (`CIHexagonalPixellate`), and crystal (`CICrystallize`). Self-explanatory to every user, culturally read as "anonymised" rather than "damaged", and the cheapest to render live. **Factory default** (see [§5](#5-style-cascade)).
+The classic. Three approved variants, all native CoreImage: **square** (`CIPixellate`), **hexagonal** (`CIHexagonalPixellate`), and **crystal / stained-glass** (`CICrystallize`). Self-explanatory to every user, culturally read as "anonymised" rather than "damaged", and the cheapest to render live. The **square variant is the factory default** (see [§5](#5-style-cascade)).
 
-### 3.2 Watercolor
+### 3.2 Painterly
 
-Soft colour washes where a head was: `CIGaussianBlur` at radius ~10 on a ~210 px face crop, then `CIColorPosterize` at ~8 levels, then `CIBloom` (intensity ~0.5, radius ~8). The result reads as a painted suggestion of a person, not a redaction.
+One style, two approved variants — approved explicitly at the 2026-07-07 workshop review:
 
-Hard rule discovered in the workshop: **no feature warping**. Warped or displaced facial features (turbulence displacement and its relatives) read as uncanny-scary — a melted face is worse than a smudge. Watercolor is washes over a diffuse base only; the underlying blur destroys identity before any painterly treatment is applied.
+- **Watercolor washes:** `CIGaussianBlur` at radius ~10 on a ~210 px face crop, then `CIColorPosterize` at ~8 levels, then `CIBloom` (intensity ~0.5, radius ~8). The result reads as a painted suggestion of a person, not a redaction.
+- **Paint dots:** pointillism (`CIPointillize`, radius ~12). A head becomes a cloud of paint dots — discrete dots against the washes' continuous colour, a distinct character within the same style.
 
-### 3.3 Paint dots
+Hard rule discovered in the workshop, binding on both variants: **no feature warping**. Warped or displaced facial features (turbulence displacement and its relatives) read as uncanny-scary — a melted face is worse than a smudge. Painterly treatments are applied over a diffuse base only; the underlying blur destroys identity before any painterly treatment is applied.
 
-Pointillism (`CIPointillize`, radius ~12). A head becomes a cloud of paint dots. Distinct character from watercolor (discrete dots vs continuous washes), same no-warping discipline.
+Rejected variant — **comic print** (`CIComicEffect`): rendered at the review and rejected. Harsh red/black halftone, unfriendly.
 
-### 3.4 Sticker
+### 3.3 Sticker
 
 A friendly face-sticker rendered **over an anonymity blur**. The layering matters: the sticker is decoration; the blur underneath is the privacy layer. If the sticker asset failed to composite, the photo would still be anonymised — the guarantee never rests on artwork.
 
-Sticker artwork is **per Click** — a class Click gets its mascot, a school Click its crest-adjacent character. Artwork design is open, likely with Cat as part of the brand track ([§11](#11-open-questions)).
+The variant set is **open**: sticker artwork is **per Click** — a class Click gets its mascot, a school Click its crest-adjacent character. Artwork design is open, likely with Cat as part of the brand track ([§11](#11-open-questions)).
 
-### 3.5 Soft-focus / bokeh — on probation, likely cut
+### 3.4 Soft-focus / bokeh — on probation, likely cut
+
+Single variant: disc bokeh.
 
 Live `CIBokehBlur` experiments in the workshop showed that disc bokeh applied to a diffuse face crop is **visually indistinguishable from Gaussian** unless highlights are artificially boosted first (a `CIGammaAdjust` trick to manufacture specular points for the discs to bloom from). A style that cannot differentiate itself from the thing users dislike has no reason to exist. It stays on the list only pending a final keep-or-cut call ([§11](#11-open-questions)); the default assumption is cut.
 
@@ -82,7 +85,7 @@ Erase a stranger from the scene entirely via ML inpainting (LaMa — already ben
 
 Styles cascade because they only touch strangers ([§2](#2-taxonomy-styles-vs-options)). The layers, most general to most specific:
 
-1. **Factory default: pixel mosaic.** Only touches strangers, self-explanatory, cheapest live render.
+1. **Factory default: pixel mosaic, square variant.** Only touches strangers, self-explanatory, cheapest live render.
 2. **App default:** configurable in Settings via **visual swatches** — a live-rendered sample row showing each style applied to a sample face, never a blank form or a dropdown of words (per repo conventions).
 3. **Per-Click style:** a Click may carry a house style. It applies to (a) that Click's streamed copies and (b) Mode B batch exports under that Click's context. For Mode B, the batch grid previews entirely in the Click's style before export — the preview inherently shows exactly what leaves, WYSIWYG by construction.
 4. **Per-photo override:** the Light Table style rack. Re-renders strangers live, pre-develop. Because originals are held (encrypted) until develop, style switching is **lossless up to the leak boundary** — flip styles freely, nothing is baked. After develop it is locked: develop remains the irreversible gate, unchanged.
@@ -142,9 +145,9 @@ With no hold or drag gestures in the mechanic, gesture starvation is off the tab
 
 Fail-closed, per style. Every style must destroy identity; a style that merely decorates is not a style, it is a leak. The gate parameters are **per-style floors** that the renderer cannot be configured below:
 
-- **Mosaic:** a fixed block **count** per face — approximately 9 x 14 blocks regardless of face size in pixels. Block count, not block size: a large face at a fixed block size yields fine-grained pixelation, which is ML-reversible and must be impossible. The face is always reduced to the same coarse grid.
-- **Watercolor / paint dots:** minimum smoothing radius / dot radius **relative to face size**. The gate rejects a too-gentle brush; a lightly-posterised recognisable face never leaves the renderer.
-- **Sticker:** the underlying blur is the guarantee ([§3.4](#34-sticker)); the floor applies to that blur, and the sticker is free decoration above it.
+- **Mosaic (all three variants):** a fixed block **count** per face — approximately 9 x 14 blocks regardless of face size in pixels. Block count, not block size: a large face at a fixed block size yields fine-grained pixelation, which is ML-reversible and must be impossible. The face is always reduced to the same coarse grid, whether the blocks are square, hexagonal, or crystal.
+- **Painterly (both variants):** minimum smoothing radius / dot radius **relative to face size**. The gate rejects a too-gentle brush; a lightly-posterised recognisable face never leaves the renderer.
+- **Sticker:** the underlying blur is the guarantee ([§3.3](#33-sticker)); the floor applies to that blur, and the sticker is free decoration above it.
 - **Depth-of-field:** stranger heads get anonymity-grade blur regardless of the scene's bokeh radius. A subtle f/2.8 look on the background never dilutes the anonymisation of a stranger's face.
 
 Unchanged and restated: **no persistent biometric for unconsented faces.** Style rendering consumes the same in-memory-only, zeroed-after-decision embeddings as before; nothing here creates or retains a biometric.
@@ -162,14 +165,15 @@ Per the repo rule — *the triggering feature ships its own brand and protocol u
 
 Decisions in this doc were made on a live visual board on 2026-07-07: real bench photos (bench cases 2 and 5, plus IMG_2409), real Vision instance segmentation, and real CoreImage filter renders — CSS-approximated only where noted during the session. Tried and dropped along the way:
 
-- **Comic print** (halftone-style variant): dropped as unfriendly.
-- **Scary-painterly** (turbulence displacement): tried and rejected outright; this is where the **no-warping hard rule** ([§3.2](#32-watercolor)) was set.
+- **Comic print** (`CIComicEffect`): rendered and rejected as a painterly variant — harsh red/black halftone, unfriendly ([§3.2](#32-painterly)).
+- **Scary-painterly** (turbulence displacement): tried and rejected outright; this is where the **no-warping hard rule** ([§3.2](#32-painterly)) was set.
 
 No photos are embedded here; the renders lived on the workshop board.
 
 ## 11. Open questions
 
-- **Soft-focus keep-or-cut:** final call on [§3.5](#35-soft-focus--bokeh--on-probation-likely-cut); default assumption is cut.
+- **Soft-focus keep-or-cut:** final call on [§3.4](#34-soft-focus--bokeh--on-probation-likely-cut); default assumption is cut.
+- **How variants surface in the UI:** flat swatches where every style+variant pair is one "look", vs nested style-then-variant picking. Not decided at the workshop.
 - **Sticker artwork:** per-Click asset design — Cat / the brand sprint.
 - **Chip tap-target device verification:** both zones of the two-zone chip must be comfortably hittable in both orientations ([§6.5](#65-risk-to-verify)).
 - **DoF depth-tier tuning:** accept both-sharp physics violation vs scale sharpness by distance from primary subject ([§7](#7-multi-person-depth-of-field-specifics)).
