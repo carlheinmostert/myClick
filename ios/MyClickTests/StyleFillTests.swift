@@ -89,4 +89,39 @@ final class StyleFillTests: XCTestCase {
         let squareLive = try XCTUnwrap(rendered(.mosaic(.square), quality: .live, boxes: [box]))
         XCTAssertEqual(bytes(crystalLive), bytes(squareLive))
     }
+
+    /// Watercolor and dots (develop quality) change the image, are deterministic, and stay opaque.
+    func test_painterlyVariants_develop_changePixels_deterministic_opaque() throws {
+        let box = CGRect(x: 30, y: 30, width: 60, height: 60)
+        let original = thirds(120)
+        for variant in ObscureStyle.PainterlyVariant.allCases {
+            let a = try XCTUnwrap(rendered(.painterly(variant), boxes: [box]),
+                                  "\(variant) fill must render")
+            let b = try XCTUnwrap(rendered(.painterly(variant), boxes: [box]))
+            XCTAssertNotEqual(bytes(a), bytes(original), "\(variant) must change the image")
+            XCTAssertEqual(bytes(a), bytes(b), "\(variant) must be deterministic")
+            let px = bytes(a)
+            for i in stride(from: 3, to: px.count, by: 4) where px[i] != 255 {
+                XCTFail("\(variant): transparent pixel at byte \(i)"); break
+            }
+        }
+    }
+
+    /// The painterly radius floors (the gate rejecting a too-gentle brush).
+    func test_painterlyRadii_floors() {
+        XCTAssertEqual(StyleFill.watercolorRadius(maxFaceWidth: 210), 10.5, accuracy: 0.001)
+        XCTAssertEqual(StyleFill.watercolorRadius(maxFaceWidth: 10), 8, accuracy: 0.001)
+        XCTAssertEqual(StyleFill.dotsRadius(maxFaceWidth: 160), 10, accuracy: 0.001)
+        XCTAssertEqual(StyleFill.dotsRadius(maxFaceWidth: 10), 6, accuracy: 0.001)
+    }
+
+    /// Live quality: painterly variants render as the watercolor-strength Gaussian stand-in — both
+    /// variants' live renders are identical (the same stand-in), and differ from the input.
+    func test_painterly_liveQuality_isGaussianStandIn() throws {
+        let box = CGRect(x: 30, y: 30, width: 60, height: 60)
+        let watercolorLive = try XCTUnwrap(rendered(.painterly(.watercolor), quality: .live, boxes: [box]))
+        let dotsLive = try XCTUnwrap(rendered(.painterly(.dots), quality: .live, boxes: [box]))
+        XCTAssertEqual(bytes(watercolorLive), bytes(dotsLive))
+        XCTAssertNotEqual(bytes(watercolorLive), bytes(thirds(120)))
+    }
 }
