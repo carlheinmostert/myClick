@@ -713,7 +713,7 @@
           "featureBranch": "feat/version-history-page",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "PR1 built + 30 tests green; scheme builds; pushed. Awaiting device test + merge.",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/optimistic-swirles-812b4d",
           "tests": [],
           "stack": {
@@ -740,7 +740,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ce32e382",
+      "tip": "cd3ee866",
       "deviceBuild": null
     }
   ],
