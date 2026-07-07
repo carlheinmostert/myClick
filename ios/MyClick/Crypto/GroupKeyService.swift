@@ -413,24 +413,14 @@ struct GroupKeyService {
 
         // Prefer the content key recovered under the NEWEST version we hold (the live one). We unwrap
         // ONLY the content key — never the embedding — so this builds no plaintext template anywhere.
+        // The per-row prefer-newest → unwrap-or-log-skip step is the shared `recoverContentKeyForRow`.
         var best: (version: Int, contentKey: SymmetricKey)?
         for row in rows where row.personID == personID {
-            guard let versionRef = held[row.groupKeyVersionID] else { continue } // version not held
-            if let existing = best, existing.version >= versionRef.version { continue }
-            // Skip a wrap we hold the version for but cannot open (fail-closed), but log WHY first
-            // (#613): a bare `try?` collapsed a transient runtime error (memory pressure, I/O) into
-            // the same silent skip as a genuine AES-GCM auth failure, and if EVERY row is lost this
-            // way the method throws the misleading `contentKeyNotRecovered` ("not found") instead of
-            // surfacing the real transient cause. Privacy-safe: version + error case only.
-            let ck: SymmetricKey
-            do {
-                ck = try BlobCrypto.unwrap(row.wrappedContentKey, under: versionRef.key.symmetricKey)
-            } catch {
-                Self.log.error(
-                    "recoverContentKey: content-key unwrap failed for version \(versionRef.version, privacy: .public); skipping (fail-closed). wrapBytes=\(row.wrappedContentKey.count, privacy: .public) error=\(String(describing: error), privacy: .public)")
-                continue
-            }
-            best = (versionRef.version, ck)
+            guard let recovered = recoverContentKeyForRow(
+                row, held: held, existingBestVersion: best?.version,
+                logLabel: "recoverContentKey",
+                logSubject: "version \(held[row.groupKeyVersionID]?.version ?? 0)") else { continue }
+            best = recovered
         }
 
         guard let recovered = best?.contentKey else {
@@ -483,25 +473,15 @@ struct GroupKeyService {
         let held = try await fetchHeldGroupKeys(clickID: clickID, identity: identity)
         let rows = try await storagePort.fetchRosterCiphertext(clickID: clickID)
         // (person) -> (versionUsed, contentKey) — keep the content key recovered under the newest
-        // version the member holds (the live one a removed member cannot have).
+        // version the member holds (the live one a removed member cannot have). The per-row
+        // prefer-newest → unwrap-or-log-skip step is the shared `recoverContentKeyForRow`.
         var best: [UUID: (version: Int, contentKey: SymmetricKey)] = [:]
         for row in rows {
-            guard let versionRef = held[row.groupKeyVersionID] else { continue }     // version not held
-            if let existing = best[row.personID], existing.version >= versionRef.version { continue }
-            // Skip a wrap we hold the version for but cannot open (fail-closed), but log WHY first
-            // (#613): a bare `try?` collapsed a transient runtime error (memory pressure, I/O) into
-            // the same silent skip as a genuine AES-GCM auth failure, so a person silently dropped
-            // from a rotation carry-over would have to be re-opted-in with no trace of the real cause.
-            // Privacy-safe: person id + error case only, never key/wrap bytes.
-            let ck: SymmetricKey
-            do {
-                ck = try BlobCrypto.unwrap(row.wrappedContentKey, under: versionRef.key.symmetricKey)
-            } catch {
-                Self.log.error(
-                    "recoverAllContentKeys: content-key unwrap failed for person \(row.personID.uuidString, privacy: .public); skipping (fail-closed). wrapBytes=\(row.wrappedContentKey.count, privacy: .public) error=\(String(describing: error), privacy: .public)")
-                continue
-            }
-            best[row.personID] = (versionRef.version, ck)
+            guard let recovered = recoverContentKeyForRow(
+                row, held: held, existingBestVersion: best[row.personID]?.version,
+                logLabel: "recoverAllContentKeys",
+                logSubject: "person \(row.personID.uuidString)") else { continue }
+            best[row.personID] = recovered
         }
         return best.mapValues(\.contentKey)
     }
@@ -615,6 +595,44 @@ struct GroupKeyService {
         // Option B): without this, an escrow-on-rotation would back up a stale version and recovery
         // would re-wrap the wrong (superseded) key.
         return DistributedGroupKey(versionID: versionID, version: newVersion, newGroupKey: newKey)
+    }
+
+    // MARK: - Member/Admin: shared per-row content-key recovery (§6.3 / §7.3 / §9.1)
+
+    /// The per-row "prefer-newest-held-version → unwrap-or-log-skip" step shared by
+    /// `recoverContentKey` (one person) and `recoverAllContentKeys` (every person). Given one
+    /// roster row, the held-version map, and the best version already recovered for this row's
+    /// person (`nil` if none yet), it returns the freshly-recovered `(version, contentKey)` when
+    /// this row wins, or `nil` when the row is SKIPPED. It skips — behaviour-identical to the two
+    /// callers — in exactly three cases, in order:
+    ///   1. the row's version is not held (legit "not distributed to me", §9.1);
+    ///   2. an equal-or-newer version was already recovered for this person (prefer-newest, §7.3);
+    ///   3. the content-key wrap won't open (fail-closed) — logged WHY first (#613), never a bare
+    ///      `try?`, so a transient runtime error is distinguishable from a genuine AES-GCM auth
+    ///      failure in the device log.
+    ///
+    /// `logLabel` is the caller's method name; `logSubject` is its privacy-safe subject descriptor
+    /// (already `.public` non-sensitive: a version int for the single-person path, a person UUID for
+    /// the all-persons path). Both are interpolated `.public`, preserving each caller's original
+    /// log line and privacy posture exactly — never key or wrap bytes.
+    private func recoverContentKeyForRow(
+        _ row: RosterCiphertextEntry,
+        held: [UUID: GroupKeyVersionRef],
+        existingBestVersion: Int?,
+        logLabel: String,
+        logSubject: String
+    ) -> (version: Int, contentKey: SymmetricKey)? {
+        guard let versionRef = held[row.groupKeyVersionID] else { return nil } // version not held
+        if let existingVersion = existingBestVersion, existingVersion >= versionRef.version { return nil }
+        let ck: SymmetricKey
+        do {
+            ck = try BlobCrypto.unwrap(row.wrappedContentKey, under: versionRef.key.symmetricKey)
+        } catch {
+            Self.log.error(
+                "\(logLabel, privacy: .public): content-key unwrap failed for \(logSubject, privacy: .public); skipping (fail-closed). wrapBytes=\(row.wrappedContentKey.count, privacy: .public) error=\(String(describing: error), privacy: .public)")
+            return nil
+        }
+        return (versionRef.version, ck)
     }
 
     private struct ContentKeyCacheKey: Hashable {
