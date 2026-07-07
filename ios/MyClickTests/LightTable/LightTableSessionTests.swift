@@ -839,12 +839,14 @@ final class LightTableSessionTests: XCTestCase {
 /// real CoreImage segmentation pipeline in a unit test (the placement's CONTRACT is the hidden-face set + the
 /// persist, not the blur bytes, which the real obscurer covers elsewhere).
 private struct PassthroughObscurer: ImageObscuring {
-    func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? { image }
+    func obscure(_ image: CGImage, blurring boxes: [CGRect],
+                 style: ObscureStyle, quality: StyleFill.Quality) -> CGImage? { image }
 }
 
 /// An obscurer that always FAILS, to drive the fail-closed branch of strip placement.
 private struct FailingObscurer: ImageObscuring {
-    func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? { nil }
+    func obscure(_ image: CGImage, blurring boxes: [CGRect],
+                 style: ObscureStyle, quality: StyleFill.Quality) -> CGImage? { nil }
 }
 
 /// Empty detectors so `ManualFaceCapture` always falls to tier 3 (a default ellipse on the tap) — deterministic

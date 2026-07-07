@@ -6,12 +6,29 @@ import Foundation
 /// and `SegmentationObscurer` — the capture/save path). Kept in one place so the resource and the
 /// duplicated math live together.
 
-/// The obscure contract every obscurer conforms to: blur the given face regions (top-left pixel
-/// coords) and return a new image. Everything outside the boxes is preserved byte-for-byte. An empty
-/// box set returns the input unchanged. Fail-closed is the caller's responsibility (it passes every
-/// box it could not positively confirm as a match).
+/// The obscure contract every obscurer conforms to: render the given face regions (top-left pixel
+/// coords) in the given STYLE at the given render QUALITY, and return a new image. Everything
+/// outside the boxes is preserved byte-for-byte. An empty box set returns the input unchanged.
+/// Fail-closed is the caller's responsibility (it passes every box it could not positively confirm
+/// as a match). The style is the FILL only (Obscure Styles v2): the mask / feather / decision
+/// machinery is identical across styles.
 protocol ImageObscuring {
-    func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage?
+    func obscure(_ image: CGImage, blurring boxes: [CGRect],
+                 style: ObscureStyle, quality: StyleFill.Quality) -> CGImage?
+}
+
+extension ImageObscuring {
+    /// App-default convenience: the STORED app-default style at develop quality. Every pre-styles
+    /// call site keeps compiling through this and now renders the app default (factory: mosaic
+    /// square — the retired Gaussian is unreachable).
+    func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? {
+        obscure(image, blurring: boxes, style: AppSettings.storedObscureStyle(), quality: .develop)
+    }
+
+    /// Explicit-style convenience at develop quality (the Light Table / capture / Mode B form).
+    func obscure(_ image: CGImage, blurring boxes: [CGRect], style: ObscureStyle) -> CGImage? {
+        obscure(image, blurring: boxes, style: style, quality: .develop)
+    }
 }
 
 /// Create an 8-bit premultiplied-last RGBA bitmap `CGContext` for `width`x`height` in the given

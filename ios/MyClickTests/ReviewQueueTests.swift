@@ -14,10 +14,12 @@ private struct ThrowingSaver: PhotoSaving {
     func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws { throw Boom() }
 }
 private struct PassThroughObscurer: ImageObscuring {
-    func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? { image }
+    func obscure(_ image: CGImage, blurring boxes: [CGRect],
+                 style: ObscureStyle, quality: StyleFill.Quality) -> CGImage? { image }
 }
 private struct FailingObscurer: ImageObscuring {
-    func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? { nil }   // render failure
+    func obscure(_ image: CGImage, blurring boxes: [CGRect],
+                 style: ObscureStyle, quality: StyleFill.Quality) -> CGImage? { nil }   // render failure
 }
 private struct NoFaceDetector: FaceDetecting {
     func detectFaces(in image: CGImage) throws -> [FaceBox] { [] }

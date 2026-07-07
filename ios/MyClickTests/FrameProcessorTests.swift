@@ -66,7 +66,8 @@ private struct ThrowingEmbedPipeline: RecognitionPipeline {
 /// Test double recording which boxes it was asked to blur.
 struct SpyObscurer: ImageObscuring {
     let onBlur: ([CGRect]) -> Void
-    func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? {
+    func obscure(_ image: CGImage, blurring boxes: [CGRect],
+                 style: ObscureStyle, quality: StyleFill.Quality) -> CGImage? {
         onBlur(boxes); return image
     }
 }

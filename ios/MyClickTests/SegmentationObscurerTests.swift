@@ -57,30 +57,63 @@ final class SegmentationObscurerTests: XCTestCase {
         XCTAssertEqual(pixel(out, 30, 30), pixel(img, 30, 30))
     }
 
-    /// Happy path: with a usable silhouette, the face-box centre is blurred (colour mix across seam).
+    /// High-frequency stripes (4 px), so ANY obscuring fill visibly rewrites the box interior:
+    /// block-sampling styles (the mosaic app default) rewrite half the stripe pixels per block, and
+    /// blur-based fills average the stripes (Obscure Styles v2 retired the Gaussian fill).
+    private func stripes(_ side: Int) -> CGImage {
+        let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8,
+                            bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        for x in stride(from: 0, to: side, by: 4) {
+            let red = (x / 4) % 2 == 0
+            ctx.setFillColor(CGColor(red: red ? 1 : 0, green: red ? 0 : 1, blue: 0, alpha: 1))
+            ctx.fill(CGRect(x: x, y: 0, width: 4, height: side))
+        }
+        return ctx.makeImage()!
+    }
+
+    /// Fraction of pixels inside `rect` (top-left origin) whose RGB changed between the two images.
+    private func changedFraction(_ out: CGImage, _ original: CGImage, in rect: CGRect) -> Double {
+        func bytes(_ img: CGImage) -> [UInt8] {
+            let w = img.width, h = img.height
+            var px = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return px
+        }
+        let a = bytes(out), b = bytes(original)
+        var changed = 0, total = 0
+        for y in Int(rect.minY)..<Int(rect.maxY) {
+            for x in Int(rect.minX)..<Int(rect.maxX) {
+                let i = (y * out.width + x) * 4
+                total += 1
+                if a[i] != b[i] || a[i + 1] != b[i + 1] || a[i + 2] != b[i + 2] { changed += 1 }
+            }
+        }
+        return total == 0 ? 0 : Double(changed) / Double(total)
+    }
+
+    /// Happy path: with a usable silhouette, the face-box interior is visibly rewritten by the
+    /// app-default style fill (Obscure Styles v2: factory mosaic square, not the retired Gaussian).
     func test_obscure_withSilhouette_changesFaceBoxCentre() {
-        let img = halves(100)
-        let box = CGRect(x: 30, y: 30, width: 40, height: 40)   // centre (50,50), straddles seam
+        let img = stripes(100)
+        let box = CGRect(x: 30, y: 30, width: 40, height: 40)   // centre (50,50)
         let out = SegmentationObscurer(segmenter: AllWhiteSegmenter()).obscure(img, blurring: [box])!
-        XCTAssertNotEqual(pixel(out, 50, 50), pixel(img, 50, 50),
-                          "face-box centre must change when segmentation provides a head mask")
-        let after = pixel(out, 50, 50)
-        XCTAssertGreaterThan(after[0], 20)
-        XCTAssertGreaterThan(after[1], 20)
+        XCTAssertGreaterThan(changedFraction(out, img, in: box), 0.3,
+                             "the box interior must change when segmentation provides a head mask")
     }
 
     /// Documented fallback: when person-segmentation is unavailable/errors (segmenter returns nil),
-    /// `SegmentationObscurer` delegates to the EllipseObscurer path. Assert the blur is STILL applied
-    /// — the face-box centre still changes — so a stranger is never left visible on the fallback.
+    /// `SegmentationObscurer` delegates to the EllipseObscurer path. Assert the fill is STILL applied
+    /// — the box interior is still rewritten — so a stranger is never left visible on the fallback.
     func test_obscure_segmentationUnavailable_fallsBackAndStillBlurs() {
-        let img = halves(100)
+        let img = stripes(100)
         let box = CGRect(x: 30, y: 30, width: 40, height: 40)
         let out = SegmentationObscurer(segmenter: NilSegmenter()).obscure(img, blurring: [box])!
-        XCTAssertNotEqual(pixel(out, 50, 50), pixel(img, 50, 50),
-                          "fallback (ellipse) must still blur the face-box centre")
-        let after = pixel(out, 50, 50)
-        XCTAssertGreaterThan(after[0], 20, "some red bled across the seam on the fallback path")
-        XCTAssertGreaterThan(after[1], 20, "some green bled across the seam on the fallback path")
+        XCTAssertGreaterThan(changedFraction(out, img, in: box), 0.3,
+                             "fallback (ellipse) must still rewrite the face-box interior")
     }
 
     /// On the fallback path a pixel far outside the box must remain untouched (no whole-frame blur).
