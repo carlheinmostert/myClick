@@ -1296,6 +1296,14 @@ struct LightTableView: View {
                 // production strip layout the mock TeleportSimRig never touched; the stall variant additionally
                 // hangs the delivery outcome (the device's stalled-upload worst case).
                 let args = ProcessInfo.processInfo.arguments
+                // Wheel-fixes repro: auto-open the radial Style wheel on the camera-less sim so it can be
+                // screenshotted + real-tapped (swallow, drag-the-core-to-move, banner, no-text tiles). No-op
+                // in normal runs. Gated behind `-StyleWheelRepro`.
+                if args.contains("-StyleWheelRepro") {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                        stylesRackOpen = true
+                    }
+                }
                 if args.contains("-LightTablePublishRepro") || args.contains("-LightTablePublishReproStall") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
                         let negs = session.negativeFrames

@@ -1,4 +1,5 @@
 import XCTest
+import CoreGraphics
 @testable import MyClick
 
 /// The RADIAL STYLE WHEEL navigation state machine (Obscure Styles v2). Mirrors the wheel-proto-8.html
@@ -158,5 +159,78 @@ final class StyleWheelModelTests: XCTestCase {
         let hex = m.ringWedges.first { $0.label == "Hex" }!
         XCTAssertFalse(hex.isSticker)
         XCTAssertNil(hex.stickerGlyph)
+    }
+
+    // MARK: FIX 3 — selection banner ("Variant · Category", or bare "App default")
+
+    func test_bannerText_appDefault_isBareLabel() {
+        XCTAssertEqual(StyleWheelModel.bannerText(for: appDefault, appDefault: appDefault), "App default")
+    }
+
+    func test_bannerText_variant_isVariantDotCategory() {
+        XCTAssertEqual(StyleWheelModel.bannerText(for: .painterly(.watercolor), appDefault: appDefault),
+                       "Watercolor · Painterly")
+        XCTAssertEqual(StyleWheelModel.bannerText(for: .mosaic(.crystal), appDefault: appDefault),
+                       "Crystal · Mosaic")
+        XCTAssertEqual(StyleWheelModel.bannerText(for: .sticker(.star), appDefault: appDefault),
+                       "Star · Sticker")
+    }
+
+    func test_bannerText_whenAppDefaultIsItselfAVariant() {
+        let def = ObscureStyle.painterly(.dots)
+        XCTAssertEqual(StyleWheelModel.bannerText(for: def, appDefault: def), "App default")
+        XCTAssertEqual(StyleWheelModel.bannerText(for: .mosaic(.square), appDefault: def), "Square · Mosaic")
+    }
+
+    func test_variantLabel_coversEveryStyle() {
+        let all = ObscureStyle.allSelectable
+            + ObscureStyle.StickerGlyph.allCases.map { ObscureStyle.sticker($0) }
+        for style in all {
+            XCTAssertFalse(StyleWheelModel.variantLabel(for: style).isEmpty,
+                           "every style needs a non-empty variant label: \(style.token)")
+        }
+    }
+
+    func test_model_bannerText_reflectsApplied() {
+        var m = model()
+        XCTAssertEqual(m.bannerText, "App default")
+        m.apply(.painterly(.watercolor))
+        XCTAssertEqual(m.bannerText, "Watercolor · Painterly")
+    }
+
+    // MARK: FIX 2 — drag clamp keeps the wheel's bounding circle inside the container
+
+    func test_clamp_withinBounds_passesThrough() {
+        let center = CGPoint(x: 300, y: 200)
+        let out = StyleWheelDrag.clamp(translation: CGSize(width: -20, height: 10),
+                                       restingCenter: center, rOut: 60,
+                                       in: CGSize(width: 400, height: 400))
+        XCTAssertEqual(out.width, -20, accuracy: 0.001)
+        XCTAssertEqual(out.height, 10, accuracy: 0.001)
+    }
+
+    func test_clamp_offTrailingEdge_pinsToEdge() {
+        let center = CGPoint(x: 300, y: 200)   // rOut 60, container 400 → center can reach 340
+        let out = StyleWheelDrag.clamp(translation: CGSize(width: 500, height: 0),
+                                       restingCenter: center, rOut: 60,
+                                       in: CGSize(width: 400, height: 400))
+        XCTAssertEqual(center.x + out.width, 340, accuracy: 0.001)
+    }
+
+    func test_clamp_offLeadingAndTopEdges_pinsToRadius() {
+        let center = CGPoint(x: 300, y: 200)
+        let out = StyleWheelDrag.clamp(translation: CGSize(width: -1000, height: -1000),
+                                       restingCenter: center, rOut: 60,
+                                       in: CGSize(width: 400, height: 400))
+        XCTAssertEqual(center.x + out.width, 60, accuracy: 0.001)
+        XCTAssertEqual(center.y + out.height, 60, accuracy: 0.001)
+    }
+
+    func test_clamp_wheelWiderThanContainer_centersAxis() {
+        let center = CGPoint(x: 100, y: 100)
+        let out = StyleWheelDrag.clamp(translation: CGSize(width: 50, height: 0),
+                                       restingCenter: center, rOut: 300,
+                                       in: CGSize(width: 200, height: 400))
+        XCTAssertEqual(center.x + out.width, 100, accuracy: 0.001)
     }
 }

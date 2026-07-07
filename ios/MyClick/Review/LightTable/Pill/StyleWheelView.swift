@@ -37,6 +37,13 @@ struct StyleWheelView: View {
     @State private var model: StyleWheelModel
     /// Bumped on every re-center so the ring + core replay their bloom / scale-in (proto's blooming).
     @State private var bloomToken = 0
+    /// FIX 2 — the wheel's live positional offset from its resting anchor, driven by dragging the core.
+    /// The whole wheel (core + ring + banner) rides this; clamped so its bounding circle stays on-screen.
+    @State private var wheelOffset: CGSize = .zero
+    /// The offset committed before the current drag began (so a drag accumulates from the last resting spot).
+    @State private var dragBaseOffset: CGSize = .zero
+    /// FIX 3 — whether a style has been selected/applied this session, so the banner only shows on selection.
+    @State private var hasSelection = false
 
     init(selected: ObscureStyle,
          appDefault: ObscureStyle,
@@ -52,6 +59,9 @@ struct StyleWheelView: View {
         var m = StyleWheelModel(appDefault: appDefault, applied: selected)
         if case .category(let cat) = m.reopenLevel { m.drill(into: cat) }
         _model = State(initialValue: m)
+        // Show the banner on open when a non-default look is already applied to this photo (it reflects the
+        // currently-applied style); the bare app default opens with no banner until the user picks something.
+        _hasSelection = State(initialValue: selected != appDefault)
     }
 
     // MARK: geometry (proto: 560 x 408, donut centred at 430,200 — right-of-centre so the subject shows)
@@ -68,33 +78,74 @@ struct StyleWheelView: View {
         GeometryReader { geo in
             let scale = min(geo.size.width / Self.designW, geo.size.height / Self.designH)
             // Anchor the donut on the trailing side, vertically centred, so the (left) subject stays clear.
-            let center = CGPoint(x: geo.size.width - (Self.designW - Self.designCX) * scale,
-                                 y: geo.size.height / 2)
+            let restingCenter = CGPoint(x: geo.size.width - (Self.designW - Self.designCX) * scale,
+                                        y: geo.size.height / 2)
+            // FIX 2 — the live center is the resting anchor plus the (clamped) drag offset.
+            let center = CGPoint(x: restingCenter.x + wheelOffset.width,
+                                 y: restingCenter.y + wheelOffset.height)
             let rCore = Self.rCore * scale
             let rIn = Self.rIn * scale
             let rOut = Self.rOut * scale
 
             ZStack {
-                // SCRIM — a soft dim behind the wheel so the grey chrome reads over the photo; a tap dismisses.
+                // SCRIM — a soft dim behind the wheel so the grey chrome reads over the photo. A tap on the
+                // scrim (OUTSIDE the wheel) dismisses WITHOUT commit; the wheel's own footprint swallows taps
+                // (FIX 1) so nothing under it fires.
                 Rectangle()
                     .fill(Color.black.opacity(0.28))
                     .contentShape(Rectangle())
                     .onTapGesture { onDismiss() }
                     .accessibilityIdentifier("styleWheel.scrim")
 
+                // FIX 1 — SWALLOW LAYER. An invisible disc over the wheel's whole bounding circle consumes
+                // every tap in the wheel's footprint (ring, core, AND the transparent gaps between wedges), so
+                // a tap that misses a wedge never falls through to a face marker / the photo beneath. It sits
+                // ABOVE the scrim and BELOW the interactive ring/core, which still take their own taps first.
+                Circle()
+                    .fill(Color.clear)
+                    .contentShape(Circle())
+                    .frame(width: rOut * 2, height: rOut * 2)
+                    .position(center)
+                    .onTapGesture { /* consume — do nothing, keep the wheel open */ }
+                    .accessibilityIdentifier("styleWheel.swallow")
+
                 // RING of touching wedges. A fresh identity per level replays the bloom / scale-in.
                 ring(center: center, rIn: rIn, rOut: rOut)
                     .id(ringIdentity)
                     .transition(.scale(scale: 0.82).combined(with: .opacity))
 
-                // CORE disc (center) — palette mark at root; category preview + Back when drilled.
-                core(center: center, r: rCore)
+                // CORE disc (center) — palette mark at root; category preview at drill. TAP = back; DRAG = move.
+                core(center: center, r: rCore, restingCenter: restingCenter, rOut: rOut, containerSize: geo.size)
                     .id(coreIdentity)
                     .transition(.scale(scale: 1.5).combined(with: .opacity))
+
+                // FIX 3 — the SELECTION BANNER. A compact pill just above the wheel, shown only once a style
+                // has been applied this session, reading "Variant · Category" (or "App default"). No text on
+                // any tile — this is the only identifying copy in the wheel.
+                if hasSelection {
+                    selectionBanner
+                        .position(x: center.x, y: max(20, center.y - rOut - 22))
+                        .accessibilityIdentifier("styleWheel.banner")
+                }
             }
             .animation(.spring(response: 0.24, dampingFraction: 0.8), value: ringIdentity)
         }
         .accessibilityIdentifier("styleWheel")
+    }
+
+    /// FIX 3 — the compact selection banner content (a small dark pill with the current look's name).
+    private var selectionBanner: some View {
+        Text(model.bannerText)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(Color(white: 0.97))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(
+                Capsule().fill(Color(red: 0.11, green: 0.11, blue: 0.12).opacity(0.92))
+            )
+            .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
+            .shadow(color: .black.opacity(0.4), radius: 4, y: 1)
+            .fixedSize()
     }
 
     /// A fresh identity per level so SwiftUI replays the bloom/scale-in transition on every re-center.
@@ -126,36 +177,20 @@ struct StyleWheelView: View {
     private func wedgeView(_ wedge: StyleWheelWedge, center: CGPoint,
                            rIn: CGFloat, rOut: CGFloat, a0: Double, a1: Double, mid: Double) -> some View {
         let path = sectorPath(center: center, a0: a0, a1: a1, rIn: rIn, rOut: rOut)
-        let band = rOut - rIn
-        let labelPt = polar(center: center, r: (rIn + rOut) / 2 + band * 0.1, deg: mid)
 
         ZStack {
             // Dark backing so any transparent PNG edge reads as a face, not a hole.
             path.fill(Color(red: 0.23, green: 0.23, blue: 0.235))
 
-            // FILL: live sample-face swatch for image looks; glyph-only for stickers.
+            // FILL: live sample-face swatch for image looks; glyph-only for stickers. FIX 3 — the wedge is
+            // now PURELY VISUAL: no label text, no "more inside" dot. Style wedges identify by their preview
+            // swatch, sticker wedges by their glyph; the selected look is named in the banner, not on the tile.
             wedgeFill(wedge, center: center, rIn: rIn, rOut: rOut, mid: mid)
                 .clipShape(path)
 
-            // Selected pulse/accent handled by the edge stroke below.
-            // Thin grey divider edge = the sector outline (blue when the applied look lives under it).
+            // The single BLUE accent lives on the selected wedge's outline; every other edge is thin grey.
             path.stroke(wedge.selected ? Color.accentColor : Color.white.opacity(0.32),
                         style: StrokeStyle(lineWidth: wedge.selected ? 2.5 : 1.25, lineJoin: .round))
-
-            // Label near the wedge mid-angle.
-            Text(wedge.label)
-                .font(.system(size: max(9, (rOut - rIn) * 0.16)))
-                .foregroundStyle(wedge.selected ? Color(red: 0.92, green: 0.95, blue: 0.99) : Color.white.opacity(0.95))
-                .shadow(color: .black.opacity(0.85), radius: 1.5)
-                .position(labelPt)
-
-            // "more inside" dot for drillable wedges, near the outer edge.
-            if wedge.isCategory {
-                Circle()
-                    .fill(Color.white.opacity(0.9))
-                    .frame(width: 4.4, height: 4.4)
-                    .position(polar(center: center, r: rOut - band * 0.12, deg: mid))
-            }
         }
         // The whole sector is the hit target; single tap = intent, double tap = commit (leaf only).
         .contentShape(path)
@@ -194,7 +229,8 @@ struct StyleWheelView: View {
     // MARK: core
 
     @ViewBuilder
-    private func core(center: CGPoint, r: CGFloat) -> some View {
+    private func core(center: CGPoint, r: CGFloat,
+                      restingCenter: CGPoint, rOut: CGFloat, containerSize: CGSize) -> some View {
         let plate = Circle().path(in: CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2))
         ZStack {
             // Category preview behind a dim plate; nothing at root (the mark sits on the bare disc).
@@ -218,36 +254,34 @@ struct StyleWheelView: View {
                 .frame(width: r * 2, height: r * 2)
                 .position(center)
 
+            // FIX 3 — the core carries NO text. At root it is the palette Styles mark; drilled, the category's
+            // live preview swatch (already drawn above) identifies it. No category name, no "Back" label.
             if model.corePreview == nil {
-                // ROOT: the palette Styles mark (matches the pill's paintpalette), no label.
                 Image(systemName: "paintpalette")
                     .font(.system(size: r * 0.9, weight: .regular))
                     .foregroundStyle(Color.white.opacity(0.92))
                     .position(center)
-            } else {
-                // DRILLED: the category name + a Back affordance.
-                VStack(spacing: 2) {
-                    Text(coreLabel)
-                        .font(.system(size: max(9, r * 0.24), weight: .medium))
-                        .foregroundStyle(Color(white: 0.96))
-                    Text("‹ Back")
-                        .font(.system(size: max(7, r * 0.18)))
-                        .tracking(1.2)
-                        .foregroundStyle(Color(white: 0.81))
-                }
-                .shadow(color: .black.opacity(0.85), radius: 1.5)
-                .position(center)
             }
         }
         .contentShape(plate)
-        .onTapGesture { handleCoreTap() }
+        // FIX 2 — DRAG the core to move the whole wheel; a small TAP still steps BACK. The drag uses a
+        // minimum distance so a tap (< that) resolves to back, and a real drag moves the wheel, clamped so
+        // the wheel stays on-screen. `.highPriorityGesture` on the drag keeps it from being starved by the
+        // ring's wedge taps (the known SwiftUI gesture-starvation issue in this codebase); the tap is a
+        // simultaneous gesture so the two coexist on the same disc.
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 10)
+                .onChanged { value in
+                    wheelOffset = StyleWheelDrag.clamp(
+                        translation: CGSize(width: dragBaseOffset.width + value.translation.width,
+                                            height: dragBaseOffset.height + value.translation.height),
+                        restingCenter: restingCenter, rOut: rOut, in: containerSize)
+                }
+                .onEnded { _ in dragBaseOffset = wheelOffset }
+        )
+        .simultaneousGesture(TapGesture().onEnded { handleCoreTap() })
         .accessibilityIdentifier("styleWheel.core")
         .accessibilityLabel(model.coreGoesBack ? "Back" : "Styles")
-    }
-
-    private var coreLabel: String {
-        if case .category(let c) = model.level { return c.label }
-        return ""
     }
 
     @ViewBuilder
@@ -286,6 +320,7 @@ struct StyleWheelView: View {
             bloomToken += 1
         case .apply(let style):
             model.apply(style)
+            hasSelection = true
             onSelect(style)
         }
     }
@@ -294,6 +329,7 @@ struct StyleWheelView: View {
         // Double-tap only commits on a LEAF; on a category it degrades to the drill (its single handler).
         if case .apply(let style) = model.tapIntent(for: wedge) {
             model.apply(style)
+            hasSelection = true
             onCommit(style)
         }
     }

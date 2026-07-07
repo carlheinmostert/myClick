@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 // The PURE, view-independent navigation model for the RADIAL STYLE WHEEL (Obscure Styles v2, the
 // wheel that replaces the flat StyleRackView). It encodes the wheel-proto-8.html tree + drill /
@@ -201,6 +202,37 @@ struct StyleWheelModel: Equatable {
         applied == appDefault ? .root : .category(StyleWheelCategory.of(applied))
     }
 
+    // MARK: selection banner (FIX 3 — the wheel carries NO tile text; identity lives in a banner)
+
+    /// The compact banner text for the currently-applied style, shown only while the wheel is open.
+    /// "Variant · Category" for a variant look (e.g. "Watercolor · Painterly", "Crystal · Mosaic",
+    /// "Star · Sticker"); the bare "App default" when the applied look IS the app default. Pure so the
+    /// formatting is unit-tested with no host.
+    var bannerText: String {
+        StyleWheelModel.bannerText(for: applied, appDefault: appDefault)
+    }
+
+    /// Pure banner formatter (see `bannerText`). Static so it is testable against any style pair.
+    static func bannerText(for style: ObscureStyle, appDefault: ObscureStyle) -> String {
+        if style == appDefault { return "App default" }
+        return "\(variantLabel(for: style)) · \(StyleWheelCategory.of(style).label)"
+    }
+
+    /// The variant leaf's short label (the ring label), independent of the wheel's live state — used by
+    /// the banner. Mirrors the `variants` labels exactly.
+    static func variantLabel(for style: ObscureStyle) -> String {
+        switch style {
+        case .mosaic(.square):        return "Square"
+        case .mosaic(.hex):           return "Hex"
+        case .mosaic(.crystal):       return "Crystal"
+        case .painterly(.watercolor): return "Watercolor"
+        case .painterly(.dots):       return "Dots"
+        case .sticker(.smiley):       return "Smiley"
+        case .sticker(.star):         return "Star"
+        case .sticker(.heart):        return "Heart"
+        }
+    }
+
     // MARK: selection helpers
 
     /// Whether the applied style is exactly this leaf.
@@ -214,6 +246,35 @@ struct StyleWheelModel: Equatable {
         case .painterly:  if case .painterly = applied { return true }; return false
         case .sticker:    if case .sticker   = applied { return true }; return false
         }
+    }
+}
+
+/// FIX 2 — the pure clamp for dragging the whole wheel by its core. Given the wheel's natural (resting)
+/// center, the ring's outer radius, the container size, and a proposed translation, it returns the
+/// translation clamped so the wheel's bounding circle stays fully inside the container. Pure + testable
+/// with no SwiftUI: the view feeds it the drag translation and applies the result as an offset.
+enum StyleWheelDrag {
+    /// Clamp a proposed drag `translation` so that a circle of radius `rOut` centred at
+    /// `restingCenter + translation` stays within `[0, size]` on both axes. When the wheel is larger
+    /// than the container on an axis (rare), the axis is pinned so the center cannot escape the midline.
+    static func clamp(translation: CGSize,
+                      restingCenter: CGPoint,
+                      rOut: CGFloat,
+                      in size: CGSize) -> CGSize {
+        let proposedX = restingCenter.x + translation.width
+        let proposedY = restingCenter.y + translation.height
+        let clampedX = clampAxis(proposed: proposedX, radius: rOut, extent: size.width)
+        let clampedY = clampAxis(proposed: proposedY, radius: rOut, extent: size.height)
+        return CGSize(width: clampedX - restingCenter.x, height: clampedY - restingCenter.y)
+    }
+
+    /// Clamp one axis so `[proposed - radius, proposed + radius]` sits inside `[0, extent]`. If the
+    /// wheel is wider than the extent, centre it (the only escape-free choice).
+    private static func clampAxis(proposed: CGFloat, radius: CGFloat, extent: CGFloat) -> CGFloat {
+        let lo = radius
+        let hi = extent - radius
+        guard lo <= hi else { return extent / 2 }
+        return min(max(proposed, lo), hi)
     }
 }
 
