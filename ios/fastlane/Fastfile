@@ -216,16 +216,19 @@ platform :ios do
     # workflow). The runner's login keychain holds several certs sharing the "Apple
     # Distribution: carl-hein Mostert (J9R837QRR6)" common name, so signing-by-name is
     # ambiguous ("Found more than one code signing identity"); the SHA-1 removes the ambiguity.
-    # We ALSO pass DEVELOPMENT_TEAM globally: the pinned CODE_SIGN_IDENTITY makes the SwiftPM
-    # resource bundles (swift-crypto_Crypto, RecognitionKit_RecognitionKit) evaluate signing, and
-    # being separate SPM projects they don't inherit myClick's team from project.yml, so they'd
-    # otherwise fail with "Signing ... requires a development team". Bundles sign with the
-    # identity+team alone (no provisioning profile), so this is sufficient and scoped to CI.
+    # We ALSO pass CODE_SIGN_STYLE=Manual + DEVELOPMENT_TEAM globally. The pinned
+    # CODE_SIGN_IDENTITY makes the SwiftPM resource bundles (swift-crypto_Crypto,
+    # RecognitionKit_RecognitionKit) evaluate signing; being separate SPM projects they default to
+    # AUTOMATIC style and don't inherit myClick's team, so a manually-specified identity conflicts
+    # ("automatically signed, but code signing identity ... has been manually specified — switch to
+    # manual signing"). Forcing Manual + a team resolves it: resource bundles sign with the
+    # identity+team alone (no provisioning profile). The app + extensions are already Manual with
+    # per-target profile specifiers (project.yml ReleaseDev), so this is consistent for them. CI-only.
     dev_archive_xcargs = "-authenticationKeyID #{ENV.fetch('ASC_KEY_ID')} " \
                          "-authenticationKeyIssuerID #{ENV.fetch('ASC_ISSUER_ID')} " \
                          "-authenticationKeyPath #{ENV.fetch('ASC_KEY_PATH')}"
     if ENV["MYCLICK_CI"] == "1" && !(ENV["SIGNING_IDENTITY_SHA"].to_s.empty?)
-      dev_archive_xcargs = "CODE_SIGN_IDENTITY=#{ENV['SIGNING_IDENTITY_SHA']} DEVELOPMENT_TEAM=J9R837QRR6 " + dev_archive_xcargs
+      dev_archive_xcargs = "CODE_SIGN_STYLE=Manual CODE_SIGN_IDENTITY=#{ENV['SIGNING_IDENTITY_SHA']} DEVELOPMENT_TEAM=J9R837QRR6 " + dev_archive_xcargs
     end
     build_app(
       project: PROJECT,
