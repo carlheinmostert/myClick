@@ -206,6 +206,9 @@ struct LightTableInspectEditor: View {
     @State private var original: CGImage?
     @State private var display: CGImage?
     @State private var displayBlurKey: [CGRect] = []
+    /// The style token the cached `display` was rendered in — part of the change key, so a rack
+    /// restyle while the loupe is open rebuilds the render (blur set alone no longer suffices).
+    @State private var displayStyleToken: String = ""
     @State private var selectedFaceId: UUID?
     /// AH25 — true ONLY when the decrypt genuinely THREW (view-only). The selected manual mask's action-button
     /// row (move/resize/delete) gates on this, NOT on `editable` (`original != nil`). On AUTO-open the loupe seeds
@@ -437,6 +440,9 @@ struct LightTableInspectEditor: View {
         // for the frame now centred. The previous frame's pending edit was persisted in `commitSlide`
         // BEFORE the index advanced, so this only ever seeds a clean new frame.
         .onChange(of: frame.id) { _, _ in seed() }
+        // A style-rack restyle while the loupe is open must rebuild the cached render — the style token
+        // is part of the display change key (blur set alone no longer suffices, Obscure Styles v2).
+        .onChange(of: session.styleOverrides) { _, _ in refreshDisplay() }
         // AH22 — keep the handle-buzz player WARM while a manual mask is selected (a drag always follows a
         // selection), and tear it down when nothing editable is selected, so the buzz fires on the first
         // millimetre and ends instantly with no cold-start / trailing.
@@ -1957,15 +1963,18 @@ struct LightTableInspectEditor: View {
     private func refreshDisplay() {
         guard let original else { return }
         let rects = blurRects
-        guard rects != displayBlurKey || display == nil else { return }
+        let styleToken = session.effectiveStyle(for: frame.id).token
+        guard rects != displayBlurKey || styleToken != displayStyleToken || display == nil else { return }
         #if DEBUG
         // LANE A rig hook (issue #153 item 14): count the REAL heavy renders — past the change-key guard, so a
         // no-op skip does not tick. The rig asserts this rises by exactly one across a continuous handle drag.
         ObscureInvocationCounter.record()
         #endif
-        if let out = obscurer.obscure(original, blurring: rects) {
+        if let out = obscurer.obscure(original, blurring: rects,
+                                      style: session.effectiveStyle(for: frame.id), quality: .develop) {
             display = out
             displayBlurKey = rects
+            displayStyleToken = styleToken
         } else {
             print("[LightTable] inspect: re-obscure failed for \(frame.id) — keeping the previous render.")
         }
@@ -1989,7 +1998,9 @@ struct LightTableInspectEditor: View {
     private func persistIfChanged(for target: LightTableFrame) {
         guard let original else { return }   // view-only: nothing was editable, nothing to persist
         guard editFaces.map(FaceFingerprint.init) != seedFingerprint else { return }
-        guard let finalRender = obscurer.obscure(original, blurring: blurRects) else {
+        guard let finalRender = obscurer.obscure(original, blurring: blurRects,
+                                                 style: session.effectiveStyle(for: target.id),
+                                                 quality: .develop) else {
             print("[LightTable] inspect: final re-obscure failed for \(target.id) — face-fix NOT persisted.")
             return
         }
