@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-07-05",
+    "updatedAt": "2026-07-07",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "5939bee4",
+      "tip": "5b73d58f",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -643,6 +643,15 @@
           "pr": null,
           "intoInteg": "Open",
           "notes": "Visual pipeline — remove people. Worktree wt_VisualPipeline (.claude/worktrees/wt_VisualPipeline), branched off staging 554a232d on 2026-07-05.",
+          "tests": [],
+          "onDeviceBuild": "Not merged"
+        },
+        {
+          "label": "K",
+          "featureBranch": "feat/general2",
+          "pr": null,
+          "intoInteg": "Open",
+          "notes": "General work/polish worktree — successor to row I (feat/General). Branched off integ/light-table-wave-july @ 5b73d58f; worktree /Users/chm/dev/WT_General2. No scope committed yet.",
           "tests": [],
           "onDeviceBuild": "Not merged"
         },
