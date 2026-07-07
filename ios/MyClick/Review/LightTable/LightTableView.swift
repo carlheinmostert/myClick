@@ -1289,10 +1289,11 @@ struct LightTableView: View {
                 // production strip layout the mock TeleportSimRig never touched; the stall variant additionally
                 // hangs the delivery outcome (the device's stalled-upload worst case).
                 let args = ProcessInfo.processInfo.arguments
-                // Wheel-fixes repro: auto-open the radial Style wheel on the camera-less sim so it can be
-                // screenshotted + real-tapped (swallow, drag-the-core-to-move, banner, no-text tiles). No-op
-                // in normal runs. Gated behind `-StyleWheelRepro`.
-                if args.contains("-StyleWheelRepro") {
+                // Toolbar repro: auto-open the south-growing Style picker toolbar on the camera-less sim so it
+                // can be screenshotted + real-tapped (palette drop, drill cascade, glyph discs, transient
+                // label, double-tap collapse). No-op in normal runs. Gated behind `-MultiLevelToolbarRepro`
+                // (the legacy `-StyleWheelRepro` flag still triggers it, so existing rig scripts keep working).
+                if args.contains("-MultiLevelToolbarRepro") || args.contains("-StyleWheelRepro") {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
                         stylesRackOpen = true
                     }
@@ -1497,23 +1498,24 @@ struct LightTableView: View {
                     .coordinateSpace(name: Self.tablePillSpace)
                 }
             }
-            // THE RADIAL STYLE WHEEL (Obscure Styles v2) — grown from the pill's Styles toggle, a solid
-            // donut overlaying the whole surface, anchored off to one side so the obscured subject stays
-            // visible. Single tap a leaf = restyle the CURRENT photo live (wheel stays open); double tap =
-            // commit + close (untoggle the pill); a scrim tap dismisses without commit. Replaces the flat
-            // StyleRackView; drives the SAME per-photo override + live re-render.
-            .overlay {
+            // THE STYLE PICKER TOOLBAR (Obscure Styles v2) — the south-growing seamless multi-level select
+            // bar (`StylePickerBar` over the generic `MultiLevelSelectBar`), docked near the top so the
+            // obscured subject below stays visible. The palette toggle drops the level-1 style row below;
+            // drilling a category appends its variants as a new row; single tap a leaf = restyle the CURRENT
+            // photo live (bar stays open); double tap = commit + close (untoggle the pill). Replaces the
+            // radial StyleWheelView; drives the SAME per-photo override + live re-render.
+            .overlay(alignment: .top) {
                 if stylesRackOpen, let targetID = styleTargetFrameID {
-                    StyleWheelView(
+                    StylePickerBar(
                         selected: session.effectiveStyle(for: targetID),
                         appDefault: AppSettings.storedObscureStyle(),
+                        isOpen: $stylesRackOpen,
                         onSelect: { style in _ = session.setStyleOverride(style, for: targetID) },
-                        onCommit: { style in
-                            _ = session.setStyleOverride(style, for: targetID)
-                            stylesRackOpen = false
-                        },
-                        onDismiss: { stylesRackOpen = false }
+                        onCommit: { style in _ = session.setStyleOverride(style, for: targetID) }
                     )
+                    .padding(.top, 14)
+                    .padding(.trailing, 14)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                     .transition(.opacity)
                 }
             }
