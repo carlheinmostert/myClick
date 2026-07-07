@@ -1494,7 +1494,13 @@ struct LightTableView: View {
                         onUndo: { performUndo() },
                         // K36b: the myClick (Clicks-hub) + Settings controls ride the toolbar on THIS surface too,
                         // so they are reachable independent of surface. nil on non-host callers (harness/previews).
-                        systemControls: systemControls
+                        systemControls: systemControls,
+                        // THE SOUTHWARD STYLE CASCADE (Obscure Styles v2) — the multi-level style select ROWS,
+                        // rendered as an EXTENSION of THIS pill (directly below its bottom edge, anchored to its
+                        // real on-screen frame), never a detached top-docked toolbar. The pill owns the one base
+                        // row (its Styles/palette toggle drives `stylesRackOpen`); this supplies rows only. Present
+                        // only while the rack is open on a photo; nil otherwise, so the pill is just its bar.
+                        cascade: styleCascade
                     )
                     .id(currentPillSurface)
                     // The device-true layout frame: the pill positions + drags inside THIS, not the inflated `geo`.
@@ -1505,29 +1511,32 @@ struct LightTableView: View {
                     .coordinateSpace(name: Self.tablePillSpace)
                 }
             }
-            // THE STYLE PICKER TOOLBAR (Obscure Styles v2) — the south-growing seamless multi-level select
-            // bar (`StylePickerBar` over the generic `MultiLevelSelectBar`), docked near the top so the
-            // obscured subject below stays visible. The palette toggle drops the level-1 style row below;
-            // drilling a category appends its variants as a new row; single tap a leaf = restyle the CURRENT
-            // photo live (bar stays open); double tap = commit + close (untoggle the pill). Replaces the
-            // radial StyleWheelView; drives the SAME per-photo override + live re-render.
-            .overlay(alignment: .top) {
-                if stylesRackOpen, let targetID = styleTargetFrameID {
-                    StylePickerBar(
-                        selected: session.effectiveStyle(for: targetID),
-                        appDefault: AppSettings.storedObscureStyle(),
-                        isOpen: $stylesRackOpen,
-                        onSelect: { style in _ = session.setStyleOverride(style, for: targetID) },
-                        onCommit: { style in _ = session.setStyleOverride(style, for: targetID) }
-                    )
-                    .padding(.top, 14)
-                    .padding(.trailing, 14)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .transition(.opacity)
-                }
-            }
             .animation(.easeOut(duration: 0.2), value: stylesRackOpen)
         }
+    }
+
+    /// THE STYLE CASCADE (Obscure Styles v2) — the multi-level style select ROWS handed to the floating
+    /// pill so it renders them as a seamless southward EXTENSION of itself (directly below its bar,
+    /// anchored to its real on-screen frame), NOT a detached top-docked toolbar. `StylePickerBar` draws
+    /// rows only (no base row); the pill owns the one base row + its palette toggle (`stylesRackOpen`).
+    /// The palette toggle drops the level-1 style row below the pill; drilling a category appends its
+    /// variants as a new row; single tap a leaf = restyle the CURRENT photo live (cascade stays open);
+    /// double tap = commit + close (untoggle the pill). Replaces the radial StyleWheelView; drives the
+    /// SAME per-photo override + live re-render. nil unless the rack is open on a real photo — so the pill
+    /// stays a plain bar the rest of the time. Reminted per target so a photo change reseeds the applied
+    /// leaf + reopen chain.
+    private var styleCascade: AnyView? {
+        guard stylesRackOpen, let targetID = styleTargetFrameID else { return nil }
+        return AnyView(
+            StylePickerBar(
+                selected: session.effectiveStyle(for: targetID),
+                appDefault: AppSettings.storedObscureStyle(),
+                isOpen: $stylesRackOpen,
+                onSelect: { style in _ = session.setStyleOverride(style, for: targetID) },
+                onCommit: { style in _ = session.setStyleOverride(style, for: targetID) }
+            )
+            .id(targetID)
+        )
     }
 
     // MARK: the filmstrip (position-driven: every negative is ONE persistent view identity along the reel)
