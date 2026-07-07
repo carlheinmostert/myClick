@@ -1,0 +1,652 @@
+<style>
+  :root {
+    --ground: #f2f2f7;
+    --card: #ffffff;
+    --card-2: #ffffff;
+    --ink: #1c1c1e;
+    --ink-2: #3c3c43;
+    --muted: #8a8a8e;
+    --faint: #c7c7cc;
+    --hair: rgba(60,60,67,0.14);
+    --hair-strong: rgba(60,60,67,0.22);
+    --accent: #0a84ff;
+    --accent-ink: #ffffff;
+    --spine: rgba(60,60,67,0.2);
+    --node: #b8b8bd;
+    --chip-line: rgba(60,60,67,0.30);
+    --stage: #e7e7ee;
+    --stage-2: #dcdce4;
+    --shadow: 0 1px 2px rgba(0,0,0,0.06), 0 12px 34px rgba(0,0,0,0.12);
+    --bezel: #d3d3da;
+    --bezel-edge: #f4f4f8;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ground: #000000;
+      --card: #1c1c1e;
+      --card-2: #2c2c2e;
+      --ink: #f5f5f7;
+      --ink-2: #d6d6d9;
+      --muted: #98989f;
+      --faint: #48484a;
+      --hair: rgba(120,120,128,0.28);
+      --hair-strong: rgba(120,120,128,0.40);
+      --accent: #0a84ff;
+      --spine: rgba(120,120,128,0.42);
+      --node: #6a6a70;
+      --chip-line: rgba(160,160,170,0.42);
+      --stage: #141416;
+      --stage-2: #0b0b0c;
+      --shadow: 0 1px 2px rgba(0,0,0,0.4), 0 18px 44px rgba(0,0,0,0.55);
+      --bezel: #303036;
+      --bezel-edge: #101013;
+    }
+  }
+  :root[data-theme="light"] {
+    --ground: #f2f2f7; --card: #ffffff; --card-2: #ffffff; --ink: #1c1c1e; --ink-2: #3c3c43;
+    --muted: #8a8a8e; --faint: #c7c7cc; --hair: rgba(60,60,67,0.14); --hair-strong: rgba(60,60,67,0.22);
+    --accent: #0a84ff; --spine: rgba(60,60,67,0.2); --node: #b8b8bd; --chip-line: rgba(60,60,67,0.30);
+    --stage: #e7e7ee; --stage-2: #dcdce4; --shadow: 0 1px 2px rgba(0,0,0,0.06), 0 12px 34px rgba(0,0,0,0.12);
+    --bezel: #d3d3da; --bezel-edge: #f4f4f8;
+  }
+  :root[data-theme="dark"] {
+    --ground: #000000; --card: #1c1c1e; --card-2: #2c2c2e; --ink: #f5f5f7; --ink-2: #d6d6d9;
+    --muted: #98989f; --faint: #48484a; --hair: rgba(120,120,128,0.28); --hair-strong: rgba(120,120,128,0.40);
+    --accent: #0a84ff; --spine: rgba(120,120,128,0.42); --node: #6a6a70; --chip-line: rgba(160,160,170,0.42);
+    --stage: #141416; --stage-2: #0b0b0c; --shadow: 0 1px 2px rgba(0,0,0,0.4), 0 18px 44px rgba(0,0,0,0.55);
+    --bezel: #303036; --bezel-edge: #101013;
+  }
+
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: -apple-system, "SF Pro Text", system-ui, sans-serif;
+    background:
+      radial-gradient(120% 80% at 50% -10%, var(--stage) 0%, var(--stage-2) 70%);
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+    min-height: 100vh;
+  }
+  .wrap {
+    max-width: 900px;
+    margin: 0 auto;
+    padding: 40px 20px 64px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 26px;
+  }
+  .caption {
+    text-align: center;
+    max-width: 460px;
+  }
+  .caption h1 {
+    font-size: 15px;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--muted);
+    font-weight: 600;
+    margin: 0 0 8px;
+  }
+  .caption p {
+    margin: 0;
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--ink-2);
+  }
+
+  /* ---- phone ---- */
+  .phone {
+    position: relative;
+    width: 384px;
+    max-width: 100%;
+    height: 812px;
+    border-radius: 56px;
+    padding: 12px;
+    background: linear-gradient(160deg, var(--bezel-edge), var(--bezel));
+    box-shadow: var(--shadow);
+    flex: none;
+  }
+  .screen {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    border-radius: 45px;
+    overflow: hidden;
+    background: var(--ground);
+    display: flex;
+    flex-direction: column;
+  }
+  .island {
+    position: absolute;
+    top: 11px; left: 50%;
+    transform: translateX(-50%);
+    width: 116px; height: 33px;
+    background: #000;
+    border-radius: 18px;
+    z-index: 40;
+  }
+  .statusbar {
+    height: 54px; flex: none;
+    display: flex; align-items: flex-end; justify-content: space-between;
+    padding: 0 24px 6px;
+    font-size: 14px; font-weight: 600;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+  .statusbar .glyphs { display: flex; gap: 6px; align-items: center; opacity: 0.9; }
+  .statusbar .glyphs svg { display: block; }
+
+  /* ---- nav ---- */
+  .nav {
+    flex: none;
+    padding: 2px 16px 4px;
+    background: color-mix(in srgb, var(--ground) 82%, transparent);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    border-bottom: 0.5px solid transparent;
+    position: relative; z-index: 30;
+    transition: border-color 0.2s;
+  }
+  .nav.scrolled { border-bottom-color: var(--hair); }
+  .nav-row { height: 40px; display: flex; align-items: center; }
+  .back {
+    display: inline-flex; align-items: center; gap: 3px;
+    color: var(--accent); font-size: 17px;
+    background: none; border: 0; padding: 0; cursor: pointer;
+    font-family: inherit;
+  }
+  .back svg { display: block; }
+  .largetitle {
+    font-size: 32px; font-weight: 700; letter-spacing: -0.02em;
+    padding: 2px 16px 12px; margin: 0;
+    color: var(--ink);
+    text-wrap: balance;
+  }
+
+  /* ---- scroll body ---- */
+  .body {
+    flex: 1; overflow-y: auto; overflow-x: hidden;
+    padding: 4px 0 40px;
+    -webkit-overflow-scrolling: touch;
+  }
+  .timeline {
+    position: relative;
+    padding: 6px 20px 0 20px;
+  }
+  .spine {
+    position: absolute;
+    left: 33px; top: 20px; bottom: 26px;
+    width: 2px;
+    background: linear-gradient(var(--spine), var(--spine));
+  }
+  .entry {
+    position: relative;
+    padding-left: 34px;
+    margin-bottom: 14px;
+  }
+  .node {
+    position: absolute;
+    left: 7px; top: 20px;
+    width: 14px; height: 14px; border-radius: 50%;
+    background: var(--card);
+    border: 3px solid var(--node);
+    z-index: 2;
+  }
+  .entry.shipped .node { background: var(--node); border-color: var(--node); }
+  .entry.pending .node {
+    background: var(--card);
+    border-style: dashed;
+    border-color: var(--muted);
+  }
+
+  .vcard {
+    background: var(--card);
+    border-radius: 16px;
+    border: 0.5px solid var(--hair);
+    overflow: hidden;
+  }
+  .vhead {
+    display: flex; align-items: center; gap: 10px;
+    padding: 15px 16px;
+    cursor: pointer; user-select: none;
+    width: 100%; text-align: left;
+    background: none; border: 0; font-family: inherit; color: inherit;
+  }
+  .vhead:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .vnum {
+    font-size: 26px; font-weight: 700; letter-spacing: -0.02em;
+    color: var(--ink); font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+  .vmeta {
+    flex: 1;
+    display: flex; flex-direction: column; gap: 2px;
+    min-width: 0;
+  }
+  .vmeta .rel { font-size: 15px; font-weight: 600; color: var(--ink); }
+  .vmeta .sub {
+    font-size: 12.5px; color: var(--muted);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.01em;
+  }
+  .chev {
+    color: var(--faint); flex: none;
+    transition: transform 0.28s cubic-bezier(.4,0,.2,1);
+  }
+  .entry.open .chev { transform: rotate(90deg); }
+
+  .vbody {
+    display: grid;
+    grid-template-rows: 0fr;
+    transition: grid-template-rows 0.32s cubic-bezier(.4,0,.2,1);
+  }
+  .entry.open .vbody { grid-template-rows: 1fr; }
+  .vbody-inner { overflow: hidden; }
+  .vbody-pad { padding: 0 16px 16px; border-top: 0.5px solid var(--hair); margin-top: -0.5px; }
+
+  .group { margin-top: 14px; }
+  .group-label {
+    font-size: 11px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: 0.09em;
+    color: var(--muted);
+    margin: 0 0 8px;
+  }
+  ul.notes { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 9px; }
+  ul.notes li {
+    position: relative; padding-left: 18px;
+    font-size: 15px; line-height: 1.42; color: var(--ink-2);
+    text-wrap: pretty;
+  }
+  ul.notes li::before {
+    content: ""; position: absolute; left: 3px; top: 8px;
+    width: 5px; height: 5px; border-radius: 50%;
+    background: var(--faint);
+  }
+
+  /* pending treatment */
+  .entry.pending .vcard {
+    background: repeating-linear-gradient(
+      -45deg, var(--card), var(--card) 11px,
+      color-mix(in srgb, var(--card) 92%, var(--muted)) 11px,
+      color-mix(in srgb, var(--card) 92%, var(--muted)) 12px);
+    border-style: dashed;
+    border-color: var(--chip-line);
+  }
+  .chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    border: 1px solid var(--chip-line);
+    border-radius: 100px; padding: 3px 9px;
+  }
+  .chip .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--muted); }
+  .pending-note {
+    font-size: 12.5px; color: var(--muted); margin: 9px 0 0; line-height: 1.4;
+  }
+
+  /* ---- toast ---- */
+  .toast {
+    position: absolute;
+    top: 62px; left: 12px; right: 12px;
+    z-index: 60;
+    display: flex; align-items: center; gap: 12px;
+    padding: 13px 14px;
+    background: color-mix(in srgb, var(--card) 88%, transparent);
+    backdrop-filter: blur(24px) saturate(1.4);
+    -webkit-backdrop-filter: blur(24px) saturate(1.4);
+    border: 0.5px solid var(--hair-strong);
+    border-radius: 18px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.22);
+    cursor: pointer;
+    transform: translateY(-140%);
+    opacity: 0;
+    transition: transform 0.42s cubic-bezier(.2,.9,.3,1), opacity 0.3s;
+  }
+  .toast.show { transform: translateY(0); opacity: 1; }
+  .toast .badge {
+    width: 38px; height: 38px; border-radius: 10px; flex: none;
+    background: linear-gradient(150deg, #2b2b30, #0d0d10);
+    display: grid; place-items: center;
+    color: #fff; font-weight: 800; font-size: 15px;
+    box-shadow: inset 0 0 0 0.5px rgba(255,255,255,0.12);
+  }
+  .toast .tx { flex: 1; min-width: 0; }
+  .toast .tx .t1 { font-size: 14px; font-weight: 600; color: var(--ink); }
+  .toast .tx .t2 { font-size: 12.5px; color: var(--accent); font-weight: 500; margin-top: 1px; }
+  .toast .go { color: var(--faint); flex: none; }
+
+  /* ---- major modal ---- */
+  .modal {
+    position: absolute; inset: 0; z-index: 70;
+    background: var(--ground);
+    display: flex; flex-direction: column;
+    transform: translateY(101%);
+    transition: transform 0.5s cubic-bezier(.3,.9,.3,1);
+  }
+  .modal.show { transform: translateY(0); }
+  .modal-scroll { flex: 1; overflow-y: auto; padding: 74px 30px 20px; }
+  .modal .eyebrow {
+    font-size: 13px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
+    color: var(--muted); margin: 0 0 10px;
+  }
+  .modal h2 {
+    font-size: 34px; font-weight: 800; letter-spacing: -0.025em; line-height: 1.05;
+    margin: 0 0 6px; color: var(--ink); text-wrap: balance;
+  }
+  .modal h2 .v { color: var(--accent); }
+  .modal .lede { font-size: 16px; color: var(--muted); margin: 0 0 30px; line-height: 1.4; }
+  .feat { display: flex; gap: 15px; margin-bottom: 24px; }
+  .feat .ic {
+    width: 34px; height: 34px; flex: none; border-radius: 9px;
+    display: grid; place-items: center;
+    background: color-mix(in srgb, var(--accent) 14%, var(--card));
+    color: var(--accent);
+    box-shadow: inset 0 0 0 0.5px var(--hair);
+  }
+  .feat .ft { }
+  .feat .ft h3 { margin: 3px 0 4px; font-size: 16px; font-weight: 650; color: var(--ink); }
+  .feat .ft p { margin: 0; font-size: 14.5px; color: var(--ink-2); line-height: 1.45; }
+  .modal-foot {
+    flex: none; padding: 14px 22px calc(18px + env(safe-area-inset-bottom));
+    border-top: 0.5px solid var(--hair);
+    background: color-mix(in srgb, var(--ground) 88%, transparent);
+    backdrop-filter: blur(14px);
+  }
+  .cta {
+    width: 100%; height: 50px; border: 0; border-radius: 14px;
+    background: var(--accent); color: var(--accent-ink);
+    font-size: 17px; font-weight: 600; font-family: inherit;
+    cursor: pointer;
+  }
+  .cta:active { filter: brightness(0.92); }
+
+  .dim { position: absolute; inset: 0; background: rgba(0,0,0,0.001); z-index: 55; display: none; }
+
+  /* ---- controls ---- */
+  .controls {
+    display: flex; flex-wrap: wrap; gap: 10px; justify-content: center;
+    max-width: 520px;
+  }
+  .ctrl {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 9px 15px; border-radius: 11px;
+    background: var(--card); color: var(--ink);
+    border: 0.5px solid var(--hair);
+    font-size: 13.5px; font-weight: 550; font-family: inherit;
+    cursor: pointer; box-shadow: 0 1px 2px rgba(0,0,0,0.04);
+  }
+  .ctrl:hover { border-color: var(--hair-strong); }
+  .ctrl:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .ctrl .k {
+    font-size: 10.5px; font-weight: 700; letter-spacing: 0.05em; text-transform: uppercase;
+    color: var(--muted);
+  }
+  .ctrl.on { background: var(--accent); color: #fff; border-color: transparent; }
+  .ctrl.on .k { color: rgba(255,255,255,0.72); }
+  .legend { font-size: 12.5px; color: var(--muted); text-align: center; max-width: 460px; line-height: 1.5; }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { transition-duration: 0.001ms !important; }
+  }
+</style>
+
+<div class="wrap">
+  <div class="caption">
+    <h1>myClick&nbsp;·&nbsp;Version History</h1>
+    <p>The in-app "What's New" screen. Live mockup — expand a version, then trigger the two release announcements below the phone.</p>
+  </div>
+
+  <div class="phone">
+    <div class="screen" id="screen">
+      <div class="island"></div>
+      <div class="statusbar">
+        <span>9:41</span>
+        <span class="glyphs">
+          <svg width="18" height="11" viewBox="0 0 18 11" fill="currentColor"><rect x="0" y="7" width="3" height="4" rx="1"/><rect x="4.5" y="5" width="3" height="6" rx="1"/><rect x="9" y="2.5" width="3" height="8.5" rx="1"/><rect x="13.5" y="0" width="3" height="11" rx="1"/></svg>
+          <svg width="17" height="12" viewBox="0 0 17 12" fill="currentColor"><path d="M8.5 2.5c2.3 0 4.4.9 6 2.4l-1.3 1.3a6.7 6.7 0 0 0-9.4 0L2.5 4.9A8.6 8.6 0 0 1 8.5 2.5Zm0 3.4c1.3 0 2.5.5 3.4 1.4l-1.4 1.4a2.9 2.9 0 0 0-4 0L5.1 7.3A4.8 4.8 0 0 1 8.5 5.9Zm0 3.2 1.4 1.4-1.4 1.4-1.4-1.4 1.4-1.4Z"/></svg>
+          <svg width="26" height="12" viewBox="0 0 26 12" fill="none"><rect x="0.5" y="0.5" width="21" height="11" rx="3" stroke="currentColor" opacity="0.5"/><rect x="2" y="2" width="18" height="8" rx="1.5" fill="currentColor"/><rect x="23" y="4" width="1.6" height="4" rx="0.8" fill="currentColor" opacity="0.5"/></svg>
+        </span>
+      </div>
+
+      <div class="nav" id="nav">
+        <div class="nav-row">
+          <button class="back">
+            <svg width="12" height="20" viewBox="0 0 12 20" fill="none"><path d="M10 2 2 10l8 8" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Settings
+          </button>
+        </div>
+        <h1 class="largetitle">What's New</h1>
+      </div>
+
+      <div class="body" id="scrollbody">
+        <div class="timeline">
+          <div class="spine"></div>
+
+          <!-- pending / dev-only -->
+          <div class="entry pending open" id="pendingEntry">
+            <div class="node"></div>
+            <div class="vcard">
+              <button class="vhead" data-toggle>
+                <div class="vmeta">
+                  <span class="rel">Coming in the next version</span>
+                  <span class="chip"><span class="dot"></span>Pending&nbsp;·&nbsp;not yet released</span>
+                </div>
+                <svg class="chev" width="9" height="14" viewBox="0 0 9 14" fill="none"><path d="M1.5 1 7 7l-5.5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <div class="vbody"><div class="vbody-inner"><div class="vbody-pad">
+                <p class="pending-note">Summarised from unreleased changes on this build. Internal preview — plain wording, not yet reviewed or sent to the App Store.</p>
+                <div class="group">
+                  <p class="group-label">New</p>
+                  <ul class="notes">
+                    <li>A version history screen, so you can see what's changed.</li>
+                    <li>Pinch to zoom the Light Table review grid.</li>
+                  </ul>
+                </div>
+                <div class="group">
+                  <p class="group-label">Fixed</p>
+                  <ul class="notes">
+                    <li>Photos develop noticeably faster.</li>
+                  </ul>
+                </div>
+              </div></div></div>
+            </div>
+          </div>
+
+          <!-- 0.3 shipped, expanded -->
+          <div class="entry shipped open">
+            <div class="node"></div>
+            <div class="vcard">
+              <button class="vhead" data-toggle>
+                <span class="vnum">0.3</span>
+                <div class="vmeta">
+                  <span class="rel">TestFlight</span>
+                  <span class="sub">Build 1312 · 28 Jun 2026</span>
+                </div>
+                <svg class="chev" width="9" height="14" viewBox="0 0 9 14" fill="none"><path d="M1.5 1 7 7l-5.5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <div class="vbody"><div class="vbody-inner"><div class="vbody-pad">
+                <div class="group">
+                  <p class="group-label">New</p>
+                  <ul class="notes">
+                    <li>Develop photos straight into a shared Click stream — your circle sees them as they land.</li>
+                    <li>Live notifications when someone adds photos to a Click you're in.</li>
+                  </ul>
+                </div>
+                <div class="group">
+                  <p class="group-label">Fixed</p>
+                  <ul class="notes">
+                    <li>Landscape photos no longer stretch in the viewfinder.</li>
+                    <li>Faces near the edge of the frame stay reliably obscured.</li>
+                  </ul>
+                </div>
+              </div></div></div>
+            </div>
+          </div>
+
+          <!-- 0.2 shipped, collapsed -->
+          <div class="entry shipped">
+            <div class="node"></div>
+            <div class="vcard">
+              <button class="vhead" data-toggle>
+                <span class="vnum">0.2</span>
+                <div class="vmeta">
+                  <span class="rel">TestFlight</span>
+                  <span class="sub">Build 964 · 22 Jun 2026</span>
+                </div>
+                <svg class="chev" width="9" height="14" viewBox="0 0 9 14" fill="none"><path d="M1.5 1 7 7l-5.5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <div class="vbody"><div class="vbody-inner"><div class="vbody-pad">
+                <div class="group">
+                  <p class="group-label">New</p>
+                  <ul class="notes">
+                    <li>Import a whole DSLR shoot and obscure every unconsented child in one pass — the school workflow, without the spreadsheet.</li>
+                  </ul>
+                </div>
+                <div class="group">
+                  <p class="group-label">Fixed</p>
+                  <ul class="notes">
+                    <li>Enrolment voice guidance stays quiet while VoiceOver is speaking.</li>
+                  </ul>
+                </div>
+              </div></div></div>
+            </div>
+          </div>
+
+          <!-- 0.1 seed, collapsed -->
+          <div class="entry shipped">
+            <div class="node"></div>
+            <div class="vcard">
+              <button class="vhead" data-toggle>
+                <span class="vnum">0.1</span>
+                <div class="vmeta">
+                  <span class="rel">Closed beta</span>
+                  <span class="sub">The first myClick · 14 Jun 2026</span>
+                </div>
+                <svg class="chev" width="9" height="14" viewBox="0 0 9 14" fill="none"><path d="M1.5 1 7 7l-5.5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <div class="vbody"><div class="vbody-inner"><div class="vbody-pad">
+                <div class="group">
+                  <p class="group-label">Where it began</p>
+                  <ul class="notes">
+                    <li>A private camera that recognises your own people and gently obscures everyone else.</li>
+                    <li>On-device face recognition, end-to-end encrypted. No cloud photo storage — your photos go straight to your library.</li>
+                  </ul>
+                </div>
+              </div></div></div>
+            </div>
+          </div>
+
+        </div>
+      </div>
+
+      <!-- minor-release toast -->
+      <div class="toast" id="toast" role="button" tabindex="0" aria-label="myClick 0.3 — see what's new">
+        <div class="badge">m</div>
+        <div class="tx">
+          <div class="t1">myClick 0.3 is here</div>
+          <div class="t2">See what's new →</div>
+        </div>
+        <svg class="go" width="9" height="15" viewBox="0 0 9 14" fill="none"><path d="M1.5 1 7 7l-5.5 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </div>
+
+      <!-- major-release forced modal -->
+      <div class="modal" id="modal" role="dialog" aria-modal="true" aria-label="What's new in myClick 1.0">
+        <div class="modal-scroll">
+          <p class="eyebrow">myClick</p>
+          <h2>What's New in <span class="v">1.0</span></h2>
+          <p class="lede">The one we've been building toward. Out of beta, into your pocket.</p>
+
+          <div class="feat">
+            <div class="ic"><svg width="19" height="19" viewBox="0 0 24 24" fill="none"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1L9 4h6l1.5 2h1A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5v-8Z" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="3.2" stroke="currentColor" stroke-width="1.7"/></svg></div>
+            <div class="ft"><h3>The contextual camera</h3><p>Reach for myClick in public. It keeps your people sharp and quietly obscures every stranger's child — before the photo is ever saved.</p></div>
+          </div>
+          <div class="feat">
+            <div class="ic"><svg width="19" height="19" viewBox="0 0 24 24" fill="none"><circle cx="9" cy="8" r="3" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M16 6.5a3 3 0 0 1 0 5.8M17.5 19a5.5 5.5 0 0 0-2.2-4.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></div>
+            <div class="ft"><h3>Clicks for your circle</h3><p>A private group that agrees to recognise each other's kids. Your family is one. A class is another. Same idea, four people or four hundred.</p></div>
+          </div>
+          <div class="feat">
+            <div class="ic"><svg width="19" height="19" viewBox="0 0 24 24" fill="none"><rect x="5" y="10" width="14" height="10" rx="2.2" stroke="currentColor" stroke-width="1.7"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10" stroke="currentColor" stroke-width="1.7"/></svg></div>
+            <div class="ft"><h3>Yours, and only yours</h3><p>Biometrics are encrypted with keys only you hold. The company running the servers can't read a thing — and the short list of what we store is right here in the app.</p></div>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button class="cta" id="modalClose">Continue</button>
+        </div>
+      </div>
+
+      <div class="dim" id="dim"></div>
+    </div>
+  </div>
+
+  <div class="controls">
+    <button class="ctrl on" id="devToggle"><span class="k">Build</span> Dev (shows pending)</button>
+    <button class="ctrl" id="btnToast"><span class="k">Minor</span> Toast alert</button>
+    <button class="ctrl" id="btnModal"><span class="k">Major</span> Forced "What's New"</button>
+    <button class="ctrl" id="btnTheme"><span class="k">Theme</span> Toggle</button>
+  </div>
+  <p class="legend">Tap any version row to expand or collapse it. <b>Dev</b> reveals the pending "coming next" card (hidden in the public App&nbsp;Store build). <b>Minor</b> = a tappable toast; <b>Major</b> = the traditional dismiss-once modal.</p>
+</div>
+
+<script>
+  // expand / collapse version rows
+  document.querySelectorAll('[data-toggle]').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      btn.closest('.entry').classList.toggle('open');
+    });
+  });
+
+  // dev build toggle -> show/hide pending entry
+  var devToggle = document.getElementById('devToggle');
+  var pending = document.getElementById('pendingEntry');
+  devToggle.addEventListener('click', function () {
+    var on = devToggle.classList.toggle('on');
+    devToggle.childNodes[1].textContent = on ? ' Dev (shows pending)' : ' App Store (public)';
+    pending.style.display = on ? '' : 'none';
+  });
+
+  // toast
+  var toast = document.getElementById('toast');
+  var toastTimer;
+  function showToast() {
+    toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { toast.classList.remove('show'); }, 4200);
+  }
+  document.getElementById('btnToast').addEventListener('click', showToast);
+  function tapToast() {
+    toast.classList.remove('show');
+    document.getElementById('scrollbody').scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  toast.addEventListener('click', tapToast);
+  toast.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tapToast(); } });
+
+  // major modal
+  var modal = document.getElementById('modal');
+  var dim = document.getElementById('dim');
+  document.getElementById('btnModal').addEventListener('click', function () {
+    dim.style.display = 'block';
+    modal.classList.add('show');
+  });
+  document.getElementById('modalClose').addEventListener('click', function () {
+    modal.classList.remove('show');
+    setTimeout(function () { dim.style.display = 'none'; }, 480);
+  });
+
+  // theme toggle
+  var btnTheme = document.getElementById('btnTheme');
+  btnTheme.addEventListener('click', function () {
+    var cur = document.documentElement.getAttribute('data-theme');
+    var next = cur === 'dark' ? 'light' : (cur === 'light' ? 'dark'
+      : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'light' : 'dark'));
+    document.documentElement.setAttribute('data-theme', next);
+  });
+
+  // nav hairline on scroll
+  var sb = document.getElementById('scrollbody');
+  var nav = document.getElementById('nav');
+  sb.addEventListener('scroll', function () {
+    nav.classList.toggle('scrolled', sb.scrollTop > 4);
+  });
+</script>
