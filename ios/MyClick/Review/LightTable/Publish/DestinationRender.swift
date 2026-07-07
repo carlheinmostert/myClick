@@ -38,33 +38,99 @@ struct DestinationRender {
         let reblurredPersonIDs: Set<PersonID>
     }
 
+    // MARK: - Per-face verdicts (the ONE pure decision function — lens pixels, decision ledger, dev overlay)
+
+    /// One face's lens decision, fully explained: WHAT was decided (keep clear vs obscure in the destination's
+    /// outgoing copy) and WHY (the reason enum), plus the raw decision inputs (person id presence, the
+    /// membership-map lookup result) so a diagnostic can distinguish "not a member" from "map had no entry"
+    /// from "no person id resolved yet". `reblurRects` below derives its rect list FROM these verdicts, so the
+    /// pixels, the decision ledger, and the dev overlay can never disagree about a face.
+    struct FaceVerdict: Equatable {
+        enum Decision: String { case keep, obscure }
+        /// WHY the decision fell the way it did. Order of checks matches the fail-closed rule exactly.
+        enum Reason: String {
+            /// Positively-confirmed consented member: real person id, present in the map, explicit `true`. KEEP.
+            case member
+            /// Already blurred at review time (user hid it) — nothing for the lens to add. OBSCURE (no new rect).
+            case hiddenAtReview = "hidden"
+            /// A stranger / manual blur — already obscured in the reviewed render. OBSCURE (no new rect).
+            case strangerAtReview = "stranger"
+            /// Recognised match but NO resolvable server person id (`personID == nil`) — consent cannot be
+            /// keyed (per-photo roster/person-id read not landed, or a legacy sidecar). Fail-closed RE-BLUR.
+            case unresolvedPersonID = "id?"
+            /// Real person id, but ABSENT from the destination's distribute map — a non-member, OR a map that
+            /// simply hasn't loaded / failed / is partial for this destination (the conflation this
+            /// instrumentation exists to expose). Fail-closed RE-BLUR.
+            case absentFromMap = "no-mem"
+            /// Real person id, present in the map, but the flag is an explicit `false` (sharing-off). RE-BLUR.
+            case sharingOff = "share-off"
+        }
+        let faceIndex: Int
+        let isMatch: Bool
+        let isHidden: Bool
+        /// The face's resolved server person id, or nil (unresolved — a prime nondeterminism suspect).
+        let personID: PersonID?
+        /// The RAW membership-map lookup: `true` / `false` when the id has an entry, nil when the id is absent
+        /// from the map (or there is no id to look up). Distinguishes not-a-member from map-not-loaded upstream.
+        let membershipLookup: Bool?
+        let decision: Decision
+        let reason: Reason
+        /// True iff this verdict ADDS a re-blur rect in the destination render (an obscure decision on a face
+        /// that is CLEAR in the reviewed render — hidden/stranger faces are already obscured, so they add none).
+        let addsReblurRect: Bool
+    }
+
+    /// The pure fail-closed decision, one verdict per face, in face order. This is THE single decision
+    /// function: `reblurRects` (the pixels + the seal path), the lens decision ledger, and the dev overlay all
+    /// read these verdicts, so what is rendered, what is logged, and what is badged always agree.
+    static func verdicts(faces: [FaceRecord],
+                         distributeByPerson: [PersonID: Bool]) -> [FaceVerdict] {
+        faces.enumerated().map { index, face in
+            let lookup = face.personID.flatMap { distributeByPerson[$0] }
+            let decision: FaceVerdict.Decision
+            let reason: FaceVerdict.Reason
+            var addsRect = false
+            if face.isHidden {
+                // Already blurred in the reviewed render — the lens adds nothing.
+                decision = .obscure; reason = .hiddenAtReview
+            } else if !face.isMatch {
+                // A stranger / manual face — already obscured in the reviewed render.
+                decision = .obscure; reason = .strangerAtReview
+            } else if face.personID == nil {
+                // Recognised-but-unresolved: consent cannot be keyed. Fail-closed re-blur (a035b521).
+                decision = .obscure; reason = .unresolvedPersonID; addsRect = true
+            } else if lookup == nil {
+                // Absent from the map: a non-member, or an unread / failed / partial read. Fail-closed re-blur.
+                decision = .obscure; reason = .absentFromMap; addsRect = true
+            } else if lookup == true {
+                // The ONLY keep: a positively-confirmed consented member.
+                decision = .keep; reason = .member
+            } else {
+                // Present but explicitly false: sharing-off. Re-blur.
+                decision = .obscure; reason = .sharingOff; addsRect = true
+            }
+            return FaceVerdict(faceIndex: index, isMatch: face.isMatch, isHidden: face.isHidden,
+                               personID: face.personID, membershipLookup: lookup,
+                               decision: decision, reason: reason, addsReblurRect: addsRect)
+        }
+    }
+
     /// The face rects to ADD blur for (and the matching person ids), per the fail-closed rule. Pure, so it
     /// is unit-tested with no CoreImage and shared byte-for-byte with the seal path.
+    ///
+    /// Derived FROM `verdicts(faces:distributeByPerson:)` — the one decision function — so the rendered
+    /// pixels can never disagree with the decision ledger or the dev overlay. The fail-closed rule
+    /// (unchanged from a035b521): a face CLEAR in the reviewed render stays clear ONLY on a REAL server
+    /// person id present in the destination's distribute map with an explicit `true`; no id, id absent from
+    /// the map (non-member OR unread/failed/partial read), or an explicit `false` all RE-BLUR. A missing /
+    /// cold read can only ever OVER-blur — never leak a non-member to a Click, regardless of cache warmth.
     static func reblurRects(faces: [FaceRecord],
                             distributeByPerson: [PersonID: Bool]) -> (rects: [CGRect], personIDs: Set<PersonID>) {
         var ids: Set<PersonID> = []
         var rects: [CGRect] = []
-        for face in faces {
-            if face.isHidden { continue }               // already blurred in the reviewed render
-            if !face.isMatch { continue }               // a stranger / manual face — already obscured in the reviewed render
-            // This face is CLEAR in the reviewed render (a recognised, kept subject). It may stay clear ONLY if
-            // it is a POSITIVELY-confirmed consented member of THIS destination: a REAL server person id present
-            // in the destination's fresh distribute map with an explicit `true`. FAIL-CLOSED — anything we
-            // cannot positively confirm is re-blurred:
-            //   - NO resolvable person id (personID == nil): a recognised-but-unresolved face — the roster /
-            //     person-id read has not yet landed for this photo, so consent cannot be keyed. We CANNOT
-            //     confirm membership → re-blur. (Was: this `continue`d, leaving the face clear — the per-photo
-            //     fail-open where the SAME non-member showed on a warm photo but obscured on a cold one.)
-            //   - person id absent from the map (a non-member, or an unread / failed / stale read) → re-blur.
-            //   - flag present but not an explicit `true` (sharing-off) → re-blur.
-            // Only an explicit `true` keeps a face clear, so a missing / cold read can only ever OVER-blur —
-            // never leak a non-member or a not-yet-confirmed subject to a Click, regardless of cache warmth.
-            guard let personID = face.personID, distributeByPerson[personID] == true else {
-                if let personID = face.personID { ids.insert(personID) }   // stamp only real ids for the sidecar
-                rects.append(face.rect)
-                continue
-            }
-            // explicit true -> a confirmed consented member, stays clear
+        for verdict in verdicts(faces: faces, distributeByPerson: distributeByPerson) where verdict.addsReblurRect {
+            rects.append(faces[verdict.faceIndex].rect)
+            if let personID = verdict.personID { ids.insert(personID) }   // stamp only real ids for the sidecar
         }
         return (rects, ids)
     }
