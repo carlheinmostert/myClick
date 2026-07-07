@@ -123,6 +123,15 @@ jobs:
           echo "SIGNING_KEYCHAIN=$KC" >> "$GITHUB_ENV"
           echo "Signing identities available:"
           security find-identity -v -p codesigning "$KC"
+          # Pin the EXACT imported cert by its unique SHA-1. The throwaway keychain holds ONLY
+          # the CI cert, so it's unambiguous here — unlike the login keychain, which has multiple
+          # certs sharing the "Apple Distribution: carl-hein Mostert (J9R837QRR6)" common name.
+          # The Fastfile passes this SHA-1 as CODE_SIGN_IDENTITY to the dev archive so codesign
+          # picks the CI cert deterministically (no "Found more than one code signing identity").
+          IDENTITY_SHA="$(security find-identity -v -p codesigning "$KC" | awk '/Apple Distribution/ {print $2; exit}')"
+          if [ -z "$IDENTITY_SHA" ]; then echo "::error::could not read the imported signing identity SHA-1 from $KC" >&2; exit 1; fi
+          echo "SIGNING_IDENTITY_SHA=$IDENTITY_SHA" >> "$GITHUB_ENV"
+          echo "Pinned signing identity SHA-1: $IDENTITY_SHA"
 
       - name: Load App Store Connect API key
         if: steps.decide.outputs.run == 'true'
