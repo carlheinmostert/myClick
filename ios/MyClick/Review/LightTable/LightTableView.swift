@@ -1489,21 +1489,27 @@ struct LightTableView: View {
                     .coordinateSpace(name: Self.tablePillSpace)
                 }
             }
-            // THE STYLE RACK (Obscure Styles v2) — grown from the pill's Styles toggle, overlaying the
-            // whole surface bottom-anchored, clear of the drying-line band. Restyles the CURRENT photo.
-            .overlay(alignment: .bottom) {
+            // THE RADIAL STYLE WHEEL (Obscure Styles v2) — grown from the pill's Styles toggle, a solid
+            // donut overlaying the whole surface, anchored off to one side so the obscured subject stays
+            // visible. Single tap a leaf = restyle the CURRENT photo live (wheel stays open); double tap =
+            // commit + close (untoggle the pill); a scrim tap dismisses without commit. Replaces the flat
+            // StyleRackView; drives the SAME per-photo override + live re-render.
+            .overlay {
                 if stylesRackOpen, let targetID = styleTargetFrameID {
-                    StyleRackView(
+                    StyleWheelView(
                         selected: session.effectiveStyle(for: targetID),
-                        isOverridden: session.styleOverrides[targetID] != nil,
+                        appDefault: AppSettings.storedObscureStyle(),
                         onSelect: { style in _ = session.setStyleOverride(style, for: targetID) },
-                        onClear: { _ = session.setStyleOverride(nil, for: targetID) }
+                        onCommit: { style in
+                            _ = session.setStyleOverride(style, for: targetID)
+                            stylesRackOpen = false
+                        },
+                        onDismiss: { stylesRackOpen = false }
                     )
-                    .padding(.bottom, 96)   // clear of the drying-line band; tune on device
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(.opacity)
                 }
             }
-            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: stylesRackOpen)
+            .animation(.easeOut(duration: 0.2), value: stylesRackOpen)
         }
     }
 
