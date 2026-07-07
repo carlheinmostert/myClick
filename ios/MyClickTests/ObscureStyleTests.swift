@@ -60,4 +60,14 @@ final class ObscureStyleTests: XCTestCase {
             .sticker(.smiley),
         ])
     }
+
+    /// The rack's chip-selection rule: a family chip is "selected" when the effective style is any
+    /// member of its family (the variant strip refines it), so Mosaic lights up for hex and crystal.
+    func test_rackSelection_familyChips() {
+        XCTAssertTrue(StyleRackSelection.isSelected(chip: .mosaic(.square), selected: .mosaic(.hex)))
+        XCTAssertTrue(StyleRackSelection.isSelected(chip: .sticker(.smiley), selected: .sticker(.heart)))
+        XCTAssertTrue(StyleRackSelection.isSelected(chip: .painterly(.watercolor), selected: .painterly(.watercolor)))
+        XCTAssertFalse(StyleRackSelection.isSelected(chip: .painterly(.watercolor), selected: .painterly(.dots)))
+        XCTAssertFalse(StyleRackSelection.isSelected(chip: .mosaic(.square), selected: .sticker(.star)))
+    }
 }
