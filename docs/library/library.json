@@ -441,6 +441,11 @@
           "desc": "The living, cross-session source of truth for build progress."
         },
         {
+          "file": "docs/engineering/integration-wave-board.md",
+          "title": "Integration wave board (workline registry)",
+          "desc": "The live registry of every active line of work. Integration waves plus two standing lanes (staging, main) hold rows — worklines — each with an explicit base and merge target, status, PRs, per-test verdicts, and pointers to the session's stack and handover. Documents the read/write protocol (git-show reads, serialized ephemeral-worktree writes via scripts/waveboard.py, never the working-tree copy), the WB-* session skill family, the registration guard, and how the registry is pruned live. A polished diagram is a separate follow-up."
+        },
+        {
           "file": "docs/superpowers/specs/2026-05-28-recognition-spike-design.md",
           "title": "Spec — Recognition spike",
           "desc": "Slice 1: the local on-device recognition spike design."
