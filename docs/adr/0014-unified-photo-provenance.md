@@ -129,3 +129,15 @@ This keeps the in-file provenance stamp inside the same on-device-only posture a
 - **[ADR-0008](0008-pocket-metadata-per-item-sidecars.md)** — per-item sealed sidecars. The new `mode` and Click-ref fields ride on the same on-device sidecar, additive + defaulted, with the same key, sealing, and crypto-shred guarantees; no new key material.
 - **`PROTOCOL.md` (public `myclick-protocol`)** — this ADR is paired with a new provenance section in the public protocol spec defining the stamp schema, the two containers, the bake-before-Photos write rule, and the read/verify procedure (with the optional signature as a forward extension). Protocol-spec-first: the section is authored with this decision.
 - **Founding brief + CLAUDE.md** — the narrower "Mode B EXIF audit stamp (school feature)" framing is replaced by unified, identity-free provenance across both modes, with the honest survival limits added to the "what we store" posture.
+
+## Amendment — obscure-style vocabulary (2026-07-07, Obscure Styles v2 Phase 1)
+
+The stamp gains an identity-free `style` field: the obscure-style vocabulary token the render was
+developed in. Values: `mosaic.square` | `mosaic.hex` | `mosaic.crystal` | `painterly.watercolor` |
+`painterly.dots` | `sticker.smiley` | `sticker.star` | `sticker.heart`, plus the legacy value
+`gaussian` for photos developed before styles existed (a stamp with no `style` key decodes as
+`gaussian`; new develops never write it). Adding the field does not bump the schema version — the
+codec is forward/backward tolerant per the original design. The on-device report resolves tokens to
+display names locally (`Blur (legacy)` for `gaussian`); unknown future tokens surface as-is,
+gracefully, never as "tampered". Per-destination copies (each outgoing copy's stamp recording the
+style it was actually rendered in) land with destination lenses in Phase 2.
