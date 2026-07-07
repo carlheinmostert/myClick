@@ -195,6 +195,8 @@ struct LightTableView: View {
 
     /// The frame currently open in the full-screen inspect overlay; nil at rest (on the table).
     @State private var inspecting: LightTableFrame?
+    /// Whether the STYLE RACK (Obscure Styles v2) is open — flipped by the pill's Styles toggle.
+    @State private var stylesRackOpen = false
     /// Build 901/902/908: frames flicked-to-publish, awaiting the delivery outcome. Build 908 SYNTHESIS: the
     /// frame STAYS in `negativeFrames` for the whole drain (the slot is held + the cover-flow stays centred — no
     /// removal-at-flick), the drain dissolves IN PLACE at the held cell's LIVE rect, and the strip heals only at
@@ -1487,6 +1489,21 @@ struct LightTableView: View {
                     .coordinateSpace(name: Self.tablePillSpace)
                 }
             }
+            // THE STYLE RACK (Obscure Styles v2) — grown from the pill's Styles toggle, overlaying the
+            // whole surface bottom-anchored, clear of the drying-line band. Restyles the CURRENT photo.
+            .overlay(alignment: .bottom) {
+                if stylesRackOpen, let targetID = styleTargetFrameID {
+                    StyleRackView(
+                        selected: session.effectiveStyle(for: targetID),
+                        isOverridden: session.styleOverrides[targetID] != nil,
+                        onSelect: { style in _ = session.setStyleOverride(style, for: targetID) },
+                        onClear: { _ = session.setStyleOverride(nil, for: targetID) }
+                    )
+                    .padding(.bottom, 96)   // clear of the drying-line band; tune on device
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: stylesRackOpen)
         }
     }
 
@@ -2258,6 +2275,15 @@ struct LightTableView: View {
         PillSurface.lightTable(inspecting: inspecting != nil, zoom: loupeZoom, fitZoom: 1)
     }
 
+    /// The photo the style rack edits: the inspected frame in the loupe, else the centred negative on
+    /// the strip. nil on an empty table (the rack then renders nothing).
+    private var styleTargetFrameID: UUID? {
+        if let inspecting { return inspecting.id }
+        let negatives = session.negativeFrames
+        guard negatives.indices.contains(session.currentIndex) else { return negatives.first?.id }
+        return negatives[session.currentIndex].id
+    }
+
     /// THE DRILL-OUT HANDLE state for the bar (part 3). Built from the current surface: the depth lights the
     /// breadcrumb, the single-press steps back one rung via the pure `PillOutRoute` routing, and the long-press
     /// goes straight to the camera from any depth. This is the single consistent back control at the loupe rungs.
@@ -2367,6 +2393,12 @@ struct LightTableView: View {
                 PillTool.toggle(spec: .markers,
                                 isOn: { session.showMarkers },
                                 activate: { session.showMarkers.toggle() }),
+                // STYLES (Obscure Styles v2) — opens the style rack grown from the pill. Icon-only on
+                // the bar, blue when the rack is open (accentWhenOn: a panel-open state, not data).
+                // Restyles the CURRENT photo's strangers live; develop stays the unchanged lock.
+                PillTool.toggle(spec: .styles,
+                                isOn: { stylesRackOpen },
+                                activate: { stylesRackOpen.toggle() }),
                 // KEEP ALL + DEVELOP were REMOVED (#20). There is intentionally NO bulk-publish successor: the
                 // per-photo downward FLICK is the deliberate review gate — each print is developed one at a time,
                 // by hand, so crossing the leak boundary is always a single, considered act. (Develop-to-Photos

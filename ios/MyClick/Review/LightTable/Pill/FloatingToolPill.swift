@@ -904,19 +904,23 @@ private struct BarToggle: View {
 
     var body: some View {
         let on = tool.isOn()
+        // PANEL-OPEN toggles (accentWhenOn — the Styles rack) mark ON with the blue action accent;
+        // every ordinary toggle keeps the monochrome white-fill rule.
+        let accent = tool.spec?.accentWhenOn == true
         return Button(action: onTap) {
             ZStack {
                 Circle()
-                    .fill(on ? Color.white : Color.white.opacity(0.12))
+                    .fill(on ? (accent ? Color.accentColor : Color.white) : Color.white.opacity(0.12))
                     .overlay(Circle().stroke(.white.opacity(on ? 0 : 0.35), lineWidth: 1))
                 // Same rich custom icon as the card (AH4) when the toggle vends one, else its SF Symbol (mic).
                 // Sized to nearly fill the chip so the white circle crops tightly around it (AH8).
                 if let icon = tool.cardIcon {
-                    ToolIconView(kind: icon, on: on, tint: on ? .black : .white, size: size * 0.82)
+                    ToolIconView(kind: icon, on: on, tint: on ? (accent ? .white : .black) : .white,
+                                 size: size * 0.82)
                 } else {
                     Image(systemName: tool.glyph)
                         .font(.system(size: size * 0.52, weight: .semibold))
-                        .foregroundStyle(on ? Color.black : Color.white)
+                        .foregroundStyle(on ? (accent ? Color.white : Color.black) : Color.white)
                 }
             }
             .frame(width: size, height: size)

@@ -86,6 +86,12 @@ struct PocketRecord: Codable, Equatable, Identifiable {
     /// boundary (the stamp materialises only inside the JPEG the user chooses to develop).
     var clickRefs: [UUID]? = nil
 
+    /// The obscure-style vocabulary token the CURRENT render blob was rendered in (Obscure Styles
+    /// v2) — the source of the provenance stamp's `style`. OPTIONAL so legacy sidecars decode
+    /// cleanly: nil is a pre-styles record whose develop stamps the legacy Gaussian token.
+    /// Privacy-inert (a look, not a person), riding inside the already-encrypted sidecar.
+    var styleToken: String? = nil
+
     /// The record's effective position in the strip's total order: its persisted `displayOrder` if keyed, else
     /// its `createdAt` timestamp (the legacy fallback). Because new keys are minted in the SAME timestamp space
     /// (`PocketOrder`), keyed and unkeyed records sort in one consistent order with no misordering at the seam.

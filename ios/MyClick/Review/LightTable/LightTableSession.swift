@@ -72,6 +72,13 @@ final class LightTableSession: ObservableObject {
         didSet { AppSettings.storeShowMarkers(showMarkers, defaults: settingsDefaults) }   // AH11
     }
 
+    /// PER-PHOTO obscure style (spec section 5 layer 4 — the Light Table override). Seeded from each
+    /// frame's persisted sidecar token on `load()`, written by the style rack via `setStyleOverride`.
+    /// A photo listed here is PINNED to that style (its render was produced in it); a photo absent
+    /// here renders in the stored app default. Pre-develop only by construction: develop removes the
+    /// frame from the table, and the persisted render IS what develops — nothing re-renders after.
+    @Published private(set) var styleOverrides: [UUID: ObscureStyle] = [:]
+
     private var pendingShred: Set<UUID> = []
     private let store: EncryptedPocketStore
     /// Where the AH11 toggle persistence reads/writes — `.standard` in production, an injected throwaway suite
@@ -160,6 +167,12 @@ final class LightTableSession: ObservableObject {
 
     func load() throws {
         frames = try store.loadAll().map(LightTableFrame.init).sorted { $0.displayOrder < $1.displayOrder }
+        // Seed the per-photo style map from the persisted sidecar tokens, so an override (and the
+        // exact style every existing render is in) survives a relaunch. Legacy/nil tokens stay out
+        // of the map and read as the app default.
+        styleOverrides = Dictionary(uniqueKeysWithValues: frames.compactMap { frame in
+            frame.styleToken.flatMap(ObscureStyle.init(token:)).map { (frame.id, $0) }
+        })
         // `clampIndex()` re-reconciles the hydration window: frames load thumbnail-only above (no full renders
         // decoded on load, even for an 800-photo table); when the surface is active the window then hydrates a
         // bounded ±radius set around the current index asynchronously.
@@ -190,11 +203,12 @@ final class LightTableSession: ObservableObject {
     /// write that preceded this call, so opening + scrolling the table hydrates it on demand from disk.
     func appendPersisted(id: UUID, render: CGImage, state: PocketState = .undecided,
                          createdAt: Date = Date(), faces: [FaceRecord] = [],
-                         displayOrder: Double? = nil) {
+                         displayOrder: Double? = nil, styleToken: String? = nil) {
         let order = displayOrder
             ?? PocketOrder.appendOrder(after: frames.map(\.displayOrder), now: createdAt.timeIntervalSince1970)
         let item = PocketItem(id: id, thumbnail: EncryptedPocketStore.thumbnail(of: render), state: state,
-                              createdAt: createdAt, faces: faces, displayOrder: order)
+                              createdAt: createdAt, faces: faces, displayOrder: order,
+                              styleToken: styleToken)
         frames.append(LightTableFrame(item))
         frames.sort { $0.displayOrder < $1.displayOrder }
         // `clampIndex()` re-reconciles the window. A fresh append can shift which frames fall inside it if the
@@ -341,15 +355,63 @@ final class LightTableSession: ObservableObject {
     /// strip plate reflects the fix even when dehydrated) and the hydrated full render only if the frame is
     /// currently in-window (wave-lazy-render). A face-fix is always performed on the inspected frame, which is
     /// in-window, so the full render is normally patched too.
-    func applyFaceFix(id: UUID, render: CGImage, faces: [ReviewFace]) throws {
+    func applyFaceFix(id: UUID, render: CGImage, faces: [ReviewFace], styleToken: String? = nil) throws {
         let records = faces.map(FaceBridge.record)
-        try store.update(id, render: render, faces: records)
+        try store.update(id, render: render, faces: records,
+                         styleToken: styleToken ?? effectiveStyle(for: id).token)
         if let i = frames.firstIndex(where: { $0.id == id }) {
             frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: render)
             frames[i].faces = records
             // Keep the hydrated full render in sync only when the frame is in-window (it holds one). If it is
             // dehydrated, leave it nil — the persisted disk render is the new one, and a future hydrate brings it.
             if frames[i].render != nil { frames[i].render = render }
+        }
+    }
+
+    // MARK: - Per-photo obscure style (Obscure Styles v2, spec section 5 layer 4)
+
+    /// The style THIS photo renders in: its pinned per-photo style if set, else the app default.
+    func effectiveStyle(for id: UUID) -> ObscureStyle {
+        styleOverrides[id] ?? AppSettings.storedObscureStyle(defaults: settingsDefaults)
+    }
+
+    /// Set (or clear, with nil) the per-photo style: decrypt the original, re-obscure the SAME
+    /// hidden-face set in the new style, persist render + token, and pin the map. Lossless up to the
+    /// leak boundary: the encrypted original is untouched, so styles flip freely pre-develop.
+    /// FAIL-CLOSED end to end: any failure changes + persists NOTHING (the previous render stands)
+    /// and surfaces `lastError`. Returns true on a successful persist.
+    @discardableResult
+    func setStyleOverride(_ style: ObscureStyle?, for id: UUID) -> Bool {
+        guard frames.contains(where: { $0.id == id }) else { return false }
+        let effective = style ?? AppSettings.storedObscureStyle(defaults: settingsDefaults)
+        let original: CGImage
+        do {
+            original = try store.decryptOriginal(id)
+        } catch {
+            lastError = "Couldn't restyle that photo. Nothing was changed."
+            print("[LightTable] style: could not decrypt original for \(id): \(error). No restyle.")
+            return false
+        }
+        let faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
+        let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
+        guard let render = obscurer.obscure(original, blurring: hiddenRects,
+                                            style: effective, quality: .develop) else {
+            lastError = "Couldn't restyle that photo. Nothing was changed."
+            print("[LightTable] style: re-obscure failed for \(id). No restyle (fail-closed).")
+            return false
+        }
+        do {
+            try applyFaceFix(id: id, render: render, faces: faces, styleToken: effective.token)
+            if let style {
+                styleOverrides[id] = style
+            } else {
+                styleOverrides[id] = nil
+            }
+            return true
+        } catch {
+            lastError = "Couldn't save that style. Nothing was changed."
+            print("[LightTable] style: persist failed for \(id): \(error). No restyle persisted.")
+            return false
         }
     }
 
@@ -394,7 +456,8 @@ final class LightTableSession: ObservableObject {
         var faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
         faces.append(newFace)
         let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
-        guard let render = obscurer.obscure(original, blurring: hiddenRects) else {
+        guard let render = obscurer.obscure(original, blurring: hiddenRects,
+                                            style: effectiveStyle(for: id), quality: .develop) else {
             lastError = "Couldn't add the blur to that photo. Nothing was changed."
             print("[LightTable] strip place: re-obscure failed for \(id). No mask placed (fail-closed).")
             return nil
@@ -505,7 +568,8 @@ final class LightTableSession: ObservableObject {
         // can re-identify, never silently re-asserting an identity the user chose to obscure.
         faces[i].setHidden(hidden)
         let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
-        guard let render = obscurer.obscure(original, blurring: hiddenRects) else {
+        guard let render = obscurer.obscure(original, blurring: hiddenRects,
+                                            style: effectiveStyle(for: id), quality: .develop) else {
             lastError = "Couldn't update the blur on that photo. Nothing was changed."
             print("[LightTable] strip blur toggle: re-obscure failed for \(id). No change (fail-closed).")
             return false
@@ -570,7 +634,8 @@ final class LightTableSession: ObservableObject {
         faces[i].isHidden = false
         faces[i].name = name
         let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
-        guard let render = obscurer.obscure(original, blurring: hiddenRects) else {
+        guard let render = obscurer.obscure(original, blurring: hiddenRects,
+                                            style: effectiveStyle(for: id), quality: .develop) else {
             lastError = "Couldn't reveal that face. Nothing was changed."
             print("[LightTable] strip identify: re-obscure failed for \(id). Face not revealed (fail-closed).")
             return outcome

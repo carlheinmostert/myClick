@@ -34,11 +34,15 @@ struct LightTableFrame: Identifiable {
     /// not limited to this provenance set — blur handles missing keys at delivery.
     /// Empty for a legacy or a zero-Click (solo / Normal-Mode) capture.
     var contributingClickIDs: [UUID]
+    /// The obscure-style token the persisted render is in (nil = pre-styles legacy). Surfaced from
+    /// the sidecar so the session's per-photo style map survives a relaunch.
+    var styleToken: String?
 
     init(_ item: PocketItem) {
         id = item.id; thumbnail = item.thumbnail; render = nil; state = item.state
         createdAt = item.createdAt; faces = item.faces; displayOrder = item.displayOrder
         contributingClickIDs = item.clickRefs ?? []
+        styleToken = item.styleToken
     }
 
     #if DEBUG
@@ -48,6 +52,7 @@ struct LightTableFrame: Identifiable {
         self.id = id; self.thumbnail = thumbnail; self.render = nil; self.state = .undecided
         self.createdAt = Date(); self.faces = faces; self.displayOrder = 0
         self.contributingClickIDs = contributingClickIDs
+        self.styleToken = nil
     }
     #endif
 

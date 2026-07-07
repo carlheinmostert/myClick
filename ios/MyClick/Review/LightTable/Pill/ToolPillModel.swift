@@ -308,6 +308,12 @@ struct ToggleSpec: Equatable {
     /// the card too. The small surfaces (HUD / merged toolbar) ignore this and always use `onGlyph`/`offGlyph`.
     var cardIcon: ToolIconKind? = nil
 
+    /// PANEL-OPEN toggles (the Styles rack) mark their ON state with the blue action ACCENT instead
+    /// of the monochrome white fill — per the Obscure Styles spec ("icon-only, blue when active"):
+    /// this chip's ON means "a panel is open", an action-mode, not a data state. Every ordinary
+    /// toggle leaves this false and keeps the one monochrome rule.
+    var accentWhenOn: Bool = false
+
     /// The glyph to draw for a given state — filled when on, outline when off (the one consistent rule).
     func glyph(on: Bool) -> String { on ? onGlyph : offGlyph }
     /// The compact STATUS for the tile's second line (AH17) — just "On" / "Off".
@@ -348,6 +354,17 @@ struct ToggleSpec: Equatable {
         onMeaning: "Tap a face to fix who it is",   // the transient pop-up shown on toggle (AH17)
         offMeaning: "Markers hidden",
         cardIcon: .faceMarkers)               // card draws the face in a square solid box (AH19)
+
+    /// The Light Table STYLES rack toggle (Obscure Styles v2). ON = the style rack is open, grown
+    /// from the pill; the rack restyles the CURRENT photo's strangers live, pre-develop.
+    static let styles = ToggleSpec(
+        id: "styles",
+        name: "Styles",
+        onGlyph: "paintpalette.fill",
+        offGlyph: "paintpalette",
+        onMeaning: "Pick how strangers look in this photo",
+        offMeaning: "Styles closed",
+        accentWhenOn: true)
 }
 
 /// THE PILL'S LEADING SYSTEM CONTROLS (K36) — the myClick (Clicks-hub) button and the Settings button that

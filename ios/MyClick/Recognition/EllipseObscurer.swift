@@ -36,7 +36,8 @@ struct EllipseObscurer: ImageObscuring {
         self.config = config
     }
 
-    func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? {
+    func obscure(_ image: CGImage, blurring boxes: [CGRect],
+                 style: ObscureStyle, quality: StyleFill.Quality) -> CGImage? {
         guard !boxes.isEmpty else { return image }
         let width = image.width, height = image.height
         let extent = CGRect(x: 0, y: 0, width: width, height: height)
@@ -46,16 +47,29 @@ struct EllipseObscurer: ImageObscuring {
             return nil   // fail-closed: never return the clear original when we cannot build the mask
         }
 
-        // Radius scales with the largest face so big heads blur enough; min keeps small faces safe.
-        let radius = obscureRadii(for: boxes, config: config).blur
-        let blurred = base.clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
-            .cropped(to: extent)
+        // THE PLUGGABLE FILL (Obscure Styles v2): the style renders the full-frame obscured layer the
+        // mask blends in — the shape (mask + outward feather) is unchanged. Nil fill -> nil (fail-closed).
+        guard let fill = StyleFill.fillLayer(style: style, quality: quality, base: base,
+                                             extent: extent, boxes: boxes, config: config) else {
+            return nil
+        }
 
-        let composited = blurred.applyingFilter("CIBlendWithMask", parameters: [
+        var composited = fill.applyingFilter("CIBlendWithMask", parameters: [
             kCIInputBackgroundImageKey: base,
             kCIInputMaskImageKey: mask,
         ])
+
+        // Sticker decoration (develop only — the live preview shows the guarantee blur without the
+        // glyph). A missing asset logs loud and ships fill-only: the guarantee never rests on artwork.
+        if case .sticker(let glyph) = style, quality == .develop {
+            let glyphImage = StickerGlyphLoader.cgImage(for: glyph)
+            if glyphImage == nil {
+                print("[Obscure] sticker glyph asset '\(StickerGlyphLoader.assetName(for: glyph))' missing — rendering fill-only (anonymity unaffected)")
+            }
+            composited = StyleFill.decorateSticker(over: composited, boxes: boxes,
+                                                   glyphImage: glyphImage,
+                                                   imageHeight: CGFloat(height), extent: extent)
+        }
 
         // Heap-backed (not GPU/IOSurface-backed) — the burst-memory fix; see `renderObscured` in ObscurerSupport.
         return renderObscured(composited, from: extent)

@@ -59,7 +59,8 @@ struct SegmentationObscurer: ImageObscuring {
         self.config = config
     }
 
-    func obscure(_ image: CGImage, blurring boxes: [CGRect]) -> CGImage? {
+    func obscure(_ image: CGImage, blurring boxes: [CGRect],
+                 style: ObscureStyle, quality: StyleFill.Quality) -> CGImage? {
         // COVERAGE SAFETY for the downscaled segmentation (the burst-memory fix). The segmenter runs on a
         // downscaled INPUT to keep its working set small, so the upscaled mask is COARSE; the dilation radius
         // is sized from the still's dimensions so the dilated mask is a guaranteed superset of the full-res
@@ -67,18 +68,20 @@ struct SegmentationObscurer: ImageObscuring {
         let dilation = Self.silhouetteDilationRadius(imageWidth: CGFloat(image.width),
                                                      imageHeight: CGFloat(image.height),
                                                      safetyMargin: silhouetteDilationSafetyMargin)
-        return render(image, blurring: boxes, dilation: dilation)
+        return render(image, blurring: boxes, dilation: dilation, style: style, quality: quality)
     }
 
     /// The obscure render with an EXPLICIT silhouette-dilation radius. `obscure` derives the radius from the
     /// image size (production); the coverage test drives it directly to model the 12MP downscale at a small
     /// fixture size where the size-derived radius would be 0.
-    private func render(_ image: CGImage, blurring boxes: [CGRect], dilation: Double) -> CGImage? {
+    private func render(_ image: CGImage, blurring boxes: [CGRect], dilation: Double,
+                        style: ObscureStyle, quality: StyleFill.Quality) -> CGImage? {
         guard !boxes.isEmpty else { return image }
 
-        // Segmentation failed -> fall back (ellipse, which itself never shrinks coverage).
+        // Segmentation failed -> fall back (ellipse, which itself never shrinks coverage). The style
+        // must survive the fallback chain — a segmentation failure must not silently change the look.
         guard let rawSilhouette = segmenter.silhouetteMask(for: image) else {
-            return fallbackObscurer.obscure(image, blurring: boxes)
+            return fallbackObscurer.obscure(image, blurring: boxes, style: style, quality: quality)
         }
 
         let width = image.width, height = image.height
@@ -104,7 +107,7 @@ struct SegmentationObscurer: ImageObscuring {
 
         // Union of head-region rectangles (box grown upward for hair, slightly wider).
         guard var headRegions = MaskCanvas.black(extent: extent) else {
-            return fallbackObscurer.obscure(image, blurring: boxes)
+            return fallbackObscurer.obscure(image, blurring: boxes, style: style, quality: quality)
         }
         let whiteFill = CIImage(color: .white)
         for box in boxes {
@@ -125,7 +128,7 @@ struct SegmentationObscurer: ImageObscuring {
 
         // Coverage safety: union with the feathered ellipse mask so faces are always fully covered.
         guard let ellipseMask = coverageEllipse.featheredEllipseMask(for: boxes, imageHeight: h, extent: extent) else {
-            return fallbackObscurer.obscure(image, blurring: boxes)
+            return fallbackObscurer.obscure(image, blurring: boxes, style: style, quality: quality)
         }
         let union = segMask.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: ellipseMask])
 
@@ -136,17 +139,30 @@ struct SegmentationObscurer: ImageObscuring {
         // head silhouette — the opaque core stays a hard 1.0 so no face pixels leak through a
         // translucent edge (see featherOutward). Fall back to the ellipse path if feathering fails.
         guard let mask = featherOutward(union, radius: radii.feather, config: config, extent: extent) else {
-            return fallbackObscurer.obscure(image, blurring: boxes)
+            return fallbackObscurer.obscure(image, blurring: boxes, style: style, quality: quality)
         }
 
-        let blurred = base.clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radii.blur])
-            .cropped(to: extent)
+        // THE PLUGGABLE FILL (Obscure Styles v2): the style renders the layer the mask blends in;
+        // the silhouette / head-region / union / outward-feather machinery above is unchanged.
+        guard let fill = StyleFill.fillLayer(style: style, quality: quality, base: base,
+                                             extent: extent, boxes: boxes, config: config) else {
+            return fallbackObscurer.obscure(image, blurring: boxes, style: style, quality: quality)
+        }
 
-        let composited = blurred.applyingFilter("CIBlendWithMask", parameters: [
+        var composited = fill.applyingFilter("CIBlendWithMask", parameters: [
             kCIInputBackgroundImageKey: base,
             kCIInputMaskImageKey: mask,
         ])
+
+        if case .sticker(let glyph) = style, quality == .develop {
+            let glyphImage = StickerGlyphLoader.cgImage(for: glyph)
+            if glyphImage == nil {
+                print("[Obscure] sticker glyph asset '\(StickerGlyphLoader.assetName(for: glyph))' missing — rendering fill-only (anonymity unaffected)")
+            }
+            composited = StyleFill.decorateSticker(over: composited, boxes: boxes,
+                                                   glyphImage: glyphImage,
+                                                   imageHeight: h, extent: extent)
+        }
         // Heap-backed (not GPU/IOSurface-backed) so the render frees per photo instead of piling up across a
         // save burst — the burst-memory root-cause fix. See `renderObscured` in ObscurerSupport.
         return renderObscured(composited, from: extent)
@@ -157,7 +173,8 @@ struct SegmentationObscurer: ImageObscuring {
     /// can model the 12MP downscale at a small fixture size — where the size-derived radius would be 0. Not
     /// used in production; `obscure` always derives the radius from the image size.
     func renderForCoverageTest(_ image: CGImage, blurring boxes: [CGRect], forcedDilation: Double) -> CGImage? {
-        render(image, blurring: boxes, dilation: forcedDilation)
+        render(image, blurring: boxes, dilation: forcedDilation,
+               style: AppSettings.storedObscureStyle(), quality: .develop)
     }
     #endif
 }
