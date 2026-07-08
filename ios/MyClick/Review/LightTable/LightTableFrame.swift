@@ -37,12 +37,21 @@ struct LightTableFrame: Identifiable {
     /// The obscure-style token the persisted render is in (nil = pre-styles legacy). Surfaced from
     /// the sidecar so the session's per-photo style map survives a relaunch.
     var styleToken: String?
+    /// Whether this frame is a VIDEO (video/Live-Photo spine). Drives the in-loupe playback affordance and, with
+    /// `isRendering`, the `.rendering` placeholder tile. `false` for stills.
+    var isVideo: Bool
+
+    /// A video whose obscured render movie is still being produced in the background: NOT reviewable, NOT
+    /// developable, NOT playable — it shows a content-free placeholder tile until the worker flips it to
+    /// `.undecided` (the poster + render movie now exist).
+    var isRendering: Bool { state == .rendering }
 
     init(_ item: PocketItem) {
         id = item.id; thumbnail = item.thumbnail; render = nil; state = item.state
         createdAt = item.createdAt; faces = item.faces; displayOrder = item.displayOrder
         contributingClickIDs = item.clickRefs ?? []
         styleToken = item.styleToken
+        isVideo = item.isVideo
     }
 
     #if DEBUG
@@ -53,6 +62,7 @@ struct LightTableFrame: Identifiable {
         self.createdAt = Date(); self.faces = faces; self.displayOrder = 0
         self.contributingClickIDs = contributingClickIDs
         self.styleToken = nil
+        self.isVideo = false
     }
     #endif
 

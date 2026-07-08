@@ -139,7 +139,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
                 return PocketItem(id: record.id, thumbnail: thumbnail, state: record.state,
                                   createdAt: record.createdAt, faces: record.faces,
                                   displayOrder: record.effectiveOrder, clickRefs: record.clickRefs,
-                                  styleToken: record.styleToken)
+                                  styleToken: record.styleToken,
+                                  isVideo: record.originalVideoBlob != nil)
             }
     }
 
@@ -531,4 +532,9 @@ struct PocketItem: Identifiable {
     /// The obscure-style token the persisted render is in (nil = pre-styles legacy), surfaced from
     /// the sidecar so the Light Table session can seed its per-photo style map across relaunches.
     var styleToken: String? = nil
+    /// Whether this item is a VIDEO (its unobscured source is a sealed movie, not a still) — surfaced from the
+    /// sidecar's `originalVideoBlob` presence. The Light Table uses it to offer in-loupe playback of the obscured
+    /// render movie and to show the `.rendering` placeholder tile while its render is in flight (video/Live-Photo
+    /// spine). `false` for every still and legacy item.
+    var isVideo: Bool = false
 }
