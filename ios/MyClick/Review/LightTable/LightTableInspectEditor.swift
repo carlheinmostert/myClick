@@ -1870,15 +1870,15 @@ struct LightTableInspectEditor: View {
         case .noop:
             break   // no correction collaborator wired / face vanished — nothing to surface.
         case .taughtAndUnblurred:
-            unblur(faceIndex: i, name: name)   // un-blurred and learned; nothing to surface.
+            unblur(faceIndex: i, name: name, personID: personID)   // un-blurred and learned; nothing to surface.
         case .unblurredOnly:
-            unblur(faceIndex: i, name: name)
+            unblur(faceIndex: i, name: name, personID: personID)
             // Honest about the limit: kept in this photo, but too blurry to improve the saved profile.
             let who = name.isEmpty ? "this person's" : "\(name)'s"
             correctionNote = (title: "Added to this photo",
                               message: "Kept in this photo — too blurry to add to \(who) profile.")
         case .storageFailed:
-            unblur(faceIndex: i, name: name)
+            unblur(faceIndex: i, name: name, personID: personID)
             // A storage failure is a storage failure — never dressed up as "too blurry" (fail loud).
             let who = name.isEmpty ? "this person's" : "\(name)'s"
             correctionNote = (title: "Added to this photo",
@@ -1890,11 +1890,16 @@ struct LightTableInspectEditor: View {
     /// `ReviewQueue.identify`'s un-blur half against the editor's working copy: flip it to a match, reveal it,
     /// and stamp the member's name so the marker caption reads it. The re-obscure drops it from the blur set;
     /// the change is persisted on close like every other face-fix.
-    private func unblur(faceIndex i: Int, name: String) {
+    private func unblur(faceIndex i: Int, name: String, personID: UUID) {
         guard editFaces.indices.contains(i) else { return }
         editFaces[i].isMatch = true
         editFaces[i].isHidden = false
         editFaces[i].name = name
+        // Stamp the ROSTER PERSON ID too (build-1518 lens ledger fix): without it the identified member
+        // persisted (on close/page) as a named match with `personID == nil`, which every consent lookup
+        // then fail-closed obscured in every shared copy (ledger reason "id?"). The id is the picker's
+        // own selection — the stable identity per-Click sharing consent is keyed on.
+        editFaces[i].personID = personID
         refreshDisplay()
     }
 
