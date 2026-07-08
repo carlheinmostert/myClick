@@ -848,6 +848,19 @@ struct LightTableInspectEditor: View {
                         // selected face's `MarkerHandles` (below) stay interactive for move/resize/delete.
                         .allowsHitTesting(false)
                 }
+                // REMOVE TOOL HIGHLIGHT (Obscure Styles spec section 4.2). While the removal tool mode is on, every
+                // removable stranger (hidden + not-yet-erased) gets a bright outline so the user can see who is
+                // tappable — NOT a reveal (it draws OVER the already-obscured render; a face's `isHidden` is
+                // untouched, so it can never un-blur anyone). The tap is hit-tested in `handlePhotoTap`.
+                if session.removeMode && face.isHidden && !face.isRemoved {
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.accentColor, lineWidth: max(2, 3 / max(zoom, 0.5)))
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.14)))
+                        .frame(width: r.width, height: r.height)
+                        .position(x: r.midX, y: r.midY)
+                        .allowsHitTesting(false)
+                }
             }
             // AH25 — the SELECTED manual mask's action-button row (move / resize / delete). It draws for ANY
             // selected manual mask — whether the selection was made interactively OR seeded on auto-open by a strip
@@ -1704,6 +1717,13 @@ struct LightTableInspectEditor: View {
             LoupeTapDiag.log("route DROPPED view-only (original not decrypted) loc=\(LoupeTapDiag.p(location))")
             return
         }
+        // REMOVE TOOL MODE (Obscure Styles spec section 4.2) OWNS the tap: a tap on a highlighted removable
+        // stranger erases them; a tap elsewhere is a no-op (removal never places masks or opens the identity
+        // menu). One mode at a time — this returns before the manual-obscure / identify routing below.
+        if session.removeMode {
+            handleRemovalTap(location, fit: fit, aperture: aperture)
+            return
+        }
         // THE ONE honest size again (item 22): the un-projection MUST measure against the SAME image the `fit`
         // rect was built from — `displayedImageSize` — not a separately-fetched `original.width/height`. The
         // obscurer preserves the original's extent, so this equals the original's pixel space (where `editFaces`
@@ -1774,6 +1794,56 @@ struct LightTableInspectEditor: View {
         // because Blur happens to be on. The pure gate lives in `ToolPillModel` so the test covers this routing.
         let action = ManualPlacementGate.resolve(routed, modeOn: session.manualObscureMode)
         applyTapAction(action, imgPt: imgPt, imageSize: imageSize, aperture: aperture)
+    }
+
+    /// REMOVE TOOL tap (Obscure Styles spec section 4.2): find the removable stranger under the finger — the SAME
+    /// forward-projection on-screen hit-test the select router uses, filtered to hidden + not-yet-erased faces —
+    /// and erase them. A tap on clear picture or on a recognised subject is a no-op; removal only ever acts on a
+    /// highlighted stranger, and never places a mask or opens the identity menu.
+    private func handleRemovalTap(_ location: CGPoint, fit: CGRect, aperture: CGSize) {
+        let imageSize = displayedImageSize
+        let anchorPt = CGPoint(x: pinchAnchor.x * aperture.width, y: pinchAnchor.y * aperture.height)
+        let hit = editFaces.reversed().first { face in
+            guard face.isHidden, !face.isRemoved else { return false }
+            let r = displayRect(face.rect, imageSize: imageSize, fit: fit)
+            let centre = LoupeProjection.displayPoint(
+                fromImage: CGPoint(x: face.rect.midX, y: face.rect.midY),
+                imageSize: imageSize, fit: fit, zoom: zoom, pan: pan, anchorPt: anchorPt)
+            let halfW = r.width / 2 * zoom + tapHitTolerance
+            let halfH = r.height / 2 * zoom + tapHitTolerance
+            return abs(location.x - centre.x) <= halfW && abs(location.y - centre.y) <= halfH
+        }
+        guard let hit else { return }   // tapped clear picture / a kept subject — no-op
+        attemptRemoval(of: hit)
+    }
+
+    /// Attempt to erase `face` (spec section 4.2). Mutates a TRIAL copy of `editFaces`, re-renders through the
+    /// session's ONE router (which inpaints the stranger out and re-obscures the rest, composing with style +
+    /// DoF). On success the trial becomes the live edit + display and is persisted immediately (so the erase is
+    /// durable and the session's removed set updates now). On a REFUSAL — entangled with a kept subject, no
+    /// person instance, or no model — NOTHING changes and the honest reason is surfaced; the stranger stays
+    /// obscured. Fail-closed, one direction only: removal can never reveal or under-obscure anyone.
+    private func attemptRemoval(of face: ReviewFace) {
+        guard let original, let i = editFaces.firstIndex(where: { $0.id == face.id }) else { return }
+        var trial = editFaces
+        trial[i].isRemoved = true
+        trial[i].isHidden = false   // gone, not obscured — the router drops it from the obscure set
+        guard let out = session.rerender(original: original, faces: trial,
+                                         style: session.effectiveStyle(for: frame.id), for: frame.id) else {
+            session.lastError = "Can't remove that person cleanly — they're too close to someone you're keeping, or removal isn't available."
+            return
+        }
+        editFaces = trial
+        display = out
+        displayBlurKey = blurRects
+        displayStyleToken = session.effectiveStyle(for: frame.id).token
+        displayDoFKey = session.isDepthOfField(frame.id)
+        do {
+            try session.applyFaceFix(id: frame.id, render: out, faces: editFaces)
+            seedFingerprint = editFaces.map(FaceFingerprint.init)   // this render is now the persisted baseline
+        } catch {
+            print("[LightTable] inspect: removal persist failed for \(frame.id): \(error). Kept in-memory only.")
+        }
     }
 
     /// Apply the resolved tap action — shared by the ON-SCREEN hit-test path (select/toggle) and the

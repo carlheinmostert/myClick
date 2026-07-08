@@ -381,6 +381,22 @@ struct ToggleSpec: Equatable {
         onMeaning: "Background melted — your people stay sharp",
         offMeaning: "Depth of field off",
         accentWhenOn: true)
+
+    /// The Light Table REMOVE tool-mode toggle (Obscure Styles design spec section 4.2, Apple Clean-Up style).
+    /// A pill-TOGGLED tool mode — never a per-stranger long-press (rejected at the workshop): ON puts the
+    /// inspected photo into removal mode (removable strangers highlight; tapping one erases them via LaMa
+    /// inpaint), OFF just browses. Blue when ON (`accentWhenOn`) — a tool-mode accent alongside Styles' panel-
+    /// open accent, per the spec's "icon-only toggles alongside the Styles button". `person.slash` has no
+    /// distinct filled variant, so one glyph serves both states and the accent fill carries the state. Per-
+    /// photo, never cascaded, never a default (spec section 2).
+    static let remove = ToggleSpec(
+        id: "remove",
+        name: "Remove",
+        onGlyph: "person.slash",
+        offGlyph: "person.slash",
+        onMeaning: "Tap a stranger to remove them",
+        offMeaning: "Remove off",
+        accentWhenOn: true)
 }
 
 /// THE PILL'S LEADING SYSTEM CONTROLS (K36) — the myClick (Clicks-hub) button and the Settings button that

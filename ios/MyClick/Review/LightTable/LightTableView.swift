@@ -2448,6 +2448,14 @@ struct LightTableView: View {
                                     guard let id = styleTargetFrameID else { return }
                                     _ = session.setDepthOfField(!session.isDepthOfField(id), for: id)
                                 }),
+                // REMOVE (Obscure Styles spec section 4.2) — a pill-toggled TOOL MODE (Apple Clean-Up style),
+                // NOT a per-stranger long-press. Flips the session's shared `removeMode`: while ON, the inspected
+                // photo highlights its removable strangers and a tap erases one (LaMa inpaint). Blue while the
+                // mode is on (accentWhenOn). A tap that can't be honoured (entangled / no model) refuses honestly
+                // and the stranger stays obscured (fail-closed). Per-photo, never cascaded.
+                PillTool.toggle(spec: .remove,
+                                isOn: { session.removeMode },
+                                activate: { session.removeMode.toggle() }),
                 // KEEP ALL + DEVELOP were REMOVED (#20). There is intentionally NO bulk-publish successor: the
                 // per-photo downward FLICK is the deliberate review gate — each print is developed one at a time,
                 // by hand, so crossing the leak boundary is always a single, considered act. (Develop-to-Photos

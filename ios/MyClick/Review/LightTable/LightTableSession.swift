@@ -42,6 +42,10 @@ final class LightTableSession: ObservableObject {
             reconcileHydrationWindow()
         } else {
             dehydrateAll()
+            // Removal is a MODE, not a persisted toggle: reset it on close so reopening never starts in removal
+            // mode (mirroring the manual-obscure placement-mode reset). The erased strangers themselves persist
+            // (per-face `isRemoved`); only the tool mode resets.
+            removeMode = false
             // AH11 — Blur (manual obscure) and Face Markers now PERSIST across table-close AND app-kill, so we
             // no longer reset Blur to OFF on close: the user's last toggle state is remembered (seeded in init,
             // written on every change). Carl: "if I kill the app it must remember my settings."
@@ -87,6 +91,22 @@ final class LightTableSession: ObservableObject {
     /// and the persisted render IS what develops — develop locks it.
     @Published private(set) var dofPhotos: Set<UUID> = []
 
+    /// Light Table "removal tool mode" — the floating Action Toolbar's REMOVE toggle (Obscure Styles design
+    /// spec section 4.2, Apple Clean-Up style). While ON, removable strangers get a highlight on the inspected
+    /// photo and a tap on one erases them (LaMa inpaint); while OFF it just browses. A pill-TOGGLED tool mode,
+    /// NOT a per-stranger long-press (the long-press was rejected at the workshop). SHARED across the strip +
+    /// loupe like `manualObscureMode`, which is why it lives on the session both surfaces hold. Read LIVE by the
+    /// pill toggle. Defaults OFF; reset to OFF whenever the surface deactivates so reopening never starts in
+    /// removal mode. Removal is per-photo, never cascaded, never a default (spec section 2).
+    @Published var removeMode: Bool = false
+
+    /// PER-PHOTO removal OPTION set (Obscure Styles spec section 4.2): the photos that carry at least one erased
+    /// stranger. DERIVED from the persisted per-face `isRemoved` flags (removal is inherently per-face, so it
+    /// rides the faces sidecar — no separate pocket field), seeded on `load()` and patched on every
+    /// `removeStranger`. A deliberate per-photo act; pre-develop only by construction (develop removes the frame
+    /// and the persisted render — with the stranger already erased — IS what develops).
+    @Published private(set) var removedPhotos: Set<UUID> = []
+
     private var pendingShred: Set<UUID> = []
     private let store: EncryptedPocketStore
     /// Where the AH11 toggle persistence reads/writes — `.standard` in production, an injected throwaway suite
@@ -114,6 +134,10 @@ final class LightTableSession: ObservableObject {
     /// The depth-of-field renderer the router below uses for photos whose option is ON — the SAME
     /// seam pattern as `obscurer`, injectable for tests; production default is the real renderer.
     private let dofRenderer: any DepthOfFieldRendering
+    /// The person-removal engine the router uses to inpaint erased strangers (Obscure Styles spec section 4.2).
+    /// SAME injectable-seam pattern; production default is the real remover (LaMa if bundled, else the honest
+    /// stub / refusal). Removal only ever ERASES or REFUSES — it can never reveal or under-obscure (fail-closed).
+    private let remover: any PersonRemoving
     private let manualCapture: ManualFaceCapture
 
     init(store: EncryptedPocketStore,
@@ -121,6 +145,7 @@ final class LightTableSession: ObservableObject {
          rosterMembers: @escaping () -> [(id: UUID, name: String)] = { [] },
          obscurer: any ImageObscuring = SegmentationObscurer(),
          dofRenderer: any DepthOfFieldRendering = DepthOfFieldRenderer(),
+         remover: any PersonRemoving = PersonRemover(),
          manualCapture: ManualFaceCapture = ManualFaceCapture(),
          defaults: UserDefaults = .standard) {
         self.store = store
@@ -128,6 +153,7 @@ final class LightTableSession: ObservableObject {
         self.rosterMembersProvider = rosterMembers
         self.obscurer = obscurer
         self.dofRenderer = dofRenderer
+        self.remover = remover
         self.manualCapture = manualCapture
         self.settingsDefaults = defaults
         // AH11 — seed the persisted toggle state so a relaunch restores what the user last left.
@@ -209,6 +235,9 @@ final class LightTableSession: ObservableObject {
         // Seed the per-photo DoF set from the persisted sidecar flags (spec section 4.1), so the
         // option — and the exact treatment every existing render carries — survives a relaunch.
         dofPhotos = Set(frames.filter(\.dofApplied).map(\.id))
+        // Seed the per-photo removal set from the persisted per-face `isRemoved` flags (spec section 4.2), so an
+        // erased stranger — and the fact this photo carries a removal — survives a relaunch.
+        removedPhotos = Set(frames.filter { $0.faces.contains(where: \.isRemoved) }.map(\.id))
         // `clampIndex()` re-reconciles the hydration window: frames load thumbnail-only above (no full renders
         // decoded on load, even for an 800-photo table); when the surface is active the window then hydrates a
         // bounded ±radius set around the current index asynchronously.
@@ -413,6 +442,10 @@ final class LightTableSession: ObservableObject {
             // dehydrated, leave it nil — the persisted disk render is the new one, and a future hydrate brings it.
             if frames[i].render != nil { frames[i].render = render }
         }
+        // Reconcile the per-photo removal set from the persisted faces — the SINGLE place removedPhotos is kept
+        // true, whatever path erased (or un-erased) a stranger (the loupe editor's persist-on-close, the
+        // session's `removeStranger`). Removal rides the per-face `isRemoved` flag, so this derives it.
+        if records.contains(where: \.isRemoved) { removedPhotos.insert(id) } else { removedPhotos.remove(id) }
     }
 
     // MARK: - Per-photo obscure style (Obscure Styles v2, spec section 5 layer 4)
@@ -439,12 +472,30 @@ final class LightTableSession: ObservableObject {
 
     private func rerender(original: CGImage, faces: [ReviewFace], style: ObscureStyle,
                           dof: Bool) -> CGImage? {
+        // 1. REMOVAL (spec section 4.2): erase each removed stranger from the base FIRST, inpainting from the
+        //    immutable original. Fail-closed: a removal that can no longer be honoured (segmentation now fails,
+        //    too entangled, the model is gone) returns nil so the caller keeps the PRIOR render — an erased
+        //    stranger must NEVER silently reappear un-removed. Composes with DoF + style below on the erased base.
+        var base = original
+        let removed = faces.filter { $0.isRemoved }
+        if !removed.isEmpty {
+            let keptRects = faces.filter { !$0.isHidden && !$0.isRemoved }.map(\.rect)
+            for face in removed {
+                switch remover.remove(targetFaceRect: face.rect, keptFaceRects: keptRects, from: base) {
+                case .removed(let img): base = img
+                case .refused:          return nil
+                }
+            }
+        }
+        // 2. The REMAINING faces (removed strangers dropped — they are gone, neither kept nor obscured): DoF or
+        //    plain obscure over the erased base. An empty hidden set returns the erased base unchanged.
+        let remaining = faces.filter { !$0.isRemoved }
         if dof {
-            return dofRenderer.render(original: original, faces: faces.map(FaceBridge.record),
+            return dofRenderer.render(original: base, faces: remaining.map(FaceBridge.record),
                                       style: style, quality: .develop)
         }
-        let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
-        return obscurer.obscure(original, blurring: hiddenRects, style: style, quality: .develop)
+        let hiddenRects = remaining.filter { $0.isHidden }.map(\.rect)
+        return obscurer.obscure(base, blurring: hiddenRects, style: style, quality: .develop)
     }
 
     /// Turn the fake depth-of-field OPTION on/off for ONE photo (spec section 4.1): decrypt the
@@ -482,6 +533,68 @@ final class LightTableSession: ObservableObject {
         } catch {
             lastError = "Couldn't save that change. Nothing was changed."
             print("[LightTable] dof: persist failed for \(id): \(error). No change persisted.")
+            return false
+        }
+    }
+
+    // MARK: - Per-photo removal option (Obscure Styles spec section 4.2)
+
+    /// Whether this photo currently carries at least one erased stranger.
+    func isRemoved(_ id: UUID) -> Bool { removedPhotos.contains(id) }
+
+    /// The strangers on this photo that the removal tool may erase — the hidden, not-yet-removed faces (a
+    /// recognised subject is never removable; an already-erased stranger is gone). The tool-mode UI draws a
+    /// highlight over each of these and routes a tap to `removeStranger(faceRect:on:)`.
+    func removableStrangers(for id: UUID) -> [ReviewFace] {
+        (frames.first(where: { $0.id == id })?.faces ?? [])
+            .map(FaceBridge.face)
+            .filter { $0.isHidden && !$0.isRemoved }
+    }
+
+    /// ERASE one tapped stranger from a photo (spec section 4.2): decrypt the original (Flow A — never written),
+    /// find the hidden face at `faceRect`, mark it `isRemoved = true` / `isHidden = false`, re-render (which
+    /// inpaints it out of the base and obscures the rest), and persist render + faces via `applyFaceFix`. A
+    /// deliberate per-photo act — never a default, never cascaded (spec section 2). Lossless up to the leak
+    /// boundary: the encrypted original is untouched, so removal composes freely with style / DoF pre-develop;
+    /// develop locks it. FAIL-CLOSED end to end: a decrypt failure, a face not found at the rect, an ENTANGLED
+    /// refusal ("too close to someone you're keeping"), a missing model, or a persist failure all change +
+    /// persist NOTHING and surface `lastError` — the stranger stays obscured in the current style; the clear
+    /// original is never surfaced. Removal only ever ERASES or REFUSES; it can never reveal anyone. Returns true
+    /// on a successful erase.
+    @discardableResult
+    func removeStranger(faceRect: CGRect, on id: UUID) -> Bool {
+        guard frames.contains(where: { $0.id == id }) else { return false }
+        let original: CGImage
+        do {
+            original = try store.decryptOriginal(id)
+        } catch {
+            lastError = "Couldn't open that photo to remove someone. Nothing was changed."
+            print("[LightTable] remove: could not decrypt original for \(id): \(error). No change.")
+            return false
+        }
+        var faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
+        // Match the hidden stranger under the tap by rect (CGRect equality), mirroring the strip/loupe hit-test.
+        // Only a HIDDEN, not-yet-removed face is a removal target — a recognised subject is never erased.
+        guard let i = faces.firstIndex(where: { $0.rect == faceRect && $0.isHidden && !$0.isRemoved }) else {
+            return false
+        }
+        faces[i].isRemoved = true
+        faces[i].isHidden = false   // gone, not obscured — the router drops it from the obscure set
+        guard let render = rerender(original: original, faces: faces,
+                                    style: effectiveStyle(for: id), for: id) else {
+            // A refusal (entangled / no instance / model absent) is fail-closed: nothing changes, the stranger
+            // stays obscured, and the caller surfaces the honest reason.
+            lastError = "Can't remove that person cleanly — they're too close to someone you're keeping."
+            print("[LightTable] remove: re-render refused for \(id). No change (fail-closed).")
+            return false
+        }
+        do {
+            try applyFaceFix(id: id, render: render, faces: faces)
+            removedPhotos.insert(id)
+            return true
+        } catch {
+            lastError = "Couldn't save that change. Nothing was changed."
+            print("[LightTable] remove: persist failed for \(id): \(error). No change persisted.")
             return false
         }
     }
