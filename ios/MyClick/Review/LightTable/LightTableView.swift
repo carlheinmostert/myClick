@@ -3782,22 +3782,29 @@ struct CentrePlateRenderKey: Hashable {
     /// same covenant `dofApplied` follows — so a brush change invalidates the plate even if a future change
     /// makes the source identity stable. 0 when no brush is engaged.
     let dofBrushFingerprint: Int
+    /// How many people this frame has ERASED (person-removal v2, spec section 4.2 — the count of `isRemoved`
+    /// faces). Folded in EXPLICITLY, the same covenant as `dofApplied`: an erase rewrites the persisted render
+    /// (and the persisted faces), so the centred plate must re-render immediately to show the person gone — never
+    /// wait for an unrelated pinch. Changes on both the erase and its undo (the count drops back).
+    let removedCount: Int
 
     /// Memberwise init (tests build a key from a controlled source identity to isolate a single axis).
     init(frameID: UUID, source: ObjectIdentifier, dofApplied: Bool, styleToken: String,
-         dofBrushFingerprint: Int = 0) {
+         dofBrushFingerprint: Int = 0, removedCount: Int = 0) {
         self.frameID = frameID
         self.source = source
         self.dofApplied = dofApplied
         self.styleToken = styleToken
         self.dofBrushFingerprint = dofBrushFingerprint
+        self.removedCount = removedCount
     }
 
     /// The call-site init: the centred plate's current render identity.
     init(frame: LightTableFrame, style: ObscureStyle, dofBrushFingerprint: Int = 0) {
         self.init(frameID: frame.id, source: ObjectIdentifier(frame.displayRender),
                   dofApplied: frame.dofApplied, styleToken: style.token,
-                  dofBrushFingerprint: dofBrushFingerprint)
+                  dofBrushFingerprint: dofBrushFingerprint,
+                  removedCount: frame.faces.filter { $0.isRemoved == true }.count)
     }
 }
 

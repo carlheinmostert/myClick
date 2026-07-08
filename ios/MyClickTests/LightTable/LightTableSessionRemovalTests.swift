@@ -1,5 +1,6 @@
 import XCTest
 import CoreGraphics
+import CoreImage
 @testable import MyClick
 
 @MainActor
@@ -20,9 +21,13 @@ final class LightTableSessionRemovalTests: XCTestCase {
     private final class SpyRemover: PersonRemoving {
         var result: RemovalOutcome
         var calls: [(target: CGRect, kept: [CGRect])] = []
+        var maskCalls = 0
         init(result: RemovalOutcome) { self.result = result }
         func remove(targetFaceRect: CGRect, keptFaceRects: [CGRect], from image: CGImage) -> RemovalOutcome {
             calls.append((targetFaceRect, keptFaceRects)); return result
+        }
+        func remove(targetMask: CIImage, keptUnionMask: CIImage?, from image: CGImage) -> RemovalOutcome {
+            maskCalls += 1; return result
         }
     }
 
@@ -103,6 +108,38 @@ final class LightTableSessionRemovalTests: XCTestCase {
         XCTAssertEqual(remover.calls.first?.target, strangerRect)
         XCTAssertEqual(remover.calls.first?.kept, [keptRect])        // kept subject protected, removed excluded
         XCTAssertEqual(obscurer.lastBoxes, [otherStranger.rect])    // only the OTHER stranger is obscured
+    }
+
+    func test_router_traceErase_inpaintsTracedPersonThenObscuresRest() throws {
+        // Brush-to-trace (v2): a traced UNDETECTED person is erased via the MASK entry, then the rest is obscured.
+        let obscurer = RecordingObscurer()
+        let remover = SpyRemover(result: .removed(blank(64)))
+        let store = try EncryptedPocketStore(directory: storeDir, keyProvider: key)
+        let session = LightTableSession(store: store, obscurer: obscurer, remover: remover, defaults: defaults)
+        let otherStranger = ReviewFace(rect: CGRect(x: 45, y: 45, width: 12, height: 12),
+                                       isMatch: false, isHidden: true)
+        let extent = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let mask = CIImage(color: .white).cropped(to: CGRect(x: 10, y: 10, width: 20, height: 20))
+            .composited(over: CIImage(color: .black).cropped(to: extent)).cropped(to: extent)
+
+        let out = session.rerender(original: blank(64), faces: [otherStranger], style: .factoryDefault,
+                                   for: UUID(), traceErase: (mask, nil))
+        XCTAssertNotNil(out)
+        XCTAssertEqual(remover.maskCalls, 1, "the traced person was erased via the mask entry")
+        XCTAssertEqual(obscurer.lastBoxes, [otherStranger.rect], "the remaining stranger is still obscured")
+    }
+
+    func test_router_traceErase_refusedFailsClosed() throws {
+        let obscurer = RecordingObscurer()
+        let remover = SpyRemover(result: .refused(reason: "entangled"))
+        let store = try EncryptedPocketStore(directory: storeDir, keyProvider: key)
+        let session = LightTableSession(store: store, obscurer: obscurer, remover: remover, defaults: defaults)
+        let extent = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let mask = CIImage(color: .white).cropped(to: extent)
+        let out = session.rerender(original: blank(64), faces: [], style: .factoryDefault,
+                                   for: UUID(), traceErase: (mask, nil))
+        XCTAssertNil(out, "a refused traced erase fails the whole render closed")
+        XCTAssertEqual(obscurer.callCount, 0, "obscuring never runs when the traced erase refuses")
     }
 
     func test_router_refusedRemovalFailsClosed() throws {

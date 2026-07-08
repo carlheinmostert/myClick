@@ -85,6 +85,37 @@ final class PersonRemoverTests: XCTestCase {
         XCTAssertTrue(reason.contains("available"))
     }
 
+    // MARK: - the BRUSH-TRACED mask entry (person-removal v2) — a pre-built target mask, not a face box
+
+    func testMaskEntryCleanRemoval() {
+        // A whole-body target mask with nobody nearby -> a clean removal via the stub inpainter (the masker is
+        // unused for the mask entry; a brush already traced the target).
+        let sut = PersonRemover(masker: NilMasker(), inpainter: StubInpainter())
+        guard case .removed(let out) = sut.remove(targetMask: whiteRect(faceRect), keptUnionMask: nil, from: image) else {
+            return XCTFail("expected a clean removal via the mask entry")
+        }
+        XCTAssertEqual(out.width, image.width)
+        XCTAssertEqual(out.height, image.height)
+    }
+
+    func testMaskEntryEntangledRefuses() {
+        // A kept union heavily overlapping the traced target -> refuse (too close to someone you're keeping).
+        let sut = PersonRemover(masker: NilMasker(), inpainter: StubInpainter())
+        let target = whiteRect(CGRect(x: 20, y: 20, width: 60, height: 60))
+        let kept = whiteRect(CGRect(x: 30, y: 30, width: 60, height: 60))
+        guard case .refused(let reason) = sut.remove(targetMask: target, keptUnionMask: kept, from: image) else {
+            return XCTFail("expected an entangled refusal via the mask entry")
+        }
+        XCTAssertTrue(reason.contains("close"))
+    }
+
+    func testMaskEntryNilInpainterRefuses() {
+        let sut = PersonRemover(masker: NilMasker(), inpainter: NoInpainter())
+        guard case .refused = sut.remove(targetMask: whiteRect(faceRect), keptUnionMask: nil, from: image) else {
+            return XCTFail("expected refusal when no model is available")
+        }
+    }
+
     // MARK: whole-body crop geometry (v2 change f) — the LaMa crop must cover the WHOLE BODY, not just the head
 
     func testCropCoversWholeBodyForTallSilhouette() {

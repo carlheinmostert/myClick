@@ -1,34 +1,63 @@
 import XCTest
+import SwiftUI
 @testable import MyClick
 
 @MainActor
 final class RemovalFlowControllerTests: XCTestCase {
 
-    // MARK: - the select decision (spec c) — v2: NO zoom gate (change h)
+    // MARK: - CENTRE-SCREEN confirm frame (spec i) — the KEY regression: it MUST land centred on screen
 
-    func testTapOnStrangerSelectsAtAnyZoom() {
-        // v2 change h: a whole-body target is tappable at any zoom, so a tap on a stranger selects DIRECTLY —
-        // there is no zoom step and no `.zoomIn` outcome anymore.
-        let id = UUID()
-        XCTAssertEqual(RemovalFlowController.tapOutcome(strangerUnderTap: id), .select(id))
+    /// A range of realistic screen sizes + safe-area insets, including iPhone 17 Pro-class dimensions. For every
+    /// one the confirm card must be HORIZONTALLY CENTRED and fully WITHIN the visible safe-area rect — the maths,
+    /// not an alignment guess, is what places it (the camera-less sim can't show the live overlay).
+    private let screens: [(name: String, size: CGSize, safe: EdgeInsets)] = [
+        ("iPhone 17 Pro portrait", CGSize(width: 402, height: 874),
+         EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)),
+        ("iPhone 17 Pro landscape", CGSize(width: 874, height: 402),
+         EdgeInsets(top: 0, leading: 59, bottom: 21, trailing: 59)),
+        ("small phone", CGSize(width: 320, height: 568),
+         EdgeInsets(top: 20, leading: 0, bottom: 0, trailing: 0)),
+        ("large phone", CGSize(width: 440, height: 956),
+         EdgeInsets(top: 62, leading: 0, bottom: 34, trailing: 0)),
+    ]
+
+    func testConfirmFrameIsHorizontallyCentred() {
+        let card = CGSize(width: 320, height: 150)
+        for s in screens {
+            let cardW = min(card.width, s.size.width - 48)
+            let frame = RemovalFlowController.confirmFrame(
+                cardSize: CGSize(width: cardW, height: card.height), container: s.size, safeArea: s.safe)
+            // Symmetric horizontal insets (or none) => the card is EXACTLY horizontally centred on screen.
+            XCTAssertEqual(frame.midX, s.size.width / 2, accuracy: 0.5, "\(s.name): confirm card must be centred X")
+        }
     }
 
-    func testTapOnClearPictureIgnores() {
-        XCTAssertEqual(RemovalFlowController.tapOutcome(strangerUnderTap: nil), .ignore)
+    func testConfirmFrameStaysWithinVisibleSafeArea() {
+        let card = CGSize(width: 320, height: 150)
+        for s in screens {
+            let cardW = min(card.width, s.size.width - 48)
+            let frame = RemovalFlowController.confirmFrame(
+                cardSize: CGSize(width: cardW, height: card.height), container: s.size, safeArea: s.safe)
+            let visible = CGRect(x: s.safe.leading, y: s.safe.top,
+                                 width: s.size.width - s.safe.leading - s.safe.trailing,
+                                 height: s.size.height - s.safe.top - s.safe.bottom)
+            XCTAssertGreaterThanOrEqual(frame.minX, visible.minX - 0.5, "\(s.name): left edge inside safe area")
+            XCTAssertLessThanOrEqual(frame.maxX, visible.maxX + 0.5, "\(s.name): right edge inside safe area")
+            XCTAssertGreaterThanOrEqual(frame.minY, visible.minY - 0.5, "\(s.name): top edge inside safe area")
+            XCTAssertLessThanOrEqual(frame.maxY, visible.maxY + 0.5, "\(s.name): bottom edge inside safe area")
+            // Explicitly NOT off-screen bottom-left (the exact device regression): the card centre is well inside.
+            XCTAssertGreaterThan(frame.midX, s.size.width * 0.25, "\(s.name): not pushed to the left")
+            XCTAssertLessThan(frame.midY, s.size.height * 0.85, "\(s.name): not pushed off the bottom")
+        }
     }
 
-    // MARK: - confirm bar centring (spec i) — the centred, modal-weight card
-
-    func testConfirmBarIsCentredInRegion() {
-        // v2 change i: the confirm affordance is anchored at the CENTRE of the frame region (not the bottom
-        // corner), so it reads as a deliberate modal decision.
-        let region = CGRect(x: 20, y: 100, width: 360, height: 720)
-        let centre = RemovalFlowController.confirmBarCenter(in: region)
-        XCTAssertEqual(centre.x, region.midX, accuracy: 0.0001)
-        XCTAssertEqual(centre.y, region.midY, accuracy: 0.0001)
-        // Explicitly NOT bottom-anchored (the old off-screen-bottom bug): the centre sits well above the region's
-        // bottom edge.
-        XCTAssertLessThan(centre.y, region.maxY - 100)
+    func testConfirmFrameVerticallyCentredWhenInsetsAllow() {
+        // With comfortable room the card centres vertically too (mid of the container), not jammed to an edge.
+        let container = CGSize(width: 402, height: 874)
+        let safe = EdgeInsets(top: 59, leading: 0, bottom: 34, trailing: 0)
+        let frame = RemovalFlowController.confirmFrame(
+            cardSize: CGSize(width: 320, height: 150), container: container, safeArea: safe)
+        XCTAssertEqual(frame.midY, container.height / 2, accuracy: 1, "confirm card centred Y when insets allow")
     }
 
     // MARK: - countdown maths (spec e)
@@ -52,32 +81,15 @@ final class RemovalFlowControllerTests: XCTestCase {
         XCTAssertTrue(RemovalFlowController.isExpired(elapsed: 11, total: 10))
     }
 
-    // MARK: - selection state (spec c)
-
-    func testSelectAndCancel() {
-        let sut = RemovalFlowController()
-        XCTAssertFalse(sut.isSelecting)
-        let id = UUID()
-        sut.select(id)
-        XCTAssertTrue(sut.isSelecting)
-        XCTAssertEqual(sut.selectedFaceID, id)
-        sut.cancelSelection()
-        XCTAssertFalse(sut.isSelecting)
-        XCTAssertNil(sut.selectedFaceID)
-    }
-
     // MARK: - undo window state (spec d/e)
 
-    func testArmUndoOpensWindowAndClearsSelection() {
+    func testArmUndoOpensWindow() {
         let sut = RemovalFlowController()
-        let sel = UUID()
-        sut.select(sel)
         let erased = UUID()
         sut.armUndo(for: erased, autostart: false)
         XCTAssertTrue(sut.isUndoAvailable)
         XCTAssertEqual(sut.undoFaceID, erased)
         XCTAssertEqual(sut.undoProgress, 1, accuracy: 0.0001)
-        XCTAssertFalse(sut.isSelecting, "arming the undo window clears any live selection")
     }
 
     func testExpireClosesTheWindow() {
@@ -120,11 +132,9 @@ final class RemovalFlowControllerTests: XCTestCase {
 
     func testResetClearsEverything() {
         let sut = RemovalFlowController()
-        sut.select(UUID())
         sut.armUndo(for: UUID(), autostart: false)
         sut.undoRequested = true
         sut.reset()
-        XCTAssertFalse(sut.isSelecting)
         XCTAssertFalse(sut.isUndoAvailable)
         XCTAssertFalse(sut.undoRequested)
         XCTAssertEqual(sut.undoProgress, 0, accuracy: 0.0001)

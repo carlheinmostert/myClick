@@ -35,6 +35,24 @@ final class RemovalEntanglementTests: XCTestCase {
         XCTAssertEqual(RemovalEntanglement.overlapFraction(removalMask: removal, keptMask: kept), 0, accuracy: 0.001)
     }
 
+    /// The STRICTER v2 threshold refuses a graze the old default allowed (person-removal v2 "make the guard
+    /// stricter"). A 50x50 removal (2500px) grazed by a 3-column sliver (150px) -> 0.06: above the strict 0.04,
+    /// below the default 0.08. `PersonRemover` erases through the strict threshold, so this graze now refuses.
+    func testStrictThresholdRefusesAGrazeTheDefaultAllowed() throws {
+        XCTAssertLessThan(RemovalEntanglement.strictOverlapThreshold, RemovalEntanglement.defaultOverlapThreshold)
+        let removal = try XCTUnwrap(TestBuffers.gray(side: 64, holeRect: CGRect(x: 0, y: 0, width: 50, height: 50)))
+        let kept = try XCTUnwrap(TestBuffers.gray(side: 64, holeRect: CGRect(x: 47, y: 0, width: 10, height: 50)))
+        let frac = RemovalEntanglement.overlapFraction(removalMask: removal, keptMask: kept)
+        XCTAssertEqual(frac, 0.06, accuracy: 0.001)
+        XCTAssertGreaterThan(frac, RemovalEntanglement.strictOverlapThreshold)
+        XCTAssertLessThan(frac, RemovalEntanglement.defaultOverlapThreshold)
+        XCTAssertTrue(RemovalEntanglement.isEntangled(removalMask: removal, keptMask: kept,
+                                                      threshold: RemovalEntanglement.strictOverlapThreshold),
+                      "the strict threshold refuses the graze")
+        XCTAssertFalse(RemovalEntanglement.isEntangled(removalMask: removal, keptMask: kept),
+                       "the default threshold still allows it")
+    }
+
     /// A size mismatch reads as fully entangled (fail-closed — never a spurious "safe to remove").
     func testSizeMismatchFailsClosed() throws {
         let removal = try XCTUnwrap(TestBuffers.gray(side: 64, holeRect: CGRect(x: 0, y: 0, width: 10, height: 10)))

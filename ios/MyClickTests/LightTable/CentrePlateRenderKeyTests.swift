@@ -33,6 +33,18 @@ final class CentrePlateRenderKeyTests: XCTestCase {
         XCTAssertNotEqual(off, on, "a depth-of-field toggle must change the centred plate's render identity")
     }
 
+    /// An ERASE (person-removal v2) changes `removedCount`, so the centred plate remounts immediately and shows
+    /// the person gone — no unrelated pinch needed (requirement 5). Same source/frame/style, one more removed.
+    func test_centrePlateKey_changesWhenAPersonIsRemoved() {
+        let frameID = UUID()
+        let source = ObjectIdentifier(image())
+        let before = CentrePlateRenderKey(frameID: frameID, source: source, dofApplied: false,
+                                          styleToken: "watercolor", dofBrushFingerprint: 0, removedCount: 0)
+        let after  = CentrePlateRenderKey(frameID: frameID, source: source, dofApplied: false,
+                                          styleToken: "watercolor", dofBrushFingerprint: 0, removedCount: 1)
+        XCTAssertNotEqual(before, after, "an erase must change the centred plate's render identity")
+    }
+
     /// Identical inputs (incl. `dofApplied`) MUST compare equal — the plate does not remount for free, so a
     /// toggle back to the same state is a cache-warm re-toggle, not a churn.
     func test_centrePlateKey_equalForIdenticalInputs() {
