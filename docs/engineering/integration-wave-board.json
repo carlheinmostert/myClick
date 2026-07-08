@@ -1,6 +1,6 @@
 {
   "meta": {
-    "updatedAt": "2026-07-07",
+    "updatedAt": "2026-07-08",
     "viewer": "docs/engineering/wave-board-viewer.html",
     "jsonPath": "docs/engineering/integration-wave-board.json"
   },
@@ -727,6 +727,21 @@
           "notes": "",
           "onDeviceBuild": "Not merged",
           "build": "1506"
+        },
+        {
+          "label": "M",
+          "featureBranch": "fix/login-crash-formatting",
+          "base": "integ/light-table-wave-july",
+          "mergeTarget": "integ/light-table-wave-july",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myClick/.claude/worktrees/iphone-install",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
         }
       ]
     },
@@ -745,7 +760,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "26c6304c",
+      "tip": "c1cb1ae2",
       "deviceBuild": null
     }
   ],
