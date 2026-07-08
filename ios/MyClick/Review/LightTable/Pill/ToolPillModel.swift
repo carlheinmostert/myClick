@@ -365,6 +365,22 @@ struct ToggleSpec: Equatable {
         onMeaning: "Pick how strangers look in this photo",
         offMeaning: "Styles closed",
         accentWhenOn: true)
+
+    /// The Light Table DEPTH-OF-FIELD option toggle (Obscure Styles spec section 4.1). A
+    /// deliberate PER-PHOTO OPTION — never a default, never cascaded (spec section 2): ON
+    /// re-renders THIS photo with recognised people tack sharp over a lens-bokeh scene; stranger
+    /// heads keep anonymity-grade obscuring regardless (PROTOCOL.md section 7.10). Blue when ON
+    /// (`accentWhenOn`) — an option-active accent alongside Styles' panel-open accent, per the
+    /// spec's "icon-only toggles alongside the Styles button". `camera.aperture` has no filled
+    /// variant, so one glyph serves both states and the accent fill carries the state.
+    static let depthOfField = ToggleSpec(
+        id: "depthOfField",
+        name: "Depth of field",
+        onGlyph: "camera.aperture",
+        offGlyph: "camera.aperture",
+        onMeaning: "Background melted — your people stay sharp",
+        offMeaning: "Depth of field off",
+        accentWhenOn: true)
 }
 
 /// THE PILL'S LEADING SYSTEM CONTROLS (K36) — the myClick (Clicks-hub) button and the Settings button that

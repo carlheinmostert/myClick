@@ -209,6 +209,10 @@ struct LightTableInspectEditor: View {
     /// The style token the cached `display` was rendered in — part of the change key, so a rack
     /// restyle while the loupe is open rebuilds the render (blur set alone no longer suffices).
     @State private var displayStyleToken: String = ""
+    /// The DoF state the current `display` was rendered under — the third display-cache key
+    /// (alongside `displayBlurKey` + `displayStyleToken`), so the pill's DoF toggle re-renders
+    /// the open loupe instead of leaving a stale non-DoF (or stale DoF) preview.
+    @State private var displayDoFKey = false
     @State private var selectedFaceId: UUID?
     /// AH25 — true ONLY when the decrypt genuinely THREW (view-only). The selected manual mask's action-button
     /// row (move/resize/delete) gates on this, NOT on `editable` (`original != nil`). On AUTO-open the loupe seeds
@@ -1969,17 +1973,22 @@ struct LightTableInspectEditor: View {
         guard let original else { return }
         let rects = blurRects
         let styleToken = session.effectiveStyle(for: frame.id).token
-        guard rects != displayBlurKey || styleToken != displayStyleToken || display == nil else { return }
+        let dof = session.isDepthOfField(frame.id)
+        guard rects != displayBlurKey || styleToken != displayStyleToken
+                || dof != displayDoFKey || display == nil else { return }
         #if DEBUG
         // LANE A rig hook (issue #153 item 14): count the REAL heavy renders — past the change-key guard, so a
         // no-op skip does not tick. The rig asserts this rises by exactly one across a continuous handle drag.
         ObscureInvocationCounter.record()
         #endif
-        if let out = obscurer.obscure(original, blurring: rects,
-                                      style: session.effectiveStyle(for: frame.id), quality: .develop) {
+        // Route through the session's ONE render router (Obscure Styles spec section 4.1): a DoF
+        // photo re-renders WITH the lens look; a plain photo takes the plain obscurer path.
+        if let out = session.rerender(original: original, faces: editFaces,
+                                      style: session.effectiveStyle(for: frame.id), for: frame.id) {
             display = out
             displayBlurKey = rects
             displayStyleToken = styleToken
+            displayDoFKey = dof
         } else {
             print("[LightTable] inspect: re-obscure failed for \(frame.id) — keeping the previous render.")
         }
@@ -2003,9 +2012,9 @@ struct LightTableInspectEditor: View {
     private func persistIfChanged(for target: LightTableFrame) {
         guard let original else { return }   // view-only: nothing was editable, nothing to persist
         guard editFaces.map(FaceFingerprint.init) != seedFingerprint else { return }
-        guard let finalRender = obscurer.obscure(original, blurring: blurRects,
+        guard let finalRender = session.rerender(original: original, faces: editFaces,
                                                  style: session.effectiveStyle(for: target.id),
-                                                 quality: .develop) else {
+                                                 for: target.id) else {
             print("[LightTable] inspect: final re-obscure failed for \(target.id) — face-fix NOT persisted.")
             return
         }

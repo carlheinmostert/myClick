@@ -61,9 +61,15 @@ final class DestinationLensEngine: ObservableObject {
         /// The reviewed source image's identity. `LightTableFrame.displayRender` is a stored render or the
         /// stored thumbnail — a hydration swap mints a new `CGImage`, so the lens re-renders at full res.
         let sourceFingerprint: ObjectIdentifier
+        /// Whether the reviewed source carries the depth-of-field option. The reviewed image's
+        /// object identity (`sourceFingerprint`) already changes on every DoF re-render, but the
+        /// key's covenant is to fingerprint EVERY input the pixels depend on EXPLICITLY — a
+        /// pre-DoF cached render must be structurally unaddressable for a DoF selection.
+        let dofApplied: Bool
 
         init(photoID: UUID, destinationID: UUID, style: ObscureStyle,
-             faces: [FaceRecord], distribute: [PersonID: Bool], reviewed: CGImage) {
+             faces: [FaceRecord], distribute: [PersonID: Bool], reviewed: CGImage,
+             dofApplied: Bool = false) {
             self.photoID = photoID
             self.destinationID = destinationID
             self.styleToken = style.token
@@ -79,6 +85,7 @@ final class DestinationLensEngine: ObservableObject {
             d.combine(distribute)
             self.distributeFingerprint = d.finalize()
             self.sourceFingerprint = ObjectIdentifier(reviewed)
+            self.dofApplied = dofApplied
         }
     }
 

@@ -2436,6 +2436,18 @@ struct LightTableView: View {
                 PillTool.toggle(spec: .styles,
                                 isOn: { stylesRackOpen },
                                 activate: { stylesRackOpen.toggle() }),
+                // DEPTH-OF-FIELD (Obscure Styles spec section 4.1) — a per-photo OPTION, never a
+                // default, never cascaded: recognised people tack sharp, the rest melts to bokeh,
+                // stranger heads keep the anonymity floor (PROTOCOL.md section 7.10). Acts on the
+                // CURRENT photo (the same target the style rack edits); blue while that photo's
+                // option is ON. A photo the segmenter cannot resolve REFUSES the toggle — the
+                // session surfaces the honest banner and nothing changes (fail-closed).
+                PillTool.toggle(spec: .depthOfField,
+                                isOn: { styleTargetFrameID.map { session.isDepthOfField($0) } ?? false },
+                                activate: {
+                                    guard let id = styleTargetFrameID else { return }
+                                    _ = session.setDepthOfField(!session.isDepthOfField(id), for: id)
+                                }),
                 // KEEP ALL + DEVELOP were REMOVED (#20). There is intentionally NO bulk-publish successor: the
                 // per-photo downward FLICK is the deliberate review gate — each print is developed one at a time,
                 // by hand, so crossing the leak boundary is always a single, considered act. (Develop-to-Photos
@@ -3762,7 +3774,8 @@ private struct LensedCentrePicture: View {
         return DestinationLensEngine.Key(photoID: frame.id, destinationID: destination,
                                          style: effectiveStyle, faces: frame.faces,
                                          distribute: model.distributeCache[destination] ?? [:],
-                                         reviewed: frame.displayRender)
+                                         reviewed: frame.displayRender,
+                                         dofApplied: frame.dofApplied)
     }
 
     var body: some View {
