@@ -233,6 +233,10 @@ struct LightTableView: View {
     /// could not be confirmed — proximity guard, spec §14 — then it also stays blurred). Identical copy to the
     /// loupe's `correctionNote`, so the two surfaces read as one. nil when there is nothing to surface.
     @State private var stripCorrectionNote: (title: String, message: String)?
+    /// The rendered video the user is playing back in the minimal AVPlayer sheet (video/Live-Photo spine, Stage B).
+    /// Set when the play affordance on a centred video negative is tapped; keys the playback `.sheet(item:)`. nil
+    /// when nothing is playing. Full scrub / key-photo is a later slice (#669).
+    @State private var playingVideo: PlayableVideo?
     @State private var drag: CGSize = .zero
     /// The axis the current table drag is locked to. Once the dominant direction is clear (past a small
     /// threshold) the gesture commits to ONE straight axis for the rest of the drag — pure vertical
@@ -1210,6 +1214,33 @@ struct LightTableView: View {
                 case .files:  FilesImportPicker(onPicked: runImport)
                 }
             }
+            // VIDEO (video/Live-Photo spine, Stage B) — a "finishing video" placeholder affordance while one or
+            // more captured videos are still being obscured in the background. The `.rendering` items are NOT in
+            // the reviewable strip (they can't be kept/developed/published/played); they flip in as normal
+            // obscured negatives when the worker finishes. Non-interactive, auto-clears when rendering completes.
+            .overlay(alignment: .top) {
+                if session.hasRenderingVideos {
+                    renderingVideoBanner(count: session.renderingVideoFrames.count)
+                }
+            }
+            // VIDEO — minimal in-loupe/centred playback of the OBSCURED render movie so a human can confirm faces
+            // are obscured in motion (never the sealed original). Present the player over the decrypted temp file.
+            .sheet(item: $playingVideo) { video in
+                VideoPlaybackView(video: video)
+            }
+            // VIDEO — a play affordance over the CENTRED negative when it is a playable (rendered) video. Minimal
+            // by design (a play glyph, not a scrubber). Only shown while the room is lit and a frame is centred.
+            .overlay(alignment: .center) {
+                if roomLit, let videoFrame = centredPlayableVideoFrame {
+                    Button { playCentredVideo(videoFrame.id) } label: {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 54))
+                            .foregroundStyle(.white.opacity(0.9))
+                            .shadow(radius: 6)
+                    }
+                    .accessibilityIdentifier("lighttable.video.play")
+                }
+            }
             // MODE B — the gate's blocking reason (off-premises / no capture Click / signed out / table not ready),
             // shown plainly rather than importing an all-blurred batch or failing silently (no silent fallbacks).
             .alert("Can't import",
@@ -1870,6 +1901,45 @@ struct LightTableView: View {
     // MARK: the plate (static at rest; render hidden while its own strips shred)
 
     @ViewBuilder
+    // MARK: - Video (video/Live-Photo spine, Stage B)
+
+    /// The centred negative when it is a PLAYABLE video (a rendered video, not a `.rendering` placeholder). Drives
+    /// the centred play affordance. nil when the centred negative is a still or nothing is centred.
+    private var centredPlayableVideoFrame: LightTableFrame? {
+        let negs = session.negativeFrames
+        guard session.currentIndex >= 0, session.currentIndex < negs.count else { return nil }
+        let frame = negs[session.currentIndex]
+        return (frame.isVideo && !frame.isRendering) ? frame : nil
+    }
+
+    /// Decrypt the centred video's OBSCURED render movie to a temp file and present the minimal player. Fail-loud:
+    /// a decrypt failure surfaces the session's error banner rather than presenting an empty player.
+    private func playCentredVideo(_ id: UUID) {
+        do {
+            let url = try session.renderMovieTempFileURL(for: id)
+            playingVideo = PlayableVideo(id: id, url: url)
+        } catch {
+            session.lastError = "Couldn't open that video for playback."
+            print("[LightTable] video playback: could not decrypt render movie for \(id): \(error)")
+        }
+    }
+
+    /// The "finishing video" placeholder affordance shown while one or more captured videos are still being
+    /// obscured in the background (video/Live-Photo spine). Non-interactive; auto-clears when rendering completes.
+    private func renderingVideoBanner(count: Int) -> some View {
+        HStack(spacing: 8) {
+            ProgressView().tint(.white)
+            Text(count == 1 ? "Finishing 1 video…" : "Finishing \(count) videos…")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.white)
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: Capsule())
+        .padding(.top, 8)
+        .allowsHitTesting(false)
+        .accessibilityIdentifier("lighttable.video.rendering")
+    }
+
     private func plate(_ frame: LightTableFrame, at index: Int) -> some View {
         NegativeTrimFrame(frameNumber: positionTop(at: index),
                           positionLabel: positionBottom(at: index)) {
