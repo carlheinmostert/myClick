@@ -184,8 +184,19 @@ Interaction mechanic — **decided: two-zone toggle chips** (revised at the 2026
 - Each destination chip is a **split control** with two tap zones. A compact **"live" zone** at the chip's right end toggles the destination **armed** for publish. Tapping the **chip body** anywhere else toggles that Click as the **active view** — the table flips to that Click's exact outgoing render (its house style, its consent set).
 - **Radio behaviour:** at most one active view at a time. Activating another chip switches the view; tapping the active chip's body again returns the table to your copy.
 - **Viewing is independent of arming.** Peek at a destination without arming it; arm a destination without looking through it.
-- The active-view chip is **unmistakably marked**, and a table caption names the current view. The style picker (dropped from the Action Toolbar pill's Styles button, [§5](#5-the-style-picker-cascading-multi-level-select-toolbar)) edits whatever view is active — your copy's per-photo override when no lens is on, that destination's per-photo-per-Click tweak when its lens is.
+- The style picker (dropped from the Action Toolbar pill's Styles button, [§5](#5-the-style-picker-cascading-multi-level-select-toolbar)) edits whatever view is active — your copy's per-photo override when no lens is on, that destination's per-photo-per-Click tweak when its lens is.
 - **No hold or drag gestures anywhere in the lens mechanic.** There is no pin state and no "Viewing as — Done" ceremony; switching views is a plain tap, and returning to your copy is another.
+
+#### 7.2.1 Visual design — the two-section chip (chip-polish, founder-approved 2026-07-08)
+
+The split control's visual form (approved mockup: `chip-two-section-2`):
+
+- **One rounded rect per Click, split by a hairline** into two sections. The **lens section** (left, 2/3 of the chip) carries the Click name, the recognised-count, and a small **eye glyph** while this lens is active (the eye's space is always reserved, so activation never re-wraps the chip row). The **LIVE section** (right, 1/3, **full chip height** — not an inner pill) is the arm toggle.
+- **All state lives in the section backgrounds.** The chip perimeter is a static hairline that never changes with state — no rings, no borders-as-state. Armed LIVE = **red fill**; active lens = **liquid glass**; inert sections = neutral dark.
+- **Glass = lens.** The active lens section renders in **iOS 26 Liquid Glass** (`glassEffect`, `#available`-gated), refracting the photo behind the chip — the section literally becomes a lens. Below iOS 26 it falls back to a brightened translucent material (`.ultraThinMaterial`). Real refraction is device-only truth; the sim shows the fallback at best.
+- **Red = live** — a deliberate colour exception, standing alongside *blue = action* as the only sanctioned functional colours. **No blue anywhere on the chip.** The old green/red coverage-count colouring retires with the old chip; the count is neutral ink.
+- **Corner lens label on the photo** (bottom-right, white on a subtle scrim, always present while the publish surface is mounted): default **"Lens: As Taken"** with a subtle solid underline under "As Taken"; while a lens is active, **"Lens: \<Click name\>"** — plain, no underline. Tapping "As Taken" opens a small **anchored popover listing the photo's contributing Clicks** by name (the recognition context at capture — ADR-0014's provenance set; a Mode B photo lists its single import Click; a photo with no recorded context says so plainly: *"No Click context recorded for this photo."*). Tap-away dismisses; the active-lens label opens nothing. The old top **"Viewing …" caption in the Streams header is removed** — the corner label is the single naming surface.
+- **Haptic pairing:** arming (LIVE section) fires a firmer impact (`.medium`); a lens flip fires a lighter one (`.light`). Arming is a commitment, a lens is an inspection — the hand feels the difference.
 
 ### 7.3 Trust bonus
 
