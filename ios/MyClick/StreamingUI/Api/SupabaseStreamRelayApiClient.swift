@@ -299,7 +299,8 @@ final class SupabaseStreamRelayApiClient: StreamRelayApiClient {
             // 2. The per-Click shared copy: blur any sharing-off / unknown subject (fail-closed), in the
             //    copy's STYLE (spec section 7.3 corollary — texture matches the rest of the copy).
             let shared = try StreamSharedCopy().build(reviewedJPEG: reviewed.jpeg, faces: reviewed.faces,
-                                                      distributeByPerson: distribute, style: style)
+                                                      distributeByPerson: distribute, style: style,
+                                                      dofApplied: reviewed.dof)
             // 3. The face-region sidecar: the COMPLETE subject set with blurred flags matching the pixels.
             let sidecar = FaceRegionSidecar.from(faces: reviewed.faces, blurredPersonIDs: shared.blurredPersonIDs)
             let faceRegions = try sidecar.encoded()

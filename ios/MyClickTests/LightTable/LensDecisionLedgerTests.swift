@@ -102,7 +102,7 @@ final class LensDecisionLedgerTests: XCTestCase {
     private final class Gate {
         var completions: [CheckedContinuation<CGImage?, Never>] = []
         var resolver: DestinationLensEngine.Resolver {
-            { [weak self] _, _, _, _ in
+            { [weak self] _, _, _, _, _ in
                 await withCheckedContinuation { continuation in
                     guard let self else { continuation.resume(returning: nil); return }
                     self.completions.append(continuation)
@@ -154,7 +154,7 @@ final class LensDecisionLedgerTests: XCTestCase {
     func test_engineHooks_cacheHit_isLogged() async {
         let ledger = tempLedger()
         let render = image()
-        let engine = DestinationLensEngine(resolver: { _, _, _, _ in render })
+        let engine = DestinationLensEngine(resolver: { _, _, _, _, _ in render })
         engine.ledger = ledger
         let source = image()
         let key = DestinationLensEngine.Key(photoID: UUID(), destinationID: UUID(), style: .mosaic(.square),

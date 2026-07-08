@@ -1,9 +1,16 @@
 import XCTest
 import CoreGraphics
+import CoreImage
 @testable import MyClick
 
 @MainActor
 final class DestinationRenderTests: XCTestCase {
+
+    /// A person-instance masker double that always fails to trace a body — so the whole-person path relies on
+    /// its fail-closed expanded-region coverage (never less than the face obscure).
+    private final class NilMasker: PersonInstanceMasking {
+        func keptUnionMask(in image: CGImage, keptFaceRects: [CGRect]) -> CIImage? { nil }
+    }
 
     /// Records the (boxes, style, quality) it was asked to obscure with, and returns the input
     /// unchanged — so tests assert on WHAT was requested without depending on CoreImage output.
@@ -125,5 +132,40 @@ final class DestinationRenderTests: XCTestCase {
         let render = DestinationRender(obscurer: obscurer)
         XCTAssertNil(render.resolve(reviewed: blank(64), faces: [face(off)],
                                     distributeByPerson: [:], style: .mosaic(.square), quality: .develop))
+    }
+
+    // MARK: context-aware region policy (CLAUDE.md "obscuring is context-aware")
+
+    /// GAP #1 — a consent-excluded subject under a SOFTENED (DoF) render is routed to the WHOLE-PERSON melt,
+    /// NOT the face-focused obscurer: the face-only obscurer is never touched, and the whole-person path's own
+    /// face obscure runs (proving the person is melted whole-body, not face-blurred-with-visible-body).
+    func test_resolve_underDoF_routesToWholePersonMelt_notFaceFocused() throws {
+        let off = UUID()
+        let faceFocused = RecordingObscurer()               // the NON-DoF path — must stay untouched
+        let wholePersonFace = RecordingObscurer()           // the whole-person path's internal face obscure
+        let wholePerson = WholePersonObscurer(masker: NilMasker(), faceObscurer: wholePersonFace)
+        let render = DestinationRender(obscurer: faceFocused, wholePerson: wholePerson)
+        let result = try XCTUnwrap(render.resolve(
+            reviewed: blank(128), faces: [face(off, x: 20)], distributeByPerson: [:],
+            style: .painterly(.watercolor), quality: .develop, dofApplied: true))
+        XCTAssertEqual(result.reblurredPersonIDs, [off])
+        XCTAssertTrue(faceFocused.seenBoxes.isEmpty, "under DoF the face-focused obscurer must NOT be used")
+        XCTAssertEqual(wholePersonFace.seenBoxes.first?.map(\.origin.x), [20],
+                       "the whole-person melt (not a bare face blur) handled the consent-excluded subject")
+    }
+
+    /// A NORMAL sharp render (no DoF) stays FACE_FOCUSED — the whole-person melt is never engaged, so an
+    /// ordinary photo never gains the aggressive whole-body look.
+    func test_resolve_normalPhoto_staysFaceFocused_noWholePerson() throws {
+        let off = UUID()
+        let faceFocused = RecordingObscurer()
+        let wholePersonFace = RecordingObscurer()
+        let wholePerson = WholePersonObscurer(masker: NilMasker(), faceObscurer: wholePersonFace)
+        let render = DestinationRender(obscurer: faceFocused, wholePerson: wholePerson)
+        _ = try XCTUnwrap(render.resolve(
+            reviewed: blank(128), faces: [face(off, x: 20)], distributeByPerson: [:],
+            style: .mosaic(.square), quality: .develop, dofApplied: false))
+        XCTAssertEqual(faceFocused.seenBoxes.first?.map(\.origin.x), [20], "normal photo uses the face obscurer")
+        XCTAssertTrue(wholePersonFace.seenBoxes.isEmpty, "the whole-person melt must not run for a sharp photo")
     }
 }
