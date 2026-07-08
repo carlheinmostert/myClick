@@ -226,6 +226,20 @@ struct LightTableInspectEditor: View {
     /// the window is consumed or a fresh removal replaces it.
     @State private var removalUndoSnapshot: RemovalUndoSnapshot?
 
+    /// v2 (change g) — the WHOLE-BODY silhouette of every removable stranger, keyed by face id. Computed once
+    /// per frame while the removal tool is on (from the decrypted original, via `RemovableBodySilhouetter`), it
+    /// drives BOTH the removable-stranger OUTLINE (traced over the body, not a face circle) AND the point-in-mask
+    /// hit-test (tap anywhere on the body selects that person, at any zoom). A face absent here (no instance
+    /// resolved) falls back to its face box as the target — still tappable, still removable. Cleared when the
+    /// tool switches off or the frame changes.
+    @State private var bodySilhouettes: [UUID: BodySilhouette] = [:]
+    /// The frame id the current `bodySilhouettes` were computed for, so a stale set from a previous photo is
+    /// never drawn or hit-tested against the frame now shown.
+    @State private var silhouettesFrameID: UUID?
+    /// Traces removable strangers' bodies (change g). Device-truth segmentation; the geometry it feeds
+    /// (outline + hit-test) is unit-checked.
+    private let bodySilhouetter: RemovableBodySilhouetting = RemovableBodySilhouetter()
+
     /// A snapshot of the loupe's working state immediately before an erase, so the quick-undo restores exactly
     /// what was shown (spec d/e). Holds the pre-removal face set + the display render + its cache keys.
     private struct RemovalUndoSnapshot {
@@ -483,7 +497,9 @@ struct LightTableInspectEditor: View {
             session.removalFlow.reset()
             removalUndoSnapshot = nil
             removalHintDismissed = false
-            _ = on
+            // v2 (change g): trace the removable strangers' whole bodies when the tool turns ON; drop the outlines
+            // when it turns OFF so nothing stale draws over the plain loupe.
+            if on { refreshBodySilhouettes() } else { bodySilhouettes = [:]; silhouettesFrameID = nil }
         }
         // A style-rack restyle while the loupe is open must rebuild the cached render — the style token
         // is part of the display change key (blur set alone no longer suffices, Obscure Styles v2).
@@ -889,18 +905,34 @@ struct LightTableInspectEditor: View {
                         // selected face's `MarkerHandles` (below) stay interactive for move/resize/delete.
                         .allowsHitTesting(false)
                 }
-                // REMOVE TOOL HIGHLIGHT (Obscure Styles spec section 4.2). While the removal tool mode is on, every
-                // removable stranger (hidden + not-yet-erased) gets a bright outline so the user can see who is
-                // tappable — NOT a reveal (it draws OVER the already-obscured render; a face's `isHidden` is
-                // untouched, so it can never un-blur anyone). The tap is hit-tested in `handlePhotoTap`.
+                // REMOVE TOOL HIGHLIGHT (Obscure Styles spec section 4.2, v2 change g). While the removal tool is
+                // on, every removable stranger (hidden + not-yet-erased) gets a WHOLE-BODY OUTLINE traced from
+                // their person-instance silhouette — the ENTIRE body is the tappable target, not a face circle.
+                // It draws OVER the already-obscured render (a face's `isHidden` is untouched, so it can never
+                // un-blur anyone); the tap is hit-tested against the same silhouette in `handleRemovalTap`. When
+                // the silhouette has not resolved yet (segmentation pending, or no instance matched) we fall back
+                // to a rounded box on the FACE region so there is always a visible, tappable target.
                 if session.removeMode && face.isHidden && !face.isRemoved {
-                    RoundedRectangle(cornerRadius: 8, style: .continuous)
-                        .strokeBorder(Color.accentColor, lineWidth: max(2, 3 / max(zoom, 0.5)))
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.accentColor.opacity(0.14)))
-                        .frame(width: r.width, height: r.height)
-                        .position(x: r.midX, y: r.midY)
+                    let lineW = max(2, 3 / max(zoom, 0.5))
+                    if let silhouette = bodySilhouettes[face.id], silhouettesFrameID == frame.id {
+                        ZStack {
+                            BodySilhouetteFill(silhouette: silhouette, imageSize: imageSize, fit: fit)
+                                .fill(Color.accentColor.opacity(0.16))
+                            BodySilhouetteOutline(silhouette: silhouette, imageSize: imageSize, fit: fit)
+                                .stroke(Color.accentColor,
+                                        style: StrokeStyle(lineWidth: lineW, lineCap: .round, lineJoin: .round))
+                        }
+                        .frame(width: fit.width, height: fit.height, alignment: .topLeading)
                         .allowsHitTesting(false)
+                    } else {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(Color.accentColor, lineWidth: lineW)
+                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                .fill(Color.accentColor.opacity(0.14)))
+                            .frame(width: r.width, height: r.height)
+                            .position(x: r.midX, y: r.midY)
+                            .allowsHitTesting(false)
+                    }
                 }
             }
             // AH25 — the SELECTED manual mask's action-button row (move / resize / delete). It draws for ANY
@@ -960,33 +992,50 @@ struct LightTableInspectEditor: View {
                     .accessibilityIdentifier("remove.hint")
             }
 
-            // (c) CONFIRM AFFORDANCE — a compact bar with Remove (blue action) + Cancel while a stranger is
-            // marked. NOT a heavy modal: the erase runs only on Remove; Cancel (or a tap on clear picture)
+            // (c) CONFIRM AFFORDANCE (v2 change i) — a CENTRE-SCREEN, modal-weight card with Remove (blue action)
+            // + Cancel while a stranger is marked. Centred so it reads as a deliberate decision the user responds
+            // to (the previous bottom-anchored bar rendered off the bottom-left corner on device). Still
+            // lightweight — NOT a system alert: the erase runs only on Remove; Cancel (or a tap on clear picture)
             // deselects. The entangled-refusal still applies at confirm time (inside `confirmRemoval`).
             if session.removeMode && flow.isSelecting {
-                HStack(spacing: 10) {
-                    Button { session.removalFlow.cancelSelection() } label: {
-                        Text("Cancel")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16).padding(.vertical, 10)
-                            .background(.white.opacity(0.14), in: Capsule())
-                            .overlay(Capsule().stroke(.white.opacity(0.24), lineWidth: 1))
+                let centre = RemovalFlowController.confirmBarCenter(in: region)
+                VStack(spacing: 14) {
+                    Text("Remove this person?")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                    HStack(spacing: 10) {
+                        Button { session.removalFlow.cancelSelection() } label: {
+                            Text("Cancel")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(.white.opacity(0.14), in: Capsule())
+                                .overlay(Capsule().stroke(.white.opacity(0.24), lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("remove.cancel")
+                        Button { confirmRemoval() } label: {
+                            Label("Remove", systemImage: "person.slash.fill")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(Color.accentColor, in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("remove.confirm")
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("remove.cancel")
-                    Button { confirmRemoval() } label: {
-                        Label("Remove", systemImage: "person.slash.fill")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 18).padding(.vertical, 10)
-                            .background(Color.accentColor, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("remove.confirm")
                 }
-                .position(x: region.midX, y: bottomY)
-                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                .padding(.horizontal, 20).padding(.vertical, 18)
+                .frame(width: min(320, region.width - 48))
+                .background(.black.opacity(0.82), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .stroke(.white.opacity(0.16), lineWidth: 1))
+                .shadow(color: .black.opacity(0.4), radius: 24, y: 8)
+                .position(x: centre.x, y: centre.y)
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
                 .accessibilityIdentifier("remove.confirmBar")
             }
 
@@ -1931,54 +1980,46 @@ struct LightTableInspectEditor: View {
         applyTapAction(action, imgPt: imgPt, imageSize: imageSize, aperture: aperture)
     }
 
-    /// REMOVE TOOL tap (design spec section 4.2) — the TWO-STAGE zoom-gated select flow, NOT an instant erase:
-    ///   b) ZOOMED OUT: a tap does not remove — it AUTO-ZOOMS IN toward the tapped region so strangers are big
-    ///      enough to tap precisely. Only once zoomed in do taps select.
-    ///   c) ZOOMED IN: a tap on a highlighted removable stranger SELECTS them (a confirm affordance appears); a
-    ///      tap on clear picture / a kept subject DESELECTS. The erase runs only on an explicit Confirm.
-    /// The pure decision is `RemovalFlowController.tapOutcome`; this maps the outcome onto the loupe's zoom + the
-    /// shared flow state.
+    /// REMOVE TOOL tap (design spec section 4.2, v2 change g + h) — a DIRECT select, no zoom step:
+    ///   c) A tap anywhere on a removable stranger's WHOLE-BODY silhouette SELECTS them (a confirm affordance
+    ///      appears); a tap on clear picture / a kept subject DESELECTS. The erase runs only on an explicit
+    ///      Confirm. There is NO auto-zoom (v2 change h): a whole body is a big target, tappable at any zoom.
+    /// The pure decision is `RemovalFlowController.tapOutcome`; this maps the outcome onto the shared flow state.
     private func handleRemovalTap(_ location: CGPoint, fit: CGRect, aperture: CGSize) {
-        let zoomedIn = zoom > fitZoom + 0.001
         let strangerID = removableStrangerID(at: location, fit: fit, aperture: aperture)
-        switch RemovalFlowController.tapOutcome(zoomedIn: zoomedIn, strangerUnderTap: strangerID) {
-        case .zoomIn:
-            removalHintDismissed = true                 // the user acted — fade the activation hint (spec a)
-            autoZoomForRemoval(toward: location, aperture: aperture)
+        switch RemovalFlowController.tapOutcome(strangerUnderTap: strangerID) {
         case .select(let id):
-            removalHintDismissed = true
+            removalHintDismissed = true                 // the user acted — fade the activation hint (spec a)
             session.removalFlow.select(id)              // mark for confirm (spec c) — the erase waits
         case .ignore:
             session.removalFlow.cancelSelection()       // tapped clear picture / a kept subject — deselect
         }
     }
 
-    /// The removable stranger under a loupe-space tap, or nil — the SAME forward-projection on-screen hit-test the
-    /// select router uses, filtered to hidden + not-yet-erased faces (a recognised subject is never removable).
+    /// The removable stranger under a loupe-space tap, or nil (v2 change g) — WHOLE-BODY POINT-IN-MASK. The tap
+    /// is un-projected through the live zoom/pan into image pixels ONCE (`LoupeProjection`), then tested against
+    /// each removable stranger's silhouette (`BodySilhouette.contains`) — so a tap ANYWHERE on the body selects
+    /// that person, at ANY zoom (the test lives in image space, so it is zoom-invariant). A stranger whose
+    /// silhouette has not resolved falls back to its face box grown by the hit tolerance, so it is still tappable.
+    /// Topmost (last-added) first, restricted to hidden + not-yet-erased faces (a recognised subject is never
+    /// removable). The decision is the pure `RemovableBodyHitTest.firstHit`.
     private func removableStrangerID(at location: CGPoint, fit: CGRect, aperture: CGSize) -> UUID? {
         let imageSize = displayedImageSize
         let anchorPt = CGPoint(x: pinchAnchor.x * aperture.width, y: pinchAnchor.y * aperture.height)
-        return editFaces.reversed().first { face in
-            guard face.isHidden, !face.isRemoved else { return false }
-            let r = displayRect(face.rect, imageSize: imageSize, fit: fit)
-            let centre = LoupeProjection.displayPoint(
-                fromImage: CGPoint(x: face.rect.midX, y: face.rect.midY),
-                imageSize: imageSize, fit: fit, zoom: zoom, pan: pan, anchorPt: anchorPt)
-            let halfW = r.width / 2 * zoom + tapHitTolerance
-            let halfH = r.height / 2 * zoom + tapHitTolerance
-            return abs(location.x - centre.x) <= halfW && abs(location.y - centre.y) <= halfH
-        }?.id
-    }
-
-    /// AUTO-ZOOM for the removal gate (spec b): magnify to the loupe's medium rung anchored on the tapped point,
-    /// so a stranger that was too small to tap at fit becomes a comfortable target. Reuses the loupe's own
-    /// `snapToLevel` (the same path a double-tap zoom uses), so the feel matches and Reduce Motion is honoured.
-    private func autoZoomForRemoval(toward location: CGPoint, aperture: CGSize) {
-        let anchor = UnitPoint(
-            x: min(max(location.x / max(aperture.width, 1), 0), 1),
-            y: min(max(location.y / max(aperture.height, 1), 0), 1))
-        Haptics.tap()
-        snapToLevel(.medium, anchor: anchor, aperture: aperture)
+        let imgPt = LoupeProjection.imagePoint(fromDisplay: location, fit: fit, imageSize: imageSize,
+                                               zoom: zoom, pan: pan, anchorPt: anchorPt)
+        // Map the fixed on-screen tap tolerance into image pixels for the face-box fallback (points per image
+        // pixel = fit-scale x zoom), so a small unresolved target stays forgiving.
+        let ptsPerImagePixel = imageSize.width > 0 ? (fit.width / imageSize.width) * zoom : 1
+        let slop = ptsPerImagePixel > 0 ? tapHitTolerance / ptsPerImagePixel : 0
+        let usable = silhouettesFrameID == frame.id
+        let candidates: [RemovableBodyHitTest.Candidate] = editFaces.reversed().compactMap { face in
+            guard face.isHidden, !face.isRemoved else { return nil }
+            return RemovableBodyHitTest.Candidate(id: face.id,
+                                                  silhouette: usable ? bodySilhouettes[face.id] : nil,
+                                                  faceRect: face.rect)
+        }
+        return RemovableBodyHitTest.firstHit(imagePoint: imgPt, candidates: candidates, slop: slop)
     }
 
     /// CONFIRM the pending removal (spec c) — the Remove button on the confirm affordance calls this. Erases the
@@ -2022,6 +2063,9 @@ struct LightTableInspectEditor: View {
             // A second removal re-arms it (the controller cancels the prior countdown).
             removalUndoSnapshot = snapshot
             session.removalFlow.armUndo(for: face.id)
+            // v2 (change g): the erased stranger is gone — retrace so its whole-body outline drops (and the
+            // remaining strangers stay outlined for a next removal).
+            refreshBodySilhouettes()
         } catch {
             print("[LightTable] inspect: removal persist failed for \(frame.id): \(error). Kept in-memory only.")
         }
@@ -2065,6 +2109,8 @@ struct LightTableInspectEditor: View {
             }
         }
         removalUndoSnapshot = nil
+        // v2 (change g): the restored stranger is removable again — retrace so its whole-body outline returns.
+        refreshBodySilhouettes()
     }
 
     /// Apply the resolved tap action — shared by the ON-SCREEN hit-test path (select/toggle) and the
@@ -2248,14 +2294,35 @@ struct LightTableInspectEditor: View {
         // so its dashed outline + handles show on open. A plain double-tap open has `initialSelection == nil`.
         selectedFaceId = editFaces.first(where: { $0.id == initialSelection })?.id
         seedFingerprint = editFaces.map(FaceFingerprint.init)
+        // v2 (change g): drop any silhouettes traced for a previous frame; recomputed below once the original is
+        // in hand (and only while the removal tool is on).
+        bodySilhouettes = [:]
+        silhouettesFrameID = nil
         do {
             original = try session.original(of: frame.id)
             refreshDisplay()
+            if session.removeMode { refreshBodySilhouettes() }
         } catch {
             original = nil
             decryptFailed = true   // AH25 — the genuine view-only path: hide the (non-functional) action buttons
             print("[LightTable] inspect: could not decrypt original for \(frame.id): \(error). Inspect is view-only.")
         }
+    }
+
+    /// v2 (change g) — trace the whole body of every removable stranger in the current frame, so the loupe can
+    /// OUTLINE each one and hit-test the whole silhouette. Runs the still-only person-instance segmentation
+    /// synchronously (one-shot Vision pass on the decrypted original, the SAME synchronous still model the DoF
+    /// option + the erase itself already use — never per live frame). Removable = a HIDDEN face not yet erased;
+    /// a recognised subject is never a target. No original (view-only) -> nothing to trace.
+    private func refreshBodySilhouettes() {
+        guard session.removeMode, let original else { bodySilhouettes = [:]; silhouettesFrameID = nil; return }
+        let faces: [(id: UUID, rect: CGRect)] = editFaces
+            .filter { $0.isHidden && !$0.isRemoved }
+            .map { (id: $0.id, rect: $0.rect) }
+        let frameID = frame.id
+        guard !faces.isEmpty else { bodySilhouettes = [:]; silhouettesFrameID = frameID; return }
+        bodySilhouettes = bodySilhouetter.silhouettes(in: original, faces: faces)
+        silhouettesFrameID = frameID
     }
 
     /// Rebuild the cached re-obscured render from the original + the current hidden-face rects, but only
@@ -2586,4 +2653,47 @@ private struct FaceFingerprint: Equatable {
     let rect: CGRect
     let isHidden: Bool
     init(_ f: ReviewFace) { rect = f.rect; isHidden = f.isHidden }
+}
+
+/// Maps a `BodySilhouette`'s image-pixel geometry into the loupe's fit-LOCAL photo space (v2 change g). The
+/// silhouette lives in full-res image pixels; the marker layer draws in fit-local coordinates (offset to the
+/// aspect-fit rect's origin, `displayRect`), so both shapes scale each point by `fit.size / imageSize` — the
+/// SAME transform `displayRect` applies — and the surrounding ZStack's `.scaleEffect(zoom)/.offset(pan)` then
+/// carries the outline through the live zoom/pan for free.
+private func silhouettePoint(_ p: CGPoint, imageSize: CGSize, fit: CGRect) -> CGPoint {
+    guard imageSize.width > 0, imageSize.height > 0 else { return .zero }
+    return CGPoint(x: p.x / imageSize.width * fit.width, y: p.y / imageSize.height * fit.height)
+}
+
+/// The removable stranger's WHOLE-BODY OUTLINE — the silhouette boundary traced as fit-local line segments and
+/// stroked in the accent colour (v2 change g: replaces the face circle).
+private struct BodySilhouetteOutline: Shape {
+    let silhouette: BodySilhouette
+    let imageSize: CGSize
+    let fit: CGRect
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        for seg in silhouette.boundarySegments() {
+            path.move(to: silhouettePoint(seg.a, imageSize: imageSize, fit: fit))
+            path.addLine(to: silhouettePoint(seg.b, imageSize: imageSize, fit: fit))
+        }
+        return path
+    }
+}
+
+/// The removable stranger's body FILL — the silhouette interior as fit-local run rectangles, filled at low
+/// opacity behind the outline so the whole body reads as one large tappable target (v2 change g).
+private struct BodySilhouetteFill: Shape {
+    let silhouette: BodySilhouette
+    let imageSize: CGSize
+    let fit: CGRect
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        for run in silhouette.fillRuns() {
+            let origin = silhouettePoint(CGPoint(x: run.minX, y: run.minY), imageSize: imageSize, fit: fit)
+            let far = silhouettePoint(CGPoint(x: run.maxX, y: run.maxY), imageSize: imageSize, fit: fit)
+            path.addRect(CGRect(x: origin.x, y: origin.y, width: far.x - origin.x, height: far.y - origin.y))
+        }
+        return path
+    }
 }

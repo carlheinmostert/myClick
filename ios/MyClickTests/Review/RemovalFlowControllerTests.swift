@@ -4,21 +4,31 @@ import XCTest
 @MainActor
 final class RemovalFlowControllerTests: XCTestCase {
 
-    // MARK: - the zoom-gate (spec b + c)
+    // MARK: - the select decision (spec c) — v2: NO zoom gate (change h)
 
-    func testZoomedOutTapAlwaysZooms() {
-        // Zoomed OUT: any tap magnifies, even one that lands on a stranger — no removal from fit.
-        XCTAssertEqual(RemovalFlowController.tapOutcome(zoomedIn: false, strangerUnderTap: nil), .zoomIn)
-        XCTAssertEqual(RemovalFlowController.tapOutcome(zoomedIn: false, strangerUnderTap: UUID()), .zoomIn)
-    }
-
-    func testZoomedInTapOnStrangerSelects() {
+    func testTapOnStrangerSelectsAtAnyZoom() {
+        // v2 change h: a whole-body target is tappable at any zoom, so a tap on a stranger selects DIRECTLY —
+        // there is no zoom step and no `.zoomIn` outcome anymore.
         let id = UUID()
-        XCTAssertEqual(RemovalFlowController.tapOutcome(zoomedIn: true, strangerUnderTap: id), .select(id))
+        XCTAssertEqual(RemovalFlowController.tapOutcome(strangerUnderTap: id), .select(id))
     }
 
-    func testZoomedInTapOnClearPictureIgnores() {
-        XCTAssertEqual(RemovalFlowController.tapOutcome(zoomedIn: true, strangerUnderTap: nil), .ignore)
+    func testTapOnClearPictureIgnores() {
+        XCTAssertEqual(RemovalFlowController.tapOutcome(strangerUnderTap: nil), .ignore)
+    }
+
+    // MARK: - confirm bar centring (spec i) — the centred, modal-weight card
+
+    func testConfirmBarIsCentredInRegion() {
+        // v2 change i: the confirm affordance is anchored at the CENTRE of the frame region (not the bottom
+        // corner), so it reads as a deliberate modal decision.
+        let region = CGRect(x: 20, y: 100, width: 360, height: 720)
+        let centre = RemovalFlowController.confirmBarCenter(in: region)
+        XCTAssertEqual(centre.x, region.midX, accuracy: 0.0001)
+        XCTAssertEqual(centre.y, region.midY, accuracy: 0.0001)
+        // Explicitly NOT bottom-anchored (the old off-screen-bottom bug): the centre sits well above the region's
+        // bottom edge.
+        XCTAssertLessThan(centre.y, region.maxY - 100)
     }
 
     // MARK: - countdown maths (spec e)

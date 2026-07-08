@@ -5,10 +5,9 @@
 // The removal TOOL itself (PersonRemover / the session's rerender inpaint) is unchanged; this owns the small,
 // deliberate CHOREOGRAPHY around it so a stranger is never erased by a stray tap:
 //
-//   b) ZOOM-GATE. While the inspected photo is zoomed OUT, a tap does NOT remove — it magnifies first, so the
-//      strangers are large enough to tap precisely. Only once zoomed in does a tap SELECT a stranger.
-//   c) SELECT -> CONFIRM. A tap on a highlighted stranger (zoomed in) marks them; the erase runs only on an
-//      explicit Confirm. Tapping clear picture / Cancel deselects.
+//   c) SELECT -> CONFIRM. A tap on a removable stranger marks them; the erase runs only on an explicit Confirm.
+//      Tapping clear picture / Cancel deselects. (v2: the old zoom-gate is GONE — a whole-body outline is a big
+//      target, so a tap SELECTS directly at ANY zoom, no magnify step.)
 //   d/e) UNDO WINDOW. A successful erase arms a ~10s quick-undo window with a depleting countdown; when it
 //      elapses the fast affordance fades (the removal stays reversible by re-running the tool). A second erase
 //      re-arms the window.
@@ -25,12 +24,11 @@ final class RemovalFlowController: ObservableObject {
     /// The quick-undo window length (spec item e) — the span over which the fast Undo affordance depletes.
     static let undoWindowSeconds: Double = 10
 
-    /// What a tap should do in removal mode, given whether the photo is zoomed in and whether a removable
-    /// stranger sits under the finger. The PURE zoom-gate the editor drives (spec items b + c).
+    /// What a tap should do in removal mode, given whether a removable stranger sits under the finger. The PURE
+    /// decision the editor drives (spec item c). v2: NO zoom step — a whole-body target is tappable at any zoom.
     enum TapOutcome: Equatable {
-        case zoomIn            // zoomed out: the tap magnifies instead of removing (spec b)
-        case select(UUID)      // zoomed in + a stranger under the tap: mark them for confirm (spec c)
-        case ignore            // zoomed in + clear picture / a kept subject: deselect / no-op
+        case select(UUID)      // a stranger's body under the tap: mark them for confirm (spec c)
+        case ignore            // clear picture / a kept subject: deselect / no-op
     }
 
     /// The stranger currently MARKED for removal (spec c) — a lightweight confirm affordance shows while non-nil.
@@ -57,12 +55,19 @@ final class RemovalFlowController: ObservableObject {
 
     // MARK: - pure decisions (unit-tested with no SwiftUI / no clock)
 
-    /// The zoom-gate (spec b + c): zoomed OUT -> magnify; zoomed IN + a stranger under the tap -> select them;
-    /// zoomed IN + clear picture -> ignore (the caller deselects).
-    static func tapOutcome(zoomedIn: Bool, strangerUnderTap: UUID?) -> TapOutcome {
-        guard zoomedIn else { return .zoomIn }
+    /// The select decision (spec c): a stranger's body under the tap -> select them for confirm; clear picture ->
+    /// ignore (the caller deselects). v2: no zoom gate — a whole-body outline is a large target tappable at any
+    /// zoom, so a tap acts directly with no magnify step.
+    static func tapOutcome(strangerUnderTap: UUID?) -> TapOutcome {
         if let id = strangerUnderTap { return .select(id) }
         return .ignore
+    }
+
+    /// The CENTRE of the frame region — where the select -> confirm affordance is anchored (v2 change i: the
+    /// confirm bar is a centred, modal-weight card, not a bottom-corner bar). Pure so the centred layout is
+    /// unit-checked (the previous bottom-anchored constant put it off the bottom-left on device).
+    static func confirmBarCenter(in region: CGRect) -> CGPoint {
+        CGPoint(x: region.midX, y: region.midY)
     }
 
     /// The countdown fraction remaining (1 -> 0) after `elapsed` seconds of a `total`-second window. Clamped.
