@@ -32,6 +32,16 @@ struct LightTableReproHarness: View {
     static var publishReproActive: Bool {
         ProcessInfo.processInfo.arguments.contains("-LightTablePublishRepro")
             || stallDelivery
+            || quietPublishRepro
+    }
+
+    /// Chip-polish rig (2026-07-08): same seeded frames + publish context as `-LightTablePublishRepro`,
+    /// but WITHOUT the auto-fired flick — the table just sits there with the destination chips + corner
+    /// lens label mounted, so the two-section chips (neutral / armed-red / glass-lens), the "Lens: As
+    /// Taken" label, and the contributing-Clicks popover can be screenshotted + real-tapped on the sim.
+    /// (Suffix must stay "…Repro" — `MyClickApp.debugRigActive` suppresses the sign-in gate by suffix.)
+    static var quietPublishRepro: Bool {
+        ProcessInfo.processInfo.arguments.contains("-LightTablePublishQuietRepro")
     }
 
     /// Build 907: stall the My Photos delivery so the publish outcome NEVER fires — reproduces the device's
