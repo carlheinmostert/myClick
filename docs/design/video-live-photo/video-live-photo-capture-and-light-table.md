@@ -1,6 +1,8 @@
 # Video and Live Photo — capture and Light Table UI
 
-*Design note · 2026-07-08 · Founder-approved. The product/UI decisions that ride with [ADR-0034](../../adr/0034-video-and-live-photo-async-pocket-develop.md) (video and Live Photo via async pocket-develop). The crypto and data-flow decisions live in the ADR and in `PROTOCOL.md` §8; this note is the interface side — how capture mode is chosen, how the FloatingToolPill grows, how a Live Photo's key photo is set, and how a consent change surfaces as an attention badge that gates publish.*
+*Design note · 2026-07-08 · Founder-approved. The product/UI decisions that ride with [ADR-0034](../../adr/0034-video-and-live-photo-async-pocket-render.md) (video and Live Photo via async pocket-render). The crypto and data-flow decisions live in the ADR and in `PROTOCOL.md` §8; this note is the interface side — how capture mode is chosen, how the FloatingToolPill grows, how a Live Photo's key photo is set, and how a consent change surfaces as an attention badge that gates develop.*
+
+*Terminology, per the founder ruling: **render** = the on-device background obscuring step (produces the safe obscured version); **develop** = committing a safe image into Apple Photos (the iCloud-leak boundary); **publish** = sharing to a Click's Stream (E2EE, not a leak). This note's Light-Table gate is a **develop** gate — the commit into Apple Photos.*
 
 ## Table of Contents
 
@@ -8,19 +10,19 @@
 2. [Capture mode — the Photo / Video / Live selector](#2-capture-mode--the-photo--video--live-selector)
 3. [The FloatingToolPill is a self-expanding multi-row capsule](#3-the-floatingtoolpill-is-a-self-expanding-multi-row-capsule)
 4. [Setting a Live Photo's key photo in the loupe](#4-setting-a-live-photos-key-photo-in-the-loupe)
-5. [The attention badge — consent changes that gate publish](#5-the-attention-badge--consent-changes-that-gate-publish)
+5. [The attention badge — consent changes that gate develop](#5-the-attention-badge--consent-changes-that-gate-develop)
 6. [Open questions](#6-open-questions)
 
 ---
 
 ## 1. What this covers
 
-Adding video and Live Photo capture ([ADR-0034](../../adr/0034-video-and-live-photo-async-pocket-develop.md)) touches four interface surfaces. This note settles each:
+Adding video and Live Photo capture ([ADR-0034](../../adr/0034-video-and-live-photo-async-pocket-render.md)) touches four interface surfaces. This note settles each:
 
 - how the photographer picks Photo vs Video vs Live at the camera;
 - how the FloatingToolPill grows to hold that choice (and everything else it holds);
 - where and how a Live Photo's key photo gets set;
-- how a consent change that lands after capture reaches the photographer's eye and blocks an unsafe publish.
+- how a consent change that lands after capture reaches the photographer's eye and blocks an unsafe develop.
 
 None of this is crypto. The privacy contract is in the ADR. This is the feel.
 
@@ -57,13 +59,13 @@ Migrating `StyleRackView` into the self-expanding capsule is part of this featur
 A Live Photo has a **key photo** — the single still frame Apple Photos shows when the Live Photo is at rest. The photographer sets it **in the loupe** (the `LightTableInspectEditor`), not at capture time:
 
 - **The Key-photo control is contextual** — it appears **only for Live Photo items**. A still or a plain video has no key photo, so the control is absent for them. It shows up on a Live Photo item and nowhere else.
-- **Selection scrubs the obscured clip.** The Key-photo control expands a scrub row **via the pill's expanding-row grammar** ([§3](#3-the-floatingtoolpill-is-a-self-expanding-multi-row-capsule)); dragging scrubs through the clip to pick the frame. Crucially it scrubs the **obscured** clip — the photographer is choosing a key frame from the safe, developed version, never from the untouched original. (The original is only ever in the encrypted pocket; the loupe shows the develop output.)
+- **Selection scrubs the obscured clip.** The Key-photo control expands a scrub row **via the pill's expanding-row grammar** ([§3](#3-the-floatingtoolpill-is-a-self-expanding-multi-row-capsule)); dragging scrubs through the clip to pick the frame. Crucially it scrubs the **obscured** clip — the photographer is choosing a key frame from the safe, rendered version, never from the untouched original. (The original is only ever in the encrypted pocket; the loupe shows the render output.)
 
 So: key-photo selection is a loupe-only, Live-Photo-only affordance, and it reuses the same capsule-row mechanism the rest of the pill uses.
 
-## 5. The attention badge — consent changes that gate publish
+## 5. The attention badge — consent changes that gate develop
 
-An item can change safety *after* it was captured — most importantly, someone's consent can change while the clip sits on the Light Table waiting to be published. That change has to reach the photographer's eye, and it has to **block** an unsafe publish, not merely inform it.
+An item can change safety *after* it was captured — most importantly, someone's consent can change while the clip sits on the Light Table waiting to be developed. That change has to reach the photographer's eye, and it has to **block** an unsafe develop, not merely inform it.
 
 **The badge.** A per-item **attention badge** sits on the Light Table picture. It carries **consent changes** first (and is built to carry other "needs-your-eye" signals later — it is the general attention channel, not a consent-only widget).
 
@@ -76,7 +78,7 @@ The count is the number of items needing attention, surfaced consistently at eve
 
 **Clearing requires reading.** The badge is not cleared by a glance or by opening the item. It requires **tap → read → OK**: the photographer taps the badge, reads what changed, and explicitly acknowledges. Only that acknowledgement clears it. This is deliberate friction — a consent change is exactly the moment we do not want a reflexive dismiss.
 
-**Acknowledgement gates publish.** The acknowledgement is **load-bearing**: an item carrying an unacknowledged consent change **cannot be published** until its badge is acknowledged. This is the UI face of the ADR-0034 §2.8 hard publish gate. And it is asymmetric, matching the consent semantics:
+**Acknowledgement gates develop.** The acknowledgement is **load-bearing**: an item carrying an unacknowledged consent change **cannot be developed** until its badge is acknowledged. This is the UI face of the ADR-0034 §2.8 hard develop gate. And it is asymmetric, matching the consent semantics:
 
 - **Reveals can be manually re-hidden.** If the change is that a face became *recognised* (may now be shown), the photographer can still choose to keep it hidden — a reveal is a permission, not a requirement.
 - **Revocations cannot be overridden.** If the change is that a face must now be *obscured* (consent withdrawn), acknowledgement does not offer a way to keep showing it. The revocation stands; the acknowledgement is only that the photographer has seen it. Fail-closed, in the UI as in the pipeline.
@@ -85,4 +87,4 @@ The count is the number of items needing attention, surfaced consistently at eve
 
 - Exact visual form of the three shutter-miniatures (how Photo / Video / Live read at icon size while still reading as the big shutter) — for the brand sprint / on-device feel prototyping.
 - The internal-seam treatment of the self-expanding capsule (weight, inset) — a feel dial to prototype off-device before building.
-- Whether the attention badge's later non-consent signals (e.g. a failed develop, a missed-face flag) share the exact same tap-read-OK clearing or get a lighter dismiss — deferred until those signals exist.
+- Whether the attention badge's later non-consent signals (e.g. a failed render, a missed-face flag) share the exact same tap-read-OK clearing or get a lighter dismiss — deferred until those signals exist.
