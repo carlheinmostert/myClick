@@ -138,7 +138,7 @@ extension ProvenanceStamp {
         let kept = record.faces.filter { $0.isMatch && !$0.isHidden }.count
         let obscured = record.faces.filter { $0.isHidden }.count
         // Erased strangers are counted here, never in `obscured` — a removed face is `isHidden == false`.
-        let removed = record.faces.filter(\.isRemoved).count
+        let removed = record.faces.filter { $0.isRemoved == true }.count
         let mode: Mode = (record.mode == "i") ? .import : .capture
         return ProvenanceStamp(mode: mode, style: record.styleToken ?? Self.legacyStyleToken,
                                clickIDs: record.clickRefs ?? [],
