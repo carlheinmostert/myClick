@@ -4093,10 +4093,6 @@ private struct LensSheenOverlay: View {
     /// The drawn photo's rect within the plate aperture (already clipped to the aperture).
     let photoRect: CGRect
 
-    /// Seconds for one full diagonal sweep — slow enough to read as a calm shimmer, not a strobe.
-    private static let period: TimeInterval = 3.4
-    /// Half-width of the bright band as a fraction of the sweep axis — a soft, feathered streak.
-    private static let band: CGFloat = 0.16
     /// Peak opacity of the specular white at the streak's centre — present but non-distracting.
     private static let peak: Double = 0.5
 
@@ -4104,8 +4100,8 @@ private struct LensSheenOverlay: View {
         guard photoRect.width > 1, photoRect.height > 1 else { return AnyView(EmptyView()) }
         return AnyView(
             TimelineView(.animation) { timeline in
-                let phase = Self.phase(at: timeline.date)
-                let gradient = LinearGradient(gradient: Self.sheenGradient(phase: phase),
+                let phase = LensSheen.phase(at: timeline.date)
+                let gradient = LinearGradient(gradient: LensSheen.gradient(phase: phase, peak: Self.peak),
                                               startPoint: .topLeading, endPoint: .bottomTrailing)
                 ZStack {
                     // The bright specular streak — brightens the photo where it passes.
@@ -4124,28 +4120,6 @@ private struct LensSheenOverlay: View {
                 .accessibilityHidden(true)
             }
         )
-    }
-
-    /// The sweep phase in 0...1 from the wall clock — pure so the streak position is deterministic per tick.
-    static func phase(at date: Date) -> CGFloat {
-        let t = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period)
-        return CGFloat(t / period)
-    }
-
-    /// A diagonal gradient with a single soft white band whose centre travels from just off the top-left
-    /// (-band) to just off the bottom-right (1+band) as `phase` goes 0→1, so the streak fully enters and
-    /// exits. Stops are clamped to 0...1 and kept strictly ascending.
-    static func sheenGradient(phase: CGFloat) -> Gradient {
-        let centre = phase * (1 + 2 * band) - band          // -band ... 1+band
-        let lo = min(max(centre - band, 0), 1)
-        let mid = min(max(centre, 0.0002), 0.9998)
-        let hi = min(max(centre + band, 0), 1)
-        var stops: [Gradient.Stop] = [.init(color: .clear, location: 0)]
-        if lo > 0.0001 { stops.append(.init(color: .clear, location: lo)) }
-        stops.append(.init(color: .white.opacity(peak), location: mid))
-        if hi < 0.9999 { stops.append(.init(color: .clear, location: hi)) }
-        stops.append(.init(color: .clear, location: 1))
-        return Gradient(stops: stops)
     }
 }
 

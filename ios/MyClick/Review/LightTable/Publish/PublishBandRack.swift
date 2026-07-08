@@ -486,14 +486,64 @@ private struct StreamChip: View {
         .accessibilityAddTraits(state.lensActive ? .isSelected : [])
     }
 
-    /// SUBTLY BRIGHTENED when this lens is active (eye glyph + white text carry the rest) — the loud lens
-    /// state renders on the photo itself. Neutral dark otherwise. No glass, no material, no ring.
+    /// LIQUID GLASS when this lens is active — the SAME glass object as the photo plate, reading by its
+    /// highlights (animated specular sheen + glassy edge + subtle tint), because the chip sits on the flat
+    /// dark panel with nothing to refract. Neutral dark otherwise.
     @ViewBuilder private var lensSectionBackground: some View {
         switch state.lensSectionFill {
         case .lensBright:
-            Self.lensBrightFill
+            LensChipGlass()
         case .neutral, .liveRed:
             Self.neutralFill
+        }
+    }
+
+    // MARK: - LensChipGlass — the active-lens chip section as liquid glass
+
+    /// The active-lens chip section rendered as LIQUID GLASS — the same glass object as the photo plate, but
+    /// reading by its HIGHLIGHTS rather than refraction. The chip sits on the flat dark STREAMS panel with
+    /// almost nothing behind it to refract (the exact reason an earlier flat-glass chip read as plain
+    /// white-on-black and was rejected), so three highlight cues carry the glass read: (1) the SAME slow
+    /// animated specular sheen as the photo (`LensSheen`, `.plusLighter`); (2) a fixed bright glassy top-edge
+    /// lip; (3) a subtle cool tint so it never reads as flat white. Over the real iOS 26 `glassEffect`
+    /// (a brightened translucent material below 26). The eye glyph + white text ride on top (added by the
+    /// caller). Purely decorative; the section's tap is owned by `lensSection`.
+    private struct LensChipGlass: View {
+        /// A subtle cool tint over the glass so it never reads as flat white on the dark panel — a "sampled
+        /// toward the content" stand-in (the plate's content is warm/neutral; a cool lip is the classic glass
+        /// tell).
+        private static let tint = Color(red: 0.60, green: 0.71, blue: 0.86)
+
+        var body: some View {
+            TimelineView(.animation) { timeline in
+                let phase = LensSheen.phase(at: timeline.date)
+                ZStack {
+                    base
+                    // (1) Living-glass cue — the slow specular streak carries the read on the dark panel.
+                    Rectangle()
+                        .fill(LinearGradient(gradient: LensSheen.gradient(phase: phase, peak: 0.6),
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .blendMode(.plusLighter)
+                    // (2) The glassy top-edge lip — a fixed bright specular hairline.
+                    LinearGradient(colors: [.white.opacity(0.5), .clear], startPoint: .top, endPoint: .bottom)
+                        .mask(VStack(spacing: 0) { Rectangle().frame(height: 2); Spacer(minLength: 0) })
+                        .blendMode(.plusLighter)
+                }
+                .compositingGroup()
+            }
+        }
+
+        @ViewBuilder private var base: some View {
+            if #available(iOS 26.0, *) {
+                Rectangle().fill(Self.tint.opacity(0.20))
+                    .glassEffect(.regular, in: Rectangle())
+            } else {
+                ZStack {
+                    Rectangle().fill(.ultraThinMaterial)
+                    Rectangle().fill(Self.tint.opacity(0.16))
+                    Rectangle().fill(Color(white: 0.30).opacity(0.35))
+                }
+            }
         }
     }
 

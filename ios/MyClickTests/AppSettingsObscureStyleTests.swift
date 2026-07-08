@@ -15,8 +15,17 @@ final class AppSettingsObscureStyleTests: XCTestCase {
         super.tearDown()
     }
 
-    /// An absent key seeds the FACTORY default (mosaic square) — never a nil, never legacy Gaussian.
+    /// An absent key seeds the FACTORY default (painterly watercolor) — never a nil, never legacy Gaussian.
     func test_absentKey_seedsFactoryDefault() {
+        XCTAssertEqual(AppSettings(defaults: defaults).obscureStyle, .painterly(.watercolor))
+        XCTAssertEqual(AppSettings.storedObscureStyle(defaults: defaults), .painterly(.watercolor))
+    }
+
+    /// MIGRATION SAFETY: a user who already picked a style (e.g. mosaic square, the old factory default)
+    /// KEEPS it — the new watercolor factory default only affects fresh installs / absent-preference reads,
+    /// never overwrites an existing persisted token.
+    func test_existingStoredStyle_isNotOverwrittenByNewFactoryDefault() {
+        defaults.set("mosaic.square", forKey: "obscureStyle")
         XCTAssertEqual(AppSettings(defaults: defaults).obscureStyle, .mosaic(.square))
         XCTAssertEqual(AppSettings.storedObscureStyle(defaults: defaults), .mosaic(.square))
     }
@@ -34,8 +43,8 @@ final class AppSettingsObscureStyleTests: XCTestCase {
     /// a device that somehow persisted it can never resurrect it).
     func test_unknownOrLegacyStoredToken_fallsBackToFactoryDefault() {
         defaults.set("gaussian", forKey: "obscureStyle")
-        XCTAssertEqual(AppSettings(defaults: defaults).obscureStyle, .mosaic(.square))
+        XCTAssertEqual(AppSettings(defaults: defaults).obscureStyle, .painterly(.watercolor))
         defaults.set("not.a.style", forKey: "obscureStyle")
-        XCTAssertEqual(AppSettings.storedObscureStyle(defaults: defaults), .mosaic(.square))
+        XCTAssertEqual(AppSettings.storedObscureStyle(defaults: defaults), .painterly(.watercolor))
     }
 }

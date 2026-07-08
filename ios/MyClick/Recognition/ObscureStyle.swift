@@ -31,9 +31,11 @@ enum ObscureStyle: Equatable, Hashable {
         case smiley, star, heart
     }
 
-    /// The factory default: pixel mosaic, square variant (spec section 5 layer 1) — self-explanatory,
-    /// culturally read as "anonymised", and the cheapest live render.
-    static let factoryDefault: ObscureStyle = .mosaic(.square)
+    /// The factory default a FRESH install ships with: painterly watercolor — the softest, most photo-native
+    /// obscuring (a base blur destroys identity before the painterly treatment). Only the fresh-install /
+    /// no-existing-preference case sees this; a user with a persisted style keeps their own choice (the
+    /// UserDefaults token is only consulted, never overwritten, when present — see `AppSettings`).
+    static let factoryDefault: ObscureStyle = .painterly(.watercolor)
 
     /// The vocabulary token persisted in UserDefaults (the app default), the pocket sidecar
     /// (`PocketRecord.styleToken`), and the provenance stamp's `style` field. "family.variant".
