@@ -59,20 +59,12 @@ struct PublishBandRack: View {
                 Text("STREAMS").font(StreamingTheme.Fonts.label()).tracking(1)
                     .foregroundStyle(StreamingTheme.Palette.ink)
                 Spacer()
-                if let caption = model.lensCaption {
-                    // The active lens names itself on the table (spec section 7.2) — blue accent so it reads as
-                    // "what you are looking at" against the grey helper copy it replaces.
-                    Text(caption)
-                        .font(StreamingTheme.Fonts.caption(10))
-                        .foregroundStyle(Color.accentColor)
-                        .lineLimit(1).minimumScaleFactor(0.8)
-                        .accessibilityIdentifier("lt-publish-lens-caption")
-                } else {
-                    Text("Live Clicks rise · flick photo down to publish")
-                        .font(StreamingTheme.Fonts.caption(10))
-                        .foregroundStyle(StreamingTheme.Palette.inkDim)
-                        .lineLimit(1).minimumScaleFactor(0.8)
-                }
+                // The active lens no longer captions itself here — the corner lens label ON THE PHOTO
+                // ("Lens: As Taken" / "Lens: <Click>") is the single naming surface (chip-polish package).
+                Text("Live Clicks rise · flick photo down to publish")
+                    .font(StreamingTheme.Fonts.caption(10))
+                    .foregroundStyle(StreamingTheme.Palette.inkDim)
+                    .lineLimit(1).minimumScaleFactor(0.8)
             }
             .padding(.horizontal, 12)
             .frame(height: headerH, alignment: .center)
@@ -152,8 +144,8 @@ private enum PublishMetrics {
     static let laneSpacing: CGFloat = 4
     /// The sweeping glyph side (matches the teleport reconstitution glyph, 28).
     static let glyph: CGFloat = 28
-    /// A selection chip's height + corner.
-    static let chipHeight: CGFloat = 40
+    /// A selection chip's height + corner (two-section chip — mockup chip-two-section-2).
+    static let chipHeight: CGFloat = 44
     static let chipCorner: CGFloat = 12
     /// Horizontal inset for lane content + the wrap grid.
     static let padH: CGFloat = 12
@@ -354,7 +346,6 @@ private struct StreamSelection: View {
                     StreamChip(
                         band: band,
                         coverage: coverageCount(band),
-                        chipColour: chipColour(band),
                         chipHeight: PublishMetrics.chipHeight,
                         armDisabled: false,
                         pulseTick: model.rejectionPulse,
@@ -377,97 +368,76 @@ private struct StreamSelection: View {
         .accessibilityIdentifier("lt-stream-selection")
     }
 
-    /// The chip's per-photo recognised-face count (the number inside the coverage chip). 0 for Apple Photos.
+    /// The chip's per-photo recognised-face count (shown beside the name). 0 for Apple Photos.
     private func coverageCount(_ band: LightTablePublishBand) -> Int {
         if band.isMyPhotos { return 0 }
         guard let frame else { return 0 }
         return model.coverage(of: frame, in: band.id)
     }
-
-    /// The coverage count carries the ENTIRE red/green signal (Apple Photos has no count, so it's never coloured):
-    ///   - coverage > 0            → GREEN (faces present, regardless of armed state)
-    ///   - coverage == 0 + armed   → RED (advisory: armed but no recognised faces — it still publishes)
-    ///   - coverage == 0 + unarmed → grey (neutral)
-    private func chipColour(_ band: LightTablePublishBand) -> Color {
-        if coverageCount(band) > 0 { return StreamingTheme.Palette.go }
-        if band.armed { return StreamingTheme.Palette.alert }
-        return Color.secondary
-    }
 }
 
-// MARK: - StreamChip — one selection chip: Live, name, and coverage
+// MARK: - StreamChip — the TWO-SECTION destination chip (chip-polish package, 2026-07-08)
 //
-// Compact, fixed-height. The leading Live chip is the publish toggle and the only promotion signal: when on, the
-// model places the stream in the top Live group; when off, it falls back into the coverage-sorted non-live rows.
-// An armed chip gets a faint white wash.
+// ONE rounded rect per destination, split by a hairline into two sections (founder-approved mockup:
+// chip-two-section-2):
+//
+//   - LENS section (left, 2/3): Click name + recognised-count + a small eye glyph while this lens is
+//     active. Tap toggles the ACTIVE LENS (radio — same semantics as before).
+//   - LIVE section (right, 1/3, FULL chip height — not a pill): the arm toggle. Tap arms/disarms
+//     (unchanged semantics; arming stays sticky, INV-1).
+//
+// ALL STATE LIVES IN THE SECTION BACKGROUNDS (`DestinationChipState`): armed LIVE = RED fill (the single
+// deliberate colour exception alongside blue = action — red = live); active lens = LIQUID GLASS (iOS 26
+// `glassEffect`, refracting the photo behind the chip; a bright translucent material below iOS 26); inert
+// sections = neutral dark. The chip PERIMETER is a static hairline that never changes with state — no
+// rings, no borders-as-state, no blue anywhere on the chip.
+//
+// The 2/3 : 1/3 split: the lens section keeps its natural content width (eye space always reserved so
+// activation never re-wraps the row) and the LIVE section is sized to half of it.
 private struct StreamChip: View {
     let band: LightTablePublishBand
     let coverage: Int
-    let chipColour: Color
     /// Fixed chip height — row-major wrap uses the standard `PublishMetrics.chipHeight`; extra rows scroll
     /// vertically inside the polls half rather than each chip stretching to fill it.
     var chipHeight: CGFloat = PublishMetrics.chipHeight
     /// True when streaming is off for this Click — the chip stays visible but the arm toggle is inert.
     let armDisabled: Bool
     let pulseTick: Int
-    /// True when the table is currently showing THIS destination's outgoing render (the active lens). Marked
-    /// with the single blue accent ring — unmistakable (Obscure Styles v2 spec section 7.2).
+    /// True when the table is currently showing THIS destination's outgoing render (the active lens).
     let isViewing: Bool
     let onArmToggle: () -> Void
-    /// The chip-body tap: toggle THIS destination as the active view (radio). Independent of arming.
+    /// The lens-section tap: toggle THIS destination as the active lens (radio). Independent of arming.
     let onViewToggle: () -> Void
 
     @State private var pulse: CGFloat = 1
+    /// The lens section's measured natural width — the LIVE section is half of it (2/3 : 1/3 split).
+    @State private var lensSectionWidth: CGFloat = 0
+
+    private static let neutralFill = Color(white: 0.11)
+    /// Red = live (mockup #d3453b) — the deliberate colour exception.
+    private static let liveRed = Color(red: 0.827, green: 0.271, blue: 0.231)
 
     private var laneName: String { band.isMyPhotos ? "Apple Photos" : band.name }
-
-    /// The name is ALWAYS monochrome (the red/green signal lives on the coverage count). Armed → primary, idle
-    /// → the theme's dimmest ink (K22: was `.secondary`, which read too close to white next to the live state;
-    /// `inkFaint` widens the idle/live contrast so an inert stream button reads clearly dimmer at a glance).
-    private var labelColour: Color { band.armed ? Color.primary : StreamingTheme.Palette.inkFaint }
+    private var state: DestinationChipState { DestinationChipState(lensActive: isViewing, armed: band.armed) }
 
     var body: some View {
-        HStack(spacing: 8) {
-            LiveChip(isLive: band.armed, disabled: armDisabled, onToggle: onArmToggle)
-                .accessibilityIdentifier("lt-publish-live-\(laneName)")
-
-            HStack(spacing: 5) {
-                Text(laneName)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(labelColour)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                if !band.isMyPhotos {
-                    CoverageChip(count: coverage, colour: chipColour)
-                }
-            }
+        HStack(spacing: 0) {
+            lensSection
+            Rectangle()
+                .fill(StreamingTheme.Palette.hairline)
+                .frame(width: 1)
+            liveSection
         }
-        .padding(.horizontal, 11)
         .frame(height: chipHeight)
         .fixedSize(horizontal: true, vertical: false)
+        .clipShape(RoundedRectangle(cornerRadius: PublishMetrics.chipCorner, style: .continuous))
+        // STATIC perimeter hairline — shape only, NEVER state.
+        .overlay(
+            RoundedRectangle(cornerRadius: PublishMetrics.chipCorner, style: .continuous)
+                .stroke(StreamingTheme.Palette.hairline, lineWidth: 1)
+        )
         .opacity(armDisabled ? 0.55 : 1)
-        .background(
-            RoundedRectangle(cornerRadius: PublishMetrics.chipCorner, style: .continuous)
-                .fill(band.armed ? Color.white.opacity(0.05) : Color.white.opacity(0.015))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: PublishMetrics.chipCorner, style: .continuous)
-                .stroke(band.armed ? StreamingTheme.Palette.hairline : StreamingTheme.Palette.hairline2,
-                        lineWidth: 1)
-        )
-        .overlay(
-            // ACTIVE-VIEW mark — the single blue accent ring, unmistakable (spec section 7.2). Layered OVER the
-            // functional-colour coverage tint (INV-2) and the armed hairline, so "where you are looking" and
-            // "what is armed" stay two independently-legible signals.
-            RoundedRectangle(cornerRadius: PublishMetrics.chipCorner, style: .continuous)
-                .strokeBorder(isViewing ? Color.accentColor : Color.clear, lineWidth: 2)
-        )
         .scaleEffect(pulse)
-        .contentShape(Rectangle())
-        // TWO-ZONE toggle chip (spec section 7.2): the leading Live capsule (its own tap gesture) arms/disarms;
-        // a tap on the chip BODY toggles this destination as the active VIEW (the table flips to its outgoing
-        // render). Viewing is independent of arming.
-        .onTapGesture { onViewToggle() }
         // The nothing-armed rejection pulses the chips once. Device-only feel — first pass.
         .onChange(of: pulseTick) { _, _ in
             withAnimation(.interpolatingSpring(stiffness: 600, damping: 10)) { pulse = 1.04 }
@@ -475,54 +445,88 @@ private struct StreamChip: View {
                 withAnimation(.interpolatingSpring(stiffness: 600, damping: 10)) { pulse = 1 }
             }
         }
+        .animation(.easeInOut(duration: 0.16), value: state)
         .accessibilityIdentifier("lt-stream-chip-\(laneName)")
     }
-}
 
-// MARK: - LiveChip — compact Live toggle (replaces the old "arm" switch)
-//
-// Same footprint on/off: a small **Live** capsule. On → filled lit badge; off → muted outline. Tap toggles.
-// Monochrome — no iOS-green.
+    // MARK: lens section (B) — name + count + eye; glass when this lens is active
 
-private struct LiveChip: View {
-    let isLive: Bool
-    var disabled: Bool = false
-    let onToggle: () -> Void
-
-    private static let labelFont = Font.system(size: 11, weight: .bold)
-    private static let padH: CGFloat = 9
-    private static let padV: CGFloat = 4
-
-    var body: some View {
-        Text("Live")
-            .font(Self.labelFont)
-            // K15 — maximise the live/idle DELTA within the streaming theme's WHITE accent (no new colour):
-            //  · LIVE  → a SOLID white capsule with SOLID BLACK ink (the accent asserted at full strength).
-            //  · idle  → NO fill, dim ink, a faint outline (a quiet, clearly-off ghost).
-            // The old idle used a near-invisible white wash that read almost the same as the pale lit fill, so
-            // the two states washed together; the solid-vs-outline split now reads at a glance in both states.
-            // K22: idle text stepped down again from `inkDim` to `inkFaint` — Carl wanted a bigger contrast gap
-            // between the idle "Live" label and the solid-white lit state.
-            .foregroundStyle(isLive ? Color.black : StreamingTheme.Palette.inkFaint)
-            .padding(.horizontal, Self.padH)
-            .padding(.vertical, Self.padV)
-            .background {
-                Capsule()
-                    .fill(isLive ? Color.white : Color.clear)
+    private var lensSection: some View {
+        HStack(spacing: 6) {
+            Text(laneName)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            if !band.isMyPhotos {
+                Text("· \(coverage)")
+                    .font(.system(size: 12, weight: .semibold))
+                    .opacity(0.7)
             }
-            .overlay {
-                if !isLive {
-                    Capsule()
-                        .stroke(Color.white.opacity(0.30), lineWidth: 1)
-                }
+            // The eye marks the active lens; its space is ALWAYS reserved so activation never re-wraps the row.
+            Image(systemName: "eye")
+                .font(.system(size: 10, weight: .semibold))
+                .opacity(state.showsEyeGlyph ? 1 : 0)
+        }
+        .foregroundStyle(state.lensActive ? Color.white : StreamingTheme.Palette.inkFaint)
+        // Keep the white text legible over whatever the glass refracts.
+        .shadow(color: state.lensActive ? .black.opacity(0.55) : .clear, radius: 2, y: 1)
+        .padding(.horizontal, 12)
+        .frame(maxHeight: .infinity)
+        .background { lensSectionBackground }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            Haptics.lensFlip()
+            onViewToggle()
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { lensSectionWidth = $0 }
+        .accessibilityLabel("\(laneName) lens")
+        .accessibilityValue(state.lensActive ? "active" : "off")
+        .accessibilityAddTraits(state.lensActive ? .isSelected : [])
+    }
+
+    /// LIQUID GLASS when this lens is active — the section refracts the photo behind the chip (iOS 26
+    /// `glassEffect`; below 26 a bright translucent material stands in — the REAL refraction is
+    /// device-only truth). Neutral dark otherwise.
+    @ViewBuilder private var lensSectionBackground: some View {
+        switch state.lensSectionFill {
+        case .liquidGlass:
+            if #available(iOS 26.0, *) {
+                Color.clear.glassEffect(.regular, in: Rectangle())
+            } else {
+                Rectangle().fill(.ultraThinMaterial)
+                    .overlay(Color.white.opacity(0.18))
             }
-            .contentShape(Capsule())
-            .onTapGesture { if !disabled { onToggle() } }
-            .opacity(disabled ? 0.45 : 1)
-            .animation(.easeInOut(duration: 0.16), value: isLive)
-            .accessibilityLabel("Live")
-            .accessibilityValue(isLive ? "on" : "off")
-            .accessibilityAddTraits(isLive ? .isSelected : [])
+        case .neutral, .liveRed:
+            Self.neutralFill
+        }
+    }
+
+    // MARK: live section (A) — full-height arm toggle; red when armed
+
+    private var liveSection: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(state.armed ? Color.white : Color(white: 0.34))
+                .frame(width: 6, height: 6)
+            Text("LIVE")
+                .font(.system(size: 10, weight: .bold))
+                .tracking(1.0)
+        }
+        .foregroundStyle(state.armed ? Color.white : StreamingTheme.Palette.inkFaint)
+        // 1/3 of the chip: half the lens section's natural width (never narrower than a comfortable target).
+        .frame(width: max(52, lensSectionWidth / 2))
+        .frame(maxHeight: .infinity)
+        .background(state.liveSectionFill == .liveRed ? Self.liveRed : Self.neutralFill)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            guard !armDisabled else { return }
+            Haptics.armLive()
+            onArmToggle()
+        }
+        .accessibilityIdentifier("lt-publish-live-\(laneName)")
+        .accessibilityLabel("Live")
+        .accessibilityValue(state.armed ? "on" : "off")
+        .accessibilityAddTraits(state.armed ? .isSelected : [])
     }
 }
 
@@ -574,67 +578,6 @@ private struct ReconstitutingGlyph: View {
             ctx.opacity = 1
         }
         .frame(width: side, height: side)
-    }
-}
-
-// MARK: - CoverageChip — the free-standing "N face" coverage indicator beside the Click name
-//
-// NO box, NO brackets — just a bold count immediately followed by the app-icon face glyph, beside the name. The
-// functional colour rides on the NUMBER + GLYPH themselves: GREEN faces-present, RED armed-but-empty (advisory),
-// else neutral secondary.
-private struct CoverageChip: View {
-    let count: Int
-    let colour: Color
-
-    var body: some View {
-        HStack(spacing: 3) {
-            Text("\(count)")
-                .font(.system(size: 15, weight: .bold, design: .rounded))
-                .foregroundStyle(colour)
-            IconFaceGlyph()
-                .frame(width: 14, height: 14)
-                .foregroundStyle(colour)
-        }
-        .accessibilityLabel("\(count) recognised")
-    }
-}
-
-// MARK: - IconFaceGlyph — the fingerprint-face-in-shutter mark, lifted from the app icon
-//
-// A small reusable SwiftUI shape recreating the app-icon's face (ios/scripts/generate-app-icon.py): a round
-// opening with two eyes, a straight vertical nose, and a gentle smile arc, drawn in the current foreground
-// colour so it inherits the coverage colour.
-struct IconFaceGlyph: View {
-    var body: some View {
-        GeometryReader { geo in
-            let s = min(geo.size.width, geo.size.height)
-            let r = s / 2
-            let c = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
-            ZStack {
-                Circle().stroke(lineWidth: max(0.8, s * 0.07))
-                Circle().frame(width: s * 0.14, height: s * 0.14)
-                    .position(x: c.x - 0.30 * r, y: c.y - 0.20 * r)
-                Circle().frame(width: s * 0.14, height: s * 0.14)
-                    .position(x: c.x + 0.30 * r, y: c.y - 0.20 * r)
-                Capsule()
-                    .frame(width: max(0.8, s * 0.06), height: s * 0.22)
-                    .position(x: c.x, y: c.y + 0.04 * r)
-                SmileArc()
-                    .stroke(lineWidth: max(0.8, s * 0.06))
-                    .frame(width: s * 0.40, height: s * 0.22)
-                    .position(x: c.x, y: c.y + 0.34 * r)
-            }
-        }
-    }
-
-    private struct SmileArc: Shape {
-        func path(in rect: CGRect) -> Path {
-            var p = Path()
-            p.move(to: CGPoint(x: rect.minX, y: rect.minY))
-            p.addQuadCurve(to: CGPoint(x: rect.maxX, y: rect.minY),
-                           control: CGPoint(x: rect.midX, y: rect.maxY * 1.4))
-            return p
-        }
     }
 }
 
