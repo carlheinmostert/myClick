@@ -214,6 +214,27 @@ struct LightTableInspectEditor: View {
     /// the open loupe instead of leaving a stale non-DoF (or stale DoF) preview.
     @State private var displayDoFKey = false
     @State private var selectedFaceId: UUID?
+
+    // MARK: remove-person UX flow state (design spec section 4.2)
+
+    /// Whether the removal ACTIVATION HINT ("Tap someone to remove them", spec a) has been dismissed for the
+    /// current tool-on session — it fades the moment the user first acts (auto-zooms or selects). Re-shown when
+    /// the removal tool is toggled off then on again.
+    @State private var removalHintDismissed = false
+    /// The PRE-REMOVAL snapshot kept for the quick-undo window (spec d/e): the exact `editFaces` + rendered
+    /// display the loupe showed BEFORE the last erase, so Undo restores the person byte-for-byte. Cleared when
+    /// the window is consumed or a fresh removal replaces it.
+    @State private var removalUndoSnapshot: RemovalUndoSnapshot?
+
+    /// A snapshot of the loupe's working state immediately before an erase, so the quick-undo restores exactly
+    /// what was shown (spec d/e). Holds the pre-removal face set + the display render + its cache keys.
+    private struct RemovalUndoSnapshot {
+        let faces: [ReviewFace]
+        let display: CGImage?
+        let blurKey: [CGRect]
+        let styleToken: String
+        let dofKey: Bool
+    }
     /// AH25 — true ONLY when the decrypt genuinely THREW (view-only). The selected manual mask's action-button
     /// row (move/resize/delete) gates on this, NOT on `editable` (`original != nil`). On AUTO-open the loupe seeds
     /// `selectedFaceId` and decrypts `original` in the SAME `seed()` call; gating the buttons on `editable` made the
@@ -423,6 +444,12 @@ struct LightTableInspectEditor: View {
                     }
                     .transition(.opacity)
                 }
+
+                // THE REMOVE-PERSON UX OVERLAYS (design spec section 4.2) — the activation hint (a), the
+                // select -> confirm affordance (c), and the quick-undo with its 10s countdown (d/e). Screen-
+                // anchored to the frame region so they never fight the loupe's pan/zoom projection; only their
+                // buttons take touches.
+                removalFlowOverlay(region: region)
             }
         }
         .ignoresSafeArea()
@@ -444,6 +471,20 @@ struct LightTableInspectEditor: View {
         // for the frame now centred. The previous frame's pending edit was persisted in `commitSlide`
         // BEFORE the index advanced, so this only ever seeds a clean new frame.
         .onChange(of: frame.id) { _, _ in seed() }
+        // REMOVE-PERSON UX (spec section 4.2). The host toolbar's Undo sets `undoRequested` (a one-shot command)
+        // — the editor owns the snapshot + live render, so it consumes the flag and performs the restore here.
+        .onChange(of: session.removalFlow.undoRequested) { _, requested in
+            if requested { performRemovalUndo() }
+        }
+        // Toggling the removal tool OFF tears the flow down and re-arms the activation hint for next time; a
+        // fresh page (a new frame) also clears any stale in-flight selection/undo so it can't act on the wrong
+        // photo. Toggling ON re-shows the hint.
+        .onChange(of: session.removeMode) { _, on in
+            session.removalFlow.reset()
+            removalUndoSnapshot = nil
+            removalHintDismissed = false
+            _ = on
+        }
         // A style-rack restyle while the loupe is open must rebuild the cached render — the style token
         // is part of the display change key (blur set alone no longer suffices, Obscure Styles v2).
         .onChange(of: session.styleOverrides) { _, _ in refreshDisplay() }
@@ -890,6 +931,100 @@ struct LightTableInspectEditor: View {
     }
 
     private var selectedFace: ReviewFace? { editFaces.first { $0.id == selectedFaceId } }
+
+    // MARK: - remove-person UX overlays (design spec section 4.2)
+
+    /// The removal flow's screen chrome: the activation hint (a), the select -> confirm affordance (c), and the
+    /// quick-undo with its depleting 10s countdown (d/e). Mutually staged in time — the hint shows before any
+    /// tap, the confirm bar while a stranger is marked, the undo after a successful erase — so at most one is up
+    /// at a time. Anchored to the frame `region` (top-centre hint, bottom-centre confirm/undo) so they read as
+    /// stable HUD chrome, independent of the photo's pan/zoom. Monochrome, with blue only on the action buttons.
+    @ViewBuilder
+    private func removalFlowOverlay(region: CGRect) -> some View {
+        let flow = session.removalFlow
+        let topY = region.minY + 46
+        let bottomY = region.maxY - max(safeArea.bottom, 12) - 44
+        ZStack {
+            // (a) ACTIVATION HINT — shown while the tool is on and nothing has been acted on yet; fades once the
+            // user taps (auto-zooms or selects) or an undo window opens. Founder voice, subtle, non-interactive.
+            if session.removeMode && !flow.isSelecting && !flow.isUndoAvailable && !removalHintDismissed {
+                Text("Tap someone to remove them")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16).padding(.vertical, 9)
+                    .background(.black.opacity(0.62), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+                    .position(x: region.midX, y: topY)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("remove.hint")
+            }
+
+            // (c) CONFIRM AFFORDANCE — a compact bar with Remove (blue action) + Cancel while a stranger is
+            // marked. NOT a heavy modal: the erase runs only on Remove; Cancel (or a tap on clear picture)
+            // deselects. The entangled-refusal still applies at confirm time (inside `confirmRemoval`).
+            if session.removeMode && flow.isSelecting {
+                HStack(spacing: 10) {
+                    Button { session.removalFlow.cancelSelection() } label: {
+                        Text("Cancel")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16).padding(.vertical, 10)
+                            .background(.white.opacity(0.14), in: Capsule())
+                            .overlay(Capsule().stroke(.white.opacity(0.24), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("remove.cancel")
+                    Button { confirmRemoval() } label: {
+                        Label("Remove", systemImage: "person.slash.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 18).padding(.vertical, 10)
+                            .background(Color.accentColor, in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("remove.confirm")
+                }
+                .position(x: region.midX, y: bottomY)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                .accessibilityIdentifier("remove.confirmBar")
+            }
+
+            // (d/e) QUICK-UNDO — a floating Undo button on the photo with a depleting countdown ring over ~10s.
+            // The SAME undo also lives on the host toolbar (both call `performRemovalUndo`); this is the on-photo
+            // half. The ring reads `undoProgress` (1 -> 0); when the window expires the button fades out.
+            if flow.isUndoAvailable {
+                Button { performRemovalUndo() } label: {
+                    HStack(spacing: 9) {
+                        ZStack {
+                            Circle().stroke(.white.opacity(0.22), lineWidth: 2.5)
+                            Circle()
+                                .trim(from: 0, to: max(0.0001, CGFloat(flow.undoProgress)))
+                                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                                .rotationEffect(.degrees(-90))
+                            Image(systemName: "arrow.uturn.backward")
+                                .font(.system(size: 13, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
+                        .frame(width: 26, height: 26)
+                        Text("Undo")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.leading, 12).padding(.trailing, 18).padding(.vertical, 8)
+                    .background(.black.opacity(0.72), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.22), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .position(x: region.midX, y: bottomY)
+                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                .accessibilityIdentifier("remove.undo.photo")
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: session.removeMode)
+        .animation(.easeOut(duration: 0.2), value: session.removalFlow.isSelecting)
+        .animation(.easeOut(duration: 0.2), value: session.removalFlow.isUndoAvailable)
+    }
 
     #if DEBUG || MYCLICK_DEVELOPER
     /// BUG A diagnostic — logs, on the render pass, that the SELECTED manual mask's handle row is actually being
@@ -1796,14 +1931,34 @@ struct LightTableInspectEditor: View {
         applyTapAction(action, imgPt: imgPt, imageSize: imageSize, aperture: aperture)
     }
 
-    /// REMOVE TOOL tap (Obscure Styles spec section 4.2): find the removable stranger under the finger — the SAME
-    /// forward-projection on-screen hit-test the select router uses, filtered to hidden + not-yet-erased faces —
-    /// and erase them. A tap on clear picture or on a recognised subject is a no-op; removal only ever acts on a
-    /// highlighted stranger, and never places a mask or opens the identity menu.
+    /// REMOVE TOOL tap (design spec section 4.2) — the TWO-STAGE zoom-gated select flow, NOT an instant erase:
+    ///   b) ZOOMED OUT: a tap does not remove — it AUTO-ZOOMS IN toward the tapped region so strangers are big
+    ///      enough to tap precisely. Only once zoomed in do taps select.
+    ///   c) ZOOMED IN: a tap on a highlighted removable stranger SELECTS them (a confirm affordance appears); a
+    ///      tap on clear picture / a kept subject DESELECTS. The erase runs only on an explicit Confirm.
+    /// The pure decision is `RemovalFlowController.tapOutcome`; this maps the outcome onto the loupe's zoom + the
+    /// shared flow state.
     private func handleRemovalTap(_ location: CGPoint, fit: CGRect, aperture: CGSize) {
+        let zoomedIn = zoom > fitZoom + 0.001
+        let strangerID = removableStrangerID(at: location, fit: fit, aperture: aperture)
+        switch RemovalFlowController.tapOutcome(zoomedIn: zoomedIn, strangerUnderTap: strangerID) {
+        case .zoomIn:
+            removalHintDismissed = true                 // the user acted — fade the activation hint (spec a)
+            autoZoomForRemoval(toward: location, aperture: aperture)
+        case .select(let id):
+            removalHintDismissed = true
+            session.removalFlow.select(id)              // mark for confirm (spec c) — the erase waits
+        case .ignore:
+            session.removalFlow.cancelSelection()       // tapped clear picture / a kept subject — deselect
+        }
+    }
+
+    /// The removable stranger under a loupe-space tap, or nil — the SAME forward-projection on-screen hit-test the
+    /// select router uses, filtered to hidden + not-yet-erased faces (a recognised subject is never removable).
+    private func removableStrangerID(at location: CGPoint, fit: CGRect, aperture: CGSize) -> UUID? {
         let imageSize = displayedImageSize
         let anchorPt = CGPoint(x: pinchAnchor.x * aperture.width, y: pinchAnchor.y * aperture.height)
-        let hit = editFaces.reversed().first { face in
+        return editFaces.reversed().first { face in
             guard face.isHidden, !face.isRemoved else { return false }
             let r = displayRect(face.rect, imageSize: imageSize, fit: fit)
             let centre = LoupeProjection.displayPoint(
@@ -1812,9 +1967,26 @@ struct LightTableInspectEditor: View {
             let halfW = r.width / 2 * zoom + tapHitTolerance
             let halfH = r.height / 2 * zoom + tapHitTolerance
             return abs(location.x - centre.x) <= halfW && abs(location.y - centre.y) <= halfH
-        }
-        guard let hit else { return }   // tapped clear picture / a kept subject — no-op
-        attemptRemoval(of: hit)
+        }?.id
+    }
+
+    /// AUTO-ZOOM for the removal gate (spec b): magnify to the loupe's medium rung anchored on the tapped point,
+    /// so a stranger that was too small to tap at fit becomes a comfortable target. Reuses the loupe's own
+    /// `snapToLevel` (the same path a double-tap zoom uses), so the feel matches and Reduce Motion is honoured.
+    private func autoZoomForRemoval(toward location: CGPoint, aperture: CGSize) {
+        let anchor = UnitPoint(
+            x: min(max(location.x / max(aperture.width, 1), 0), 1),
+            y: min(max(location.y / max(aperture.height, 1), 0), 1))
+        Haptics.tap()
+        snapToLevel(.medium, anchor: anchor, aperture: aperture)
+    }
+
+    /// CONFIRM the pending removal (spec c) — the Remove button on the confirm affordance calls this. Erases the
+    /// selected stranger and (on success) opens the quick-undo window; a refusal is surfaced and nothing changes.
+    private func confirmRemoval() {
+        guard let id = session.removalFlow.selectedFaceID,
+              let face = editFaces.first(where: { $0.id == id }) else { return }
+        attemptRemoval(of: face)
     }
 
     /// Attempt to erase `face` (spec section 4.2). Mutates a TRIAL copy of `editFaces`, re-renders through the
@@ -1825,6 +1997,10 @@ struct LightTableInspectEditor: View {
     /// obscured. Fail-closed, one direction only: removal can never reveal or under-obscure anyone.
     private func attemptRemoval(of face: ReviewFace) {
         guard let original, let i = editFaces.firstIndex(where: { $0.id == face.id }) else { return }
+        // Snapshot the PRE-removal working state so the quick-undo window (spec d/e) can restore the person
+        // byte-for-byte — the exact faces + display the loupe is showing right now, before the erase.
+        let snapshot = RemovalUndoSnapshot(faces: editFaces, display: display, blurKey: displayBlurKey,
+                                           styleToken: displayStyleToken, dofKey: displayDoFKey)
         var trial = editFaces
         trial[i].isRemoved = true
         trial[i].isHidden = false   // gone, not obscured — the router drops it from the obscure set
@@ -1841,9 +2017,54 @@ struct LightTableInspectEditor: View {
         do {
             try session.applyFaceFix(id: frame.id, render: out, faces: editFaces)
             seedFingerprint = editFaces.map(FaceFingerprint.init)   // this render is now the persisted baseline
+            Haptics.shutter()
+            // Open the quick-undo window (spec d/e): stash the snapshot for restore and arm the 10s countdown.
+            // A second removal re-arms it (the controller cancels the prior countdown).
+            removalUndoSnapshot = snapshot
+            session.removalFlow.armUndo(for: face.id)
         } catch {
             print("[LightTable] inspect: removal persist failed for \(frame.id): \(error). Kept in-memory only.")
         }
+    }
+
+    /// UNDO the last removal (spec d/e) — restore the erased person, pre-develop. Driven by BOTH the on-photo
+    /// Undo overlay and the host toolbar's Undo (via the flow's one-shot `undoRequested` command). Restores the
+    /// pre-removal faces + display from the snapshot, re-persists that render (so disk agrees), and closes the
+    /// window. If the snapshot is somehow missing (never armed) it just closes the window — nothing to restore.
+    private func performRemovalUndo() {
+        defer { session.removalFlow.clearUndo() }
+        guard let snap = removalUndoSnapshot else { return }
+        editFaces = snap.faces
+        let restoredRender: CGImage?
+        if let cached = snap.display {
+            display = cached
+            displayBlurKey = snap.blurKey
+            displayStyleToken = snap.styleToken
+            displayDoFKey = snap.dofKey
+            restoredRender = cached
+        } else if let original,
+                  let out = session.rerender(original: original, faces: snap.faces,
+                                             style: session.effectiveStyle(for: frame.id), for: frame.id) {
+            // No cached pre-removal render (should not happen — an erase always came off a shown display); rebuild
+            // it from the original + the restored (re-obscured) face set so the person comes back obscured.
+            display = out
+            displayBlurKey = blurRects
+            displayStyleToken = session.effectiveStyle(for: frame.id).token
+            displayDoFKey = session.isDepthOfField(frame.id)
+            restoredRender = out
+        } else {
+            restoredRender = nil
+        }
+        if let render = restoredRender {
+            do {
+                try session.applyFaceFix(id: frame.id, render: render, faces: editFaces)
+                seedFingerprint = editFaces.map(FaceFingerprint.init)
+                Haptics.tap()
+            } catch {
+                print("[LightTable] inspect: removal-undo persist failed for \(frame.id): \(error). In-memory only.")
+            }
+        }
+        removalUndoSnapshot = nil
     }
 
     /// Apply the resolved tap action — shared by the ON-SCREEN hit-test path (select/toggle) and the

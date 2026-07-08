@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 /// The Light Table's model: a persistent, pocket-backed session. No camera, no
 /// view chrome. Power on/off is view presentation; this owns the frames + decisions.
@@ -46,6 +47,9 @@ final class LightTableSession: ObservableObject {
             // mode (mirroring the manual-obscure placement-mode reset). The erased strangers themselves persist
             // (per-face `isRemoved`); only the tool mode resets.
             removeMode = false
+            // Tear down the remove-person UX flow too (any pending selection, undo window, or countdown), so
+            // reopening the table never starts mid-confirm or with a stale quick-undo affordance.
+            removalFlow.reset()
             // AH11 — Blur (manual obscure) and Face Markers now PERSIST across table-close AND app-kill, so we
             // no longer reset Blur to OFF on close: the user's last toggle state is remembered (seeded in init,
             // written on every change). Carl: "if I kill the app it must remember my settings."
@@ -99,6 +103,17 @@ final class LightTableSession: ObservableObject {
     /// pill toggle. Defaults OFF; reset to OFF whenever the surface deactivates so reopening never starts in
     /// removal mode. Removal is per-photo, never cascaded, never a default (spec section 2).
     @Published var removeMode: Bool = false
+
+    /// THE REMOVE-PERSON UX FLOW (design spec section 4.2): the small guarded choreography around the erase —
+    /// the zoom-gate (tap-while-zoomed-out magnifies), select -> confirm, and the ~10s quick-undo window with
+    /// its depleting countdown. SHARED like `removeMode` so BOTH the loupe editor (which drives the taps + the
+    /// on-photo overlays) and the host toolbar (whose Undo chip + `undoAvailable` read it) observe one truth.
+    /// The session forwards its `objectWillChange` (below), so a view observing the session re-renders on any
+    /// flow change. Reset whenever the surface deactivates so reopening never starts mid-flow.
+    let removalFlow = RemovalFlowController()
+    /// Bridges the nested `removalFlow`'s change notifications up to the session's own, so `@ObservedObject
+    /// session` views (the loupe editor + the host) refresh when only the flow's state changes.
+    private var removalFlowForwarder: AnyCancellable?
 
     /// PER-PHOTO removal OPTION set (Obscure Styles spec section 4.2): the photos that carry at least one erased
     /// stranger. DERIVED from the persisted per-face `isRemoved` flags (removal is inherently per-face, so it
@@ -159,6 +174,11 @@ final class LightTableSession: ObservableObject {
         // AH11 — seed the persisted toggle state so a relaunch restores what the user last left.
         self.manualObscureMode = AppSettings.storedManualObscureMode(defaults: defaults)
         self.showMarkers = AppSettings.storedShowMarkers(defaults: defaults)
+        // Forward the removal-flow's change notifications up so `@ObservedObject session` surfaces refresh when
+        // the guarded remove choreography (selection / undo window / countdown) changes state.
+        self.removalFlowForwarder = removalFlow.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
     }
 
     /// Frames the surface should show — excludes those mid-undo-window. This is the WHOLE table (undecided
