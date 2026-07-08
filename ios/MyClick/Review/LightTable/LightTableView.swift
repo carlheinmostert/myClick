@@ -3778,6 +3778,18 @@ private struct LensedCentrePicture: View {
                 LensPendingVeil()
             }
         }
+        // The CORNER LENS LABEL (chip-polish package, 2026-07-08) — bottom-right of the photo, always
+        // present while the publish surface is mounted: "Lens: As Taken" (underlined value; tap opens the
+        // anchored contributing-Clicks popover — the recognition context at capture, names resolved
+        // locally) or "Lens: <Click name>" while a lens is active (plain, no popover). This replaces the
+        // old top "Viewing ..." caption in the Streams header, which is gone.
+        .overlay(alignment: .bottomTrailing) {
+            LensCornerLabelView(
+                label: LensCornerLabel(activeLensName: model.activeLensName),
+                context: ContributingClicksContext(contributingClickIDs: frame.contributingClickIDs,
+                                                   resolveName: { model.name(for: $0) }))
+                .padding(6)
+        }
         .task(id: key) { await drive(key) }
     }
 
