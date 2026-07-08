@@ -367,7 +367,8 @@ struct LightTableInspectEditor: View {
     /// brush overlay owns the drag and paints instead of scrolling the photo (the blocking bug). Two-finger
     /// pinch stays alive. The two modes are mutually exclusive, so at most one brush is ever armed.
     private var brushArmed: Bool {
-        (session.dofBrushMode && session.isDepthOfField(frame.id))
+        guard editable else { return false }   // view-only (decrypt failed): no brush is mounted — keep pan alive
+        return (session.dofBrushMode && session.isDepthOfField(frame.id))
             || (session.removeMode && session.removeBrushMode)
     }
 
