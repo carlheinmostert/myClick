@@ -37,12 +37,17 @@ struct LightTableFrame: Identifiable {
     /// The obscure-style token the persisted render is in (nil = pre-styles legacy). Surfaced from
     /// the sidecar so the session's per-photo style map survives a relaunch.
     var styleToken: String?
+    /// Whether the persisted render carries the DEPTH-OF-FIELD option (spec section 4.1).
+    /// Surfaced from the sidecar so the session's per-photo DoF set survives a relaunch;
+    /// patched by `applyFaceFix` when the option flips.
+    var dofApplied: Bool
 
     init(_ item: PocketItem) {
         id = item.id; thumbnail = item.thumbnail; render = nil; state = item.state
         createdAt = item.createdAt; faces = item.faces; displayOrder = item.displayOrder
         contributingClickIDs = item.clickRefs ?? []
         styleToken = item.styleToken
+        dofApplied = item.dof
     }
 
     #if DEBUG
@@ -53,6 +58,7 @@ struct LightTableFrame: Identifiable {
         self.createdAt = Date(); self.faces = faces; self.displayOrder = 0
         self.contributingClickIDs = contributingClickIDs
         self.styleToken = nil
+        self.dofApplied = false
     }
     #endif
 

@@ -92,6 +92,13 @@ struct PocketRecord: Codable, Equatable, Identifiable {
     /// Privacy-inert (a look, not a person), riding inside the already-encrypted sidecar.
     var styleToken: String? = nil
 
+    /// Whether the CURRENT render blob was rendered with the fake DEPTH-OF-FIELD option (Obscure
+    /// Styles spec section 4.1) — a per-photo OPTION, never a default, never cascaded. The source
+    /// of the provenance stamp's `dof` and of the session's per-photo DoF set across relaunches.
+    /// OPTIONAL so legacy sidecars decode cleanly: nil is a pre-DoF record (option off).
+    /// Privacy-inert (a look, not a person), riding inside the already-encrypted sidecar.
+    var dof: Bool? = nil
+
     /// The record's effective position in the strip's total order: its persisted `displayOrder` if keyed, else
     /// its `createdAt` timestamp (the legacy fallback). Because new keys are minted in the SAME timestamp space
     /// (`PocketOrder`), keyed and unkeyed records sort in one consistent order with no misordering at the seam.
