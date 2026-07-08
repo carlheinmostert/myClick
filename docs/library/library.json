@@ -138,6 +138,11 @@
      "file": "docs/design/iris-shutter/iris-shutter-swiftui-spec.md",
      "title": "Iris shutter — SwiftUI spec",
      "desc": "Build recipe for the native IrisShutterView: blade path table, Canvas assembly, keyframe motion, seam patch, colour tokens, acceptance checks."
+    },
+    {
+     "file": "docs/design/video-live-photo/video-live-photo-capture-and-light-table.md",
+     "title": "Video & Live Photo — capture and Light Table UI",
+     "desc": "The product/UI decisions that ride with ADR-0034 (video and Live Photo via async pocket-develop). The three-way Photo/Video/Live selector in the FloatingToolPill with two redundant signals (pill indicator + the shutter changing look per mode) and mode-option icons that are miniatures of the shutter; the pill as a self-expanding multi-row capsule (one continuous outline + internal seam, never a detached slab) that mode/styles/key-photo/zoom all share, with StyleRackView migrating into it; setting a Live Photo's key photo in the loupe (contextual, Live-only, scrubbing the OBSCURED clip via the expanding row); and the per-item attention badge that carries consent changes, rolls up as one count to the Light Table entry and the app icon, needs tap-read-OK to clear, and gates publishing (reveals re-hideable, revocations not). See ADR-0034."
     }
    ]
   },
@@ -438,6 +443,11 @@
      "file": "docs/adr/0033-light-table-publish-destinations-streaming-on.md",
      "title": "ADR 0033 — Light Table publish destinations: streaming-on current membership",
      "desc": "ACCEPTED (2026-07-02). Carl confirmed: the Light Table STREAMS panel (and Mode B publish picker) lists ALL current non-family Clicks with streaming_enabled=true — NOT gated by frozen contributingClickIDs. Human chooses publish destination; zero-face/zero-coverage publish is red-advisory only, never blocked. Unpinned stream rows sort by coverage descending; pinned rows hold position. Provenance stamp stays audit-only (ADR-0032 §2.6 item 2 unchanged). Clicks Hub shows Matrix-rain behind streaming-on rows. Supersedes ADR-0016 §2.3 contributing-Click gate for the action surface; amends ADR-0032 §2.6 item 1. No PROTOCOL.md or server schema change."
+    },
+    {
+     "file": "docs/adr/0034-video-and-live-photo-async-pocket-develop.md",
+     "title": "ADR 0034 — Video & Live Photo via async pocket-develop",
+     "desc": "ACCEPTED (2026-07-08). Refines ADR-0005 for the moving-image cases and resolves the parked video/Live Photo backlog (#35, #36, #105). In-flight (live) obscuring is REJECTED — thermal (cooks the phone), quality (would degrade the clip), and contention (recording vs recognition fight for the Neural Engine). Instead: all video goes through the ADR-0005 encrypted pocket; obscuring is an ASYNC whole-clip develop pass (a new `developing` state); develop is NOT publish (nothing reaches Apple Photos until the human publishes on the Light Table); the untouched original is retained (encrypted) for the Light-Table dwell and crypto-shredded on publish; undo is pre-publish only; obscuring is per-track, whole-clip, fail-closed-provisional-then-backtrack (never flickers a face); native OS-owned recordings are sealed into the pocket on ingest; consent is re-evaluated at develop AND publish with a HARD publish gate on unacknowledged changes; output is a real Live Photo (full-res key frame / movie-res otherwise; audio NOT obscured — we hide faces, not voices); and the develop worker is governed single-flight, hard-suspended while the camera is live, then thermal/charging/memory gated. Normative mechanism: PROTOCOL.md §8. Ships its own public promise copy (copy guide §7) and design note."
     }
    ]
   },

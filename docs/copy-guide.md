@@ -1,6 +1,6 @@
 # myClick — Copy Guide
 
-*v1.0 · 2026-05-27 · Locked during the front-end design grilling*
+*v1.0 · 2026-05-27 · Locked during the front-end design grilling. §7 added 2026-07-08 with the video / Live Photo feature (see [ADR-0034](adr/0034-video-and-live-photo-async-pocket-develop.md)).*
 
 Brand voice and tone for the app, marketing surfaces, and founder-blog content. Companion to [docs/myClick_founding_brief.md](myClick_founding_brief.md). When the brief and this guide disagree, the brief wins until this guide is updated.
 
@@ -12,6 +12,7 @@ Brand voice and tone for the app, marketing surfaces, and founder-blog content. 
 4. [Anti-patterns — what we don't sound like](#4-anti-patterns--what-we-dont-sound-like)
 5. [v1.0 high-stakes copy checklist (for the brand sprint)](#5-v10-high-stakes-copy-checklist-for-the-brand-sprint)
 6. [Working examples](#6-working-examples)
+7. [Public promise — video and Live Photo](#7-public-promise--video-and-live-photo)
 
 ---
 
@@ -181,3 +182,27 @@ Reference samples that pattern-match the voice. Use as a calibration tool when d
 | The feature that streams photos of your child back to you | *"myClick Streaming"* | *"Guardian Photo Streaming", "Photo feed", "Auto-share"* |
 
 This vocabulary stays consistent across the app, marketing surfaces, and founder content. Drift here weakens the brand; consistency reinforces it.
+
+---
+
+## 7. Public promise — video and Live Photo
+
+Founder-approved, 2026-07-08. The public-facing promise for how myClick handles a video or Live Photo — the plain-English companion to [ADR-0034](adr/0034-video-and-live-photo-async-pocket-develop.md). It runs on the "what we store" / how-privacy-works surfaces (marketing site, in-app privacy explainer). Use it as approved; edit only for light fit to the surface, and keep the honest limits (audio, iCloud after publish, the encrypted original during review) intact — they are the point.
+
+### What happens to a video or Live Photo you take
+
+When you take a photo, myClick hides the faces that aren't yours the instant you tap — the original is never written to your phone in a form anyone could read. That's the strongest promise we make, and it still holds for every still.
+
+Video and Live Photos work differently, and we want to be straight about why. Hiding faces in a moving clip live, as you film, would cook your phone and wreck the video. So we don't. Instead:
+
+- Your clip records at full quality, exactly like your normal camera.
+- It goes straight into a locked space on your phone — not your camera roll, not iCloud. A private, encrypted area only myClick can open, and only while your phone is unlocked and open in front of you.
+- In the background — when your phone is cool and you're not still filming — myClick hides the unrecognised faces, carefully, across the whole clip, so nobody flickers into view for even a frame.
+- You review the hidden version on the Light Table. Nothing reaches your real photos until you publish it yourself.
+- When you publish, the safe version goes to your photos and the untouched original is destroyed — the key is thrown away, the bytes are gone.
+
+**What we're straight about:**
+
+- We hide faces, not voices. A few seconds of sound might catch a name — we don't strip that.
+- Once you publish, it's a normal photo; it syncs to iCloud like any other. So the review step is where your protection lives — that's the moment that matters.
+- The untouched original only exists (encrypted) while the clip is on your Light Table, so you can fix a missed face. Publish it or throw it away and it's gone — no vault of raw footage piling up on your phone.
