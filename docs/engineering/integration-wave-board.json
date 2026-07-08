@@ -8,7 +8,7 @@
     {
       "id": "light-table-wave-july",
       "integrationBranch": "integ/light-table-wave-july",
-      "tip": "7c0edb8b",
+      "tip": "48c8930d",
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
@@ -733,7 +733,7 @@
           "featureBranch": "fix/login-crash-formatting",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress",
+          "intoInteg": "merged",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/iphone-install",
           "tests": [],
           "stack": {
@@ -741,7 +741,7 @@
             "building": 0
           },
           "notes": "",
-          "onDeviceBuild": "Not merged"
+          "onDeviceBuild": "Unknown"
         }
       ]
     },
@@ -760,7 +760,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "2d36d46e",
+      "tip": "494e7875",
       "deviceBuild": null
     }
   ],
