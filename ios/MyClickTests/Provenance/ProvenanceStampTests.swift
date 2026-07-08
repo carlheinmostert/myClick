@@ -78,4 +78,42 @@ final class ProvenanceStampTests: XCTestCase {
         record.styleToken = "sticker.heart"
         XCTAssertEqual(ProvenanceStamp.from(record: record, appVersion: "1").style, "sticker.heart")
     }
+
+    // MARK: depth-of-field vocabulary (Obscure Styles spec section 10 ripple 1)
+
+    /// `dof` round-trips when on; an absent key (every pre-DoF stamp) decodes as off.
+    func test_dof_roundTrips_andAbsentKeyDecodesOff() throws {
+        let stamp = ProvenanceStamp(mode: .capture, style: "mosaic.square", clickIDs: [],
+                                    kept: 1, obscured: 2,
+                                    timestamp: Date(timeIntervalSince1970: 1_700_000_000),
+                                    appVersion: "test", dof: true)
+        let decoded = try XCTUnwrap(ProvenanceStamp(token: try stamp.encode()))
+        XCTAssertTrue(decoded.dof)
+        let legacy = try XCTUnwrap(ProvenanceStamp(token:
+            #"{"v":1,"mode":"c","kept":0,"obscured":0,"ts":"2026-07-08T00:00:00Z","app":"x"}"#))
+        XCTAssertFalse(legacy.dof)
+    }
+
+    /// The key is OMITTED when the option is off — pre-DoF readers and golden tokens see an
+    /// unchanged schema (the ADR-0014 additive-field pattern; no schema-version bump).
+    func test_encode_omitsDoFKeyWhenOff() throws {
+        let stamp = ProvenanceStamp(mode: .capture, style: "mosaic.square", clickIDs: [],
+                                    kept: 0, obscured: 0, timestamp: Date(), appVersion: "test")
+        let obj = try XCTUnwrap(try JSONSerialization.jsonObject(
+            with: Data(stamp.encode().utf8)) as? [String: Any])
+        XCTAssertNil(obj["dof"])
+    }
+
+    /// Develop-time assembly reads the sidecar flag (nil-safe: a legacy record stamps off).
+    func test_fromRecord_readsTheDoFFlag() {
+        let record = PocketRecord(id: UUID(), state: .stamped, createdAt: Date(), decidedAt: nil,
+                                  savedToPhotos: false, wrappedContentKey: Data(),
+                                  originalBlob: "o", renderBlob: "r", thumbnailBlob: nil,
+                                  faces: [], displayOrder: nil, mode: "c", clickRefs: nil,
+                                  styleToken: "mosaic.square", dof: true)
+        XCTAssertTrue(ProvenanceStamp.from(record: record, appVersion: "x").dof)
+        var legacy = record
+        legacy.dof = nil
+        XCTAssertFalse(ProvenanceStamp.from(record: legacy, appVersion: "x").dof)
+    }
 }
