@@ -55,6 +55,26 @@ enum StyleFill {
         max(maxFaceWidth / dotsRadiusDivisor, minDotsRadius)
     }
 
+    // MARK: DoF conditional-obscure floor (PROTOCOL.md section 7.12)
+
+    /// The fraction of a stranger head's WIDTH the depth-of-field scene (bokeh) blur radius must reach
+    /// before that blur ALONE anonymises the head — the point at which a stranger may safely melt into
+    /// the bokeh with no style obscure on top (PROTOCOL.md section 7.12, the conditional-obscure rule).
+    ///
+    /// DERIVED from the watercolor identity-destruction floor (`watercolorRadiusDivisor` = 1/20 of the
+    /// face width, the blur that destroys identity BEFORE the painterly treatment is layered on) and set
+    /// to TWICE it, because under depth-of-field the Gaussian is the SOLE anonymiser: no posterize,
+    /// mosaic, or dot pass reinforces it. A demanding floor keeps the rule fail-closed — the melt is a
+    /// positive confirmation, never a default.
+    static let dofAnonymityBlurFraction: Double = 2.0 / watercolorRadiusDivisor   // = 0.10
+
+    /// The scene-blur radius (px) a stranger head of the given width must be blurred by for the blur to
+    /// anonymise it on its own. Floored at `minWatercolorRadius` so a degenerately small head still
+    /// demands a real blur rather than a near-zero one.
+    static func dofAnonymityFloorRadius(faceWidth: Double) -> Double {
+        max(faceWidth * dofAnonymityBlurFraction, minWatercolorRadius)
+    }
+
     // MARK: the fill layer
 
     /// The full-frame obscured LAYER the obscurer masks into the stranger regions via CIBlendWithMask.
