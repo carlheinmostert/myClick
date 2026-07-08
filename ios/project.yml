@@ -37,14 +37,25 @@ targets:
         excludes:
           - "BuildInfo.swift.template"
           - "BuildNumber.xcconfig"
+          # Version.xcconfig is the committed single-source of MARKETING_VERSION; it is a
+          # build-settings file, not Swift, so keep it out of the compile-sources phase
+          # (like BuildNumber.xcconfig).
+          - "Version.xcconfig"
+          # PendingChanges.swift is tracked as an empty bootstrap and overwritten by the
+          # version-history pre-build script (below) from the git history; it stays in the
+          # compile sources. Exclude its template from the compile-sources phase, exactly
+          # like BuildInfo.swift.template.
+          - "PendingChanges.swift.template"
       - path: Shared
         name: SharedLiveActivity
-    # CFBundleVersion (CURRENT_PROJECT_VERSION) is read from the generated xcconfig so
-    # it stays in lock-step with the on-screen build number. The pre-build script
-    # phase below regenerates both before each build from the git commit count.
+    # configFiles points at Version.xcconfig (the committed MARKETING_VERSION single-source),
+    # which #includes the generated BuildNumber.xcconfig. So one file resolves BOTH the
+    # marketing version (CFBundleShortVersionString, hand-bumped at release) and the build
+    # number (CFBundleVersion / CURRENT_PROJECT_VERSION, stamped from the git commit count by
+    # the pre-build script). XcodeGen allows only one xcconfig per config, hence the include.
     configFiles:
-      Debug: MyClick/BuildNumber.xcconfig
-      Release: MyClick/BuildNumber.xcconfig
+      Debug: MyClick/Version.xcconfig
+      Release: MyClick/Version.xcconfig
     preBuildScripts:
       - name: Stamp build number from git commit count
         # Auto-derives the build number so it can never be hand-forgotten or drift
@@ -54,6 +65,15 @@ targets:
         basedOnDependencyAnalysis: false
         script: |
           "${SRCROOT}/scripts/generate-build-info.sh"
+      - name: Stamp version-history pending delta from git history
+        # Regenerates MyClick/PendingChanges.swift (the dev-only "Coming next" card) from the
+        # feat/fix commits since the latest releases.json entry. Offline, no network, no AI —
+        # the filter is the sanitization. Runs after the build-number stamp, before the
+        # compile-sources phase. Always exits 0 on a shallow/absent repo (empty pending) so
+        # it can never fail a build.
+        basedOnDependencyAnalysis: false
+        script: |
+          "${SRCROOT}/scripts/generate-version-history.sh"
       - name: Generate dev app icon with build number badge
         # Debug (.dev) home-screen icon shows CFBundleVersion in the red banner
         # (AppIcon-Dev + StreamLiveActivity BrandIcon-Dev). Skips Release.
@@ -179,7 +199,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios
-        MARKETING_VERSION: "0.1"
+        # MARKETING_VERSION is set in MyClick/Version.xcconfig (the single-source), referenced
+        # via configFiles above — not inline here, so a release bump edits one file.
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"
         # App icon lives in MyClick/Assets.xcassets/AppIcon.appiconset (single 1024
@@ -270,8 +291,10 @@ targets:
             fi
           done
     configFiles:
-      Debug: MyClick/BuildNumber.xcconfig
-      Release: MyClick/BuildNumber.xcconfig
+      # Version.xcconfig #includes BuildNumber.xcconfig, so this one file resolves both
+      # MARKETING_VERSION (committed single-source) and CURRENT_PROJECT_VERSION (generated).
+      Debug: MyClick/Version.xcconfig
+      Release: MyClick/Version.xcconfig
     info:
       path: StreamLiveActivityExtension/Info.plist
       properties:
@@ -291,7 +314,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.StreamLiveActivity
-        MARKETING_VERSION: "0.1"
+        # MARKETING_VERSION comes from MyClick/Version.xcconfig via configFiles (single-source).
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"
         ENABLE_USER_SCRIPT_SANDBOXING: NO
@@ -338,8 +361,10 @@ targets:
     sources:
       - path: NotificationServiceExtension
     configFiles:
-      Debug: MyClick/BuildNumber.xcconfig
-      Release: MyClick/BuildNumber.xcconfig
+      # Version.xcconfig #includes BuildNumber.xcconfig, so this one file resolves both
+      # MARKETING_VERSION (committed single-source) and CURRENT_PROJECT_VERSION (generated).
+      Debug: MyClick/Version.xcconfig
+      Release: MyClick/Version.xcconfig
     info:
       path: NotificationServiceExtension/Info.plist
       properties:
@@ -360,7 +385,7 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: camera.myclick.ios.NotificationService
-        MARKETING_VERSION: "0.1"
+        # MARKETING_VERSION comes from MyClick/Version.xcconfig via configFiles (single-source).
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1"
         ENABLE_USER_SCRIPT_SANDBOXING: NO

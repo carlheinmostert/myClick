@@ -27,6 +27,14 @@ import SwiftUI
 struct SignInView: View {
     @ObservedObject var session: AuthSessionModel
 
+    /// The camera-measured true glass width, threaded from the root sign-in gate so the `Form` can
+    /// clamp itself to the real screen width even though the whole gate is mounted inside a
+    /// composited, over-wide `.overlay` (see `SignInGateView.screenWidth`). A `Form` is UIKit-backed
+    /// and inflates to its host container, so the clamp is applied to the `Form` itself here — the
+    /// only placement that actually constrains the content. 0 (the default, e.g. the Settings screen
+    /// where this view is used unconstrained) means "no clamp".
+    var screenWidth: CGFloat = 0
+
     /// The email the user is signing in with. Email keyboard, no autocapitalisation.
     @State private var email = ""
 
@@ -78,6 +86,9 @@ struct SignInView: View {
                 signInSection
             }
         }
+        // Clamp the UIKit-backed Form to the camera-measured true glass width. Guarded so a
+        // not-yet-measured (0/non-positive) width stays unconstrained. Centre is correct.
+        .frame(width: screenWidth > 0 ? screenWidth : nil)
         .translucentCardList()
         .navigationTitle("Account")
         .navigationBarTitleDisplayMode(.inline)
@@ -500,6 +511,14 @@ struct SignInGateView: View {
     /// or preview without a live store falls back to the component's own black backdrop.
     var liveFrame: CGImage?
 
+    /// The camera-measured true glass width (`viewfinder.deviceScreenSize.width`). This `.overlay`-
+    /// mounted gate inherits RingNavShell's composited, ~1.6x-inflated width, and the signed-out
+    /// `Form` lives under a UIKit-backed NavigationStack that IGNORES any `.frame` proposed from
+    /// above it — so the true width has to be threaded down and re-applied to the content BELOW the
+    /// NavigationStack (the loupe/camera pattern). 0 until the first root layout; treated as
+    /// unconstrained until measured.
+    var screenWidth: CGFloat = 0
+
     var body: some View {
         ZStack {
             // The frosted live viewfinder underneath: everyone is blurred (recognition hasn't
@@ -514,9 +533,11 @@ struct SignInGateView: View {
             case .signedOut:
                 // Reuse the existing signed-out form — same passkey + magic-link rendering, same
                 // idempotent in-flight handling — embedded in its own NavigationStack so its
-                // `Form` chrome (title, cards) renders standalone over the frost.
+                // `Form` chrome (title, cards) renders standalone over the frost. `screenWidth` is
+                // threaded through so `SignInView` can re-clamp its own `Form` to the true glass
+                // width from INSIDE the NavigationStack (a frame proposed from above it is ignored).
                 NavigationStack {
-                    SignInView(session: session)
+                    SignInView(session: session, screenWidth: screenWidth)
                 }
             case .dismissed, .none:
                 // The app root unmounts the gate once dismissed; nothing to draw.

@@ -1,0 +1,16 @@
+// Version.xcconfig — the SINGLE SOURCE of the marketing version.
+//
+// This is a committed, hand-edited file (NOT generated). MARKETING_VERSION drives
+// CFBundleShortVersionString across the app and both extensions. It is bumped once per
+// PUBLIC release by the release gate (ios/scripts/append-release.sh, PR2), so a version
+// bump edits exactly one line here instead of three inline settings in project.yml.
+//
+// It #includes the GENERATED BuildNumber.xcconfig (written by generate-build-info.sh from
+// the git commit count) so that a target whose configFiles points HERE resolves BOTH:
+//   - MARKETING_VERSION       (committed, below)      -> CFBundleShortVersionString
+//   - CURRENT_PROJECT_VERSION (generated, included)   -> CFBundleVersion
+// XcodeGen allows only one xcconfig file per config, so this is the combining file the
+// three targets reference; BuildNumber.xcconfig stays generated and untouched.
+#include "BuildNumber.xcconfig"
+
+MARKETING_VERSION = 0.1

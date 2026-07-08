@@ -284,7 +284,15 @@ struct MyClickApp: App {
                     // the sim with no auth). Suppress the gate whenever such a launch arg is present; production has
                     // no rig args, so the gate is unchanged for real users.
                     if session.isGateUp && !Self.debugRigActive {
-                        SignInGateOverlay(session: session, liveFrameStore: viewfinder.liveFrameStore)
+                        // Pass the camera-measured true screen width (402pt on an iPhone 17, NOT the
+                        // ~655pt inflated width this `.overlay` inherits from RingNavShell's composited
+                        // root). The gate's signed-out `Form` sits under a UIKit-backed NavigationStack
+                        // that IGNORES any `.frame` proposed from above it, so the clamp has to be
+                        // re-applied to the content BELOW the NavigationStack — the same loupe/camera
+                        // pattern that already re-measures the true glass inside its own child.
+                        SignInGateOverlay(session: session,
+                                          liveFrameStore: viewfinder.liveFrameStore,
+                                          screenWidth: viewfinder.deviceScreenSize.width)
                             .transition(.opacity)
                     }
                 }
@@ -821,6 +829,11 @@ struct MyClickApp: App {
                     // (People / Settings) are separate pushed views and keep their own nav bars + back buttons.
                     .toolbar(.hidden, for: .navigationBar)
             }
+            // Version history "What's New" announcement (PR1). On the first launch after a marketing-version
+            // change, raise the major modal or the minor toast over the camera root, once. A no-op when there
+            // is nothing unseen to announce. Mounted here at the camera root so it presents above the whole
+            // stack. Only a marketing-version bump triggers it — never a build-number-only rebuild.
+            .whatsNewAnnouncement(settings: settings)
             // Inject app settings into the whole navigation stack so destinations pushed from the toolbar
             // (People -> Enroll) can read the gated developer readout flag via @EnvironmentObject.
             .environmentObject(settings)
@@ -859,9 +872,13 @@ struct MyClickApp: App {
     private struct SignInGateOverlay: View {
         @ObservedObject var session: AuthSessionModel
         @ObservedObject var liveFrameStore: LiveFrameStore
+        /// The camera-measured true glass width (`viewfinder.deviceScreenSize.width`), threaded down
+        /// so the signed-out form can re-clamp itself BELOW its NavigationStack (see the `.overlay`
+        /// comment above and `SignInGateView`).
+        var screenWidth: CGFloat
 
         var body: some View {
-            SignInGateView(session: session, liveFrame: liveFrameStore.frame)
+            SignInGateView(session: session, liveFrame: liveFrameStore.frame, screenWidth: screenWidth)
                 .liveFrameStore(liveFrameStore)
                 .environmentObject(session)
         }
