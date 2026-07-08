@@ -166,7 +166,27 @@ final class LightTableSession: ObservableObject {
     }
 
     func load() throws {
-        frames = try store.loadAll().map(LightTableFrame.init).sorted { $0.displayOrder < $1.displayOrder }
+        var loaded = try store.loadAll().map(LightTableFrame.init).sorted { $0.displayOrder < $1.displayOrder }
+        // IDENTITY HEAL (build-1518 lens ledger fix). A recognised face that persisted with a name but NO
+        // `personID` — a legacy pre-c7ae3a5a sidecar, or a face re-labelled by an identify path before those
+        // stamped the id — is fail-closed obscured by every consent lookup (`id?` => obscure), including the
+        // device owner in his own Click. Re-derive the id here from the SAME stable local source that
+        // produced the name (the roster), and PERSIST the heal (sidecar-only rewrite) so the seal path —
+        // which reads faces from the store, not from these in-memory frames — agrees with the lens. Genuinely
+        // unknown faces (stranger / hidden / ambiguous name) are untouched and stay obscured; a persist
+        // failure keeps the in-memory heal and logs loud (the disk copy heals on a later load or face-fix).
+        let roster = rosterMembersProvider()
+        if !roster.isEmpty {
+            for i in loaded.indices {
+                let healed = FaceIdentityHydration.hydrated(loaded[i].faces, roster: roster)
+                guard healed.changed else { continue }
+                loaded[i].faces = healed.faces
+                do { try store.updateFaces(loaded[i].id, faces: healed.faces) } catch {
+                    print("[LightTable] identity heal persist failed for \(loaded[i].id): \(error). In-memory heal stands.")
+                }
+            }
+        }
+        frames = loaded
         // Seed the per-photo style map from the persisted sidecar tokens, so an override (and the
         // exact style every existing render is in) survives a relaunch. Legacy/nil tokens stay out
         // of the map and read as the app default.
@@ -356,7 +376,15 @@ final class LightTableSession: ObservableObject {
     /// currently in-window (wave-lazy-render). A face-fix is always performed on the inspected frame, which is
     /// in-window, so the full render is normally patched too.
     func applyFaceFix(id: UUID, render: CGImage, faces: [ReviewFace], styleToken: String? = nil) throws {
-        let records = faces.map(FaceBridge.record)
+        // DURABLE IDENTITY (build-1518 lens ledger fix): a face-set rewrite must never silently drop a
+        // recognised face's `personID`. Inherit the id a previous record for the SAME face carried (exact
+        // identity continuation only), then fill any still-missing ids from the roster — the same two
+        // fail-closed passes `load()` runs, so a persisted photo can only ever gain known identity here,
+        // never lose it. A re-blurred face (`setHidden` cleared `isMatch`) is untouched by both passes.
+        let previous = frames.first(where: { $0.id == id })?.faces ?? []
+        let merged = FaceIdentityHydration.mergingLastKnownGoodIdentity(into: faces.map(FaceBridge.record),
+                                                                        from: previous)
+        let records = FaceIdentityHydration.hydrated(merged, roster: rosterMembersProvider()).faces
         try store.update(id, render: render, faces: records,
                          styleToken: styleToken ?? effectiveStyle(for: id).token)
         if let i = frames.firstIndex(where: { $0.id == id }) {
@@ -633,6 +661,11 @@ final class LightTableSession: ObservableObject {
         faces[i].isMatch = true
         faces[i].isHidden = false
         faces[i].name = name
+        // Stamp the ROSTER PERSON ID too (build-1518 lens ledger fix): without it the identified member
+        // persisted as a named match with `personID == nil`, which every consent lookup then fail-closed
+        // obscured (ledger reason "id?") — in every shared copy, forever. The id is the picker's own
+        // parameter: the single stable identity the distribute/publish path keys consent on.
+        faces[i].personID = personID
         let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
         guard let render = obscurer.obscure(original, blurring: hiddenRects,
                                             style: effectiveStyle(for: id), quality: .develop) else {

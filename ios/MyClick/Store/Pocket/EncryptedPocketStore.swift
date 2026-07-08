@@ -231,6 +231,20 @@ final class EncryptedPocketStore: @unchecked Sendable {
         try journal.upsert(record)
     }
 
+    /// Replace ONLY an item's face metadata — a single O(1) sidecar rewrite; the render, thumbnail, and
+    /// original blobs are untouched (no image re-encode). This is the IDENTITY-HEAL write (build-1518 lens
+    /// ledger fix, `FaceIdentityHydration`): filling a recognised face's missing `personID` changes which
+    /// faces the publish/distribute path may keep clear, but not a pixel of the reviewed render — so the
+    /// pixels-rewriting `update(_:render:faces:styleToken:)` above would be pure waste here. The sidecar is
+    /// the metadata commit marker (ADR-0008), so this write is exactly as atomic as any other face persist.
+    func updateFaces(_ id: UUID, faces: [FaceRecord]) throws {
+        guard var record = try journal.loadOne(id) else {     // O(1) — rewrite ONE sidecar
+            throw StoreError.itemNotFound(id)
+        }
+        record.faces = faces
+        try journal.upsert(record)
+    }
+
     /// Decrypt a reviewed item into the OBSCURED render JPEG + its face set, for STREAMING publish — WITHOUT
     /// saving to Photos and WITHOUT shredding. This is the read the Streaming seal path needs: it returns the
     /// already-obscured shared-copy bytes (strangers/hidden faces already blurred at review) so `StreamCrypto`

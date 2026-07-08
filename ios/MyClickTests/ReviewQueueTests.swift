@@ -494,6 +494,9 @@ final class ReviewQueueTests: XCTestCase {
         XCTAssertFalse(face.isHidden, "the identified face is un-blurred in this photo")
         XCTAssertTrue(face.isMatch, "it is now a recognised member")
         XCTAssertEqual(face.name, "Alice", "the member name is stamped for the review caption")
+        XCTAssertEqual(face.personID, alice.id,
+                       "the ROSTER PERSON ID is stamped too (build-1518 lens ledger fix) — without it the "
+                       + "publish/distribute path fail-closed obscures the identified member in every shared copy")
         XCTAssertEqual(q.current?.hiddenCount, 0, "it left the blur set")
         XCTAssertEqual(correction.taughtPersonID, alice.id, "the profile is taught for the SELECTED member")
     }
