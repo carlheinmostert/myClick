@@ -170,7 +170,11 @@ struct PersonRemover: PersonRemoving {
     }
 
     /// Union bbox -> working crop: +50% each side, expand the shorter axis toward square, clamp to the image.
-    private static func squarishExpandedRect(_ bbox: CGRect, imageWidth: Int, imageHeight: Int) -> CGRect {
+    /// The crop is built from the WHOLE-BODY instance mask's bounding box (`maskBoundingBoxCI(masks.target)`),
+    /// so a tall standing body yields a tall bbox and the squarish expansion grows the WIDTH to cover it — the
+    /// LaMa crop spans the whole body, never just the head (v2 change f). Internal so the whole-body-crop
+    /// geometry is unit-checked without Vision.
+    static func squarishExpandedRect(_ bbox: CGRect, imageWidth: Int, imageHeight: Int) -> CGRect {
         var rect = bbox.insetBy(dx: -bbox.width * 0.5, dy: -bbox.height * 0.5)
         let s = max(rect.width, rect.height)
         rect = rect.insetBy(dx: -(s - rect.width) / 2, dy: -(s - rect.height) / 2)

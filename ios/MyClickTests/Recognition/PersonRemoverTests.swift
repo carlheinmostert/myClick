@@ -84,4 +84,28 @@ final class PersonRemoverTests: XCTestCase {
         }
         XCTAssertTrue(reason.contains("available"))
     }
+
+    // MARK: whole-body crop geometry (v2 change f) — the LaMa crop must cover the WHOLE BODY, not just the head
+
+    func testCropCoversWholeBodyForTallSilhouette() {
+        // A tall standing body bounding box (narrow + almost the full image height). The LaMa working crop is
+        // built from THIS whole-body mask bbox, so it must span the full body height (squared up + expanded),
+        // not collapse to a head-sized square.
+        let body = CGRect(x: 400, y: 100, width: 120, height: 800)
+        let crop = PersonRemover.squarishExpandedRect(body, imageWidth: 1000, imageHeight: 1000)
+        // The crop covers the whole body vertically (top near the head, bottom near the feet).
+        XCTAssertLessThanOrEqual(crop.minY, body.minY, "crop reaches the head")
+        XCTAssertGreaterThanOrEqual(crop.maxY, body.maxY, "crop reaches the feet — the whole body, not the head")
+        // Squared up: the shorter (width) axis grew to roughly match the body height, so the fill has context on
+        // both sides of a narrow standing figure.
+        XCTAssertGreaterThan(crop.width, body.width * 3, "the narrow body's crop is expanded toward square")
+    }
+
+    func testHeadOnlyBoxWouldGiveOnlyASmallCrop() {
+        // A head-sized bbox (what the OLD face-region path would feed) yields a SMALL crop — the contrast that
+        // shows a whole-body mask (above) is what makes the erase cover the body.
+        let head = CGRect(x: 440, y: 100, width: 90, height: 90)
+        let crop = PersonRemover.squarishExpandedRect(head, imageWidth: 1000, imageHeight: 1000)
+        XCTAssertLessThan(crop.height, 250, "a head-sized bbox can never cover a standing body")
+    }
 }
