@@ -243,12 +243,21 @@ struct ViewfinderView: View {
             // The button just commits the press; the model owns the cue and the synchronous grab.
             model.shutter()
         } label: {
-            Circle().fill(.white).frame(width: 72, height: 72)
+            Circle().fill(model.isRecordingVideo ? Color.red : .white).frame(width: 72, height: 72)
                 .overlay(Circle().stroke(.black.opacity(0.2), lineWidth: 2))
         }
         // Stable id so the shutter-feedback rig (item 55) can real-tap the actual button rapidly and assert
         // the synchronous-feedback contract from the event log. Inert in production (no behaviour attached).
         .accessibilityIdentifier("viewfinder.shutter")
+        // TODO: replace with the Photo / Video / Live mode selector (#666). TEMP video trigger (video/Live-Photo
+        // spine, Stage B): a QuickTake-style LONG-PRESS starts recording, the release stops it. A quick TAP still
+        // takes a photo (the Button action above). SIM-SAFE: recording no-ops on the Simulator (no camera). The
+        // start/stop are idempotent (guarded by `isRecordingVideo`), so a long-press release can't double-fire.
+        .onLongPressGesture(minimumDuration: 0.4, maximumDistance: 40) {
+            model.recordVideo()
+        } onPressingChanged: { pressing in
+            if !pressing && model.isRecordingVideo { model.stopVideoRecording() }
+        }
     }
 
     /// The flip-camera button — shared by both layouts. Disabled WHILE a switch is reconfiguring the

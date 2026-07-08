@@ -135,6 +135,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// re-renders when the persistent table changes — keep / shred / develop / launch-load.
     private var lightTableObserver: AnyCancellable?
 
+    /// The background render worker for the video / Live-Photo spine (Stage B). Turns each `.rendering` video
+    /// pocket item into an obscured render movie + poster, single-flight and suspended while the camera is
+    /// recording, then flips the in-memory Light Table frame to the reviewable obscured poster. Nil when the
+    /// pocket could not open (Light Table unavailable), exactly like `lightTable`.
+    let videoRenderWorker: VideoRenderWorker?
+    /// True WHILE a video recording is in progress (the TEMP long-press trigger). Drives the shutter's recording
+    /// affordance and, mirrored into the worker, suspends background rendering while recording. Main-thread only.
+    @Published private(set) var isRecordingVideo = false
+
     /// THE SINGLE SOURCE OF TRUTH for "photos currently on the Light Table" (wave-lt-count). The persistent
     /// pocket count (`visibleFrames` — undecided + kept) PLUS any captured-but-still-processing placeholders
     /// (`processingCount`), so it includes in-flight shots the INSTANT they are fired (the badge jumps to the
@@ -562,7 +571,18 @@ final class ViewfinderModel: NSObject, ObservableObject {
                               correction: correction,
                               rosterMembers: { store.all().map { (id: $0.id, name: $0.name) } })
         }
+        // The background video render worker (video/Live-Photo spine, Stage B). Built over the SAME pocket store;
+        // its render-complete callback is late-bound after `super.init()` (it captures `self`). Nil when the
+        // pocket is unavailable, exactly like `lightTable`.
+        self.videoRenderWorker = openedStore.map { VideoRenderWorker(store: $0) }
         super.init()
+        // Late-bind the render-complete hook: when a background render finishes, flip the in-memory Light Table
+        // frame from the `.rendering` placeholder to the reviewable obscured poster (on the main actor).
+        videoRenderWorker?.setOnRendered { [weak self] rendered in
+            Task { @MainActor in
+                self?.lightTable?.applyVideoRender(id: rendered.id, poster: rendered.poster, faces: rendered.faces)
+            }
+        }
         // The teach -> live-roster-refresh hook (finding 9): the viewfinder + capture pipeline must see a
         // corrected template on the very next frame/shot. `refreshRoster()` is now async (it decrypts the
         // backend roster), lock-guarded, so firing it in a detached Task from the main-actor identify path
@@ -588,6 +608,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // as the table changes (keep / shred / develop): the pocket is the source of truth, not the
         // in-memory tray. Forward the session's changes so the observing view re-renders.
         try? lightTable?.load()
+        // LAUNCH DRAIN (video/Live-Photo spine): any `.rendering` video left by a previous run (its original movie
+        // is intact in the pocket; its render was never produced) is re-enqueued so the background worker finishes
+        // it. Single-flight inside the worker, so this is safe to fire as a batch.
+        if let pending = lightTable?.renderingVideoFrames.map(\.id), !pending.isEmpty {
+            videoRenderWorker?.enqueue(pending)
+        }
         lightTableObserver = lightTable?.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         #if DEBUG
         // Start the session memory watchdog at launch (wave-suspend-detect — the measurement instrument).
@@ -835,6 +861,113 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
     /// Flip between the rear (photograph others) and front (selfie) cameras.
     func flipCamera() { camera.switchCamera() }
+
+    // MARK: - Video capture (video/Live-Photo spine, Stage B — TEMP long-press trigger)
+    //
+    // TODO: replace with the Photo / Video / Live mode selector (#666). This slice wires the SPINE only: a
+    // long-press on the shutter starts recording and the release stops it (QuickTake-style), so the video path
+    // is device-testable end to end without the real mode UI. SIM-SAFE: `CameraSession.startVideoRecording`
+    // no-ops on the Simulator (no camera), so a long-press there does nothing (the synthetic-clip test exercises
+    // the render worker instead).
+
+    /// Start recording video (the TEMP long-press trigger). Suspends the background render worker for the duration
+    /// (it must not contend the camera while recording), then records into an `NSFileProtectionComplete` temp file.
+    @MainActor
+    func recordVideo() {
+        guard !isRecordingVideo else { return }
+        guard let url = Self.makeRecordingTempURL() else {
+            lastError = "Couldn't start recording — no temporary space available."
+            return
+        }
+        isRecordingVideo = true
+        videoRenderWorker?.setRecording(true)   // never render while the camera is recording
+        camera.startVideoRecording(to: url)
+    }
+
+    /// Stop the in-flight video recording (the TEMP long-press release). The finished file arrives via
+    /// `cameraSession(_:didFinishRecordingTo:error:)`. Idempotent — a no-op if not recording.
+    @MainActor
+    func stopVideoRecording() {
+        guard isRecordingVideo else { return }
+        isRecordingVideo = false
+        camera.stopVideoRecording()
+        // Resume the worker; `didFinishRecordingTo` will enqueue the just-recorded clip once it lands.
+        videoRenderWorker?.setRecording(false)
+    }
+
+    /// Seal a just-recorded movie into the pocket as a `.rendering` video item and enqueue the background render
+    /// worker (video/Live-Photo spine). Mirrors `persistToPocket` / `ModeBImporter.persist`: the UNOBSCURED
+    /// original movie is sealed as ciphertext (never developed), a content-free placeholder frame is appended to
+    /// the open Light Table, and the worker produces the obscured render off the main actor. The temp recording
+    /// file is deleted once its bytes are sealed. Fail-loud: a read/seal failure logs and drops the clip (nothing
+    /// unobscured is ever written to Photos).
+    @MainActor
+    private func processVideoCapture(url: URL) async {
+        defer { try? FileManager.default.removeItem(at: url) }
+        guard let store = pocketStore, let session = lightTable, let worker = videoRenderWorker else { return }
+        let movie: Data
+        do {
+            movie = try Data(contentsOf: url)
+        } catch {
+            os_log("video capture: could not read the recorded movie — dropping it: %{public}@",
+                   log: .default, type: .error, String(describing: error))
+            return
+        }
+        // The content-free placeholder tile shown while the render is in flight (never a scene frame — no
+        // unobscured pixels reach the strip). A small neutral grey tile.
+        let placeholder = Self.neutralVideoPlaceholder()
+        let clickIDs = contributingClicks.map(\.clickID)
+        // Seal the original movie (off the main actor — AES + file write), then append the placeholder + enqueue.
+        let id: UUID? = await Task.detached(priority: .userInitiated) {
+            do {
+                return try store.putRenderingVideo(originalMovie: movie,
+                                                   placeholderThumbnail: placeholder,
+                                                   mode: ProvenanceStamp.Mode.capture.rawValue,
+                                                   clickRefs: clickIDs)
+            } catch {
+                os_log("video capture: failed to seal the recorded movie to the pocket — dropping it: %{public}@",
+                       log: .default, type: .error, String(describing: error))
+                return nil
+            }
+        }.value
+        guard let id else { return }
+        session.appendRenderingVideo(id: id, placeholder: placeholder, clickRefs: clickIDs)
+        worker.enqueue(id)
+    }
+
+    /// A small, content-free neutral grey tile — the `.rendering` video placeholder shown on the strip while the
+    /// obscured render is produced in the background (NEVER a scene frame). A 256x256 solid, downscaled to the
+    /// strip thumbnail by the append; nil-proof (a 1x1 fallback is impossible on any supported device).
+    private static func neutralVideoPlaceholder() -> CGImage {
+        let side = 256
+        if let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: CGColorSpaceCreateDeviceRGB(),
+                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+            ctx.setFillColor(gray: 0.16, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: side, height: side))
+            if let image = ctx.makeImage() { return image }
+        }
+        return Self.tinyPlaceholderPixel   // unreachable on supported devices; never force-unwrap on this path
+    }
+
+    /// A temp `.mov` URL inside an `NSFileProtectionComplete` directory (video/Live-Photo spine). The directory's
+    /// complete-protection default is inherited by the movie file the OS writes into it, so the unobscured
+    /// recording is encrypted at rest for the brief window before it is sealed into the pocket and deleted.
+    private static func makeRecordingTempURL() -> URL? {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("video-capture", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
+                                                    attributes: [.protectionKey: FileProtectionType.complete])
+            // Belt-and-braces: (re)assert complete protection on the directory so files created inside inherit it.
+            try FileManager.default.setAttributes([.protectionKey: FileProtectionType.complete],
+                                                  ofItemAtPath: dir.path)
+        } catch {
+            os_log("video capture: could not create a protected temp directory: %{public}@",
+                   log: .default, type: .error, String(describing: error))
+            return nil
+        }
+        return dir.appendingPathComponent("capture-\(UUID().uuidString).mov")
+    }
 
     /// Apply the desired microphone state to the camera. MUTED (the default) keeps a polite mixing
     /// audio session so other audio keeps playing; ON claims a record-capable session. Surfaces a
@@ -1951,6 +2084,25 @@ extension ViewfinderModel: CameraSessionDelegate {
             case .noInput:
                 self.lastError = "The camera isn't available right now. Check that myClick has camera access in Settings."
             }
+        }
+    }
+
+    /// A video recording finished (video/Live-Photo spine, Stage B). Delivered on AVFoundation's background queue.
+    /// On a clean finish, seal + enqueue the clip; on an error with no usable file, drop it (fail-loud in the log,
+    /// never a leak — nothing unobscured is ever developed).
+    func cameraSession(_ s: CameraSession, didFinishRecordingTo url: URL, error: Error?) {
+        // A non-nil error can still leave a usable file (a max-duration stop), but a hard failure may not — guard
+        // on the file existing before sealing it. Either way, hop to the main actor for the pocket / Light Table.
+        let usable = FileManager.default.fileExists(atPath: url.path)
+        Task { @MainActor in
+            self.isRecordingVideo = false
+            self.videoRenderWorker?.setRecording(false)
+            guard usable else {
+                try? FileManager.default.removeItem(at: url)
+                if let error { self.lastError = "That video couldn't be saved. \(error.localizedDescription)" }
+                return
+            }
+            await self.processVideoCapture(url: url)
         }
     }
 }
