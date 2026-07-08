@@ -42,9 +42,16 @@ struct ProvenanceStamp: Equatable {
     /// a look, not a person.
     let dof: Bool
 
+    /// How many strangers were ERASED from this render by the removal option (Obscure Styles spec section 4.2 /
+    /// section 10.1 "applied options"). Encoded as a `"removed": N` key ONLY when > 0 (absent = none), so
+    /// pre-removal stamps and readers are untouched — the additive-field pattern, no schema bump. A removed face
+    /// is counted HERE, never in `obscured` (it is gone, not obscured). Identity-free: a count, not a person.
+    let removed: Int
+
     init(schemaVersion: Int = currentSchemaVersion, mode: Mode,
          style: String = ProvenanceStamp.legacyStyleToken, clickIDs: [UUID],
-         kept: Int, obscured: Int, timestamp: Date, appVersion: String, dof: Bool = false) {
+         kept: Int, obscured: Int, timestamp: Date, appVersion: String, dof: Bool = false,
+         removed: Int = 0) {
         self.schemaVersion = schemaVersion
         self.mode = mode
         self.style = style
@@ -54,6 +61,7 @@ struct ProvenanceStamp: Equatable {
         self.timestamp = timestamp
         self.appVersion = appVersion
         self.dof = dof
+        self.removed = removed
     }
 
     private static let iso: ISO8601DateFormatter = {
@@ -85,6 +93,7 @@ struct ProvenanceStamp: Equatable {
             "app": appVersion,
         ]
         if dof { obj["dof"] = true }   // present ONLY when on — absent = off (additive field)
+        if removed > 0 { obj["removed"] = removed }   // present ONLY when > 0 — absent = none (additive field)
         // sortedKeys keeps `v` deterministically placed and the token stable for tests. A serialization
         // failure throws (fail loud) — never a silent empty-string token that reads back as "unstamped".
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) else {
@@ -111,9 +120,11 @@ struct ProvenanceStamp: Equatable {
         let style = (obj["style"] as? String) ?? Self.legacyStyleToken
         // Absent on every pre-DoF stamp -> off. Additive field: unknown to old readers, optional here.
         let dof = (obj["dof"] as? Bool) ?? false
+        // Absent on every pre-removal stamp -> 0. Additive field, same forward/backward tolerance.
+        let removed = (obj["removed"] as? Int) ?? 0
         self.init(schemaVersion: v, mode: mode, style: style,
                   clickIDs: clickStrings.compactMap(UUID.init(uuidString:)),
-                  kept: kept, obscured: obscured, timestamp: ts, appVersion: app, dof: dof)
+                  kept: kept, obscured: obscured, timestamp: ts, appVersion: app, dof: dof, removed: removed)
     }
 }
 
@@ -126,11 +137,13 @@ extension ProvenanceStamp {
     static func from(record: PocketRecord, appVersion: String) -> ProvenanceStamp {
         let kept = record.faces.filter { $0.isMatch && !$0.isHidden }.count
         let obscured = record.faces.filter { $0.isHidden }.count
+        // Erased strangers are counted here, never in `obscured` — a removed face is `isHidden == false`.
+        let removed = record.faces.filter(\.isRemoved).count
         let mode: Mode = (record.mode == "i") ? .import : .capture
         return ProvenanceStamp(mode: mode, style: record.styleToken ?? Self.legacyStyleToken,
                                clickIDs: record.clickRefs ?? [],
                                kept: kept, obscured: obscured,
                                timestamp: record.createdAt, appVersion: appVersion,
-                               dof: record.dof ?? false)
+                               dof: record.dof ?? false, removed: removed)
     }
 }

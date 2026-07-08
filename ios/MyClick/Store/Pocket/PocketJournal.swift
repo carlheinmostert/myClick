@@ -41,6 +41,14 @@ struct FaceRecord: Codable, Equatable {
     /// unidentified face that stays blurred in any shared copy. Privacy-inert opaque id riding inside the
     /// already-encrypted per-item sidecar; no name, no biometric, no server boundary crossed.
     var personID: UUID? = nil
+
+    /// Whether this stranger was ERASED from the photo by the removal option (Obscure Styles design spec
+    /// section 4.2). Persisted so a removal survives a relaunch and the develop-time provenance stamp can count
+    /// it. OPTIONAL/defaulted false so legacy sidecars decode cleanly via synthesized `decodeIfPresent`: a
+    /// missing key is a pre-removal record (nobody removed). A removed face is `isRemoved == true` and
+    /// `isHidden == false` — gone, not obscured. Privacy-inert (no name, no biometric); rides inside the
+    /// already-encrypted per-item sidecar and crosses no device boundary.
+    var isRemoved: Bool = false
 }
 
 /// One pocket item's metadata. Holds the wrapped content key — removing the record
