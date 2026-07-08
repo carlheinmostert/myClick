@@ -139,7 +139,7 @@ final class EncryptedPocketStore: @unchecked Sendable {
                 return PocketItem(id: record.id, thumbnail: thumbnail, state: record.state,
                                   createdAt: record.createdAt, faces: record.faces,
                                   displayOrder: record.effectiveOrder, clickRefs: record.clickRefs,
-                                  styleToken: record.styleToken)
+                                  styleToken: record.styleToken, dof: record.dof ?? false)
             }
     }
 
@@ -216,7 +216,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// render is re-encrypted under the same content key, and the THUMBNAIL is regenerated from the new render so
     /// the strip plate reflects the fix even when the frame is dehydrated (wave-lazy-render). A legacy record
     /// with no thumbnail blob gains one here (lazy migration on its first face-fix write).
-    func update(_ id: UUID, render: CGImage, faces: [FaceRecord], styleToken: String? = nil) throws {
+    func update(_ id: UUID, render: CGImage, faces: [FaceRecord], styleToken: String? = nil,
+                dof: Bool? = nil) throws {
         guard var record = try journal.loadOne(id) else {     // O(1) — rewrite ONE sidecar
             throw StoreError.itemNotFound(id)
         }
@@ -228,6 +229,7 @@ final class EncryptedPocketStore: @unchecked Sendable {
         record.thumbnailBlob = thumbName
         record.faces = faces
         if let styleToken { record.styleToken = styleToken }   // nil = leave the recorded style unchanged
+        if let dof { record.dof = dof }                        // nil = leave the recorded option unchanged
         try journal.upsert(record)
     }
 
@@ -401,4 +403,7 @@ struct PocketItem: Identifiable {
     /// The obscure-style token the persisted render is in (nil = pre-styles legacy), surfaced from
     /// the sidecar so the Light Table session can seed its per-photo style map across relaunches.
     var styleToken: String? = nil
+    /// Whether the persisted render carries the DEPTH-OF-FIELD option (nil-safe surfaced from the
+    /// sidecar's `dof`), so the session seeds its per-photo DoF set across relaunches.
+    var dof: Bool = false
 }
