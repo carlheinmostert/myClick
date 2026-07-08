@@ -14,7 +14,7 @@ import SwiftUI
 //     everything else is neutral dark. The chip perimeter never changes with state.
 //     (SUPERSEDED 2026-07-08: the active lens section was briefly LIQUID GLASS — dropped on device
 //     feedback, build 1525: no refractive content on the flat dark panel, so glass read as white-on-black.
-//     The lens effect moved ONTO THE PHOTO — see `LensLookTreatment` / `LensRimOverlay`.)
+//     The lens effect moved ONTO THE PHOTO — see `LensLookTreatment` / `LensSheenOverlay`.)
 //
 // `LensCornerLabelView` at the bottom is the SwiftUI rendering of the label + its anchored popover.
 

@@ -3821,14 +3821,15 @@ private struct StripMarkerLayer: View {
 // in flight past a short flicker threshold, the plate shows a FAIL-CLOSED VEIL (the photo dimmed + a small
 // progress hint) instead of ever presenting another selection's pixels as the chosen lens.
 //
-// PHOTO UNDER GLASS (founder pivot, 2026-07-08): while a destination lens is ACTIVE, the DISPLAYED lens
-// render is additionally treated with the lens look — gentle centre magnification + faint vignette
-// (`LensLookTreatment`) — and the photo frame gains a bright specular rim (`LensRimOverlay`, Liquid Glass
-// on iOS 26). PREVIEW-ONLY: the treatment is computed HERE, at presentation time, from the engine's
-// completed render, and lives only in this view's state. The engine cache stays untreated, and the
-// sealed/published bytes (SupabaseStreamRelayApiClient → `sealableReviewedCopy` → `StreamSharedCopy`)
-// never pass through this view at all. The base view ("As Taken", no lens) draws `frame.displayRender`
-// with NO treatment and NO rim.
+// LIQUID GLASS (founder pivot, build 1526 device review): while a destination lens is ACTIVE, the DISPLAYED
+// lens render is treated to look like it sits under rippling liquid glass — a rippling refraction + a
+// brightness/saturation lift (`LensLookTreatment`), topped by a slow diagonal SPECULAR SHEEN that sweeps
+// across the plate (`LensSheenOverlay`, animated; real `glassEffect` on the streak on iOS 26). There is NO
+// border/rim (the old white glass-rim read as generic UI and was cut). PREVIEW-ONLY: the pixel treatment is
+// computed HERE, at presentation time, from the engine's completed render, and lives only in this view's
+// state. The engine cache stays untreated, and the sealed/published bytes (SupabaseStreamRelayApiClient →
+// `sealableReviewedCopy` → `StreamSharedCopy`) never pass through this view at all. The base view ("As
+// Taken", no lens) draws `frame.displayRender` with NO treatment and NO sheen.
 private struct LensedCentrePicture: View {
     @ObservedObject var model: LightTablePublishModel
     @ObservedObject var engine: DestinationLensEngine
@@ -3887,7 +3888,7 @@ private struct LensedCentrePicture: View {
         }
         ZStack {
             StripPicture(image: presented ?? frame.displayRender, faces: frame.faces,
-                         showMarkers: showMarkers, lensRim: lensImage != nil)
+                         showMarkers: showMarkers, lensActive: lensImage != nil)
             #if MYCLICK_DEVELOPER
             // Lens decision overlay (dev-only; Settings > Developer > "Lens decision overlay"): badge each
             // face with its LIVE verdict, computed from the CURRENT inputs by the same pure function the
@@ -3934,7 +3935,7 @@ private struct LensedCentrePicture: View {
         }
         if let treatedLens, treatedLens.source == ObjectIdentifier(lens) { return }   // already treated
         let treated = await Task.detached(priority: .userInitiated) {
-            LensLookTreatment.apply(to: lens)
+            LensLookTreatment.treatment(for: lens)
         }.value
         guard !Task.isCancelled, let treated else { return }
         treatedLens = (ObjectIdentifier(lens), treated)
@@ -4035,9 +4036,9 @@ private struct StripPicture: View {
     let image: CGImage
     var faces: [FaceRecord] = []
     var showMarkers: Bool = false
-    /// True while a destination lens is presented on this plate — draws the bright specular rim around the
-    /// DRAWN photo edges (the "photo under glass" frame; Liquid Glass on iOS 26). Base view: false, no rim.
-    var lensRim: Bool = false
+    /// True while a destination lens is presented on this plate — draws the animated liquid-glass specular
+    /// SHEEN sweeping across the DRAWN photo (the "under glass" cue). Base view: false, no sheen.
+    var lensActive: Bool = false
 
     var body: some View {
         GeometryReader { geo in
@@ -4065,13 +4066,13 @@ private struct StripPicture: View {
                         .frame(width: picture.width, height: picture.height)
                         .allowsHitTesting(false)   // markers are purely visual on the strip
                 }
-                if lensRim {
-                    // The rim rides the VISIBLE photo edges: the projection of the full image, clipped to
+                if lensActive {
+                    // The sheen rides the VISIBLE photo rect: the projection of the full image, clipped to
                     // the aperture (fill-mode overflow is cropped away; fit-mode letterboxing insets it).
                     let drawn = StripFaceProjection.projectedRect(
                         imageRect: CGRect(origin: .zero, size: imageSize),
                         imageSize: imageSize, picture: picture)
-                    LensRimOverlay(photoRect: drawn.intersection(CGRect(origin: .zero, size: picture)))
+                    LensSheenOverlay(photoRect: drawn.intersection(CGRect(origin: .zero, size: picture)))
                         .frame(width: picture.width, height: picture.height)
                         .allowsHitTesting(false)
                 }
@@ -4081,37 +4082,70 @@ private struct StripPicture: View {
     }
 }
 
-/// The bright specular RIM around an active lens's photo frame — the "under glass" edge. On iOS 26 a thin
-/// LIQUID GLASS band traces the photo border (over the photo it has real content to refract — the founder
-/// pivot away from glass on the flat dark chip panel), topped by a fine specular hairline so the edge reads
-/// bright. Below iOS 26 the hairline gradient stroke stands alone. Purely decorative; never hit-testable.
-private struct LensRimOverlay: View {
+/// The animated LIQUID-GLASS SPECULAR SHEEN over an active lens's photo — the signature "the glass is alive"
+/// cue (founder pivot, build 1526). A slow diagonal bright streak sweeps top-left → bottom-right across the
+/// drawn photo on a ~3.4s loop (`TimelineView(.animation)`), brightening the photo where it passes
+/// (`.plusLighter`). On iOS 26 the SAME moving streak additionally carries the real SwiftUI `glassEffect`,
+/// masked to the streak so the refraction stays confined to the highlight and faces elsewhere read clean.
+/// No border/rim — the old white frame was cut. Purely decorative; never hit-testable. A still screenshot
+/// cannot show the motion; the sweep is the point.
+private struct LensSheenOverlay: View {
     /// The drawn photo's rect within the plate aperture (already clipped to the aperture).
     let photoRect: CGRect
 
-    private static let glassBandWidth: CGFloat = 5
-    private static let corner: CGFloat = 3
+    /// Seconds for one full diagonal sweep — slow enough to read as a calm shimmer, not a strobe.
+    private static let period: TimeInterval = 3.4
+    /// Half-width of the bright band as a fraction of the sweep axis — a soft, feathered streak.
+    private static let band: CGFloat = 0.16
+    /// Peak opacity of the specular white at the streak's centre — present but non-distracting.
+    private static let peak: Double = 0.5
 
     var body: some View {
-        if photoRect.width > Self.glassBandWidth * 2, photoRect.height > Self.glassBandWidth * 2 {
-            let band = photoRect.insetBy(dx: Self.glassBandWidth / 2, dy: Self.glassBandWidth / 2)
-            ZStack {
-                if #available(iOS 26.0, *) {
-                    Color.clear
-                        .glassEffect(.regular,
-                                     in: Path(roundedRect: band, cornerRadius: Self.corner)
-                                        .strokedPath(StrokeStyle(lineWidth: Self.glassBandWidth)))
+        guard photoRect.width > 1, photoRect.height > 1 else { return AnyView(EmptyView()) }
+        return AnyView(
+            TimelineView(.animation) { timeline in
+                let phase = Self.phase(at: timeline.date)
+                let gradient = LinearGradient(gradient: Self.sheenGradient(phase: phase),
+                                              startPoint: .topLeading, endPoint: .bottomTrailing)
+                ZStack {
+                    // The bright specular streak — brightens the photo where it passes.
+                    Rectangle().fill(gradient).blendMode(.plusLighter)
+                    // iOS 26: real glass refraction, confined to the moving streak by masking with the
+                    // same gradient — the photo has real content under the highlight to refract.
+                    if #available(iOS 26.0, *) {
+                        Rectangle().fill(.clear)
+                            .glassEffect(.regular, in: Rectangle())
+                            .mask(Rectangle().fill(gradient))
+                    }
                 }
-                // The specular highlight: a fine bright gradient hairline on the band's centreline —
-                // rides ON the glass (iOS 26) or stands alone as the fallback rim (earlier).
-                Path(roundedRect: band, cornerRadius: Self.corner)
-                    .stroke(LinearGradient(colors: [.white.opacity(0.85), .white.opacity(0.3)],
-                                           startPoint: .topLeading, endPoint: .bottomTrailing),
-                            lineWidth: 1.2)
+                .frame(width: photoRect.width, height: photoRect.height)
+                .position(x: photoRect.midX, y: photoRect.midY)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
-            .transition(.opacity)
-            .accessibilityHidden(true)
-        }
+        )
+    }
+
+    /// The sweep phase in 0...1 from the wall clock — pure so the streak position is deterministic per tick.
+    static func phase(at date: Date) -> CGFloat {
+        let t = date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period)
+        return CGFloat(t / period)
+    }
+
+    /// A diagonal gradient with a single soft white band whose centre travels from just off the top-left
+    /// (-band) to just off the bottom-right (1+band) as `phase` goes 0→1, so the streak fully enters and
+    /// exits. Stops are clamped to 0...1 and kept strictly ascending.
+    static func sheenGradient(phase: CGFloat) -> Gradient {
+        let centre = phase * (1 + 2 * band) - band          // -band ... 1+band
+        let lo = min(max(centre - band, 0), 1)
+        let mid = min(max(centre, 0.0002), 0.9998)
+        let hi = min(max(centre + band, 0), 1)
+        var stops: [Gradient.Stop] = [.init(color: .clear, location: 0)]
+        if lo > 0.0001 { stops.append(.init(color: .clear, location: lo)) }
+        stops.append(.init(color: .white.opacity(peak), location: mid))
+        if hi < 0.9999 { stops.append(.init(color: .clear, location: hi)) }
+        stops.append(.init(color: .clear, location: 1))
+        return Gradient(stops: stops)
     }
 }
 

@@ -2,11 +2,12 @@ import XCTest
 import CoreGraphics
 @testable import MyClick
 
-/// The "photo under glass" lens look (founder pivot, 2026-07-08): the DISPLAYED lens preview is treated
-/// (centre bump + faint vignette) at PRESENTATION time only. These tests pin the two halves of that
-/// contract:
+/// The LIQUID-GLASS lens look (founder pivot, build 1526): the DISPLAYED lens preview is treated (rippling
+/// refraction + brightness/saturation lift) at PRESENTATION time only. These tests pin the two halves of
+/// that contract:
 ///   1. the treatment itself — same dimensions, genuinely different pixels, a NEW image whose source is
-///      never mutated (so the engine's cached render / any shared CGImage stays pristine);
+///      never mutated (so the engine's cached render / any shared CGImage stays pristine); and that it is
+///      GATED — a treated copy exists only when a lens render is present (`treatment(for:)`);
 ///   2. THE INVARIANT THAT MATTERS — the seal path's output bytes are the untreated reviewed render:
 ///      `StreamSharedCopy.build` (the publish pipeline's masking step, fed from
 ///      `EncryptedPocketStore.sealableReviewedCopy`) provably carries no lens-look treatment, while the
@@ -68,11 +69,37 @@ final class LensLookTreatmentTests: XCTestCase {
                        "the source render (the engine's cached, seal-relevant pixels) stays untouched")
     }
 
-    func test_parameters_stayInTheApprovedRange() {
-        // The founder brief's envelope: scale 0.08–0.15, radius ~0.8x min dimension, vignette faint.
-        XCTAssertTrue((0.08...0.15).contains(LensLookTreatment.bumpScale))
-        XCTAssertEqual(LensLookTreatment.bumpRadiusFraction, 0.8, accuracy: 0.15)
-        XCTAssertTrue(LensLookTreatment.vignetteIntensity <= 0.7, "vignette stays faint")
+    func test_parameters_stayInTheLiquidGlassEnvelope() {
+        // Ripple is a PEEK, not destruction: moderate displacement so faces stay readable, broad blobs.
+        XCTAssertTrue((0.01...0.05).contains(LensLookTreatment.displacementFraction),
+                      "displacement stays moderate — a readable ripple, not a smear")
+        XCTAssertTrue(LensLookTreatment.noiseBlurFraction >= 0.02,
+                      "the displacement map is blurred to broad, liquid blobs (not grainy jitter)")
+        // The glow is a LIFT, not a wash: subtle positive brightness, a gentle saturation bump.
+        XCTAssertTrue((0.0...0.12).contains(LensLookTreatment.brightnessLift), "brightness lift stays subtle")
+        XCTAssertTrue((1.0...1.3).contains(LensLookTreatment.saturationLift), "saturation lift stays gentle")
+    }
+
+    // MARK: 1b — the treatment is GATED on an active lens
+
+    /// No lens active → no treatment. This is the pure expression of "the liquid-glass look is active only
+    /// when a lens is active": the view drives `treatment(for:)` with the current lens render (nil = the
+    /// base "As Taken" view), and a nil input yields nil out — the base view is never treated.
+    func test_treatment_isNilWhenNoLensActive() {
+        XCTAssertNil(LensLookTreatment.treatment(for: nil),
+                     "with no lens render, there is nothing to treat — the base view stays untreated")
+    }
+
+    /// A lens render present → a treated copy is produced (same dimensions, different pixels), matching the
+    /// direct `apply` path.
+    func test_treatment_appliesWhenLensActive() throws {
+        let lens = checkerboard(side: 96)
+        let treated = try XCTUnwrap(LensLookTreatment.treatment(for: lens),
+                                    "a present lens render IS treated")
+        XCTAssertEqual(treated.width, lens.width)
+        XCTAssertEqual(treated.height, lens.height)
+        XCTAssertNotEqual(pixels(treated), pixels(lens),
+                          "the liquid-glass treatment changes the presentation pixels when a lens is active")
     }
 
     // MARK: 2 — the seal path is untreated (the hard line)
