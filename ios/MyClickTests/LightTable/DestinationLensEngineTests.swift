@@ -41,7 +41,7 @@ final class DestinationLensEngineTests: XCTestCase {
         var startedCount = 0
 
         var resolver: DestinationLensEngine.Resolver {
-            { [weak self] _, _, _, style in
+            { [weak self] _, _, _, style, _ in
                 await withCheckedContinuation { continuation in
                     guard let self else { continuation.resume(returning: nil); return }
                     self.startedCount += 1

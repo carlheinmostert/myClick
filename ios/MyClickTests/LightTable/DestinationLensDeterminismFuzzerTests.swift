@@ -41,7 +41,7 @@ final class DestinationLensDeterminismFuzzerTests: XCTestCase {
         var pendingCount: Int { pending.count }
 
         var resolver: DestinationLensEngine.Resolver {
-            { [weak self] reviewed, faces, distribute, style in
+            { [weak self] reviewed, faces, distribute, style, _ in
                 await withCheckedContinuation { continuation in
                     guard let self else { continuation.resume(returning: nil); return }
                     self.pending.append((ResolveInputs(reviewed: reviewed, faces: faces,

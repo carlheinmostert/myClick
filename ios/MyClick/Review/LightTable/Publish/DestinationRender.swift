@@ -24,9 +24,16 @@ import CoreGraphics
 struct DestinationRender {
 
     let obscurer: ImageObscuring
+    /// The whole-person melt used when the reviewed render is SOFTENED (depth-of-field). A consent-excluded
+    /// subject in a DoF render is sharp whole-body in the reviewed copy; face-only re-blur would leave a
+    /// visible sharp body. Under DoF the region policy is WHOLE_BODY (see `ObscureRegionPolicy`), so the
+    /// person is melted whole-body into the same bokeh as the DoF strangers — never face-blurred-with-body.
+    let wholePerson: WholePersonObscurer
 
-    init(obscurer: ImageObscuring = SegmentationObscurer()) {
+    init(obscurer: ImageObscuring = SegmentationObscurer(),
+         wholePerson: WholePersonObscurer = WholePersonObscurer()) {
         self.obscurer = obscurer
+        self.wholePerson = wholePerson
     }
 
     struct Result {
@@ -137,14 +144,24 @@ struct DestinationRender {
 
     /// Produce the destination's outgoing render. Returns nil ONLY when the obscurer fails — the caller then
     /// bails fail-closed (never shows/persists a clear or under-blurred copy).
+    ///
+    /// `dofApplied` marks the reviewed render as SOFTENED (depth-of-field). The obscure-REGION policy is
+    /// context-aware (`ObscureRegionPolicy`): under DoF a consent-excluded subject is melted WHOLE-BODY (the
+    /// gap a face-only re-blur left — a visible sharp body in a soft render); in a normal sharp render the
+    /// re-blur stays FACE_FOCUSED (unchanged — a whole-body blur would read aggressive there).
     func resolve(reviewed: CGImage, faces: [FaceRecord], distributeByPerson: [PersonID: Bool],
-                 style: ObscureStyle, quality: StyleFill.Quality) -> Result? {
+                 style: ObscureStyle, quality: StyleFill.Quality, dofApplied: Bool = false) -> Result? {
         let (rects, ids) = Self.reblurRects(faces: faces, distributeByPerson: distributeByPerson)
         // All subjects sharing-on -> the reviewed copy IS the destination copy (no re-obscure).
         guard !rects.isEmpty else { return Result(image: reviewed, reblurredPersonIDs: []) }
-        guard let masked = obscurer.obscure(reviewed, blurring: rects, style: style, quality: quality) else {
-            return nil
+        let masked: CGImage?
+        switch ObscureRegionPolicy.resolve(sceneSoftened: dofApplied, meltedStranger: false) {
+        case .wholeBody:
+            masked = wholePerson.obscure(reviewed, faceRects: rects, style: style, quality: quality)
+        case .faceFocused:
+            masked = obscurer.obscure(reviewed, blurring: rects, style: style, quality: quality)
         }
+        guard let masked else { return nil }
         return Result(image: masked, reblurredPersonIDs: ids)
     }
 }

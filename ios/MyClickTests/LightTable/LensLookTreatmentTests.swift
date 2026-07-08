@@ -135,7 +135,7 @@ final class LensLookTreatmentTests: XCTestCase {
     func test_engineCache_staysUntreated_afterPreviewTreatment() async throws {
         let source = checkerboard(side: 32)
         let render = checkerboard(side: 96)
-        let engine = DestinationLensEngine(resolver: { _, _, _, _ in render })
+        let engine = DestinationLensEngine(resolver: { _, _, _, _, _ in render })
         let key = DestinationLensEngine.Key(photoID: UUID(), destinationID: UUID(),
                                             style: .mosaic(.square), faces: [], distribute: [:],
                                             reviewed: source)

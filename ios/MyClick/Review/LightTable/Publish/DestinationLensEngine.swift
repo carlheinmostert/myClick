@@ -94,12 +94,13 @@ final class DestinationLensEngine: ObservableObject {
     /// Produces the destination's outgoing render, or nil on an obscurer failure (the fail-closed bail).
     /// The LIVE resolver runs the real `DestinationRender` OFF the main actor.
     typealias Resolver = (_ reviewed: CGImage, _ faces: [FaceRecord],
-                          _ distribute: [PersonID: Bool], _ style: ObscureStyle) async -> CGImage?
+                          _ distribute: [PersonID: Bool], _ style: ObscureStyle,
+                          _ dofApplied: Bool) async -> CGImage?
 
-    static let liveResolver: Resolver = { reviewed, faces, distribute, style in
+    static let liveResolver: Resolver = { reviewed, faces, distribute, style, dofApplied in
         await Task.detached(priority: .userInitiated) {
             DestinationRender().resolve(reviewed: reviewed, faces: faces, distributeByPerson: distribute,
-                                        style: style, quality: .develop)?.image
+                                        style: style, quality: .develop, dofApplied: dofApplied)?.image
         }.value
     }
 
@@ -188,7 +189,10 @@ final class DestinationLensEngine: ObservableObject {
         markLedgerStart(key, seq: seq)
         Task { [weak self] in
             guard let self else { return }
-            let resolved = await self.resolver(reviewed, faces, distribute, style)
+            // `key.dofApplied` carries whether the reviewed render is softened — the region policy the
+            // resolver applies (whole-body melt vs face-focused). It is part of the key, so a DoF and a
+            // pre-DoF selection can never share a cached render.
+            let resolved = await self.resolver(reviewed, faces, distribute, style, key.dofApplied)
             self.complete(key, with: resolved)
         }
     }
