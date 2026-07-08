@@ -79,6 +79,14 @@ final class LightTableSession: ObservableObject {
     /// frame from the table, and the persisted render IS what develops — nothing re-renders after.
     @Published private(set) var styleOverrides: [UUID: ObscureStyle] = [:]
 
+    /// PER-PHOTO depth-of-field OPTION (Obscure Styles spec section 4.1 — an OPTION, never a
+    /// style: a deliberate per-photo act, never a default, never cascaded, spec section 2).
+    /// Seeded from each frame's persisted sidecar flag on `load()`, flipped by the pill's DoF
+    /// toggle via `setDepthOfField`. A photo in this set has its persisted render produced by the
+    /// DoF renderer. Pre-develop only by construction: develop removes the frame from the table,
+    /// and the persisted render IS what develops — develop locks it.
+    @Published private(set) var dofPhotos: Set<UUID> = []
+
     private var pendingShred: Set<UUID> = []
     private let store: EncryptedPocketStore
     /// Where the AH11 toggle persistence reads/writes — `.standard` in production, an injected throwaway suite
@@ -103,18 +111,23 @@ final class LightTableSession: ObservableObject {
     /// placed in the loupe (and so the loupe, on a later open, just edits the same persisted region). Injectable
     /// for tests; the production defaults are the real Segmentation obscurer + the real tiered face capture.
     private let obscurer: any ImageObscuring
+    /// The depth-of-field renderer the router below uses for photos whose option is ON — the SAME
+    /// seam pattern as `obscurer`, injectable for tests; production default is the real renderer.
+    private let dofRenderer: any DepthOfFieldRendering
     private let manualCapture: ManualFaceCapture
 
     init(store: EncryptedPocketStore,
          correction: (any FaceCorrecting)? = nil,
          rosterMembers: @escaping () -> [(id: UUID, name: String)] = { [] },
          obscurer: any ImageObscuring = SegmentationObscurer(),
+         dofRenderer: any DepthOfFieldRendering = DepthOfFieldRenderer(),
          manualCapture: ManualFaceCapture = ManualFaceCapture(),
          defaults: UserDefaults = .standard) {
         self.store = store
         self.correction = correction
         self.rosterMembersProvider = rosterMembers
         self.obscurer = obscurer
+        self.dofRenderer = dofRenderer
         self.manualCapture = manualCapture
         self.settingsDefaults = defaults
         // AH11 — seed the persisted toggle state so a relaunch restores what the user last left.
@@ -193,6 +206,9 @@ final class LightTableSession: ObservableObject {
         styleOverrides = Dictionary(uniqueKeysWithValues: frames.compactMap { frame in
             frame.styleToken.flatMap(ObscureStyle.init(token:)).map { (frame.id, $0) }
         })
+        // Seed the per-photo DoF set from the persisted sidecar flags (spec section 4.1), so the
+        // option — and the exact treatment every existing render carries — survives a relaunch.
+        dofPhotos = Set(frames.filter(\.dofApplied).map(\.id))
         // `clampIndex()` re-reconciles the hydration window: frames load thumbnail-only above (no full renders
         // decoded on load, even for an 800-photo table); when the surface is active the window then hydrates a
         // bounded ±radius set around the current index asynchronously.
@@ -375,7 +391,8 @@ final class LightTableSession: ObservableObject {
     /// strip plate reflects the fix even when dehydrated) and the hydrated full render only if the frame is
     /// currently in-window (wave-lazy-render). A face-fix is always performed on the inspected frame, which is
     /// in-window, so the full render is normally patched too.
-    func applyFaceFix(id: UUID, render: CGImage, faces: [ReviewFace], styleToken: String? = nil) throws {
+    func applyFaceFix(id: UUID, render: CGImage, faces: [ReviewFace], styleToken: String? = nil,
+                      dof: Bool? = nil) throws {
         // DURABLE IDENTITY (build-1518 lens ledger fix): a face-set rewrite must never silently drop a
         // recognised face's `personID`. Inherit the id a previous record for the SAME face carried (exact
         // identity continuation only), then fill any still-missing ids from the roster — the same two
@@ -386,10 +403,12 @@ final class LightTableSession: ObservableObject {
                                                                         from: previous)
         let records = FaceIdentityHydration.hydrated(merged, roster: rosterMembersProvider()).faces
         try store.update(id, render: render, faces: records,
-                         styleToken: styleToken ?? effectiveStyle(for: id).token)
+                         styleToken: styleToken ?? effectiveStyle(for: id).token,
+                         dof: dof)
         if let i = frames.firstIndex(where: { $0.id == id }) {
             frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: render)
             frames[i].faces = records
+            if let dof { frames[i].dofApplied = dof }
             // Keep the hydrated full render in sync only when the frame is in-window (it holds one). If it is
             // dehydrated, leave it nil — the persisted disk render is the new one, and a future hydrate brings it.
             if frames[i].render != nil { frames[i].render = render }
@@ -401,6 +420,70 @@ final class LightTableSession: ObservableObject {
     /// The style THIS photo renders in: its pinned per-photo style if set, else the app default.
     func effectiveStyle(for id: UUID) -> ObscureStyle {
         styleOverrides[id] ?? AppSettings.storedObscureStyle(defaults: settingsDefaults)
+    }
+
+    // MARK: - Per-photo depth-of-field option (Obscure Styles spec section 4.1)
+
+    /// Whether this photo currently renders with the fake depth-of-field option.
+    func isDepthOfField(_ id: UUID) -> Bool { dofPhotos.contains(id) }
+
+    /// THE ONE RENDER ROUTER every Light Table edit path uses (style override, manual mask, blur
+    /// toggle, identify — and the loupe editor via this internal entry): routes through the DoF
+    /// renderer when the photo's depth-of-field option is ON, else the plain obscurer — so a face
+    /// edit or restyle can never silently drop (or gain) the lens look. nil = fail-closed: the
+    /// caller changes and persists NOTHING.
+    func rerender(original: CGImage, faces: [ReviewFace], style: ObscureStyle,
+                  for id: UUID) -> CGImage? {
+        rerender(original: original, faces: faces, style: style, dof: isDepthOfField(id))
+    }
+
+    private func rerender(original: CGImage, faces: [ReviewFace], style: ObscureStyle,
+                          dof: Bool) -> CGImage? {
+        if dof {
+            return dofRenderer.render(original: original, faces: faces.map(FaceBridge.record),
+                                      style: style, quality: .develop)
+        }
+        let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
+        return obscurer.obscure(original, blurring: hiddenRects, style: style, quality: .develop)
+    }
+
+    /// Turn the fake depth-of-field OPTION on/off for ONE photo (spec section 4.1): decrypt the
+    /// original, re-render (DoF renderer on; plain obscurer off) with the SAME face set, persist
+    /// render + flag, and pin the set. A deliberate per-photo act — never a default, never
+    /// cascaded (spec section 2). Lossless up to the leak boundary: the encrypted original is
+    /// untouched, so the option flips freely pre-develop; develop locks it. FAIL-CLOSED end to
+    /// end: any failure changes + persists NOTHING and surfaces `lastError` — in particular a
+    /// photo the instance segmenter cannot resolve simply REFUSES the option; it never ships an
+    /// under-blurred or leaky render. Returns true on a successful persist (or a same-state no-op).
+    @discardableResult
+    func setDepthOfField(_ on: Bool, for id: UUID) -> Bool {
+        guard frames.contains(where: { $0.id == id }) else { return false }
+        guard on != isDepthOfField(id) else { return true }
+        let original: CGImage
+        do {
+            original = try store.decryptOriginal(id)
+        } catch {
+            lastError = "Couldn't re-render that photo. Nothing was changed."
+            print("[LightTable] dof: could not decrypt original for \(id): \(error). No change.")
+            return false
+        }
+        let faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
+        guard let render = rerender(original: original, faces: faces,
+                                    style: effectiveStyle(for: id), dof: on) else {
+            lastError = on ? "Depth of field isn't available for this photo."
+                           : "Couldn't re-render that photo. Nothing was changed."
+            print("[LightTable] dof: re-render failed for \(id) (on=\(on)). No change (fail-closed).")
+            return false
+        }
+        do {
+            try applyFaceFix(id: id, render: render, faces: faces, dof: on)
+            if on { dofPhotos.insert(id) } else { dofPhotos.remove(id) }
+            return true
+        } catch {
+            lastError = "Couldn't save that change. Nothing was changed."
+            print("[LightTable] dof: persist failed for \(id): \(error). No change persisted.")
+            return false
+        }
     }
 
     /// Set (or clear, with nil) the per-photo style: decrypt the original, re-obscure the SAME
@@ -421,9 +504,7 @@ final class LightTableSession: ObservableObject {
             return false
         }
         let faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
-        let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
-        guard let render = obscurer.obscure(original, blurring: hiddenRects,
-                                            style: effective, quality: .develop) else {
+        guard let render = rerender(original: original, faces: faces, style: effective, for: id) else {
             lastError = "Couldn't restyle that photo. Nothing was changed."
             print("[LightTable] style: re-obscure failed for \(id). No restyle (fail-closed).")
             return false
@@ -483,9 +564,8 @@ final class LightTableSession: ObservableObject {
         let newFace = manualCapture.face(atImagePoint: imagePoint, in: original)
         var faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
         faces.append(newFace)
-        let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
-        guard let render = obscurer.obscure(original, blurring: hiddenRects,
-                                            style: effectiveStyle(for: id), quality: .develop) else {
+        guard let render = rerender(original: original, faces: faces,
+                                    style: effectiveStyle(for: id), for: id) else {
             lastError = "Couldn't add the blur to that photo. Nothing was changed."
             print("[LightTable] strip place: re-obscure failed for \(id). No mask placed (fail-closed).")
             return nil
@@ -595,9 +675,8 @@ final class LightTableSession: ObservableObject {
         // never touches identity. So a blurred-then-unblurred face comes back as a visible unnamed face the user
         // can re-identify, never silently re-asserting an identity the user chose to obscure.
         faces[i].setHidden(hidden)
-        let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
-        guard let render = obscurer.obscure(original, blurring: hiddenRects,
-                                            style: effectiveStyle(for: id), quality: .develop) else {
+        guard let render = rerender(original: original, faces: faces,
+                                    style: effectiveStyle(for: id), for: id) else {
             lastError = "Couldn't update the blur on that photo. Nothing was changed."
             print("[LightTable] strip blur toggle: re-obscure failed for \(id). No change (fail-closed).")
             return false
@@ -666,9 +745,8 @@ final class LightTableSession: ObservableObject {
         // obscured (ledger reason "id?") — in every shared copy, forever. The id is the picker's own
         // parameter: the single stable identity the distribute/publish path keys consent on.
         faces[i].personID = personID
-        let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
-        guard let render = obscurer.obscure(original, blurring: hiddenRects,
-                                            style: effectiveStyle(for: id), quality: .develop) else {
+        guard let render = rerender(original: original, faces: faces,
+                                    style: effectiveStyle(for: id), for: id) else {
             lastError = "Couldn't reveal that face. Nothing was changed."
             print("[LightTable] strip identify: re-obscure failed for \(id). Face not revealed (fail-closed).")
             return outcome
