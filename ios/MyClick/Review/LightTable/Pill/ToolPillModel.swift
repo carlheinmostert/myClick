@@ -397,6 +397,20 @@ struct ToggleSpec: Equatable {
         onMeaning: "Tap a stranger to remove them",
         offMeaning: "Remove off",
         accentWhenOn: true)
+
+    /// The Light Table DEPTH-OF-FIELD "refine focus" brush toggle (Obscure Styles spec section 4.1,
+    /// auto-first-then-brush). Meaningful only while Depth of field is ON for the inspected photo: auto
+    /// keeps every recognised person sharp; turning this ON lets the user BRUSH over the people to keep
+    /// sharp, correcting auto's sharp-plane mistakes. Unbrushed people melt (fail-closed) and a stroke
+    /// over a stranger is refused. A tool mode alongside Remove; blue when ON (`accentWhenOn`).
+    static let refineFocus = ToggleSpec(
+        id: "refineFocus",
+        name: "Refine focus",
+        onGlyph: "hand.point.up.braille.fill",
+        offGlyph: "hand.point.up.braille",
+        onMeaning: "Brush the people to keep sharp",
+        offMeaning: "Refine focus off",
+        accentWhenOn: true)
 }
 
 /// THE PILL'S LEADING SYSTEM CONTROLS (K36) — the myClick (Clicks-hub) button and the Settings button that

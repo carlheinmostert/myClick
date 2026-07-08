@@ -66,10 +66,15 @@ final class DestinationLensEngine: ObservableObject {
         /// key's covenant is to fingerprint EVERY input the pixels depend on EXPLICITLY — a
         /// pre-DoF cached render must be structurally unaddressable for a DoF selection.
         let dofApplied: Bool
+        /// The depth-of-field "auto-first-then-brush" refine fingerprint (`LightTableSession.dofBrush`).
+        /// A brush correction re-renders the reviewed source (changing `sourceFingerprint`), but this is
+        /// fingerprinted EXPLICITLY too — the key's covenant to depend on every pixel input — so a
+        /// pre-brush cached lens render is structurally unaddressable after a brush. 0 when no brush is set.
+        let dofBrushFingerprint: Int
 
         init(photoID: UUID, destinationID: UUID, style: ObscureStyle,
              faces: [FaceRecord], distribute: [PersonID: Bool], reviewed: CGImage,
-             dofApplied: Bool = false) {
+             dofApplied: Bool = false, dofBrushFingerprint: Int = 0) {
             self.photoID = photoID
             self.destinationID = destinationID
             self.styleToken = style.token
@@ -86,6 +91,7 @@ final class DestinationLensEngine: ObservableObject {
             self.distributeFingerprint = d.finalize()
             self.sourceFingerprint = ObjectIdentifier(reviewed)
             self.dofApplied = dofApplied
+            self.dofBrushFingerprint = dofBrushFingerprint
         }
     }
 

@@ -204,6 +204,10 @@ struct LightTableInspectEditor: View {
     @State private var editFaces: [ReviewFace] = []
     @State private var seedFingerprint: [FaceFingerprint] = []
     @State private var original: CGImage?
+    /// The DoF "refine focus" brush (Obscure Styles spec section 4.1). Seeded with the auto-kept dabs when
+    /// the brush tool turns on, so the user corrects auto rather than starting blank; on stroke-end it drives
+    /// `session.applyDoFBrush`. Visual feel is device-truth; the seed + resolve logic is unit-tested.
+    @State private var dofBrush = PersonBrushMask()
     @State private var display: CGImage?
     @State private var displayBlurKey: [CGRect] = []
     /// The style token the cached `display` was rendered in — part of the change key, so a rack
@@ -464,6 +468,15 @@ struct LightTableInspectEditor: View {
                 // anchored to the frame region so they never fight the loupe's pan/zoom projection; only their
                 // buttons take touches.
                 removalFlowOverlay(region: region)
+
+                // THE DoF "refine focus" BRUSH (Obscure Styles spec section 4.1, auto-first-then-brush). Only
+                // while the brush tool is on, the inspected photo carries DoF, and we're at fit (the brush is a
+                // whole-frame correction, not a pixel-peek edit). Seeded with the auto-kept set so the user is
+                // correcting auto; a stroke marks people keep-sharp, unbrushed melt, a stranger stroke is refused.
+                if session.dofBrushMode, session.isDepthOfField(frame.id),
+                   let original, zoom <= fitZoom + 0.001 {
+                    dofBrushOverlay(region: region, imageSize: CGSize(width: original.width, height: original.height))
+                }
             }
         }
         .ignoresSafeArea()
@@ -504,6 +517,18 @@ struct LightTableInspectEditor: View {
         // A style-rack restyle while the loupe is open must rebuild the cached render — the style token
         // is part of the display change key (blur set alone no longer suffices, Obscure Styles v2).
         .onChange(of: session.styleOverrides) { _, _ in refreshDisplay() }
+        // DoF "refine focus" brush (spec section 4.1): turning the tool ON SEEDS the brush with the auto-kept
+        // set (a dab over each recognised face), so the user corrects auto rather than starting from a blank
+        // mask; turning it OFF (or paging to a new frame) clears the working brush + its transient notice.
+        .onChange(of: session.dofBrushMode) { _, on in
+            if on, let original {
+                dofBrush = session.seedDoFBrush(
+                    for: frame.id, imageSize: CGSize(width: original.width, height: original.height))
+            } else {
+                dofBrush = PersonBrushMask()
+                session.dofBrushRejectionNotice = nil
+            }
+        }
         // AH22 — keep the handle-buzz player WARM while a manual mask is selected (a drag always follows a
         // selection), and tear it down when nothing editable is selected, so the buzz fires on the first
         // millimetre and ends instantly with no cold-start / trailing.
@@ -971,6 +996,38 @@ struct LightTableInspectEditor: View {
     /// tap, the confirm bar while a stranger is marked, the undo after a successful erase — so at most one is up
     /// at a time. Anchored to the frame `region` (top-centre hint, bottom-centre confirm/undo) so they read as
     /// stable HUD chrome, independent of the photo's pan/zoom. Monochrome, with blue only on the action buttons.
+    /// The DoF "refine focus" brush overlay (Obscure Styles spec section 4.1). Presents the reusable
+    /// `PersonBrushOverlay` over the fitted photo, seeded with the auto-kept set; on stroke-end it applies the
+    /// correction via `session.applyDoFBrush` (which re-renders keeping only the brushed recognised people,
+    /// melts the rest, and refuses a stranger stroke with a gentle notice) and rebuilds the loupe render.
+    /// DEVICE-TRUTH: the on-photo feel + positive segmentation are judged on the iPhone.
+    private func dofBrushOverlay(region: CGRect, imageSize: CGSize) -> some View {
+        ZStack {
+            PersonBrushOverlay(imageSize: imageSize, mask: $dofBrush) { mask in
+                _ = session.applyDoFBrush(mask, for: frame.id)
+                refreshDisplay()
+            }
+            .frame(width: region.width, height: region.height)
+            .position(x: region.midX, y: region.midY)
+
+            // A gentle, non-alarming hint at the top; and the stranger-refusal notice when one fires.
+            VStack {
+                Text(session.dofBrushRejectionNotice ?? "Brush the people to keep sharp")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16).padding(.vertical, 9)
+                    .background(.black.opacity(0.62), in: Capsule())
+                    .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("dofBrush.hint")
+                Spacer()
+            }
+            .padding(.top, region.minY + 46)
+        }
+        .animation(.easeOut(duration: 0.2), value: session.dofBrushRejectionNotice)
+    }
+
     @ViewBuilder
     private func removalFlowOverlay(region: CGRect) -> some View {
         let flow = session.removalFlow

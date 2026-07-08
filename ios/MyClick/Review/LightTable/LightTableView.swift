@@ -2002,7 +2002,8 @@ struct LightTableView: View {
                     // by SwiftUI's value diff of the nested `CGImage` — REMOUNTS the plate and shows the fresh
                     // render immediately, with no pinch-to-refresh. `dofApplied` is folded in explicitly. See
                     // `CentrePlateRenderKey`.
-                    .id(CentrePlateRenderKey(frame: frame, style: session.effectiveStyle(for: frame.id)))
+                    .id(CentrePlateRenderKey(frame: frame, style: session.effectiveStyle(for: frame.id),
+                                             dofBrushFingerprint: session.dofBrushFingerprint(for: frame.id)))
             } else {
                 StripPicture(image: frame.displayRender,
                              faces: frame.faces,
@@ -2540,7 +2541,25 @@ struct LightTableView: View {
                                 isOn: { styleTargetFrameID.map { session.isDepthOfField($0) } ?? false },
                                 activate: {
                                     guard let id = styleTargetFrameID else { return }
-                                    _ = session.setDepthOfField(!session.isDepthOfField(id), for: id)
+                                    let turningOn = !session.isDepthOfField(id)
+                                    _ = session.setDepthOfField(turningOn, for: id)
+                                    // Turning DoF off also leaves the brush-refine mode (it is meaningless without DoF).
+                                    if !turningOn { session.dofBrushMode = false }
+                                }),
+                // REFINE FOCUS (Obscure Styles spec section 4.1, auto-first-then-brush) — the DoF keep-sharp
+                // brush. Only meaningful while Depth of field is ON for the inspected photo: auto keeps the
+                // recognised people sharp, and this lets the user BRUSH to correct who stays sharp (a
+                // background painting / a recognised person's own hand mis-kept by auto). Unbrushed people
+                // melt (fail-closed); a stroke over a stranger is refused. Blue while on.
+                PillTool.toggle(spec: .refineFocus,
+                                isOn: { session.dofBrushMode },
+                                activate: {
+                                    guard let id = styleTargetFrameID, session.isDepthOfField(id) else {
+                                        // No DoF photo to refine — surface the honest banner, stay off.
+                                        session.lastError = "Turn on Depth of field first, then refine the focus."
+                                        return
+                                    }
+                                    session.dofBrushMode.toggle()
                                 }),
                 // REMOVE (Obscure Styles spec section 4.2) — a pill-toggled TOOL MODE (Apple Clean-Up style),
                 // NOT a per-stranger long-press. Flips the session's shared `removeMode`: while ON, the inspected
@@ -3841,19 +3860,27 @@ struct CentrePlateRenderKey: Hashable {
     let dofApplied: Bool
     /// The obscure style the render is in — a restyle changes both this and the source; kept explicit.
     let styleToken: String
+    /// The depth-of-field "auto-first-then-brush" refine fingerprint (`LightTableSession.dofBrush`). A
+    /// brush correction re-renders the frame (mints a new source), but this is folded in EXPLICITLY — the
+    /// same covenant `dofApplied` follows — so a brush change invalidates the plate even if a future change
+    /// makes the source identity stable. 0 when no brush is engaged.
+    let dofBrushFingerprint: Int
 
     /// Memberwise init (tests build a key from a controlled source identity to isolate a single axis).
-    init(frameID: UUID, source: ObjectIdentifier, dofApplied: Bool, styleToken: String) {
+    init(frameID: UUID, source: ObjectIdentifier, dofApplied: Bool, styleToken: String,
+         dofBrushFingerprint: Int = 0) {
         self.frameID = frameID
         self.source = source
         self.dofApplied = dofApplied
         self.styleToken = styleToken
+        self.dofBrushFingerprint = dofBrushFingerprint
     }
 
     /// The call-site init: the centred plate's current render identity.
-    init(frame: LightTableFrame, style: ObscureStyle) {
+    init(frame: LightTableFrame, style: ObscureStyle, dofBrushFingerprint: Int = 0) {
         self.init(frameID: frame.id, source: ObjectIdentifier(frame.displayRender),
-                  dofApplied: frame.dofApplied, styleToken: style.token)
+                  dofApplied: frame.dofApplied, styleToken: style.token,
+                  dofBrushFingerprint: dofBrushFingerprint)
     }
 }
 
