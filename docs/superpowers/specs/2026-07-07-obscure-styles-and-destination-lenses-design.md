@@ -74,9 +74,9 @@ Recognised people tack sharp; everything else melts into lens bokeh — the phot
 
 - Recognised people are isolated via Vision **person-instance segmentation** (`VNGeneratePersonInstanceMaskRequest`), proven in-workshop on a real bench photo. The correct instance is picked by the recognised face's point — the instance mask containing the matched face location.
 - Everything outside the kept instances gets a lens-look blur.
-- Stranger heads additionally get **anonymity-grade blur** blended into the lens look, so the result meets the [§9](#9-anonymity-gate) floor regardless of how gentle the scene bokeh is.
+- **Conditional stranger obscure (founder-approved 2026-07-08, supersedes "styled heads composite regardless of scene blur").** A stranger head is obscured in the photo's style **only if the local bokeh at that head does not already anonymise it**. If the scene blur there is deep enough to meet the [§9](#9-anonymity-gate) per-head floor, the stranger **melts into the bokeh with no style patch** — a crisp mosaic/watercolor patch floating in soft blur looks wrong and defeats the depth-of-field. A stranger **too close to the focal/sharp plane** (or too large for the blur at its size) is **still obscured, but blended into the bokeh** — obscured on the clean frame *before* the scene blur, so the same blur carries over the fill (soft, depth-matched), never a crisp patch. **Fail-closed:** a head melts only on positive confirmation the blur meets the floor *and* the head is off the sharp plane; anything unconfirmed is obscured.
 
-Multi-person and depth-tier specifics in [§8](#8-multi-person-depth-of-field-specifics).
+Multi-person and depth-tier specifics in [§8](#8-multi-person-depth-of-field-specifics). Normative in PROTOCOL.md [§7.12](https://github.com/carlheinmostert/myclick-protocol/blob/main/PROTOCOL.md#712-depth-of-field-the-scene-blur-may-satisfy-the-anonymity-floor).
 
 ### 4.2 Removal
 
@@ -223,6 +223,7 @@ With no hold or drag gestures in the mechanic, gesture starvation is off the tab
 ## 8. Multi-person depth-of-field specifics
 
 - **Union of instances:** the union of all recognised instances' masks stays sharp. Per-pixel, so interleaved stranger/subject bodies (a stranger's arm across your child's shoulder) resolve correctly.
+- **All-sharp or all-melted, never half (device-reported fix, 2026-07-08).** A partially-occluded recognised person (a seatbelt or hand across the torso at distance) whose instance mask comes back incomplete would render *half-in-focus* — torso sharp, the rest melted. The kept mask is therefore **completed** before compositing: a morphological close fills interior holes and a modest dilation bridges small edge gaps, so the whole recognised person is sharp. Conversely, a stranger is **never** admitted to the sharp mask: where segmentation is ragged or over-grown, stranger head regions are knocked back to the blurred layer, so no sharp patch of a stranger's face can leak through a mask error. This is a **privacy** guarantee, not a cosmetic one — everyone not confidently a kept subject melts.
 - **The four-instance cap:** Apple's instance API returns at most the 4 most prominent people. Mitigation: re-run segmentation on crops centred around each recognised face and stitch the resulting masks, so a recognised person outside the top four is still recovered.
 - **Physics honesty:** two subjects at very different depths both tack sharp is optically impossible — a real lens cannot do it, and a fake one that does looks fake. Either accept the impossibility (both sharp, mild uncanny), or scale sharpness by distance from the primary subject. Open tuning question ([§12](#12-open-questions)).
 - **Quality tiers:** Mode A can use true capture-time depth (`AVDepthData`) as a higher-quality tier — real per-pixel depth drives the bokeh falloff. Segmentation-derived depth is the Mode B tier and the fallback for Mode A captures without depth data.
@@ -234,7 +235,7 @@ Fail-closed, per style. Every style must destroy identity; a style that merely d
 - **Mosaic (all three variants):** a fixed block **count** per face — approximately 9 x 14 blocks regardless of face size in pixels. Block count, not block size: a large face at a fixed block size yields fine-grained pixelation, which is ML-reversible and must be impossible. The face is always reduced to the same coarse grid, whether the blocks are square, hexagonal, or crystal.
 - **Painterly (both variants):** minimum smoothing radius / dot radius **relative to face size**. The gate rejects a too-gentle brush; a lightly-posterised recognisable face never leaves the renderer.
 - **Sticker:** the underlying blur is the guarantee ([§3.3](#33-sticker)); the floor applies to that blur, and the glyph is free decoration above it.
-- **Depth-of-field:** stranger heads get anonymity-grade blur regardless of the scene's bokeh radius. A subtle f/2.8 look on the background never dilutes the anonymisation of a stranger's face.
+- **Depth-of-field (conditional, per PROTOCOL.md §7.12):** a stranger head is obscured **unless the local bokeh at that head already meets the per-head floor** — a deep-enough scene blur *is* the anonymisation, and the head melts with no style patch. A head too close to the sharp plane is still obscured, blended into the blur (obscure before the scene blur so it carries over), never a crisp patch. Fail-closed: a head melts only on positive confirmation; anything unconfirmed is obscured, and a stranger is never admitted to the sharp mask.
 
 Unchanged and restated: **no persistent biometric for unconsented faces.** Style rendering consumes the same in-memory-only, zeroed-after-decision embeddings as before; nothing here creates or retains a biometric.
 
@@ -243,7 +244,7 @@ Unchanged and restated: **no persistent biometric for unconsented faces.** Style
 Per the repo rule — *the triggering feature ships its own brand and protocol updates* — these are **in scope for the implementing feature** and land with it. Work items, not deferrals:
 
 1. **Provenance stamp (ADR-0014, EXIF + XMP):** the obscuring-mode field gains the style/option vocabulary — style names (including "legacy" for pre-change Gaussian photos), applied options, and coverage of per-destination copies (each outgoing copy's stamp records the style it was actually rendered in).
-2. **PROTOCOL.md (myclick-protocol repo):** the per-style anonymity-gate floors from [§9](#9-anonymity-gate) become normative protocol text.
+2. **PROTOCOL.md (myclick-protocol repo):** the per-style anonymity-gate floors from [§9](#9-anonymity-gate) become normative protocol text (§7.10). The conditional depth-of-field rule ([§4.1](#41-fake-depth-of-field)/[§8](#8-multi-person-depth-of-field-specifics)) lands as **§7.12** — the scene blur may satisfy the per-head floor (deep-bokeh strangers melt, close ones blend, fail-closed), amending §7.10's original "regardless of scene blur".
 3. **Head-cutout doc supersession:** the [2026-05-29 head-cutout spec](2026-05-29-head-cutout-obscuring-design.md) declared the obscure *fill* style out of scope; that note is superseded by this doc. A one-line pointer is added to that doc in the same commit as this one.
 4. **Brand / "what we store":** unaffected. No new data classes; all rendering is on-device; the public storage claims do not change.
 
