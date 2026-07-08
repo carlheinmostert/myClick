@@ -31,6 +31,11 @@ final class ClicksHubSyncCoordinator: ObservableObject {
     private let nameCache: ClickNameCache
     private let decryptName: (MyClickRow) async -> String?
     private let backfillName: (MyClickRow) async -> String?
+    /// One Click's LIVE distribute/consent read (`list_click_recognised_people` → `personID: distribute`),
+    /// fetched per capture-eligible Click on every sync so the persisted bundle carries an offline-usable
+    /// consent map (offline hardening, 2026-07-08). Throws on transport failure — the sync keeps the
+    /// snapshot's existing entry for that Click (never clobbers a good map with a failure).
+    private let fetchDistributeConsent: (UUID) async throws -> [UUID: Bool]
     /// The account whose snapshot this coordinator last hydrated or synced.
     private var activeAccountID: UUID?
 
@@ -40,12 +45,17 @@ final class ClicksHubSyncCoordinator: ObservableObject {
          accountIDs: AccountIDProviding = AuthServiceAccountIDProvider(),
          nameCache: ClickNameCache,
          decryptName: ((MyClickRow) async -> String?)? = nil,
-         backfillName: ((MyClickRow) async -> String?)? = nil) {
+         backfillName: ((MyClickRow) async -> String?)? = nil,
+         fetchDistributeConsent: ((UUID) async throws -> [UUID: Bool])? = nil) {
         self.api = api
         self.storagePort = storagePort
         self.snapshotStore = snapshotStore
         self.accountIDs = accountIDs
         self.nameCache = nameCache
+        self.fetchDistributeConsent = fetchDistributeConsent ?? { clickID in
+            let rows = try await Backend.api.listClickRecognisedPeople(clickID: clickID)
+            return Dictionary(rows.map { ($0.personID, $0.distribute) }, uniquingKeysWith: { $1 })
+        }
         self.decryptName = decryptName ?? { row in
             let bytes = row.nameCiphertextBase64.flatMap { Data(base64Encoded: $0, options: .ignoreUnknownCharacters) }
             return try? await Backend.crypto.openClickName(bytes, forClick: row.clickID)
@@ -166,6 +176,13 @@ final class ClicksHubSyncCoordinator: ObservableObject {
         guard let revisionRow = try? await api.getMyClicksHubRevision() else { return nil }
         guard revisionRow.revision == existing.serverRevision else { return nil }
         let now = Date()
+        // Offline hardening: the hub revision does NOT cover per-person distribute flags, so the consent
+        // maps are re-fetched even on the revision-unchanged fast path — otherwise a device that syncs
+        // daily but never full-fetches would let its persisted consent copy age past the 24h tolerance
+        // and fail-closed obscure everyone offline. Fail-soft per Click: a failed fetch keeps the
+        // existing entry (never clobbers a good map).
+        let consent = await refreshedConsentEntries(for: existing.clicks,
+                                                    carryingOver: existing.distributeConsent)
         return ClicksHubSnapshot(
             accountID: accountID,
             fetchedAt: now,
@@ -175,7 +192,8 @@ final class ClicksHubSyncCoordinator: ObservableObject {
             premises: existing.premises,
             actionableCounts: existing.actionableCounts,
             perClickCapture: existing.perClickCapture,
-            personNames: existing.personNames)
+            personNames: existing.personNames,
+            distributeConsent: consent)
     }
 
     private func fetchBundle(accountID: UUID) async throws -> ClicksHubSnapshot {
@@ -206,6 +224,13 @@ final class ClicksHubSyncCoordinator: ObservableObject {
             }
         }
 
+        // Offline hardening (2026-07-08): the bundle additionally carries (a) the per-Click distribute/
+        // consent maps — freshly fetched here, falling back per Click to the previous snapshot's entry on
+        // a failed fetch (never clobbered) — and (b) the owned-person identity metadata (`personNames`),
+        // which is WRITTEN by `RosterAuthority`'s rehydrate write-through and only CARRIED here (a full
+        // re-fetch must not blank it; the roster heal owns its refresh).
+        let existing = snapshotStore.load(accountID: accountID)
+        let consent = await refreshedConsentEntries(for: clicks, carryingOver: existing?.distributeConsent)
         return ClicksHubSnapshot(
             accountID: accountID,
             serverRevision: revisionRow.revision,
@@ -213,7 +238,30 @@ final class ClicksHubSyncCoordinator: ObservableObject {
             resolvedClickNames: resolvedNames,
             premises: premises,
             actionableCounts: actionableCounts,
-            perClickCapture: perClickCapture)
+            perClickCapture: perClickCapture,
+            personNames: existing?.personNames ?? [:],
+            distributeConsent: consent)
+    }
+
+    /// Fetch fresh distribute/consent maps for every capture-eligible Click, carrying over the previous
+    /// snapshot's entry (unchanged stamp) wherever the fetch fails — the 57be119e never-clobber rule
+    /// applied to the persisted copy. A Click with neither a fresh read nor a prior entry stays absent
+    /// (fail-closed: not-loaded offline).
+    private func refreshedConsentEntries(for clicks: [MyClickRow],
+                                         carryingOver existing: [UUID: CachedDistributeConsent]?)
+        async -> [UUID: CachedDistributeConsent] {
+        var consent = existing ?? [:]
+        let eligible = clicks.filter { $0.canCapture && $0.state == .active }
+        for click in eligible {
+            do {
+                let map = try await fetchDistributeConsent(click.clickID)
+                consent[click.clickID] = CachedDistributeConsent(fetchedAt: Date(), map: map)
+            } catch {
+                Self.log.error(
+                    "consent map fetch failed for one Click (keeping previous snapshot entry): \(String(describing: error), privacy: .public)")
+            }
+        }
+        return consent
     }
 
     private func resolveClickNames(for rows: [MyClickRow]) async -> [UUID: String] {

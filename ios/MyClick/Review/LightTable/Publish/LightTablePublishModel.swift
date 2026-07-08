@@ -202,6 +202,23 @@ final class LightTablePublishModel: ObservableObject {
         guard let map = distributeCache[click] else { return .notLoaded }
         return distributeStaleClicks.contains(click) ? .stale(map) : .loaded(map)
     }
+
+    /// OFFLINE LAUNCH HYDRATION (offline hardening, 2026-07-08): seed the distribute cache from the
+    /// persisted hub snapshot's within-tolerance consent maps, so a cold OFFLINE launch resolves lens
+    /// verdicts, chip coverage counts, and seals exactly like a session whose live reads already landed.
+    /// STRICTLY WEAKER THAN A LIVE READ: a Click already present in the cache (a live read landed first)
+    /// is NEVER overwritten — the seed only fills absent Clicks. Seeded entries land as LOADED (not
+    /// stale): the snapshot copy is the last SUCCESSFUL read, within the same 24h freshness bar as an
+    /// in-session cache, and the caller (`DistributeConsentSnapshot.usableMaps`) has already excluded
+    /// anything beyond tolerance — an expired Click simply stays absent (not-loaded, fail-closed) and
+    /// the hub's existing staleness surface tells the user why. A later FAILED live refresh keeps a
+    /// seeded map exactly like any other last-known-good (57be119e).
+    func seedDistributeCache(_ maps: [UUID: [UUID: Bool]]) {
+        for (clickID, map) in maps where distributeCache[clickID] == nil {
+            distributeCache[clickID] = map
+        }
+    }
+
     /// The in-flight distribute refresh, cancelled + replaced when the centred frame changes so a stale read
     /// never clobbers a newer one.
     private var distributeRefreshTask: Task<Void, Never>?
