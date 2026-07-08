@@ -3800,6 +3800,15 @@ private struct StripMarkerLayer: View {
 // the async consent read lands (pre-fix it stayed stuck on the cold over-blurred render). While a render is
 // in flight past a short flicker threshold, the plate shows a FAIL-CLOSED VEIL (the photo dimmed + a small
 // progress hint) instead of ever presenting another selection's pixels as the chosen lens.
+//
+// PHOTO UNDER GLASS (founder pivot, 2026-07-08): while a destination lens is ACTIVE, the DISPLAYED lens
+// render is additionally treated with the lens look — gentle centre magnification + faint vignette
+// (`LensLookTreatment`) — and the photo frame gains a bright specular rim (`LensRimOverlay`, Liquid Glass
+// on iOS 26). PREVIEW-ONLY: the treatment is computed HERE, at presentation time, from the engine's
+// completed render, and lives only in this view's state. The engine cache stays untreated, and the
+// sealed/published bytes (SupabaseStreamRelayApiClient → `sealableReviewedCopy` → `StreamSharedCopy`)
+// never pass through this view at all. The base view ("As Taken", no lens) draws `frame.displayRender`
+// with NO treatment and NO rim.
 private struct LensedCentrePicture: View {
     @ObservedObject var model: LightTablePublishModel
     @ObservedObject var engine: DestinationLensEngine
@@ -3814,6 +3823,12 @@ private struct LensedCentrePicture: View {
     /// The key currently veiled (pending past the threshold). Compared against the live key so a landed
     /// render (or a selection change) drops the veil immediately.
     @State private var veiledKey: DestinationLensEngine.Key?
+
+    /// The lens-look TREATED copy of the engine's completed render, keyed to the exact source `CGImage` it
+    /// was computed from (identity), so a landed render for another selection can never wear this one's
+    /// treatment. PREVIEW-ONLY state: nothing outside this view — not the engine cache, not the seal
+    /// path — can ever read it.
+    @State private var treatedLens: (source: ObjectIdentifier, image: CGImage)?
 
     /// The destination currently VIEWED, excluding your copy and the My Photos identity lens (whose outgoing
     /// copy IS your copy — nothing to re-render).
@@ -3841,8 +3856,17 @@ private struct LensedCentrePicture: View {
         // Awaiting = a lens is selected, its render hasn't landed, and it hasn't failed (failure falls back
         // to your copy with the loud caption the engine already flashed).
         let awaiting = key.map { engine.image(for: $0) == nil && !engine.hasFailed($0) } ?? false
+        // The DISPLAYED image: while a lens render is presented, prefer its treated ("under glass") copy —
+        // identity-keyed, so a treatment computed for another render can never be worn by this one. Until
+        // (or if ever) the treatment lands, the UNTREATED lens render shows — the consent pixels are what
+        // matter; the look is garnish (cosmetic fail-soft, see LensLookTreatment).
+        let presented: CGImage? = lensImage.map { lens in
+            if let treatedLens, treatedLens.source == ObjectIdentifier(lens) { return treatedLens.image }
+            return lens
+        }
         ZStack {
-            StripPicture(image: lensImage ?? frame.displayRender, faces: frame.faces, showMarkers: showMarkers)
+            StripPicture(image: presented ?? frame.displayRender, faces: frame.faces,
+                         showMarkers: showMarkers, lensRim: lensImage != nil)
             #if MYCLICK_DEVELOPER
             // Lens decision overlay (dev-only; Settings > Developer > "Lens decision overlay"): badge each
             // face with its LIVE verdict, computed from the CURRENT inputs by the same pure function the
@@ -3874,6 +3898,25 @@ private struct LensedCentrePicture: View {
                 .padding(6)
         }
         .task(id: key) { await drive(key) }
+        // Treat the CURRENT lens render (id = its image identity) off the main actor. Cancellation on the
+        // next change means a superseded treatment is never applied; the identity key means it could not be
+        // mispresented even if it were.
+        .task(id: lensImage.map(ObjectIdentifier.init)) { await treat(lensImage) }
+    }
+
+    /// Compute the lens-look treated copy of `lens` (nil = no lens → drop any held treatment). A treatment
+    /// failure keeps the untreated render on screen — the fail-closed re-blur pixels are already correct.
+    private func treat(_ lens: CGImage?) async {
+        guard let lens else {
+            treatedLens = nil
+            return
+        }
+        if let treatedLens, treatedLens.source == ObjectIdentifier(lens) { return }   // already treated
+        let treated = await Task.detached(priority: .userInitiated) {
+            LensLookTreatment.apply(to: lens)
+        }.value
+        guard !Task.isCancelled, let treated else { return }
+        treatedLens = (ObjectIdentifier(lens), treated)
     }
 
     /// Runs on every key change (photo, lens, style, face set, distribute map, source hydration — BOTH axes
@@ -3971,6 +4014,9 @@ private struct StripPicture: View {
     let image: CGImage
     var faces: [FaceRecord] = []
     var showMarkers: Bool = false
+    /// True while a destination lens is presented on this plate — draws the bright specular rim around the
+    /// DRAWN photo edges (the "photo under glass" frame; Liquid Glass on iOS 26). Base view: false, no rim.
+    var lensRim: Bool = false
 
     var body: some View {
         GeometryReader { geo in
@@ -3998,8 +4044,52 @@ private struct StripPicture: View {
                         .frame(width: picture.width, height: picture.height)
                         .allowsHitTesting(false)   // markers are purely visual on the strip
                 }
+                if lensRim {
+                    // The rim rides the VISIBLE photo edges: the projection of the full image, clipped to
+                    // the aperture (fill-mode overflow is cropped away; fit-mode letterboxing insets it).
+                    let drawn = StripFaceProjection.projectedRect(
+                        imageRect: CGRect(origin: .zero, size: imageSize),
+                        imageSize: imageSize, picture: picture)
+                    LensRimOverlay(photoRect: drawn.intersection(CGRect(origin: .zero, size: picture)))
+                        .frame(width: picture.width, height: picture.height)
+                        .allowsHitTesting(false)
+                }
             }
             .frame(width: picture.width, height: picture.height)
+        }
+    }
+}
+
+/// The bright specular RIM around an active lens's photo frame — the "under glass" edge. On iOS 26 a thin
+/// LIQUID GLASS band traces the photo border (over the photo it has real content to refract — the founder
+/// pivot away from glass on the flat dark chip panel), topped by a fine specular hairline so the edge reads
+/// bright. Below iOS 26 the hairline gradient stroke stands alone. Purely decorative; never hit-testable.
+private struct LensRimOverlay: View {
+    /// The drawn photo's rect within the plate aperture (already clipped to the aperture).
+    let photoRect: CGRect
+
+    private static let glassBandWidth: CGFloat = 5
+    private static let corner: CGFloat = 3
+
+    var body: some View {
+        if photoRect.width > Self.glassBandWidth * 2, photoRect.height > Self.glassBandWidth * 2 {
+            let band = photoRect.insetBy(dx: Self.glassBandWidth / 2, dy: Self.glassBandWidth / 2)
+            ZStack {
+                if #available(iOS 26.0, *) {
+                    Color.clear
+                        .glassEffect(.regular,
+                                     in: Path(roundedRect: band, cornerRadius: Self.corner)
+                                        .strokedPath(StrokeStyle(lineWidth: Self.glassBandWidth)))
+                }
+                // The specular highlight: a fine bright gradient hairline on the band's centreline —
+                // rides ON the glass (iOS 26) or stands alone as the fallback rim (earlier).
+                Path(roundedRect: band, cornerRadius: Self.corner)
+                    .stroke(LinearGradient(colors: [.white.opacity(0.85), .white.opacity(0.3)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing),
+                            lineWidth: 1.2)
+            }
+            .transition(.opacity)
+            .accessibilityHidden(true)
         }
     }
 }

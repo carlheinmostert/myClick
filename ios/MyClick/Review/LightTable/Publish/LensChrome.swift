@@ -10,8 +10,11 @@ import SwiftUI
 //     recognition context at capture, ADR-0014's provenance set), names resolved locally.
 //   - `DestinationChipState`    — the two-section destination chip's state, expressed as SECTION FILLS.
 //     ALL chip state lives in section backgrounds (founder-approved chip-two-section mockup): the lens
-//     section goes LIQUID GLASS when active, the LIVE section goes RED when armed, everything else is
-//     neutral dark. The chip perimeter never changes with state.
+//     section BRIGHTENS subtly (plus the eye glyph) when active, the LIVE section goes RED when armed,
+//     everything else is neutral dark. The chip perimeter never changes with state.
+//     (SUPERSEDED 2026-07-08: the active lens section was briefly LIQUID GLASS — dropped on device
+//     feedback, build 1525: no refractive content on the flat dark panel, so glass read as white-on-black.
+//     The lens effect moved ONTO THE PHOTO — see `LensLookTreatment` / `LensRimOverlay`.)
 //
 // `LensCornerLabelView` at the bottom is the SwiftUI rendering of the label + its anchored popover.
 
@@ -52,20 +55,21 @@ struct ContributingClicksContext: Equatable {
 
 /// The two-section destination chip's state -> section-fill mapping. ONE rounded rect per Click, split by a
 /// hairline: the LENS section (left, 2/3 — name + recognised-count + eye glyph) and the LIVE section (right,
-/// 1/3, full height). ALL STATE IN SECTION BACKGROUNDS: liquid glass = this lens is active; red = armed live
-/// (the single deliberate colour exception alongside blue = action); neutral dark = off. The perimeter is a
-/// static hairline that NEVER changes with state.
+/// 1/3, full height). ALL STATE IN SECTION BACKGROUNDS: a subtle BRIGHTENED fill + the eye glyph = this
+/// lens is active (the loud lens signal lives ON THE PHOTO — `LensLookTreatment` + rim + corner label);
+/// red = armed live (the single deliberate colour exception alongside blue = action); neutral dark = off.
+/// The perimeter is a static hairline that NEVER changes with state — no rings, no glass.
 struct DestinationChipState: Equatable {
     let lensActive: Bool
     let armed: Bool
 
     enum Fill: Equatable {
         case neutral      // dark, inert
-        case liquidGlass  // the active lens refracts the photo behind the chip (iOS 26; material fallback)
+        case lensBright   // the active lens: subtly brightened fill + white text + eye — no glass, no ring
         case liveRed      // armed for publish — red = live
     }
 
-    var lensSectionFill: Fill { lensActive ? .liquidGlass : .neutral }
+    var lensSectionFill: Fill { lensActive ? .lensBright : .neutral }
     var liveSectionFill: Fill { armed ? .liveRed : .neutral }
     /// The small eye glyph beside the name, visible only while this lens is active (space always reserved
     /// so activation never re-wraps the chip row).

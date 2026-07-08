@@ -4,7 +4,8 @@ import XCTest
 /// Pins the chip-polish package's pure presentation (2026-07-08): the corner lens label ("Lens: As Taken"
 /// vs "Lens: <Click>", underline + popover only on As Taken), the contributing-Clicks resolution behind the
 /// As Taken popover, and the two-section destination chip's state->section-fill mapping (all state in
-/// section backgrounds: glass = active lens, red = armed live, neutral otherwise).
+/// section backgrounds: subtle brightened fill + eye = active lens — the loud lens signal is ON THE PHOTO,
+/// see LensLookTreatmentTests — red = armed live, neutral otherwise).
 final class LensChromeTests: XCTestCase {
 
     // MARK: - LensCornerLabel — As Taken vs lens name
@@ -65,9 +66,10 @@ final class LensChromeTests: XCTestCase {
         XCTAssertFalse(s.showsEyeGlyph)
     }
 
-    func test_chipState_activeLens_glassOnLensSection_withEye() {
+    func test_chipState_activeLens_subtleBrightOnLensSection_withEye() {
         let s = DestinationChipState(lensActive: true, armed: false)
-        XCTAssertEqual(s.lensSectionFill, .liquidGlass)
+        XCTAssertEqual(s.lensSectionFill, .lensBright,
+                       "active lens = eye + subtle brightened fill — glass-on-chip superseded 2026-07-08")
         XCTAssertEqual(s.liveSectionFill, .neutral, "lens never touches the LIVE section")
         XCTAssertTrue(s.showsEyeGlyph)
     }
@@ -81,7 +83,7 @@ final class LensChromeTests: XCTestCase {
 
     func test_chipState_independent_bothCanBeOnAtOnce() {
         let s = DestinationChipState(lensActive: true, armed: true)
-        XCTAssertEqual(s.lensSectionFill, .liquidGlass)
+        XCTAssertEqual(s.lensSectionFill, .lensBright)
         XCTAssertEqual(s.liveSectionFill, .liveRed)
     }
 }

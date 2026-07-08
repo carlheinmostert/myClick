@@ -387,10 +387,12 @@ private struct StreamSelection: View {
 //     (unchanged semantics; arming stays sticky, INV-1).
 //
 // ALL STATE LIVES IN THE SECTION BACKGROUNDS (`DestinationChipState`): armed LIVE = RED fill (the single
-// deliberate colour exception alongside blue = action — red = live); active lens = LIQUID GLASS (iOS 26
-// `glassEffect`, refracting the photo behind the chip; a bright translucent material below iOS 26); inert
-// sections = neutral dark. The chip PERIMETER is a static hairline that never changes with state — no
-// rings, no borders-as-state, no blue anywhere on the chip.
+// deliberate colour exception alongside blue = action — red = live); active lens = the eye glyph + a
+// SUBTLY BRIGHTENED fill and white text — plain, quiet, because the loud lens signal now lives ON THE
+// PHOTO (`LensLookTreatment` distortion + vignette + rim + the corner label); inert sections = neutral
+// dark. The chip PERIMETER is a static hairline that never changes with state — no rings, no
+// borders-as-state, no glass, no blue anywhere on the chip. (The active section was briefly LIQUID GLASS —
+// superseded 2026-07-08 on device feedback: no refractive content on the flat dark panel.)
 //
 // The 2/3 : 1/3 split: the lens section keeps its natural content width (eye space always reserved so
 // activation never re-wraps the row) and the LIVE section is sized to half of it.
@@ -414,6 +416,8 @@ private struct StreamChip: View {
     @State private var lensSectionWidth: CGFloat = 0
 
     private static let neutralFill = Color(white: 0.11)
+    /// The active lens section's SUBTLE brightened fill — quiet on purpose; the loud signal is on the photo.
+    private static let lensBrightFill = Color(white: 0.24)
     /// Red = live (mockup #d3453b) — the deliberate colour exception.
     private static let liveRed = Color(red: 0.827, green: 0.271, blue: 0.231)
 
@@ -468,8 +472,6 @@ private struct StreamChip: View {
                 .opacity(state.showsEyeGlyph ? 1 : 0)
         }
         .foregroundStyle(state.lensActive ? Color.white : StreamingTheme.Palette.inkFaint)
-        // Keep the white text legible over whatever the glass refracts.
-        .shadow(color: state.lensActive ? .black.opacity(0.55) : .clear, radius: 2, y: 1)
         .padding(.horizontal, 12)
         .frame(maxHeight: .infinity)
         .background { lensSectionBackground }
@@ -484,18 +486,12 @@ private struct StreamChip: View {
         .accessibilityAddTraits(state.lensActive ? .isSelected : [])
     }
 
-    /// LIQUID GLASS when this lens is active — the section refracts the photo behind the chip (iOS 26
-    /// `glassEffect`; below 26 a bright translucent material stands in — the REAL refraction is
-    /// device-only truth). Neutral dark otherwise.
+    /// SUBTLY BRIGHTENED when this lens is active (eye glyph + white text carry the rest) — the loud lens
+    /// state renders on the photo itself. Neutral dark otherwise. No glass, no material, no ring.
     @ViewBuilder private var lensSectionBackground: some View {
         switch state.lensSectionFill {
-        case .liquidGlass:
-            if #available(iOS 26.0, *) {
-                Color.clear.glassEffect(.regular, in: Rectangle())
-            } else {
-                Rectangle().fill(.ultraThinMaterial)
-                    .overlay(Color.white.opacity(0.18))
-            }
+        case .lensBright:
+            Self.lensBrightFill
         case .neutral, .liveRed:
             Self.neutralFill
         }
