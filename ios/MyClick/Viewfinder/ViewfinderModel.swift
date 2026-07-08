@@ -484,9 +484,17 @@ final class ViewfinderModel: NSObject, ObservableObject {
          store: RosterStore = RosterStore.production(),
          backendRoster: BackendRosterProvider? = nil,
          location: LocationResolving = Backend.location,
-         shutterFeedback: ShutterFeedbackFiring = SystemShutterFeedback()) {
+         shutterFeedback: ShutterFeedbackFiring = SystemShutterFeedback(),
+         rosterMembers: (() -> [(id: UUID, name: String)])? = nil) {
         self.store = store
         self.location = location
+        // OFFLINE HARDENING (2026-07-08): the review/Light Table roster-member source — the "Who is
+        // this?" picker and the `FaceIdentityHydration` name→id heal. Defaults to the local store (the
+        // historical behaviour); the app root passes `RosterAuthority.people` instead so CLOUD-ONLY
+        // people (enrolled from another device, hydrated from the encrypted hub snapshot when offline)
+        // resolve too — without it a cloud person's id-less legacy face could never heal offline and
+        // stayed fail-closed obscured in every lens verdict.
+        let rosterMembersSource = rosterMembers ?? { store.all().map { (id: $0.id, name: $0.name) } }
         // Slice 3+union: the recognition roster comes from the premises-scoped union of the decrypted
         // backend Clicks, with the local `store` used only as the id -> name bridge. Default to the
         // production provider over the same store + the shared location resolver; tests inject a double.
@@ -536,7 +544,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         self.reviewQueue = ReviewQueue(
             obscurer: SegmentationObscurer(), saver: PhotoLibrarySaver(),
             correction: correction,
-            rosterMembers: { store.all().map { (id: $0.id, name: $0.name) } })
+            rosterMembers: rosterMembersSource)
         // Open the persistent encrypted pocket behind the Light Table. Reconcile (prune vanished blobs,
         // delete orphans) on launch — the pocket persists, it is not emptied. If the store cannot open
         // (e.g. the Keychain key is unavailable) we surface it loudly in the log and leave the Light
@@ -560,7 +568,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
         self.lightTable = openedStore.map {
             LightTableSession(store: $0,
                               correction: correction,
-                              rosterMembers: { store.all().map { (id: $0.id, name: $0.name) } })
+                              rosterMembers: rosterMembersSource)
         }
         super.init()
         // The teach -> live-roster-refresh hook (finding 9): the viewfinder + capture pipeline must see a

@@ -89,6 +89,13 @@ final class RosterAuthority: ObservableObject {
     /// already-done work. Cleared when the account changes. Lets the sign-in fire be safely idempotent.
     private var lastRehydratedAccountID: UUID?
 
+    /// The encrypted hub-snapshot store (offline hardening, 2026-07-08): the durable home of the
+    /// NON-BIOMETRIC owned-person identity metadata (`ClicksHubSnapshot.personNames`, id + display name
+    /// only). A successful rehydrate WRITES it through; a cold OFFLINE launch reads it back via
+    /// `hydrateCloudPersonsFromSnapshot` so cloud-enrolled people are still confirmable. Injectable so
+    /// tests run against an isolated store.
+    private let snapshotStore: ClicksHubSnapshotStore
+
     // MARK: - Construction
 
     /// The production authority: owns the shared production `RosterStore` (with its real encrypted
@@ -105,12 +112,14 @@ final class RosterAuthority: ObservableObject {
              await OwnerFamilyRoster.reconstructedFamilyPersons()
          },
          tombstone: DeletionTombstone = DeletionTombstone(),
-         deleteApi: PersonDeletionApi = Backend.api) {
+         deleteApi: PersonDeletionApi = Backend.api,
+         snapshotStore: ClicksHubSnapshotStore = .shared) {
         self.rosterStore = store
         self.serverNames = serverNames
         self.reconstructFamilyPersons = reconstructFamilyPersons
         self.tombstone = tombstone
         self.deleteApi = deleteApi
+        self.snapshotStore = snapshotStore
         // Seed synchronously so the first render already shows the warm on-disk roster.
         self.people = store.all()
     }
@@ -123,11 +132,13 @@ final class RosterAuthority: ObservableObject {
                         serverNames: @escaping () -> ServerNameSourcing = { ServerBackedNameSource() },
                         reconstructFamilyPersons: @escaping () async -> [UUID: EnrolledPerson] = { [:] },
                         tombstone: DeletionTombstone = DeletionTombstone(),
-                        deleteApi: PersonDeletionApi = Backend.api)
+                        deleteApi: PersonDeletionApi = Backend.api,
+                        snapshotStore: ClicksHubSnapshotStore = .shared)
         -> RosterAuthority {
         RosterAuthority(store: store, serverNames: serverNames,
                         reconstructFamilyPersons: reconstructFamilyPersons,
-                        tombstone: tombstone, deleteApi: deleteApi)
+                        tombstone: tombstone, deleteApi: deleteApi,
+                        snapshotStore: snapshotStore)
     }
     #endif
 
@@ -358,6 +369,59 @@ final class RosterAuthority: ObservableObject {
         cloudOnlyIDs = synced
         serverSourcedIDs = serverSourced
         lastRehydratedAccountID = accountID
+
+        // OFFLINE HARDENING WRITE-THROUGH (2026-07-08): persist the heal's IDENTITY METADATA — person id
+        // + display name, for EVERY server-owned person — into the encrypted hub snapshot
+        // (`personNames`), so the NEXT cold launch can confirm these identities OFFLINE (see
+        // `hydrateCloudPersonsFromSnapshot`). Strictly non-biometric: no captures, no embeddings, no key
+        // material — a cloud-only person still never lands in `roster.json` (the privacy rule above is
+        // untouched). No-op when no hub snapshot exists yet (the hub sync mints the bundle; identity
+        // metadata joins it once there is one).
+        let identityMetadata = Dictionary(
+            rows.map { ($0.personID, names[$0.personID] ?? Self.cloudPersonNamePlaceholder) },
+            uniquingKeysWith: { first, _ in first })
+        snapshotStore.updateIfPresent(accountID: accountID) { snapshot in
+            snapshot.personNames = identityMetadata
+        }
+    }
+
+    /// OFFLINE IDENTITY HYDRATION (offline hardening, 2026-07-08): publish cloud-person identity
+    /// metadata (id + name ONLY) from the persisted hub snapshot, so a cold launch WITHOUT connectivity
+    /// still lists — and can confirm — people enrolled from another device. The server rehydrate
+    /// (`rehydrateFromServerIfNeeded`) cannot run offline (provisioning fails before its seam fires), so
+    /// this is the launch-path counterpart that reads back what the last successful heal wrote through.
+    ///
+    /// SAME PRIVACY SHAPE as the online heal's cloud-only branch: published, never persisted to
+    /// `roster.json` (no biometric is written — a snapshot row has no captures to write). Recognition of
+    /// these people offline does NOT depend on this method — the camera already decrypts them from the
+    /// snapshot's `perClickCapture` roster ciphertext; this restores the id+name half (the published
+    /// roster row, the identify picker, and the `FaceIdentityHydration` name→id heal for id-less legacy
+    /// faces), which is what lens verdicts key consent on.
+    ///
+    /// FAIL-SOFT + NON-CLOBBERING: no snapshot / empty metadata → keep the local list; a TOMBSTONED id
+    /// is skipped (a deliberate delete stays deleted offline); ids already in the local roster are
+    /// untouched; and once the ONLINE heal has run for this account (`lastRehydratedAccountID`), this is
+    /// a no-op — the server truth already published.
+    func hydrateCloudPersonsFromSnapshot(accountID: UUID) {
+        guard lastRehydratedAccountID != accountID else { return }
+        guard let snapshot = snapshotStore.load(accountID: accountID), !snapshot.personNames.isEmpty else {
+            return
+        }
+        let local = rosterStore.all()
+        let localIDs = Set(local.map(\.id))
+        var cloudOnly: [EnrolledPerson] = []
+        var hydratedIDs: Set<UUID> = []
+        for (personID, name) in snapshot.personNames
+        where !localIDs.contains(personID) && !tombstone.contains(personID) {
+            cloudOnly.append(EnrolledPerson(id: personID, name: name, captures: []))
+            hydratedIDs.insert(personID)
+        }
+        guard !hydratedIDs.isEmpty else { return }
+        // Deterministic order (by name, then id) so the published list is stable across launches.
+        cloudOnly.sort { ($0.name, $0.id.uuidString) < ($1.name, $1.id.uuidString) }
+        people = local + cloudOnly
+        cloudOnlyIDs = hydratedIDs
+        serverSourcedIDs = hydratedIDs
     }
 
     /// The honest label for a server-sourced person whose name could not be resolved (server decrypt

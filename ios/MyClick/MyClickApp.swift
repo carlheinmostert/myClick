@@ -168,7 +168,17 @@ struct MyClickApp: App {
     init() {
         let authority = RosterAuthority.production()
         _roster = StateObject(wrappedValue: authority)
-        let viewfinderModel = ViewfinderModel(store: authority.store)
+        // OFFLINE HARDENING (2026-07-08): the review/Light Table roster-member source reads the
+        // AUTHORITY's published people — the local roster PLUS the cloud-only rows (people enrolled from
+        // another device) that the server heal publishes online and `hydrateCloudPersonsFromSnapshot`
+        // restores offline — so the "Who is this?" picker and the FaceIdentityHydration name→id heal can
+        // confirm cloud persons without connectivity. `assumeIsolated` is sound: every consumer
+        // (`ReviewQueue`, `LightTableSession`) is @MainActor and calls the provider from main-actor code.
+        let viewfinderModel = ViewfinderModel(
+            store: authority.store,
+            rosterMembers: {
+                MainActor.assumeIsolated { authority.people.map { (id: $0.id, name: $0.name) } }
+            })
         _viewfinder = StateObject(wrappedValue: viewfinderModel)
 
         // Offline Mode (K14): the connectivity model's re-engage runner drives the SAME idempotent
@@ -409,6 +419,11 @@ struct MyClickApp: App {
                         // completes so a cold launch without signal still shows Clicks + capture context.
                         if let accountID = await Backend.auth.currentAccountID() {
                             ClicksHubSyncCoordinator.shared.hydrateFromDisk(accountID: accountID)
+                            // Offline hardening (2026-07-08): restore cloud-person identity metadata
+                            // (id + name, non-biometric) from the same snapshot, so people enrolled from
+                            // another device are still listed + confirmable before (or without) the
+                            // online roster heal. No-op once the online heal has run for this account.
+                            roster.hydrateCloudPersonsFromSnapshot(accountID: accountID)
                         }
                         try await session.refreshAndProvision()
                         // Slice 3 refresh trigger (cold-launch sign-in): once the restored session is

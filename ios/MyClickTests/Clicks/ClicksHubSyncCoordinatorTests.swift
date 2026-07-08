@@ -92,7 +92,8 @@ final class ClicksHubSyncCoordinatorTests: XCTestCase {
         ClicksHubSyncCoordinator(api: api,
                                  snapshotStore: isolatedSnapshotStore(accountID: accountID),
                                  accountIDs: FakeAccountIDs(id: accountID),
-                                 nameCache: ClickNameCache())
+                                 nameCache: ClickNameCache(),
+                                 fetchDistributeConsent: { _ in [:] })
     }
 
     func test_sync_setsIsSyncingDuringFlight() async {
@@ -154,7 +155,8 @@ final class ClicksHubSyncCoordinatorTests: XCTestCase {
             api: api,
             snapshotStore: snapshotStore,
             accountIDs: FakeAccountIDs(id: accountID),
-            nameCache: ClickNameCache())
+            nameCache: ClickNameCache(),
+            fetchDistributeConsent: { _ in [:] })
 
         await coordinator.sync(accountID: accountID)
 
