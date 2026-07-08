@@ -743,6 +743,21 @@
           },
           "notes": "",
           "onDeviceBuild": "Unknown"
+        },
+        {
+          "label": "N",
+          "featureBranch": "feat/live-photo-security-spec",
+          "base": "integ/light-table-wave-july",
+          "mergeTarget": "integ/light-table-wave-july",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myClick/.claude/worktrees/admiring-poitras-63fa19",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
         }
       ]
     },
@@ -761,7 +776,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "9ede30a1",
+      "tip": "6fe2f9ed",
       "deviceBuild": null
     }
   ],
