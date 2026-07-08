@@ -2366,13 +2366,24 @@ struct LightTableView: View {
     /// Whether a take-back is available right now (part 4) — a single pending shred OR a pending bulk shred is
     /// within its 4s window. Drives BOTH the bar's temporary undo chip (`undoAvailable` on the pill) AND the
     /// card's gated Undo action (`isEnabled`), so the two share one truth and clear together.
-    private var undoAvailable: Bool { pendingUndo != nil || !pendingBulkShred.isEmpty }
+    private var undoAvailable: Bool {
+        // The removal quick-undo window (design spec section 4.2) also lights the toolbar Undo, so a just-erased
+        // person is takeable back from the bar as well as the on-photo affordance — both call the same restore.
+        pendingUndo != nil || !pendingBulkShred.isEmpty || session.removalFlow.isUndoAvailable
+    }
 
     /// Take back whatever is currently undoable (part 4) — the single pending shred (`cancelShred`, the torn
     /// frame returns + the draining ring resets) OR the pending bulk shred (`cancelPendingBulkShred`, the whole
     /// batch returns). Reuses the EXACT undo logic that backed the standalone discs; only the surface changed.
     /// If both somehow held (they can't — the fences flush one before the other arms), the single is taken first.
     private func performUndo() {
+        // REMOVE-PERSON UX (spec section 4.2): a live removal quick-undo window takes precedence — signal the
+        // loupe editor (which owns the snapshot + live render) to restore the person via the flow's one-shot
+        // command. The editor clears the window once it has restored.
+        if session.removalFlow.isUndoAvailable {
+            session.removalFlow.requestUndo()
+            return
+        }
         if let id = pendingUndo {
             undoTask?.cancel()
             session.cancelShred(id)
