@@ -65,7 +65,7 @@ final class LightTablePublishModelLensTests: XCTestCase {
         XCTAssertTrue(m.isViewing(a))
         m.toggleViewing(a, for: f)
         XCTAssertNil(m.viewingDestinationID)
-        XCTAssertNil(m.lensCaption)
+        XCTAssertNil(m.activeLensName)
     }
 
     /// Arming does not change the view; the two are orthogonal.
@@ -78,14 +78,14 @@ final class LightTablePublishModelLensTests: XCTestCase {
         XCTAssertNil(m.viewingDestinationID, "arming must not start a view")
     }
 
-    /// A caption names the current view; nil for your copy.
-    func test_lensCaption_namesCurrentView() {
+    /// The active lens NAME feeds the corner label ("Lens: <name>"); nil for your copy ("Lens: As Taken").
+    func test_activeLensName_namesCurrentView() {
         let a = UUID()
         let m = model(streamingClickIDs: [a])
         let f = frame()
-        XCTAssertNil(m.lensCaption)
+        XCTAssertNil(m.activeLensName)
         m.setViewing(a, for: f)
-        XCTAssertEqual(m.lensCaption, "Viewing \(m.name(for: a))")
+        XCTAssertEqual(m.activeLensName, m.name(for: a))
     }
 
     /// Viewing an invalid destination (not a valid band) is ignored (fail-safe, no phantom lens).
