@@ -1920,6 +1920,12 @@ struct LightTableView: View {
                                     frame: frame,
                                     effectiveStyle: session.effectiveStyle(for: frame.id),
                                     showMarkers: session.showMarkers)
+                    // THE DoF-REFRESH FIX (device bug 1559): key the centred picture on its render identity so a
+                    // depth-of-field toggle — which rewrites `frame`'s persisted render but was not being detected
+                    // by SwiftUI's value diff of the nested `CGImage` — REMOUNTS the plate and shows the fresh
+                    // render immediately, with no pinch-to-refresh. `dofApplied` is folded in explicitly. See
+                    // `CentrePlateRenderKey`.
+                    .id(CentrePlateRenderKey(frame: frame, style: session.effectiveStyle(for: frame.id)))
             } else {
                 StripPicture(image: frame.displayRender,
                              faces: frame.faces,
@@ -3725,6 +3731,49 @@ private struct StripMarkerLayer: View {
 /// The marker overlay rides the SAME aperture-sized container, so `StripMarkerLayer`'s `geo.size` is the true
 /// picture aperture (not the over-scaled image extent) and `StripFaceProjection.projectedRect` — which makes the
 /// identical fit-or-fill decision — lands every marker exactly on the drawn photo.
+// MARK: - CentrePlateRenderKey — the DoF-refresh fix: the centred plate's render identity, folded into `.id(...)`
+//
+// THE DoF-REFRESH BUG (device-reported, build 1559). Toggling depth-of-field on the centred photo rewrites the
+// frame's PERSISTED render (`LightTableSession.setDepthOfField` -> `applyFaceFix` rewrites `render`/`thumbnail`
+// and flips `dofApplied`), but the centred plate kept the PRE-DoF pixels on screen until an UNRELATED gesture (a
+// pinch, a page nudge) forced a SwiftUI body re-evaluation — the "pinch-zoom in/out to make the blur appear"
+// symptom. The nested `CGImage` swap buried inside the by-value `LightTableFrame` was not being detected as a
+// change by SwiftUI's structural diff of `LensedCentrePicture`, so its body was not re-invoked.
+//
+// The fix keys the centred picture on THIS identity via `.id(...)`: any change that yields new pixels — a DoF
+// toggle, a restyle, a face edit, a hydration swap — changes the identity, so SwiftUI REMOUNTS the plate and the
+// fresh render is shown immediately, with no pinch-to-refresh. `dofApplied` is folded in EXPLICITLY (the same
+// covenant as `DestinationLensEngine.Key.dofApplied`): even though a DoF re-render already mints a new source
+// `CGImage`, a pre-DoF plate must be structurally unaddressable for a DoF selection. The destination-LENS path
+// was already correct — `DestinationLensEngine.Key` fingerprints `dofApplied` (build 1521) so the cached lens
+// render invalidates on toggle; this closes the SAME hole on the BASE ("As Taken") centred plate.
+struct CentrePlateRenderKey: Hashable {
+    /// The frame the plate is showing (a page change is already a new plate identity, but this pins it).
+    let frameID: UUID
+    /// The identity of the displayed pixels — `frame.displayRender` mints a new `CGImage` on every re-render
+    /// (DoF toggle, restyle, face edit) and on a thumbnail->full-render hydration.
+    let source: ObjectIdentifier
+    /// Whether the shown render carries the depth-of-field option — folded in EXPLICITLY so a DoF toggle changes
+    /// the identity even if a future change makes the source identity stable.
+    let dofApplied: Bool
+    /// The obscure style the render is in — a restyle changes both this and the source; kept explicit.
+    let styleToken: String
+
+    /// Memberwise init (tests build a key from a controlled source identity to isolate a single axis).
+    init(frameID: UUID, source: ObjectIdentifier, dofApplied: Bool, styleToken: String) {
+        self.frameID = frameID
+        self.source = source
+        self.dofApplied = dofApplied
+        self.styleToken = styleToken
+    }
+
+    /// The call-site init: the centred plate's current render identity.
+    init(frame: LightTableFrame, style: ObscureStyle) {
+        self.init(frameID: frame.id, source: ObjectIdentifier(frame.displayRender),
+                  dofApplied: frame.dofApplied, styleToken: style.token)
+    }
+}
+
 // MARK: - LensedCentrePicture — the CENTRED negative as a DESTINATION LENS (Obscure Styles v2, Phase 2)
 //
 // The centred strip photo is normally "your copy" (`frame.displayRender`). When a destination chip's BODY is
