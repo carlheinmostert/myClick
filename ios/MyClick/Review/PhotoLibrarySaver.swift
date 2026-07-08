@@ -11,6 +11,15 @@ protocol PhotoSaving {
     func save(_ image: CGImage, stamp: ProvenanceStamp?) async throws
 }
 
+/// Writes an obscured RENDER MOVIE to Apple Photos (video/Live-Photo spine, Stage A). The caller (the pocket
+/// store) hands over a temp `.mov` file URL holding the decrypted OBSCURED render — never the sealed original.
+/// Video provenance stamping is a known follow-up: QuickTime metadata differs from the JPEG EXIF/XMP path, so
+/// `stamp` is currently always nil (see the store's develop path). Kept in the signature so the ADR-0014 video
+/// stamp can land without a protocol change.
+protocol VideoSaving {
+    func save(videoAt url: URL, stamp: ProvenanceStamp?) async throws
+}
+
 /// Narrow injection seam over the Photos framework so the saver's failure handling can be exercised
 /// without the real `PHPhotoLibrary` (which needs an entitled, user-authorised device/simulator).
 /// `PHPhotoLibrary` is the only production conformer; tests inject a fake that reports a fixed
@@ -81,6 +90,23 @@ struct PhotoLibrarySaver: PhotoSaving {
         try await library.performChanges {
             let req = PHAssetCreationRequest.forAsset()
             req.addResource(with: .photo, data: finalData, options: nil)
+        }
+    }
+}
+
+/// Video develop (video/Live-Photo spine, Stage A): add the obscured render movie at `url` as a `.video`
+/// asset. Add-only Photos access, same fail-closed permission posture as the photo path. Goes through the same
+/// `performChanges` seam so it stays testable without a real `PHPhotoLibrary`.
+extension PhotoLibrarySaver: VideoSaving {
+    func save(videoAt url: URL, stamp: ProvenanceStamp?) async throws {
+        let status = library.addAuthorizationStatus()
+        guard status != .denied, status != .restricted else { throw SaveError() }
+        // TODO: video provenance stamp (ADR-0014 follow-up) — QuickTime metadata differs from the JPEG EXIF/XMP
+        // path, so the identity-free stamp is not yet baked into developed movies. `stamp` is nil for now.
+        _ = stamp
+        try await library.performChanges {
+            let req = PHAssetCreationRequest.forAsset()
+            req.addResource(with: .video, fileURL: url, options: nil)
         }
     }
 }
