@@ -29,6 +29,11 @@ protocol CameraSessionDelegate: AnyObject {
     /// Legacy fail-loud signal (no reason). Retained so probes / older callers compile unchanged. New
     /// code should implement `cameraSession(_:didFailInputWith:)` instead. Default no-op.
     func cameraSessionDidFailInput(_ s: CameraSession)
+    /// A video recording finished writing to `url` (video/Live-Photo spine, Stage B). Delivered on
+    /// AVFoundation's background queue. `error` is non-nil on a failed/interrupted recording — the owner
+    /// then discards the (unusable) file rather than sealing it. Default no-op so non-video callers are
+    /// unchanged. On the simulator this never fires (recording is a device-only no-op).
+    func cameraSession(_ s: CameraSession, didFinishRecordingTo url: URL, error: Error?)
 }
 
 extension CameraSessionDelegate {
@@ -39,6 +44,7 @@ extension CameraSessionDelegate {
         cameraSessionDidFailInput(s)
     }
     func cameraSessionDidFailInput(_ s: CameraSession) {}
+    func cameraSession(_ s: CameraSession, didFinishRecordingTo url: URL, error: Error?) {}
 }
 
 /// True when the process is hosting an XCTest bundle. The unit-test target uses the app as its
@@ -87,6 +93,12 @@ final class CameraSession: NSObject {
     let session = AVCaptureSession()
     private let videoOutput = AVCaptureVideoDataOutput()
     private let photoOutput = AVCapturePhotoOutput()
+    /// The movie-file output for VIDEO capture (video/Live-Photo spine, Stage B — the TEMP recording trigger).
+    /// Added alongside `photoOutput` in `configure()` (guarded by `canAddOutput`, so a session that refuses both
+    /// simply has no movie output and recording fails loud rather than crashing). DEVICE-ONLY: on the Simulator
+    /// there is no camera, so `configure()` early-returns before this is added and `startVideoRecording` no-ops —
+    /// exactly like still capture. This slice records VIDEO ONLY (no paired Live-Photo still yet).
+    private let movieOutput = AVCaptureMovieFileOutput()
     /// The PREVIEW queue. Carries the throttled video-data-output delegate frames (`setSampleBufferDelegate(self,
     /// queue:)` -> `captureOutput` decode) and the session-graph reconfiguration work (configure / swap / recover).
     /// It must NOT also carry `capturePhoto` dispatch — see `captureQueue` below.
@@ -368,6 +380,10 @@ final class CameraSession: NSObject {
         videoOutput.setSampleBufferDelegate(self, queue: queue)
         if session.canAddOutput(videoOutput) { session.addOutput(videoOutput) }
         if session.canAddOutput(photoOutput) { session.addOutput(photoOutput) }
+        // VIDEO capture output (video/Live-Photo spine, Stage B). Guarded by `canAddOutput`: if the session cannot
+        // host both a photo and a movie output on this device, the movie output is simply absent and
+        // `startVideoRecording` fails loud (no connection) rather than crashing. DEVICE-ONLY to exercise.
+        if session.canAddOutput(movieOutput) { session.addOutput(movieOutput) }
         configureResponsiveCapture()
         pinConnectionMirroringOff()
         session.commitConfiguration()
@@ -932,6 +948,39 @@ final class CameraSession: NSObject {
         }
     }
 
+    // MARK: - Video recording (video/Live-Photo spine, Stage B — DEVICE-ONLY trigger)
+
+    /// Whether a video recording is currently in progress. Read by the owner so the background render worker can
+    /// suspend while the camera is recording (the worker never runs concurrently with a capture recording).
+    var isRecording: Bool { movieOutput.isRecording }
+
+    /// Start recording video to `url` (video/Live-Photo spine). SIM-SAFE: on the Simulator (no camera) and under
+    /// XCTest this is a NO-OP — exactly like `capturePhoto`'s seeded path — so nothing crashes and no callback
+    /// fires. On device it records into `url` (an `NSFileProtectionComplete` temp the owner provides) via the
+    /// `AVCaptureMovieFileOutput`; `cameraSession(_:didFinishRecordingTo:error:)` fires when writing completes.
+    /// Fails loud (a log + no callback) if the movie output has no active connection (e.g. the session refused to
+    /// host both outputs on this device).
+    func startVideoRecording(to url: URL) {
+        if SimRig.active || CameraSession.isHostedTest { return }   // camera-less host — no-op, like still capture
+        captureQueue.async {
+            guard !self.movieOutput.isRecording else { return }
+            guard let connection = self.movieOutput.connection(with: .video), connection.isActive else {
+                self.log.error("camera: startVideoRecording with no active movie connection — ignoring (session not video-capable)")
+                return
+            }
+            self.movieOutput.startRecording(to: url, recordingDelegate: self)
+        }
+    }
+
+    /// Stop the in-flight video recording; `cameraSession(_:didFinishRecordingTo:error:)` then delivers the file.
+    /// SIM-SAFE / idempotent: a no-op if nothing is recording. Runs on `captureQueue` to mirror the start path.
+    func stopVideoRecording() {
+        if SimRig.active || CameraSession.isHostedTest { return }
+        captureQueue.async {
+            if self.movieOutput.isRecording { self.movieOutput.stopRecording() }
+        }
+    }
+
     /// Orientation that makes the LIVE PREVIEW frame upright for the CURRENT device orientation.
     /// Setting rotation on the connection proved unreliable for the video-data output, so we rotate
     /// the IMAGE deterministically via `.oriented(...)` and only let the CHOSEN orientation depend on
@@ -1327,5 +1376,22 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
             return nil
         }
         return .compressed(data: data, orientation: orientation)
+    }
+}
+
+/// Video recording completion (video/Live-Photo spine, Stage B). AVFoundation delivers this on its own background
+/// queue when a `startVideoRecording(to:)` finishes (via `stopVideoRecording()` or an interruption). We simply
+/// forward the file + error to the owner, which reads the movie bytes, seals them into the pocket as a
+/// `.rendering` item, and enqueues the background render worker. On the Simulator this never fires (recording is a
+/// device-only no-op).
+extension CameraSession: AVCaptureFileOutputRecordingDelegate {
+    func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo outputFileURL: URL,
+                    from connections: [AVCaptureConnection], error: Error?) {
+        if let error = error {
+            // A non-nil error can still accompany a usable file (e.g. a maximum-duration/-size stop); the owner
+            // decides. Log at .error (recoverable) — localizedDescription only, no userInfo (may carry paths).
+            log.error("video recording finished with error: \(error.localizedDescription, privacy: .public)")
+        }
+        delegate?.cameraSession(self, didFinishRecordingTo: outputFileURL, error: error)
     }
 }
