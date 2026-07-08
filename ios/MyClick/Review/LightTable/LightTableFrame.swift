@@ -91,9 +91,10 @@ enum FaceBridge {
                    // manual blur (so the shared-copy masker leaves it obscured, fail-closed); a re-blurred face
                    // already had its id cleared by `setHidden`, so `isMatch` is false here too.
                    personID: f.isMatch ? f.personID : nil,
-                   // Persist the removal flag so an erased stranger stays erased across a relaunch and the
-                   // develop-time provenance stamp counts them (Obscure Styles spec section 4.2).
-                   isRemoved: f.isRemoved)
+                   // Persist the removal flag (true ONLY when erased — nil otherwise, like name/personID) so an
+                   // erased stranger stays erased across a relaunch and the develop-time provenance stamp counts
+                   // them (Obscure Styles spec section 4.2).
+                   isRemoved: f.isRemoved ? true : nil)
     }
     static func face(from r: FaceRecord) -> ReviewFace {
         ReviewFace(rect: r.rect, isMatch: r.isMatch, isHidden: r.isHidden,
@@ -108,7 +109,7 @@ enum FaceBridge {
                    // Restore the REAL server person id (legacy nil stays nil → an unidentified face the masker
                    // leaves obscured, fail-closed). Separate from the review `id` restored just above.
                    personID: r.personID,
-                   // Restore the removal flag (legacy false) so a reopened frame keeps its erased strangers.
-                   isRemoved: r.isRemoved)
+                   // Restore the removal flag (legacy nil -> false) so a reopened frame keeps its erased strangers.
+                   isRemoved: r.isRemoved ?? false)
     }
 }

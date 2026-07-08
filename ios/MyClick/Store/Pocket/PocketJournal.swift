@@ -48,7 +48,12 @@ struct FaceRecord: Codable, Equatable {
     /// missing key is a pre-removal record (nobody removed). A removed face is `isRemoved == true` and
     /// `isHidden == false` — gone, not obscured. Privacy-inert (no name, no biometric); rides inside the
     /// already-encrypted per-item sidecar and crosses no device boundary.
-    var isRemoved: Bool = false
+    ///
+    /// OPTIONAL (defaulted nil) — the SAME shape `id`/`name`/`personID` use: Swift's synthesized Decodable does
+    /// NOT apply a non-optional property's default for a missing key (it throws keyNotFound), so an additive
+    /// field MUST be an Optional to let legacy sidecars decode. `nil` reads as "not removed"; the bridge persists
+    /// `true` only, keeping a non-removed face's sidecar unchanged.
+    var isRemoved: Bool? = nil
 }
 
 /// One pocket item's metadata. Holds the wrapped content key — removing the record

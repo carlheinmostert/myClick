@@ -237,7 +237,7 @@ final class LightTableSession: ObservableObject {
         dofPhotos = Set(frames.filter(\.dofApplied).map(\.id))
         // Seed the per-photo removal set from the persisted per-face `isRemoved` flags (spec section 4.2), so an
         // erased stranger — and the fact this photo carries a removal — survives a relaunch.
-        removedPhotos = Set(frames.filter { $0.faces.contains(where: \.isRemoved) }.map(\.id))
+        removedPhotos = Set(frames.filter { $0.faces.contains { $0.isRemoved == true } }.map(\.id))
         // `clampIndex()` re-reconciles the hydration window: frames load thumbnail-only above (no full renders
         // decoded on load, even for an 800-photo table); when the surface is active the window then hydrates a
         // bounded ±radius set around the current index asynchronously.
@@ -445,7 +445,7 @@ final class LightTableSession: ObservableObject {
         // Reconcile the per-photo removal set from the persisted faces — the SINGLE place removedPhotos is kept
         // true, whatever path erased (or un-erased) a stranger (the loupe editor's persist-on-close, the
         // session's `removeStranger`). Removal rides the per-face `isRemoved` flag, so this derives it.
-        if records.contains(where: \.isRemoved) { removedPhotos.insert(id) } else { removedPhotos.remove(id) }
+        if records.contains(where: { $0.isRemoved == true }) { removedPhotos.insert(id) } else { removedPhotos.remove(id) }
     }
 
     // MARK: - Per-photo obscure style (Obscure Styles v2, spec section 5 layer 4)
