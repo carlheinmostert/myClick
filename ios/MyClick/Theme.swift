@@ -487,6 +487,20 @@ enum Haptics {
         UISelectionFeedbackGenerator().selectionChanged()
     }
 
+    /// Two-section destination chip — ARMING a live stream (the LIVE section tap). Firmer than a lens flip:
+    /// arming commits a publish destination, so it lands with weight (chip-polish package). Feel is
+    /// device-only truth.
+    static func armLive() {
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+    }
+
+    /// Two-section destination chip — flipping the LENS (the name-section tap). Deliberately LIGHTER than
+    /// `armLive()`: a lens is an inspection, not a commitment, and the pairing (light look / firm arm) is
+    /// part of the chip's language (chip-polish package).
+    static func lensFlip() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
     /// Light Table CUT tear (#153, item 6): a SHARPER snap as the lifted negative tears apart in the air. A
     /// `.rigid` impact reads as the crisp rip of film — deliberately more incisive than the keep thunk, so
     /// the two verdicts feel distinct in the hand (the WORD/haptic carry the meaning, never colour).
