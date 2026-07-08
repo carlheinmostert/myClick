@@ -72,6 +72,42 @@ final class CentrePlateRenderKeyTests: XCTestCase {
         XCTAssertNotEqual(base, rerendered, "a new source image (re-render / hydration) must change the render identity")
     }
 
+    // MARK: The ZOOMED LOUPE photo path (item 4) — the loupe reuses CentrePlateRenderKey as its `.id`
+
+    /// The zoomed loupe holds its own drawn image and SwiftUI's nested-CGImage value diff MISSED a DoF toggle,
+    /// leaving stale pre-DoF pixels until an unrelated re-zoom. The loupe now keys its photo view on this same
+    /// identity (`LightTableInspectEditor.loupeRenderKey`). Two proofs the zoomed path relies on: (a) flipping
+    /// `dofApplied` with the SAME source identity changes the key, and (b) the refreshed `display` (a NEW drawn
+    /// image) changes it too — either forces an immediate remount while zoomed.
+    func test_loupeRenderKey_remountsOnDofToggle_evenWithSameSource() {
+        let frameID = UUID()
+        let source = ObjectIdentifier(image())   // the SAME drawn pixels' identity, held stable
+        let preDoF  = CentrePlateRenderKey(frameID: frameID, source: source, dofApplied: false, styleToken: "watercolor")
+        let postDoF = CentrePlateRenderKey(frameID: frameID, source: source, dofApplied: true,  styleToken: "watercolor")
+        XCTAssertNotEqual(preDoF, postDoF, "a DoF toggle must remount the zoomed loupe photo even if the CGImage identity is unchanged")
+    }
+
+    func test_loupeRenderKey_remountsWhenDisplayImageRefreshes() {
+        let frameID = UUID()
+        let img1 = image(); let img2 = image()   // retain both so their identities stay distinct
+        let before = CentrePlateRenderKey(frameID: frameID, source: ObjectIdentifier(img1),
+                                          dofApplied: true, styleToken: "watercolor")
+        let after  = CentrePlateRenderKey(frameID: frameID, source: ObjectIdentifier(img2),
+                                          dofApplied: true, styleToken: "watercolor")
+        XCTAssertNotEqual(before, after, "a rebuilt loupe display (new drawn pixels) must remount the zoomed photo")
+    }
+
+    /// An erase while zoomed changes `removedCount`, so the loupe photo remounts and shows the person gone.
+    func test_loupeRenderKey_remountsOnErase() {
+        let frameID = UUID()
+        let source = ObjectIdentifier(image())
+        let before = CentrePlateRenderKey(frameID: frameID, source: source, dofApplied: false,
+                                          styleToken: "watercolor", removedCount: 0)
+        let after  = CentrePlateRenderKey(frameID: frameID, source: source, dofApplied: false,
+                                          styleToken: "watercolor", removedCount: 1)
+        XCTAssertNotEqual(before, after, "an erase must remount the zoomed loupe photo")
+    }
+
     // MARK: DestinationLensEngine.Key — the destination-lens centred plate
 
     /// The destination-lens path: with everything else held equal, flipping `dofApplied` MUST change the lens

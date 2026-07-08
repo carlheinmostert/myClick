@@ -23,7 +23,7 @@ final class PersonBrushGeometryTests: XCTestCase {
 
     func test_normalizedPoint_mapsInsideTheFittedFrame() {
         let frame = CGRect(x: 0, y: 25, width: 100, height: 50)
-        let map = PersonBrushCoordinateMap(imageFrameInView: frame)
+        let map = PersonBrushCoordinateMap(fitFrame: frame)   // zoom 1, no pan (fit-only convenience)
         // The frame's centre → (0.5, 0.5); a corner → (0,0) / (1,1).
         XCTAssertEqual(map.normalizedPoint(fromView: CGPoint(x: 50, y: 50)), CGPoint(x: 0.5, y: 0.5))
         XCTAssertEqual(map.normalizedPoint(fromView: CGPoint(x: 0, y: 25)), CGPoint(x: 0, y: 0))
@@ -31,9 +31,58 @@ final class PersonBrushGeometryTests: XCTestCase {
     }
 
     func test_normalizedPoint_nilOnTheLetterbox() {
-        let map = PersonBrushCoordinateMap(imageFrameInView: CGRect(x: 0, y: 25, width: 100, height: 50))
+        let map = PersonBrushCoordinateMap(fitFrame: CGRect(x: 0, y: 25, width: 100, height: 50))
         // y=10 is above the fitted photo (in the top letterbox bar) → paints nothing.
         XCTAssertNil(map.normalizedPoint(fromView: CGPoint(x: 50, y: 10)))
+    }
+
+    // MARK: PersonBrushCoordinateMap under ZOOM + PAN (item 1 — brushing while zoomed in)
+
+    /// The core requirement: with the photo zoomed 2x around the CENTRE and no pan, a touch at the aperture
+    /// centre still maps to the image centre (the anchor is a fixed point of the scale), and a touch that is
+    /// half the fit extent away from centre — now that the photo is 2x — maps to a QUARTER of the way out in
+    /// image space (the inverse of the 2x magnify). Proven purely, off-device.
+    func test_normalizedPoint_foldsInZoomAroundCentre() throws {
+        // A square 100x100 image fits a 100x100 aperture exactly (fit == aperture).
+        let fit = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let map = PersonBrushCoordinateMap(fitFrame: fit, aperture: CGSize(width: 100, height: 100),
+                                           zoom: 2, pan: .zero, anchor: CGPoint(x: 0.5, y: 0.5))
+        // The centre (the anchor) is a fixed point of the scale → still the image centre.
+        XCTAssertEqual(map.normalizedPoint(fromView: CGPoint(x: 50, y: 50)), CGPoint(x: 0.5, y: 0.5))
+        // 25pt right of the anchor, at 2x, un-scales to 12.5pt in image space → 0.5 + 12.5/100 = 0.625.
+        let right = try XCTUnwrap(map.normalizedPoint(fromView: CGPoint(x: 75, y: 50)))
+        XCTAssertEqual(right.x, 0.625, accuracy: 0.0001)
+        XCTAssertEqual(right.y, 0.5, accuracy: 0.0001)
+    }
+
+    /// Zoom AND pan together: the forward transform (draw) and the inverse (paint) are exact inverses, so a
+    /// normalised point pushed forward through zoom+pan and read back must round-trip to itself. This is the
+    /// guarantee that a painted stroke and the resolved mask agree at any zoom/pan.
+    func test_zoomAndPan_roundTripsForwardAndInverse() throws {
+        let fit = CGRect(x: 10, y: 20, width: 180, height: 90)  // a letterboxed photo inside a 200x150 aperture
+        let map = PersonBrushCoordinateMap(fitFrame: fit, aperture: CGSize(width: 200, height: 150),
+                                           zoom: 3.5, pan: CGSize(width: -40, height: 22),
+                                           anchor: CGPoint(x: 0.3, y: 0.7))
+        for np in [CGPoint(x: 0.2, y: 0.4), CGPoint(x: 0.5, y: 0.5), CGPoint(x: 0.85, y: 0.15)] {
+            let viewPt = map.viewPoint(fromNormalized: np)
+            let back = try XCTUnwrap(map.normalizedPoint(fromView: viewPt))
+            XCTAssertEqual(back.x, np.x, accuracy: 0.0001, "x must round-trip through zoom+pan")
+            XCTAssertEqual(back.y, np.y, accuracy: 0.0001, "y must round-trip through zoom+pan")
+        }
+    }
+
+    /// A pan shifts where the photo sits, so a touch that WAS on the photo at fit can fall onto the letterbox
+    /// once the content is dragged — the inverse honours the offset. Here at zoom 1 a downward pan of 30 moves
+    /// the whole photo down; a touch at the old top edge now sits above it → nil.
+    func test_pan_shiftsTheMappedRegion() throws {
+        let fit = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let map = PersonBrushCoordinateMap(fitFrame: fit, aperture: CGSize(width: 100, height: 100),
+                                           zoom: 1, pan: CGSize(width: 0, height: 30))
+        // (50, 10) after undoing the +30 pan lands at (50, -20) → above the photo → nil.
+        XCTAssertNil(map.normalizedPoint(fromView: CGPoint(x: 50, y: 10)))
+        // (50, 40) undoes to (50, 10) → inside, normalised y = 0.1.
+        let inside = try XCTUnwrap(map.normalizedPoint(fromView: CGPoint(x: 50, y: 40)))
+        XCTAssertEqual(inside.y, 0.1, accuracy: 0.0001)
     }
 
     // MARK: PersonInstanceMasker.scopedCrop (the ROI crop for scoped segmentation)

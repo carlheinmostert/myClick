@@ -1,13 +1,38 @@
 import SwiftUI
 
-/// Maps view-space touch points to NORMALISED image space for the reusable person-brush gesture. The
-/// displayed photo is aspect-FIT inside its container (letter-/pillar-boxed), so a raw view point must
-/// be projected through the fitted image frame before it means anything in image coordinates. PURE
-/// (no SwiftUI state) so the projection math is unit-tested — the visual feel of the brush is judged on
-/// device, but "does a corner touch map to the right normalised point" is proven off-device.
+/// Maps view-space touch points to NORMALISED image space for the reusable person-brush gesture, FOLDING
+/// IN THE LOUPE'S LIVE ZOOM + PAN so a stroke lands on the correct pixels even when the user has zoomed in
+/// to brush one specific person. The photo is aspect-FIT inside the aperture at fit (letter-/pillar-boxed),
+/// then transformed by `scaleEffect(zoom, anchor:).offset(pan)` — exactly the transform the loupe applies to
+/// the picture (`LightTableInspectEditor.centreFrame`). A raw aperture-local touch is therefore inverted
+/// through pan, then the anchored zoom, then the fit frame, before it means anything in image coordinates.
+/// PURE (no SwiftUI state) so the projection math is unit-tested at zoom=1 AND at a zoomed+panned transform —
+/// the visual feel of the brush is judged on device, but "does a touch map to the right normalised point
+/// under zoom/pan" is proven off-device.
 struct PersonBrushCoordinateMap: Equatable {
-    /// The photo's fitted frame inside the container (origin + size in view points).
-    let imageFrameInView: CGRect
+    /// The photo's aspect-FIT frame inside the aperture AT FIT (zoom 1, pan 0), in aperture-local view points.
+    let fitFrame: CGRect
+    /// The aperture the photo zooms within, in view points (the loupe's picture window). The zoom anchor is a
+    /// unit fraction of THIS box, matching `scaleEffect(zoom, anchor:)` on the aperture-sized content.
+    let aperture: CGSize
+    /// The live photo zoom (1 == fit). A pinch drives it; strokes scale with it.
+    let zoom: CGFloat
+    /// The pan translation applied AFTER the zoom, in aperture points (zero at fit).
+    let pan: CGSize
+    /// The pinch anchor the zoom scales around, as a unit point (0...1) of the aperture — the SAME
+    /// `pinchAnchor` the loupe feeds `scaleEffect(anchor:)`.
+    let anchor: CGPoint
+
+    /// Fit-only convenience (zoom 1, no pan, centre anchor) — the aperture equals the fit frame's box, so a
+    /// touch maps straight through the fit frame. Keeps the pure-fit call sites + tests terse.
+    init(fitFrame: CGRect, aperture: CGSize? = nil, zoom: CGFloat = 1,
+         pan: CGSize = .zero, anchor: CGPoint = CGPoint(x: 0.5, y: 0.5)) {
+        self.fitFrame = fitFrame
+        self.aperture = aperture ?? fitFrame.size
+        self.zoom = zoom
+        self.pan = pan
+        self.anchor = anchor
+    }
 
     /// The aspect-FIT frame of `imageSize` centred inside `bounds` — the same projection the loupe /
     /// centre plate use to letterbox a photo. Returns `.null` for a degenerate image or bounds.
@@ -23,14 +48,36 @@ struct PersonBrushCoordinateMap: Equatable {
         return CGRect(x: x, y: y, width: w, height: h)
     }
 
-    /// Project a view point to a normalised [0,1] top-left image point. nil when the point is outside
-    /// the fitted image frame (a touch on the letterbox bars paints nothing). Points on the exact edge
-    /// map to 0 or 1.
+    /// The pinch anchor as an aperture-local POINT (unit fraction × aperture size).
+    private var anchorPoint: CGPoint {
+        CGPoint(x: anchor.x * aperture.width, y: anchor.y * aperture.height)
+    }
+
+    /// Project an aperture-local view point to a normalised [0,1] top-left image point, INVERTING the live
+    /// transform: undo the pan, undo the anchored zoom, then read it against the fit frame. nil when the point
+    /// falls outside the (zoomed/panned) photo — a touch on the letterbox bars paints nothing. Points on the
+    /// exact edge map to 0 or 1.
     func normalizedPoint(fromView p: CGPoint) -> CGPoint? {
-        let f = imageFrameInView
-        guard f.width > 0, f.height > 0,
-              p.x >= f.minX, p.x <= f.maxX, p.y >= f.minY, p.y <= f.maxY else { return nil }
-        return CGPoint(x: (p.x - f.minX) / f.width, y: (p.y - f.minY) / f.height)
+        let f = fitFrame
+        guard f.width > 0, f.height > 0 else { return nil }
+        let a = anchorPoint
+        let z = max(zoom, 0.0001)
+        // Undo the offset, then the scaleEffect around the anchor, landing back in fit-frame (aperture) space.
+        let unpanned = CGPoint(x: p.x - pan.width, y: p.y - pan.height)
+        let q = CGPoint(x: a.x + (unpanned.x - a.x) / z, y: a.y + (unpanned.y - a.y) / z)
+        guard q.x >= f.minX, q.x <= f.maxX, q.y >= f.minY, q.y <= f.maxY else { return nil }
+        return CGPoint(x: (q.x - f.minX) / f.width, y: (q.y - f.minY) / f.height)
+    }
+
+    /// The FORWARD transform: a normalised [0,1] image point to its aperture-local view point under the live
+    /// zoom/pan (fit frame → anchored scale → pan). Used to DRAW the painted strokes so they sit on the zoomed
+    /// photo exactly where the finger painted.
+    func viewPoint(fromNormalized np: CGPoint) -> CGPoint {
+        let f = fitFrame
+        let q = CGPoint(x: f.minX + np.x * f.width, y: f.minY + np.y * f.height)
+        let a = anchorPoint
+        let scaled = CGPoint(x: a.x + (q.x - a.x) * zoom, y: a.y + (q.y - a.y) * zoom)
+        return CGPoint(x: scaled.x + pan.width, y: scaled.y + pan.height)
     }
 }
 
@@ -50,6 +97,14 @@ struct PersonBrushOverlay: View {
     let imageSize: CGSize
     /// The brush radius as a fraction of the image's longest side (matches `PersonBrushMask.Stroke`).
     var radiusFraction: CGFloat = 0.06
+    /// The loupe's live photo zoom (1 == fit). Folded into the coordinate map so a stroke lands on the
+    /// right pixels when zoomed in to brush one person; the drawn strokes scale with it.
+    var zoom: CGFloat = 1
+    /// The loupe's live pan (aperture points, zero at fit) — folded into the map alongside `zoom`.
+    var pan: CGSize = .zero
+    /// The pinch anchor (unit 0...1 of the aperture) the zoom scales around — the SAME anchor the loupe
+    /// feeds `scaleEffect(anchor:)`.
+    var anchor: CGPoint = CGPoint(x: 0.5, y: 0.5)
     /// The current mask (seeded with the auto-kept dabs), painted as it grows. The parent owns it.
     @Binding var mask: PersonBrushMask
     /// Fired when a stroke finishes, so the host can resolve + re-render on stroke-end (not per sample).
@@ -57,24 +112,26 @@ struct PersonBrushOverlay: View {
 
     var body: some View {
         GeometryReader { geo in
+            // The overlay COVERS THE WHOLE APERTURE (geo.size), so a touch lands anywhere the zoomed photo can
+            // reach — not only over the fit rect. The map letterboxes `imageSize` inside this aperture at fit,
+            // then folds in the live zoom/pan so the projection matches the photo's on-screen transform exactly.
             let map = PersonBrushCoordinateMap(
-                imageFrameInView: PersonBrushCoordinateMap.aspectFitFrame(
-                    imageSize: imageSize, in: CGRect(origin: .zero, size: geo.size)))
+                fitFrame: PersonBrushCoordinateMap.aspectFitFrame(
+                    imageSize: imageSize, in: CGRect(origin: .zero, size: geo.size)),
+                aperture: geo.size, zoom: zoom, pan: pan, anchor: anchor)
             ZStack {
                 // The painted strokes, drawn as capsule chains over the photo. A soft blue tint reads as
                 // "kept sharp" without obscuring the face beneath (this overlay never reveals or hides a
-                // face — it only annotates the keep decision).
+                // face — it only annotates the keep decision). Each normalised stroke point is pushed through
+                // the FORWARD transform so it draws on the zoomed/panned photo where the finger painted.
                 Canvas { ctx, size in
-                    guard let frame = map.imageFrameInView == .null ? nil : Optional(map.imageFrameInView)
-                    else { return }
+                    guard !map.fitFrame.isNull, map.fitFrame.width > 0, map.fitFrame.height > 0 else { return }
                     for stroke in mask.strokes where !stroke.points.isEmpty {
                         var path = Path()
-                        let viewPoints = stroke.points.map { np in
-                            CGPoint(x: frame.minX + np.x * frame.width,
-                                    y: frame.minY + np.y * frame.height)
-                        }
+                        let viewPoints = stroke.points.map { map.viewPoint(fromNormalized: $0) }
                         path.addLines(viewPoints)
-                        let width = stroke.radius * max(frame.width, frame.height) * 2
+                        // The fit-space width, scaled by the live zoom so the stroke tracks the magnified photo.
+                        let width = stroke.radius * max(map.fitFrame.width, map.fitFrame.height) * 2 * max(zoom, 0.0001)
                         ctx.stroke(path, with: .color(.accentColor.opacity(0.35)),
                                    style: StrokeStyle(lineWidth: max(width, 8), lineCap: .round, lineJoin: .round))
                         // A dab (single point) draws as a filled disc so a seed / tap is visible too.
@@ -88,7 +145,11 @@ struct PersonBrushOverlay: View {
                 .allowsHitTesting(false)
             }
             .contentShape(Rectangle())
-            .gesture(
+            // HIGH-PRIORITY so the brush WINS the one-finger drag over the loupe's own pan/slide gesture — the
+            // blocking "photo scrolls instead of painting" bug. Belt-and-braces: the loupe ALSO suspends its
+            // one-finger drag while a brush is armed (see `LightTableInspectEditor.dragAndPinchGesture`), so the
+            // stroke is never starved. Two-finger pinch (a `MagnifyGesture`, not this drag) stays alive.
+            .highPriorityGesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         guard let np = map.normalizedPoint(fromView: value.location) else { return }
