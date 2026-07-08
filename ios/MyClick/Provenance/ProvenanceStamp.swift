@@ -35,9 +35,16 @@ struct ProvenanceStamp: Equatable {
     /// `BuildInfo.number` + environment, e.g. "734 · staging". Free-form; carried verbatim.
     let appVersion: String
 
+    /// Whether the fake DEPTH-OF-FIELD option was applied to this render (Obscure Styles spec
+    /// section 4.1 — a per-photo option, never a style; the style vocabulary in `style` stays
+    /// unambiguous). Encoded as a `"dof": true` key ONLY when on; absent = off, so pre-DoF stamps
+    /// and readers are untouched (the additive-field pattern — no schema bump). Identity-free:
+    /// a look, not a person.
+    let dof: Bool
+
     init(schemaVersion: Int = currentSchemaVersion, mode: Mode,
          style: String = ProvenanceStamp.legacyStyleToken, clickIDs: [UUID],
-         kept: Int, obscured: Int, timestamp: Date, appVersion: String) {
+         kept: Int, obscured: Int, timestamp: Date, appVersion: String, dof: Bool = false) {
         self.schemaVersion = schemaVersion
         self.mode = mode
         self.style = style
@@ -46,6 +53,7 @@ struct ProvenanceStamp: Equatable {
         self.obscured = obscured
         self.timestamp = timestamp
         self.appVersion = appVersion
+        self.dof = dof
     }
 
     private static let iso: ISO8601DateFormatter = {
@@ -66,7 +74,7 @@ struct ProvenanceStamp: Equatable {
     /// THROWS rather than returning an empty string on a serialization failure (#550): an empty token reads
     /// back as "no stamp", so swallowing the error would silently drop the provenance claim with no signal.
     func encode() throws -> String {
-        let obj: [String: Any] = [
+        var obj: [String: Any] = [
             "v": schemaVersion,
             "mode": mode.rawValue,
             "style": style,
@@ -76,6 +84,7 @@ struct ProvenanceStamp: Equatable {
             "ts": Self.iso.string(from: timestamp),
             "app": appVersion,
         ]
+        if dof { obj["dof"] = true }   // present ONLY when on — absent = off (additive field)
         // sortedKeys keeps `v` deterministically placed and the token stable for tests. A serialization
         // failure throws (fail loud) — never a silent empty-string token that reads back as "unstamped".
         guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]) else {
@@ -100,9 +109,11 @@ struct ProvenanceStamp: Equatable {
         // A pre-styles stamp has no "style" key: it decodes as the legacy Gaussian so old photos
         // always resolve to a name (never "tampered").
         let style = (obj["style"] as? String) ?? Self.legacyStyleToken
+        // Absent on every pre-DoF stamp -> off. Additive field: unknown to old readers, optional here.
+        let dof = (obj["dof"] as? Bool) ?? false
         self.init(schemaVersion: v, mode: mode, style: style,
                   clickIDs: clickStrings.compactMap(UUID.init(uuidString:)),
-                  kept: kept, obscured: obscured, timestamp: ts, appVersion: app)
+                  kept: kept, obscured: obscured, timestamp: ts, appVersion: app, dof: dof)
     }
 }
 
@@ -119,6 +130,7 @@ extension ProvenanceStamp {
         return ProvenanceStamp(mode: mode, style: record.styleToken ?? Self.legacyStyleToken,
                                clickIDs: record.clickRefs ?? [],
                                kept: kept, obscured: obscured,
-                               timestamp: record.createdAt, appVersion: appVersion)
+                               timestamp: record.createdAt, appVersion: appVersion,
+                               dof: record.dof ?? false)
     }
 }
