@@ -56,7 +56,7 @@ final class LightTableSessionStyleTests: XCTestCase {
     func test_effectiveStyle_defaultsToAppDefault() throws {
         let (session, _, id) = try makeSession(obscurer: RecordingObscurer())
         XCTAssertEqual(session.effectiveStyle(for: id), AppSettings.storedObscureStyle(defaults: defaults))
-        XCTAssertEqual(session.effectiveStyle(for: id), .mosaic(.square))
+        XCTAssertEqual(session.effectiveStyle(for: id), .painterly(.watercolor))
     }
 
     /// Setting an override re-renders in that style, persists the token, and effectiveStyle reflects it.
@@ -78,8 +78,8 @@ final class LightTableSessionStyleTests: XCTestCase {
         let (session, _, id) = try makeSession(obscurer: recorder)
         _ = session.setStyleOverride(.sticker(.star), for: id)
         XCTAssertTrue(session.setStyleOverride(nil, for: id))
-        XCTAssertEqual(recorder.seenStyles.last, .mosaic(.square))
-        XCTAssertEqual(session.effectiveStyle(for: id), .mosaic(.square))
+        XCTAssertEqual(recorder.seenStyles.last, .painterly(.watercolor))
+        XCTAssertEqual(session.effectiveStyle(for: id), .painterly(.watercolor))
     }
 
     /// The session's face-fix re-obscures render in the photo's EFFECTIVE style, not the app default.

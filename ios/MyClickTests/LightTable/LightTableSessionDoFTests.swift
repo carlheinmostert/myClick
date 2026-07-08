@@ -74,7 +74,7 @@ final class LightTableSessionDoFTests: XCTestCase {
         dof.result = blank(64)
         XCTAssertTrue(session.setDepthOfField(true, for: id))
         XCTAssertTrue(session.isDepthOfField(id))
-        XCTAssertEqual(dof.seenStyles, [.mosaic(.square)])   // rendered in the effective style
+        XCTAssertEqual(dof.seenStyles, [.painterly(.watercolor)])   // rendered in the effective style
         XCTAssertTrue(obscurer.seenStyles.isEmpty)           // the plain path was NOT used
         // Persisted: a FRESH session over the same store sees the flag (survives relaunch).
         let session2 = LightTableSession(store: store, obscurer: RecordingObscurer(),
@@ -103,7 +103,7 @@ final class LightTableSessionDoFTests: XCTestCase {
         dof.result = blank(64)
         XCTAssertTrue(session.setDepthOfField(true, for: id))
         XCTAssertTrue(session.setStyleOverride(.painterly(.dots), for: id))
-        XCTAssertEqual(dof.seenStyles, [.mosaic(.square), .painterly(.dots)])
+        XCTAssertEqual(dof.seenStyles, [.painterly(.watercolor), .painterly(.dots)])
         XCTAssertTrue(obscurer.seenStyles.isEmpty)           // the restyle kept the lens look
         XCTAssertTrue(session.isDepthOfField(id))
         XCTAssertEqual(session.effectiveStyle(for: id), .painterly(.dots))
