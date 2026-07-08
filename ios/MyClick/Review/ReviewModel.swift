@@ -43,11 +43,18 @@ struct ReviewFace: Identifiable {
     /// fail-closed. Cleared by `setHidden` (AH33 parity): a re-blurred face stops asserting who it is.
     var personID: UUID? = nil
 
+    /// Whether this stranger has been ERASED from the photo by the removal option (Obscure Styles design spec
+    /// section 4.2). A removed face is `isRemoved == true` and `isHidden == false` — it is GONE (inpainted out),
+    /// not obscured, so the render router drops it from the obscure set and inpaints its region instead, and the
+    /// provenance stamp counts it as `removed`, never as `obscured`. Orthogonal to `isHidden`: removal is a
+    /// deliberate per-photo act, never a default (spec section 2). Defaulted false so every call site compiles.
+    var isRemoved: Bool = false
+
     /// `id` is last with a default so every positional call site (e.g. `ReviewFace(rect:isMatch:isHidden:...)`)
     /// compiles unchanged; the bridge passes `id:` explicitly to inject a persisted id (AH25).
     init(rect: CGRect, isMatch: Bool, isHidden: Bool,
          source: FaceSource = .detected, shape: FaceShape = .rect, name: String = "",
-         id: UUID = UUID(), personID: UUID? = nil) {
+         id: UUID = UUID(), personID: UUID? = nil, isRemoved: Bool = false) {
         self.id = id
         self.rect = rect
         self.isMatch = isMatch
@@ -56,6 +63,7 @@ struct ReviewFace: Identifiable {
         self.shape = shape
         self.name = name
         self.personID = personID
+        self.isRemoved = isRemoved
     }
 
     /// A human-added, blur-only face: hidden, never a match, manual origin.
