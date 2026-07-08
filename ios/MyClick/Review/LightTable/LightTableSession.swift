@@ -48,6 +48,7 @@ final class LightTableSession: ObservableObject {
             // mode (mirroring the manual-obscure placement-mode reset). The erased strangers themselves persist
             // (per-face `isRemoved`); only the tool mode resets.
             removeMode = false
+            removeBrushMode = false
             // Tear down the remove-person UX flow too (any pending selection, undo window, or countdown), so
             // reopening the table never starts mid-confirm or with a stale quick-undo affordance.
             removalFlow.reset()
@@ -135,6 +136,14 @@ final class LightTableSession: ObservableObject {
     /// pill toggle. Defaults OFF; reset to OFF whenever the surface deactivates so reopening never starts in
     /// removal mode. Removal is per-photo, never cascaded, never a default (spec section 2).
     @Published var removeMode: Bool = false
+
+    /// The REMOVAL "touch-up brush" ARMED flag (redesign 2026-07-08 — the contextual sub-menu). Removal mode
+    /// (`removeMode`) opens a sub-menu under the pill (mirroring the Styles rack); the brush is a MENU BUTTON in
+    /// it that the user taps to ARM (and taps again to disarm) — it NEVER auto-arms when the mode turns on
+    /// (pan/zoom stays the default until the user explicitly reaches for the brush). Only while ARMED does the
+    /// loupe show the "brush to remove" surface and suspend its one-finger pan so the stroke paints. Reset with
+    /// the mode (surface deactivate / mode switch). Symmetric to `dofBrushMode` (the DoF refine brush).
+    @Published var removeBrushMode: Bool = false
 
     /// THE REMOVE-PERSON UX FLOW (design spec section 4.2): the small guarded choreography around the erase —
     /// the zoom-gate (tap-while-zoomed-out magnifies), select -> confirm, and the ~10s quick-undo window with
@@ -631,6 +640,61 @@ final class LightTableSession: ObservableObject {
             print("[LightTable] dof: persist failed for \(id): \(error). No change persisted.")
             return false
         }
+    }
+
+    // MARK: - Mutually-exclusive edit modes (redesign 2026-07-08 — item 2)
+
+    // Depth of field and person-Remove are the two per-photo edit MODES, and they are MUTUALLY EXCLUSIVE: you
+    // are never in both. Each opens its own contextual sub-menu under the pill (mirroring the Styles rack), each
+    // holding the shared touch-up brush as a menu button. Entering one cleanly tears the OTHER down — its mode,
+    // its armed brush, and (for Remove) its guarded flow — so a stale brush/sub-menu from the other mode can never
+    // linger. Styles is orthogonal and untouched here. These are the ONE place the switch is enforced, so the
+    // view's pill buttons are thin calls and the exclusivity is unit-tested with no SwiftUI host.
+
+    /// Whether the DEPTH-OF-FIELD edit mode is active for `id` — i.e. the photo carries the DoF option, which is
+    /// also what surfaces its sub-menu. A thin alias over `isDepthOfField` so the view reads "mode" not "option".
+    func isDepthOfFieldMode(_ id: UUID) -> Bool { isDepthOfField(id) }
+
+    /// Toggle the DEPTH-OF-FIELD edit mode for `id` (item 2). Turning it ON tears Remove down (mode + armed
+    /// brush + flow) and applies DoF (auto — recognised people kept sharp); turning it OFF disarms the refine
+    /// brush and removes the option. Returns the underlying `setDepthOfField` result (false = a fail-closed
+    /// refusal, e.g. the segmenter can't resolve the photo — nothing changed and the mode did not turn on).
+    @discardableResult
+    func toggleDepthOfFieldMode(for id: UUID) -> Bool {
+        if isDepthOfField(id) {
+            dofBrushMode = false
+            return setDepthOfField(false, for: id)
+        }
+        deactivateRemoveMode()          // entering DoF cleanly leaves Remove
+        return setDepthOfField(true, for: id)
+    }
+
+    /// Toggle REMOVE edit mode (item 2). Turning it ON tears DoF down for the inspected photo (un-applies the
+    /// lens + disarms the refine brush) and opens the removal sub-menu; turning it OFF clears the mode, the armed
+    /// brush, the transient notice, and the guarded flow. `currentPhotoID` is the inspected photo whose DoF is
+    /// torn down on entry (nil on the strip, where there is no single inspected photo). The removal brush does
+    /// NOT auto-arm — the user taps the sub-menu's brush button to arm it.
+    func toggleRemoveMode(currentPhotoID: UUID?) {
+        if removeMode {
+            deactivateRemoveMode()
+        } else {
+            // Entering Remove cleanly leaves DoF: drop the refine brush + its notice, and un-apply the option on
+            // the inspected photo so the two modes' looks never stack under one active edit session.
+            dofBrushMode = false
+            dofBrushRejectionNotice = nil
+            if let id = currentPhotoID, isDepthOfField(id) { _ = setDepthOfField(false, for: id) }
+            removeMode = true
+            removeBrushMode = false     // never auto-arm — the sub-menu's brush button arms it explicitly
+        }
+    }
+
+    /// Fully leave Remove mode: clear the mode flag, the armed brush, the transient rejection notice, and the
+    /// guarded flow (any pending confirm / undo window). Shared by the mode switch + the toggle-off path.
+    private func deactivateRemoveMode() {
+        removeMode = false
+        removeBrushMode = false
+        removalRejectionNotice = nil
+        removalFlow.reset()
     }
 
     // MARK: - Depth-of-field "auto-first-then-brush" refine (Obscure Styles spec section 4.1)

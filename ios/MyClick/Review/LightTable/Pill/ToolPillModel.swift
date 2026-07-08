@@ -398,19 +398,11 @@ struct ToggleSpec: Equatable {
         offMeaning: "Remove off",
         accentWhenOn: true)
 
-    /// The Light Table DEPTH-OF-FIELD "refine focus" brush toggle (Obscure Styles spec section 4.1,
-    /// auto-first-then-brush). Meaningful only while Depth of field is ON for the inspected photo: auto
-    /// keeps every recognised person sharp; turning this ON lets the user BRUSH over the people to keep
-    /// sharp, correcting auto's sharp-plane mistakes. Unbrushed people melt (fail-closed) and a stroke
-    /// over a stranger is refused. A tool mode alongside Remove; blue when ON (`accentWhenOn`).
-    static let refineFocus = ToggleSpec(
-        id: "refineFocus",
-        name: "Refine focus",
-        onGlyph: "hand.point.up.braille.fill",
-        offGlyph: "hand.point.up.braille",
-        onMeaning: "Brush the people to keep sharp",
-        offMeaning: "Refine focus off",
-        accentWhenOn: true)
+    // The flat "Refine focus" toggle spec (`refineFocus`) was RETIRED in the 2026-07-08 redesign (item 3): the
+    // touch-up brush is no longer a flat, always-visible pill chip. It now lives ONLY inside the Depth-of-field
+    // and Remove contextual sub-menus (`BrushSubMenu`), as a menu button the user taps to arm. The DoF brush
+    // armed state is still `LightTableSession.dofBrushMode`; only its surfacing changed from a pill chip to the
+    // sub-menu button, so no spec catalogue entry is needed for it any more.
 }
 
 /// THE PILL'S LEADING SYSTEM CONTROLS (K36) — the myClick (Clicks-hub) button and the Settings button that

@@ -1493,7 +1493,10 @@ struct LightTableView: View {
                         // real on-screen frame), never a detached top-docked toolbar. The pill owns the one base
                         // row (its Styles/palette toggle drives `stylesRackOpen`); this supplies rows only. Present
                         // only while the rack is open on a photo; nil otherwise, so the pill is just its bar.
-                        cascade: styleCascade
+                        // Redesign 2026-07-08: the SAME cascade slot also hosts the Depth-of-field and Remove
+                        // contextual sub-menus (each a one-row brush menu button), so exactly one sub-menu — the
+                        // active mode's — folds into the pill at a time. See `activeCascade`.
+                        cascade: activeCascade
                     )
                     .id(currentPillSurface)
                     // The device-true layout frame: the pill positions + drags inside THIS, not the inflated `geo`.
@@ -1505,6 +1508,10 @@ struct LightTableView: View {
                 }
             }
             .animation(.easeOut(duration: 0.2), value: stylesRackOpen)
+            // The DoF / Remove contextual sub-menus share the cascade slot; animate their rise/fall too so the
+            // pill grows/shrinks smoothly when a mode turns on/off (mirroring the Styles rack).
+            .animation(.easeOut(duration: 0.2), value: session.removeMode)
+            .animation(.easeOut(duration: 0.2), value: session.dofPhotos)
         }
     }
 
@@ -1530,6 +1537,38 @@ struct LightTableView: View {
             )
             .id(targetID)
         )
+    }
+
+    /// THE ACTIVE PILL SUB-MENU (redesign 2026-07-08 — item 3). The pill's single `cascade` slot hosts, at most,
+    /// ONE sub-menu at a time, chosen by which mode is active — so the sub-menu is only ever visible while its
+    /// mode is active (exactly like the Styles rack) and disappears the instant the mode turns off or the other
+    /// mode takes over (DoF and Remove are mutually exclusive, item 2). Priority: the explicitly-opened STYLES
+    /// rack wins the slot (Styles is orthogonal and user-driven); else the Depth-of-field sub-menu while DoF is
+    /// on for the inspected photo; else the Remove sub-menu while removal mode is on. The two edit-mode sub-menus
+    /// are the one-row `BrushSubMenu` — the shared touch-up brush as a MENU BUTTON (tap to arm, tap to disarm;
+    /// never auto-armed). nil when no rack/mode is active, so the pill is just its bar.
+    private var activeCascade: AnyView? {
+        if stylesRackOpen { return styleCascade }
+        // DEPTH OF FIELD sub-menu — visible only while DoF is on for the inspected photo. Its brush button arms
+        // the DoF "refine focus" brush (`dofBrushMode`); unbrushed people melt (fail-closed), a stranger stroke
+        // is refused (the loupe surfaces the gentle notice).
+        if let id = styleTargetFrameID, session.isDepthOfField(id) {
+            return AnyView(
+                BrushSubMenu(armed: session.dofBrushMode, caption: "Refine focus", modeID: "dof",
+                             onTap: { session.dofBrushMode.toggle() })
+                    .id("dof-\(id)")
+            )
+        }
+        // REMOVE sub-menu — visible only while removal mode is on. Its brush button arms the removal "erase
+        // brush" (`removeBrushMode`); brushing over a stranger traces + centre-screen-confirms the erase, a
+        // recognised person is refused.
+        if session.removeMode {
+            return AnyView(
+                BrushSubMenu(armed: session.removeBrushMode, caption: "Erase brush", modeID: "remove",
+                             onTap: { session.removeBrushMode.toggle() })
+            )
+        }
+        return nil
     }
 
     // MARK: the filmstrip (position-driven: every negative is ONE persistent view identity along the reel)
@@ -2460,38 +2499,25 @@ struct LightTableView: View {
                 // CURRENT photo (the same target the style rack edits); blue while that photo's
                 // option is ON. A photo the segmenter cannot resolve REFUSES the toggle — the
                 // session surfaces the honest banner and nothing changes (fail-closed).
+                // DEPTH OF FIELD is now a MODE button (redesign 2026-07-08 — item 3): turning it on applies DoF
+                // (auto) AND raises a contextual sub-menu under the pill holding the touch-up brush menu button
+                // (see `activeCascade`). It is MUTUALLY EXCLUSIVE with Remove (item 2) — entering it tears Remove
+                // down — enforced in `session.toggleDepthOfFieldMode`. The flat `refineFocus` chip is RETIRED: the
+                // brush is no longer reachable as an always-visible flat pill button; it lives only in the sub-menu.
                 PillTool.toggle(spec: .depthOfField,
                                 isOn: { styleTargetFrameID.map { session.isDepthOfField($0) } ?? false },
                                 activate: {
                                     guard let id = styleTargetFrameID else { return }
-                                    let turningOn = !session.isDepthOfField(id)
-                                    _ = session.setDepthOfField(turningOn, for: id)
-                                    // Turning DoF off also leaves the brush-refine mode (it is meaningless without DoF).
-                                    if !turningOn { session.dofBrushMode = false }
+                                    _ = session.toggleDepthOfFieldMode(for: id)
                                 }),
-                // REFINE FOCUS (Obscure Styles spec section 4.1, auto-first-then-brush) — the DoF keep-sharp
-                // brush. Only meaningful while Depth of field is ON for the inspected photo: auto keeps the
-                // recognised people sharp, and this lets the user BRUSH to correct who stays sharp (a
-                // background painting / a recognised person's own hand mis-kept by auto). Unbrushed people
-                // melt (fail-closed); a stroke over a stranger is refused. Blue while on.
-                PillTool.toggle(spec: .refineFocus,
-                                isOn: { session.dofBrushMode },
-                                activate: {
-                                    guard let id = styleTargetFrameID, session.isDepthOfField(id) else {
-                                        // No DoF photo to refine — surface the honest banner, stay off.
-                                        session.lastError = "Turn on Depth of field first, then refine the focus."
-                                        return
-                                    }
-                                    session.dofBrushMode.toggle()
-                                }),
-                // REMOVE (Obscure Styles spec section 4.2) — a pill-toggled TOOL MODE (Apple Clean-Up style),
-                // NOT a per-stranger long-press. Flips the session's shared `removeMode`: while ON, the inspected
-                // photo highlights its removable strangers and a tap erases one (LaMa inpaint). Blue while the
-                // mode is on (accentWhenOn). A tap that can't be honoured (entangled / no model) refuses honestly
-                // and the stranger stays obscured (fail-closed). Per-photo, never cascaded.
+                // REMOVE is a MODE button (redesign 2026-07-08 — item 3): turning it on opens the SAME-style
+                // contextual sub-menu holding the touch-up brush menu button (for removal brushing). MUTUALLY
+                // EXCLUSIVE with Depth of field (item 2) — entering it tears DoF down for the inspected photo —
+                // enforced in `session.toggleRemoveMode`. Blue while the mode is on (accentWhenOn). The brush does
+                // NOT auto-arm; the user taps the sub-menu's brush button to arm it.
                 PillTool.toggle(spec: .remove,
                                 isOn: { session.removeMode },
-                                activate: { session.removeMode.toggle() }),
+                                activate: { session.toggleRemoveMode(currentPhotoID: styleTargetFrameID) }),
                 // KEEP ALL + DEVELOP were REMOVED (#20). There is intentionally NO bulk-publish successor: the
                 // per-photo downward FLICK is the deliberate review gate — each print is developed one at a time,
                 // by hand, so crossing the leak boundary is always a single, considered act. (Develop-to-Photos

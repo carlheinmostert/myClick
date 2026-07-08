@@ -217,6 +217,12 @@ struct LightTableInspectEditor: View {
     /// (alongside `displayBlurKey` + `displayStyleToken`), so the pill's DoF toggle re-renders
     /// the open loupe instead of leaving a stale non-DoF (or stale DoF) preview.
     @State private var displayDoFKey = false
+    /// The DoF brush fingerprint the current `display` was rendered under (item 4) — folded into the display
+    /// cache key so a brush correction (which changes neither the blur set nor the DoF flag) still rebuilds.
+    @State private var displayBrushKey = 0
+    /// The erased-face count the current `display` was rendered under (item 4) — so a removal / undo rebuilds
+    /// the cached render even though the blur set / style / DoF flag are unchanged.
+    @State private var displayRemovedKey = 0
     @State private var selectedFaceId: UUID?
 
     // MARK: remove-person UX flow state (design spec section 4.2)
@@ -355,6 +361,44 @@ struct LightTableInspectEditor: View {
     /// against, so markers render for context but do not accept taps/handles (fail-loud, not fake).
     private var editable: Bool { original != nil }
 
+    /// Whether the shared touch-up brush is ARMED right now (redesign 2026-07-08 — item 1). Armed in EITHER
+    /// edit mode: DoF refine (`dofBrushMode`, only while this photo carries DoF) or removal erase
+    /// (`removeMode && removeBrushMode`). While armed the loupe SUSPENDS its own one-finger pan/slide so the
+    /// brush overlay owns the drag and paints instead of scrolling the photo (the blocking bug). Two-finger
+    /// pinch stays alive. The two modes are mutually exclusive, so at most one brush is ever armed.
+    private var brushArmed: Bool {
+        (session.dofBrushMode && session.isDepthOfField(frame.id))
+            || (session.removeMode && session.removeBrushMode)
+    }
+
+    /// The loupe's photo render IDENTITY (redesign 2026-07-08 — item 4). The zoomed loupe holds its own drawn
+    /// image (`displayedImage`), and SwiftUI's value diff of a nested `CGImage` did NOT detect a depth-of-field
+    /// toggle (or an erase) while zoomed — the user saw stale pre-DoF pixels until an unrelated re-zoom. Keying
+    /// the photo view on this identity (mirroring `CentrePlateRenderKey`) folds in the drawn pixels' object
+    /// identity PLUS `dofApplied` + the brush fingerprint + the erased count + the style token, so a DoF toggle
+    /// or removal remounts the photo and shows the fresh render IMMEDIATELY at any zoom. The `.onChange` hooks
+    /// that rebuild `display` when DoF / removal state flips are what mint the new pixels this key then remounts.
+    /// A composite token folding the render axes the loupe's cached `display` must react to while open (item 4):
+    /// the DoF flag, the DoF brush fingerprint, and the erased-face count for the inspected frame. A single
+    /// `.onChange(of:)` on this (rather than three separate ones) keeps the body inside the type-checker's budget.
+    private var renderRefreshToken: Int {
+        var h = Hasher()
+        h.combine(session.isDepthOfField(frame.id))
+        h.combine(session.dofBrushFingerprint(for: frame.id))
+        h.combine(editFaces.filter { $0.isRemoved }.count)
+        return h.finalize()
+    }
+
+    private var loupeRenderKey: CentrePlateRenderKey {
+        CentrePlateRenderKey(
+            frameID: frame.id,
+            source: ObjectIdentifier(displayedImage),
+            dofApplied: session.isDepthOfField(frame.id),
+            styleToken: session.effectiveStyle(for: frame.id).token,
+            dofBrushFingerprint: session.dofBrushFingerprint(for: frame.id),
+            removedCount: editFaces.filter { $0.isRemoved }.count)
+    }
+
     /// The blur rects (hidden faces) — the obscurer input, and the change key for the display cache.
     private var blurRects: [CGRect] { editFaces.filter { $0.isHidden }.map { $0.rect } }
 
@@ -472,18 +516,21 @@ struct LightTableInspectEditor: View {
                 // with its 10s countdown (d/e). Sized to the TRUE glass (`screen`) and centred in the phantom geo
                 // (the same item-22 fix `trueGlass` uses), so the confirm card lands centre-SCREEN on device —
                 // the earlier region-anchored overlay drifted off the bottom-left under the inflated width.
-                if session.removeMode, let original, zoom <= fitZoom + 0.001 {
+                // Present the removal chrome (hint / brush / confirm / undo) at ANY zoom (item 1 — brushing must
+                // work while zoomed in to reach one person). The brush SURFACE inside gates on `removeBrushMode`
+                // so pan/zoom stays free until the user arms it; the confirm card + undo ride any zoom.
+                if session.removeMode, let original {
                     removalOverlay(screen: screen, region: region,
                                    imageSize: CGSize(width: original.width, height: original.height))
                         .frame(width: screen.width, height: screen.height)
                 }
 
-                // THE DoF "refine focus" BRUSH (Obscure Styles spec section 4.1, auto-first-then-brush). Only
-                // while the brush tool is on, the inspected photo carries DoF, and we're at fit (the brush is a
-                // whole-frame correction, not a pixel-peek edit). Seeded with the auto-kept set so the user is
-                // correcting auto; a stroke marks people keep-sharp, unbrushed melt, a stranger stroke is refused.
-                if session.dofBrushMode, session.isDepthOfField(frame.id),
-                   let original, zoom <= fitZoom + 0.001 {
+                // THE DoF "refine focus" BRUSH (Obscure Styles spec section 4.1, auto-first-then-brush). Shown
+                // while the brush is ARMED and the inspected photo carries DoF — at ANY zoom now (item 1): the
+                // coordinate map folds in the live zoom/pan so a stroke lands on the right pixels when zoomed in
+                // to brush one person. Seeded with the auto-kept set so the user corrects auto; a stroke marks
+                // people keep-sharp, unbrushed melt, a stranger stroke is refused.
+                if session.dofBrushMode, session.isDepthOfField(frame.id), let original {
                     dofBrushOverlay(region: region, imageSize: CGSize(width: original.width, height: original.height))
                 }
             }
@@ -526,9 +573,24 @@ struct LightTableInspectEditor: View {
             session.removalRejectionNotice = nil
             _ = on
         }
+        // Disarming the removal brush (the sub-menu's brush button, redesign 2026-07-08 — item 3) clears any
+        // half-painted stroke + pending confirm so re-arming starts clean and pan/zoom resumes cleanly.
+        .onChange(of: session.removeBrushMode) { _, armed in
+            if !armed {
+                removalBrush = PersonBrushMask()
+                pendingRemoval = nil
+                session.removalRejectionNotice = nil
+            }
+        }
         // A style-rack restyle while the loupe is open must rebuild the cached render — the style token
         // is part of the display change key (blur set alone no longer suffices, Obscure Styles v2).
         .onChange(of: session.styleOverrides) { _, _ in refreshDisplay() }
+        // ITEM 4 — a DoF toggle / brush / erase from the pill rewrites the frame's persisted render, but the
+        // loupe's cached `display` would otherwise stay the pre-change pixels while zoomed (SwiftUI never
+        // re-derived it). One composite token folds those axes together (kept a single `.onChange` so the body
+        // stays inside the type-checker's budget); a change rebuilds the cache so `displayedImage` — and the
+        // render key that remounts the photo — reflect the fresh render immediately at any zoom.
+        .onChange(of: renderRefreshToken) { _, _ in refreshDisplay() }
         // DoF "refine focus" brush (spec section 4.1): turning the tool ON SEEDS the brush with the auto-kept
         // set (a dab over each recognised face), so the user corrects auto rather than starting from a blank
         // mask; turning it OFF (or paging to a new frame) clears the working brush + its transient notice.
@@ -796,6 +858,11 @@ struct LightTableInspectEditor: View {
                         .resizable()
                         .scaledToFit()
                         .frame(width: fit.width, height: fit.height)
+                        // ITEM 4 — key the drawn photo on its render identity so a DoF toggle / erase while ZOOMED
+                        // remounts it immediately (SwiftUI's nested-CGImage value diff missed it — the stale-pixels
+                        // bug). `loupeRenderKey` folds in the drawn pixels' identity + dofApplied + brush + erased
+                        // count + style, mirroring `CentrePlateRenderKey`.
+                        .id(loupeRenderKey)
                         // DEVICE-TRUTH DUMP (issue #153 item 22). Report the photo layer's ACTUAL on-screen extent
                         // so the dump can compare what the picture really occupies against what `aspectFitRect`
                         // predicts — the horizontal-overflow lie made concrete. No-op in normal builds.
@@ -985,8 +1052,12 @@ struct LightTableInspectEditor: View {
     /// melts the rest, and refuses a stranger stroke with a gentle notice) and rebuilds the loupe render.
     /// DEVICE-TRUTH: the on-photo feel + positive segmentation are judged on the iPhone.
     private func dofBrushOverlay(region: CGRect, imageSize: CGSize) -> some View {
+        // The overlay covers the whole APERTURE (region — rebate/gutter are 0 in the loupe) so a touch lands
+        // anywhere the zoomed photo can reach; the coordinate map folds in the live zoom/pan/anchor so the
+        // stroke maps to the right pixels (item 1). At fit these all reduce to the plain aspect-fit projection.
         ZStack {
-            PersonBrushOverlay(imageSize: imageSize, mask: $dofBrush) { mask in
+            PersonBrushOverlay(imageSize: imageSize, zoom: zoom, pan: pan,
+                               anchor: CGPoint(x: pinchAnchor.x, y: pinchAnchor.y), mask: $dofBrush) { mask in
                 _ = session.applyDoFBrush(mask, for: frame.id)
                 refreshDisplay()
             }
@@ -1020,30 +1091,29 @@ struct LightTableInspectEditor: View {
     @ViewBuilder
     private func removalOverlay(screen: CGSize, region: CGRect, imageSize: CGSize) -> some View {
         let flow = session.removalFlow
-        // The photo's on-screen rect in screen-local coords (rebate/gutter are 0 in the loupe, so aperture ==
-        // region): region origin + the aspect-fit rect. The brush overlay sits exactly on the photo so a stroke
-        // maps to the right normalised image point (at fit — the only zoom the brush shows).
-        let ap = apertureSize(in: region.size)
-        let fit = aspectFitRect(imageSize: imageSize, in: ap)
-        let photoRect = CGRect(x: region.minX + fit.minX, y: region.minY + fit.minY,
-                               width: fit.width, height: fit.height)
+        // The aperture (rebate/gutter are 0 in the loupe, so aperture == region) in screen-local coords. The
+        // brush overlay COVERS the aperture so a touch lands anywhere the zoomed photo can reach; the coordinate
+        // map folds in the live zoom/pan/anchor so a stroke maps to the right pixels at any zoom (item 1).
         let topY = region.minY + 46
         let bottomY = region.maxY - max(safeArea.bottom, 12) - 44
         ZStack {
-            // THE BRUSH SURFACE — only while nothing is pending confirm and no undo window is open. Dragging over
-            // the person paints the removal brush; on stroke-end it resolves (recognised -> refuse; stranger ->
-            // pending face; undetected -> pending trace). Reuses the shared `PersonBrushOverlay` family.
-            if pendingRemoval == nil && !flow.isUndoAvailable {
-                PersonBrushOverlay(imageSize: imageSize, mask: $removalBrush) { mask in
+            // THE BRUSH SURFACE — only while the erase brush is ARMED (the sub-menu's brush button; never auto —
+            // item 3), nothing is pending confirm, and no undo window is open. Dragging over the person paints the
+            // removal brush; on stroke-end it resolves (recognised -> refuse; stranger -> pending face; undetected
+            // -> pending trace). Reuses the shared `PersonBrushOverlay` family. When the brush is NOT armed the
+            // surface is absent, so pan/zoom stays free until the user reaches for the brush.
+            if session.removeBrushMode && pendingRemoval == nil && !flow.isUndoAvailable {
+                PersonBrushOverlay(imageSize: imageSize, zoom: zoom, pan: pan,
+                                   anchor: CGPoint(x: pinchAnchor.x, y: pinchAnchor.y), mask: $removalBrush) { mask in
                     resolveRemovalBrush(mask)
                 }
-                .frame(width: photoRect.width, height: photoRect.height)
-                .position(x: photoRect.midX, y: photoRect.midY)
+                .frame(width: region.width, height: region.height)
+                .position(x: region.midX, y: region.midY)
             }
 
-            // (a) ACTIVATION HINT / recognised-refusal notice — shown while brushing (nothing pending, no undo).
-            // Founder voice, subtle, non-interactive. The refusal notice replaces the hint text when it fires.
-            if pendingRemoval == nil && !flow.isUndoAvailable && !removalHintDismissed {
+            // (a) ACTIVATION HINT / recognised-refusal notice — shown while the brush is armed + brushing (nothing
+            // pending, no undo). Founder voice, subtle. The refusal notice replaces the hint text when it fires.
+            if session.removeBrushMode && pendingRemoval == nil && !flow.isUndoAvailable && !removalHintDismissed {
                 Text(session.removalRejectionNotice ?? "Brush over a stranger to remove them")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.white)
@@ -1275,7 +1345,11 @@ struct LightTableInspectEditor: View {
         // close / reset chrome buttons, and manual-mask place/select all went dead. The grab buzz fires from the
         // 6pt `drag` below instead (its `onChanged` calls `beginHandleDrag` on the first tick that lands on a
         // handle), which is the prior behaviour; re-doing the earlier buzz WITHOUT eating taps is a separate change.
-        let drag = DragGesture(minimumDistance: 6, coordinateSpace: .named(Self.loupeSpace))
+        // ITEM 1 (blocking bug) — WHILE THE BRUSH IS ARMED, this container drag is DISARMED (an unreachable
+        // `minimumDistance`), so a one-finger drag is never claimed here and falls straight through to the brush
+        // overlay's own high-priority drag, which paints instead of scrolling the photo / paging the strip. The
+        // MagnifyGesture above is untouched, so two-finger pinch-to-zoom still works while brushing.
+        let drag = DragGesture(minimumDistance: brushArmed ? 1_000_000 : 6, coordinateSpace: .named(Self.loupeSpace))
             .onChanged { value in
                 // ITEM 14 — A DRAG THAT STARTS ON A HANDLE OWNS IT. On the first tick we decide once whether
                 // the drag began inside the selected face's MOVE or RESIZE handle; if so EVERY tick routes the
@@ -2403,8 +2477,14 @@ struct LightTableInspectEditor: View {
         let rects = blurRects
         let styleToken = session.effectiveStyle(for: frame.id).token
         let dof = session.isDepthOfField(frame.id)
+        // ITEM 4 — fold the DoF brush fingerprint + the erased-face count into the change key. A brush
+        // correction (or an erase) rewrites the render WITHOUT changing the blur set / style / DoF flag, so
+        // without these the guard would skip the rebuild and leave the loupe showing the pre-brush pixels.
+        let brushFingerprint = session.dofBrushFingerprint(for: frame.id)
+        let removedCount = editFaces.filter { $0.isRemoved }.count
         guard rects != displayBlurKey || styleToken != displayStyleToken
-                || dof != displayDoFKey || display == nil else { return }
+                || dof != displayDoFKey || brushFingerprint != displayBrushKey
+                || removedCount != displayRemovedKey || display == nil else { return }
         #if DEBUG
         // LANE A rig hook (issue #153 item 14): count the REAL heavy renders — past the change-key guard, so a
         // no-op skip does not tick. The rig asserts this rises by exactly one across a continuous handle drag.
@@ -2418,6 +2498,8 @@ struct LightTableInspectEditor: View {
             displayBlurKey = rects
             displayStyleToken = styleToken
             displayDoFKey = dof
+            displayBrushKey = brushFingerprint
+            displayRemovedKey = removedCount
         } else {
             print("[LightTable] inspect: re-obscure failed for \(frame.id) — keeping the previous render.")
         }
