@@ -2073,7 +2073,11 @@ struct LightTableInspectEditor: View {
         // REMOVE TOOL MODE (Obscure Styles spec section 4.2, brush-to-trace) OWNS the surface via the brush
         // overlay, not the tap: while removal is on, a stray tap does NOTHING (it never places masks or opens the
         // identity menu). Targeting is the brush; confirm is the centre-screen card. One mode at a time.
-        if session.removeMode { return }
+        //
+        // Likewise while ANY touch-up brush is ARMED (item 1): the brush overlay owns the drag, but a stationary
+        // dab could otherwise fall through to this router (SwiftUI/UIKit tap arbitration) and place a stray manual
+        // mask. Fail safe — a tap while brushing does nothing; only the brush paints.
+        if session.removeMode || brushArmed { return }
         // THE ONE honest size again (item 22): the un-projection MUST measure against the SAME image the `fit`
         // rect was built from — `displayedImageSize` — not a separately-fetched `original.width/height`. The
         // obscurer preserves the original's extent, so this equals the original's pixel space (where `editFaces`
