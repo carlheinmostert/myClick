@@ -19,6 +19,16 @@ protocol PersonInstanceMasking {
     /// "depth-of-field UNAVAILABLE for this photo" (fail-closed: the option refuses; nothing is
     /// rendered or persisted — never a leak).
     func keptUnionMask(in image: CGImage, keptFaceRects: [CGRect]) -> CIImage?
+
+    /// Segment the person instance(s) under a brushed region-of-interest, scoped to a crop around it —
+    /// the shared "brush to indicate people" plumbing (DoF refine + person removal). nil on any failure
+    /// (fail-closed). A default no-op is provided so fakes that only exercise the kept-union path need
+    /// not implement it.
+    func roiScopedMask(in image: CGImage, roi: CGRect) -> CIImage?
+}
+
+extension PersonInstanceMasking {
+    func roiScopedMask(in image: CGImage, roi: CGRect) -> CIImage? { nil }
 }
 
 /// Real Vision implementation: `VNGeneratePersonInstanceMaskRequest` (iOS 17+), the production
@@ -162,6 +172,68 @@ struct PersonInstanceMasker: PersonInstanceMasking {
     /// saw no person there — a crop re-run has nothing more to find.
     static func capMitigationNeeded(instanceCount: Int, unmatchedKeptCount: Int) -> Bool {
         instanceCount >= visionInstanceCap && unmatchedKeptCount > 0
+    }
+
+    // MARK: - ROI-scoped segmentation (the reusable brush → person-instance plumbing)
+
+    /// The crop a brushed-ROI segmentation runs on: the ROI padded outward by `paddingFraction` of its
+    /// longest side (so the instance model gets head + shoulder context around a stroke), clamped to the
+    /// image and made pixel-integral. nil when the padded ROI does not overlap the image or is too small
+    /// to segment. PURE (no Vision) so the crop math is unit-tested off-device — the same fail-closed
+    /// clamping the `recoveredMask` cap-recovery uses, hoisted for the brush path to share.
+    static func scopedCrop(roi: CGRect, imageSize: CGSize, paddingFraction: CGFloat = 0.35,
+                           minSide: CGFloat = 32) -> CGRect? {
+        guard imageSize.width > 0, imageSize.height > 0, roi.width > 0, roi.height > 0 else { return nil }
+        let pad = max(roi.width, roi.height) * paddingFraction
+        let imageRect = CGRect(x: 0, y: 0, width: imageSize.width, height: imageSize.height)
+        let crop = roi.insetBy(dx: -pad, dy: -pad).intersection(imageRect).integral
+        guard !crop.isNull, crop.width >= minSide, crop.height >= minSide else { return nil }
+        return crop
+    }
+
+    /// Segment the person instance(s) under a brushed ROI, scoped to a crop around that ROI (Obscure
+    /// Styles design spec section 4.1/4.2 — the shared "brush to indicate people" plumbing). Returns the
+    /// UNION of every person instance the crop finds, translated back into FULL-image CoreImage space
+    /// (bottom-left origin), normalised onto an opaque black full-extent canvas — the same shape
+    /// `keptUnionMask` returns, so the DoF composite and the removal tracer can both consume it. nil on
+    /// ANY failure (bad ROI, a Vision error, no instance): fail-closed — the caller keeps its safe
+    /// default (DoF over-blurs / removal refuses), never a leak.
+    ///
+    /// DEVICE-TRUTH: positive person segmentation needs a real photo on device; the camera-less
+    /// simulator can't segment synthetic images, so the LOGIC (crop math, fail-closed nil) is unit-tested
+    /// and the actual mask is judged on the iPhone.
+    func roiScopedMask(in image: CGImage, roi: CGRect) -> CIImage? {
+        let imageSize = CGSize(width: image.width, height: image.height)
+        let extent = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        guard let crop = Self.scopedCrop(roi: roi, imageSize: imageSize),
+              let cropped = image.cropping(to: crop) else { return nil }
+
+        let request = VNGeneratePersonInstanceMaskRequest()
+        let handler = VNImageRequestHandler(cgImage: cropped, options: [:])
+        do { try handler.perform([request]) } catch {
+            Self.log.error("ROI-scoped segmentation failed: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+        guard let observation = request.results?.first else { return nil }
+        let instances = observation.allInstances
+        guard !instances.isEmpty else { return nil }
+        let buffer: CVPixelBuffer
+        do {
+            buffer = try observation.generateScaledMaskForImage(forInstances: instances, from: handler)
+        } catch {
+            Self.log.error("ROI-scoped mask generation failed: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+        // Place the crop-sized mask at the crop's position in FULL-image CoreImage (bottom-left) space,
+        // then normalise onto a black full-extent canvas so a downstream clamp/feather can't smear the
+        // partial crop's edge colour across the whole image.
+        let placed = CIImage(cvPixelBuffer: buffer)
+            .transformed(by: CGAffineTransform(translationX: crop.minX,
+                                               y: CGFloat(image.height) - crop.maxY))
+        let black = CIImage(color: .black).cropped(to: extent)
+        return placed
+            .applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: black])
+            .cropped(to: extent)
     }
 
     /// Scans the LOW-RES instance label map (UInt8, pixel value = instance label, 0 = background)

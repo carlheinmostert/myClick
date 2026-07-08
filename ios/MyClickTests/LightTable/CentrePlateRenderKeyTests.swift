@@ -47,8 +47,12 @@ final class CentrePlateRenderKeyTests: XCTestCase {
     /// refreshes on those edits too — the same class of change DoF exposed.
     func test_centrePlateKey_changesOnSourceAndStyle() {
         let frameID = UUID()
-        let s1 = ObjectIdentifier(image())
-        let s2 = ObjectIdentifier(image())
+        // Hold both images ALIVE for the test's duration: `ObjectIdentifier` of an unretained CGImage is
+        // undefined — the allocator can hand the second allocation the freed address of the first, making
+        // s1 == s2 and the assertion below fail spuriously. Retaining them guarantees distinct identities.
+        let img1 = image(); let img2 = image()
+        let s1 = ObjectIdentifier(img1)
+        let s2 = ObjectIdentifier(img2)
         let base = CentrePlateRenderKey(frameID: frameID, source: s1, dofApplied: false, styleToken: "watercolor")
         let restyled = CentrePlateRenderKey(frameID: frameID, source: s1, dofApplied: false, styleToken: "dots")
         let rerendered = CentrePlateRenderKey(frameID: frameID, source: s2, dofApplied: false, styleToken: "watercolor")
@@ -79,5 +83,44 @@ final class CentrePlateRenderKeyTests: XCTestCase {
         let explicitOff = DestinationLensEngine.Key(photoID: photo, destinationID: destination, style: .mosaic(.square),
                                                     faces: [], distribute: [:], reviewed: source, dofApplied: false)
         XCTAssertEqual(defaulted, explicitOff, "the DoF flag defaults to off and must not perturb the key")
+    }
+
+    // MARK: DoF "auto-first-then-brush" refine — the brush fingerprint invalidates cached renders
+
+    /// A brush correction changes the depth-of-field keep-set. Folding the brush fingerprint into the
+    /// centred plate's identity means a brush change remounts the plate immediately (the same fix DoF
+    /// toggling got), even holding the source identity and every other axis equal.
+    func test_centrePlateKey_changesWhenBrushFingerprintChanges() {
+        let frameID = UUID()
+        let source = ObjectIdentifier(image())
+        let auto = CentrePlateRenderKey(frameID: frameID, source: source, dofApplied: true,
+                                        styleToken: "watercolor", dofBrushFingerprint: 0)
+        let brushed = CentrePlateRenderKey(frameID: frameID, source: source, dofApplied: true,
+                                           styleToken: "watercolor", dofBrushFingerprint: 12345)
+        XCTAssertNotEqual(auto, brushed, "a brush correction must change the centred plate's render identity")
+    }
+
+    /// The brush fingerprint defaults to 0 (no brush) and does not perturb the key when absent.
+    func test_centrePlateKey_brushFingerprintDefaultsToZero() {
+        let frameID = UUID()
+        let source = ObjectIdentifier(image())
+        let defaulted = CentrePlateRenderKey(frameID: frameID, source: source, dofApplied: true, styleToken: "dots")
+        let explicitZero = CentrePlateRenderKey(frameID: frameID, source: source, dofApplied: true,
+                                                styleToken: "dots", dofBrushFingerprint: 0)
+        XCTAssertEqual(defaulted, explicitZero, "the brush fingerprint defaults to 0 and must not perturb the key")
+    }
+
+    /// The destination-lens path also fingerprints the brush, so a pre-brush cached lens render is
+    /// unaddressable for a brushed selection (the same covenant `dofApplied` follows).
+    func test_lensKey_changesWhenBrushFingerprintChanges() {
+        let source = image()
+        let photo = UUID(), destination = UUID()
+        let auto = DestinationLensEngine.Key(photoID: photo, destinationID: destination, style: .mosaic(.square),
+                                             faces: [], distribute: [:], reviewed: source,
+                                             dofApplied: true, dofBrushFingerprint: 0)
+        let brushed = DestinationLensEngine.Key(photoID: photo, destinationID: destination, style: .mosaic(.square),
+                                                faces: [], distribute: [:], reviewed: source,
+                                                dofApplied: true, dofBrushFingerprint: 999)
+        XCTAssertNotEqual(auto, brushed, "a brush correction must invalidate the cached destination-lens render")
     }
 }

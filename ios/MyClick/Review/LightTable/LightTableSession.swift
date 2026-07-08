@@ -50,6 +50,11 @@ final class LightTableSession: ObservableObject {
             // Tear down the remove-person UX flow too (any pending selection, undo window, or countdown), so
             // reopening the table never starts mid-confirm or with a stale quick-undo affordance.
             removalFlow.reset()
+            // The DoF brush is a live REFINE tool mode, not a persisted toggle: reset it on close so
+            // reopening never starts mid-brush (mirroring `removeMode`). The corrected pixels persisted in
+            // each frame's render remain — only the tool mode + its transient notice reset.
+            dofBrushMode = false
+            dofBrushRejectionNotice = nil
             // AH11 — Blur (manual obscure) and Face Markers now PERSIST across table-close AND app-kill, so we
             // no longer reset Blur to OFF on close: the user's last toggle state is remembered (seeded in init,
             // written on every change). Carl: "if I kill the app it must remember my settings."
@@ -94,6 +99,27 @@ final class LightTableSession: ObservableObject {
     /// DoF renderer. Pre-develop only by construction: develop removes the frame from the table,
     /// and the persisted render IS what develops — develop locks it.
     @Published private(set) var dofPhotos: Set<UUID> = []
+
+    /// DEPTH-OF-FIELD "auto-first-then-brush" REFINE (Obscure Styles design spec section 4.1). Auto runs
+    /// first: turning DoF on keeps every recognised person sharp with no user action. This tool mode then
+    /// lets the user CORRECT who stays sharp by brushing — the fix for auto mis-judging the sharp plane (a
+    /// background painting and a recognised person's own hand both stayed crisp on a real photo). A SHARED
+    /// tool mode like `removeMode`/`manualObscureMode`; while ON, the inspected photo shows the brush
+    /// overlay seeded with the auto-kept set, and a stroke marks a person keep-sharp. Reset to OFF on
+    /// surface deactivate. Reads LIVE by the pill toggle. Per-photo, never cascaded, never a default.
+    @Published var dofBrushMode: Bool = false
+
+    /// The per-photo brush selection once the user has ENGAGED brushing (nil/absent = pure auto: every
+    /// recognised person kept). When present, the DoF render keeps ONLY the recognised people the brush
+    /// resolves and MELTS every unbrushed one (fail-closed default-melt). Strangers are never keepable, so
+    /// they can never appear here. Session state (a live pre-develop correction); the corrected pixels are
+    /// what the persisted render bakes, so the correction survives in the developed frame.
+    @Published private(set) var dofBrush: [UUID: PersonBrushMask] = [:]
+
+    /// A gentle, non-alarming notice when a brush stroke crossed a STRANGER (a face not in your Click):
+    /// the stroke is refused and the region stays obscured. The view surfaces it briefly and clears it.
+    /// Never names or remembers the stranger — no biometric is created (POPIA s.11 / GDPR).
+    @Published var dofBrushRejectionNotice: String?
 
     /// Light Table "removal tool mode" — the floating Action Toolbar's REMOVE toggle (Obscure Styles design
     /// spec section 4.2, Apple Clean-Up style). While ON, removable strangers get a highlight on the inspected
@@ -487,11 +513,12 @@ final class LightTableSession: ObservableObject {
     /// caller changes and persists NOTHING.
     func rerender(original: CGImage, faces: [ReviewFace], style: ObscureStyle,
                   for id: UUID) -> CGImage? {
-        rerender(original: original, faces: faces, style: style, dof: isDepthOfField(id))
+        rerender(original: original, faces: faces, style: style,
+                 dof: isDepthOfField(id), brush: dofBrush[id])
     }
 
     private func rerender(original: CGImage, faces: [ReviewFace], style: ObscureStyle,
-                          dof: Bool) -> CGImage? {
+                          dof: Bool, brush: PersonBrushMask? = nil) -> CGImage? {
         // 1. REMOVAL (spec section 4.2): erase each removed stranger from the base FIRST, inpainting from the
         //    immutable original. Fail-closed: a removal that can no longer be honoured (segmentation now fails,
         //    too entangled, the model is gone) returns nil so the caller keeps the PRIOR render — an erased
@@ -511,7 +538,24 @@ final class LightTableSession: ObservableObject {
         //    plain obscure over the erased base. An empty hidden set returns the erased base unchanged.
         let remaining = faces.filter { !$0.isRemoved }
         if dof {
-            return dofRenderer.render(original: base, faces: remaining.map(FaceBridge.record),
+            // AUTO-FIRST-THEN-BRUSH (spec section 4.1): with no brush engaged, keep every recognised person
+            // sharp (auto). Once the user has brushed, keep ONLY the recognised people the brush resolves and
+            // DROP the unbrushed recognised ones so they MELT into the bokeh as background (fail-closed
+            // default-melt — coverage never shrinks below the safe default). Strangers stay in the set as
+            // hidden faces so the renderer's conditional stranger-obscure still runs; a stranger is NEVER
+            // keepable, so the brush can never make one sharp. An empty brush (no dab landed) is treated as
+            // auto so a stray tap can't blank the frame.
+            let dofFaces: [ReviewFace]
+            if let brush, !brush.isEmpty {
+                let candidates = brushCandidates(from: remaining)
+                let resolution = PersonBrushResolver.resolve(
+                    brush: brush, candidates: candidates,
+                    imageSize: CGSize(width: base.width, height: base.height))
+                dofFaces = remaining.filter { $0.isHidden || resolution.keptFaceIDs.contains($0.id) }
+            } else {
+                dofFaces = remaining
+            }
+            return dofRenderer.render(original: base, faces: dofFaces.map(FaceBridge.record),
                                       style: style, quality: .develop)
         }
         let hiddenRects = remaining.filter { $0.isHidden }.map(\.rect)
@@ -548,7 +592,13 @@ final class LightTableSession: ObservableObject {
         }
         do {
             try applyFaceFix(id: id, render: render, faces: faces, dof: on)
-            if on { dofPhotos.insert(id) } else { dofPhotos.remove(id) }
+            if on {
+                dofPhotos.insert(id)
+            } else {
+                dofPhotos.remove(id)
+                // Turning DoF off drops any brush correction — it only means anything while DoF is on.
+                dofBrush.removeValue(forKey: id)
+            }
             return true
         } catch {
             lastError = "Couldn't save that change. Nothing was changed."
@@ -556,6 +606,100 @@ final class LightTableSession: ObservableObject {
             return false
         }
     }
+
+    // MARK: - Depth-of-field "auto-first-then-brush" refine (Obscure Styles spec section 4.1)
+
+    /// The recognised, keepable faces on a photo — the ones auto keeps sharp and the brush corrects
+    /// (`!isHidden && !isRemoved`). The overlay seeds a dab over each so brush mode starts as a correction
+    /// of auto, not a blank slate. A stranger (hidden) is deliberately absent — never keepable.
+    func recognisedKeepableFaces(for id: UUID) -> [ReviewFace] {
+        (frames.first(where: { $0.id == id })?.faces ?? [])
+            .map(FaceBridge.face)
+            .filter { !$0.isHidden && !$0.isRemoved }
+    }
+
+    /// Build resolver candidates from the working faces: recognised = `!isHidden && !isRemoved`. An
+    /// already-removed face is not a candidate (it is gone). A hidden face is a stranger candidate so the
+    /// resolver can REJECT a stroke that crosses it (never keeping it) and surface the gentle notice.
+    private func brushCandidates(from faces: [ReviewFace]) -> [PersonBrushResolver.Candidate] {
+        faces.filter { !$0.isRemoved }.map {
+            PersonBrushResolver.Candidate(id: $0.id, rect: $0.rect, isRecognised: !$0.isHidden)
+        }
+    }
+
+    /// The auto-kept brush seed for a photo (a dab over each recognised face), so the brush overlay opens
+    /// ALREADY covering the recognised people — the user corrects auto rather than starting from scratch
+    /// (spec section 4.1). Needs the image size; the caller passes the decrypted original's size, or the
+    /// frame's stored render size as a fallback.
+    func seedDoFBrush(for id: UUID, imageSize: CGSize) -> PersonBrushMask {
+        PersonBrushResolver.seed(recognisedFaces:
+            recognisedKeepableFaces(for: id).map {
+                PersonBrushResolver.Candidate(id: $0.id, rect: $0.rect, isRecognised: true)
+            }, imageSize: imageSize)
+    }
+
+    /// APPLY a brush correction to a photo's depth-of-field keep-set: resolve the brush against the faces,
+    /// pin the brush (so every later edit re-renders through it), re-render keeping ONLY the resolved
+    /// recognised people (everything else melts), and persist. DoF is turned ON if it wasn't (the brush is
+    /// meaningless without it). FAIL-CLOSED end to end: a decrypt / render / persist failure changes and
+    /// persists NOTHING and surfaces `lastError`; a brush that keeps NOBODY refuses (the option needs a
+    /// sharp subject). A stranger the brush crossed is REJECTED — never kept — and the gentle notice fires.
+    /// Returns true on a successful persist. Positive segmentation is judged on device; this logic is
+    /// unit-tested with an injected renderer.
+    @discardableResult
+    func applyDoFBrush(_ brush: PersonBrushMask, for id: UUID) -> Bool {
+        guard frames.contains(where: { $0.id == id }) else { return false }
+        let original: CGImage
+        do {
+            original = try store.decryptOriginal(id)
+        } catch {
+            lastError = "Couldn't re-render that photo. Nothing was changed."
+            print("[LightTable] dof-brush: could not decrypt original for \(id): \(error). No change.")
+            return false
+        }
+        let faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
+        let imageSize = CGSize(width: original.width, height: original.height)
+
+        // Resolve up front so we can surface the stranger-guard notice and enforce the fail-closed
+        // "keeps nobody" refusal BEFORE touching the render.
+        let resolution = PersonBrushResolver.resolve(
+            brush: brush, candidates: brushCandidates(from: faces.filter { !$0.isRemoved }),
+            imageSize: imageSize)
+        if resolution.didRejectStranger {
+            dofBrushRejectionNotice = "That person isn't in your Click, so they stay blurred."
+        }
+        guard !resolution.keepsNobody else {
+            lastError = "Brush over the people you want to keep sharp."
+            print("[LightTable] dof-brush: brush kept nobody for \(id). No change (fail-closed).")
+            return false
+        }
+
+        // Pin the brush so `rerender` keeps exactly this set, then render + persist through the ONE router.
+        let previousBrush = dofBrush[id]
+        dofBrush[id] = brush
+        guard let render = rerender(original: original, faces: faces,
+                                    style: effectiveStyle(for: id), dof: true, brush: brush) else {
+            dofBrush[id] = previousBrush   // roll back the pin — nothing was persisted (fail-closed)
+            lastError = "Depth of field isn't available for this photo."
+            print("[LightTable] dof-brush: re-render failed for \(id). No change (fail-closed).")
+            return false
+        }
+        do {
+            try applyFaceFix(id: id, render: render, faces: faces, dof: true)
+            dofPhotos.insert(id)
+            return true
+        } catch {
+            dofBrush[id] = previousBrush
+            lastError = "Couldn't save that change. Nothing was changed."
+            print("[LightTable] dof-brush: persist failed for \(id): \(error). No change persisted.")
+            return false
+        }
+    }
+
+    /// The brush fingerprint folded into the centre-plate / destination-lens render keys, so a brush
+    /// correction invalidates the cached render EXPLICITLY (the same covenant `dofApplied` follows). 0
+    /// when no brush is engaged for the photo — the identity is then unperturbed.
+    func dofBrushFingerprint(for id: UUID) -> Int { dofBrush[id]?.fingerprint ?? 0 }
 
     // MARK: - Per-photo removal option (Obscure Styles spec section 4.2)
 
