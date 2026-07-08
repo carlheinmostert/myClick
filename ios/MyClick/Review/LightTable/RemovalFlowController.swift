@@ -3,36 +3,28 @@
 // THE REMOVE-PERSON UX STATE MACHINE (Obscure Styles design spec section 4.2 — the guarded remove flow).
 //
 // The removal TOOL itself (PersonRemover / the session's rerender inpaint) is unchanged; this owns the small,
-// deliberate CHOREOGRAPHY around it so a stranger is never erased by a stray tap:
+// deliberate CHOREOGRAPHY around it so a stranger is never erased by a stray gesture:
 //
-//   c) SELECT -> CONFIRM. A tap on a removable stranger marks them; the erase runs only on an explicit Confirm.
-//      Tapping clear picture / Cancel deselects. (v2: the old zoom-gate is GONE — a whole-body outline is a big
-//      target, so a tap SELECTS directly at ANY zoom, no magnify step.)
+//   c) BRUSH -> CONFIRM. The user brushes over the person to remove (the reusable person-brush gesture); once a
+//      target resolves, a CENTRE-SCREEN confirm card appears and the erase runs only on an explicit Confirm.
+//      (v2: the old whole-scene silhouette tap-target is GONE — targeting is a brush, not a tap.)
 //   d/e) UNDO WINDOW. A successful erase arms a ~10s quick-undo window with a depleting countdown; when it
 //      elapses the fast affordance fades (the removal stays reversible by re-running the tool). A second erase
 //      re-arms the window.
 //
-// PURE + TESTABLE: the tap decision and the countdown maths are static pure functions (unit-tested with no
-// SwiftUI, no images, no wall-clock). The published state drives the editor's overlays; the session forwards
-// this controller's `objectWillChange` so both the loupe editor and the host toolbar observe one truth.
+// PURE + TESTABLE: the countdown maths AND the CENTRE-SCREEN confirm-frame layout are static pure functions
+// (unit-tested with no SwiftUI, no images, no wall-clock). The published state drives the editor's overlays; the
+// session forwards this controller's `objectWillChange` so both the loupe editor and the host toolbar observe one
+// truth.
 
 import Foundation
 import Combine
+import SwiftUI
 
 @MainActor
 final class RemovalFlowController: ObservableObject {
     /// The quick-undo window length (spec item e) — the span over which the fast Undo affordance depletes.
     static let undoWindowSeconds: Double = 10
-
-    /// What a tap should do in removal mode, given whether a removable stranger sits under the finger. The PURE
-    /// decision the editor drives (spec item c). v2: NO zoom step — a whole-body target is tappable at any zoom.
-    enum TapOutcome: Equatable {
-        case select(UUID)      // a stranger's body under the tap: mark them for confirm (spec c)
-        case ignore            // clear picture / a kept subject: deselect / no-op
-    }
-
-    /// The stranger currently MARKED for removal (spec c) — a lightweight confirm affordance shows while non-nil.
-    @Published private(set) var selectedFaceID: UUID?
 
     /// The face erased inside the still-open quick-undo window (spec d/e); nil when no fast undo is offered.
     @Published private(set) var undoFaceID: UUID?
@@ -46,28 +38,35 @@ final class RemovalFlowController: ObservableObject {
     /// lets the value-type SwiftUI editor be driven from the host WITHOUT an escaping closure over its `@State`.
     @Published var undoRequested: Bool = false
 
-    /// A stranger is marked and awaiting confirm.
-    var isSelecting: Bool { selectedFaceID != nil }
     /// The fast-undo window is open (drives the toolbar undo chip + the on-photo Undo affordance).
     var isUndoAvailable: Bool { undoFaceID != nil }
 
     private var countdownTask: Task<Void, Never>?
 
-    // MARK: - pure decisions (unit-tested with no SwiftUI / no clock)
+    // MARK: - pure layout (unit-tested with no SwiftUI live view)
 
-    /// The select decision (spec c): a stranger's body under the tap -> select them for confirm; clear picture ->
-    /// ignore (the caller deselects). v2: no zoom gate — a whole-body outline is a large target tappable at any
-    /// zoom, so a tap acts directly with no magnify step.
-    static func tapOutcome(strangerUnderTap: UUID?) -> TapOutcome {
-        if let id = strangerUnderTap { return .select(id) }
-        return .ignore
-    }
+    /// THE CENTRE-SCREEN CONFIRM FRAME (spec item i — the regression this rebuild must nail). Computes the
+    /// confirm card's frame CENTRED in `container`, then CLAMPED so it stays fully inside the safe-area-inset
+    /// visible rect. Pure so the centring is provable off-device across screen sizes + insets (the camera-less
+    /// simulator can't show the live overlay; earlier "centred" attempts still rendered off-screen bottom-left
+    /// on device, so the maths is unit-tested hard here). Horizontal centring is exact for symmetric insets:
+    /// `frame.midX == container.width / 2`. The card is assumed to fit inside the visible rect (its width is
+    /// capped to the container in the view); if a pathological inset makes it not fit, the clamp keeps the top-
+    /// left corner within the visible rect so it is never pushed off-screen.
+    static func confirmFrame(cardSize: CGSize, container: CGSize, safeArea: EdgeInsets) -> CGRect {
+        let visibleMinX = safeArea.leading
+        let visibleMinY = safeArea.top
+        let visibleMaxX = max(visibleMinX, container.width - safeArea.trailing)
+        let visibleMaxY = max(visibleMinY, container.height - safeArea.bottom)
 
-    /// The CENTRE of the frame region — where the select -> confirm affordance is anchored (v2 change i: the
-    /// confirm bar is a centred, modal-weight card, not a bottom-corner bar). Pure so the centred layout is
-    /// unit-checked (the previous bottom-anchored constant put it off the bottom-left on device).
-    static func confirmBarCenter(in region: CGRect) -> CGPoint {
-        CGPoint(x: region.midX, y: region.midY)
+        // Centre in the FULL container (so symmetric insets leave the card exactly centred), then clamp into the
+        // visible rect. `max(lowerBound, …)` before `min` guarantees a valid range even if the card is wider than
+        // the visible rect (clamp wins toward the top-left visible corner rather than producing an inverted range).
+        let centredX = (container.width - cardSize.width) / 2
+        let centredY = (container.height - cardSize.height) / 2
+        let x = min(max(centredX, visibleMinX), max(visibleMinX, visibleMaxX - cardSize.width))
+        let y = min(max(centredY, visibleMinY), max(visibleMinY, visibleMaxY - cardSize.height))
+        return CGRect(x: x, y: y, width: cardSize.width, height: cardSize.height)
     }
 
     /// The countdown fraction remaining (1 -> 0) after `elapsed` seconds of a `total`-second window. Clamped.
@@ -79,19 +78,13 @@ final class RemovalFlowController: ObservableObject {
     /// Whether a `total`-second window has elapsed after `elapsed` seconds.
     static func isExpired(elapsed: Double, total: Double) -> Bool { elapsed >= total }
 
-    // MARK: - selection (spec c)
-
-    func select(_ id: UUID) { selectedFaceID = id }
-    func cancelSelection() { selectedFaceID = nil }
-
     // MARK: - undo window (spec d/e)
 
-    /// Arm the quick-undo window for a just-erased face. Clears any live selection, RE-ARMS (restarts) the 10s
-    /// countdown if a prior window was still open, and drives `undoProgress` from 1 down to 0. `autostart:false`
-    /// arms the state without the live ticker (for deterministic unit tests).
+    /// Arm the quick-undo window for a just-erased face. RE-ARMS (restarts) the 10s countdown if a prior window
+    /// was still open, and drives `undoProgress` from 1 down to 0. `autostart:false` arms the state without the
+    /// live ticker (for deterministic unit tests).
     func armUndo(for faceID: UUID, autostart: Bool = true) {
         countdownTask?.cancel()
-        selectedFaceID = nil
         undoFaceID = faceID
         undoProgress = 1
         guard autostart else { countdownTask = nil; return }
@@ -126,11 +119,10 @@ final class RemovalFlowController: ObservableObject {
     /// window has already closed, so a stale toolbar tap can never fire.
     func requestUndo() { if isUndoAvailable { undoRequested = true } }
 
-    /// Full reset when the removal tool switches OFF or the surface closes — no dangling selection, window, or
-    /// command survives into the next open (mirrors the session's `removeMode` reset).
+    /// Full reset when the removal tool switches OFF or the surface closes — no dangling window or command
+    /// survives into the next open (mirrors the session's `removeMode` reset).
     func reset() {
         countdownTask?.cancel(); countdownTask = nil
-        selectedFaceID = nil
         undoFaceID = nil
         undoProgress = 0
         undoRequested = false

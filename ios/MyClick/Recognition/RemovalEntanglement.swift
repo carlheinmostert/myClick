@@ -16,6 +16,12 @@ enum RemovalEntanglement {
     /// dilation margin can graze), while any real body overlap climbs well past it. A NAMED tuning constant.
     static let defaultOverlapThreshold = 0.08
 
+    /// The STRICTER ceiling the brush-driven removal v2 uses (person-removal v2, spec section 4.2 — "make the
+    /// entanglement guard stricter"). Half the default: a brush-traced target that even lightly overlaps a kept
+    /// subject's body refuses rather than risk smearing a person the user is keeping. `PersonRemover` erases
+    /// through this threshold, so every removal (detected or traced) is guarded harder than v1's 0.08.
+    static let strictOverlapThreshold = 0.04
+
     /// Fraction of the removal mask's white pixels that are ALSO white in the kept mask (0 when the removal mask
     /// is empty). Both buffers must be OneComponent8 and the same size; a size mismatch or a lock failure yields
     /// 1.0 — the fail-closed reading (treat as fully entangled -> refuse), never a spurious "safe to remove".

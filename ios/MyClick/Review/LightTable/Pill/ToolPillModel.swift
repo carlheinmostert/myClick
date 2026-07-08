@@ -394,7 +394,7 @@ struct ToggleSpec: Equatable {
         name: "Remove",
         onGlyph: "person.slash",
         offGlyph: "person.slash",
-        onMeaning: "Tap a stranger to remove them",
+        onMeaning: "Brush over a stranger to remove them",
         offMeaning: "Remove off",
         accentWhenOn: true)
 

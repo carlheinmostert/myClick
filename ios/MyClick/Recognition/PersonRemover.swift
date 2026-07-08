@@ -20,6 +20,21 @@ protocol PersonRemoving {
     /// - `keptFaceRects`: the recognised subjects to protect (same convention).
     /// - `image`: the full-res upright base to erase from.
     func remove(targetFaceRect: CGRect, keptFaceRects: [CGRect], from image: CGImage) -> RemovalOutcome
+
+    /// BRUSH-TRACED removal (person-removal v2, spec section 4.2). Erases a PRE-TRACED target region — the
+    /// whole-body mask a brush stroke produced (snapped to the ROI-scoped person silhouette, or the smoothed
+    /// brushed region when segmentation wasn't confident) — inpainting from the clean base. `targetMask` is
+    /// white over the pixels to erase; `keptUnionMask` is white over the recognised bodies to protect (nil when
+    /// nobody is nearby). Both are full-resolution CIImages on a black full-extent canvas (bottom-left origin).
+    /// Uses the STRICTER entanglement threshold. A default fail-closed refusal is provided so a fake that only
+    /// exercises the face-box path never erases by accident.
+    func remove(targetMask: CIImage, keptUnionMask: CIImage?, from image: CGImage) -> RemovalOutcome
+}
+
+extension PersonRemoving {
+    func remove(targetMask: CIImage, keptUnionMask: CIImage?, from image: CGImage) -> RemovalOutcome {
+        .refused(reason: "Removal isn't available right now.")
+    }
 }
 
 /// Erases ONE tapped stranger from a photo (design spec section 4.2), or honestly refuses. Orchestrates:
@@ -60,7 +75,19 @@ struct PersonRemover: PersonRemoving {
         guard masks.targetMatched else {
             return .refused(reason: "Can't find that person to remove.")
         }
+        return erase(target: masks.target, keptUnion: masks.keptUnion, from: image)
+    }
 
+    func remove(targetMask: CIImage, keptUnionMask: CIImage?, from image: CGImage) -> RemovalOutcome {
+        erase(target: targetMask, keptUnion: keptUnionMask, from: image)
+    }
+
+    /// THE SHARED ERASE CORE both entries funnel through (the face-box path and the brush-traced-mask path):
+    /// the 512 crop + binarise + dilate, the STRICT entanglement gate, the inpaint pass, and the feathered hole
+    /// composite. Never throws; every failure mode returns `.refused` with an honest reason. Removal only ever
+    /// ERASES or REFUSES — it can never reveal, un-blur, or under-obscure (fail-closed, one direction only).
+    private func erase(target: CIImage, keptUnion: CIImage?, from image: CGImage) -> RemovalOutcome {
+        let masks = (target: target, keptUnion: keptUnion)
         let extent = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         let side = CGFloat(Self.modelSide)
 
@@ -109,7 +136,8 @@ struct PersonRemover: PersonRemoving {
             sharedObscurerContext.render(keptMask512, to: keptBuffer,
                                          bounds: CGRect(x: 0, y: 0, width: side, height: side),
                                          colorSpace: CGColorSpaceCreateDeviceGray())
-            if RemovalEntanglement.isEntangled(removalMask: maskBuffer, keptMask: keptBuffer) {
+            if RemovalEntanglement.isEntangled(removalMask: maskBuffer, keptMask: keptBuffer,
+                                               threshold: RemovalEntanglement.strictOverlapThreshold) {
                 return .refused(reason: "Can't remove cleanly — too close to someone you're keeping.")
             }
         }

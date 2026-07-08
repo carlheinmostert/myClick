@@ -1,5 +1,6 @@
 import SwiftUI
 import Combine
+import CoreImage
 
 /// The Light Table's model: a persistent, pocket-backed session. No camera, no
 /// view chrome. Power on/off is view presentation; this owns the frames + decisions.
@@ -121,6 +122,11 @@ final class LightTableSession: ObservableObject {
     /// Never names or remembers the stranger — no biometric is created (POPIA s.11 / GDPR).
     @Published var dofBrushRejectionNotice: String?
 
+    /// A gentle, non-alarming notice when a "brush to remove" stroke crossed a RECOGNISED, consented person
+    /// (person-removal v2, spec section 4.2): the removal is refused — you keep your own people, only strangers
+    /// can be erased. The view surfaces it briefly and clears it. Never names or remembers anyone.
+    @Published var removalRejectionNotice: String?
+
     /// Light Table "removal tool mode" — the floating Action Toolbar's REMOVE toggle (Obscure Styles design
     /// spec section 4.2, Apple Clean-Up style). While ON, removable strangers get a highlight on the inspected
     /// photo and a tap on one erases them (LaMa inpaint); while OFF it just browses. A pill-TOGGLED tool mode,
@@ -179,6 +185,11 @@ final class LightTableSession: ObservableObject {
     /// SAME injectable-seam pattern; production default is the real remover (LaMa if bundled, else the honest
     /// stub / refusal). Removal only ever ERASES or REFUSES — it can never reveal or under-obscure (fail-closed).
     private let remover: any PersonRemoving
+    /// The person-instance segmenter the brush-to-trace removal uses (person-removal v2, spec section 4.2): it
+    /// scopes segmentation to a brushed ROI to trace an UNDETECTED person, and builds the recognised-body union
+    /// the entanglement gate protects. SAME injectable-seam pattern; production default is the real Vision masker.
+    private let instanceMasker: any PersonInstanceMasking
+    private let removalTracer: RemovalBrushTracer
     private let manualCapture: ManualFaceCapture
 
     init(store: EncryptedPocketStore,
@@ -187,6 +198,7 @@ final class LightTableSession: ObservableObject {
          obscurer: any ImageObscuring = SegmentationObscurer(),
          dofRenderer: any DepthOfFieldRendering = DepthOfFieldRenderer(),
          remover: any PersonRemoving = PersonRemover(),
+         instanceMasker: any PersonInstanceMasking = PersonInstanceMasker(),
          manualCapture: ManualFaceCapture = ManualFaceCapture(),
          defaults: UserDefaults = .standard) {
         self.store = store
@@ -195,6 +207,8 @@ final class LightTableSession: ObservableObject {
         self.obscurer = obscurer
         self.dofRenderer = dofRenderer
         self.remover = remover
+        self.instanceMasker = instanceMasker
+        self.removalTracer = RemovalBrushTracer(masker: instanceMasker)
         self.manualCapture = manualCapture
         self.settingsDefaults = defaults
         // AH11 — seed the persisted toggle state so a relaunch restores what the user last left.
@@ -512,13 +526,14 @@ final class LightTableSession: ObservableObject {
     /// edit or restyle can never silently drop (or gain) the lens look. nil = fail-closed: the
     /// caller changes and persists NOTHING.
     func rerender(original: CGImage, faces: [ReviewFace], style: ObscureStyle,
-                  for id: UUID) -> CGImage? {
+                  for id: UUID, traceErase: (mask: CIImage, keptUnion: CIImage?)? = nil) -> CGImage? {
         rerender(original: original, faces: faces, style: style,
-                 dof: isDepthOfField(id), brush: dofBrush[id])
+                 dof: isDepthOfField(id), brush: dofBrush[id], traceErase: traceErase)
     }
 
     private func rerender(original: CGImage, faces: [ReviewFace], style: ObscureStyle,
-                          dof: Bool, brush: PersonBrushMask? = nil) -> CGImage? {
+                          dof: Bool, brush: PersonBrushMask? = nil,
+                          traceErase: (mask: CIImage, keptUnion: CIImage?)? = nil) -> CGImage? {
         // 1. REMOVAL (spec section 4.2): erase each removed stranger from the base FIRST, inpainting from the
         //    immutable original. Fail-closed: a removal that can no longer be honoured (segmentation now fails,
         //    too entangled, the model is gone) returns nil so the caller keeps the PRIOR render — an erased
@@ -532,6 +547,17 @@ final class LightTableSession: ObservableObject {
                 case .removed(let img): base = img
                 case .refused:          return nil
                 }
+            }
+        }
+        // 1b. BRUSH-TRACED removal (person-removal v2, spec section 4.2): a person the detector MISSED, traced
+        //     from a brushed ROI into a whole-body mask, erased through the mask entry (strict entanglement).
+        //     Same fail-closed contract — a refusal aborts the whole render so nothing under-obscures. This is
+        //     the FIRST erase of a traced person; the persisted synthesized removal face re-derives it (via the
+        //     face-box path above) on a later restyle.
+        if let traceErase {
+            switch remover.remove(targetMask: traceErase.mask, keptUnionMask: traceErase.keptUnion, from: base) {
+            case .removed(let img): base = img
+            case .refused:          return nil
             }
         }
         // 2. The REMAINING faces (removed strangers dropped — they are gone, neither kept nor obscured): DoF or
@@ -713,6 +739,32 @@ final class LightTableSession: ObservableObject {
         (frames.first(where: { $0.id == id })?.faces ?? [])
             .map(FaceBridge.face)
             .filter { $0.isHidden && !$0.isRemoved }
+    }
+
+    // MARK: - Brush-to-trace removal targeting (person-removal v2, spec section 4.2)
+
+    /// The candidate faces a "brush to remove" stroke resolves against (`RemovalBrushResolver`): recognised =
+    /// `!isHidden && !isRemoved` (never erasable — your own people), strangers = hidden + not-yet-removed. An
+    /// already-removed face is gone (not a candidate). Built from a working face set so the loupe can pass its
+    /// live edit copy; the frame's persisted faces are the default.
+    func removalCandidates(from faces: [ReviewFace]) -> [RemovalBrushResolver.Candidate] {
+        faces.filter { !$0.isRemoved }.map {
+            RemovalBrushResolver.Candidate(id: $0.id, rect: $0.rect, isRecognised: !$0.isHidden)
+        }
+    }
+
+    /// Trace a brushed region into a whole-body removal target (spec section 4.2) — scopes person segmentation to
+    /// the brushed ROI, snapping to the silhouette when confident else the smoothed brush region. nil (fail-
+    /// closed) when nothing traceable is under the brush. DEVICE-TRUTH: real segmentation needs the iPhone.
+    func traceRemoval(brush: PersonBrushMask, in image: CGImage) -> TracedRemoval? {
+        removalTracer.trace(brush: brush, in: image)
+    }
+
+    /// The recognised-body union mask the removal entanglement gate protects (spec section 4.2): white over every
+    /// recognised person's instance, so the strict gate refuses a trace that overlaps someone you're keeping. nil
+    /// when nobody recognised is present (nothing to protect). DEVICE-TRUTH: real segmentation needs the iPhone.
+    func recognisedBodyMask(in image: CGImage, recognisedRects: [CGRect]) -> CIImage? {
+        recognisedRects.isEmpty ? nil : instanceMasker.keptUnionMask(in: image, keptFaceRects: recognisedRects)
     }
 
     /// ERASE one tapped stranger from a photo (spec section 4.2): decrypt the original (Flow A — never written),
