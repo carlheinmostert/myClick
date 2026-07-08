@@ -728,6 +728,12 @@
               "text": "",
               "status": "To test",
               "notes": "Remove sub-menu brush - whole-body trace + centre confirm"
+            },
+            {
+              "id": "R5",
+              "text": "",
+              "status": "To test",
+              "notes": "undo + 10s countdown"
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -828,7 +834,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "391621e7",
+      "tip": "20da47b1",
       "deviceBuild": null
     }
   ],
