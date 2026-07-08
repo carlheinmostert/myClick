@@ -698,6 +698,12 @@
               "text": "",
               "status": "To test",
               "notes": "refuse remove recognised person"
+            },
+            {
+              "id": "D4z",
+              "text": "",
+              "status": "To test",
+              "notes": "DoF refreshes when ZOOMED in"
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -798,7 +804,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "41cd4d27",
+      "tip": "02e5eba5",
       "deviceBuild": null
     }
   ],
