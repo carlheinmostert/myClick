@@ -538,10 +538,10 @@ final class LightTablePublishModel: ObservableObject {
     /// True when the table is currently showing `id`'s outgoing render.
     func isViewing(_ id: UUID) -> Bool { viewingDestinationID == id }
 
-    /// The caption naming the current view, or nil when your copy is shown.
-    var lensCaption: String? {
-        guard let id = viewingDestinationID else { return nil }
-        return "Viewing \(name(for: id))"
+    /// The active lens's display name, or nil when your copy ("As Taken") is shown. Feeds the corner lens
+    /// label on the photo (chip-polish package, 2026-07-08 — the old top "Viewing ..." caption is gone).
+    var activeLensName: String? {
+        viewingDestinationID.map { name(for: $0) }
     }
 
     /// Live-update streaming destination bands when the hub toggles streaming or `refreshRoster()` lands.
