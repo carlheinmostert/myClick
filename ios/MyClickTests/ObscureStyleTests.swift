@@ -2,9 +2,9 @@ import XCTest
 @testable import MyClick
 
 final class ObscureStyleTests: XCTestCase {
-    /// The factory default is mosaic square (spec section 5 layer 1) — Gaussian is retired.
-    func test_factoryDefault_isMosaicSquare() {
-        XCTAssertEqual(ObscureStyle.factoryDefault, .mosaic(.square))
+    /// The factory default a fresh install ships with is painterly watercolor — Gaussian is retired.
+    func test_factoryDefault_isPainterlyWatercolor() {
+        XCTAssertEqual(ObscureStyle.factoryDefault, .painterly(.watercolor))
     }
 
     /// Every selectable style round-trips through its vocabulary token.
