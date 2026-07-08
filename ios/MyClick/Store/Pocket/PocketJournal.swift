@@ -92,13 +92,43 @@ struct PocketRecord: Codable, Equatable, Identifiable {
     /// Privacy-inert (a look, not a person), riding inside the already-encrypted sidecar.
     var styleToken: String? = nil
 
+    /// The encrypted UNOBSCURED ORIGINAL MOVIE blob (`<id>.origvid.enc`) for a VIDEO pocket item — the
+    /// exact video analogue of `originalBlob` for a still (video/Live-Photo spine, Stage A). Present ONLY
+    /// on video items; `nil` on every still (and on legacy sidecars written before video existed, which
+    /// decode cleanly via the synthesized `decodeIfPresent` — the same pattern `thumbnailBlob`/`mode`/
+    /// `clickRefs` use). It is the load-bearing blob for a video item — the unobscured source is the MOVIE,
+    /// not a still — so a `.rendering` item (render not yet produced) is kept by `reconcile` as long as THIS
+    /// blob is on disk. Sealed under the item's per-item content key exactly like every other blob; crypto-
+    /// shred (dropping the sidecar + deleting the blobs) destroys it with the rest. NEVER developed to Apple
+    /// Photos — only the obscured `renderVideoBlob` is (privacy invariant: the original movie stays sealed
+    /// ciphertext, in memory only when re-review needs it via `decryptOriginalVideo`).
+    var originalVideoBlob: String? = nil
+
+    /// The encrypted OBSCURED RENDER MOVIE blob (`<id>.rendervid.enc`) for a VIDEO pocket item — the video
+    /// analogue of `renderBlob` (which, on a video item, holds the obscured POSTER still). Produced by
+    /// `setVideoRender` once the render movie exists; `nil` while the item is still `.rendering` and `nil`
+    /// on every still. This is the ONLY movie blob ever developed to Apple Photos (via `VideoSaving`), and
+    /// its presence is what marks a record as a developable video. OPTIONAL/defaulted so legacy + still
+    /// sidecars decode unchanged.
+    var renderVideoBlob: String? = nil
+
     /// The record's effective position in the strip's total order: its persisted `displayOrder` if keyed, else
     /// its `createdAt` timestamp (the legacy fallback). Because new keys are minted in the SAME timestamp space
     /// (`PocketOrder`), keyed and unkeyed records sort in one consistent order with no misordering at the seam.
     var effectiveOrder: Double { displayOrder ?? createdAt.timeIntervalSince1970 }
 }
 
-enum PocketState: String, Codable { case undecided, stamped }
+/// A pocket item's lifecycle state.
+/// - `.undecided` — sealed, obscured render present, awaiting a keep/take-back decision (reviewable).
+/// - `.stamped` — kept; `commit` develops it to Apple Photos and shreds it.
+/// - `.rendering` — a VIDEO item whose original movie is sealed but whose obscured render movie is NOT yet
+///   produced. It is NOT reviewable and NOT developable — `commit` (which only touches `.stamped`) skips it,
+///   and the reviewable/kept sets (which key off `.undecided`/`.stamped`) exclude it. `setVideoRender` flips
+///   it to `.undecided` once the render exists. Added for the video/Live-Photo spine (Stage A).
+///
+/// String-raw + `Codable`: adding `.rendering` is backward-compatible for DECODE — existing sidecars only ever
+/// hold "undecided"/"stamped", which decode unchanged; a new `.rendering` encodes to "rendering".
+enum PocketState: String, Codable { case undecided, stamped, rendering }
 
 /// The encrypted metadata index — one sealed SIDECAR per item (`<id>.meta.enc`), not one shared journal file
 /// (ADR-0008). Each sidecar is whole-file AES-256-GCM under the SAME device store key and the SAME `BlobCrypto`
