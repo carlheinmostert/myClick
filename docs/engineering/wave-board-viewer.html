@@ -1398,23 +1398,23 @@
           "featureBranch": "feat/lt-show-anyway-scrub",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Fail @1565 — video not embedded; course-correct feat/lt-embedded-video-loupe; do NOT merge integ",
+          "intoInteg": "Pending @1566 — retest mid-clip scrub on embedded player (AD). Tip 8dae4da6. Do NOT merge integ.",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-show-anyway-scrub",
           "tests": [
             {
               "id": "AC1",
               "text": "",
-              "status": "Fail",
-              "notes": "Fail @1565 tip b6a435e0 — scrub moves face markers but video frame stays static poster; play opens separate player on top of loupe (same on film strip). Video not embedded. Course-correct: feat/lt-embedded-video-loupe. Do NOT merge integ."
+              "status": "Pending",
+              "notes": "Day-one mid-clip show-anyway @1566 — scrub to frame where person appears (~2s) + tap face → whole-clip Show anyway. Video frame must update with scrub; play stays in loupe."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Fail @1565: scrub moves face markers but video frame stays static poster; play opens separate player on top of loupe (same on film strip). Video not embedded. Course-correct: feat/lt-embedded-video-loupe. Pass retained elsewhere. Do NOT merge integ.",
+          "notes": "Was Fail @1565 because scrub moved markers over a static poster / play opened a detached sheet. Embedded AVPlayerLayer @1566 (AD). Retest: scrub to ~2s face → tap → whole-clip Show anyway. Do NOT merge integ.",
           "onDeviceBuild": "Not merged",
-          "build": "1565"
+          "build": "1566"
         },
         {
           "label": "AD",
@@ -1456,7 +1456,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "55a666fb",
+      "tip": "0b81fece",
       "deviceBuild": null
     }
   ],
