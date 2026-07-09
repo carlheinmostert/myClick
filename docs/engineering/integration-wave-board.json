@@ -1148,8 +1148,8 @@
           "label": "Z",
           "featureBranch": "feat/show-anyway-video-loupe",
           "title": "Show-anyway video loupe (Who is this in the clip?)",
-          "intoInteg": "Fail @1566 — scrub 1s cap + no seek; strip not embedded. Course-correct on feat/lt-embedded-video-loupe. Do NOT merge integ.",
-          "notes": "Fail @1566 (CHM): loupe play works but scrub end label stuck at 1.0s while centre shows 5.9s; scrub does not seek visible frame; Film Strip still poster-only (play opens loupe). Need real AVAsset duration + seek + in-strip embedded player. Do NOT merge integ.",
+          "intoInteg": "Pending @1567 — retest duration+seek+strip embed. Tip 102350fa. Do NOT merge integ.",
+          "notes": "Course-correct @1567 on stack/ortu-device-test tip 102350fa (feat 2814af40). Was Fail @1566: scrub 1s + no seek + strip not embedded. Retest mid-clip Show-anyway. Do NOT merge integ.",
           "tests": [
             {
               "id": "Z1",
@@ -1159,13 +1159,13 @@
             },
             {
               "id": "Z2",
-              "status": "Fail",
+              "status": "Pending",
               "text": "Develop-to-Photos respects editorial reveal; Stream still consent-hard",
-              "notes": "Fail @1566 — blocked by broken scrub/seek on embedded surface; retest with Z1 after fix."
+              "notes": "Retest @1567 with Z1 — Develop-to-Photos respects editorial reveal."
             }
           ],
           "onDeviceBuild": "Not merged",
-          "build": "1566"
+          "build": "1567"
         },
         {
           "label": "AA",
@@ -1274,7 +1274,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3412ed35",
+      "tip": "22d7f400",
       "deviceBuild": null
     }
   ],
