@@ -14,6 +14,8 @@
 10. [Consequences](#consequences)
 11. [Alternatives considered](#alternatives-considered)
 12. [Relationship to other records](#relationship-to-other-records)
+13. [Amendment — obscure-style vocabulary](#amendment--obscure-style-vocabulary-2026-07-07-obscure-styles-v2-phase-1)
+14. [Amendment — developed video](#amendment--developed-video-2026-07-09-video--live-photo-spine)
 
 ## Status
 
@@ -141,3 +143,39 @@ codec is forward/backward tolerant per the original design. The on-device report
 display names locally (`Blur (legacy)` for `gaussian`); unknown future tokens surface as-is,
 gracefully, never as "tampered". Per-destination copies (each outgoing copy's stamp recording the
 style it was actually rendered in) land with destination lenses in Phase 2.
+
+## Amendment — developed video (2026-07-09, video / Live-Photo spine)
+
+**Same stamp, different container.** Every *developed* video (and the movie half of a developed Live
+Photo) carries the **identical** identity-free token as a developed still — same schema, same
+fields, same fail-open-on-stamp / fail-closed-on-obscuring posture. JPEG EXIF `UserComment` + XMP
+do not apply to QuickTime movies, so the bake-before-Photos rule is restated for the movie path:
+
+- **One shared develop seam.** Video develop still converges on `VideoSaving.save(videoAt:stamp:)`
+  (the pocket store assembles the stamp from the sealed record exactly as stills do). The stamp is
+  baked into the **obscured render movie's own bytes** before `PHAssetCreationRequest` sees the
+  file URL — the same hard rule as stills: Photos only writes the local DB, lost on export.
+- **Token unchanged.** No schema bump. Counts are still recomputed at develop from the record's
+  final face set (for video: the poster / track-derived face set sealed with the render). Mode,
+  style, opaque Click ids, timestamp, and app version are identical to the still stamp.
+- **QuickTime containers (two, redundant):**
+  1. **Primary — QuickTime Metadata (`mdta`)** under the key
+     `https://myclickapp.com/ns/provenance/1.0/provenance` (the stills XMP namespace URI + property,
+     so the namespace remains the single no-migration home for a future signature). UTF-8 string
+     value = the JSON token.
+  2. **Fallback — QuickTime User Data `XMP_` atom** carrying a minimal XMP packet with the same
+     `myclick:provenance` property under `https://myclickapp.com/ns/provenance/1.0/`. Preserves
+     the stills XMP fallback for tooling that reads movie XMP.
+- **Metadata-only remux.** The write is an `AVAssetExportSession` passthrough (or equivalent
+  metadata-only remux) of the already-obscured render movie — **no pixel re-encode**. Source
+  transform and existing non-conflicting metadata are preserved. A stamp embed failure falls back
+  to the unstamped obscured movie (fail-open on the stamp, never on obscuring).
+- **Reader.** Tries QuickTime Metadata first, then the `XMP_` packet — same "absent, not
+  tampered" posture as stills.
+- **Survival.** Honest limits mirror stills: survives Export Unmodified / Files / email / Dropbox
+  / AirDrop-with-All-Photos-Data when the movie metadata is kept; stripped by social platforms and
+  many server-side remuxers. Never oversold as court-proof.
+- **No new server data-flow.** Still on-device only; the token never crosses the relay.
+
+This amendment does **not** change the stills path. PROTOCOL.md §8 gains a matching video-container
+note so the public contract names both media types.
