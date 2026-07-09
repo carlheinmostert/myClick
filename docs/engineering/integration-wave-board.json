@@ -1125,14 +1125,14 @@
           "label": "Y",
           "featureBranch": "feat/video-thermal-d13",
           "title": "D13 thermal / charging / memory render governance",
-          "intoInteg": "Pending @1559 — not yet judged; do NOT merge until Carl says go",
-          "notes": "D13 still Pending — not yet judged @1559 stack (038d4b67). Do NOT merge integ. R/T/U/O2 Pass retained.",
+          "intoInteg": "Not Merged",
+          "notes": "warm-waiting stuck on incomplete + brand-new clips; root cause .serious sticky after camera; PROTOCOL+gate critical-only; tip 928e89fd",
           "tests": [
             {
               "id": "Y1",
               "status": "Pending",
               "text": "Record/render under load — render defers rather than corrupting when hot/recording",
-              "notes": "Build 1559 — still Pending; not yet judged."
+              "notes": "false-positive .serious defer — hard-defer critical-only; course-correct Not Merged"
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -1201,7 +1201,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e6fa8dae",
+      "tip": "d711b90b",
       "deviceBuild": null
     }
   ],
