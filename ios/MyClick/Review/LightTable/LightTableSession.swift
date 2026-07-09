@@ -334,11 +334,14 @@ final class LightTableSession: ObservableObject {
 
     /// Tap→read→OK — clears the attention badge so develop may proceed (D11). Does not develop.
     /// Also the persistence path for film-strip dwell auto-ack (same store write; no sheet required).
+    /// Publishes so the LT peanut-handle rollup / app-icon attention half recompute immediately
+    /// (in-place `frames[i]` mutation alone is not always enough for nested `ObservableObject` forwards).
     func acknowledgeAttention(_ id: UUID) throws {
         try store.acknowledgeAttention(id)
         if let i = frames.firstIndex(where: { $0.id == id }) {
             frames[i].attentionAcknowledgedAt = Date()
         }
+        objectWillChange.send()
         // Badge gone — stop any in-flight dwell for this (or another) centre.
         if centredNegativeFrame?.id == id {
             cancelAttentionDwellAck()

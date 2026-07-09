@@ -148,15 +148,21 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// pocket count (`visibleFrames` — undecided + kept) PLUS any captured-but-still-processing placeholders
     /// (`processingCount`), so it includes in-flight shots the INSTANT they are fired (the badge jumps to the
     /// full total immediately, then stays put while they process) and decrements only when the user shreds or
-    /// develops a photo. This exact number drives BOTH the viewfinder review badge AND the Light Table's own
-    /// `/ total` (threaded into `LightTableView`), so the two always agree. A keep does NOT change it (a kept
-    /// frame is still on the table, hanging on the drying line, until Develop prints it).
+    /// develops a photo. This exact number drives the Light Table's own `/ total` (threaded into
+    /// `LightTableView`). A keep does NOT change it (a kept frame is still on the table, hanging on the drying
+    /// line, until Develop prints it).
     ///
     /// @MainActor: reads the @MainActor-isolated `LightTableSession.onTableCount` and the @Published
-    /// `processingCount`. The readers are on the main actor — the Light Table's own `/ total` and RingNavShell's
-    /// right-edge PeanutHandle count (#12, which replaced the old viewfinder drill-IN handle badge) — so the
-    /// isolation costs nothing at the call site.
+    /// `processingCount`. The Light Table's `/ total` is the reader — so the isolation costs nothing at the
+    /// call site. RingNavShell's LT peanut handle no longer reads this (#668 attention rollup — see
+    /// `attentionCount`).
     @MainActor var onTableCount: Int { (lightTable?.onTableCount ?? 0) + processingCount }
+
+    /// #668 — count of Light Table items still needing the photographer's eye (unacknowledged attention).
+    /// Drives the LT peanut-handle numeral on RingNavShell and the Light Table half of the app-icon badge.
+    /// Decrements on tap→OK **or** film-strip dwell auto-ack — unlike `onTableCount`, which stays put until
+    /// shred/develop. @MainActor: reads the session's `@Published frames` projection.
+    @MainActor var attentionCount: Int { lightTable?.attentionCount ?? 0 }
     /// The burst-memory backpressure gate (rapid-fire capture crash fix). Bounds how many captures may hold
     /// a full-res un-obscured original in the ACTIVE heavy pipeline (detect -> segment -> composite) at once.
     /// A rapid-fire burst beyond `maxInFlightCaptures` is captured and queued safely (the placeholder lands

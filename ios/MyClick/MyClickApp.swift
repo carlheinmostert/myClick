@@ -108,7 +108,8 @@ struct MyClickApp: App {
     /// badge total on background (#362a). It is loaded just before each badge write so the number is current.
     /// The viewfinder holds its OWN `ActionableCountsModel` for the in-app My Clicks badges; this separate
     /// instance keeps the background-badge path self-contained at the App scene and never reaches into the
-    /// view's copy. Social-only here; the Light Table count is read live from `viewfinder.onTableCount`.
+    /// view's copy. Social-only here; the Light Table attention half is read live from
+    /// `viewfinder.attentionCount` (#668).
     @StateObject private var badgeCounts = ActionableCountsModel()
     // The view-facing mirror of the auth session. Injected into the nav stack so the
     // Settings -> Account view binds to it, and poked by `onOpenURL` (below) after the
