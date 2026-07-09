@@ -149,13 +149,17 @@ final class LightTableSession: ObservableObject {
     /// capture-order position on the table, `total` the SHARED on-table count (persistent + still-processing).
     static func onTableLabel(index: Int, total: Int) -> String { "\(index) / \(total)" }
 
-    /// The NEGATIVES strip: undecided frames only (mirroring `visibleFrames`'s pendingShred exclusion), IN
-    /// STRIP ORDER. `currentIndex` pages THIS array — a kept print has left the strip, so it can't be the
-    /// centred negative. Shrinks on a keep, grows on a take-back; `clampIndex()` keeps the index in range. The
-    /// order is `frames`' order, which `load`/`appendPersisted`/`unkeepSplice` keep sorted by `displayOrder`
-    /// (issue #153 item 2), so the strip reads the same after a reopen.
+    /// The NEGATIVES strip: undecided frames PLUS in-flight `.rendering` video placeholders (mirroring
+    /// `visibleFrames`'s pendingShred exclusion), IN STRIP ORDER. `currentIndex` pages THIS array — a kept
+    /// print has left the strip, so it can't be the centred negative. A `.rendering` tile shows immediately
+    /// when a video is sealed (honest "still finishing" feedback) and is non-interactive until the worker
+    /// flips it to `.undecided`. Shrinks on a keep, grows on a take-back / append; `clampIndex()` keeps the
+    /// index in range. The order is `frames`' order, which `load`/`appendPersisted`/`unkeepSplice` keep
+    /// sorted by `displayOrder` (issue #153 item 2), so the strip reads the same after a reopen.
     var negativeFrames: [LightTableFrame] {
-        frames.filter { $0.state == .undecided && !pendingShred.contains($0.id) }
+        frames.filter {
+            ($0.state == .undecided || $0.state == .rendering) && !pendingShred.contains($0.id)
+        }
     }
 
     /// The DRYING LINE: kept (stamped) frames, hanging as pegged prints (again excluding pendingShred), in the
@@ -234,11 +238,12 @@ final class LightTableSession: ObservableObject {
     }
 
     /// Append a just-captured VIDEO as a `.rendering` placeholder frame (the store already sealed its original
-    /// movie via `putRenderingVideo`). It shows the content-free `placeholder` tile and is EXCLUDED from the
-    /// interactive negatives / kept sets — so it can never be kept, developed, published, or opened — until the
-    /// background render worker produces its obscured poster and calls `applyVideoRender` to flip it to
-    /// `.undecided`. Counted in `onTableCount` (`visibleFrames`) the instant it lands, so the badge reflects the
-    /// in-flight video. Mirrors `appendPersisted`'s thumbnail-only, no-reload discipline.
+    /// movie via `putRenderingVideo`). It lands IMMEDIATELY in `negativeFrames` as a content-free placeholder
+    /// tile with honest "rendering" chrome — visible on the strip the moment the clip is sealed — but keep /
+    /// develop / publish / play stay gated off until the background render worker produces its obscured poster
+    /// and calls `applyVideoRender` to flip it to `.undecided`. Counted in `onTableCount` (`visibleFrames`) the
+    /// instant it lands, so the badge reflects the in-flight video. Mirrors `appendPersisted`'s thumbnail-only,
+    /// no-reload discipline.
     func appendRenderingVideo(id: UUID, placeholder: CGImage, createdAt: Date = Date(),
                               displayOrder: Double? = nil, clickRefs: [UUID] = []) {
         let order = displayOrder
@@ -280,6 +285,8 @@ final class LightTableSession: ObservableObject {
     // frames that didn't change.
 
     func keep(_ id: UUID) throws {
+        // Fail-closed: a `.rendering` video has no reviewable poster yet — never stamp / hang it.
+        guard let frame = frames.first(where: { $0.id == id }), !frame.isRendering else { return }
         try store.stamp(id)
         if let i = frames.firstIndex(where: { $0.id == id }) { frames[i].state = .stamped }
         // The kept frame just left the negatives strip (it now hangs on the line), so the strip shrank —
@@ -293,12 +300,13 @@ final class LightTableSession: ObservableObject {
     /// no-leak REGRESSION TEST (`LightTableSessionTests`), which asserts that a bulk keep writes NOTHING to
     /// Photos. Like a single keep it does NOT develop: nothing leaves the device, the encrypted originals stay in
     /// the pocket, and the develop-to-Photos happens only via the deliberate per-print flick (`saveToMyPhotos`).
-    /// Reversible per-print via the existing take-back. Enumerates `negativeFrames` (undecided-only BY
-    /// CONSTRUCTION — `keptFrames` and the mid-undo-window shreds are excluded), so a kept print is never
-    /// re-stamped and a pending shred is left to finish. Fail-loud: a `stamp` throw propagates (matching the
-    /// per-frame `keep`); the next reload reconciles.
+    /// Reversible per-print via the existing take-back. Enumerates reviewable undecided negatives only
+    /// (`.rendering` placeholders stay on the strip until the worker finishes; mid-undo shreds and the
+    /// drying line are untouched), so a kept print is never re-stamped and a pending shred is left to
+    /// finish. Fail-loud: a `stamp` throw propagates (matching the per-frame `keep`); the next reload
+    /// reconciles.
     func keepAll() throws {
-        let ids = negativeFrames.map(\.id)   // undecided-only by construction — the drying line is untouched
+        let ids = negativeFrames.filter { !$0.isRendering }.map(\.id)
         guard !ids.isEmpty else { return }
         for id in ids {
             try store.stamp(id)

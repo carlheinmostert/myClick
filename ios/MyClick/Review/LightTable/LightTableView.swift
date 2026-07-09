@@ -1214,13 +1214,15 @@ struct LightTableView: View {
                 case .files:  FilesImportPicker(onPicked: runImport)
                 }
             }
-            // VIDEO (video/Live-Photo spine, Stage B) — a "finishing video" placeholder affordance while one or
-            // more captured videos are still being obscured in the background. The `.rendering` items are NOT in
-            // the reviewable strip (they can't be kept/developed/published/played); they flip in as normal
-            // obscured negatives when the worker finishes. Non-interactive, auto-clears when rendering completes.
+            // VIDEO (video/Live-Photo spine, Stage B) — a "finishing video" banner while one or more captured
+            // videos are still being obscured. `.rendering` items ALSO sit on the strip as placeholders (honest
+            // immediate feedback); keep/develop/play stay gated until the worker flips them to `.undecided`.
+            // Banner clears the Dynamic Island via the host-threaded `deviceSafeArea` (this surface's own
+            // GeometryReader reports `.zero` insets on device — same lie the loupe already works around).
             .overlay(alignment: .top) {
                 if session.hasRenderingVideos {
                     renderingVideoBanner(count: session.renderingVideoFrames.count)
+                        .padding(.top, max(deviceSafeArea.top, 12) + 8)
                 }
             }
             // VIDEO — minimal in-loupe/centred playback of the OBSCURED render movie so a human can confirm faces
@@ -1509,9 +1511,7 @@ struct LightTableView: View {
                         onUndo: { performUndo() },
                         // K36b: the myClick (Clicks-hub) + Settings controls ride the toolbar on THIS surface too,
                         // so they are reachable independent of surface. nil on non-host callers (harness/previews).
-                        systemControls: systemControls,
-                        // #667 / D16 — Styles grows as an in-place capsule row (not a detached bottom slab).
-                        styleRackChrome: styleRackChromeForPill
+                        systemControls: systemControls
                     )
                     .id(currentPillSurface)
                     // The device-true layout frame: the pill positions + drags inside THIS, not the inflated `geo`.
@@ -1522,7 +1522,22 @@ struct LightTableView: View {
                     .coordinateSpace(name: Self.tablePillSpace)
                 }
             }
-            // Style rack migrated into FloatingToolPill's self-expanding capsule (#667) — no detached slab.
+            // THE STYLE RACK (Obscure Styles v2) — grown from the pill's Styles toggle, overlaying the
+            // whole surface bottom-anchored, clear of the drying-line band. Restyles the CURRENT photo.
+            // (#667 in-pill migration reverted per founder device feedback on build 1531.)
+            .overlay(alignment: .bottom) {
+                if stylesRackOpen, let targetID = styleTargetFrameID {
+                    StyleRackView(
+                        selected: session.effectiveStyle(for: targetID),
+                        isOverridden: session.styleOverrides[targetID] != nil,
+                        onSelect: { style in _ = session.setStyleOverride(style, for: targetID) },
+                        onClear: { _ = session.setStyleOverride(nil, for: targetID) }
+                    )
+                    .padding(.bottom, 96)   // clear of the drying-line band; tune on device
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: stylesRackOpen)
         }
     }
 
@@ -1912,8 +1927,10 @@ struct LightTableView: View {
         }
     }
 
-    /// The "finishing video" placeholder affordance shown while one or more captured videos are still being
-    /// obscured in the background (video/Live-Photo spine). Non-interactive; auto-clears when rendering completes.
+    /// The "finishing video" banner shown while one or more captured videos are still being obscured in the
+    /// background (video/Live-Photo spine). Non-interactive; auto-clears when rendering completes. Overlay UI
+    /// only — never baked into a saved render. Top inset is applied by the caller using `deviceSafeArea.top`
+    /// so the capsule clears the Dynamic Island (this surface's nested GeometryReader reports zero insets).
     private func renderingVideoBanner(count: Int) -> some View {
         HStack(spacing: 8) {
             ProgressView().tint(.white)
@@ -1923,7 +1940,6 @@ struct LightTableView: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
         .background(.ultraThinMaterial, in: Capsule())
-        .padding(.top, 8)
         .allowsHitTesting(false)
         .accessibilityIdentifier("lighttable.video.rendering")
     }
@@ -1943,9 +1959,18 @@ struct LightTableView: View {
             // through the identical fit-or-fill into picture space and draws a compact outline + the recognised
             // person's name. Gated on `session.showMarkers` (the Face Markers toggle), exactly like the loupe's
             // `markerLayer`; purely visual (never written into the saved photo).
-            StripPicture(image: frame.displayRender,
-                         faces: frame.faces,
-                         showMarkers: session.showMarkers)
+            //
+            // `.rendering` videos land immediately as a content-free placeholder with honest "Rendering…" chrome
+            // (overlay only — never written into the saved movie). Keep / develop / play stay gated until the
+            // worker flips the frame to `.undecided`.
+            ZStack {
+                StripPicture(image: frame.displayRender,
+                             faces: frame.faces,
+                             showMarkers: session.showMarkers && !frame.isRendering)
+                if frame.isRendering {
+                    renderingPlaceholderChrome
+                }
+            }
         }
         // While THIS frame is shredding, hide the WHOLE plate — the rebate bands, the perforations, AND the
         // photo — because the shred snapshot (`wholePlateRender`) tears the entire negative and its strips
@@ -1955,6 +1980,22 @@ struct LightTableView: View {
         // into an actually-vacant slot while the `takeBackRiseOverlay` snapshot travels up into it, and the
         // real plate only appears at the pixel-aligned swap when `takeBackFlight` clears.
         .opacity(shred?.id == frame.id || takeBackFlight?.id == frame.id ? 0 : 1)
+        .allowsHitTesting(!frame.isRendering)
+    }
+
+    /// Honest "still finishing" chrome over a `.rendering` strip placeholder. Overlay UI only.
+    private var renderingPlaceholderChrome: some View {
+        ZStack {
+            Color.black.opacity(0.45)
+            VStack(spacing: 8) {
+                ProgressView().tint(.white)
+                Text("Rendering…")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityIdentifier("lighttable.video.rendering.plate")
     }
 
     /// Rasterise the WHOLE centred plate — the `NegativeTrimFrame` (black rebate bands + punched sprocket
@@ -2141,6 +2182,8 @@ struct LightTableView: View {
     /// last frame there is no next, so the loupe closes back to the strip — mirroring how the up-swipe cut
     /// closes when the strip empties. The up-swipe cut + pan/zoom/slide are unchanged.
     private func keepCurrentFromLoupe() {
+        // Fail-closed: a `.rendering` placeholder is not keepable yet.
+        if current?.isRendering == true { return }
         let n = session.negativeFrames.count
         let next = session.currentIndex + 1
         if next < n {
@@ -2154,7 +2197,7 @@ struct LightTableView: View {
     /// per-photo cut uses (a second cut, or returning to the strip, surfaces the undo disc). Advances the loupe,
     /// or closes it when the strip empties. On-device data-loss only — never a leak (the drying line is untouched).
     private func cutCurrentFromLoupe() {
-        guard let f = current else { return }
+        guard let f = current, !f.isRendering else { return }
         commitPendingShred()              // finalize any prior single pending shred so the windows never overlap
         let id = f.id
         session.requestShred(id)          // leaves the strip; not yet destroyed
@@ -2340,19 +2383,6 @@ struct LightTableView: View {
         let negatives = session.negativeFrames
         guard negatives.indices.contains(session.currentIndex) else { return negatives.first?.id }
         return negatives[session.currentIndex].id
-    }
-
-    /// Styles chrome for the FloatingToolPill's in-place expanding row (#667). nil when there is no
-    /// target photo (empty table) — the Styles toggle still flips `stylesRackOpen`, but the pill has
-    /// nothing to grow a rack for until a frame exists.
-    private var styleRackChromeForPill: StyleRackChrome? {
-        guard let targetID = styleTargetFrameID else { return nil }
-        return StyleRackChrome(
-            selected: session.effectiveStyle(for: targetID),
-            isOverridden: session.styleOverrides[targetID] != nil,
-            onSelect: { style in _ = session.setStyleOverride(style, for: targetID) },
-            onClear: { _ = session.setStyleOverride(nil, for: targetID) }
-        )
     }
 
     /// THE DRILL-OUT HANDLE state for the bar (part 3). Built from the current surface: the depth lights the
@@ -3041,6 +3071,13 @@ struct LightTableView: View {
         // the thumbnail appear un-animated and KILL the approved keep fly — the very thing the trace must not
         // break. So `session.keep` stays inside `withAnimation` and the keep fly is byte-unchanged; the cut's
         // animation-free swap is the one place the flying-plate fix lands (where it is provably fly-free).
+        // Fail-closed: a `.rendering` placeholder is not keepable yet (no reviewable poster).
+        guard !f.isRendering else {
+            drag = .zero
+            dragAxis = .none
+            lineFlightID = nil
+            return
+        }
         withAnimation(ease) {
             try? session.keep(id)
             drag = .zero

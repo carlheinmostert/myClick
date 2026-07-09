@@ -1,7 +1,8 @@
 import XCTest
 @testable import MyClick
 
-/// Pure capture-mode selection + expanding-row helpers (#666 / #667). No SwiftUI host.
+/// Pure capture-mode selection helpers (#666). Styles-in-pill expand helpers from #667 were removed
+/// when that requirement was pulled (founder device feedback on build 1531).
 final class CaptureModeSelectionTests: XCTestCase {
 
     func test_allModes_arePhotoVideoLive() {
@@ -25,19 +26,14 @@ final class CaptureModeSelectionTests: XCTestCase {
         XCTAssertEqual(CaptureModeSelection.expandMode(collapsing: nil), .captureMode)
     }
 
-    func test_expandStyles_returnsStylesRow() {
-        XCTAssertEqual(CaptureModeSelection.expandStyles(collapsing: .captureMode), .styles)
-        XCTAssertEqual(CaptureModeSelection.expandStyles(collapsing: nil), .styles)
-    }
-
     func test_accessibilityNames_areDistinct() {
         let names = Set(CaptureMode.allCases.map(\.accessibilityName))
         XCTAssertEqual(names.count, 3)
     }
 }
 
-/// Style rack family-chip selection still holds after the #667 in-pill migration.
-final class StyleRackEmbeddedTests: XCTestCase {
+/// Style rack family-chip selection still holds after the #667 revert (detached slab restored).
+final class StyleRackSelectionTests: XCTestCase {
     func test_familySelection_unchanged() {
         XCTAssertTrue(StyleRackSelection.isSelected(chip: .mosaic(.square), selected: .mosaic(.hex)))
         XCTAssertTrue(StyleRackSelection.isSelected(chip: .sticker(.smiley), selected: .sticker(.heart)))

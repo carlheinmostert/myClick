@@ -13,13 +13,12 @@ enum StyleRackSelection {
 }
 
 /// THE STYLE RACK (Obscure Styles v2, spec section 5 layer 4) — grown from the floating tool pill's
-/// Styles toggle as an **in-place expanding row** inside the self-expanding multi-row capsule (#667 /
-/// D16). One row of family chips (Mosaic / Watercolor / Dots / Sticker), plus a variant sub-strip when
+/// Styles toggle, following the pill's card expansion pattern (same spring, bottom-anchored detached
+/// slab). One row of family chips (Mosaic / Watercolor / Dots / Sticker), plus a variant sub-strip when
 /// Mosaic is selected and a glyph sub-strip when Sticker is. Selection restyles the CURRENT photo's
 /// strangers live, pre-develop (the host wires `onSelect` to `session.setStyleOverride`). Monochrome
 /// chrome; the blue accent marks the selected chip (selection is an action state). No blank forms, no
-/// popups. When `embeddedInPill` is true the rack draws NO own background — the pill's continuous
-/// capsule outline is the chrome (never a detached slab).
+/// popups. (In-pill Styles expansion from #667 was reverted per founder device feedback on build 1531.)
 struct StyleRackView: View {
     /// The current photo's EFFECTIVE style (override or app default) — drives the lit chips.
     let selected: ObscureStyle
@@ -27,9 +26,6 @@ struct StyleRackView: View {
     let isOverridden: Bool
     let onSelect: (ObscureStyle) -> Void
     let onClear: () -> Void
-    /// When true (the #667 in-pill path), omit the rack's own rounded slab — the FloatingToolPill
-    /// capsule is the single outline. Defaults false only for any leftover standalone preview.
-    var embeddedInPill: Bool = true
 
     /// One sub-strip entry (a struct, not a tuple — ForEach needs an Identifiable/keypath-able id).
     private struct SubItem: Identifiable {
@@ -83,13 +79,8 @@ struct StyleRackView: View {
                 }
             }
         }
-        .padding(.horizontal, embeddedInPill ? 8 : 10)
-        .padding(.vertical, embeddedInPill ? 6 : 10)
-        .background {
-            if !embeddedInPill {
-                RoundedRectangle(cornerRadius: 16).fill(.black.opacity(0.62))
-            }
-        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 16).fill(.black.opacity(0.62)))
     }
 
     private func familyChip(_ label: String, _ style: ObscureStyle) -> some View {

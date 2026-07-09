@@ -144,6 +144,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// always-on recording signal (#666 — the two redundant mode/record cues). Mirrored into the worker so
     /// background rendering suspends while recording. Main-thread only.
     @Published private(set) var isRecordingVideo = false
+    /// Wall-clock moment the current recording started (nil when not recording). Drives the Apple-style
+    /// elapsed-time overlay on the viewfinder — overlay UI only, never baked into the saved movie.
+    @Published private(set) var recordingStartedAt: Date? = nil
     /// THE CAPTURE MODE (#666 / D14) — Photo / Video / Live. Drives the shutter's look and what a shutter
     /// press does. Defaults to Photo. Live is selectable now; capture for Live is stubbed (still takes a
     /// photo until #36's Live Photo capture path lands) so the selector is complete without a half-built
@@ -885,6 +888,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
             return
         }
         isRecordingVideo = true
+        recordingStartedAt = Date()
         videoRenderWorker?.setRecording(true)   // never render while the camera is recording
         camera.startVideoRecording(to: url)
     }
@@ -895,6 +899,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
     func stopVideoRecording() {
         guard isRecordingVideo else { return }
         isRecordingVideo = false
+        recordingStartedAt = nil
         camera.stopVideoRecording()
         // Resume the worker; `didFinishRecordingTo` will enqueue the just-recorded clip once it lands.
         videoRenderWorker?.setRecording(false)
@@ -2122,6 +2127,7 @@ extension ViewfinderModel: CameraSessionDelegate {
         let usable = FileManager.default.fileExists(atPath: url.path)
         Task { @MainActor in
             self.isRecordingVideo = false
+            self.recordingStartedAt = nil
             self.videoRenderWorker?.setRecording(false)
             guard usable else {
                 try? FileManager.default.removeItem(at: url)

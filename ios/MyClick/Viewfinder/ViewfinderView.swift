@@ -856,6 +856,18 @@ struct ViewfinderView: View {
         // THE FLOATING NAV CHIPS (My Clicks + Settings) that used to sit top-trailing here were MOVED onto the
         // floating toolbar in K36 (see `systemControls` on the `FloatingToolPill` overlay below), so they are
         // reachable on every surface the pill spans, not just the viewfinder. Nothing renders here now.
+        // RECORDING TIMER (Apple Camera–like) — elapsed time while `isRecordingVideo`. Overlay UI only; never
+        // baked into the saved movie. Hidden during Light Table review. Clears the Dynamic Island via the
+        // device-true top inset captured at this root.
+        .overlay(alignment: .top) {
+            if !model.showReview, model.isRecordingVideo, let started = model.recordingStartedAt {
+                RecordingElapsedTimer(startedAt: started)
+                    .padding(.top, max(deviceSafeArea.top, 12) + 8)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("viewfinder.recording.timer")
+            }
+        }
         // THE TRANSIENT FAIL-CLOSED BANNER (Slice 3 → Slice 4). The thin top capsule carries the PLACE-bound
         // outcomes with no in-app fix (`.outOfPremises`, `.premisesUnavailable`): a loud, non-blocking,
         // button-less capsule. The DURABLE outcomes (signed out / empty roster / no active Click) AND the
@@ -1171,5 +1183,42 @@ struct ViewfinderView: View {
         } message: {
             Text("myClick needs the camera to take photos. Turn it on in Settings.")
         }
+    }
+}
+
+/// Apple Camera–like elapsed recording timer. Overlay UI only — never written into the saved movie.
+/// Ticks once per second via `TimelineView` while the host keeps it mounted (`isRecordingVideo`).
+private struct RecordingElapsedTimer: View {
+    let startedAt: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: startedAt, by: 1)) { context in
+            let elapsed = max(0, Int(context.date.timeIntervalSince(startedAt)))
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 8, height: 8)
+                Text(Self.format(elapsed))
+                    .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .monospacedDigit()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.black.opacity(0.62), in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.28), lineWidth: 1))
+            .accessibilityLabel("Recording \(Self.format(elapsed))")
+        }
+    }
+
+    /// `m:ss` under an hour; `h:mm:ss` if a recording somehow runs longer.
+    static func format(_ totalSeconds: Int) -> String {
+        let h = totalSeconds / 3600
+        let m = (totalSeconds % 3600) / 60
+        let s = totalSeconds % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%d:%02d", m, s)
     }
 }
