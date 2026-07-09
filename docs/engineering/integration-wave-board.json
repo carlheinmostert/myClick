@@ -975,7 +975,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Local ORTU stack on device for testing: branch stack/ortu-device-test at /Users/chm/dev/myClick/.claude/worktrees/ortu-device-test; tip c5a68cde; build 1539 on CHM (camera.myclick.ios.dev); merge order O→R→T→U local only — NOT merged to integ, NOT pushed; install/launch OK 2026-07-09; Carl testing with ORTU list; live=mosaic.square on R tip included. Sibling polish READY (not in ORTU 1539 stack): feat/lt-roster-auto-rerender @ 38f497b2, worktree /Users/chm/dev/myClick/.claude/worktrees/lt-roster-auto-rerender — completes T stub (auto pixel re-render on roster change); 22 focused tests green; no device install; related T/#668; ready to stack after device feedback on 1539 — do NOT merge to integ until stacked.",
+          "notes": "Local ORTU stack on device for testing: branch stack/ortu-device-test at /Users/chm/dev/myClick/.claude/worktrees/ortu-device-test; tip c5a68cde; build 1540 on CHM (camera.myclick.ios.dev; reinstalled, prior 1539); merge order O→R→T→U local only — NOT merged to integ, NOT pushed; install/launch OK 2026-07-09; Carl testing with ORTU list; live=mosaic.square on R tip included. Sibling polish READY (not in ORTU 1540 stack): feat/lt-roster-auto-rerender @ 38f497b2, worktree /Users/chm/dev/myClick/.claude/worktrees/lt-roster-auto-rerender — completes T stub (auto pixel re-render on roster change); 22 focused tests green; no device install; related T/#668; ready to stack after device feedback on 1540 — do NOT merge to integ until stacked.",
           "onDeviceBuild": "Not merged"
         },
         {
@@ -1047,7 +1047,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "af7ee3aa",
+      "tip": "a8c1302e",
       "deviceBuild": null
     }
   ],
