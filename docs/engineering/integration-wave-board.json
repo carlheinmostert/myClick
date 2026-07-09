@@ -734,6 +734,12 @@
               "text": "",
               "status": "To test",
               "notes": "undo + 10s countdown"
+            },
+            {
+              "id": "F1",
+              "text": "",
+              "status": "Pass",
+              "notes": "no crash - bomb-out fixed"
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -850,7 +856,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "fe323aab",
+      "tip": "d8d9c848",
       "deviceBuild": null
     }
   ],
