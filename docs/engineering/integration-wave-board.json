@@ -677,7 +677,8 @@
             {
               "id": "K4",
               "text": "Light Table > pill > Styles (palette chip, turns blue) — the rack grows from the bottom; tap Watercolor — the photo’s strangers restyle live; variants strip appears for Mosaic; glyph strip for Sticker.",
-              "status": "To test"
+              "status": "Pass",
+              "notes": ""
             },
             {
               "id": "K5",
@@ -910,7 +911,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0940fc5b",
+      "tip": "dfec979c",
       "deviceBuild": null
     }
   ],
