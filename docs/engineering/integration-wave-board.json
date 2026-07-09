@@ -1165,14 +1165,14 @@
           "label": "AA",
           "featureBranch": "feat/lt-roster-auto-rerender",
           "title": "LT roster auto pixel re-render (#668)",
-          "intoInteg": "Fail — hang course-correct on device @1560; Not Merged",
-          "notes": "Build 1560 @ ecdcff96 (fix tip a45052bc on feat/lt-roster-rerender-hang-fix): D13 defer silent hang course-correct — Waiting… strip copy, 2s resume poll when memory clears without notification, bounded AVFoundation waits. Installed on CHM (launch needs unlock). Retest AA1/AA2. Do NOT merge integ.",
+          "intoInteg": "Not Merged",
+          "notes": "AA/Y warm-waiting; stacked hang-fix + critical-only thermal; Not Merged",
           "tests": [
             {
               "id": "AA1",
               "status": "Pending",
               "text": "Change roster (enrol/remove) → LT stills/videos with stale stamp re-render",
-              "notes": "Build 1560 — retest roster re-enrol → videos complete or show Waiting… then resume; never silent 2+ min hang"
+              "notes": "warm-waiting on incomplete renders; course-correct with D13 critical-only + resume poll"
             },
             {
               "id": "AA2",
@@ -1201,7 +1201,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d711b90b",
+      "tip": "662afc71",
       "deviceBuild": null
     }
   ],
