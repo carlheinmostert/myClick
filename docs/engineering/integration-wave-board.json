@@ -762,8 +762,8 @@
             {
               "id": "F6",
               "text": "",
-              "status": "To test",
-              "notes": "awaiting device - brush owns fit-zoom"
+              "status": "Pass",
+              "notes": "loupe fit-zoom brush paints"
             },
             {
               "id": "F3",
@@ -888,7 +888,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d6eb87b7",
+      "tip": "aa8c604a",
       "deviceBuild": null
     }
   ],
