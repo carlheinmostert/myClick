@@ -216,8 +216,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
 
         let style = AppSettings.storedObscureStyle()
-        var poster: CGImage?
-        var posterFaces: [FaceRecord] = []
+        var firstBoxes: [CGRect]?
 
         while reader.status == .reading, let sample = readerOutput.copyNextSampleBuffer() {
             try autoreleasepoolThrowing {
@@ -249,11 +248,7 @@ final class VideoRenderWorker: @unchecked Sendable {
                 sharedObscurerContext.render(CIImage(cgImage: obscured), to: outBuffer)
                 adaptor.append(outBuffer, withPresentationTime: pts)
 
-                if poster == nil {
-                    poster = obscured
-                    posterFaces = boxes.map { FaceRecord(rect: $0, isMatch: false, isHidden: true,
-                                                         source: "detected", shape: "rect") }
-                }
+                if firstBoxes == nil { firstBoxes = boxes }
                 // Drop the shared CoreImage GPU caches each frame so they can't ratchet up across a long clip.
                 sharedObscurerContext.clearCaches()
             }
@@ -264,7 +259,12 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
         writerInput.markAsFinished()
         try finishWriting(writer)
-        guard let poster else { throw VideoRenderError.noFramesProduced }
+        guard let firstBoxes else { throw VideoRenderError.noFramesProduced }
+        // The writer stored the source's preferred transform as MOVIE METADATA, so playback is upright — but a
+        // still CGImage cannot carry that. Generate the poster THROUGH the transform (appliesPreferredTrackTransform)
+        // so the display rotation is baked into the poster PIXELS and the Light Table thumbnail is upright too.
+        let poster = try uprightPoster(fromRenderMovieAt: outURL)
+        let posterFaces = orientFaces(firstBoxes, nativeSize: naturalSize, transform: transform)
         return (poster, posterFaces)
     }
 
@@ -284,6 +284,36 @@ final class VideoRenderWorker: @unchecked Sendable {
         sem.wait()
         guard let track = try outcome.get() else { throw VideoRenderError.noVideoTrack }
         return track
+    }
+
+    /// The first frame of the finished render movie WITH its preferred transform applied, so the poster pixels are
+    /// display-upright (matching playback). A still CGImage can't carry the movie's transform metadata, so we bake it.
+    private static func uprightPoster(fromRenderMovieAt url: URL) throws -> CGImage {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .positiveInfinity
+        let sem = DispatchSemaphore(value: 0)
+        var outcome: Result<CGImage, Error>!
+        generator.generateCGImageAsynchronously(for: .zero) { image, _, error in
+            if let image { outcome = .success(image) }
+            else { outcome = .failure(error ?? VideoRenderError.noFramesProduced) }
+            sem.signal()
+        }
+        sem.wait()
+        return try outcome.get()
+    }
+
+    /// Map native-frame face boxes into the display-oriented poster space (same preferred transform the poster is
+    /// baked through), so stored face rects line up with the upright poster. Video manual face-fix is a follow-up
+    /// (#669 family) — these are stored, not yet surfaced.
+    private static func orientFaces(_ boxes: [CGRect], nativeSize: CGSize, transform: CGAffineTransform) -> [FaceRecord] {
+        let displayRect = CGRect(origin: .zero, size: nativeSize).applying(transform)
+        let normalize = CGAffineTransform(translationX: -displayRect.minX, y: -displayRect.minY)
+        return boxes.map { box in
+            let mapped = box.applying(transform).applying(normalize)
+            return FaceRecord(rect: mapped, isMatch: false, isHidden: true, source: "detected", shape: "rect")
+        }
     }
 
     private static func loadTrackGeometry(_ track: AVAssetTrack) throws -> (CGSize, CGAffineTransform) {
