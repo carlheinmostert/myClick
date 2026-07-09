@@ -166,6 +166,8 @@ struct PersonBrushOverlay: View {
                         // extend it. `startLocation` seeds the first point so a tap still paints a dab.
                         if !inStroke {
                             inStroke = true
+                            // Build 1568 F6: prove the brush overlay claimed this fit/zoomed drag.
+                            BrushGestureDiag.log("fit-drag.brush claimed=true")
                             mask.beginStroke(radius: radiusFraction)
                             if let sp = map.normalizedPoint(fromView: value.startLocation) {
                                 mask.extend(to: sp, radius: radiusFraction)

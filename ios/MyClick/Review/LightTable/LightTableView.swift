@@ -1565,8 +1565,8 @@ struct LightTableView: View {
             )
         }
         // REMOVE sub-menu — visible only while removal mode is on. Its brush button arms the removal "erase
-        // brush" (`removeBrushMode`); brushing over a stranger traces + centre-screen-confirms the erase, a
-        // recognised person is refused.
+        // brush" (`removeBrushMode`); brushing over a person traces + centre-screen-confirms the erase
+        // (recognised people get a named confirm — build 1568 F3).
         if session.removeMode {
             return AnyView(
                 BrushSubMenu(armed: session.removeBrushMode, caption: "Erase brush", modeID: "remove",
