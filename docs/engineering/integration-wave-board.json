@@ -12,8 +12,8 @@
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1563",
-        "integTip": "4059cdad",
+        "number": "1564",
+        "integTip": "b263b51b",
         "installedAt": "2026-07-09"
       },
       "tier2PR": null,
@@ -910,16 +910,16 @@
               "id": "O2",
               "text": "Video mic-on audible after develop; mic-off silent; Live smoke; provenance optional",
               "status": "Pass",
-              "notes": "Carl confirmed video with sound works = O2 Pass; do not retest. Build 1552 @ 163ef7b6 hang-hardening (feat 3169c2b9) already on device as safety follow-up; Pass retained. NOT Merged."
+              "notes": "Pass retained @1564 — do not retest. NOT Merged."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Local ORTU stack; build 1563 on CHM tip 4059cdad. R/T/U/O2 Pass retained — do not ask retest. Y/D13 Pass retained; AA Pass retained. Z Fail @1563 — course-correct feat/lt-show-anyway-scrub (#679 day-one mid-clip). Build still 1563 until new install. Do NOT mark Merged / do NOT merge integ.",
+          "notes": "Local ORTU stack; build 1564 on CHM tip b263b51b (feat ecc198e8 on feat/lt-show-anyway-scrub). Install OK; unlock to launch. AA/Y/D13/R/T/U/O2 Pass retained — do not ask retest. Z/AC Pending retest — scrub loupe to ~2s, tap face marker, Show anyway (whole-clip). #679 in progress/done for mid-clip scrub. Do NOT mark Merged / do NOT merge integ.",
           "onDeviceBuild": "Not merged",
-          "build": "1559",
+          "build": "1564",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-live-photo-spine.md"
         },
         {
@@ -970,16 +970,16 @@
               "id": "R",
               "text": "",
               "status": "Pass",
-              "notes": "Pass retained @1563 — do not ask retest. NOT Merged."
+              "notes": "Pass retained @1564 — do not ask retest. NOT Merged."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Pass retained @1563 stack — do not ask retest. Z Fail course-correct feat/lt-show-anyway-scrub (#679 day-one). Build still 1563 until new install. Do NOT merge integ. NOT Merged.",
+          "notes": "Pass retained @1564 — do not ask retest. Z/AC Pending retest (mid-clip scrub). Do NOT merge integ. NOT Merged.",
           "onDeviceBuild": "Not merged",
-          "build": "1562",
+          "build": "1564",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_capture-mode-pill.md"
         },
         {
@@ -994,16 +994,16 @@
               "id": "T",
               "text": "",
               "status": "Pass",
-              "notes": "Pass retained @1563 — do not ask retest. NOT Merged."
+              "notes": "Pass retained @1564 — do not ask retest. NOT Merged."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Pass retained @1563 stack — do not ask retest. Z Fail course-correct feat/lt-show-anyway-scrub (#679 day-one). Build still 1563 until new install. Do NOT merge integ. NOT Merged.",
+          "notes": "Pass retained @1564 — do not ask retest. Z/AC Pending retest (mid-clip scrub). Do NOT merge integ. NOT Merged.",
           "onDeviceBuild": "Not merged",
-          "build": "1562"
+          "build": "1564"
         },
         {
           "label": "U",
@@ -1017,7 +1017,7 @@
               "id": "U",
               "text": "",
               "status": "Pass",
-              "notes": "Pass retained @1563 — do not ask retest. NOT Merged."
+              "notes": "Pass retained @1564 — do not ask retest. NOT Merged."
             },
             {
               "id": "U5",
@@ -1042,9 +1042,9 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Pass retained @1563 stack — do not ask retest. Z Fail course-correct feat/lt-show-anyway-scrub (#679 day-one). Build still 1563 until new install. Do NOT merge integ. NOT Merged.",
+          "notes": "Pass retained @1564 — do not ask retest. Z/AC Pending retest (mid-clip scrub). Do NOT merge integ. NOT Merged.",
           "onDeviceBuild": "Not merged",
-          "build": "1562"
+          "build": "1564"
         },
         {
           "label": "V",
@@ -1110,85 +1110,85 @@
               "id": "O2",
               "text": "",
               "status": "Pass",
-              "notes": "Pass retained @1563 — do not retest. NOT Merged."
+              "notes": "Pass retained @1564 — do not retest. NOT Merged."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Pass retained @1563 stack — do not ask retest. Z Fail course-correct feat/lt-show-anyway-scrub (#679 day-one). Build still 1563 until new install. Do NOT merge integ. NOT Merged.",
+          "notes": "Pass retained @1564 — do not ask retest. Z/AC Pending retest (mid-clip scrub). Do NOT merge integ. NOT Merged.",
           "onDeviceBuild": "Not merged",
-          "build": "1562"
+          "build": "1564"
         },
         {
           "label": "Y",
           "featureBranch": "feat/video-thermal-d13",
           "title": "D13 thermal / charging / memory render governance",
           "intoInteg": "Not Merged",
-          "notes": "Y/D13 Pass retained @1563. AA Pass retained. Z Fail @1563 — mid-clip show-anyway course-correct feat/lt-show-anyway-scrub (#679 day-one). R/T/U/O2 Pass retained. Build still 1563 until new install. Do NOT merge integ.",
+          "notes": "Y/D13 Pass retained @1564. AA Pass retained. Z/AC Pending retest @1564 (mid-clip show-anyway scrub — feat/lt-show-anyway-scrub #679). R/T/U/O2 Pass retained. Install OK; unlock to launch. Do NOT merge integ.",
           "tests": [
             {
               "id": "Y1",
               "status": "Pass",
               "text": "Record/render under load — render defers rather than corrupting when hot/recording",
-              "notes": "Pass with D13 @1562 — rendering under load OK after critical-only course-correct. Do NOT ask retest of warm-waiting."
+              "notes": "Pass retained @1564 with D13 — do NOT ask retest of warm-waiting."
             },
             {
               "id": "D13",
               "text": "Thermal hard-defer only at critical; Waiting shows `thermal: critical · defer at critical` (no fake °C — iOS has no numeric temp)",
               "status": "Pass",
-              "notes": "Carl confirmed @1562 tip e5bb3b22 — they are rendering now (critical-only defer). Do NOT ask retest of warm-waiting. Do NOT merge integ."
+              "notes": "Pass retained @1564 — critical-only defer. Do NOT ask retest of warm-waiting. Do NOT merge integ."
             }
           ],
           "onDeviceBuild": "Not merged",
-          "build": "1562"
+          "build": "1564"
         },
         {
           "label": "Z",
           "featureBranch": "feat/show-anyway-video-loupe",
           "title": "Show-anyway video loupe (Who is this in the clip?)",
-          "intoInteg": "Fail @1563 — course-correct feat/lt-show-anyway-scrub (#679 day-one mid-clip); do NOT merge until Carl says go",
-          "notes": "Fail @1563 — first frame empty on purpose; person enters ~2s; poster markers cannot target them. Course-correct: feat/lt-show-anyway-scrub (scrub to frame + tap face → whole-clip Show anyway). #679 elevated parked polish → in-progress day-one. AA/Y/D13/R/T/U/O2 Pass retained. Build still 1563 until new install. Do NOT merge integ.",
+          "intoInteg": "Pending retest @1564 — mid-clip scrub (#679); do NOT merge until Carl says go",
+          "notes": "Pending retest @1564 tip b263b51b (feat ecc198e8 on feat/lt-show-anyway-scrub). Course-correct: scrub loupe to ~2s, tap face marker, Show anyway (whole-clip). #679 day-one mid-clip scrub installed. Install OK; unlock to launch. AA/Y/D13/R/T/U/O2 Pass retained. Do NOT merge integ.",
           "tests": [
             {
               "id": "Z1",
-              "status": "Fail",
+              "status": "Pending",
               "text": "Video loupe: tap face → “Who is this in the clip?” Show anyway / Blur again",
-              "notes": "Fail @1563 — first frame empty on purpose; person enters ~2s; poster markers cannot target them. Course-correct feat/lt-show-anyway-scrub: scrub to frame + tap face → whole-clip Show anyway. #679 day-one (was parked polish). Build still 1563 until new install. Do NOT merge integ."
+              "notes": "Pending retest @1564 tip b263b51b (feat ecc198e8). Scrub loupe to ~2s, tap face marker, Show anyway (whole-clip). Unblocks mid-clip case from Fail @1563. #679. Do NOT merge integ."
             },
             {
               "id": "Z2",
-              "status": "Blocked",
+              "status": "Pending",
               "text": "Develop-to-Photos respects editorial reveal; Stream still consent-hard",
-              "notes": "Blocked on Z1 Fail / course-correct feat/lt-show-anyway-scrub (#679 day-one). Do NOT merge integ."
+              "notes": "Pending retest with Z1 @1564 — verify Z1 first (scrub ~2s + Show anyway). Do NOT merge integ."
             }
           ],
           "onDeviceBuild": "Not merged",
-          "build": "1563"
+          "build": "1564"
         },
         {
           "label": "AA",
           "featureBranch": "feat/lt-roster-auto-rerender",
           "title": "LT roster auto pixel re-render (#668)",
           "intoInteg": "Pass @1562 — unmerged; do NOT merge until Carl says go",
-          "notes": "Pass retained @1563 — do not ask retest of leave/return quirk unless he complains. Z Fail course-correct feat/lt-show-anyway-scrub (#679 day-one). Build still 1563 until new install. Do NOT merge integ.",
+          "notes": "Pass retained @1564 — do not ask retest of leave/return quirk unless he complains. Z/AC Pending retest (mid-clip scrub). Do NOT merge integ. NOT Merged.",
           "tests": [
             {
               "id": "AA1",
               "status": "Pass",
               "text": "Change roster (enrol/remove) → LT stills/videos with stale stamp re-render",
-              "notes": "Pass retained @1563 — recognized video worked; remove self → obscured. Leave LT + return needed for re-render (Carl: fine, not a Fail). Do NOT ask retest of that quirk unless he complains later."
+              "notes": "Pass retained @1564 — do not ask retest of leave/return quirk unless he complains later."
             },
             {
               "id": "AA2",
               "status": "Pass",
               "text": "Attention badge / Develop gate still honest after re-render",
-              "notes": "Pass retained @1563 with AA1 — attention / Develop gate still honest after re-render. Do NOT ask retest of leave/return quirk unless he complains later."
+              "notes": "Pass retained @1564 with AA1 — do not ask retest of leave/return quirk unless he complains later."
             }
           ],
           "onDeviceBuild": "Not merged",
-          "build": "1563"
+          "build": "1564"
         },
         {
           "label": "AB",
@@ -1210,23 +1210,23 @@
           "featureBranch": "feat/lt-show-anyway-scrub",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress — #679 day-one mid-clip show-anyway; do NOT merge until Carl says go",
+          "intoInteg": "Pending retest @1564 — #679 mid-clip scrub installed; do NOT merge until Carl says go",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-show-anyway-scrub",
           "tests": [
             {
               "id": "AC1",
               "text": "",
               "status": "Pending",
-              "notes": "Day-one mid-clip show-anyway — scrub to frame where person appears (~2s) + tap face → whole-clip Show anyway. Unblocks Z. Build still 1563 until new install. Do NOT merge integ."
+              "notes": "Pending retest @1564 tip b263b51b (feat ecc198e8). Scrub loupe to frame where person appears (~2s) + tap face → whole-clip Show anyway. Unblocks Z. Install OK; unlock to launch. Do NOT merge integ."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "In progress day-one (#679): mid-clip show-anyway — scrub to frame + tap face → whole-clip Show anyway. Unblocks Z Fail (first frame empty on purpose; person enters ~2s; poster markers cannot target them). Elevated from parked polish. AA/Y/D13/R/T/U/O2 Pass retained. Build still 1563 until new install. Do NOT merge integ.",
+          "notes": "Installed @1564 tip b263b51b (feat ecc198e8). #679 mid-clip show-anyway scrub in progress/done — Pending retest: scrub loupe to ~2s, tap face marker, Show anyway (whole-clip). Unblocks Z. Install OK; unlock to launch. Do NOT merge integ.",
           "onDeviceBuild": "Not merged",
-          "build": "1563"
+          "build": "1564"
         }
       ]
     },
@@ -1245,7 +1245,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e96f66e5",
+      "tip": "245ff4af",
       "deviceBuild": null
     }
   ],
