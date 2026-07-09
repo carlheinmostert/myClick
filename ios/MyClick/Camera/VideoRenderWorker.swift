@@ -50,6 +50,8 @@ final class VideoRenderWorker: @unchecked Sendable {
         case writerFailed(String)
         case noFramesProduced
         case muxTimedOut(String)
+        /// A synchronous AVFoundation wait (track load / finishWriting / poster) exceeded its bound.
+        case stepTimedOut(String)
         /// Mid-clip governance defer (thermal / LPM / memory). Not a hard failure — the id is re-queued.
         case deferred(VideoRenderGovernance.BlockReason)
         var description: String {
@@ -59,10 +61,20 @@ final class VideoRenderWorker: @unchecked Sendable {
             case .writerFailed(let s): return "AVAssetWriter failed: \(s)"
             case .noFramesProduced:    return "the movie produced no frames"
             case .muxTimedOut(let s):  return "audio mux stalled: \(s)"
+            case .stepTimedOut(let s): return "render step timed out: \(s)"
             case .deferred(let r):     return "render deferred: \(r)"
             }
         }
     }
+
+    /// How often to re-`kick` while a D13 gate is blocking. Memory pressure can clear without a
+    /// NotificationCenter event (`os_proc_available_memory` recovers silently) — without this poll
+    /// a deferred roster re-render stays `.rendering` forever with only a log line.
+    static let deferResumePollInterval: TimeInterval = 2.0
+    /// Bound for track/duration/poster/finishWriting waits — never spin forever in `.rendering`.
+    static let avFoundationStepTimeout: TimeInterval = 60
+    /// Bound for audio mux export (composition path). Same as the prior hard-coded 120s.
+    static let muxExportTimeout: TimeInterval = 120
 
     private let store: EncryptedPocketStore
     private let engine: RecognitionEngine
@@ -92,6 +104,8 @@ final class VideoRenderWorker: @unchecked Sendable {
     private var recordingInProgress = false
     /// Retained so the sensor's NotificationCenter observers stay alive for the worker's lifetime.
     private var governanceChangeHookInstalled = false
+    /// Periodic re-kick while deferred — cancels when the queue drains or a render starts.
+    private var deferResumeTimer: DispatchSourceTimer?
 
     private static let log = Logger(subsystem: "camera.myclick", category: "video-render")
 
@@ -112,10 +126,12 @@ final class VideoRenderWorker: @unchecked Sendable {
     }
 
     /// Test-only: pin the governance snapshot so scheduling tests don't depend on the host device's thermal
-    /// / battery state. Pass `nil` to resume live sensing.
-    func setGovernanceOverride(_ snapshot: VideoRenderGovernance.Snapshot?) {
+    /// / battery state. Pass `nil` to resume live sensing. `kickImmediately: false` lets the defer-resume
+    /// poll prove it can unstick a gate that cleared without a NotificationCenter event.
+    func setGovernanceOverride(_ snapshot: VideoRenderGovernance.Snapshot?,
+                               kickImmediately: Bool = true) {
         lock.lock(); _governanceOverride = snapshot; lock.unlock()
-        kick()
+        if kickImmediately { kick() }
     }
 
     func setOnRendered(_ handler: @escaping @Sendable (Rendered) -> Void) {
@@ -194,21 +210,36 @@ final class VideoRenderWorker: @unchecked Sendable {
     }
 
     /// Single-flight pump with D13 governance. A blocked gate leaves the id at the front of the queue
-    /// and returns without starting work — fail loud via log, never a silent skip of obscuring.
+    /// and returns without starting work — fail loud via log + strip "Waiting…" copy, never a silent
+    /// skip of obscuring. A poll timer re-kicks when memory recovers without a notification.
     private func kick() {
         lock.lock()
-        guard !isRendering, !pending.isEmpty else { lock.unlock(); return }
+        guard !isRendering, !pending.isEmpty else {
+            if pending.isEmpty { cancelDeferResumeTimerLocked() }
+            lock.unlock()
+            return
+        }
         // Capture-live is also in the governance snapshot; keep the fast path for the recording flag.
-        if recordingInProgress { lock.unlock(); return }
+        if recordingInProgress {
+            let waitingIDs = pending
+            lock.unlock()
+            publishWaiting(waitingIDs, reason: .captureLive)
+            scheduleDeferResumePoll()
+            return
+        }
         lock.unlock()
 
         let snap = currentGovernanceSnapshot()
         if let reason = VideoRenderGovernance.blockReason(snap) {
             Self.log.info("video render deferred (\(reason.description, privacy: .public)); \(self.pendingCount, privacy: .public) clip(s) waiting")
+            lock.lock(); let waitingIDs = pending; lock.unlock()
+            publishWaiting(waitingIDs, reason: reason)
+            scheduleDeferResumePoll()
             return
         }
 
         lock.lock()
+        cancelDeferResumeTimerLocked()
         guard !isRendering, !recordingInProgress, !pending.isEmpty else { lock.unlock(); return }
         let next = pending.removeFirst()
         isRendering = true
@@ -238,6 +269,7 @@ final class VideoRenderWorker: @unchecked Sendable {
             } catch let VideoRenderError.deferred(reason) {
                 Self.log.info("video render mid-clip defer for \(next.uuidString, privacy: .public): \(reason.description, privacy: .public)")
                 self.requeueFront(next)
+                self.publishWaiting([next], reason: reason)
             } catch {
                 Self.log.error("video render failed for \(next.uuidString, privacy: .public): \(String(describing: error), privacy: .public)")
                 self.lock.lock(); let fail = self._onRenderFailed; self.lock.unlock()
@@ -246,6 +278,34 @@ final class VideoRenderWorker: @unchecked Sendable {
             self.lock.lock(); self.isRendering = false; self.lock.unlock()
             self.kick()
         }
+    }
+
+    /// Push honest "Waiting…" progress onto every deferred id so the strip never shows a silent spinner.
+    private func publishWaiting(_ ids: [UUID], reason: VideoRenderGovernance.BlockReason) {
+        guard !ids.isEmpty else { return }
+        lock.lock(); let onProgress = _onProgress; lock.unlock()
+        guard let onProgress else { return }
+        let progress = VideoRenderProgress.waiting(reason)
+        for id in ids { onProgress(id, progress) }
+    }
+
+    /// Re-kick on an interval while deferred. Memory headroom can recover without firing
+    /// `didReceiveMemoryWarning` clear — NotificationCenter alone is not enough.
+    private func scheduleDeferResumePoll() {
+        lock.lock()
+        if deferResumeTimer != nil { lock.unlock(); return }
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now() + Self.deferResumePollInterval,
+                       repeating: Self.deferResumePollInterval)
+        timer.setEventHandler { [weak self] in self?.kick() }
+        deferResumeTimer = timer
+        lock.unlock()
+        timer.resume()
+    }
+
+    private func cancelDeferResumeTimerLocked() {
+        deferResumeTimer?.cancel()
+        deferResumeTimer = nil
     }
 
     // MARK: - The render (exposed for the simulator test — synchronous, no scheduling)
@@ -512,7 +572,8 @@ final class VideoRenderWorker: @unchecked Sendable {
                 }
             } catch { /* leave 0 — progress shows without a denominator */ }
         }
-        sem.wait()
+        // Bound — never hang the worker if the async load stalls.
+        _ = sem.wait(timeout: .now() + avFoundationStepTimeout)
         return frames
     }
 
@@ -524,7 +585,9 @@ final class VideoRenderWorker: @unchecked Sendable {
             catch { outcome = .failure(error) }
             sem.signal()
         }
-        sem.wait()
+        if sem.wait(timeout: .now() + avFoundationStepTimeout) == .timedOut {
+            throw VideoRenderError.stepTimedOut("load video track exceeded \(Int(avFoundationStepTimeout))s")
+        }
         guard let track = try outcome.get() else { throw VideoRenderError.noVideoTrack }
         return track
     }
@@ -538,7 +601,9 @@ final class VideoRenderWorker: @unchecked Sendable {
             catch { outcome = .failure(error) }
             sem.signal()
         }
-        sem.wait()
+        if sem.wait(timeout: .now() + avFoundationStepTimeout) == .timedOut {
+            throw VideoRenderError.stepTimedOut("load audio track exceeded \(Int(avFoundationStepTimeout))s")
+        }
         return try outcome.get()
     }
 
@@ -603,10 +668,10 @@ final class VideoRenderWorker: @unchecked Sendable {
         let sem = DispatchSemaphore(value: 0)
         exporter.exportAsynchronously { sem.signal() }
         // Bound the wait — never leave the worker spinning in `.rendering` forever.
-        let waitResult = sem.wait(timeout: .now() + 120)
+        let waitResult = sem.wait(timeout: .now() + muxExportTimeout)
         if waitResult == .timedOut {
             exporter.cancelExport()
-            throw VideoRenderError.muxTimedOut("export exceeded 120s (preset \(preset))")
+            throw VideoRenderError.muxTimedOut("export exceeded \(Int(muxExportTimeout))s (preset \(preset))")
         }
         switch exporter.status {
         case .completed:
@@ -632,7 +697,9 @@ final class VideoRenderWorker: @unchecked Sendable {
             catch { outcome = .failure(error) }
             sem.signal()
         }
-        sem.wait()
+        if sem.wait(timeout: .now() + avFoundationStepTimeout) == .timedOut {
+            throw VideoRenderError.stepTimedOut("load duration exceeded \(Int(avFoundationStepTimeout))s")
+        }
         return try outcome.get()
     }
 
@@ -648,7 +715,9 @@ final class VideoRenderWorker: @unchecked Sendable {
             else { outcome = .failure(error ?? VideoRenderError.noFramesProduced) }
             sem.signal()
         }
-        sem.wait()
+        if sem.wait(timeout: .now() + avFoundationStepTimeout) == .timedOut {
+            throw VideoRenderError.stepTimedOut("poster generation exceeded \(Int(avFoundationStepTimeout))s")
+        }
         return try outcome.get()
     }
 
@@ -663,14 +732,19 @@ final class VideoRenderWorker: @unchecked Sendable {
             } catch { outcome = .failure(error) }
             sem.signal()
         }
-        sem.wait()
+        if sem.wait(timeout: .now() + avFoundationStepTimeout) == .timedOut {
+            throw VideoRenderError.stepTimedOut("load track geometry exceeded \(Int(avFoundationStepTimeout))s")
+        }
         return try outcome.get()
     }
 
     private static func finishWriting(_ writer: AVAssetWriter) throws {
         let sem = DispatchSemaphore(value: 0)
         writer.finishWriting { sem.signal() }
-        sem.wait()
+        if sem.wait(timeout: .now() + avFoundationStepTimeout) == .timedOut {
+            writer.cancelWriting()
+            throw VideoRenderError.stepTimedOut("finishWriting exceeded \(Int(avFoundationStepTimeout))s")
+        }
         if writer.status != .completed {
             throw VideoRenderError.writerFailed(writer.error.map { String(describing: $0) } ?? "writer did not complete")
         }

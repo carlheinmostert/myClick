@@ -172,8 +172,12 @@ final class VideoRenderWorkerTests: XCTestCase {
         let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 2),
                                              placeholderThumbnail: solid(16, 128))
         let done = DispatchSemaphore(value: 0)
+        let waiting = DispatchSemaphore(value: 0)
         let worker = VideoRenderWorker(store: store)
         worker.setOnRendered { rendered in if rendered.id == id { done.signal() } }
+        worker.setOnProgress { progressID, progress in
+            if progressID == id, progress.phase == .waiting { waiting.signal() }
+        }
 
         // Blocked: thermal .serious — must NOT start; item stays `.rendering`.
         worker.setGovernanceOverride(VideoRenderGovernance.Snapshot(
@@ -183,6 +187,8 @@ final class VideoRenderWorkerTests: XCTestCase {
             isLowPowerMode: false,
             memoryPressure: false))
         worker.enqueue(id)
+        XCTAssertEqual(waiting.wait(timeout: .now() + 2), .success,
+                       "deferred kick must publish Waiting… progress (never a silent spinner)")
         Thread.sleep(forTimeInterval: 0.4)
         XCTAssertEqual(try store.loadAll().first?.state, .rendering,
                        "a blocked gate must defer — never flip or invent a partial render")
@@ -193,6 +199,41 @@ final class VideoRenderWorkerTests: XCTestCase {
         worker.setGovernanceOverride(Self.clearGovernance)
         XCTAssertEqual(done.wait(timeout: .now() + 180), .success,
                        "clearing the gate must resume the deferred clip")
+        XCTAssertEqual(try store.loadAll().first?.state, .undecided)
+    }
+
+    /// Memory pressure can clear without a NotificationCenter event. The defer-resume poll must
+    /// re-kick so a roster re-render does not sit in `.rendering` forever.
+    func test_renderWorker_memoryDefer_resumesViaPollWithoutNotification() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 2),
+                                             placeholderThumbnail: solid(16, 128))
+        let done = DispatchSemaphore(value: 0)
+        let waiting = DispatchSemaphore(value: 0)
+        let worker = VideoRenderWorker(store: store)
+        worker.setOnRendered { rendered in if rendered.id == id { done.signal() } }
+        worker.setOnProgress { progressID, progress in
+            if progressID == id, progress.phase == .waiting { waiting.signal() }
+        }
+
+        worker.setGovernanceOverride(VideoRenderGovernance.Snapshot(
+            captureLive: false,
+            thermalState: .nominal,
+            batteryState: .charging,
+            isLowPowerMode: false,
+            memoryPressure: true))
+        worker.enqueue(id)
+        XCTAssertEqual(waiting.wait(timeout: .now() + 2), .success)
+        Thread.sleep(forTimeInterval: 0.2)
+        XCTAssertEqual(try store.loadAll().first?.state, .rendering)
+        XCTAssertEqual(done.wait(timeout: .now() + 0.1), .timedOut)
+
+        // Clear pressure WITHOUT kicking — only the 2s defer-resume poll may start work.
+        worker.setGovernanceOverride(Self.clearGovernance, kickImmediately: false)
+        XCTAssertEqual(done.wait(timeout: .now() + 0.5), .timedOut,
+                       "clearing without kick must not start instantly — poll owns resume")
+        XCTAssertEqual(done.wait(timeout: .now() + 180), .success,
+                       "defer-resume poll must unstick after memory pressure clears silently")
         XCTAssertEqual(try store.loadAll().first?.state, .undecided)
     }
 
