@@ -1192,14 +1192,14 @@
           "featureBranch": "feat/live-photo-output",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Pass @1545 — unmerged / awaiting next phase shutter parity then Carl merge go",
+          "intoInteg": "On device @1546 — Pending shutter parity retest (NOT Merged)",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-live-photo-layout",
           "tests": [
             {
               "id": "U",
               "text": "",
-              "status": "Pass",
-              "notes": "build 1545 @5091bbbe on CHM — Pass overall; items 5, 6, 7 Pass. Next: feat/lt-live-shutter-parity. Known gap parked: press-forward only (no pre-shutter buffer). NOT Merged."
+              "status": "Pending",
+              "notes": "build 1546 @ca839f31 on CHM — Pending retest shutter parity: Live one-tap = Photo haptic+flash; Video no flash/haptic; smoke Live ~1.5s no timer. NOT Merged."
             },
             {
               "id": "U5",
@@ -1224,9 +1224,9 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Pass @1545 overall on CHM @5091bbbe; items 5, 6, 7 Pass. Next phase started: Live shutter haptic + screen flash parity with Photo (feat/lt-live-shutter-parity in progress). Honest known gap remains: Live press-forward only (no pre-shutter buffer) — parked as follow-up, not Fail. Local ORTU stack only — do NOT merge integ. R/O remain Pass.",
+          "notes": "On local ORTU stack build 1546 @ ca839f31 (CHM). Cherry-picked feat/lt-live-shutter-parity @ bc8eaaec (Live one-tap = Photo press-instant haptic + screen flash; Video unchanged). Prior U Pass @1545 retained for timer/layout. Open retest only: (1) Live one-tap same haptic+flash as Photo (2) Video start/stop no Photo flash/haptic (3) smoke Live still auto-stops ~1.5s without timer. Do NOT mark Merged.",
           "onDeviceBuild": "Not merged",
-          "build": "1545"
+          "build": "1546"
         },
         {
           "label": "V",
@@ -1297,7 +1297,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e796f220",
+      "tip": "f6406ec7",
       "deviceBuild": null
     }
   ],
