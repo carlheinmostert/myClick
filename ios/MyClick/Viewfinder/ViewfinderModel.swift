@@ -912,6 +912,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// `CaptureModeRouting.livePhotoDuration`. A second press while recording stops early (escape hatch —
     /// chrome must not look like Video start/stop).
     ///
+    /// PRESS FEEDBACK PARITY WITH PHOTO: the same shutter blink + haptic (`fireImmediateShutterFeedback`)
+    /// fires at the press instant — Live should feel like Photo on shutter, not like Video start/stop.
+    /// Early-stop (second press) and Video mode deliberately do NOT fire that cue.
+    ///
     /// HONEST LIMIT: the paired movie starts at press and runs ~1.5 s forward. There is no pre-shutter
     /// rolling buffer yet (`CaptureModeRouting.livePhotoIncludesMomentBeforeShutter == false`), so the
     /// moment before the shutter is not in the clip. Key still = press-instant preview frame.
@@ -923,6 +927,10 @@ final class ViewfinderModel: NSObject, ObservableObject {
             stopVideoRecording()
             return
         }
+        // Same press-instant cue as Photo (`shutter()`): blink + haptic NOW, before the clip starts.
+        // Video start/stop never calls this — only Live's one-tap capture start.
+        ShutterEventLog.shared?.record(.shutterPressed)
+        fireImmediateShutterFeedback()
         // Key still = press-instant display frame (PROTOCOL §8.18 default). Optional — render falls back
         // to a movie frame when nil. Do NOT call `capturePhoto` while the AVAssetWriter recorder is live
         // (same sensor stream — contention / hitch).
