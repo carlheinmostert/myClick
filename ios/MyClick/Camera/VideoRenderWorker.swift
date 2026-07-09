@@ -15,7 +15,9 @@ import os
 ///    Writes only a compact `VideoTrackTimeline`. Analysis runs at a **downscaled** resolution via the live
 ///    recognition path (boxes scaled back to full-res) — fail-closed: detector failure still obscures.
 /// 2. **Pass 2 — render.** Re-stream frames at **full resolution**, blur every box the timeline says to obscure,
-///    write the obscured movie + upright poster, seal via `setVideoRender` (`.rendering → .undecided`).
+///    write the obscured movie + upright poster, seal via `setVideoRender` (`.rendering → .undecided`). If the
+///    sealed original carries an audio track, remux it into the obscured render **unchanged** (PROTOCOL §8.18 —
+///    faces obscured, audio not).
 ///
 /// Fail-closed: empty roster / never-resolved track / association ambiguity → obscure. A track is kept clear
 /// only when confidently recognised. Develop still only ever saves the RENDER movie — never the original.
@@ -225,12 +227,26 @@ final class VideoRenderWorker: @unchecked Sendable {
         let totalFrames = max(pass1Count, estimatedFrames)
         onProgress?(VideoRenderProgress(phase: .analysing, completedFrames: pass1Count, totalFrames: totalFrames))
 
-        // --- Pass 2: apply verdicts, write obscured movie at FULL resolution (+ audio passthrough) ---
+        // --- Pass 2: apply verdicts, write obscured VIDEO at FULL resolution (audio muxed afterwards when present) ---
         let width = max(2, Int(naturalSize.width.rounded()) & ~1)
         let height = max(2, Int(naturalSize.height.rounded()) & ~1)
+        let hasAudio = try loadFirstAudioTrack(asset) != nil
 
-        if FileManager.default.fileExists(atPath: outURL.path) { try FileManager.default.removeItem(at: outURL) }
-        let writer = try AVAssetWriter(outputURL: outURL, fileType: .mov)
+        // Write video-only first. When the sealed original carries audio, mux it on in a second
+        // composition step (PROTOCOL §8.18) — safer than interleaving into the same AVAssetWriter
+        // after a full video pass (that path crashed the sim host under XCTest).
+        let videoOnlyURL: URL = hasAudio
+            ? outURL.deletingLastPathComponent()
+                .appendingPathComponent(outURL.deletingPathExtension().lastPathComponent + "-video.mov")
+            : outURL
+        if FileManager.default.fileExists(atPath: videoOnlyURL.path) {
+            try FileManager.default.removeItem(at: videoOnlyURL)
+        }
+        if hasAudio, FileManager.default.fileExists(atPath: outURL.path) {
+            try FileManager.default.removeItem(at: outURL)
+        }
+
+        let writer = try AVAssetWriter(outputURL: videoOnlyURL, fileType: .mov)
         let writerInput = AVAssetWriterInput(
             mediaType: .video,
             outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264,
@@ -245,17 +261,6 @@ final class VideoRenderWorker: @unchecked Sendable {
         guard writer.canAdd(writerInput) else { throw VideoRenderError.writerFailed("cannot add video input") }
         writer.add(writerInput)
 
-        // Audio pass-through (PROTOCOL §8.18): copy the source audio track unchanged when present.
-        let audioTrack = try? loadFirstAudioTrack(asset)
-        var audioWriterIn: AVAssetWriterInput?
-        if let audioTrack {
-            let inp = AVAssetWriterInput(mediaType: .audio, outputSettings: nil)
-            inp.expectsMediaDataInRealTime = false
-            if writer.canAdd(inp) {
-                writer.add(inp)
-                audioWriterIn = inp
-            }
-        }
 
         guard writer.startWriting() else {
             throw VideoRenderError.writerFailed(writer.error.map { String(describing: $0) } ?? "startWriting returned false")
@@ -291,25 +296,14 @@ final class VideoRenderWorker: @unchecked Sendable {
 
         writerInput.markAsFinished()
 
-        // Copy audio samples after video (separate reader — Pass 2 video already consumed its reader).
-        if let audioTrack, let audioWriterIn {
-            let audioReader = try AVAssetReader(asset: asset)
-            let out = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
-            out.alwaysCopiesSampleData = false
-            guard audioReader.canAdd(out) else { throw VideoRenderError.readerFailed("cannot add audio output") }
-            audioReader.add(out)
-            guard audioReader.startReading() else {
-                throw VideoRenderError.readerFailed(audioReader.error.map { String(describing: $0) } ?? "audio startReading failed")
-            }
-            while let sample = out.copyNextSampleBuffer() {
-                while !audioWriterIn.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
-                _ = audioWriterIn.append(sample)
-            }
-            audioWriterIn.markAsFinished()
-        }
 
         try finishWriting(writer)
         guard wroteAny else { throw VideoRenderError.noFramesProduced }
+
+        if hasAudio {
+            defer { try? FileManager.default.removeItem(at: videoOnlyURL) }
+            try muxAudio(from: asset, ontoVideoAt: videoOnlyURL, outputURL: outURL)
+        }
 
         onProgress?(VideoRenderProgress(phase: .rendering, completedFrames: pass2Count, totalFrames: totalFrames))
 
@@ -325,6 +319,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         } else {
             poster = try uprightPoster(fromRenderMovieAt: outURL)
         }
+
         let faces = timeline.posterFaces(nativeSize: naturalSize, transform: transform)
         return (poster, faces, timeline)
     }
@@ -412,7 +407,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         return track
     }
 
-    /// Optional audio track for pass-through (PROTOCOL §8.18). Nil when the source has no audio.
+    /// Optional audio track for passthrough remux. Nil when the sealed original was recorded muted.
     private static func loadFirstAudioTrack(_ asset: AVURLAsset) throws -> AVAssetTrack? {
         let sem = DispatchSemaphore(value: 0)
         var outcome: Result<AVAssetTrack?, Error>!
@@ -423,6 +418,96 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
         sem.wait()
         return try outcome.get()
+    }
+
+    /// Mux the obscured video-only movie with the sealed original's audio track (PROTOCOL §8.18).
+    /// Dual-reader / single-writer passthrough: compressed samples are copied as-is (nil outputSettings)
+    /// and never analysed or rewritten. Fail-loud — a mic-on original must not silently lose its sound.
+    private static func muxAudio(from original: AVURLAsset, ontoVideoAt videoURL: URL,
+                                 outputURL: URL) throws {
+        let videoAsset = AVURLAsset(url: videoURL)
+        let videoTrack = try loadFirstVideoTrack(videoAsset)
+        guard let audioTrack = try loadFirstAudioTrack(original) else {
+            throw VideoRenderError.writerFailed("original lost its audio track before mux")
+        }
+        let transform = try loadTrackGeometry(videoTrack).1
+
+        if FileManager.default.fileExists(atPath: outputURL.path) {
+            try FileManager.default.removeItem(at: outputURL)
+        }
+        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
+        // nil settings = compressed passthrough for both tracks.
+        let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: nil)
+        videoIn.expectsMediaDataInRealTime = false
+        videoIn.transform = transform
+        let audioIn = AVAssetWriterInput(mediaType: .audio, outputSettings: nil)
+        audioIn.expectsMediaDataInRealTime = false
+        guard writer.canAdd(videoIn), writer.canAdd(audioIn) else {
+            throw VideoRenderError.writerFailed("cannot add passthrough inputs for audio mux")
+        }
+        writer.add(videoIn)
+        writer.add(audioIn)
+
+        let videoReader = try AVAssetReader(asset: videoAsset)
+        let videoOut = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: nil)
+        videoOut.alwaysCopiesSampleData = false
+        guard videoReader.canAdd(videoOut) else {
+            throw VideoRenderError.readerFailed("cannot add video track output for mux")
+        }
+        videoReader.add(videoOut)
+
+        let audioReader = try AVAssetReader(asset: original)
+        let audioOut = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
+        audioOut.alwaysCopiesSampleData = false
+        guard audioReader.canAdd(audioOut) else {
+            throw VideoRenderError.readerFailed("cannot add audio track output for mux")
+        }
+        audioReader.add(audioOut)
+
+        guard writer.startWriting() else {
+            throw VideoRenderError.writerFailed(
+                writer.error.map { String(describing: $0) } ?? "mux startWriting returned false")
+        }
+        guard videoReader.startReading() else {
+            throw VideoRenderError.readerFailed(
+                videoReader.error.map { String(describing: $0) } ?? "mux video startReading failed")
+        }
+        guard audioReader.startReading() else {
+            throw VideoRenderError.readerFailed(
+                audioReader.error.map { String(describing: $0) } ?? "mux audio startReading failed")
+        }
+        writer.startSession(atSourceTime: .zero)
+
+        // Interleave by presentation time so the writer never starves one input.
+        var nextVideo = videoOut.copyNextSampleBuffer()
+        var nextAudio = audioOut.copyNextSampleBuffer()
+        while nextVideo != nil || nextAudio != nil {
+            let preferVideo: Bool = {
+                guard let v = nextVideo, let a = nextAudio else { return nextVideo != nil }
+                return CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(v),
+                                     CMSampleBufferGetPresentationTimeStamp(a)) <= 0
+            }()
+            if preferVideo, let sample = nextVideo {
+                while !videoIn.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
+                videoIn.append(sample)
+                nextVideo = videoOut.copyNextSampleBuffer()
+            } else if let sample = nextAudio {
+                while !audioIn.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
+                audioIn.append(sample)
+                nextAudio = audioOut.copyNextSampleBuffer()
+            }
+        }
+        if videoReader.status == .failed {
+            throw VideoRenderError.readerFailed(
+                videoReader.error.map { String(describing: $0) } ?? "mux video reader failed")
+        }
+        if audioReader.status == .failed {
+            throw VideoRenderError.readerFailed(
+                audioReader.error.map { String(describing: $0) } ?? "mux audio reader failed")
+        }
+        videoIn.markAsFinished()
+        audioIn.markAsFinished()
+        try finishWriting(writer)
     }
 
     private static func uprightPoster(fromRenderMovieAt url: URL) throws -> CGImage {

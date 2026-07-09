@@ -1110,10 +1110,37 @@ final class ViewfinderModel: NSObject, ObservableObject {
     }
 
     /// Apply the desired microphone state to the camera. MUTED (the default) keeps a polite mixing
-    /// audio session so other audio keeps playing; ON claims a record-capable session. Surfaces a
-    /// failure with no silent fallback (the toggle stays where the user left it; the alert explains).
-    /// Call on the main thread (ViewfinderView drives it from onAppear / the toggle).
+    /// audio session so other audio keeps playing; ON claims a record-capable session and attaches
+    /// the mic so video recordings include sound (O2). Surfaces a failure with no silent fallback
+    /// (the toggle stays where the user left it; the alert explains). Call on the main thread
+    /// (ViewfinderView drives it from onAppear / the toggle).
+    ///
+    /// When mic permission is still `.notDetermined`, prompts once and re-applies on grant; on
+    /// denial, fails loud so the user is not left thinking the mic is on while recordings stay silent.
     func applyMicrophone(enabled: Bool) {
+        if enabled {
+            switch AVCaptureDevice.authorizationStatus(for: .audio) {
+            case .authorized:
+                break
+            case .notDetermined:
+                AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                    DispatchQueue.main.async {
+                        guard let self else { return }
+                        if granted {
+                            self.applyMicrophone(enabled: true)
+                        } else {
+                            self.lastError = "Couldn't switch the microphone on."
+                            _ = self.camera.setMicrophoneEnabled(false)
+                        }
+                    }
+                }
+                return
+            default:
+                lastError = "Couldn't switch the microphone on."
+                _ = camera.setMicrophoneEnabled(false)
+                return
+            }
+        }
         if !camera.setMicrophoneEnabled(enabled) {
             lastError = enabled
                 ? "Couldn't switch the microphone on."
