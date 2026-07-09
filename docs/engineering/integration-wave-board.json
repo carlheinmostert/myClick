@@ -1233,14 +1233,14 @@
           "featureBranch": "feat/lt-embedded-video-loupe",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Fail @1566 — duration/seek broken; Film Strip still not embedded. Do NOT merge integ.",
+          "intoInteg": "Pending @1567 — retest loupe scrub + strip embed. Tip 102350fa. Do NOT merge integ.",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-embedded-video-loupe",
           "tests": [
             {
               "id": "AD2",
               "text": "",
-              "status": "Fail",
-              "notes": "Fail @1566 — Film Strip still not embedded player; requirement is loupe AND strip both show obscured render movie in-place."
+              "status": "Pending",
+              "notes": "Retest @1567 — Film Strip play/pause in-place on centred plate (embedded player, no sheet)."
             },
             {
               "id": "AD1",
@@ -1253,9 +1253,9 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Fail @1566 (CHM): loupe embedded player partially works (play) but scrub max stuck at 1.0s and scrub does not seek; Film Strip still lacks in-strip AVPlayerLayer (play only opens loupe). Fix on feat/lt-embedded-video-loupe then restack. Do NOT merge integ.",
+          "notes": "Installed @1567 on CHM from stack/ortu-device-test tip 102350fa (feat/lt-embedded-video-loupe 2814af40). Fixes: async AVAsset duration, seek from live slider value, Film Strip in-place AVPlayerLayer. Do NOT merge integ.",
           "onDeviceBuild": "Not merged",
-          "build": "1566"
+          "build": "1567"
         }
       ]
     },
@@ -1274,7 +1274,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f82f3b94",
+      "tip": "40705325",
       "deviceBuild": null
     }
   ],
