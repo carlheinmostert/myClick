@@ -1170,9 +1170,9 @@
           "tests": [
             {
               "id": "AA1",
-              "status": "Fail",
+              "status": "Pending",
               "text": "Change roster (enrol/remove) → LT stills/videos with stale stamp re-render",
-              "notes": "Build 1558 — removed self from roster; LT videos started re-rendering then alert \"Capture failed … MyClick.StoreError error 1\". Course-correct: feat/lt-roster-rerender-store-fix."
+              "notes": "Build 1559 — retest roster shrink → multi-video re-render completes (or recoverable restore, no shred / no Capture failed)"
             },
             {
               "id": "AA2",
@@ -1201,7 +1201,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5472eb3f",
+      "tip": "636146bc",
       "deviceBuild": null
     }
   ],
