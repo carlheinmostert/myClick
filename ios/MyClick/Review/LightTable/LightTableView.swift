@@ -2082,7 +2082,17 @@ struct LightTableView: View {
     private func handleStripBrushStroke(_ brush: PersonBrushMask, on frame: LightTableFrame) {
         BrushGestureDiag.log("strip-drag.brush claimed=true")
         if session.dofBrushMode, session.isDepthOfField(frame.id) {
-            _ = session.applyDoFBrush(brush, for: frame.id)
+            // Build 1572 D2: apply, then CLEAR overlay strokes on success (photo change is the feedback);
+            // on failure re-seed auto-kept dabs so a dead stroke doesn't sit forever.
+            session.lastError = nil
+            let img = frame.render ?? frame.displayRender
+            let size = CGSize(width: img.width, height: img.height)
+            if session.applyDoFBrush(brush, for: frame.id) {
+                stripBrush = PersonBrushMask()
+                Haptics.tap()
+            } else {
+                stripBrush = session.seedDoFBrush(for: frame.id, imageSize: size)
+            }
             return
         }
         guard session.removeMode, session.removeBrushMode else { return }

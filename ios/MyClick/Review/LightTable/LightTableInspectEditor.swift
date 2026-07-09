@@ -539,7 +539,11 @@ struct LightTableInspectEditor: View {
                 // to brush one person. Seeded with the auto-kept set so the user corrects auto; a stroke marks
                 // people keep-sharp, unbrushed melt, a stranger stroke is refused.
                 if session.dofBrushMode, session.isDepthOfField(frame.id), let original {
-                    dofBrushOverlay(region: region, imageSize: CGSize(width: original.width, height: original.height))
+                    // Full-screen frame matches removalOverlay so the brush sibling owns hit-testing over
+                    // trueGlass (build 1572 D4z — without it, zoomed pan stole the drag).
+                    dofBrushOverlay(screen: screen, region: region,
+                                    imageSize: CGSize(width: original.width, height: original.height))
+                        .frame(width: screen.width, height: screen.height)
                 }
             }
         }
@@ -1068,7 +1072,7 @@ struct LightTableInspectEditor: View {
     /// correction via `session.applyDoFBrush` (which re-renders keeping only the brushed recognised people,
     /// melts the rest, and refuses a stranger stroke with a gentle notice) and rebuilds the loupe render.
     /// DEVICE-TRUTH: the on-photo feel + positive segmentation are judged on the iPhone.
-    private func dofBrushOverlay(region: CGRect, imageSize: CGSize) -> some View {
+    private func dofBrushOverlay(screen: CGSize, region: CGRect, imageSize: CGSize) -> some View {
         // The overlay covers the whole APERTURE (region — rebate/gutter are 0 in the loupe) so a touch lands
         // anywhere the zoomed photo can reach; the coordinate map folds in the live zoom/pan/anchor so the
         // stroke maps to the right pixels (item 1). At fit these all reduce to the plain aspect-fit projection.
@@ -1076,15 +1080,16 @@ struct LightTableInspectEditor: View {
             PersonBrushOverlay(imageSize: imageSize, radiusFraction: session.brushRadiusFraction,
                                zoom: zoom, pan: pan,
                                anchor: CGPoint(x: pinchAnchor.x, y: pinchAnchor.y), mask: $dofBrush) { mask in
-                _ = session.applyDoFBrush(mask, for: frame.id)
-                refreshDisplay()
+                applyDoFBrushStroke(mask, imageSize: imageSize)
             }
             .frame(width: region.width, height: region.height)
             .position(x: region.midX, y: region.midY)
 
-            // A gentle, non-alarming hint at the top; and the stranger-refusal notice when one fires.
+            // Hint / stranger-refusal / keeps-nobody notice (build 1572 D2 — fail-closed must not look silent).
             VStack {
-                Text(session.dofBrushRejectionNotice ?? "Brush the people to keep sharp")
+                Text(session.dofBrushRejectionNotice
+                     ?? session.lastError
+                     ?? "Brush the people to keep sharp")
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.white)
                     .multilineTextAlignment(.center)
@@ -1099,7 +1104,24 @@ struct LightTableInspectEditor: View {
             }
             .padding(.top, region.minY + 46)
         }
+        .frame(width: screen.width, height: screen.height)
         .animation(.easeOut(duration: 0.2), value: session.dofBrushRejectionNotice)
+        .animation(.easeOut(duration: 0.2), value: session.lastError)
+    }
+
+    /// Stroke-end for the loupe DoF brush (build 1572 D2). Applies + refreshes the photo. On success the
+    /// overlay strokes CLEAR (the photo change is the feedback — leaving the blue path looked like a no-op).
+    /// On failure, restore the auto-kept seed dabs and surface the reason in the hint.
+    private func applyDoFBrushStroke(_ mask: PersonBrushMask, imageSize: CGSize) {
+        session.lastError = nil
+        let ok = session.applyDoFBrush(mask, for: frame.id)
+        if ok {
+            refreshDisplay()
+            Haptics.tap()
+            dofBrush = PersonBrushMask()
+        } else {
+            dofBrush = session.seedDoFBrush(for: frame.id, imageSize: imageSize)
+        }
     }
 
     /// THE BRUSH-SIZE CONTROL (item 4) — a compact slider that sets the shared `session.brushRadiusFraction`
@@ -1476,6 +1498,13 @@ struct LightTableInspectEditor: View {
                     // `editFaces[i].rect`, so they track the finger with zero full-res image work. The expensive
                     // re-obscure is DEFERRED to `.end` (see `applyHandleDrag` / `MarkerDrag.shouldReObscure`).
                     applyHandleDrag(handle, translation: value.translation, fit: fit, phase: .changed)
+                    return
+                }
+                // Build 1572 D4z: while a brush is armed, do NOT pan/page — F6's `.subviews` mask still lets
+                // touches on the photo (a subview of trueGlass) claim this high-priority drag. The brush
+                // overlay owns one-finger drags; pinch stays on the separate magnify gesture.
+                if brushArmed {
+                    BrushGestureDiag.log("zoom-drag.pan suppressed brushArmed=true zoom=\(String(format: "%.2f", zoom))")
                     return
                 }
                 if zoom > fitZoom + 0.001 {
@@ -2601,11 +2630,21 @@ struct LightTableInspectEditor: View {
         removalBrush = PersonBrushMask()
         pendingRemoval = nil
         do {
-            original = try session.original(of: frame.id)
+            let decrypted = try session.original(of: frame.id)
+            original = decrypted
             refreshDisplay()
+            // Build 1572 D2: if DoF refine is already armed (opened from strip, or paged while armed),
+            // seed the auto-kept dabs — `.onChange(dofBrushMode)` alone misses this path.
+            if session.dofBrushMode, session.isDepthOfField(frame.id) {
+                let size = CGSize(width: decrypted.width, height: decrypted.height)
+                dofBrush = session.dofBrush[frame.id] ?? session.seedDoFBrush(for: frame.id, imageSize: size)
+            } else {
+                dofBrush = PersonBrushMask()
+            }
         } catch {
             original = nil
             decryptFailed = true   // AH25 — the genuine view-only path: hide the (non-functional) action buttons
+            dofBrush = PersonBrushMask()
             print("[LightTable] inspect: could not decrypt original for \(frame.id): \(error). Inspect is view-only.")
         }
     }

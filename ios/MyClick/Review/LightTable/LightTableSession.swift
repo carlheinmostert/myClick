@@ -847,6 +847,7 @@ final class LightTableSession: ObservableObject {
         }
         guard !resolution.keepsNobody else {
             lastError = "Brush over the people you want to keep sharp."
+            dofBrushRejectionNotice = "Brush over the people you want to keep sharp."
             print("[LightTable] dof-brush: brush kept nobody for \(id). No change (fail-closed).")
             return false
         }
