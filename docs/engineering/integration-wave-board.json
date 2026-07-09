@@ -1001,9 +1001,9 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Pass retained on ORTU stack build 1558 @ 2bed3a2b (CHM). Do NOT retest T. Do NOT mark Merged.",
+          "notes": "Pass retained on ORTU stack build 1558 @ 2bed3a2b (CHM, install OK). Do NOT retest T. Do NOT mark Merged.",
           "onDeviceBuild": "Not merged",
-          "build": "1551"
+          "build": "1558"
         },
         {
           "label": "U",
@@ -1193,7 +1193,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "1d4a6639",
+      "tip": "7576ea93",
       "deviceBuild": null
     }
   ],
