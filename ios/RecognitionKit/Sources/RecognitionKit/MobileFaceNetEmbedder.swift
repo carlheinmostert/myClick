@@ -60,6 +60,14 @@ public final class MobileFaceNetEmbedder {
 
     private init() {}
 
+    /// Load and compile the CoreML model onto the Neural Engine / GPU without running inference.
+    /// Mode B import calls this during its pre-batch warm-up so the first photo does not pay the
+    /// multi-second cold `MLModel(contentsOf:)` cost. Idempotent: a second call is a no-op once loaded.
+    /// Failures throw the same errors as `embed` so the caller can fail closed or retry.
+    public func prepare() throws {
+        try loadIfNeeded()
+    }
+
     /// Generate the 2048-byte (512 FP32) embedding for a face CGImage.
     /// Caller passes a roughly-tight face crop; we resize to 112x112 here.
     public func embed(face: CGImage) throws -> Data {

@@ -151,7 +151,8 @@ struct LightTableView: View {
     ///
     /// `onProgress(done, total)` fires on the main actor after each image is processed (`done` counts 1...N over
     /// `total`). The attended UI does not show that as a global header; `onTick(ProgressTick)` drives the
-    /// filling-grid cell states and cumulative FAILED count while photos trickle in one-by-one.
+    /// pre-import warm-up panel first, then the filling-grid cell states and cumulative FAILED count while
+    /// photos trickle in one-by-one.
     var onImport: (_ batch: ModeBImportBatch,
                    _ onProgress: @escaping @MainActor (_ done: Int, _ total: Int) -> Void,
                    _ onTick: @escaping @MainActor (_ tick: ModeBImporter.ProgressTick) -> Void) async -> ModeBImporter.Result = { _, _, _ in .blocked(reason: "Import isn't available here.") }
@@ -285,9 +286,9 @@ struct LightTableView: View {
     /// A blocking reason from the gate (off-premises / no capture Click / signed out / table not ready), shown in
     /// an alert. nil at rest.
     @State private var importBlockedReason: String?
-    /// Live import progress while a batch is being recognised + obscured off the main thread, or nil at rest.
-    /// Drives ADR-0026's attended filling grid: the grid is the progress surface, while chrome is limited to
-    /// cancel + failures. No global top count/progress bar is shown.
+    /// Live import progress while a batch is warming up or being recognised + obscured, or nil at rest.
+    /// During `.warmingUp` the Light Table shows a traditional pre-progress panel (stage text + bar). Once
+    /// `.importing`, ADR-0026's attended filling grid takes over — no global top count/progress bar.
     @State private var importProgress: ModeBImporter.ProgressTick?
     /// The number of on-table frames already present before the current import started. During attended import the
     /// filling grid shows only the batch being imported, while the normal Light Table review state returns after it.
@@ -991,8 +992,14 @@ struct LightTableView: View {
                     .brightness(roomLit ? 0 : 0.12)
 
                 if let progress = importProgress {
-                    attendedImportSurface(progress, size: geo.size)
-                        .opacity(roomLit ? 1 : 0)
+                    switch progress.phase {
+                    case .warmingUp:
+                        importWarmUpSurface(progress, size: geo.size)
+                            .opacity(roomLit ? 1 : 0)
+                    case .importing:
+                        attendedImportSurface(progress, size: geo.size)
+                            .opacity(roomLit ? 1 : 0)
+                    }
                 } else if current != nil {
                     // The filmstrip spills past both edges on purpose. Host it inside a `Color.clear` so the
                     // spill is VISUAL ONLY and does not expand the pinned surface.
@@ -1786,6 +1793,76 @@ struct LightTableView: View {
             Spacer()
         }
         .transition(.move(edge: .top).combined(with: .opacity))
+    }
+
+    /// MODE B — pre-import warm-up panel. Shown AFTER the picker returns and BEFORE the attended filling
+    /// grid. Surfaces the cold-start work (roster, face model, Vision/obscure compile) that used to hide
+    /// inside a silent stall on photo 1. Traditional determinate bar + stage text; Cancel stops with nothing
+    /// sealed. Once warm-up finishes, `phase` flips to `.importing` and `attendedImportSurface` takes over
+    /// (ADR-0026: the grid remains the per-photo progress surface).
+    @ViewBuilder
+    private func importWarmUpSurface(_ progress: ModeBImporter.ProgressTick, size: CGSize) -> some View {
+        let stage: ModeBImporter.WarmUpStage = {
+            if case .warmingUp(let s) = progress.phase { return s }
+            return .roster
+        }()
+        VStack(spacing: 22) {
+            Spacer(minLength: 0)
+            VStack(spacing: 10) {
+                Text("Getting ready to import")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                Text(stage.title)
+                    .font(.headline.weight(.medium))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("lighttable.import.warmup.stage")
+                Text(stage.detail)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                if progress.total > 0 {
+                    Text("\(progress.total) photo\(progress.total == 1 ? "" : "s") selected")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 2)
+                }
+            }
+            .padding(.horizontal, 28)
+
+            ProgressView(value: progress.warmUpFraction, total: 1.0)
+                .progressViewStyle(.linear)
+                .tint(.primary)
+                .frame(maxWidth: 280)
+                .accessibilityIdentifier("lighttable.import.warmup.bar")
+                .accessibilityValue(Text("\(Int((progress.warmUpFraction * 100).rounded())) percent"))
+
+            HStack {
+                Spacer(minLength: 0)
+                Button {
+                    Haptics.tap()
+                    importCancelling = true
+                    onCancelImport()
+                } label: {
+                    Text(importCancelling ? "Stopping..." : "Cancel")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 18).padding(.vertical, 9)
+                        .overlay(Capsule().stroke(.secondary.opacity(0.9), lineWidth: 1.5))
+                }
+                .buttonStyle(.plain)
+                .disabled(importCancelling)
+                .opacity(importCancelling ? 0.5 : 1)
+                .accessibilityIdentifier("lighttable.import.cancel")
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 8)
+            Spacer(minLength: 0)
+        }
+        .frame(width: size.width, height: size.height, alignment: .center)
+        .accessibilityIdentifier("lighttable.import.warmup")
     }
 
     /// MODE B — ADR-0026's attended filling grid. During import the normal strip + streams are replaced by this
@@ -3322,16 +3399,18 @@ struct LightTableView: View {
     private func runImport(_ batch: ModeBImportBatch) {
         importSource = nil
         guard !batch.isEmpty else { return }
-        // Seed the attended grid immediately so the first active cell is visible while the gate / first lazy
-        // decode runs. `batch.count` is known up front (the picked-item count) — only the DECODE is deferred.
+        // Seed the pre-progress warm-up immediately so the user sees stage text while roster / model /
+        // pipeline compile run — before the attended grid appears. `batch.count` is known up front.
         importBaseFrameCount = session.onTableFrames.count
-        importProgress = ModeBImporter.ProgressTick(done: 0, total: batch.count, failed: 0, etaSeconds: nil)
+        importProgress = ModeBImporter.ProgressTick(
+            done: 0, total: batch.count, failed: 0, etaSeconds: nil,
+            activeFraction: 0, phase: .warmingUp(.roster), warmUpFraction: 0)
         importCancelling = false
         Task {
             let result = await onImport(batch, { _, _ in
                 // The legacy count callback is unused here — the richer `onTick` below drives the surface.
             }, { tick in
-                // Fired on the main actor by the importer after each image; drive the count, ETA, and error tally.
+                // Fired on the main actor by the importer after each warm-up stage and each image.
                 importProgress = tick
             })
             // The batch is done — drop the spinner, then surface the honest result (no silent failure).
@@ -3343,11 +3422,15 @@ struct LightTableView: View {
             case .imported(let count, let banner):
                 importBanner = banner ?? "Imported \(count) photo\(count == 1 ? "" : "s")."
             case .cancelled(let count, let failed):
-                // A cancel is not an error — say plainly what was kept (everything sealed stays). Mention the
-                // error cells if any, so a partial batch reads honestly.
-                var note = "Stopped — kept \(count) photo\(count == 1 ? "" : "s")."
-                if failed > 0 { note += " \(failed) couldn't be processed." }
-                importBanner = note
+                // A cancel is not an error — say plainly what was kept (everything sealed stays). Warm-up
+                // cancel seals nothing; mid-batch cancel keeps what finished. Mention error cells if any.
+                if count == 0 && failed == 0 {
+                    importBanner = "Stopped before import started."
+                } else {
+                    var note = "Stopped — kept \(count) photo\(count == 1 ? "" : "s")."
+                    if failed > 0 { note += " \(failed) couldn't be processed." }
+                    importBanner = note
+                }
             }
         }
     }
