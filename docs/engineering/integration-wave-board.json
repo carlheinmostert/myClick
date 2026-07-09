@@ -1172,7 +1172,7 @@
           "featureBranch": "feat/lt-roster-auto-rerender",
           "title": "LT roster auto pixel re-render (#668)",
           "intoInteg": "Pass @1562 — unmerged; do NOT merge until Carl says go",
-          "notes": "Pass retained @1563 — do not ask retest of leave/return quirk unless he complains. Do NOT merge integ.",
+          "notes": "Pass retained @1563 — do not ask retest of leave/return quirk unless he complains. Z Fail course-correct feat/lt-show-anyway-scrub (#679 day-one). Build still 1563 until new install. Do NOT merge integ.",
           "tests": [
             {
               "id": "AA1",
@@ -1188,7 +1188,7 @@
             }
           ],
           "onDeviceBuild": "Not merged",
-          "build": "1562"
+          "build": "1563"
         },
         {
           "label": "AB",
@@ -1245,7 +1245,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "12beac81",
+      "tip": "3248d4ff",
       "deviceBuild": null
     }
   ],
