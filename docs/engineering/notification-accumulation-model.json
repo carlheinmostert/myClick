@@ -1,0 +1,1000 @@
+{
+  "version": 5,
+  "title": "myClick notification accumulation model",
+  "updated": "2026-07-09",
+  "purpose": "Stable hierarchical map of every logical UI target where notifications can accumulate. Used as the specification for drill-down paths — not a pixel inventory of every control.",
+  "conventions": {
+    "id": "Dot-path stable IDs (e.g. camera.myClicks.click.members). Cite these when specifying where a notification kind should land or roll up.",
+    "nodeRoles": {
+      "root": "App-level sink (icon badge, OS push routing).",
+      "surface": "One of the three ring surfaces (Stream, Camera, Light Table).",
+      "overlay": "Sheet / hub presented over a surface (My Clicks, Settings).",
+      "handle": "Cross-surface peanut edge control that carries a destination count.",
+      "card": "Primary logical container / panel that can wear a badge or attention mark.",
+      "row": "List row that is itself a drill-down target (Click row, collection row).",
+      "band": "Light Table vertical band or Stream chrome region.",
+      "leaf": "Terminal destination where a specific notification resolves (no further rollup)."
+    },
+    "rollup": {
+      "sum": "Child counts add into this node's badge.",
+      "any": "Presence of any child attention marks this node (dot / badge without summing).",
+      "passthrough": "Shows a destination count owned elsewhere (peanut handles).",
+      "none": "Does not accumulate; informational only."
+    },
+    "accepts": "Each entry is {kind, visual}. kind = notification family; visual = how it is drawn at THIS node (same kind can be a white dot on a photo and a count circle on a peanut).",
+    "layers": {
+      "accumulation": "In-app attention that can sit on a node as a badge/dot/count (action, stale, review, unseen, fail). These roll up the tree.",
+      "channel": "How the user is interrupted outside the tree chrome (OS push, in-app toast). Channels route INTO a node; they are not a badge kind on that node."
+    }
+  },
+  "kinds": [
+    {
+      "id": "action",
+      "label": "Action",
+      "short": "action",
+      "color": "#FF3B30",
+      "swatchStyle": "filled",
+      "visual": "White digits on filled red capsule (CountBadge)",
+      "semantics": "An action the user still owes (pending admits + pending approvals). Decrements only on resolution — never on glance. Server-blind numbers only.",
+      "source": "ActionableCountsModel / my_actionable_counts()",
+      "status": "implemented",
+      "layer": "accumulation"
+    },
+    {
+      "id": "action.stale",
+      "label": "Action (stale)",
+      "short": "stale",
+      "color": "#FF3B30",
+      "swatchStyle": "hollow",
+      "visual": "Hollow red outline, dim red digits",
+      "semantics": "Last-known action count after a failed fetch. Never collapse to a confident zero offline.",
+      "source": "ActionableCountsModel.isStale",
+      "status": "implemented",
+      "layer": "accumulation"
+    },
+    {
+      "id": "review",
+      "label": "Awaiting review",
+      "short": "review",
+      "color": "#FF6B6B",
+      "swatchStyle": "numeral",
+      "visual": "Count circle with number on Light Table peanuts and rollup sites.",
+      "semantics": "Undecided captures on the Light Table (pocket + in-flight).",
+      "source": "ViewfinderModel.onTableCount",
+      "status": "implemented",
+      "layer": "accumulation"
+    },
+    {
+      "id": "unseen",
+      "label": "Unseen inbound",
+      "short": "unseen",
+      "color": "#E8EAED",
+      "swatchStyle": "dot",
+      "visual": "Default: white dot on photo. On Stream peanuts / surface rollup: count circle with number.",
+      "semantics": "Inbound stream photo that has not yet been seen. Seen means ANY of: ViewTime > 0, hidden, or loved (hearted). No separate mark-seen tap — attention or an explicit act clears unseen.",
+      "seenRule": {
+        "unseenWhen": "inbound && viewTime == 0 && !hidden && !loved",
+        "seenWhenAny": [
+          "viewTime > 0",
+          "hidden",
+          "loved"
+        ]
+      },
+      "source": "ViewTime + hide + heart (display cache). Binary ReadStateStore.markSeen is legacy for the white dot; peanut rollup still stubbed.",
+      "status": "partial",
+      "layer": "accumulation"
+    },
+    {
+      "id": "publish.fail",
+      "label": "Publish failure",
+      "short": "fail",
+      "color": "#E07070",
+      "swatchStyle": "filled",
+      "visual": "Alert-red mark on publish / stream chip",
+      "semantics": "A publish attempt to a destination Click failed.",
+      "source": "PublishBandRack / StreamingTheme.Palette.alert",
+      "status": "implemented",
+      "layer": "accumulation"
+    }
+  ],
+  "tree": {
+    "id": "app",
+    "label": "App",
+    "role": "root",
+    "rollup": "sum",
+    "accepts": [
+      {
+        "kind": "action",
+        "visual": "badge"
+      },
+      {
+        "kind": "action.stale",
+        "visual": "badge-stale"
+      },
+      {
+        "kind": "review",
+        "visual": "count-circle"
+      },
+      {
+        "kind": "unseen",
+        "visual": "count-circle"
+      }
+    ],
+    "status": "partial",
+    "notes": "App-icon badge should sum accumulation kinds: action + review + unseen. Today code only sums ActionableCountsModel.grandTotal + onTableCount — unseen not yet included. OS push is a channel (see pushRouting), not part of the badge sum.",
+    "children": [
+      {
+        "id": "ring",
+        "label": "Ring shell",
+        "role": "surface",
+        "rollup": "passthrough",
+        "accepts": [],
+        "status": "implemented",
+        "notes": "Horizontal ring: Stream ↔ Camera ↔ Light Table. Camera is home. Handles carry destination counts.",
+        "children": [
+          {
+            "id": "stream",
+            "label": "Stream",
+            "role": "surface",
+            "rollup": "any",
+            "accepts": [],
+            "status": "partial",
+            "notes": "Logical home of unseen. Count circle is NOT on the Stream chrome by default — peanuts that point HERE (#12, #40) show the destination count. While on Stream: white dots on photos (#6/#7), plus an unseen filter on the floating tool pill (#50/#51) that shows the count and filters the feed to unseen-only.",
+            "children": [
+              {
+                "id": "stream.handle.camera",
+                "label": "Peanut → Camera",
+                "role": "handle",
+                "rollup": "none",
+                "accepts": [],
+                "status": "implemented",
+                "notes": "Trailing edge when on Stream. No count.",
+                "ref": 4
+              },
+              {
+                "id": "stream.handle.lightTable",
+                "label": "Peanut → Light Table",
+                "role": "handle",
+                "rollup": "passthrough",
+                "accepts": [
+                  {
+                    "kind": "review",
+                    "visual": "count-circle"
+                  }
+                ],
+                "status": "implemented",
+                "notes": "Leading edge wrap. Shows Light Table review count.",
+                "ref": 5
+              },
+              {
+                "id": "stream.feed",
+                "label": "Feed / grid",
+                "role": "band",
+                "rollup": "any",
+                "accepts": [
+                  {
+                    "kind": "unseen",
+                    "visual": "dot"
+                  }
+                ],
+                "status": "implemented",
+                "notes": "Main content. Per-photo unseen dots roll up toward the Stream peanut (wiring still stubbed at ring).",
+                "children": [
+                  {
+                    "id": "stream.feed.photo",
+                    "label": "Photo cell",
+                    "role": "leaf",
+                    "rollup": "none",
+                    "accepts": [
+                      {
+                        "kind": "unseen",
+                        "visual": "dot"
+                      }
+                    ],
+                    "status": "implemented",
+                    "notes": "Unseen when inbound && viewTime==0 && !hidden && !loved. Any of ViewTime>0, hide, or love clears it.",
+                    "ref": 7
+                  },
+                  {
+                    "id": "stream.feed.clickFilter",
+                    "label": "Click filter pills",
+                    "role": "card",
+                    "rollup": "none",
+                    "accepts": [],
+                    "status": "implemented",
+                    "notes": "Scope which Clicks appear in the feed — not a badge target today.",
+                    "ref": 8
+                  }
+                ],
+                "ref": 6
+              },
+              {
+                "id": "stream.timeline",
+                "label": "Timeline spine",
+                "role": "band",
+                "rollup": "none",
+                "accepts": [],
+                "status": "implemented",
+                "notes": "ViewTime heatmap (brightness), not a numeric badge family.",
+                "ref": 9
+              },
+              {
+                "id": "stream.peek",
+                "label": "Peek / Focus",
+                "role": "overlay",
+                "rollup": "none",
+                "accepts": [
+                  {
+                    "kind": "unseen",
+                    "visual": "dot"
+                  }
+                ],
+                "status": "implemented",
+                "notes": "Peek/Focus accumulate ViewTime (and can hide/love) — any of those clears unseen at the leaf.",
+                "ref": 10
+              },
+              {
+                "id": "stream.toolPill",
+                "label": "Floating tool pill",
+                "role": "card",
+                "rollup": "passthrough",
+                "accepts": [
+                  {
+                    "kind": "unseen",
+                    "visual": "count-circle"
+                  }
+                ],
+                "status": "planned",
+                "notes": "Stream chrome FloatingToolPill. Hosts the unseen filter control — the on-Stream place to see the rollup count.",
+                "children": [
+                  {
+                    "id": "stream.toolPill.unseenFilter",
+                    "label": "Unseen filter",
+                    "role": "card",
+                    "rollup": "sum",
+                    "accepts": [
+                      {
+                        "kind": "unseen",
+                        "visual": "count-circle"
+                      }
+                    ],
+                    "status": "planned",
+                    "notes": "Shows unseen inbound count. Tap toggles feed filter to unseen-only (viewTime==0 && !hidden && !loved); tap again clears the filter.",
+                    "ref": 51
+                  }
+                ],
+                "ref": 50
+              }
+            ],
+            "ref": 3
+          },
+          {
+            "id": "camera",
+            "label": "Camera",
+            "role": "surface",
+            "rollup": "passthrough",
+            "accepts": [
+              {
+                "kind": "action",
+                "visual": "badge"
+              },
+              {
+                "kind": "action.stale",
+                "visual": "badge-stale"
+              },
+              {
+                "kind": "review",
+                "visual": "count-circle"
+              }
+            ],
+            "status": "implemented",
+            "notes": "Centre / home surface. Hosts My Clicks entry and both peanut destinations.",
+            "children": [
+              {
+                "id": "camera.handle.stream",
+                "label": "Peanut → Stream",
+                "role": "handle",
+                "rollup": "passthrough",
+                "accepts": [
+                  {
+                    "kind": "unseen",
+                    "visual": "count-circle"
+                  }
+                ],
+                "status": "partial",
+                "notes": "Leading edge. Should show inbound unseen rollup; currently stubbed (hardcoded 3).",
+                "ref": 12
+              },
+              {
+                "id": "camera.handle.lightTable",
+                "label": "Peanut → Light Table",
+                "role": "handle",
+                "rollup": "passthrough",
+                "accepts": [
+                  {
+                    "kind": "review",
+                    "visual": "count-circle"
+                  }
+                ],
+                "status": "implemented",
+                "notes": "Trailing edge. Live onTableCount.",
+                "ref": 13
+              },
+              {
+                "id": "camera.myClicksButton",
+                "label": "My Clicks button",
+                "role": "card",
+                "rollup": "sum",
+                "accepts": [
+                  {
+                    "kind": "action",
+                    "visual": "badge"
+                  },
+                  {
+                    "kind": "action.stale",
+                    "visual": "badge-stale"
+                  }
+                ],
+                "status": "implemented",
+                "notes": "Floating nav cluster. CountBadge = ActionableCountsModel.grandTotal across admin Clicks.",
+                "children": [
+                  {
+                    "id": "camera.myClicks",
+                    "label": "My Clicks hub",
+                    "role": "overlay",
+                    "rollup": "sum",
+                    "accepts": [
+                      {
+                        "kind": "action",
+                        "visual": "badge"
+                      },
+                      {
+                        "kind": "action.stale",
+                        "visual": "badge-stale"
+                      }
+                    ],
+                    "status": "implemented",
+                    "notes": "Sheet from Camera. Primary social/admin accumulation tree. Sections group rows; badges live on Click rows, not section headers.",
+                    "children": [
+                      {
+                        "id": "camera.myClicks.family",
+                        "label": "My Family (pinned)",
+                        "role": "row",
+                        "rollup": "none",
+                        "accepts": [],
+                        "status": "implemented",
+                        "notes": "Enrolment roster entry. Not an action-count target today; push (re-enrol) may land here.",
+                        "children": [
+                          {
+                            "id": "camera.myClicks.family.roster",
+                            "label": "Family roster",
+                            "role": "card",
+                            "rollup": "none",
+                            "accepts": [],
+                            "status": "implemented",
+                            "notes": "Dependent list / enrol flow.",
+                            "ref": 17
+                          }
+                        ],
+                        "ref": 16
+                      },
+                      {
+                        "id": "camera.myClicks.everywhere",
+                        "label": "Everywhere section",
+                        "role": "card",
+                        "rollup": "none",
+                        "accepts": [],
+                        "status": "implemented",
+                        "notes": "Grouping only — badges are on Click rows inside.",
+                        "ref": 18
+                      },
+                      {
+                        "id": "camera.myClicks.place",
+                        "label": "Place section",
+                        "role": "card",
+                        "rollup": "none",
+                        "accepts": [],
+                        "status": "implemented",
+                        "notes": "0..N place-labelled groupings. Grouping only.",
+                        "ref": 19
+                      },
+                      {
+                        "id": "camera.myClicks.unavailable",
+                        "label": "Unavailable section",
+                        "role": "card",
+                        "rollup": "none",
+                        "accepts": [],
+                        "status": "implemented",
+                        "notes": "Muted / out-of-premises / session-off. Grouping only.",
+                        "ref": 20
+                      },
+                      {
+                        "id": "camera.myClicks.waiting",
+                        "label": "Waiting to join",
+                        "role": "card",
+                        "rollup": "any",
+                        "accepts": [],
+                        "status": "partial",
+                        "notes": "Pending membership rows (parent-facing). Spec §7.3 nudge after 7 days.",
+                        "children": [
+                          {
+                            "id": "camera.myClicks.waiting.row",
+                            "label": "Pending membership row",
+                            "role": "row",
+                            "rollup": "none",
+                            "accepts": [],
+                            "status": "partial",
+                            "ref": 22
+                          }
+                        ],
+                        "ref": 21
+                      },
+                      {
+                        "id": "camera.myClicks.click",
+                        "label": "Click row / panel",
+                        "role": "row",
+                        "rollup": "sum",
+                        "accepts": [
+                          {
+                            "kind": "action",
+                            "visual": "badge"
+                          },
+                          {
+                            "kind": "action.stale",
+                            "visual": "badge-stale"
+                          }
+                        ],
+                        "status": "implemented",
+                        "notes": "THE primary social target. Per-Click CountBadge = pendingAdmits + pendingApprovals for that Click. Opens Click detail.",
+                        "children": [
+                          {
+                            "id": "camera.myClicks.click.detail",
+                            "label": "Click detail",
+                            "role": "card",
+                            "rollup": "sum",
+                            "accepts": [
+                              {
+                                "kind": "action",
+                                "visual": "badge"
+                              },
+                              {
+                                "kind": "action.stale",
+                                "visual": "badge-stale"
+                              }
+                            ],
+                            "status": "implemented",
+                            "notes": "Admin/member detail. Collection rows carry attention badges that roll up to the hub Click row.",
+                            "children": [
+                              {
+                                "id": "camera.myClicks.click.recognised",
+                                "label": "Recognised people",
+                                "role": "row",
+                                "rollup": "sum",
+                                "accepts": [
+                                  {
+                                    "kind": "action",
+                                    "visual": "badge"
+                                  },
+                                  {
+                                    "kind": "action.stale",
+                                    "visual": "badge-stale"
+                                  }
+                                ],
+                                "status": "implemented",
+                                "notes": "Attention badge = pending opt-in approvals (admin). Drill into subscreen.",
+                                "children": [
+                                  {
+                                    "id": "camera.myClicks.click.recognised.pending",
+                                    "label": "Pending opt-ins",
+                                    "role": "leaf",
+                                    "rollup": "none",
+                                    "accepts": [
+                                      {
+                                        "kind": "action",
+                                        "visual": "badge"
+                                      }
+                                    ],
+                                    "status": "implemented",
+                                    "notes": "Resolution site for approval action counts.",
+                                    "ref": 26
+                                  },
+                                  {
+                                    "id": "camera.myClicks.click.recognised.dependent",
+                                    "label": "Dependent detail",
+                                    "role": "leaf",
+                                    "rollup": "none",
+                                    "accepts": [],
+                                    "status": "implemented",
+                                    "notes": "Per-child card; co-parent claim / re-enrol pushes may land here.",
+                                    "ref": 27
+                                  }
+                                ],
+                                "ref": 25
+                              },
+                              {
+                                "id": "camera.myClicks.click.members",
+                                "label": "Members",
+                                "role": "row",
+                                "rollup": "sum",
+                                "accepts": [
+                                  {
+                                    "kind": "action",
+                                    "visual": "badge"
+                                  },
+                                  {
+                                    "kind": "action.stale",
+                                    "visual": "badge-stale"
+                                  }
+                                ],
+                                "status": "implemented",
+                                "notes": "Attention badge = pending admits (admin). Create Invite + pending queue live in subscreen.",
+                                "children": [
+                                  {
+                                    "id": "camera.myClicks.click.members.pending",
+                                    "label": "Pending admits",
+                                    "role": "leaf",
+                                    "rollup": "none",
+                                    "accepts": [
+                                      {
+                                        "kind": "action",
+                                        "visual": "badge"
+                                      }
+                                    ],
+                                    "status": "implemented",
+                                    "notes": "Resolution site for admit action counts.",
+                                    "ref": 29
+                                  },
+                                  {
+                                    "id": "camera.myClicks.click.members.invite",
+                                    "label": "Create an Invite",
+                                    "role": "leaf",
+                                    "rollup": "none",
+                                    "accepts": [],
+                                    "status": "implemented",
+                                    "ref": 30
+                                  }
+                                ],
+                                "ref": 28
+                              },
+                              {
+                                "id": "camera.myClicks.click.places",
+                                "label": "Places",
+                                "role": "row",
+                                "rollup": "none",
+                                "accepts": [],
+                                "status": "implemented",
+                                "notes": "Admin premises editor. Event-premises push tap lands on event card.",
+                                "children": [
+                                  {
+                                    "id": "camera.myClicks.click.places.event",
+                                    "label": "Event premises card",
+                                    "role": "leaf",
+                                    "rollup": "none",
+                                    "accepts": [],
+                                    "status": "planned",
+                                    "notes": "Parent per-child include/opt-out for an off-site event window.",
+                                    "ref": 32
+                                  }
+                                ],
+                                "ref": 31
+                              },
+                              {
+                                "id": "camera.myClicks.click.streaming",
+                                "label": "Streaming section",
+                                "role": "card",
+                                "rollup": "none",
+                                "accepts": [],
+                                "status": "implemented",
+                                "notes": "Enable/window controls — not a badge target today.",
+                                "ref": 33
+                              },
+                              {
+                                "id": "camera.myClicks.click.capturerGrant",
+                                "label": "Capturer grant",
+                                "role": "leaf",
+                                "rollup": "none",
+                                "accepts": [],
+                                "status": "planned",
+                                "notes": "Acceptance screen for photographer grant offer (v1 push trigger).",
+                                "ref": 34
+                              }
+                            ],
+                            "ref": 24
+                          }
+                        ],
+                        "ref": 23
+                      }
+                    ],
+                    "ref": 15
+                  }
+                ],
+                "ref": 14
+              },
+              {
+                "id": "camera.activeClicks",
+                "label": "Active-Clicks chip",
+                "role": "card",
+                "rollup": "none",
+                "accepts": [],
+                "status": "implemented",
+                "notes": "Recognition union indicator — not a count badge.",
+                "ref": 35
+              },
+              {
+                "id": "camera.toolPill",
+                "label": "Floating tool pill",
+                "role": "card",
+                "rollup": "none",
+                "accepts": [],
+                "status": "implemented",
+                "notes": "Viewfinder tools — not a notification target.",
+                "ref": 36
+              },
+              {
+                "id": "camera.settings",
+                "label": "Settings",
+                "role": "overlay",
+                "rollup": "none",
+                "accepts": [],
+                "status": "implemented",
+                "notes": "Subscription / licence trial push may land here.",
+                "ref": 37
+              }
+            ],
+            "ref": 11
+          },
+          {
+            "id": "lightTable",
+            "label": "Light Table",
+            "role": "surface",
+            "rollup": "sum",
+            "accepts": [
+              {
+                "kind": "review",
+                "visual": "count-circle"
+              },
+              {
+                "kind": "publish.fail",
+                "visual": "fail-mark"
+              }
+            ],
+            "status": "implemented",
+            "notes": "Right ring surface. Review count is the primary accumulation; publish failures are local to the Streams band.",
+            "children": [
+              {
+                "id": "lightTable.handle.camera",
+                "label": "Peanut → Camera",
+                "role": "handle",
+                "rollup": "none",
+                "accepts": [],
+                "status": "implemented",
+                "ref": 39
+              },
+              {
+                "id": "lightTable.handle.stream",
+                "label": "Peanut → Stream",
+                "role": "handle",
+                "rollup": "passthrough",
+                "accepts": [
+                  {
+                    "kind": "unseen",
+                    "visual": "count-circle"
+                  }
+                ],
+                "status": "partial",
+                "notes": "Trailing wrap. Same stubbed inbound unseen as Camera→Stream.",
+                "ref": 40
+              },
+              {
+                "id": "lightTable.noMansLand",
+                "label": "No Man's Land",
+                "role": "band",
+                "rollup": "none",
+                "accepts": [],
+                "status": "implemented",
+                "notes": "Top ~7% — not a badge target.",
+                "ref": 41
+              },
+              {
+                "id": "lightTable.filmStrip",
+                "label": "Film strip",
+                "role": "band",
+                "rollup": "sum",
+                "accepts": [
+                  {
+                    "kind": "review",
+                    "visual": "count-circle"
+                  }
+                ],
+                "status": "implemented",
+                "notes": "Undecided negatives live here. Count = onTableCount.",
+                "children": [
+                  {
+                    "id": "lightTable.filmStrip.negative",
+                    "label": "Undecided negative",
+                    "role": "leaf",
+                    "rollup": "none",
+                    "accepts": [
+                      {
+                        "kind": "review",
+                        "visual": "count-circle"
+                      }
+                    ],
+                    "status": "implemented",
+                    "notes": "Keep / cut / page resolves one review unit.",
+                    "ref": 43
+                  },
+                  {
+                    "id": "lightTable.filmStrip.drying",
+                    "label": "Drying line",
+                    "role": "card",
+                    "rollup": "none",
+                    "accepts": [],
+                    "status": "implemented",
+                    "notes": "Kept prints — not awaiting review.",
+                    "ref": 44
+                  },
+                  {
+                    "id": "lightTable.loupe",
+                    "label": "Loupe / inspect",
+                    "role": "overlay",
+                    "rollup": "none",
+                    "accepts": [
+                      {
+                        "kind": "review",
+                        "visual": "count-circle"
+                      }
+                    ],
+                    "status": "implemented",
+                    "notes": "Gates strip chrome when open; still part of review flow.",
+                    "ref": 45
+                  }
+                ],
+                "ref": 42
+              },
+              {
+                "id": "lightTable.streams",
+                "label": "Streams UI band",
+                "role": "band",
+                "rollup": "any",
+                "accepts": [
+                  {
+                    "kind": "publish.fail",
+                    "visual": "fail-mark"
+                  }
+                ],
+                "status": "implemented",
+                "notes": "PublishBandRack — matrix + Click poll chips.",
+                "children": [
+                  {
+                    "id": "lightTable.streams.matrix",
+                    "label": "Streams animation",
+                    "role": "card",
+                    "rollup": "none",
+                    "accepts": [
+                      {
+                        "kind": "publish.fail",
+                        "visual": "fail-mark"
+                      }
+                    ],
+                    "status": "implemented",
+                    "notes": "Waterfall / publish glyphs; failure mark uses alert red.",
+                    "ref": 47
+                  },
+                  {
+                    "id": "lightTable.streams.chip",
+                    "label": "Stream chip (per Click)",
+                    "role": "card",
+                    "rollup": "none",
+                    "accepts": [
+                      {
+                        "kind": "publish.fail",
+                        "visual": "fail-mark"
+                      }
+                    ],
+                    "status": "implemented",
+                    "notes": "Arm / pin / live per destination Click. Coverage count is operational, not action.",
+                    "ref": 48
+                  }
+                ],
+                "ref": 46
+              },
+              {
+                "id": "lightTable.toolPill",
+                "label": "Floating tool pill",
+                "role": "card",
+                "rollup": "none",
+                "accepts": [],
+                "status": "implemented",
+                "notes": "Develop / import / toggles — not a notification target.",
+                "ref": 49
+              }
+            ],
+            "ref": 38
+          }
+        ],
+        "ref": 2
+      }
+    ],
+    "ref": 1
+  },
+  "pushRouting": [
+    {
+      "trigger": "Opt-in approved",
+      "targetId": "camera.myClicks.click.detail",
+      "channel": "push",
+      "channels": [
+        "push",
+        "toast"
+      ],
+      "accumulationKind": null,
+      "note": "Informational landing — no badge rollup; push only routes the user to this node."
+    },
+    {
+      "trigger": "Opt-in rejected",
+      "targetId": "camera.myClicks.waiting.row",
+      "channel": "push",
+      "channels": [
+        "push"
+      ],
+      "accumulationKind": null,
+      "note": "Informational landing — no badge rollup; push only routes the user to this node."
+    },
+    {
+      "trigger": "Event premises added",
+      "targetId": "camera.myClicks.click.places.event",
+      "channel": "push",
+      "channels": [
+        "push"
+      ],
+      "accumulationKind": null,
+      "note": "Informational landing — no badge rollup; push only routes the user to this node."
+    },
+    {
+      "trigger": "Capturer grant offered",
+      "targetId": "camera.myClicks.click.capturerGrant",
+      "channel": "push",
+      "channels": [
+        "push"
+      ],
+      "accumulationKind": "action"
+    },
+    {
+      "trigger": "Batch processing complete",
+      "targetId": "lightTable.filmStrip",
+      "channel": "push",
+      "channels": [
+        "push"
+      ],
+      "accumulationKind": "review"
+    },
+    {
+      "trigger": "Co-parent claim filed",
+      "targetId": "camera.myClicks.click.recognised.dependent",
+      "channel": "push",
+      "channels": [
+        "push"
+      ],
+      "accumulationKind": null,
+      "note": "Informational landing — no badge rollup; push only routes the user to this node."
+    },
+    {
+      "trigger": "Re-enrolment reminder",
+      "targetId": "camera.myClicks.family.roster",
+      "channel": "push",
+      "channels": [
+        "push"
+      ],
+      "accumulationKind": "action"
+    },
+    {
+      "trigger": "Trial expiring",
+      "targetId": "camera.settings",
+      "channel": "push",
+      "channels": [
+        "push"
+      ],
+      "accumulationKind": null,
+      "note": "Informational landing — no badge rollup; push only routes the user to this node."
+    }
+  ],
+  "drillDownExamples": [
+    {
+      "path": [
+        "app",
+        "camera.myClicksButton",
+        "camera.myClicks",
+        "camera.myClicks.click",
+        "camera.myClicks.click.members",
+        "camera.myClicks.click.members.pending"
+      ],
+      "kind": "action",
+      "note": "Pending admit rolls: leaf → Members row badge → Click row badge → My Clicks button → app icon (with review)."
+    },
+    {
+      "path": [
+        "app",
+        "camera.handle.lightTable",
+        "lightTable",
+        "lightTable.filmStrip",
+        "lightTable.filmStrip.negative"
+      ],
+      "kind": "review",
+      "note": "Undecided capture rolls: negative → film strip → Light Table peanut on Camera → app icon."
+    },
+    {
+      "path": [
+        "camera.handle.stream",
+        "stream",
+        "stream.toolPill.unseenFilter",
+        "stream.feed",
+        "stream.feed.photo"
+      ],
+      "kind": "unseen",
+      "note": "Unseen = inbound with viewTime==0 and not hidden/loved. Destination count on Stream peanuts (#12/#40). On Stream, count lives on the floating-pill unseen filter (#51); tap filters feed to unseen-only. Cells still show white dots (#6/#7)."
+    }
+  ],
+  "visuals": {
+    "dot": {
+      "label": "White dot",
+      "short": "dot",
+      "description": "Small white unread mark on a photo thumb / feed cell."
+    },
+    "count-circle": {
+      "label": "Count circle",
+      "short": "N",
+      "description": "Round circle with a number (peanut / rollup count)."
+    },
+    "badge": {
+      "label": "Red badge",
+      "short": "badge",
+      "description": "Filled red capsule with white digits (CountBadge)."
+    },
+    "badge-stale": {
+      "label": "Stale badge",
+      "short": "stale",
+      "description": "Hollow red outline, dim red digits."
+    },
+    "fail-mark": {
+      "label": "Fail mark",
+      "short": "fail",
+      "description": "Alert-red failure mark on publish / stream chip."
+    },
+    "push": {
+      "label": "OS push",
+      "short": "push",
+      "description": "iOS notification; tap routes here."
+    },
+    "toast": {
+      "label": "Toast",
+      "short": "toast",
+      "description": "In-app top toast."
+    }
+  },
+  "channels": [
+    {
+      "id": "push",
+      "label": "OS push (channel)",
+      "short": "push",
+      "color": "#6B9BD1",
+      "swatchStyle": "outline",
+      "visual": "iOS notification; tap routes into a tree node",
+      "semantics": "DELIVERY CHANNEL, not an accumulation kind. iOS notification while the app is closed. A push always carries a payload that lands on a tree node — and that node usually already has a real kind (action, review, unseen, etc.) or is a one-shot informational landing. Do not treat push as a catch-all badge family.",
+      "source": "docs/v1-ux-spec.md §7.1",
+      "status": "planned",
+      "layer": "channel"
+    },
+    {
+      "id": "toast",
+      "label": "In-app toast (channel)",
+      "short": "toast",
+      "color": "#C4A574",
+      "swatchStyle": "outline",
+      "visual": "Top-of-screen toast (~3s) on view transition",
+      "semantics": "DELIVERY CHANNEL, not an accumulation kind. Short in-app companion when a push-class event fires while the app is open. Does not roll up into badges.",
+      "source": "docs/v1-ux-spec.md §7.2",
+      "status": "planned",
+      "layer": "channel"
+    }
+  ]
+}
