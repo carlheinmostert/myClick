@@ -1133,14 +1133,17 @@ struct LightTableView: View {
                 // renders above everything in this ZStack) — and the line's full-band `.contentShape` +
                 // `.gesture(lineDrag)` swallowed every tap on the capsule, so it never fired. It is now a
                 // top-level overlay applied AFTER the line (above it in z) and positioned ABOVE the line's lane.
+                if let frame = inspecting { inspectOverlay(frame, safeArea: effectiveSafeArea(geo.safeAreaInsets)) }
+
+                // ERROR / PUBLISH BANNERS ABOVE THE LOUPE (build 1568 F3 follow-up). The inspect overlay is
+                // full-screen; mounting these UNDER it buried removal refusals (`session.lastError`) so a
+                // Confirm that fail-closed looked like a silent no-op. Same chrome, now on top of everything.
                 if let message = session.lastError { errorBanner(message) }
 
                 // §13 — the Publish status / fail-loud caption ("Pick a stream to publish to", "Published → …",
                 // "Caught it — retracted from …"). Reuses the same frosted banner chrome as the session error so
                 // the table's notices read as one. Auto-clears (the model holds the timer).
                 if let publishStatus = publishHost.model?.status { errorBanner(publishStatus) }
-
-                if let frame = inspecting { inspectOverlay(frame, safeArea: effectiveSafeArea(geo.safeAreaInsets)) }
             }
             // The hard pin: exactly the screen, never wider (the fix for the off-screen left-anchored chrome).
             .frame(width: geo.size.width, height: geo.size.height)
