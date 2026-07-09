@@ -1,6 +1,21 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
+  <script id="help-base-href">
+  (function () {
+    var path = location.pathname;
+    var base;
+    if (path === "/help" || path.indexOf("/help/") === 0) {
+      base = "/help/";
+    } else {
+      base = path.replace(/\/[^/]*$/, "/") || "./";
+    }
+    var el = document.createElement("base");
+    el.href = base;
+    document.head.insertBefore(el, document.currentScript);
+  })();
+  </script>
+
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Article — myClick Help</title>
