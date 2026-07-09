@@ -369,7 +369,12 @@ final class EncryptedPocketStore: @unchecked Sendable {
         let stamp = rosterVersionStamp ?? videoTracks?.rosterVersionStamp
         record.rosterVersionStamp = stamp
         // #668: render finished → attention badge until tap→read→OK. Unresolved tracks raise an extra reason.
+        // Preserve `.consentChanged` when this finish is a roster-driven re-render (markVideoNeedsRerender
+        // raised it before resetting to `.rendering`) so the OK sheet still says consent moved.
         var reasons: [AttentionReason] = [.awaitingReview]
+        if record.attentionReasons?.contains(.consentChanged) == true {
+            reasons.append(.consentChanged)
+        }
         if let tracks = videoTracks,
            tracks.tracks.contains(where: { $0.verdict == .obscure && $0.personID == nil }) {
             reasons.append(.unresolvedTrack)
@@ -478,6 +483,43 @@ final class EncryptedPocketStore: @unchecked Sendable {
     func setRosterVersionStamp(_ id: UUID, _ stamp: String) throws {
         guard var record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
         record.rosterVersionStamp = stamp
+        try journal.upsert(record)
+    }
+
+    /// After a still's pixels were re-rendered against the live roster (PROTOCOL §8.16): stamp the
+    /// new render, clear acknowledgement, and raise `.consentChanged` + `.awaitingReview` so the
+    /// photographer must tap→read→OK before develop — even though the stamp now matches.
+    func markRerenderedForConsentChange(_ id: UUID, stamp: String) throws {
+        guard var record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        record.rosterVersionStamp = stamp
+        record.attentionAcknowledgedAt = nil
+        var reasons = record.attentionReasons ?? []
+        if !reasons.contains(.consentChanged) { reasons.append(.consentChanged) }
+        if !reasons.contains(.awaitingReview) { reasons.insert(.awaitingReview, at: 0) }
+        var seen = Set<AttentionReason>()
+        record.attentionReasons = reasons.filter { seen.insert($0).inserted }
+        try journal.upsert(record)
+    }
+
+    /// Reset a rendered VIDEO item back to `.rendering` so the background worker re-runs Pass 1+2
+    /// against the live roster (PROTOCOL §8.16). Deletes the prior obscured render movie; the sealed
+    /// original movie is untouched. Raises `.consentChanged` and clears acknowledgement. Fail-loud
+    /// if the item is missing or is not a video.
+    func markVideoNeedsRerender(_ id: UUID) throws {
+        guard var record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        guard record.originalVideoBlob != nil else {
+            throw StoreError.notAVideo(id)
+        }
+        if let name = record.renderVideoBlob {
+            try blobs.delete(name: name)
+            record.renderVideoBlob = nil
+        }
+        record.state = .rendering
+        record.faces = []
+        record.videoTracks = nil
+        record.rosterVersionStamp = nil
+        record.attentionAcknowledgedAt = nil
+        record.attentionReasons = [.awaitingReview, .consentChanged]
         try journal.upsert(record)
     }
 

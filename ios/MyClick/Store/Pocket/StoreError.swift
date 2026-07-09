@@ -21,4 +21,6 @@ enum StoreError: Error, Equatable {
     /// Develop was refused by the attention / roster gate (#668 / PROTOCOL §8.16). Fail loud — never
     /// silently write to Apple Photos when acknowledgement is missing or the roster is uncertain.
     case developBlocked(UUID, DevelopBlockReason)
+    /// A video-only pocket operation was asked of a still (or an item with no original movie).
+    case notAVideo(UUID)
 }

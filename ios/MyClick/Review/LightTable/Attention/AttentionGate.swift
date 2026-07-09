@@ -83,7 +83,10 @@ enum AttentionGate {
                   !RosterVersionStamp.matches(cached: cachedRosterStamp, live: live) {
             if !reasons.contains(.consentChanged) { reasons.append(.consentChanged) }
             clearAck = wasAcknowledged
-        } else {
+        } else if wasAcknowledged {
+            // Stamp matches and already OK'd — drop a stale consentChanged.
+            // If NOT yet acknowledged (e.g. auto re-render just rewrote pixels and stamped
+            // the live roster), keep consentChanged so the OK sheet still says consent moved.
             reasons.removeAll { $0 == .consentChanged }
         }
 
