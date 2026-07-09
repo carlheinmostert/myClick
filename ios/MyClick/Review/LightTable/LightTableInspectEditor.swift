@@ -300,6 +300,16 @@ struct LightTableInspectEditor: View {
     @State private var feedHaptics: CutHapticsDriving = CutHapticsEngine()
     @State private var feedBuzzing = false
 
+    /// Video Show-anyway scrub (#679): playhead seconds on the obscured render movie.
+    @State private var videoScrubSeconds: Double = 0
+    @State private var videoScrubDuration: Double = 1
+    @State private var videoNativeSize: CGSize = .zero
+    @State private var videoPreferredTransform: CGAffineTransform = .identity
+    /// Pass-1 frame index currently under the scrub playhead (nil until meta loads).
+    @State private var videoScrubFrameIndex: Int?
+    /// True when the scrubbed frame has no track observation (mid-clip empty state).
+    @State private var videoScrubEmptyFaces = false
+
     // The SAME obscurer + reverse-detector the review tray uses.
     private let obscurer: ImageObscuring = SegmentationObscurer()
     private let manualCapture = ManualFaceCapture()
@@ -557,6 +567,42 @@ struct LightTableInspectEditor: View {
                         session: session,
                         currentTimeSeconds: frame.keyPhotoTimeSeconds,
                         isFullResShutter: frame.keyPhotoIsFullResShutter)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 28)
+                }
+                .frame(width: region.size.width, height: region.size.height)
+                .position(x: region.midX, y: region.midY)
+                .allowsHitTesting(true)
+            }
+
+            // Video Show-anyway mid-clip scrub (#679 / day one): reach a frame where the person is
+            // visible, then tap the track marker → whole-clip editorial reveal. Not Live Photo
+            // (that surface already has the key-photo scrub; mid-clip Live follow-on).
+            if isVideoTrackCorrection && !frame.isLivePhoto {
+                VStack(spacing: 8) {
+                    Spacer()
+                    if videoScrubEmptyFaces {
+                        Text("No face at this time — scrub to where they appear, then tap")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 10)
+                            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
+                            .accessibilityIdentifier("loupe.video-show-anyway-empty")
+                    }
+                    VideoShowAnywayScrub(
+                        frameID: frame.id,
+                        session: session,
+                        scrubSeconds: $videoScrubSeconds,
+                        onMovieMeta: { duration, native, transform in
+                            videoScrubDuration = duration
+                            videoNativeSize = native
+                            videoPreferredTransform = transform
+                        },
+                        onScrub: { seconds in
+                            applyVideoScrub(timeSeconds: seconds)
+                        })
                     .padding(.horizontal, 16)
                     .padding(.bottom, 28)
                 }
@@ -1888,16 +1934,10 @@ struct LightTableInspectEditor: View {
             let reveal = editFaces[i].isHidden   // currently hidden → Show anyway; currently clear → Blur again
             let ok = session.showAnywayTrack(id: frame.id, trackID: id, reveal: reveal)
             if ok {
-                // Refresh working copy from the session's updated poster faces (editorialReveal stamped).
-                if let updated = session.visibleFrames.first(where: { $0.id == frame.id }) {
-                    editFaces = updated.faces.map(FaceBridge.face)
-                    seedFingerprint = editFaces.map(FaceFingerprint.init)
-                    // Optimistic poster: drop the track from the blur set immediately while re-render runs.
-                    if let poster = updated.render ?? Optional(updated.thumbnail) {
-                        display = poster
-                        displayBlurKey = blurRects
-                    }
-                }
+                // Stay on the scrubbed time so mid-clip markers refresh with the new editorial state
+                // (do not jump back to poster-only faces — #679).
+                applyVideoScrub(timeSeconds: videoScrubSeconds)
+                seedFingerprint = editFaces.map(FaceFingerprint.init)
             } else if let err = session.lastError {
                 correctionNote = (title: "Couldn't update that clip", message: err)
             }
@@ -2000,6 +2040,55 @@ struct LightTableInspectEditor: View {
 
     // MARK: lifecycle (decrypt, re-obscure, persist — preserved)
 
+    /// Mid-clip Show-anyway scrub (#679): map playhead → Pass-1 frame, swap markers to faces present
+    /// at that time, and show the obscured render frame under the playhead. Empty when no track is
+    /// present (Carl's "I enter after two seconds" case). Whole-clip editorial reveal stays on tap.
+    private func applyVideoScrub(timeSeconds: Double) {
+        guard isVideoTrackCorrection,
+              let timeline = frame.videoTracks ?? session.visibleFrames.first(where: { $0.id == frame.id })?.videoTracks
+        else { return }
+        // Prefer the live session timeline (editorial reveal may have just landed).
+        let liveTimeline = session.visibleFrames.first(where: { $0.id == frame.id })?.videoTracks ?? timeline
+        let duration = max(videoScrubDuration, 0.01)
+        guard let frameIndex = liveTimeline.nearestFrameIndex(timeSeconds: timeSeconds,
+                                                              durationSeconds: duration)
+        else {
+            videoScrubFrameIndex = nil
+            videoScrubEmptyFaces = true
+            editFaces = []
+            return
+        }
+        videoScrubFrameIndex = frameIndex
+
+        // Prefer transform/size from the render movie; fall back to poster extent (identity).
+        let native: CGSize
+        let transform: CGAffineTransform
+        if videoNativeSize.width > 1, videoNativeSize.height > 1 {
+            native = videoNativeSize
+            transform = videoPreferredTransform
+        } else {
+            let poster = displayedImage
+            native = CGSize(width: poster.width, height: poster.height)
+            transform = .identity
+        }
+
+        let records = liveTimeline.faces(onFrame: frameIndex, nativeSize: native, transform: transform)
+        videoScrubEmptyFaces = records.isEmpty
+        // Keep any non-track faces (manual masks) from the pocket frame; replace track-backed markers.
+        let trackIDs = Set(liveTimeline.tracks.map(\.id))
+        let pocketFaces = session.visibleFrames.first(where: { $0.id == frame.id })?.faces ?? frame.faces
+        let extras = pocketFaces.compactMap { record -> ReviewFace? in
+            guard let id = record.id else { return FaceBridge.face(from: record) }
+            return trackIDs.contains(id) ? nil : FaceBridge.face(from: record)
+        }
+        editFaces = records.map(FaceBridge.face) + extras
+
+        if let scrubImage = session.scrubFrameImage(id: frame.id, at: timeSeconds) {
+            display = scrubImage
+            displayBlurKey = blurRects
+        }
+    }
+
     /// Seed the working copy + decrypt the original (loud on failure), then build the first edit render.
     /// Re-runnable: loupe-slide paging calls this for the newly-centred frame, so it clears the previous
     /// frame's display cache + resets the photo zoom/pan first (the FRAME stays full-screen across a slide).
@@ -2028,6 +2117,29 @@ struct LightTableInspectEditor: View {
         if frame.isVideo {
             original = nil
             display = frame.render ?? frame.thumbnail
+            // Mid-clip scrub (#679) resets to t=0. Markers must reflect faces ON frame 0 — not
+            // posterFaces (which uses the first frame that has ANY observation, and can place a
+            // mid-clip entrant on the poster). Empty at t=0 is the honest day-one empty state.
+            videoScrubSeconds = 0
+            videoScrubFrameIndex = 0
+            videoNativeSize = .zero
+            videoPreferredTransform = .identity
+            if let timeline = frame.videoTracks, !frame.isRendering {
+                let native = CGSize(width: displayedImage.width, height: displayedImage.height)
+                let atZero = timeline.faces(onFrame: 0, nativeSize: native, transform: .identity)
+                videoScrubEmptyFaces = atZero.isEmpty
+                let trackIDs = Set(timeline.tracks.map(\.id))
+                let extras = frame.faces.compactMap { record -> ReviewFace? in
+                    guard let id = record.id else { return FaceBridge.face(from: record) }
+                    return trackIDs.contains(id) ? nil : FaceBridge.face(from: record)
+                }
+                editFaces = atZero.map(FaceBridge.face) + extras
+            } else {
+                editFaces = frame.faces.map(FaceBridge.face)
+                videoScrubEmptyFaces = false
+            }
+            selectedFaceId = editFaces.first(where: { $0.id == initialSelection })?.id
+            seedFingerprint = editFaces.map(FaceFingerprint.init)
             displayBlurKey = blurRects
             decryptFailed = (frame.videoTracks == nil || frame.isRendering)
             if decryptFailed {
