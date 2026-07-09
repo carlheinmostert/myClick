@@ -732,8 +732,8 @@
             {
               "id": "R5",
               "text": "",
-              "status": "To test",
-              "notes": "undo + 10s countdown"
+              "status": "Pass",
+              "notes": ""
             },
             {
               "id": "F1",
@@ -909,7 +909,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "578d97f9",
+      "tip": "7cec8c51",
       "deviceBuild": null
     }
   ],
