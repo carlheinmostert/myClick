@@ -71,17 +71,35 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
         }
     }
 
-    /// Poster-facing `FaceRecord`s from the first frame that has any track observation (usually frame 0).
-    func posterFaces(nativeSize: CGSize, transform: CGAffineTransform) -> [FaceRecord] {
-        let firstFrame = tracks.flatMap(\.observations).map(\.frameIndex).min() ?? 0
+    /// Highest Pass-1 frame index across all tracks (nil when the timeline has no observations).
+    var maxFrameIndex: Int? {
+        tracks.flatMap(\.observations).map(\.frameIndex).max()
+    }
+
+    /// Map a scrub time on the render movie to the nearest Pass-1 frame index.
+    /// Uses decode-order indices (same as Pass 1/2). Treats `maxFrameIndex + 1` as the
+    /// frame count so `time / duration` lands on the expected sample (e.g. 2s of a 3s /
+    /// 90-frame clip → frame 60). Empty timelines return nil.
+    func nearestFrameIndex(timeSeconds: Double, durationSeconds: Double) -> Int? {
+        guard let maxFrame = maxFrameIndex else { return nil }
+        guard durationSeconds > 0, timeSeconds.isFinite, durationSeconds.isFinite else { return 0 }
+        let fraction = min(max(timeSeconds / durationSeconds, 0), 1)
+        let frameCount = maxFrame + 1
+        let raw = Int((fraction * Double(frameCount)).rounded(.down))
+        return min(max(raw, 0), maxFrame)
+    }
+
+    /// Track-backed `FaceRecord`s present on a specific Pass-1 frame — the mid-clip scrub surface (#679).
+    /// Same upright mapping as `posterFaces` (preferredTransform + origin normalize). Empty when no track
+    /// has an observation on `frameIndex` (honest empty state for "person enters at 2s").
+    func faces(onFrame frameIndex: Int, nativeSize: CGSize, transform: CGAffineTransform) -> [FaceRecord] {
         let displayRect = CGRect(origin: .zero, size: nativeSize).applying(transform)
         let normalize = CGAffineTransform(translationX: -displayRect.minX, y: -displayRect.minY)
         return tracks.compactMap { track -> FaceRecord? in
-            guard let obs = track.observations.first(where: { $0.frameIndex == firstFrame }) else { return nil }
+            guard let obs = track.observations.first(where: { $0.frameIndex == frameIndex }) else { return nil }
             let mapped = obs.rect.applying(transform).applying(normalize)
             let editorial = track.editorialReveal == true
-            let kept = (track.verdict == .keep || editorial) && !track.shouldObscure(onFrame: firstFrame)
-            // Editorial reveal: clear in the reviewed render, but NO person id / match — Stream re-obscures.
+            let kept = (track.verdict == .keep || editorial) && !track.shouldObscure(onFrame: frameIndex)
             let identified = kept && !editorial && track.verdict == .keep
             return FaceRecord(
                 id: track.id,
@@ -94,6 +112,12 @@ struct VideoTrackTimeline: Codable, Equatable, Sendable {
                 personID: identified ? track.personID : nil,
                 editorialReveal: editorial ? true : nil)
         }
+    }
+
+    /// Poster-facing `FaceRecord`s from the first frame that has any track observation (usually frame 0).
+    func posterFaces(nativeSize: CGSize, transform: CGAffineTransform) -> [FaceRecord] {
+        let firstFrame = tracks.flatMap(\.observations).map(\.frameIndex).min() ?? 0
+        return faces(onFrame: firstFrame, nativeSize: nativeSize, transform: transform)
     }
 
     /// Apply Show-anyway = A on a whole track (#669): editorial reveal for develop-to-Photos without

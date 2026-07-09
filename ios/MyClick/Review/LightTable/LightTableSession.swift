@@ -365,6 +365,12 @@ final class LightTableSession: ObservableObject {
         }
     }
 
+    /// Upright still from the OBSCURED render movie at `timeSeconds` — used by Live Photo key-photo
+    /// scrub and by video Show-anyway mid-clip scrub (#679). Never the sealed original.
+    func scrubFrameImage(id: UUID, at timeSeconds: Double) -> CGImage? {
+        try? keyStillFromRenderMovie(id: id, at: timeSeconds)
+    }
+
     /// Extract an upright still from the OBSCURED render movie at `timeSeconds` (key-photo scrub).
     private func keyStillFromRenderMovie(id: UUID, at timeSeconds: Double) throws -> CGImage {
         let data = try store.decryptRenderVideo(id)
