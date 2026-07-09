@@ -1117,9 +1117,9 @@
             "count": 0,
             "building": 0
           },
-          "notes": "O2 / audio Pass (Carl confirmed video with sound works) — do not retest. Build 1552 tip 163ef7b6 hang-hardening (feature 3169c2b9) on CHM as safety follow-up already installed; Pass retained. intoInteg Pass — unmerged; do NOT merge until Carl says go. NOT Merged.",
+          "notes": "O2 / audio Pass retained — do not retest. On ORTU stack build 1558 @ 2bed3a2b (install OK on CHM). intoInteg Pass — unmerged; do NOT merge until Carl says go. NOT Merged.",
           "onDeviceBuild": "Not merged",
-          "build": "1551"
+          "build": "1558"
         },
         {
           "label": "Y",
@@ -1193,7 +1193,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "1de9717f",
+      "tip": "8ad7eb28",
       "deviceBuild": null
     }
   ],
