@@ -27,13 +27,13 @@ Example: *“Pending admits should resolve at `camera.myClicks.click.members.pen
 
 ```text
 App (icon badge)
-└── Ring shell
-    ├── Stream          ← unseen inbound
-    ├── Camera (home)   ← peanuts + My Clicks entry
-    │   └── My Clicks hub (sheet)
-    │       └── Click row / panel
-    │           └── Click detail collections (Members, Recognised, Places, …)
-    └── Light Table     ← review count + publish failures
+└── Ring shell (#2)
+    ├── Stream (#3)              ← unseen inbound (dots on photos)
+    ├── Camera (#11, home)       ← peanuts
+    ├── Light Table (#38)        ← review count + publish failures
+    └── Floating Tool Pill (#50) ← ONE shared pill at ring level (not under any surface)
+        ├── My Clicks button (#14) → hub (#15) → Click rows…
+        └── Unseen filter (#51)    ← Stream-context count / filter
 ```
 
 ### Node fields (JSON)
@@ -73,7 +73,7 @@ A push may land on a node that already has an accumulation kind (e.g. batch comp
 - **sum** — child counts add into this badge (Click row, My Clicks button, app icon).
 - **any** — presence marks the parent (Stream feed → peanut).
 - **passthrough** — peanut shows a destination count owned elsewhere.
-- **none** — not an accumulator (grouping headers, tool pills).
+- **none** — not an accumulator (grouping headers). The shared Floating Tool Pill (#50) uses **passthrough** for surface-aware counts it hosts.
 
 ## Editing the model
 

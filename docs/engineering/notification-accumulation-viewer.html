@@ -583,7 +583,7 @@
 
     function defaultExpand() {
       expanded.clear();
-      ["app", "ring", "stream", "camera", "lightTable", "camera.myClicksButton", "camera.myClicks"].forEach(id => {
+      ["app", "ring", "stream", "camera", "lightTable", "ring.toolPill", "camera.myClicksButton", "camera.myClicks"].forEach(id => {
         if (nodeIndex.has(id)) expanded.add(id);
       });
     }
@@ -824,7 +824,7 @@
 
     function fillJump() {
       const sel = document.getElementById("jump");
-      const surfaces = ["stream", "stream.toolPill.unseenFilter", "camera", "lightTable", "camera.myClicks", "camera.myClicks.click", "lightTable.filmStrip", "lightTable.streams"];
+      const surfaces = ["stream", "ring.toolPill", "ring.toolPill.unseenFilter", "camera", "lightTable", "camera.myClicks", "camera.myClicks.click", "lightTable.filmStrip", "lightTable.streams"];
       sel.innerHTML = `<option value="">—</option>` + surfaces.map(id => {
         const n = nodeIndex.get(id);
         return n ? `<option value="${id}">${n.label}</option>` : "";
