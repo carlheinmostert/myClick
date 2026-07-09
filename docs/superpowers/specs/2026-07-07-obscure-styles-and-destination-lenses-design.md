@@ -81,7 +81,11 @@ Multi-person and depth-tier specifics in [§8](#8-multi-person-depth-of-field-sp
 
 ### 4.2 Removal
 
-Erase a stranger from the scene entirely via ML inpainting (LaMa — already benched on the wave board's row J, `feature/remove_people`). Removal is a **tool, toggled from the Action Toolbar**: toggling Remove enters a removal mode on the Light Table — removable strangers get a visible highlight treatment, and tapping a highlighted person removes them. Toggling the tool off (or Done) exits the mode. The reference model is Apple Photos Clean Up — tool mode, then tap the subject — which users already know. Honest fallback: when the person is too entangled with a kept subject for a plausible fill (overlapping bodies, held hands), the tap declines with a plain-English reason and the stranger stays obscured in the current style. Fail loud, never a silently bad fill. Removal remains a per-photo option — never a style, never cascaded.
+Erase a person from the scene entirely via ML inpainting (LaMa — already benched on the wave board's row J, `feature/remove_people`). Removal is a **tool, toggled from the Action Toolbar**: toggling Remove enters a removal mode on the Light Table; the user arms an erase brush and paints over the person to remove. A centre-screen confirm runs before the erase. Toggling the tool off (or Done) exits the mode. The reference model is Apple Photos Clean Up — tool mode, then indicate the subject — which users already know.
+
+**Who can be removed (founder-approved 2026-07-09, build 1568):** strangers *and* your own recognised people. Removing a consented person from your own photo leaks nothing and creates no biometric — it is a legitimate edit (e.g. one of your people wandered into a shot). A recognised target gets a **named confirm** ("Remove Lauren from this photo?"); a stranger / undetected person gets the generic "Remove this person?". The earlier hard refuse ("only strangers can be removed") is retired.
+
+**Honest entanglement fallback (unchanged):** when erasing the target would smear a person being *kept* (overlapping bodies, held hands — `RemovalEntanglement`, strict threshold 0.04), the erase declines with a plain-English reason and nothing changes. Fail loud, never a silently bad fill. That guard is about pixel damage to a neighbour, not about whose face it is. Removal remains a per-photo option — never a style, never cascaded.
 
 Rejected: the initially-specified **per-stranger long-press action** — a hidden gesture on an invisible target — replaced by the explicit tool mode.
 
