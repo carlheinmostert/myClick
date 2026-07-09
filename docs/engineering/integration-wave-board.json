@@ -1003,21 +1003,21 @@
           "featureBranch": "feat/live-photo-output",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Fail @1540 — course-correct on feat/lt-live-photo-fix (in progress); do NOT merge to integ",
-          "worktree": "/Users/chm/dev/myClick/.claude/worktrees/live-photo-output",
+          "intoInteg": "Fix ready @e069f6fb — awaiting re-stack/device",
+          "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-live-photo-fix",
           "tests": [
             {
               "id": "U",
               "text": "",
               "status": "Fail",
-              "notes": "build 1540 — Live Photo still starts video mode; blocks rest of U testing. Course-correct on feat/lt-live-photo-fix in progress. Do NOT merge integ."
+              "notes": "course-correct landed @e069f6fb on feat/lt-live-photo-fix (14 tests green). Root cause: ORTU mapped Live→Video start/stop; now Live=single-press ~1.5s auto-stop → Live Photo seal + LT motion peek. NOT on device — re-stack onto stack/ortu-device-test before CHM retest. Do NOT merge integ."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Local ORTU stack on device for testing: branch stack/ortu-device-test at /Users/chm/dev/myClick/.claude/worktrees/ortu-device-test; tip c5a68cde; build 1540 on CHM. 1540 feedback: Fail — Live Photo still starts video mode; blocks rest of U testing. Course-correct on feat/lt-live-photo-fix (worktree /Users/chm/dev/myClick/.claude/worktrees/lt-live-photo-fix) in progress — do NOT merge to integ.",
+          "notes": "Course-correct landed on feat/lt-live-photo-fix @ e069f6fb (worktree /Users/chm/dev/myClick/.claude/worktrees/lt-live-photo-fix). Root cause: ORTU mapped Live to Video start/stop; now Live = single-press ~1.5s auto-stop → Live Photo seal + LT motion peek. 14 tests green; NOT on device yet — needs re-stack onto stack/ortu-device-test before CHM retest. intoInteg NOT Merged — do NOT merge to integ. Prior ORTU stack tip c5a68cde / build 1540 is stale for this fix.",
           "onDeviceBuild": "Not merged"
         },
         {
@@ -1089,7 +1089,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ebf892b8",
+      "tip": "d80dbee1",
       "deviceBuild": null
     }
   ],
