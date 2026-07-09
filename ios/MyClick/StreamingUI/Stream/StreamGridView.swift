@@ -1468,7 +1468,7 @@ struct StreamGridCellCore: View {
                 .accessibilityIdentifier("stream-unhide-\(entry.id.uuidString.prefix(4))")
             }
 
-            if !model.readState.isSeen(entry.id) && entry.side == .inbound {
+            if model.isUnseen(entry.id) {
                 Circle().fill(Color.white).frame(width: 8, height: 8)
                     .shadow(color: .white.opacity(0.7), radius: 4)
                     .padding(.top, isFeed ? 42 : 6).padding(.trailing, isFeed ? 13 : 6)

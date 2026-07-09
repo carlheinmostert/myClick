@@ -136,15 +136,10 @@ struct RingNavShell: View {
     @ObservedObject var model: ViewfinderModel
     @ObservedObject var queue: ReviewQueue
     @ObservedObject var settings: AppSettings
+    /// Long-lived Stream composition — owned by MyClickApp so the icon badge can read unseen counts.
+    @ObservedObject var streamHolder: StreamHolder
     /// Stream APNs / deep-link tap — open the Stream surface for this Click (nil = no pending route).
     @Binding var pendingStreamRoute: StreamDeepLink?
-
-    /// The LONG-LIVED Stream composition (Task A). Owned here as a `@StateObject` so the
-    /// `StreamViewModel` (with its `decryptedImages` / `displayDecrypting` / `side` / `zoom` /
-    /// `hiddenClicks`), its `SupabaseStreamRelayApiClient`, and the `ReadStateStore` are created ONCE and
-    /// persist for the app session. `streamPanel` hands this model to a fresh `StreamView` on each mount;
-    /// only the heavy view comes and goes with the surface, never the model or its caches.
-    @StateObject private var streamHolder = StreamHolder()
 
     // K36b — the pill's LEADING SYSTEM CONTROLS (myClick + Settings) must be reachable on the ring's Stream and
     // Light Table surfaces too, not only the camera (K36 wired the viewfinder pill; K36b threads them onto every
@@ -757,9 +752,9 @@ struct RingNavShell: View {
 
     // MARK: - Counts
 
-    /// Unseen inbound Stream items. The live Stream's read-state isn't cheaply readable from the shell, so the
-    /// prototype stubs a small non-zero value to exercise the RED-numeral state on the Stream-bound handles.
-    private var inboundUnseenCount: Int { 3 }
+    /// Unseen inbound Stream items — live count from the long-lived StreamViewModel (notification accumulation).
+    /// Seen = ViewTime > 0 OR hidden OR loved. Drives Stream-bound peanut numerals (#12 / #40).
+    private var inboundUnseenCount: Int { streamHolder.model.inboundUnseenCount }
 
     /// Frames awaiting review on the REAL Light Table — the SAME `onTableCount` the camera badge shows (pocket
     /// count + in-flight captures). Drives the count on the Light-Table-bound handles, so a real capture bumps

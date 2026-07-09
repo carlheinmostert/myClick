@@ -99,6 +99,9 @@ struct MyClickApp: App {
     @StateObject private var roster: RosterAuthority
     @StateObject private var viewfinder: ViewfinderModel
     @StateObject private var settings = AppSettings()
+    /// Long-lived Stream composition (notification accumulation) — owned at app scope so the icon badge
+    /// can read inbound unseen alongside social + Light Table counts. Injected into RingNavShell.
+    @StateObject private var streamHolder = StreamHolder()
     /// App lifecycle, watched so the app-icon badge is set when myClick goes to the BACKGROUND and refreshed
     /// when it comes back (#362a). The badge is the one cue a backgrounded app can still show; here it is a
     /// purely LOCAL set — no push, no server (push is v2). The viewfinder watches scenePhase separately for
@@ -756,6 +759,7 @@ struct MyClickApp: App {
                 // width for the off-screen offset, so no injected glass width is needed.
                 NavigationStack {
                     RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings,
+                             streamHolder: streamHolder,
                              pendingStreamRoute: $pendingStreamRoute)
                         .toolbar(.hidden, for: .navigationBar)
                 }
@@ -793,6 +797,7 @@ struct MyClickApp: App {
                 // `ViewfinderView` mount that the peer-nav revert had restored; the ring graduated from the
                 // `-RingNav` dev gate to the default once it was proven on glass. docs/myclick-streaming.md §15.
                 RingNavShell(model: viewfinder, queue: viewfinder.reviewQueue, settings: settings,
+                             streamHolder: streamHolder,
                              pendingStreamRoute: $pendingStreamRoute)
                     // No coral anywhere (issue #135). The viewfinder's People / Clicks / Settings glyphs are
                     // tinted plain white to match the rest of the viewfinder chrome — but that tint is scoped
@@ -879,10 +884,10 @@ struct MyClickApp: App {
         #endif
     }
 
-    /// Recompute and write the app-icon badge (#362a). The total is the social owed count (admits +
-    /// approvals across admin Clicks, from a fresh `badgeCounts.load()`) PLUS the Light Table's unresolved-
-    /// capture count read live from the viewfinder. Local only — NO push (push is v2); this just sets the
-    /// app's own icon badge so a backgrounded app still surfaces what the user owes.
+    /// Recompute and write the app-icon badge (#362a / notification accumulation #1). The total is the social
+    /// action count (admits + approvals across admin Clicks, from a fresh `badgeCounts.load()`) PLUS the Light
+    /// Table's unresolved-capture count PLUS inbound Stream unseen. Local only — NO push (push is v2); this
+    /// just sets the app's own icon badge so a backgrounded app still surfaces what is waiting.
     ///
     /// We request LOCAL badge authorization (badge only — no alert, no sound) before the first write; if the
     /// user declines, `setBadgeCount` simply has no visible effect, so this stays fail-soft (no crash, no
@@ -890,10 +895,13 @@ struct MyClickApp: App {
     /// never load-bearing.
     @MainActor
     private func refreshAppIconBadge() async {
-        // Refresh the social counts first so the badge reflects the latest owed total (fail-soft: a failed
+        // Refresh the social counts first so the badge reflects the latest action total (fail-soft: a failed
         // load keeps last-known, per the model's §9 contract).
         await badgeCounts.load()
-        let total = badgeCounts.totalActionable(lightTableCount: viewfinder.onTableCount)
+        let total = badgeCounts.totalActionable(
+            lightTableCount: viewfinder.onTableCount,
+            streamUnseenCount: streamHolder.model.inboundUnseenCount
+        )
 
         let center = UNUserNotificationCenter.current()
         // Badge-only authorization. Requested every time is fine — once granted the OS returns immediately

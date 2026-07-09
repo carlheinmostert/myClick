@@ -40,13 +40,12 @@ final class ActionableCountsModel: ObservableObject {
     /// remembered non-zero as last-known rather than a confident clear.
     var grandTotal: Int { totalByClick.values.reduce(0, +) }
 
-    /// The TOTAL actionable count for the app-icon badge (#362a): the social owed total (`grandTotal` —
-    /// admits + approvals across admin Clicks) PLUS the Light Table's unresolved-capture count, which lives
-    /// on `ViewfinderModel.onTableCount` and so is passed in rather than owned here (this model stays the
-    /// social-only source — §6). The App scene sums the two and writes it to the app icon on background.
-    /// Never negative; a `lightTableCount` < 0 is clamped to 0 so a bad caller can't underflow the badge.
-    func totalActionable(lightTableCount: Int) -> Int {
-        grandTotal + max(0, lightTableCount)
+    /// The TOTAL actionable count for the app-icon badge (#362a / notification accumulation #1): the social
+    /// action total (`grandTotal` — admits + approvals across admin Clicks) PLUS the Light Table's unresolved-
+    /// capture count PLUS inbound Stream unseen. Light Table and Stream counts are passed in rather than owned
+    /// here (this model stays the social-only source — §6). Never negative; negative inputs are clamped to 0.
+    func totalActionable(lightTableCount: Int, streamUnseenCount: Int = 0) -> Int {
+        grandTotal + max(0, lightTableCount) + max(0, streamUnseenCount)
     }
 
     /// The owed-action total for one Click — its per-row badge number (0 = no badge).

@@ -804,6 +804,10 @@ struct StreamView: View {
             setHeartFilter: { on in withAnimation { model.heartFilterOn = on } },
             showHiddenPhotos: model.showHiddenPhotos,
             setShowHiddenPhotos: { on in withAnimation { model.showHiddenPhotos = on } },
+            // UNSEEN FILTER (#51) — count circle + tap filters feed to unseen-only.
+            unseenFilterOn: model.unseenFilterOn,
+            unseenCount: model.inboundUnseenCount,
+            setUnseenFilter: { on in withAnimation { model.unseenFilterOn = on } },
             selectedLabel: sel.map { "\(model.clickName($0.clickID)) · \(StreamViewModel.fmt($0.uploadedAt))" },
             canDownload: sel != nil,
             canRetract: sel?.side == .outbound,
@@ -1689,10 +1693,8 @@ private struct BigPhotoRow: View {
                 .accessibilityIdentifier("stream-unhide-\(entry.id.uuidString.prefix(4))")
             }
 
-            // The unseen dot is an INBOUND cue (you don't track "seen" on your own publishes). Keyed off the
-            // per-entry side so it stays correct in the merged `.both` feed (inbound photos keep their dot,
-            // outbound photos never show one), not the view-wide `model.side`.
-            if !model.readState.isSeen(entry.id) && entry.side == .inbound {
+            // The unseen dot is an INBOUND cue. Seen = ViewTime > 0 OR hidden OR loved (notification accumulation).
+            if model.isUnseen(entry.id) {
                 Circle().fill(Color.white).frame(width: 8, height: 8)
                     .shadow(color: .white.opacity(0.7), radius: 4)
                     .padding(.top, 42).padding(.trailing, 13)   // BELOW the top-right heart, never overlapping
@@ -1722,12 +1724,7 @@ private struct BigPhotoRow: View {
             // limiter-bounded) before they scroll into view.
             model.ensureDecryptedForDisplay(entry.id)
             model.prefetchAround(index: index)
-            // The dwell rule (≥50% in viewport for ~400ms) approximated as a short post-appear delay.
-            let id = entry.id
-            Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 400_000_000)
-                model.markSeen(id)
-            }
+            // Unseen clears via ViewTimeSampler (or hide/love) — no binary markSeen on dwell.
         }
         .accessibilityIdentifier("stream-photo-\(entry.id.uuidString.prefix(4))")
     }
@@ -1914,8 +1911,8 @@ private struct ClusterBlock: View {
                     // border, unchanged. Monochrome (a white-fill checkmark + lit stroke, no colour-code).
                     .strokeBorder(thumbLit(p.id) ? StreamingTheme.Palette.lit : StreamingTheme.Palette.hairline2,
                                   lineWidth: thumbLit(p.id) ? 2 : 1))
-            // Per-entry side (not `model.side`) so the merged `.both` feed dots inbound thumbs only.
-            if !model.readState.isSeen(p.id) && p.side == .inbound {
+            // Per-entry unseen (ViewTime / hide / love) — inbound only via isUnseen.
+            if model.isUnseen(p.id) {
                 Circle().fill(Color.white).frame(width: 5, height: 5)
                     .shadow(color: .white.opacity(0.7), radius: 3).padding(3)
             }

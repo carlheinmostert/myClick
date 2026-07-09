@@ -365,6 +365,7 @@ struct FloatingToolPill: View {
                     onToggleClick: { chrome.toggleClick($0) },
                     onSetHeartFilter: { chrome.setHeartFilter($0) },
                     onSetShowHiddenPhotos: { chrome.setShowHiddenPhotos($0) },
+                    onSetUnseenFilter: { chrome.setUnseenFilter($0) },
                     onDownloadTap: { handleStreamAction(id: Self.streamDownloadID, enabled: chrome.canDownload, fire: chrome.onDownload) },
                     onBatchDownloadTap: { handleStreamAction(id: Self.streamBatchDownloadID, enabled: chrome.canBatchDownload, fire: chrome.onBatchDownload) },
                     onRetractTap: { handleStreamAction(id: Self.streamRetractID, enabled: chrome.canRetract, fire: chrome.onRetract) },
@@ -405,6 +406,10 @@ struct FloatingToolPill: View {
                     StreamShowHiddenChip(on: chrome.showHiddenPhotos, height: toggleChip) { wantsOn in
                         Haptics.tap()
                         chrome.setShowHiddenPhotos(wantsOn)
+                    }
+                    StreamUnseenFilterChip(on: chrome.unseenFilterOn, count: chrome.unseenCount, height: toggleChip) { wantsOn in
+                        Haptics.tap()
+                        chrome.setUnseenFilter(wantsOn)
                     }
                 }
                 // ANCHOR SYSTEM CONTROLS (K36c) — the myClick + Settings buttons, pinned to the right anchor

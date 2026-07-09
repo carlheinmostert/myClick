@@ -441,6 +441,12 @@ final class StreamViewModel: ObservableObject {
         didSet { AppSettings.storeStreamHeartFilter(heartFilterOn) }
     }
 
+    /// UNSEEN FILTER (notification accumulation #51): when true, the feed shows only inbound photos that are
+    /// still unseen. Seen = ViewTime > 0 OR hidden OR loved — no separate mark-seen tap.
+    @Published var unseenFilterOn = false {
+        didSet { AppSettings.storeStreamUnseenFilter(unseenFilterOn) }
+    }
+
     /// Per-photo HIDE (Row E) — ids hidden from the user's timeline (persisted in display-cache sidecars).
     /// `@Published` so dimming + the hide filter re-derive when hide toggles. ON-DEVICE ONLY.
     @Published private(set) var hiddenPhotoIDs: Set<BlobID> = []
@@ -979,6 +985,7 @@ final class StreamViewModel: ObservableObject {
         // stored property directly so the `didSet` doesn't re-write the value it just read, mirroring `side`).
         self.heartFilterOn = AppSettings.storedStreamHeartFilter()
         self.showHiddenPhotos = AppSettings.storedStreamShowHiddenPhotos()
+        self.unseenFilterOn = AppSettings.storedStreamUnseenFilter()
         // Re-derive the heatmap whenever a read flag flips.
         readState.objectWillChangePublisher
             .sink { [weak self] in self?.objectWillChange.send() }
@@ -1312,9 +1319,24 @@ final class StreamViewModel: ObservableObject {
             .filter { showHiddenPhotos || !isPhotoHidden($0.id) }
             // HEART FILTER (Heart Slice A)
             .filter { !heartFilterOn || effectiveHearted($0.id) }
+            // UNSEEN FILTER (notification accumulation #51)
+            .filter { !unseenFilterOn || isUnseen($0.id) }
             // TRANSIENT ARRIVALS FILTER (Live Activity Tap-to-View) — only the announced arrivals.
             .filter { arrivalsFilter?.contains($0.id) ?? true }
             .sorted { $0.uploadedAt > $1.uploadedAt }
+    }
+
+    /// Whether an inbound photo is still unseen. Seen when ANY of: ViewTime > 0, hidden, or loved.
+    /// Outbound photos are never "unseen" for the receive-side accumulation family.
+    func isUnseen(_ id: BlobID) -> Bool {
+        guard let entry = entries.first(where: { $0.id == id }), entry.side == .inbound else { return false }
+        return viewTimeSeconds(id) == 0 && !isPhotoHidden(id) && !effectiveHearted(id)
+    }
+
+    /// All inbound unseen photos in the loaded feed (including under hidden Clicks). Drives Stream peanuts
+    /// and the app-icon badge rollup — destination count, not the filtered visible set.
+    var inboundUnseenCount: Int {
+        entries.filter { isUnseen($0.id) }.count
     }
 
     /// Whether the heart filter is ON but NOTHING is effectively hearted in the *visible* feed — drives the
@@ -1328,11 +1350,11 @@ final class StreamViewModel: ObservableObject {
         return !preHeartFilter.contains { effectiveHearted($0.id) }
     }
 
-    var unseenVisibleCount: Int { visible.filter { !readState.isSeen($0.id) }.count }
+    var unseenVisibleCount: Int { visible.filter { isUnseen($0.id) }.count }
 
     /// "All caught up here — N more under hidden Clicks" honesty (data-model §9.2 / streaming §15.3).
     var hiddenUnseenCount: Int {
-        entries.filter { hiddenClicks.contains($0.clickID) && !readState.isSeen($0.id) }.count
+        entries.filter { hiddenClicks.contains($0.clickID) && isUnseen($0.id) }.count
     }
 
     // MARK: Filters / selection / seen
@@ -1346,7 +1368,6 @@ final class StreamViewModel: ObservableObject {
 
     func select(_ id: BlobID) {
         selectedID = id
-        markSeen(id)
         Haptics.tap()
     }
 
@@ -1375,10 +1396,10 @@ final class StreamViewModel: ObservableObject {
     /// it turns off.
     func setSelectMode(_ on: Bool) { selectMode = on }
 
-    /// Toggle one photo's membership in the multi-selection set (item 5). The select-ON single-tap path. Marks
-    /// the photo seen (you looked at it to pick it) with a light haptic, mirroring `select`'s seen behaviour.
+    /// Toggle one photo's membership in the multi-selection set (item 5). The select-ON single-tap path.
+    /// Selecting alone does not clear unseen — that requires ViewTime, hide, or love.
     func toggleSelection(_ id: BlobID) {
-        if selection.contains(id) { selection.remove(id) } else { selection.insert(id); markSeen(id) }
+        if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
         Haptics.tap()
     }
 
@@ -1407,14 +1428,13 @@ final class StreamViewModel: ObservableObject {
     /// Apply a paint sweep's polarity to ONE cell the finger is over. Idempotent — a no-op when the cell is
     /// already in the target state (so re-crossing a cell mid-sweep neither thrashes the set nor re-buzzes).
     /// Returns true ONLY when the membership actually changed, so the view can fire a light haptic per newly
-    /// painted cell (not on every drag tick). Marks a newly-selected cell seen, mirroring `toggleSelection`.
+    /// painted cell (not on every drag tick). Selecting alone does not clear unseen.
     @discardableResult
     func applyPaint(to id: BlobID, mode: PaintMode) -> Bool {
         switch mode {
         case .selecting:
             guard !selection.contains(id) else { return false }
             selection.insert(id)
-            markSeen(id)
             return true
         case .deselecting:
             guard selection.contains(id) else { return false }
@@ -1426,12 +1446,12 @@ final class StreamViewModel: ObservableObject {
     // MARK: Peek (item 4)
 
     /// PEEK a photo (item 4 — the select-OFF single tap). Pops it to feed-size over the hazy grid, decrypts it
-    /// for display, and accrues ViewTime to it EXCLUSIVELY while peeking. Marks it seen + a light nav cue. Does
-    /// NOT touch the multi-selection or the zoom scale (so a tap-out lands back on the same zoomed-out grid).
+    /// for display, and accrues ViewTime to it EXCLUSIVELY while peeking. Unseen clears when ViewTime accrues
+    /// (or on hide/love) — peek alone does not flip a binary seen flag. Does NOT touch the multi-selection or
+    /// the zoom scale (so a tap-out lands back on the same zoomed-out grid).
     func peek(_ id: BlobID) {
         peekedID = id
         selectedID = id          // keep the card's one-photo target + the focus anchor in step with the peek
-        markSeen(id)
         ensureDecryptedForDisplay(id)
         Haptics.navTap()
         syncStreamBeansHidden()

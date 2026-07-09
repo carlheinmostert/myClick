@@ -456,6 +456,7 @@ final class AppSettings: ObservableObject {
     private static let streamHiddenClicksKey = "stream.hiddenClicks"
     private static let streamHeartFilterKey = "stream.heartFilter"
     private static let streamShowHiddenPhotosKey = "stream.showHiddenPhotos"
+    private static let streamUnseenFilterKey = "stream.unseenFilter"
     private static let streamZoomGainKey = "stream.zoomGain"
     private static let streamBeansDiagnosticKey = "stream.showBeansDiagnostic"
 
@@ -514,6 +515,15 @@ final class AppSettings: ObservableObject {
     }
     static func storeStreamShowHiddenPhotos(_ on: Bool, defaults: UserDefaults = .standard) {
         defaults.set(on, forKey: streamShowHiddenPhotosKey)
+    }
+
+    /// The persisted Stream UNSEEN display-filter state (notification accumulation #51). Absent -> false
+    /// (show all). When true, the feed shows only inbound photos that are still unseen.
+    static func storedStreamUnseenFilter(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: streamUnseenFilterKey)
+    }
+    static func storeStreamUnseenFilter(_ on: Bool, defaults: UserDefaults = .standard) {
+        defaults.set(on, forKey: streamUnseenFilterKey)
     }
 
     static func storedStreamBeansDiagnostic(defaults: UserDefaults = .standard) -> Bool {

@@ -576,6 +576,12 @@ struct StreamPillChrome {
     var showHiddenPhotos: Bool
     var setShowHiddenPhotos: (Bool) -> Void
 
+    /// UNSEEN FILTER (notification accumulation #51): when true, show only inbound photos still unseen.
+    /// `unseenCount` is the destination rollup (all inbound unseen), shown as a count circle on the control.
+    var unseenFilterOn: Bool
+    var unseenCount: Int
+    var setUnseenFilter: (Bool) -> Void
+
     // TRULY-CONTINUOUS ZOOM (2026-06-30): the zoom ladder labels + index + `setZoom` were REMOVED from the chrome.
     // The Stream zoom is a continuous size axis driven only by the pinch — there is no discrete level to surface in
     // the pill, so the card no longer carries a zoom segment (and this struct no longer needs the `StreamZoom`

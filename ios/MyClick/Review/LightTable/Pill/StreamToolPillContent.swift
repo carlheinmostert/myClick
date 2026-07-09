@@ -140,6 +140,39 @@ struct StreamShowHiddenChip: View {
     }
 }
 
+/// UNSEEN FILTER bar chip (notification accumulation #51) — count circle of inbound unseen; tap filters feed.
+struct StreamUnseenFilterChip: View {
+    let on: Bool
+    let count: Int
+    let height: CGFloat
+    let onToggle: (Bool) -> Void
+
+    var body: some View {
+        Button { onToggle(!on) } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "circle.dotted")
+                    .font(.system(size: 12, weight: .semibold))
+                if count > 0 {
+                    Text(count > 999 ? "999+" : "\(count)")
+                        .font(.system(size: 11, weight: .bold).monospacedDigit())
+                }
+            }
+            .foregroundStyle(on ? Color.black : Color.white.opacity(0.85))
+            .padding(.horizontal, count > 0 ? 8 : 0)
+            .frame(minWidth: height, minHeight: height)
+            .background(
+                Capsule().fill(on ? Color.white : Color.white.opacity(0.12))
+                    .overlay(Capsule().stroke(.white.opacity(on ? 0 : 0.35), lineWidth: 1))
+            )
+        }
+        .buttonStyle(.plain)
+        .opacity(count > 0 || on ? 1 : 0.45)
+        .accessibilityIdentifier("stream-unseen-filter-chip")
+        .accessibilityLabel("Unseen only")
+        .accessibilityValue(on ? "on, \(count)" : "off, \(count)")
+    }
+}
+
 /// Card toggle for show hidden — worded pair to the bar chip.
 struct StreamShowHiddenToggle: View {
     let on: Bool
@@ -163,6 +196,43 @@ struct StreamShowHiddenToggle: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("stream-show-hidden")
+    }
+}
+
+/// Card toggle for unseen filter — worded pair to the bar chip, with live count.
+struct StreamUnseenFilterToggle: View {
+    let on: Bool
+    let count: Int
+    let onToggle: (Bool) -> Void
+
+    var body: some View {
+        Button { onToggle(!on) } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "circle.dotted")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(on ? Color.black : Color.white.opacity(0.82))
+                Text(on ? "Unseen only" : "Show unseen")
+                    .font(.system(size: 12, weight: on ? .semibold : .regular))
+                    .foregroundStyle(on ? Color.black : Color.white.opacity(0.8))
+                if count > 0 {
+                    Text(count > 999 ? "999+" : "\(count)")
+                        .font(.system(size: 11, weight: .bold).monospacedDigit())
+                        .foregroundStyle(on ? Color.black.opacity(0.7) : Color.white.opacity(0.7))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule().stroke(on ? Color.black.opacity(0.35) : Color.white.opacity(0.45), lineWidth: 1)
+                        )
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(
+                Capsule().fill(on ? Color.white : Color.white.opacity(0.10))
+                    .overlay(Capsule().stroke(.white.opacity(on ? 0 : 0.3), lineWidth: 1))
+            )
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("stream-unseen-filter")
     }
 }
 
@@ -309,6 +379,7 @@ struct StreamPillCard: View {
     let onToggleClick: (String) -> Void
     let onSetHeartFilter: (Bool) -> Void
     let onSetShowHiddenPhotos: (Bool) -> Void
+    let onSetUnseenFilter: (Bool) -> Void
     let onDownloadTap: () -> Void
     let onBatchDownloadTap: () -> Void
     let onRetractTap: () -> Void
@@ -362,6 +433,12 @@ struct StreamPillCard: View {
             section("Hidden photos") {
                 StreamShowHiddenToggle(on: chrome.showHiddenPhotos,
                                        onToggle: onSetShowHiddenPhotos)
+            }
+
+            section("Unseen") {
+                StreamUnseenFilterToggle(on: chrome.unseenFilterOn,
+                                         count: chrome.unseenCount,
+                                         onToggle: onSetUnseenFilter)
             }
 
             // TRULY-CONTINUOUS ZOOM The zoom is a continuous size axis the

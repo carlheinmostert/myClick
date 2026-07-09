@@ -191,7 +191,8 @@ final class StreamWave2Tests: XCTestCase {
         vm.peek(a)
         XCTAssertEqual(vm.peekedID, a)
         XCTAssertEqual(vm.selectedID, a, "peek keeps the card's one-photo target in step")
-        XCTAssertTrue(vm.readState.isSeen(a), "peeking marks the photo seen")
+        // Peek alone must not mark ReadStateStore seen — ViewTimeSampler / hide / love clear unseen.
+        XCTAssertFalse(vm.readState.isSeen(a), "peeking must not call legacy markSeen")
     }
 
     func test_peek_exit_preservesZoom() async throws {

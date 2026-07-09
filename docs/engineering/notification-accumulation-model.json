@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "title": "myClick notification accumulation model",
   "updated": "2026-07-09",
   "purpose": "Stable hierarchical map of every logical UI target where notifications can accumulate. Used as the specification for drill-down paths — not a pixel inventory of every control.",
@@ -80,8 +80,8 @@
           "loved"
         ]
       },
-      "source": "ViewTime + hide + heart (display cache). Binary ReadStateStore.markSeen is legacy for the white dot; peanut rollup still stubbed.",
-      "status": "partial",
+      "source": "StreamViewModel.isUnseen / inboundUnseenCount (ViewTime + hide + love)",
+      "status": "implemented",
       "layer": "accumulation"
     },
     {
@@ -121,7 +121,7 @@
       }
     ],
     "status": "partial",
-    "notes": "App-icon badge should sum accumulation kinds: action + review + unseen. Today code only sums ActionableCountsModel.grandTotal + onTableCount — unseen not yet included. OS push is a channel (see pushRouting), not part of the badge sum.",
+    "notes": "App-icon badge sums action + review + unseen. Implemented via ActionableCountsModel.totalActionable(lightTableCount:streamUnseenCount:) reading StreamHolder.model.inboundUnseenCount. Push is a channel (see pushRouting), not part of the badge sum.",
     "children": [
       {
         "id": "ring",
@@ -192,7 +192,7 @@
                       }
                     ],
                     "status": "implemented",
-                    "notes": "Unseen when inbound && viewTime==0 && !hidden && !loved. Any of ViewTime>0, hide, or love clears it.",
+                    "notes": "Unseen when inbound && viewTime==0 && !hidden && !loved. Any of ViewTime>0, hide, or love clears it. White-dot sites use StreamViewModel.isUnseen.",
                     "ref": 7
                   },
                   {
@@ -244,8 +244,8 @@
                     "visual": "count-circle"
                   }
                 ],
-                "status": "planned",
-                "notes": "Stream chrome FloatingToolPill. Hosts the unseen filter control — the on-Stream place to see the rollup count.",
+                "status": "implemented",
+                "notes": "Stream chrome FloatingToolPill hosts the unseen filter control.",
                 "children": [
                   {
                     "id": "stream.toolPill.unseenFilter",
@@ -258,7 +258,7 @@
                         "visual": "count-circle"
                       }
                     ],
-                    "status": "planned",
+                    "status": "implemented",
                     "notes": "Shows unseen inbound count. Tap toggles feed filter to unseen-only (viewTime==0 && !hidden && !loved); tap again clears the filter.",
                     "ref": 51
                   }
@@ -301,8 +301,8 @@
                     "visual": "count-circle"
                   }
                 ],
-                "status": "partial",
-                "notes": "Leading edge. Should show inbound unseen rollup; currently stubbed (hardcoded 3).",
+                "status": "implemented",
+                "notes": "Live inboundUnseenCount from StreamViewModel (no longer stubbed).",
                 "ref": 12
               },
               {
@@ -681,8 +681,8 @@
                     "visual": "count-circle"
                   }
                 ],
-                "status": "partial",
-                "notes": "Trailing wrap. Same stubbed inbound unseen as Camera→Stream.",
+                "status": "implemented",
+                "notes": "Live inboundUnseenCount from StreamViewModel (no longer stubbed).",
                 "ref": 40
               },
               {
