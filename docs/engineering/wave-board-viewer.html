@@ -1192,8 +1192,8 @@
           "featureBranch": "feat/live-photo-output",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Course-correct in progress — feat/lt-live-photo-timer + feat/lt-live-photo-layout; do NOT merge integ",
-          "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-live-photo-fix",
+          "intoInteg": "Layout fix ready @914d8757; timer still in progress — NOT Merged",
+          "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-live-photo-layout",
           "tests": [
             {
               "id": "U",
@@ -1211,14 +1211,14 @@
               "id": "U7",
               "text": "",
               "status": "Fail",
-              "notes": "build 1542 @ 8ade55e8 — Live Photo breaks LT film-strip/STREAMS layout (screenshot); swipe to photo/video recovers. Course-correct feat/lt-live-photo-layout. Do NOT merge integ."
+              "notes": "Fix ready @914d8757 on feat/lt-live-photo-layout — VideoPlayer chrome escaped plate; now clipped AVPlayerLayer only; 3 tests green. NOT on device; waiting on timer for full U re-stack. Do NOT merge integ."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Build 1542 on CHM @ tip 8ade55e8 (stack/ortu-device-test). Carl feedback: U5 Partial — Live auto-stop works but timer still shows (feels like must pause); question pre-shutter buffer — course-correct feat/lt-live-photo-timer. U7 Fail — Live Photo breaks LT film-strip/STREAMS layout (screenshot); swipe to photo/video recovers — course-correct feat/lt-live-photo-layout. intoInteg NOT Merged — do NOT merge to integ. R/O Pass retained @1540 — do not ask retest.",
+          "notes": "Layout course-correct landed on feat/lt-live-photo-layout @ 914d8757 (worktree lt-live-photo-layout). Root cause: SwiftUI VideoPlayer chrome escaped plate; now clipped AVPlayerLayer only. 3 tests green; NOT on device. Still waiting on feat/lt-live-photo-timer for full U re-stack. T already fix ready @d6168a3a. intoInteg NOT Merged — do NOT merge to integ.",
           "onDeviceBuild": "Not merged",
           "build": "1542"
         },
@@ -1291,7 +1291,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "86a558d3",
+      "tip": "0e1870d1",
       "deviceBuild": null
     }
   ],
