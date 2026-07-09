@@ -179,10 +179,11 @@ final class VideoRenderWorkerTests: XCTestCase {
             if progressID == id, progress.phase == .waiting { waiting.signal() }
         }
 
-        // Blocked: thermal .serious — must NOT start; item stays `.rendering`.
+        // Blocked: thermal .critical — must NOT start; item stays `.rendering`.
+        // (`.serious` may run — see VideoRenderGovernanceTests / PROTOCOL §8.14.)
         worker.setGovernanceOverride(VideoRenderGovernance.Snapshot(
             captureLive: false,
-            thermalState: .serious,
+            thermalState: .critical,
             batteryState: .unplugged,
             isLowPowerMode: false,
             memoryPressure: false))
@@ -199,6 +200,25 @@ final class VideoRenderWorkerTests: XCTestCase {
         worker.setGovernanceOverride(Self.clearGovernance)
         XCTAssertEqual(done.wait(timeout: .now() + 180), .success,
                        "clearing the gate must resume the deferred clip")
+        XCTAssertEqual(try store.loadAll().first?.state, .undecided)
+    }
+
+    func test_renderWorker_thermalSerious_doesNotDefer() throws {
+        let store = try makeStore()
+        let id = try store.putRenderingVideo(originalMovie: try Self.makeSyntheticClip(frames: 2),
+                                             placeholderThumbnail: solid(16, 128))
+        let done = DispatchSemaphore(value: 0)
+        let worker = VideoRenderWorker(store: store)
+        worker.setOnRendered { rendered in if rendered.id == id { done.signal() } }
+        worker.setGovernanceOverride(VideoRenderGovernance.Snapshot(
+            captureLive: false,
+            thermalState: .serious,
+            batteryState: .unplugged,
+            isLowPowerMode: false,
+            memoryPressure: false))
+        worker.enqueue(id)
+        XCTAssertEqual(done.wait(timeout: .now() + 180), .success,
+                       "serious thermal must not strand a short clip behind Waiting…")
         XCTAssertEqual(try store.loadAll().first?.state, .undecided)
     }
 

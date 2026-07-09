@@ -21,7 +21,8 @@ struct VideoRenderProgress: Equatable, Sendable {
     /// Total frames in the clip when known (nil until the first pass has counted / estimated).
     /// Nil while `.waiting`.
     let totalFrames: Int?
-    /// Short human reason when `phase == .waiting` (e.g. "phone is warm"). Nil otherwise.
+    /// Short human reason when `phase == .waiting` (e.g. thermal state + defer threshold).
+    /// Never invents a °C reading — iOS only exposes `ProcessInfo.ThermalState`.
     let waitingReason: String?
 
     init(phase: Phase, completedFrames: Int, totalFrames: Int?, waitingReason: String? = nil) {
@@ -69,12 +70,15 @@ struct VideoRenderProgress: Equatable, Sendable {
 }
 
 extension VideoRenderGovernance.BlockReason {
-    /// Short strip copy — plain English, no PROTOCOL jargon.
+    /// Short strip copy. Thermal lines name the real `ProcessInfo.ThermalState` case and the
+    /// hard-defer threshold — never a fake °C (iOS does not expose numeric temperature to apps).
     var userFacingLabel: String {
         switch self {
         case .captureLive:       return "camera is busy"
-        case .thermalSerious:    return "phone is warm"
-        case .thermalCritical:   return "phone is hot"
+        // Soft band only — gate no longer hard-defers at `.serious`. Label kept for mid-clip /
+        // override paths that still emit this reason.
+        case .thermalSerious:    return "thermal: serious · defer at critical"
+        case .thermalCritical:   return "thermal: critical · defer at critical"
         case .lowPowerOnBattery: return "Low Power Mode"
         case .memoryPressure:    return "freeing memory"
         }
