@@ -22,8 +22,11 @@ import os
 /// Fail-closed: empty roster / never-resolved track / association ambiguity → obscure. A track is kept clear
 /// only when confidently recognised. Develop still only ever saves the RENDER movie — never the original.
 ///
-/// GOVERNANCE: SINGLE-FLIGHT + SUSPEND-WHILE-RECORDING. Full thermal / charging / memory governance (D13) is
-/// a marked TODO in `kick()`.
+/// GOVERNANCE (D13 / PROTOCOL §8.14): single-flight; hard-suspend while capture is live; then thermal /
+/// charging-idle / memory gates via `VideoRenderGovernance`. A blocked gate **defers** (item stays
+/// `.rendering`) — never a silent skip or partial develop. Mid-clip defer restarts the two passes from
+/// the beginning of that clip until frame-checkpoint resume lands (follow-up). O2 audio mux (PROTOCOL §8.18)
+/// is preserved on the Pass-2 path.
 ///
 /// `@unchecked Sendable`: mutable scheduling state is guarded by `lock`; the store is `Sendable`; the
 /// shared `CIContext` is thread-safe and REUSED.
@@ -47,6 +50,8 @@ final class VideoRenderWorker: @unchecked Sendable {
         case writerFailed(String)
         case noFramesProduced
         case muxTimedOut(String)
+        /// Mid-clip governance defer (thermal / LPM / memory). Not a hard failure — the id is re-queued.
+        case deferred(VideoRenderGovernance.BlockReason)
         var description: String {
             switch self {
             case .noVideoTrack:        return "no video track in the sealed movie"
@@ -54,6 +59,7 @@ final class VideoRenderWorker: @unchecked Sendable {
             case .writerFailed(let s): return "AVAssetWriter failed: \(s)"
             case .noFramesProduced:    return "the movie produced no frames"
             case .muxTimedOut(let s):  return "audio mux stalled: \(s)"
+            case .deferred(let r):     return "render deferred: \(r)"
             }
         }
     }
@@ -61,6 +67,8 @@ final class VideoRenderWorker: @unchecked Sendable {
     private let store: EncryptedPocketStore
     private let engine: RecognitionEngine
     private let obscurer: ImageObscuring
+    /// Live ProcessInfo / battery / memory sensor. Tests may inject a fixed snapshot via `governanceOverride`.
+    private let governanceSensor: VideoRenderGovernanceSensor
     /// Fresh roster at render time (PROTOCOL §8.16). Empty ⇒ obscure-all (fail-closed). Invoked on the
     /// worker queue at the start of each `renderOne`. Default `{ [] }` keeps headless tests fail-closed.
     /// Late-bound via `setRosterProvider` when the owner needs to capture `self` (same pattern as
@@ -74,12 +82,16 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// Fired periodically during Pass 1/2 so the Light Table strip placeholder can show percent / frame N of M.
     /// Overlay UI only — never baked into the saved movie. Late-bound via `setOnProgress`.
     private var _onProgress: (@Sendable (UUID, VideoRenderProgress) -> Void)?
+    /// Test seam: when non-nil, `kick` / mid-clip checks use this snapshot instead of the live sensor.
+    private var _governanceOverride: VideoRenderGovernance.Snapshot?
 
     private let queue = DispatchQueue(label: "camera.myclick.videorender", qos: .utility)
     private let lock = NSLock()
     private var pending: [UUID] = []
     private var isRendering = false
     private var recordingInProgress = false
+    /// Retained so the sensor's NotificationCenter observers stay alive for the worker's lifetime.
+    private var governanceChangeHookInstalled = false
 
     private static let log = Logger(subsystem: "camera.myclick", category: "video-render")
 
@@ -88,12 +100,22 @@ final class VideoRenderWorker: @unchecked Sendable {
              pipeline: DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold)),
          obscurer: ImageObscuring = SegmentationObscurer(),
          rosterProvider: @escaping @Sendable () -> [EnrolledPerson] = { [] },
-         onRendered: (@Sendable (Rendered) -> Void)? = nil) {
+         onRendered: (@Sendable (Rendered) -> Void)? = nil,
+         governanceSensor: VideoRenderGovernanceSensor = VideoRenderGovernanceSensor()) {
         self.store = store
         self.engine = engine
         self.obscurer = obscurer
+        self.governanceSensor = governanceSensor
         self._rosterProvider = rosterProvider
         self._onRendered = onRendered
+        installGovernanceChangeHookIfNeeded()
+    }
+
+    /// Test-only: pin the governance snapshot so scheduling tests don't depend on the host device's thermal
+    /// / battery state. Pass `nil` to resume live sensing.
+    func setGovernanceOverride(_ snapshot: VideoRenderGovernance.Snapshot?) {
+        lock.lock(); _governanceOverride = snapshot; lock.unlock()
+        kick()
     }
 
     func setOnRendered(_ handler: @escaping @Sendable (Rendered) -> Void) {
@@ -117,6 +139,7 @@ final class VideoRenderWorker: @unchecked Sendable {
 
     func setRecording(_ recording: Bool) {
         lock.lock(); recordingInProgress = recording; lock.unlock()
+        governanceSensor.setCaptureLive(recording)
         if !recording { kick() }
     }
 
@@ -135,8 +158,56 @@ final class VideoRenderWorker: @unchecked Sendable {
         kick()
     }
 
-    /// Single-flight pump. TODO (#D13): also gate on thermal state, Low Power Mode, and available memory.
+    /// Re-queue an id at the FRONT (mid-clip defer / governance block). Does not call `kick` — the caller
+    /// clears `isRendering` then kicks so the pump re-evaluates gates before starting again.
+    private func requeueFront(_ id: UUID) {
+        lock.lock()
+        pending.removeAll { $0 == id }
+        pending.insert(id, at: 0)
+        lock.unlock()
+    }
+
+    private func currentGovernanceSnapshot() -> VideoRenderGovernance.Snapshot {
+        lock.lock()
+        let override = _governanceOverride
+        let recording = recordingInProgress
+        lock.unlock()
+        // Override pins thermal / LPM / memory for tests, but capture-live always wins — even under
+        // an override — so a mid-clip `setRecording(true)` hard-suspends (PROTOCOL §8.14 gate 1).
+        var snap = override ?? governanceSensor.snapshot()
+        if recording { snap.captureLive = true }
+        return snap
+    }
+
+    private func installGovernanceChangeHookIfNeeded() {
+        lock.lock()
+        let already = governanceChangeHookInstalled
+        if !already { governanceChangeHookInstalled = true }
+        lock.unlock()
+        guard !already else { return }
+        governanceSensor.setOnChange { [weak self] in self?.kick() }
+    }
+
+    private var pendingCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return pending.count
+    }
+
+    /// Single-flight pump with D13 governance. A blocked gate leaves the id at the front of the queue
+    /// and returns without starting work — fail loud via log, never a silent skip of obscuring.
     private func kick() {
+        lock.lock()
+        guard !isRendering, !pending.isEmpty else { lock.unlock(); return }
+        // Capture-live is also in the governance snapshot; keep the fast path for the recording flag.
+        if recordingInProgress { lock.unlock(); return }
+        lock.unlock()
+
+        let snap = currentGovernanceSnapshot()
+        if let reason = VideoRenderGovernance.blockReason(snap) {
+            Self.log.info("video render deferred (\(reason.description, privacy: .public)); \(self.pendingCount, privacy: .public) clip(s) waiting")
+            return
+        }
+
         lock.lock()
         guard !isRendering, !recordingInProgress, !pending.isEmpty else { lock.unlock(); return }
         let next = pending.removeFirst()
@@ -146,9 +217,12 @@ final class VideoRenderWorker: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self else { return }
             do {
-                let rendered = try self.renderOne(id: next)
+                let rendered = try self.renderOneGoverned(id: next)
                 self.lock.lock(); let handler = self._onRendered; self.lock.unlock()
                 handler?(rendered)
+            } catch let VideoRenderError.deferred(reason) {
+                Self.log.info("video render mid-clip defer for \(next.uuidString, privacy: .public): \(reason.description, privacy: .public)")
+                self.requeueFront(next)
             } catch {
                 Self.log.error("video render failed for \(next.uuidString, privacy: .public): \(String(describing: error), privacy: .public)")
                 self.lock.lock(); let fail = self._onRenderFailed; self.lock.unlock()
@@ -163,8 +237,18 @@ final class VideoRenderWorker: @unchecked Sendable {
 
     /// Render ONE `.rendering` item: Pass 1 timeline → Pass 2 obscured movie + poster → seal.
     /// Optional `timelineOverride` skips Pass 1 (re-render after Show-anyway / correction — #669).
+    /// Synchronous path used by tests; does **not** consult governance (tests call this directly).
+    /// The scheduled pump uses `renderOneGoverned` so mid-clip gates apply.
     @discardableResult
     func renderOne(id: UUID, timelineOverride: VideoTrackTimeline? = nil) throws -> Rendered {
+        try renderOne(id: id, timelineOverride: timelineOverride, checkGovernance: false)
+    }
+
+    private func renderOneGoverned(id: UUID) throws -> Rendered {
+        try renderOne(id: id, timelineOverride: nil, checkGovernance: true)
+    }
+
+    private func renderOne(id: UUID, timelineOverride: VideoTrackTimeline?, checkGovernance: Bool) throws -> Rendered {
         let movie = try store.decryptOriginalVideo(id)
         lock.lock(); let roster = _rosterProvider(); let onProgress = _onProgress; lock.unlock()
         // Live Photo (#669): full-res shutter still sealed alongside the movie, when present.
@@ -179,12 +263,20 @@ final class VideoRenderWorker: @unchecked Sendable {
             try? FileManager.default.removeItem(at: outURL)
         }
 
+        let gate: (() throws -> Void)? = checkGovernance ? { [weak self] in
+            guard let self else { return }
+            if let reason = VideoRenderGovernance.blockReason(self.currentGovernanceSnapshot()) {
+                throw VideoRenderError.deferred(reason)
+            }
+        } : nil
+
         let (poster, faces, timeline) = try Self.renderMovie(
             at: inURL, to: outURL,
             engine: engine, obscurer: obscurer, roster: roster,
             onProgress: { progress in onProgress?(id, progress) },
             timelineOverride: timelineOverride,
-            shutterStill: shutterStill)
+            shutterStill: shutterStill,
+            governanceCheck: gate)
         let renderData = try Data(contentsOf: outURL)
         // Stamp against the item's frozen clickRefs (PROTOCOL §8.16) — context frozen at record time.
         let clickRefs = try? store.clickRefs(of: id)
@@ -207,7 +299,8 @@ final class VideoRenderWorker: @unchecked Sendable {
                                     roster: [EnrolledPerson],
                                     onProgress: ((VideoRenderProgress) -> Void)?,
                                     timelineOverride: VideoTrackTimeline? = nil,
-                                    shutterStill: CGImage? = nil) throws
+                                    shutterStill: CGImage? = nil,
+                                    governanceCheck: (() throws -> Void)? = nil) throws
     -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         let asset = AVURLAsset(url: inURL)
         let track = try loadFirstVideoTrack(asset)
@@ -223,7 +316,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         } else {
             var analyser = VideoTrackAnalyser(
                 recognizer: AnalysisRecognizer(engine: engine, fullSize: naturalSize))
-            try streamFrames(asset: asset, track: track, maxLongestSide: analysisMaxLongestSide) { frame, _ in
+            try streamFrames(asset: asset, track: track, maxLongestSide: analysisMaxLongestSide, governanceCheck: governanceCheck) { frame, _ in
                 analyser.ingest(frame: frame.image, roster: roster, fullFrameSize: naturalSize)
                 pass1Count += 1
                 // Throttle UI updates (~every 4 frames) so MainActor isn't flooded on long clips.
@@ -281,7 +374,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         let style = AppSettings.storedObscureStyle()
         var wroteAny = false
         var pass2Count = 0
-        try streamFrames(asset: asset, track: track, maxLongestSide: nil) { frame, pts in
+        try streamFrames(asset: asset, track: track, maxLongestSide: nil, governanceCheck: governanceCheck) { frame, pts in
             let blur = timeline.blurBoxes(onFrame: frame.frameIndex)
             let obscured = obscurer.obscure(frame.image, blurring: blur, style: style, quality: .develop)
                 ?? frame.image
@@ -348,8 +441,10 @@ final class VideoRenderWorker: @unchecked Sendable {
     /// Decode every video sample as 32BGRA. When `maxLongestSide` is set, downscale before handing the
     /// frame to `body` (Pass 1). Pass 2 passes nil and keeps full resolution. Re-opens a fresh reader
     /// each call so Pass 1 and Pass 2 are independent.
+    /// `governanceCheck` runs before each frame so a mid-clip thermal/memory block can abort cleanly.
     private static func streamFrames(asset: AVURLAsset, track: AVAssetTrack,
                                      maxLongestSide: CGFloat?,
+                                     governanceCheck: (() throws -> Void)? = nil,
                                      body: (FrameRef, CMTime) throws -> Void) throws {
         let reader = try AVAssetReader(asset: asset)
         let readerOutput = AVAssetReaderTrackOutput(
@@ -366,6 +461,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         while reader.status == .reading, let sample = readerOutput.copyNextSampleBuffer() {
             try autoreleasepoolThrowing {
                 defer { CMSampleBufferInvalidate(sample) }
+                try governanceCheck?()
                 let pts = CMSampleBufferGetPresentationTimeStamp(sample)
                 guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { return }
                 var sourceCI = CIImage(cvPixelBuffer: pixelBuffer)
