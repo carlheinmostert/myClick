@@ -139,6 +139,15 @@ struct FloatingToolPill: View {
     /// tap-to-reconnect, the owed-approvals badge, and opening the Clicks hub.
     var systemControls: PillSystemControls? = nil
 
+    /// CAPTURE MODE chrome (#666 / D14) — the always-on mode indicator + the expanding Photo/Video/Live row.
+    /// nil on Light Table / Stream (mode is a viewfinder concern). When non-nil the primary row shows a
+    /// shutter-miniature chip and tapping it grows the three-way selector as an in-place capsule row (#667).
+    var captureModeChrome: CaptureModeChrome? = nil
+
+    /// STYLES rack chrome (#667 / D16) — when non-nil, the Styles toggle grows an in-place rack row inside
+    /// this capsule instead of a detached bottom slab. nil on the viewfinder (no Styles there).
+    var styleRackChrome: StyleRackChrome? = nil
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     /// THE DRILL-OUT HANDLE inputs (part 3) — the single consistent back button on the loupe surfaces.
@@ -193,9 +202,32 @@ struct FloatingToolPill: View {
     /// just occurred" — both read from `tool.stateMeaning`, so the two copies can never drift.
     @State private var barTransient: BarTransientHint?
 
+    /// THE SELF-EXPANDING ROW (#667 / D16) — at most one in-place row grown inside the capsule. nil = primary
+    /// row only. Opening mode collapses styles (and vice versa); the out-handle never develops a second slab.
+    @State private var expandedRow: PillExpandedRow?
+
     /// The toggles the BAR renders as chips — the card's toggles MINUS any card-only tool (the mic, this wave).
     /// The card still renders every toggle; this is the bar's stricter subset (`barToggles`).
     private var toggleTools: [PillTool] { ToolCardSections.barToggles(tools) }
+
+    /// Whether the always-on capture-mode chip is mounted (viewfinder with `captureModeChrome`).
+    private var showsCaptureModeChip: Bool { captureModeChrome != nil }
+
+    /// Whether an expanded content row is currently grown inside the capsule.
+    /// Styles follows the Styles toggle's live `isOn` (so a card tap and a bar tap agree); mode uses
+    /// `expandedRow`. At most one — mode wins if both somehow lit (opening mode turns Styles off).
+    private var activeExpandedRow: PillExpandedRow? {
+        if expandedRow == .captureMode { return .captureMode }
+        if styleRackChrome != nil,
+           let styles = tools.first(where: { $0.id == ToggleSpec.styles.id }),
+           styles.isOn() {
+            return .styles
+        }
+        return expandedRow
+    }
+
+    /// Whether an expanded content row is currently grown inside the capsule.
+    private var hasExpandedRow: Bool { activeExpandedRow != nil }
 
     /// The CURRENT device orientation, derived purely from the device-true `safeFrame` shape.
     private var orientation: PillOrientation { PillOrientation.from(safeFrame: safeFrame) }
@@ -235,9 +267,10 @@ struct FloatingToolPill: View {
     }
 
     /// Whether the bar's LEFT zone (left of the divider) has any content right now: the bar toggle chips OR the
-    /// temporary undo chip. Drives the DIVIDER gate (no seam without a left zone) and the bar width math
-    /// (`barSize`). The nav cluster lives in the RIGHT zone now, so it deliberately does NOT count here.
-    private var hasLeftZone: Bool { !toggleTools.isEmpty || undoAvailable }
+    /// temporary undo chip OR the always-on capture-mode chip. Drives the DIVIDER gate (no seam without a left
+    /// zone) and the bar width math (`barSize`). The nav cluster lives in the RIGHT zone now, so it deliberately
+    /// does NOT count here.
+    private var hasLeftZone: Bool { !toggleTools.isEmpty || undoAvailable || showsCaptureModeChip }
 
     /// Whether the ANCHOR SYSTEM CONTROLS (K36c — myClick + Settings) are mounted right now. They sit at the right
     /// anchor, before the tool button, and count as two extra laid-out children.
@@ -253,10 +286,41 @@ struct FloatingToolPill: View {
         return myClickChipWidth + systemControlSize
     }
 
+    /// The always-on capture-mode chip's drawn width (matches a toggle chip), 0 when absent.
+    private var captureModeChipWidth: CGFloat { showsCaptureModeChip ? toggleChip : 0 }
+
+    /// Approximate width of an expanded content row (mode selector or styles rack). Used so clamping /
+    /// free-float measure the taller/wider footprint while a row is open. Grows LEFT of the fixed right zone.
+    private var expandedRowWidth: CGFloat {
+        switch activeExpandedRow {
+        case .captureMode:
+            // Three mini-shutters + gaps + pad.
+            return 3 * toggleChip + 2 * barSpacing + hPad * 2
+        case .styles:
+            // Family chips are worded; give the capsule room to grow left without clipping.
+            return 280
+        case .keyPhoto, .zoom:
+            return 220
+        case nil:
+            return 0
+        }
+    }
+
+    /// Height of the expanded content row (0 when collapsed). The primary row stays `barHeight`.
+    private var expandedRowHeight: CGFloat {
+        switch activeExpandedRow {
+        case .captureMode: return barHeight
+        case .styles:      return 78   // family row + optional sub-strip
+        case .keyPhoto, .zoom: return barHeight
+        case nil:          return 0
+        }
+    }
+
     /// The bar's on-screen size — its width grows with the number of bar toggle chips and the temporary undo
     /// chip in the LEFT zone, plus the nav cluster in the fixed RIGHT zone, so snapping/clamping measure the real
-    /// footprint. The composition mirrors the `toolbarBar` HStack exactly, in render order:
-    ///   leading pad + toggles + undo + divider + nav + tool button + tight corner tuck, then the grip OUTSIDE.
+    /// footprint. When an expanded row is open (#667), width is at least the expanded content and height grows
+    /// by the row. The composition mirrors the `toolbarBar` HStack exactly, in render order:
+    ///   leading pad + mode chip + toggles + undo + divider + nav + tool button + tight corner tuck, then the grip OUTSIDE.
     /// The single `HStack(spacing: barSpacing)` puts ONE `barSpacing` BETWEEN each adjacent pair of children and
     /// none before the first, so we sum the bare segment widths and add `barSpacing * (childCount - 1)` rather
     /// than baking a fixed leading spacer into each optional term — the order of optional segments (and which one
@@ -285,7 +349,8 @@ struct FloatingToolPill: View {
         // their internal gaps are counted in the child-gap sum below — here we take just their bare widths.
         let togglesW = n * toggleChip
         let undoW: CGFloat = undoAvailable ? undoChipSize : 0
-        // The divider hairline (1pt), drawn ONLY when the LEFT zone has content (toggles OR undo). The nav
+        let modeW: CGFloat = captureModeChipWidth
+        // The divider hairline (1pt), drawn ONLY when the LEFT zone has content (toggles OR undo OR mode). The nav
         // cluster on the right never forces it.
         let dividerW: CGFloat = hasLeftZone ? 1 : 0
         // The fixed RIGHT zone's leading nav cluster (the loupe out-handle + the three-dot depth breadcrumb),
@@ -295,24 +360,28 @@ struct FloatingToolPill: View {
         // button when mounted. Their width is reserved here so the flexible left zone can never displace them.
         let sysW: CGFloat = showsSystemControls ? systemControlsWidth : 0
 
-        // Count the laid-out CHILDREN so the inter-child spacing is exact: the two leading system controls, each
-        // toggle chip, the undo chip, the divider, the nav cluster, and the always-present tool button.
+        // Count the laid-out CHILDREN so the inter-child spacing is exact: the mode chip, each toggle chip, the
+        // undo chip, the divider, the nav cluster, and the always-present tool button.
         // `barSpacing` sits between each pair.
         var children = Int(n) + 1   // toggles + the tool button
+        if showsCaptureModeChip { children += 1 }
         if showsSystemControls { children += 2 }   // the myClick capsule + the Settings chip
         if undoAvailable { children += 1 }
         if hasLeftZone { children += 1 }    // the divider rectangle
         if showsNavCluster { children += 1 }
         let interChildSpacing = CGFloat(max(0, children - 1)) * barSpacing
 
-        // capsule = leading pad + toggles + undo + divider + nav + system controls (anchor) + tool button + tight
+        // capsule = leading pad + mode + toggles + undo + divider + nav + system controls (anchor) + tool button + tight
         // corner tuck, with one `barSpacing` between every adjacent child; then the grip sits OUTSIDE it (a small
         // gap + its reach). `sysW` is order-independent in this sum — moving the controls to the right anchor only
         // changes render order, not the total footprint.
-        let capsuleW = hPad + sysW + togglesW + undoW + dividerW + navW + toolButtonSize
+        let primaryCapsuleW = hPad + modeW + sysW + togglesW + undoW + dividerW + navW + toolButtonSize
                      + interChildSpacing + cornerTuck
+        // Expanded row may need more width than the primary row — take the max so clamping stays honest.
+        let capsuleW = max(primaryCapsuleW, hasExpandedRow ? expandedRowWidth + toolButtonSize + cornerTuck + hPad : 0)
         let w = capsuleW + gripGap + gripReach
-        return CGSize(width: w, height: barHeight)
+        let h = barHeight + (hasExpandedRow ? expandedRowHeight : 0)
+        return CGSize(width: w, height: h)
     }
 
     /// The bar's centre in the host's coordinate space: the live drag centre (clamped on-screen) while dragging,
@@ -498,77 +567,126 @@ struct FloatingToolPill: View {
 
     private var toolbarBar: some View {
         HStack(spacing: gripGap) {
-            // THE CAPSULE — the LEFT zone (toggles, then the temporary undo chip), the divider seam, the fixed
-            // RIGHT zone (the nav cluster), and the tool button tucked TIGHT into the right corner (AH13). The
-            // navigation is RIGHT-anchored so it always nestles against the tool button, rather than being shoved
-            // about by however many toggles + the transient undo chip occupy the left zone.
-            HStack(spacing: barSpacing) {
-                // LEFT ZONE — the surface's BAR toggle set, then the temporary undo chip. This run grows leftward
-                // as items are added (it ends right against the divider).
-                ForEach(toggleTools) { tool in
-                    BarToggle(tool: tool, size: toggleChip) { handleBarToggle(tool) }
-                }
-                // THE TEMPORARY UNDO CHIP (part 4) — a dashed-ring chip shown only while an undo is available;
-                // it disappears the instant there's nothing to undo. Tap-only, like the toggles. It is the
-                // trailing member of the left zone, butted against the divider.
-                if undoAvailable {
-                    UndoChip(size: undoChipSize) { handleBarUndo() }
-                }
-                // THE DIVIDER SEAM — shown ONLY when the LEFT zone has content (bar toggles OR the undo chip).
-                // When the left zone is empty (the bare viewfinder: the in-handle is the nav, the mic is
-                // card-only, no undo) NO divider is drawn, so the bar reads `[ in-handle ] [ tool button ]
-                // [ grip ]`. The nav cluster lives on the RIGHT of this seam, so it never forces a divider.
-                if hasLeftZone {
+            // THE CAPSULE — one continuous rounded outline that grows rows in place (#667 / D16). Primary
+            // row on top; an optional expanded content row below with an internal seam. Fixed right zone
+            // (nav / system / chevron); left zone grows leftward. Never a detached slab.
+            VStack(spacing: 0) {
+                primaryRow
+                if let row = activeExpandedRow {
+                    // INTERNAL SEAM — hairline between primary and expanded row; the outline stays one capsule.
                     Rectangle()
                         .fill(.white.opacity(0.18))
-                        .frame(width: 1, height: barHeight * 0.46)
+                        .frame(height: 1)
+                        .padding(.horizontal, 10)
+                    expandedRowContent(row)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                 }
-                // RIGHT ZONE — NAV CLUSTER: the loupe drill-OUT handle (loupe-only since F16) PLUS the three-dot
-                // DEPTH BREADCRUMB (F15 — restored), RIGHT-anchored so they sit next to the tool button. Tap-only
-                // (the drag rides the grip + tool button), so dragging the nav never moves the bar — same
-                // discipline as the toggle chips. The handle mounts only on the loupe surfaces (the strip's power
-                // out handle was removed in F16; the viewfinder drill-IN handle was removed in #12 — the Light
-                // Table entry + count live on RingNavShell's right-edge handle). The breadcrumb mounts on ALL
-                // three Light Table surfaces (table / loupeAtFit / loupeZoomed) — standalone on the strip, beside
-                // the out-handle on the loupe. Model B refactor: no glyphRotation is threaded here — the UI
-                // auto-rotates.
-                if showsOutHandle, let h = outHandle {
-                    OutHandleView(handle: h, size: outHandleSize)
-                }
-                if showsDepthBreadcrumb, let d = depth {
-                    DepthBreadcrumbView(depth: d,
-                                        dotSize: depthDotSize,
-                                        dotGap: depthDotGap)
-                }
-                // FIXED ANCHOR SYSTEM CONTROLS (K36c) — the myClick (Clicks-hub) button then the Settings button,
-                // PINNED to the right anchor immediately before the chevron-down tool button, so the fixed right
-                // cluster is always `[ …nav… ][ myClick ][ Settings ][ chevron ]`. They live in the RIGHT zone (not
-                // the far left) so no number of surface toggles / face-blur action buttons in the flexible left zone
-                // can ever push or displace them — the reserved anchor width is baked into `barSize` (`sysW`), so the
-                // left zone is what flexes. Ordered left-to-right: myClick, Settings, then the tool button. Tap-only,
-                // like the toggles (the drag rides the grip + tool button), so dragging them never moves the bar.
-                // Absent on any surface that leaves `systemControls` nil.
-                if let sys = systemControls {
-                    MyClickBarButton(controls: sys, width: myClickChipWidth, height: myClickChipHeight)
-                    SettingsBarButton(onTap: sys.onSettings, size: systemControlSize)
-                }
-                toolButton
             }
-            .padding(.leading, hPad)
-            .padding(.trailing, cornerTuck)
-            .frame(height: barHeight)
             .background(
                 Capsule()
                     .fill(.black.opacity(0.62))
                     .overlay(Capsule().stroke(.white.opacity(0.18), lineWidth: 1))
             )
+            .animation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.32, dampingFraction: 0.86),
+                       value: activeExpandedRow)
 
             // THE GRIP — OUTSIDE the capsule, transparent (no fill behind it), its two arcs concentric with the
             // capsule's rounded right cap (AH12). Drawn at full bar height so the arcs wrap from the flat top to
-            // the flat bottom without poking past them.
+            // the flat bottom without poking past them. When the capsule is taller (expanded), the grip still
+            // hugs the primary-row height so it stays grabable at the right cap.
             dragGrip
+                .frame(height: barHeight)
         }
         .fixedSize()
+    }
+
+    /// The PRIMARY row — left zone (mode chip, toggles, undo) | divider | right zone (nav, system, chevron).
+    private var primaryRow: some View {
+        HStack(spacing: barSpacing) {
+            // LEFT ZONE — capture-mode chip (viewfinder), then BAR toggles, then temporary undo.
+            if let chrome = captureModeChrome {
+                CaptureModeChip(
+                    mode: chrome.mode,
+                    isRecording: chrome.isRecording,
+                    size: toggleChip,
+                    isExpanded: expandedRow == .captureMode
+                ) {
+                    toggleExpandedRow(.captureMode)
+                }
+            }
+            ForEach(toggleTools) { tool in
+                BarToggle(tool: tool, size: toggleChip) { handleBarToggle(tool) }
+            }
+            if undoAvailable {
+                UndoChip(size: undoChipSize) { handleBarUndo() }
+            }
+            if hasLeftZone {
+                Rectangle()
+                    .fill(.white.opacity(0.18))
+                    .frame(width: 1, height: barHeight * 0.46)
+            }
+            // RIGHT ZONE — nav cluster, then ANCHOR system controls, then tool button.
+            if showsOutHandle, let h = outHandle {
+                OutHandleView(handle: h, size: outHandleSize)
+            }
+            if showsDepthBreadcrumb, let d = depth {
+                DepthBreadcrumbView(depth: d,
+                                    dotSize: depthDotSize,
+                                    dotGap: depthDotGap)
+            }
+            if let sys = systemControls {
+                MyClickBarButton(controls: sys, width: myClickChipWidth, height: myClickChipHeight)
+                SettingsBarButton(onTap: sys.onSettings, size: systemControlSize)
+            }
+            toolButton
+        }
+        .padding(.leading, hPad)
+        .padding(.trailing, cornerTuck)
+        .frame(height: barHeight)
+    }
+
+    /// Content of the currently expanded in-place row (#667).
+    @ViewBuilder
+    private func expandedRowContent(_ row: PillExpandedRow) -> some View {
+        switch row {
+        case .captureMode:
+            if let chrome = captureModeChrome {
+                CaptureModeSelectorRow(
+                    selected: chrome.mode,
+                    isRecording: chrome.isRecording,
+                    chipSize: toggleChip
+                ) { tapped in
+                    let result = CaptureModeSelection.resolveTap(current: chrome.mode, tapped: tapped)
+                    Haptics.tap()
+                    chrome.onSelect(result.mode)
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.32, dampingFraction: 0.86)) {
+                        if !result.keepExpanded { expandedRow = nil }
+                    }
+                }
+                .padding(.horizontal, hPad)
+                .padding(.vertical, 6)
+                .frame(minHeight: expandedRowHeight)
+            }
+        case .styles:
+            if let rack = styleRackChrome {
+                StyleRackView(
+                    selected: rack.selected,
+                    isOverridden: rack.isOverridden,
+                    onSelect: rack.onSelect,
+                    onClear: rack.onClear,
+                    embeddedInPill: true
+                )
+                .frame(minHeight: expandedRowHeight)
+            }
+        case .keyPhoto, .zoom:
+            // Reserved — not wired this slice (#668 / #664).
+            EmptyView()
+        }
+    }
+
+    /// Toggle an expanded row open/closed. Opening one collapses any other (single-expand).
+    private func toggleExpandedRow(_ row: PillExpandedRow) {
+        setExpandedRow(expandedRow == row ? nil : row)
     }
 
     /// The tool button — the DOWNWARD CHEVRON anchor (K36): the glyph now signals "opens the card, which rises
@@ -637,6 +755,7 @@ struct FloatingToolPill: View {
     // MARK: card lifecycle
 
     private func openCard() {
+        setExpandedRow(nil)
         cardOpen = true
     }
 
@@ -649,12 +768,35 @@ struct FloatingToolPill: View {
     // MARK: tool dispatch
 
     /// A BAR toggle chip was tapped: flip it in place with a light haptic. Does NOT open the card (the chip IS
-    /// the shortcut). Disarms nothing — no card is open.
+    /// the shortcut). Disarms nothing — no card is open. Styles (#667): when `styleRackChrome` is wired, the
+    /// Styles chip grows/collapses an in-place capsule row instead of a detached slab — same grammar as mode.
     private func handleBarToggle(_ tool: PillTool) {
         guard PillTapDispatch.activatesOnTap(kind: tool.kind) else { return }
+        if tool.id == ToggleSpec.styles.id, styleRackChrome != nil {
+            setExpandedRow(activeExpandedRow == .styles ? nil : .styles)
+            showBarTransient(for: tool)
+            return
+        }
         Haptics.tap()
         tool.activate()
         showBarTransient(for: tool)   // K38 — mirror the card's flip-time explanation to the direct bar tap
+    }
+
+    /// Set the expanded in-place row, keeping the Styles toggle's host `isOn` in sync when Styles chrome is wired.
+    private func setExpandedRow(_ row: PillExpandedRow?) {
+        Haptics.tap()
+        let wasStyles = activeExpandedRow == .styles
+        let willStyles = row == .styles
+        withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.32, dampingFraction: 0.86)) {
+            // Opening mode (or collapsing) clears the local expanded marker; Styles open/close is owned by
+            // the Styles toggle's `isOn` (see `activeExpandedRow`).
+            expandedRow = (row == .styles) ? nil : row
+        }
+        if wasStyles != willStyles, styleRackChrome != nil,
+           let styles = tools.first(where: { $0.id == ToggleSpec.styles.id }),
+           styles.isOn() != willStyles {
+            styles.activate()
+        }
     }
 
     /// K38 — float the toggle's `stateMeaning` (the SAME copy the card's flip-time hint reads) above the bar for
@@ -685,9 +827,20 @@ struct FloatingToolPill: View {
     }
 
     /// A CARD toggle tile was tapped: flip it LIVE and DISARM any armed action (the card stays open).
+    /// Styles (#667): flipping Styles from the card also grows/collapses the in-place capsule row and
+    /// closes the card so the photographer sees the rack (the card would cover it).
     private func handleCardToggleTap(_ tool: PillTool) {
         guard PillTapDispatch.activatesOnTap(kind: tool.kind) else { return }
         disarm()
+        if tool.id == ToggleSpec.styles.id, styleRackChrome != nil {
+            let opening = !tool.isOn()
+            tool.activate()
+            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.32, dampingFraction: 0.86)) {
+                expandedRow = opening ? .styles : nil
+            }
+            if opening { closeCard() }
+            return
+        }
         tool.activate()
     }
 
@@ -757,6 +910,69 @@ struct FloatingToolPill: View {
         armTask = nil
         armedActionID = nil
         armProgress = 0
+    }
+}
+
+/// THE ALWAYS-ON CAPTURE-MODE CHIP (#666 / D14) — a miniature shutter mirroring the real shutter for the
+/// current mode. One of the two always-on signals (the other is the real shutter's look). Tap grows the
+/// three-way selector as an in-place capsule row (#667). Blue accent ring when the row is open (panel-open,
+/// same rule as Styles).
+private struct CaptureModeChip: View {
+    let mode: CaptureMode
+    let isRecording: Bool
+    let size: CGFloat
+    let isExpanded: Bool
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            ZStack {
+                Circle()
+                    .fill(isExpanded ? Color.accentColor : Color.white.opacity(0.12))
+                    .overlay(Circle().stroke(.white.opacity(isExpanded ? 0 : 0.35), lineWidth: 1))
+                ShutterModeIcon(mode: mode, size: size * 0.72, isRecording: isRecording)
+                    .scaleEffect(0.85)
+            }
+            .frame(width: size, height: size)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("toolbar.captureMode")
+        .accessibilityLabel("Capture mode, \(mode.accessibilityName)")
+        .accessibilityHint("Opens Photo, Video, and Live choices")
+        .accessibilityValue(isRecording ? "Recording" : mode.accessibilityName)
+    }
+}
+
+/// THE EXPANDING MODE-SELECTOR ROW (#666) — three shutter-miniatures inside the capsule. Selecting one
+/// updates the mode and collapses the row (via the host callback).
+private struct CaptureModeSelectorRow: View {
+    let selected: CaptureMode
+    let isRecording: Bool
+    let chipSize: CGFloat
+    let onSelect: (CaptureMode) -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ForEach(CaptureMode.allCases, id: \.rawValue) { mode in
+                let on = mode == selected
+                Button { onSelect(mode) } label: {
+                    ZStack {
+                        Circle()
+                            .fill(on ? Color.accentColor : Color.white.opacity(0.10))
+                            .overlay(Circle().stroke(.white.opacity(on ? 0 : 0.28), lineWidth: 1))
+                        ShutterModeIcon(mode: mode,
+                                        size: chipSize * 0.78,
+                                        isRecording: mode == .video && isRecording)
+                    }
+                    .frame(width: chipSize, height: chipSize)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("toolbar.captureMode.\(mode.rawValue)")
+                .accessibilityLabel(mode.accessibilityName)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+            Spacer(minLength: 0)
+        }
     }
 }
 

@@ -1509,7 +1509,9 @@ struct LightTableView: View {
                         onUndo: { performUndo() },
                         // K36b: the myClick (Clicks-hub) + Settings controls ride the toolbar on THIS surface too,
                         // so they are reachable independent of surface. nil on non-host callers (harness/previews).
-                        systemControls: systemControls
+                        systemControls: systemControls,
+                        // #667 / D16 — Styles grows as an in-place capsule row (not a detached bottom slab).
+                        styleRackChrome: styleRackChromeForPill
                     )
                     .id(currentPillSurface)
                     // The device-true layout frame: the pill positions + drags inside THIS, not the inflated `geo`.
@@ -1520,21 +1522,7 @@ struct LightTableView: View {
                     .coordinateSpace(name: Self.tablePillSpace)
                 }
             }
-            // THE STYLE RACK (Obscure Styles v2) — grown from the pill's Styles toggle, overlaying the
-            // whole surface bottom-anchored, clear of the drying-line band. Restyles the CURRENT photo.
-            .overlay(alignment: .bottom) {
-                if stylesRackOpen, let targetID = styleTargetFrameID {
-                    StyleRackView(
-                        selected: session.effectiveStyle(for: targetID),
-                        isOverridden: session.styleOverrides[targetID] != nil,
-                        onSelect: { style in _ = session.setStyleOverride(style, for: targetID) },
-                        onClear: { _ = session.setStyleOverride(nil, for: targetID) }
-                    )
-                    .padding(.bottom, 96)   // clear of the drying-line band; tune on device
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: stylesRackOpen)
+            // Style rack migrated into FloatingToolPill's self-expanding capsule (#667) — no detached slab.
         }
     }
 
@@ -2352,6 +2340,19 @@ struct LightTableView: View {
         let negatives = session.negativeFrames
         guard negatives.indices.contains(session.currentIndex) else { return negatives.first?.id }
         return negatives[session.currentIndex].id
+    }
+
+    /// Styles chrome for the FloatingToolPill's in-place expanding row (#667). nil when there is no
+    /// target photo (empty table) — the Styles toggle still flips `stylesRackOpen`, but the pill has
+    /// nothing to grow a rack for until a frame exists.
+    private var styleRackChromeForPill: StyleRackChrome? {
+        guard let targetID = styleTargetFrameID else { return nil }
+        return StyleRackChrome(
+            selected: session.effectiveStyle(for: targetID),
+            isOverridden: session.styleOverrides[targetID] != nil,
+            onSelect: { style in _ = session.setStyleOverride(style, for: targetID) },
+            onClear: { _ = session.setStyleOverride(nil, for: targetID) }
+        )
     }
 
     /// THE DRILL-OUT HANDLE state for the bar (part 3). Built from the current surface: the depth lights the
