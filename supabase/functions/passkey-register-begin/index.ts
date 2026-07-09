@@ -32,6 +32,7 @@
 // RESPONSE 425: { error: "recovery_cooldown", available_at } cooldown armed / still running.
 
 import { generateRegistrationOptions } from "npm:@simplewebauthn/server@^11";
+import { type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import {
   CHALLENGE_TTL_MS,
   clearChallenges,
@@ -105,13 +106,21 @@ Deno.serve(async (req) => {
         // recovery row on success. (A canceled+expired row falls through to a fresh ARM below.)
       } else {
         // Canceled + expired: treat as no active recovery -> arm a fresh one.
-        await armRecovery(svc, user.id, now);
+        try {
+          await armRecovery(svc, user.id, now);
+        } catch {
+          return json({ error: "could not arm recovery" }, 500);
+        }
         const availableAt = new Date(now + recoveryCooldownSeconds() * 1000).toISOString();
         return json({ error: "recovery_cooldown", available_at: availableAt }, 425);
       }
     } else {
       // No recovery row yet — ARM one and make the caller wait out the cooldown.
-      await armRecovery(svc, user.id, now);
+      try {
+        await armRecovery(svc, user.id, now);
+      } catch {
+        return json({ error: "could not arm recovery" }, 500);
+      }
       const availableAt = new Date(now + recoveryCooldownSeconds() * 1000).toISOString();
       return json({ error: "recovery_cooldown", available_at: availableAt }, 425);
     }
@@ -161,19 +170,24 @@ Deno.serve(async (req) => {
 // Arm a fresh recovery cooldown for an account (spec §5.4). Clears any prior rows (one active
 // record per account) and inserts a new one with a fresh unguessable cancel_token, expiring
 // after RECOVERY_COOLDOWN_SECONDS. The notify-all-devices email/push is DEFERRED.
-// deno-lint-ignore no-explicit-any
-async function armRecovery(svc: any, accountId: string, nowMs: number): Promise<void> {
+async function armRecovery(svc: SupabaseClient, accountId: string, nowMs: number): Promise<void> {
   // One active record per account: drop any earlier recovery rows before arming a new one.
+  // A delete failure is non-fatal (the insert's unique constraint will catch duplicates).
   await svc.from("webauthn_recovery").delete().eq("account_id", accountId);
 
   const cancelToken = randomCancelToken();
   const expiresAt = new Date(nowMs + recoveryCooldownSeconds() * 1000).toISOString();
-  await svc.from("webauthn_recovery").insert({
+  const { error: insErr } = await svc.from("webauthn_recovery").insert({
     account_id: accountId,
     armed_at: new Date(nowMs).toISOString(),
     expires_at: expiresAt,
     cancel_token: cancelToken,
   });
+  if (insErr) {
+    // If the insert failed the cooldown was never persisted — throw so the caller returns 500
+    // rather than 425 with a calculated available_at that references a non-existent row.
+    throw new Error(`armRecovery insert failed: ${insErr.message}`);
+  }
 
   // TODO(notify): deliver recovery alert (email/APNs) with cancel link
   // <FUNCTIONS_URL>/passkey-recovery-cancel?token=<cancel_token> once a provider is wired

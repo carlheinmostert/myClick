@@ -16,6 +16,7 @@
 // RESPONSE 401: { error } not authenticated.
 
 import { verifyRegistrationResponse } from "npm:@simplewebauthn/server@^11";
+import { type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import {
   clearChallenges,
   CORS_HEADERS,
@@ -103,14 +104,22 @@ Deno.serve(async (req) => {
     // success-idempotent rather than a hard error; still consume the challenge + settle state.
     if ((insErr as { code?: string }).code === "23505") {
       await clearChallenges(svc, user.id, "registration");
-      await settleAccountStateOnSuccess(svc, user.id);
+      try {
+        await settleAccountStateOnSuccess(svc, user.id);
+      } catch {
+        return json({ error: "could not settle account state" }, 500);
+      }
       return json({ ok: true });
     }
     return json({ error: "could not store credential" }, 500);
   }
 
   await clearChallenges(svc, user.id, "registration");
-  await settleAccountStateOnSuccess(svc, user.id);
+  try {
+    await settleAccountStateOnSuccess(svc, user.id);
+  } catch {
+    return json({ error: "could not settle account state" }, 500);
+  }
   return json({ ok: true });
 });
 
@@ -119,14 +128,23 @@ Deno.serve(async (req) => {
 // state is distinguishable from a brand-new account; and (2) clear any armed recovery for the
 // account, since a passkey now exists (this is the finish of either a normal enrolment or an
 // elapsed-cooldown recovery). Both steps are idempotent.
-// deno-lint-ignore no-explicit-any
-async function settleAccountStateOnSuccess(svc: any, accountId: string): Promise<void> {
+async function settleAccountStateOnSuccess(svc: SupabaseClient, accountId: string): Promise<void> {
   // Insert the marker if it isn't there yet. ignoreDuplicates so an existing row (first
   // registered earlier) is left untouched — first_registered_at must never be overwritten.
-  await svc
+  const { error: stateErr } = await svc
     .from("webauthn_account_state")
     .upsert({ account_id: accountId }, { onConflict: "account_id", ignoreDuplicates: true });
+  if (stateErr) {
+    // This is the durable "ever-bootstrapped" marker. If it fails to write, a future
+    // "all passkeys deleted" recovery won't be detected and the 6h cooldown will be skipped.
+    // Log loudly; don't suppress the error so the caller can propagate a 500.
+    throw new Error(`settleAccountStateOnSuccess: could not write account_state: ${stateErr.message}`);
+  }
 
   // Any recovery cooldown is now resolved — the account has a passkey again.
-  await svc.from("webauthn_recovery").delete().eq("account_id", accountId);
+  // A delete failure here is less critical (just a stale row) — log but don't throw.
+  const { error: recErr } = await svc.from("webauthn_recovery").delete().eq("account_id", accountId);
+  if (recErr) {
+    console.warn(`settleAccountStateOnSuccess: could not clear recovery row for ${accountId}: ${recErr.message}`);
+  }
 }

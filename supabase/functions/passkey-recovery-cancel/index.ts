@@ -16,6 +16,7 @@
 // RESPONSE GET  200: text/html confirmation page.       400: text/html error page.
 // RESPONSE POST 200: { ok: true }.                        400: { error }.
 
+import { type SupabaseClient } from "npm:@supabase/supabase-js@2";
 import { CORS_HEADERS, json, serviceClient } from "../_shared/passkey.ts";
 
 /** A minimal, self-contained HTML page in myClick's plain, warm voice. No external assets. */
@@ -54,19 +55,21 @@ function htmlPage(title: string, body: string, status = 200): Response {
 
 // Cancel the recovery matching this token. Returns true if a (not-yet-canceled) row was found.
 // Idempotent: an already-canceled match still returns true (the recovery is, in fact, canceled).
-// deno-lint-ignore no-explicit-any
-async function cancelByToken(svc: any, token: string): Promise<boolean> {
-  const { data: rec } = await svc
+// Throws if the DB update fails — the caller must not return "canceled" without confirmation.
+async function cancelByToken(svc: SupabaseClient, token: string): Promise<boolean> {
+  const { data: rec, error: selErr } = await svc
     .from("webauthn_recovery")
     .select("id, canceled_at")
     .eq("cancel_token", token)
     .maybeSingle();
+  if (selErr) throw new Error(`cancelByToken lookup failed: ${selErr.message}`);
   if (!rec) return false;
   if (!rec.canceled_at) {
-    await svc
+    const { error: updErr } = await svc
       .from("webauthn_recovery")
       .update({ canceled_at: new Date().toISOString() })
       .eq("id", rec.id);
+    if (updErr) throw new Error(`cancelByToken update failed: ${updErr.message}`);
   }
   return true;
 }
@@ -89,7 +92,12 @@ Deno.serve(async (req) => {
         400,
       );
     }
-    const ok = await cancelByToken(svc, token);
+    let ok: boolean;
+    try {
+      ok = await cancelByToken(svc, token);
+    } catch {
+      return htmlPage("Something went wrong", "We couldn't process your cancel request. Please try again.", 500);
+    }
     if (!ok) {
       return htmlPage(
         "Link not recognised",
@@ -112,7 +120,12 @@ Deno.serve(async (req) => {
     }
     const token = (body.cancel_token ?? "").trim();
     if (!token) return json({ error: "missing cancel_token" }, 400);
-    const ok = await cancelByToken(svc, token);
+    let ok: boolean;
+    try {
+      ok = await cancelByToken(svc, token);
+    } catch {
+      return json({ error: "cancel failed" }, 500);
+    }
     if (!ok) return json({ error: "unknown token" }, 400);
     return json({ ok: true });
   }
