@@ -1125,14 +1125,14 @@
           "label": "Y",
           "featureBranch": "feat/video-thermal-d13",
           "title": "D13 thermal / charging / memory render governance",
-          "intoInteg": "Pending retest @1558 — stacked local-only; do NOT merge until Carl says go",
-          "notes": "Stacked on local ORTU stack/ortu-device-test @ 2bed3a2b (union with O2 mux). Build 1558 install OK on CHM — Pending retest. Not Merged.",
+          "intoInteg": "Pending @1558 — not yet judged (Carl testing roster+show-anyway path); do NOT merge until Carl says go",
+          "notes": "D13 still Pending @1558 @ 2bed3a2b — not yet judged; Carl was testing roster+show-anyway path. Do NOT merge integ. R/T/U/O2 Pass retained.",
           "tests": [
             {
               "id": "Y1",
               "status": "Pending",
               "text": "Record/render under load — render defers rather than corrupting when hot/recording",
-              "notes": "Install OK @1558 @2bed3a2b — Pending retest: record/render under load defers, does not corrupt."
+              "notes": "Build 1558 — not yet judged (Carl testing roster+show-anyway path)."
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -1201,7 +1201,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "c992996e",
+      "tip": "28925454",
       "deviceBuild": null
     }
   ],
