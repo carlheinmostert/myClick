@@ -1955,9 +1955,19 @@ struct LightTableView: View {
             // through the identical fit-or-fill into picture space and draws a compact outline + the recognised
             // person's name. Gated on `session.showMarkers` (the Face Markers toggle), exactly like the loupe's
             // `markerLayer`; purely visual (never written into the saved photo).
-            StripPicture(image: frame.displayRender,
-                         faces: frame.faces,
-                         showMarkers: session.showMarkers)
+            // Live Photo strip motion peek (#669): when a rendered Live item is centred, loop the
+            // obscured movie (muted) so scrolling onto it shows movement. Still / Video / Reduce Motion
+            // keep the static poster via StripPicture.
+            if frame.isLivePhoto && !frame.isRendering && index == session.currentIndex {
+                LivePhotoStripPeek(frameID: frame.id,
+                                   poster: frame.displayRender,
+                                   session: session,
+                                   isActive: true)
+            } else {
+                StripPicture(image: frame.displayRender,
+                             faces: frame.faces,
+                             showMarkers: session.showMarkers)
+            }
         }
         // While THIS frame is shredding, hide the WHOLE plate — the rebate bands, the perforations, AND the
         // photo — because the shred snapshot (`wholePlateRender`) tears the entire negative and its strips

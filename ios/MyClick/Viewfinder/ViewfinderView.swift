@@ -242,23 +242,20 @@ struct ViewfinderView: View {
     /// The shutter button — identical internals in both layouts. Factored out so the portrait bottom
     /// bar and the landscape trailing bar share it.
     @ViewBuilder private var shutterButton: some View {
-        // A plain tappable disc (no `Button`) so ONE gesture owns both the tap and the hold — the old
-        // `Button { model.shutter() }` + `.onLongPressGesture` pair let the Button's tap win (so recording never
-        // started) and double-fired on release (a photo AND a stop). The fill goes solid RED while recording.
+        // Mode-routed shutter: Photo = tap still; Video = hold-to-record (or tap via shutterPressed when
+        // already recording); Live = single-press ~1.5 s Live Photo (NOT Video start/stop).
         VStack(spacing: 8) {
             Circle().fill(model.isRecordingVideo ? Color.red : .white).frame(width: 72, height: 72)
                 .overlay(Circle().stroke(.black.opacity(0.2), lineWidth: 2))
-                // The whole 72pt disc is the hit target for the gesture (a `Circle` fill is hit-testable, but this is
-                // explicit and keeps the target the visible shape).
                 .contentShape(Circle())
-                // Stable id so the shutter-feedback rig (item 55) can real-tap the actual button rapidly and assert
-                // the synchronous-feedback contract from the event log. Inert in production (no behaviour attached).
                 .accessibilityIdentifier("viewfinder.shutter")
-                // TODO: replace with the Photo / Video / Live mode selector (#666). TEMP video trigger (video/Live-Photo
-                // spine, Stage B): a QuickTake-style press-and-HOLD starts recording, the release stops it; a quick TAP
-                // still takes a photo. SIM-SAFE: recording no-ops on the Simulator (no camera), so a hold there just
-                // does nothing and the release falls through to a photo.
-                // TEMP: depends on #666 / feat/capture-mode-pill — stub mode chips below drive Live seal (#669).
+                .accessibilityLabel(model.captureModeStub == .live ? "Live Photo"
+                                    : model.captureModeStub == .video ? "Video" : "Photo")
+                .accessibilityHint(model.captureModeStub == .live
+                                   ? (model.isRecordingVideo ? "Stops Live Photo capture" : "Captures a Live Photo")
+                                   : model.captureModeStub == .video
+                                   ? (model.isRecordingVideo ? "Stops recording" : "Hold to record")
+                                   : "Takes a photo")
                 .gesture(shutterGesture)
             // TEMP: depends on #666 / feat/capture-mode-pill — three-way stub so Stream C can enter Live mode.
             HStack(spacing: 8) {
@@ -280,40 +277,42 @@ struct ViewfinderView: View {
         }
     }
 
-    /// THE SINGLE shutter gesture (video/Live-Photo spine, Stage B — TEMP trigger, #666 replaces it). A
-    /// `DragGesture(minimumDistance: 0)` fires `onChanged` immediately on touch-down, so on press we schedule the
-    /// hold->record transition ~0.35s out. A release BEFORE it fires cancels it and takes a PHOTO
-    /// (`model.shutter()`); a release AFTER it fired (or once recording is live) STOPS the recording and does NOT
-    /// also take a photo. One gesture with one release handler is what guarantees no double-fire — the exact bug
-    /// the old `Button` + `.onLongPressGesture` pairing had (tap-wins + photo-and-stop on the same release).
-    ///
-    /// The tactile shutter cue + the OS `capturePhoto` shutter sound both fire INSIDE `model.shutter()` (the single
-    /// `ShutterFeedback` seam, issue #153 item 55), synchronously at the press — the tap path preserves that.
+    /// Mode-aware shutter gesture. Video keeps hold-to-record; Live + Photo fire on press via
+    /// `shutterPressed()` (Live auto-stops ~1.5 s — never Video start/stop UX).
     private var shutterGesture: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { _ in
-                // `onChanged` fires repeatedly while the finger is down; schedule the hold transition only ONCE
-                // per press (guard on no pending item and not-yet-fired).
+                let mode = model.captureModeStub.rawValue
+                // Live / Photo: fire once on touch-down (Live starts the short clip; Photo takes a still).
+                if !CaptureModeRouting.allowsHoldToRecord(modeRawValue: mode) {
+                    guard shutterHoldWorkItem == nil, !shutterHoldFired else { return }
+                    shutterHoldFired = true
+                    model.shutterPressed()
+                    return
+                }
+                // Video: schedule hold→record ~0.35s out (QuickTake).
                 guard shutterHoldWorkItem == nil, !shutterHoldFired else { return }
                 let item = DispatchWorkItem {
                     shutterHoldFired = true
-                    model.recordVideo()   // starts recording; a no-op on the Simulator (no camera)
+                    model.recordVideo()
                 }
                 shutterHoldWorkItem = item
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
             }
             .onEnded { _ in
-                // Release: cancel any still-pending hold. If it hasn't fired, this was a quick TAP.
+                let mode = model.captureModeStub.rawValue
                 shutterHoldWorkItem?.cancel()
                 shutterHoldWorkItem = nil
-                if shutterHoldFired || model.isRecordingVideo {
-                    // Press-and-hold: STOP the recording. `stopVideoRecording()` is idempotent (guarded by
-                    // `isRecordingVideo`), and we never fall through to a photo — no double-fire.
-                    model.stopVideoRecording()
-                } else {
-                    // Quick tap: take the photo. The model owns the synchronous haptic + OS shutter cue.
-                    model.shutter()
+                if CaptureModeRouting.allowsHoldToRecord(modeRawValue: mode) {
+                    // Video release: stop if hold fired / recording; else quick tap = still.
+                    if shutterHoldFired || model.isRecordingVideo {
+                        model.stopVideoRecording()
+                    } else {
+                        model.shutter()
+                    }
                 }
+                // Live / Photo: press already handled in onChanged; release is a no-op
+                // (Live auto-stops; a second press while recording stops via shutterPressed).
                 shutterHoldFired = false
             }
     }
