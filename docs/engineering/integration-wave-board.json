@@ -1018,6 +1018,12 @@
               "text": "",
               "status": "Fail",
               "notes": "build 1542 @ 8ade55e8 Partial — Live auto-stop works but timer still shows (feels like must pause); question pre-shutter buffer. Course-correct feat/lt-live-photo-timer. Do NOT merge integ."
+            },
+            {
+              "id": "U7",
+              "text": "",
+              "status": "Fail",
+              "notes": "build 1542 @ 8ade55e8 — Live Photo breaks LT film-strip/STREAMS layout (screenshot); swipe to photo/video recovers. Course-correct feat/lt-live-photo-layout. Do NOT merge integ."
             }
           ],
           "stack": {
@@ -1097,7 +1103,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3256cfea",
+      "tip": "8767993b",
       "deviceBuild": null
     }
   ],
