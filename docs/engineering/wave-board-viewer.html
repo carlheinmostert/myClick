@@ -200,8 +200,8 @@
       "stagingBase": "3644fc43",
       "waveStatus": "On device test",
       "deviceBuild": {
-        "number": "1564",
-        "integTip": "b263b51b",
+        "number": "1565",
+        "integTip": "b6a435e0",
         "installedAt": "2026-07-09"
       },
       "tier2PR": null,
@@ -1098,16 +1098,16 @@
               "id": "O2",
               "text": "Video mic-on audible after develop; mic-off silent; Live smoke; provenance optional",
               "status": "Pass",
-              "notes": "Pass retained @1564 — do not retest. NOT Merged."
+              "notes": "Pass retained @1565 — do not retest. NOT Merged."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Local ORTU stack; build 1564 on CHM tip b263b51b (feat ecc198e8 on feat/lt-show-anyway-scrub). Install OK; unlock to launch. AA/Y/D13/R/T/U/O2 Pass retained — do not ask retest. Z/AC Pending retest — scrub loupe to ~2s, tap face marker, Show anyway (whole-clip). #679 in progress/done for mid-clip scrub. Do NOT mark Merged / do NOT merge integ.",
+          "notes": "Local ORTU stack; build 1565 on CHM tip b6a435e0 (feat 9c253081 on feat/lt-show-anyway-scrub-gesture). AA/Y/D13/R/T/U/O2 Pass retained — do not ask retest. Z/AC Pending retest — scrub slider must drag without moving the photo; then ~2s + Show anyway. Do NOT mark Merged / do NOT merge integ.",
           "onDeviceBuild": "Not merged",
-          "build": "1564",
+          "build": "1565",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-live-photo-spine.md"
         },
         {
@@ -1158,16 +1158,16 @@
               "id": "R",
               "text": "",
               "status": "Pass",
-              "notes": "Pass retained @1564 — do not ask retest. NOT Merged."
+              "notes": "Pass retained @1565 — do not ask retest. NOT Merged."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Pass retained @1564 — do not ask retest. Z/AC Pending retest (mid-clip scrub). Do NOT merge integ. NOT Merged.",
+          "notes": "Pass retained @1565 — do not ask retest. Z/AC Pending retest (scrub gesture fix). Do NOT merge integ. NOT Merged.",
           "onDeviceBuild": "Not merged",
-          "build": "1564",
+          "build": "1565",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_capture-mode-pill.md"
         },
         {
@@ -1182,16 +1182,16 @@
               "id": "T",
               "text": "",
               "status": "Pass",
-              "notes": "Pass retained @1564 — do not ask retest. NOT Merged."
+              "notes": "Pass retained @1565 — do not ask retest. NOT Merged."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Pass retained @1564 — do not ask retest. Z/AC Pending retest (mid-clip scrub). Do NOT merge integ. NOT Merged.",
+          "notes": "Pass retained @1565 — do not ask retest. Z/AC Pending retest (scrub gesture fix). Do NOT merge integ. NOT Merged.",
           "onDeviceBuild": "Not merged",
-          "build": "1564"
+          "build": "1565"
         },
         {
           "label": "U",
@@ -1205,7 +1205,7 @@
               "id": "U",
               "text": "",
               "status": "Pass",
-              "notes": "Pass retained @1564 — do not ask retest. NOT Merged."
+              "notes": "Pass retained @1565 — do not ask retest. NOT Merged."
             },
             {
               "id": "U5",
@@ -1230,9 +1230,9 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Pass retained @1564 — do not ask retest. Z/AC Pending retest (mid-clip scrub). Do NOT merge integ. NOT Merged.",
+          "notes": "Pass retained @1565 — do not ask retest. Z/AC Pending retest (scrub gesture fix). Do NOT merge integ. NOT Merged.",
           "onDeviceBuild": "Not merged",
-          "build": "1564"
+          "build": "1565"
         },
         {
           "label": "V",
@@ -1298,85 +1298,85 @@
               "id": "O2",
               "text": "",
               "status": "Pass",
-              "notes": "Pass retained @1564 — do not retest. NOT Merged."
+              "notes": "Pass retained @1565 — do not retest. NOT Merged."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Pass retained @1564 — do not ask retest. Z/AC Pending retest (mid-clip scrub). Do NOT merge integ. NOT Merged.",
+          "notes": "Pass retained @1565 — do not ask retest. Z/AC Pending retest (scrub gesture fix). Do NOT merge integ. NOT Merged.",
           "onDeviceBuild": "Not merged",
-          "build": "1564"
+          "build": "1565"
         },
         {
           "label": "Y",
           "featureBranch": "feat/video-thermal-d13",
           "title": "D13 thermal / charging / memory render governance",
           "intoInteg": "Not Merged",
-          "notes": "Y/D13 Pass retained @1564. AA Pass retained. Z/AC Pending retest @1564 (mid-clip show-anyway scrub — feat/lt-show-anyway-scrub #679). R/T/U/O2 Pass retained. Install OK; unlock to launch. Do NOT merge integ.",
+          "notes": "Y/D13 Pass retained @1565. AA Pass retained. Z/AC Pending retest @1565 (scrubber gesture fix — feat/lt-show-anyway-scrub-gesture). R/T/U/O2 Pass retained. Do NOT merge integ.",
           "tests": [
             {
               "id": "Y1",
               "status": "Pass",
               "text": "Record/render under load — render defers rather than corrupting when hot/recording",
-              "notes": "Pass retained @1564 with D13 — do NOT ask retest of warm-waiting."
+              "notes": "Pass retained @1565 with D13 — do NOT ask retest of warm-waiting."
             },
             {
               "id": "D13",
               "text": "Thermal hard-defer only at critical; Waiting shows `thermal: critical · defer at critical` (no fake °C — iOS has no numeric temp)",
               "status": "Pass",
-              "notes": "Pass retained @1564 — critical-only defer. Do NOT ask retest of warm-waiting. Do NOT merge integ."
+              "notes": "Pass retained @1565 — critical-only defer. Do NOT ask retest of warm-waiting. Do NOT merge integ."
             }
           ],
           "onDeviceBuild": "Not merged",
-          "build": "1564"
+          "build": "1565"
         },
         {
           "label": "Z",
           "featureBranch": "feat/show-anyway-video-loupe",
           "title": "Show-anyway video loupe (Who is this in the clip?)",
-          "intoInteg": "Fail @1564 — course-correct feat/lt-show-anyway-scrub-gesture; do NOT merge integ",
-          "notes": "Fail @1564 tip b263b51b — bottom scrubber drag stolen by photo pan gesture (blocks mid-clip Show anyway). Course-correct: feat/lt-show-anyway-scrub-gesture. AA/Y/D13/R/T/U/O2 Pass retained. Do NOT merge integ.",
+          "intoInteg": "Pending retest @1565 — scrub gesture fix; do NOT merge until Carl says go",
+          "notes": "Fail @1564 gesture steal (photo pan won over scrubber) → course-correct feat/lt-show-anyway-scrub-gesture installed @1565 tip b6a435e0 (feat 9c253081). Pending retest: bottom scrubber must drag without moving the photo; then scrub ~2s, tap face, Show anyway. AA/Y/D13/R/T/U/O2 Pass retained. Do NOT merge integ.",
           "tests": [
             {
               "id": "Z1",
-              "status": "Fail",
+              "status": "Pending",
               "text": "Video loupe: tap face → “Who is this in the clip?” Show anyway / Blur again",
-              "notes": "Fail @1564: bottom scrubber drag stolen by photo pan gesture. Course-correct feat/lt-show-anyway-scrub-gesture. Do NOT merge integ."
+              "notes": "Pending retest @1565 tip b6a435e0 (feat 9c253081). First: scrub slider must accept drag (no photo pan steal). Then scrub ~2s, tap face, Show anyway. Was Fail @1564 gesture steal. Do NOT merge integ."
             },
             {
               "id": "Z2",
-              "status": "Blocked",
+              "status": "Pending",
               "text": "Develop-to-Photos respects editorial reveal; Stream still consent-hard",
-              "notes": "Blocked by Z1/AC1 scrubber gesture Fail @1564. Course-correct feat/lt-show-anyway-scrub-gesture. Do NOT merge integ."
+              "notes": "Pending retest with Z1 @1565 — verify scrubber drag + Z1 mid-clip Show anyway. Do NOT merge integ."
             }
           ],
           "onDeviceBuild": "Not merged",
-          "build": "1564"
+          "build": "1565"
         },
         {
           "label": "AA",
           "featureBranch": "feat/lt-roster-auto-rerender",
           "title": "LT roster auto pixel re-render (#668)",
           "intoInteg": "Pass @1562 — unmerged; do NOT merge until Carl says go",
-          "notes": "Pass retained @1564 — do not ask retest of leave/return quirk unless he complains. Z/AC Pending retest (mid-clip scrub). Do NOT merge integ. NOT Merged.",
+          "notes": "Pass retained @1565 — do not ask retest of leave/return quirk unless he complains. Z/AC Pending retest (scrub gesture fix). Do NOT merge integ. NOT Merged.",
           "tests": [
             {
               "id": "AA1",
               "status": "Pass",
               "text": "Change roster (enrol/remove) → LT stills/videos with stale stamp re-render",
-              "notes": "Pass retained @1564 — do not ask retest of leave/return quirk unless he complains later."
+              "notes": "Pass retained @1565 — do not ask retest of leave/return quirk unless he complains later."
             },
             {
               "id": "AA2",
               "status": "Pass",
               "text": "Attention badge / Develop gate still honest after re-render",
-              "notes": "Pass retained @1564 with AA1 — do not ask retest of leave/return quirk unless he complains later."
+              "notes": "Pass retained @1565 with AA1 — do not ask retest of leave/return quirk unless he complains later."
             }
           ],
           "onDeviceBuild": "Not merged",
-          "build": "1564"
+          "build": "1565"
         },
         {
           "label": "AB",
@@ -1398,23 +1398,23 @@
           "featureBranch": "feat/lt-show-anyway-scrub",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Fail @1564 — course-correct feat/lt-show-anyway-scrub-gesture; do NOT merge integ",
+          "intoInteg": "Pending retest @1565 — gesture fix on scrub-gesture branch; do NOT merge until Carl says go",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-show-anyway-scrub",
           "tests": [
             {
               "id": "AC1",
               "text": "",
-              "status": "Fail",
-              "notes": "Fail @1564: bottom scrubber drag stolen by photo pan gesture. Course-correct feat/lt-show-anyway-scrub-gesture. Do NOT merge integ."
+              "status": "Pending",
+              "notes": "Pending retest @1565 tip b6a435e0 (feat 9c253081). Scrub slider must drag without moving the photo; then scrub to ~2s + tap face → whole-clip Show anyway. Was Fail @1564 gesture steal. Do NOT merge integ."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Fail @1564 tip b263b51b — bottom scrubber drag stolen by photo pan gesture. Course-correct: feat/lt-show-anyway-scrub-gesture (worktree lt-show-anyway-scrub-gesture). Pass retained elsewhere. Do NOT merge integ.",
+          "notes": "Fail @1564 gesture steal → Pending @1565 tip b6a435e0 (feat 9c253081 on feat/lt-show-anyway-scrub-gesture). Retest: bottom scrubber drags without moving photo; then scrub ~2s + tap face → whole-clip Show anyway. Do NOT merge integ.",
           "onDeviceBuild": "Not merged",
-          "build": "1564"
+          "build": "1565"
         }
       ]
     },
@@ -1433,7 +1433,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "6a1a04f5",
+      "tip": "59284389",
       "deviceBuild": null
     }
   ],
