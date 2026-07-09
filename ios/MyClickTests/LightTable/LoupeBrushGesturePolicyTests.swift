@@ -47,4 +47,23 @@ final class LoupeBrushGesturePolicyTests: XCTestCase {
         XCTAssertEqual(RemovalConfirmCopy.title(personName: ""), "Remove this person?")
         XCTAssertEqual(RemovalConfirmCopy.title(personName: "   "), "Remove this person?")
     }
+
+    func testStripPhotoFrame_portraitUsesFillLargerThanAperture() {
+        // Portrait image in a portrait-ish strip aperture → aspect-fill. Height overflows; width matches aperture.
+        let image = CGSize(width: 100, height: 200)
+        let picture = CGSize(width: 308, height: 392)
+        XCTAssertFalse(StripFaceProjection.usesFit(imageSize: image, picture: picture))
+        let frame = StripFaceProjection.photoFrame(imageSize: image, picture: picture)
+        XCTAssertEqual(frame.width, picture.width, accuracy: 0.001)
+        XCTAssertGreaterThan(frame.height, picture.height)
+    }
+
+    func testStripPhotoFrame_landscapeUsesFitInsideAperture() {
+        let image = CGSize(width: 400, height: 200)
+        let picture = CGSize(width: 308, height: 392)
+        XCTAssertTrue(StripFaceProjection.usesFit(imageSize: image, picture: picture))
+        let frame = StripFaceProjection.photoFrame(imageSize: image, picture: picture)
+        XCTAssertLessThanOrEqual(frame.width, picture.width + 0.001)
+        XCTAssertLessThan(frame.height, picture.height)
+    }
 }

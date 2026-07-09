@@ -52,6 +52,7 @@ final class LightTableSession: ObservableObject {
             // Tear down the remove-person UX flow too (any pending selection, undo window, or countdown), so
             // reopening the table never starts mid-confirm or with a stale quick-undo affordance.
             removalFlow.reset()
+            removalHandoff = nil
             // The DoF brush is a live REFINE tool mode, not a persisted toggle: reset it on close so
             // reopening never starts mid-brush (mirroring `removeMode`). The corrected pixels persisted in
             // each frame's render remain — only the tool mode + its transient notice reset.
@@ -140,6 +141,14 @@ final class LightTableSession: ObservableObject {
     /// people are no longer hard-refused here — they go through the named-confirm path (build 1568 F3). The
     /// entanglement gate still refuses at erase time with `lastError`. The view surfaces this briefly and clears it.
     @Published var removalRejectionNotice: String?
+
+    /// Strip → loupe handoff for a removal brush that resolved on the filmstrip (#676 / build 1570). The strip
+    /// paints + resolves; the loupe owns confirm / erase / undo. Cleared when the loupe adopts it (or on reset).
+    enum RemovalHandoff: Equatable {
+        case face(UUID)
+        case trace(PersonBrushMask)
+    }
+    @Published var removalHandoff: RemovalHandoff?
 
     /// Light Table "removal tool mode" — the floating Action Toolbar's REMOVE toggle (Obscure Styles design
     /// spec section 4.2, Apple Clean-Up style). While ON, removable strangers get a highlight on the inspected
@@ -754,6 +763,7 @@ final class LightTableSession: ObservableObject {
         removeMode = false
         removeBrushMode = false
         removalRejectionNotice = nil
+        removalHandoff = nil
         removalFlow.reset()
     }
 
