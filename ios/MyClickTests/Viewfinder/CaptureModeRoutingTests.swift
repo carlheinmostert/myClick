@@ -43,6 +43,25 @@ final class CaptureModeRoutingTests: XCTestCase {
         XCTAssertEqual(CaptureModeRouting.livePhotoDuration, 1.5, accuracy: 0.01)
     }
 
+    func test_onlyVideo_showsRecordingElapsedTimer() {
+        // ORTU build 1542 item 5: Live auto-stops — a ticking timer feels like "you must pause".
+        XCTAssertTrue(CaptureModeRouting.showsRecordingElapsedTimer(modeRawValue: "video"))
+        XCTAssertFalse(CaptureModeRouting.showsRecordingElapsedTimer(modeRawValue: "live"))
+        XCTAssertFalse(CaptureModeRouting.showsRecordingElapsedTimer(modeRawValue: "photo"))
+    }
+
+    func test_onlyVideo_showsRecordingStopAffordance() {
+        XCTAssertTrue(CaptureModeRouting.showsRecordingStopAffordance(modeRawValue: "video"))
+        XCTAssertFalse(CaptureModeRouting.showsRecordingStopAffordance(modeRawValue: "live"),
+                       "Live keeps a still-like shutter while the short clip runs")
+        XCTAssertFalse(CaptureModeRouting.showsRecordingStopAffordance(modeRawValue: "photo"))
+    }
+
+    func test_livePhoto_doesNotYetIncludeMomentBeforeShutter() {
+        // Honest gap until CameraSession grows a rolling pre-shutter movie buffer.
+        XCTAssertFalse(CaptureModeRouting.livePhotoIncludesMomentBeforeShutter)
+    }
+
     func test_stubRawValues_matchRoutingKeys() {
         // The TEMP CaptureModeStub raw values must stay aligned with CaptureModeRouting keys
         // so ORTU / #666 CaptureMode can share the same map.

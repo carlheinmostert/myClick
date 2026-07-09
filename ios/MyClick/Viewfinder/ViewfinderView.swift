@@ -244,17 +244,21 @@ struct ViewfinderView: View {
     @ViewBuilder private var shutterButton: some View {
         // Mode-routed shutter: Photo = tap still; Video = hold-to-record (or tap via shutterPressed when
         // already recording); Live = single-press ~1.5 s Live Photo (NOT Video start/stop).
+        // Live keeps a white shutter while the short clip runs — a red "stop" fill implies manual pause
+        // (ORTU build 1542 item 5). Video still goes red while recording.
+        let showStopChrome = model.isRecordingVideo
+            && CaptureModeRouting.showsRecordingStopAffordance(modeRawValue: model.captureModeStub.rawValue)
         VStack(spacing: 8) {
-            Circle().fill(model.isRecordingVideo ? Color.red : .white).frame(width: 72, height: 72)
+            Circle().fill(showStopChrome ? Color.red : .white).frame(width: 72, height: 72)
                 .overlay(Circle().stroke(.black.opacity(0.2), lineWidth: 2))
                 .contentShape(Circle())
                 .accessibilityIdentifier("viewfinder.shutter")
                 .accessibilityLabel(model.captureModeStub == .live ? "Live Photo"
                                     : model.captureModeStub == .video ? "Video" : "Photo")
                 .accessibilityHint(model.captureModeStub == .live
-                                   ? (model.isRecordingVideo ? "Stops Live Photo capture" : "Captures a Live Photo")
+                                   ? "Captures a Live Photo"
                                    : model.captureModeStub == .video
-                                   ? (model.isRecordingVideo ? "Stops recording" : "Hold to record")
+                                   ? (showStopChrome ? "Stops recording" : "Hold to record")
                                    : "Takes a photo")
                 .gesture(shutterGesture)
             // TEMP: depends on #666 / feat/capture-mode-pill — three-way stub so Stream C can enter Live mode.
@@ -697,6 +701,21 @@ struct ViewfinderView: View {
             // RingNavShell's right-edge PeanutHandle (always visible, #329) — NOT on the floating tool bar. The
             // earlier "drill-IN handle on the bar" was itself removed in #12, so there is exactly ONE entry point
             // and it lives on the ring's edge. The corner overlay (and its `reviewPill` builder) are removed.
+        }
+        // RECORDING TIMER (Apple Camera–like) — Video only. Live auto-captures ~1.5 s and must NOT show
+        // a ticking elapsed timer (feels like "you must pause" — ORTU build 1542 item 5). Overlay UI only;
+        // never baked into the saved movie. Hidden during Light Table review.
+        .overlay(alignment: .top) {
+            if !model.showReview,
+               model.isRecordingVideo,
+               CaptureModeRouting.showsRecordingElapsedTimer(modeRawValue: model.captureModeStub.rawValue),
+               let started = model.recordingStartedAt {
+                RecordingElapsedTimer(startedAt: started)
+                    .padding(.top, max(deviceSafeArea.top, 12) + 8)
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                    .accessibilityIdentifier("viewfinder.recording.timer")
+            }
         }
         .overlay(alignment: .bottomTrailing) {
             // The build number moved to Settings > Developer (Carl's request) so it no longer overlaps the
@@ -1223,5 +1242,43 @@ struct ViewfinderView: View {
         } message: {
             Text("myClick needs the camera to take photos. Turn it on in Settings.")
         }
+    }
+}
+
+/// Apple Camera–like elapsed recording timer. Overlay UI only — never written into the saved movie.
+/// Host mounts this only for Video (`CaptureModeRouting.showsRecordingElapsedTimer`); Live must stay
+/// timer-free so the ~1.5 s auto-capture does not feel like a manual recording.
+private struct RecordingElapsedTimer: View {
+    let startedAt: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: startedAt, by: 1)) { context in
+            let elapsed = max(0, Int(context.date.timeIntervalSince(startedAt)))
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(Color.red)
+                    .frame(width: 8, height: 8)
+                Text(Self.format(elapsed))
+                    .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .monospacedDigit()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(.black.opacity(0.62), in: Capsule())
+            .overlay(Capsule().stroke(.white.opacity(0.28), lineWidth: 1))
+            .accessibilityLabel("Recording \(Self.format(elapsed))")
+        }
+    }
+
+    /// `m:ss` under an hour; `h:mm:ss` if a recording somehow runs longer.
+    static func format(_ totalSeconds: Int) -> String {
+        let h = totalSeconds / 3600
+        let m = (totalSeconds % 3600) / 60
+        let s = totalSeconds % 60
+        if h > 0 {
+            return String(format: "%d:%02d:%02d", h, m, s)
+        }
+        return String(format: "%d:%02d", m, s)
     }
 }
