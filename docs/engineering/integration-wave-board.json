@@ -1004,14 +1004,14 @@
           "featureBranch": "feat/live-photo-output",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "On device @1546 — Pending shutter parity retest (NOT Merged)",
+          "intoInteg": "Pass @1546 — unmerged; do NOT merge until Carl says go",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-live-photo-layout",
           "tests": [
             {
               "id": "U",
               "text": "",
-              "status": "Pending",
-              "notes": "build 1546 @ca839f31 on CHM — Pending retest shutter parity: Live one-tap = Photo haptic+flash; Video no flash/haptic; smoke Live ~1.5s no timer. NOT Merged."
+              "status": "Pass",
+              "notes": "Carl approved shutter parity before build 1546 landed — Pass @1546 @ca839f31; do NOT ask retest. NOT Merged."
             },
             {
               "id": "U5",
@@ -1036,7 +1036,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "On local ORTU stack build 1546 @ ca839f31 (CHM). Cherry-picked feat/lt-live-shutter-parity @ bc8eaaec (Live one-tap = Photo press-instant haptic + screen flash; Video unchanged). Prior U Pass @1545 retained for timer/layout. Open retest only: (1) Live one-tap same haptic+flash as Photo (2) Video start/stop no Photo flash/haptic (3) smoke Live still auto-stops ~1.5s without timer. Do NOT mark Merged.",
+          "notes": "Build 1546 on CHM @ ca839f31 (shutter-parity cherry-pick bc8eaaec). Carl approved shutter parity BEFORE 1546 landed — Pass, do NOT ask retest. T/R/O remain Pass. intoInteg Pass @1546 unmerged — do NOT merge integ until Carl says go.",
           "onDeviceBuild": "Not merged",
           "build": "1546"
         },
@@ -1109,7 +1109,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4bd3b305",
+      "tip": "8436be4f",
       "deviceBuild": null
     }
   ],
