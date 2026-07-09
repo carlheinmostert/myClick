@@ -1085,29 +1085,29 @@
           "featureBranch": "feat/video-live-photo-spine",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Pass retained; O2+provenance on device @1551 Pending audio — unmerged; do NOT merge until Carl says go",
+          "intoInteg": "Pass retained; O2 course-correct on device @1552 Pending retest — unmerged; do NOT merge until Carl says go",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/admiring-poitras-63fa19",
           "tests": [
             {
               "id": "O",
               "text": "",
               "status": "Pass",
-              "notes": "Pass retained @1551 stack — do not ask retest. NOT Merged."
+              "notes": "Pass retained @1551/1552 stack — do not ask retest. NOT Merged."
             },
             {
               "id": "O2",
               "text": "Video mic-on audible after develop; mic-off silent; Live smoke; provenance optional",
               "status": "Pending",
-              "notes": "On device @1551 @6c96a002 (O2+provenance). D13 skipped. Audio-focused retest."
+              "notes": "Fail @1551 mic-on stuck .rendering; course-correct on device @1552 @163ef7b6 (from feat/video-audio-o2 3169c2b9). Retest: mic-on video must finish rendering with audible audio; mic-off silent. NOT Merged."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Local ORTU stack stack/ortu-device-test tip 6c96a002; build 1551 on CHM. Included: O2 video-audio (7447698c + AAC rate fix 6c96a002) + video-provenance (86ac1b4c). Skipped: D13 thermal (nasty VideoRenderWorker conflicts with O2 mux + Live poster path). O Pass retained. O2 Pending audio retest. R/T/U Pass retained. Do NOT merge integ. NOT Merged.",
+          "notes": "Local ORTU stack stack/ortu-device-test tip 163ef7b6; build 1552 on CHM. O2 Fail @1551: mic-on video stuck in .rendering forever (dual-reader AVAssetWriter mux isReadyForMoreMediaData spin). Course-correct: feat/video-audio-o2 @3169c2b9 (composition+passthrough export mux, 120s timeout, onRenderFailed shred) cherry-picked to stack as 163ef7b6. D13 still skipped. O Pass retained. O2 Pending retest on 1552. Do NOT merge integ. NOT Merged.",
           "onDeviceBuild": "Not merged",
-          "build": "1551",
+          "build": "1552",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-live-photo-spine.md"
         },
         {
