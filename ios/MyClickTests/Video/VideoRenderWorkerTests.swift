@@ -106,13 +106,43 @@ final class VideoRenderWorkerTests: XCTestCase {
         let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
                                              mode: "c", clickRefs: nil)
         let worker = VideoRenderWorker(store: store)
-        _ = try worker.renderOne(id: id)
+        // Bound the mux path — a hang here is the device bug (stuck `.rendering` with mic-on).
+        let muxDone = expectation(description: "audio mux render completes")
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                _ = try worker.renderOne(id: id)
+                muxDone.fulfill()
+            } catch {
+                XCTFail("mic-on render/mux threw: \(error)")
+                muxDone.fulfill()
+            }
+        }
+        wait(for: [muxDone], timeout: 60)
 
+        let item = try XCTUnwrap(try store.loadAll().first { $0.id == id })
+        XCTAssertEqual(item.state, .undecided, "mux must leave `.rendering` (seal to undecided)")
         let renderMovie = try store.decryptRenderVideo(id)
         XCTAssertTrue(try Self.movieHasAudioTrack(renderMovie),
                       "obscured render must remux the original audio unchanged (PROTOCOL §8.18)")
         // Original still sealed intact (including its audio).
         XCTAssertEqual(try store.decryptOriginalVideo(id), clip)
+    }
+
+    func test_renderWorker_onRenderFailed_fires_whenRenderThrows() throws {
+        let store = try makeStore()
+        // Empty / garbage movie bytes → decrypt succeeds but Pass 1 has no video track → throw.
+        let id = try store.putRenderingVideo(originalMovie: Data([0, 1, 2, 3, 4, 5]),
+                                             placeholderThumbnail: solid(16, 128))
+        let failed = DispatchSemaphore(value: 0)
+        var failedID: UUID?
+        let worker = VideoRenderWorker(store: store)
+        worker.setOnRenderFailed { id, _ in failedID = id; failed.signal() }
+        worker.enqueue(id)
+        XCTAssertEqual(failed.wait(timeout: .now() + 30), .success,
+                       "scheduled render failure must invoke onRenderFailed (leave `.rendering`)")
+        XCTAssertEqual(failedID, id)
+        // Store still holds the `.rendering` item until the owner shreds — callback is the exit hatch.
+        XCTAssertEqual(try store.loadAll().first?.state, .rendering)
     }
 
     func test_renderWorker_producesSilentRender_whenOriginalHasNoAudio() async throws {

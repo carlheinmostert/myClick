@@ -41,12 +41,14 @@ final class VideoRenderWorker: @unchecked Sendable {
         case readerFailed(String)
         case writerFailed(String)
         case noFramesProduced
+        case muxTimedOut(String)
         var description: String {
             switch self {
             case .noVideoTrack:        return "no video track in the sealed movie"
             case .readerFailed(let s): return "AVAssetReader failed: \(s)"
             case .writerFailed(let s): return "AVAssetWriter failed: \(s)"
             case .noFramesProduced:    return "the movie produced no frames"
+            case .muxTimedOut(let s):  return "audio mux stalled: \(s)"
             }
         }
     }
@@ -61,6 +63,9 @@ final class VideoRenderWorker: @unchecked Sendable {
     private var _rosterProvider: @Sendable () -> [EnrolledPerson]
     /// Fired on a background queue AFTER the store has the render. Late-bound via `setOnRendered`.
     private var _onRendered: (@Sendable (Rendered) -> Void)?
+    /// Fired on a background queue when `renderOne` throws — so the owner can leave `.rendering`
+    /// (shred / surface error) instead of spinning forever. Late-bound via `setOnRenderFailed`.
+    private var _onRenderFailed: (@Sendable (UUID, Error) -> Void)?
 
     private let queue = DispatchQueue(label: "camera.myclick.videorender", qos: .utility)
     private let lock = NSLock()
@@ -85,6 +90,10 @@ final class VideoRenderWorker: @unchecked Sendable {
 
     func setOnRendered(_ handler: @escaping @Sendable (Rendered) -> Void) {
         lock.lock(); _onRendered = handler; lock.unlock()
+    }
+
+    func setOnRenderFailed(_ handler: @escaping @Sendable (UUID, Error) -> Void) {
+        lock.lock(); _onRenderFailed = handler; lock.unlock()
     }
 
     /// Late-bind the roster provider (owner's closure captures `self`, unavailable at its `init`).
@@ -130,6 +139,8 @@ final class VideoRenderWorker: @unchecked Sendable {
                 handler?(rendered)
             } catch {
                 Self.log.error("video render failed for \(next.uuidString, privacy: .public): \(String(describing: error), privacy: .public)")
+                self.lock.lock(); let fail = self._onRenderFailed; self.lock.unlock()
+                fail?(next, error)
             }
             self.lock.lock(); self.isRendering = false; self.lock.unlock()
             self.kick()
@@ -319,8 +330,12 @@ final class VideoRenderWorker: @unchecked Sendable {
     }
 
     /// Mux the obscured video-only movie with the sealed original's audio track (PROTOCOL §8.18).
-    /// Dual-reader / single-writer passthrough: compressed samples are copied as-is (nil outputSettings)
-    /// and never analysed or rewritten. Fail-loud — a mic-on original must not silently lose its sound.
+    ///
+    /// Uses `AVMutableComposition` + `AVAssetExportSession` (passthrough) instead of a dual-reader /
+    /// dual-`AVAssetWriterInput` loop. The writer-input path can spin forever on
+    /// `isReadyForMoreMediaData` when a mic-on AAC track is remuxed after a video-only Pass 2
+    /// (device hang left the pocket item stuck in `.rendering`). Composition export is bounded and
+    /// fail-loud. Audio samples are never decoded or rewritten — faces obscured, audio not.
     private static func muxAudio(from original: AVURLAsset, ontoVideoAt videoURL: URL,
                                  outputURL: URL) throws {
         let videoAsset = AVURLAsset(url: videoURL)
@@ -328,84 +343,84 @@ final class VideoRenderWorker: @unchecked Sendable {
         guard let audioTrack = try loadFirstAudioTrack(original) else {
             throw VideoRenderError.writerFailed("original lost its audio track before mux")
         }
-        let transform = try loadTrackGeometry(videoTrack).1
+
+        let videoDuration = try loadDuration(videoAsset)
+        let audioDuration = try loadDuration(original)
+        // Cap the audio insert to the obscured video length so a longer mic tail cannot stall export.
+        let muxDuration = CMTimeMinimum(
+            videoDuration.isNumeric && videoDuration.seconds > 0 ? videoDuration : audioDuration,
+            audioDuration.isNumeric && audioDuration.seconds > 0 ? audioDuration : videoDuration)
+        guard muxDuration.isNumeric, muxDuration.seconds > 0 else {
+            throw VideoRenderError.writerFailed("mux duration is not numeric")
+        }
+
+        let composition = AVMutableComposition()
+        guard let compVideo = composition.addMutableTrack(withMediaType: .video,
+                                                          preferredTrackID: kCMPersistentTrackID_Invalid),
+              let compAudio = composition.addMutableTrack(withMediaType: .audio,
+                                                          preferredTrackID: kCMPersistentTrackID_Invalid)
+        else {
+            throw VideoRenderError.writerFailed("cannot build composition tracks for audio mux")
+        }
+        do {
+            try compVideo.insertTimeRange(CMTimeRange(start: .zero, duration: muxDuration),
+                                          of: videoTrack, at: .zero)
+            try compAudio.insertTimeRange(CMTimeRange(start: .zero, duration: muxDuration),
+                                          of: audioTrack, at: .zero)
+        } catch {
+            throw VideoRenderError.writerFailed("composition insert failed: \(error)")
+        }
+        compVideo.preferredTransform = try loadTrackGeometry(videoTrack).1
 
         if FileManager.default.fileExists(atPath: outputURL.path) {
             try FileManager.default.removeItem(at: outputURL)
         }
-        let writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
-        // nil settings = compressed passthrough for both tracks.
-        let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: nil)
-        videoIn.expectsMediaDataInRealTime = false
-        videoIn.transform = transform
-        let audioIn = AVAssetWriterInput(mediaType: .audio, outputSettings: nil)
-        audioIn.expectsMediaDataInRealTime = false
-        guard writer.canAdd(videoIn), writer.canAdd(audioIn) else {
-            throw VideoRenderError.writerFailed("cannot add passthrough inputs for audio mux")
+        // Prefer passthrough (no re-encode). Fall back to a highest-quality QuickTime export if the
+        // host refuses passthrough for this pair — still fail-loud if neither preset works.
+        let preset = AVAssetExportSession.allExportPresets()
+            .contains(AVAssetExportPresetPassthrough) ? AVAssetExportPresetPassthrough
+            : AVAssetExportPresetHighestQuality
+        guard let exporter = AVAssetExportSession(asset: composition, presetName: preset) else {
+            throw VideoRenderError.writerFailed("AVAssetExportSession unavailable for audio mux")
         }
-        writer.add(videoIn)
-        writer.add(audioIn)
+        exporter.outputURL = outputURL
+        exporter.outputFileType = .mov
+        exporter.shouldOptimizeForNetworkUse = false
 
-        let videoReader = try AVAssetReader(asset: videoAsset)
-        let videoOut = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: nil)
-        videoOut.alwaysCopiesSampleData = false
-        guard videoReader.canAdd(videoOut) else {
-            throw VideoRenderError.readerFailed("cannot add video track output for mux")
+        let sem = DispatchSemaphore(value: 0)
+        exporter.exportAsynchronously { sem.signal() }
+        // Bound the wait — never leave the worker spinning in `.rendering` forever.
+        let waitResult = sem.wait(timeout: .now() + 120)
+        if waitResult == .timedOut {
+            exporter.cancelExport()
+            throw VideoRenderError.muxTimedOut("export exceeded 120s (preset \(preset))")
         }
-        videoReader.add(videoOut)
-
-        let audioReader = try AVAssetReader(asset: original)
-        let audioOut = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: nil)
-        audioOut.alwaysCopiesSampleData = false
-        guard audioReader.canAdd(audioOut) else {
-            throw VideoRenderError.readerFailed("cannot add audio track output for mux")
-        }
-        audioReader.add(audioOut)
-
-        guard writer.startWriting() else {
-            throw VideoRenderError.writerFailed(
-                writer.error.map { String(describing: $0) } ?? "mux startWriting returned false")
-        }
-        guard videoReader.startReading() else {
-            throw VideoRenderError.readerFailed(
-                videoReader.error.map { String(describing: $0) } ?? "mux video startReading failed")
-        }
-        guard audioReader.startReading() else {
-            throw VideoRenderError.readerFailed(
-                audioReader.error.map { String(describing: $0) } ?? "mux audio startReading failed")
-        }
-        writer.startSession(atSourceTime: .zero)
-
-        // Interleave by presentation time so the writer never starves one input.
-        var nextVideo = videoOut.copyNextSampleBuffer()
-        var nextAudio = audioOut.copyNextSampleBuffer()
-        while nextVideo != nil || nextAudio != nil {
-            let preferVideo: Bool = {
-                guard let v = nextVideo, let a = nextAudio else { return nextVideo != nil }
-                return CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(v),
-                                     CMSampleBufferGetPresentationTimeStamp(a)) <= 0
-            }()
-            if preferVideo, let sample = nextVideo {
-                while !videoIn.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
-                videoIn.append(sample)
-                nextVideo = videoOut.copyNextSampleBuffer()
-            } else if let sample = nextAudio {
-                while !audioIn.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
-                audioIn.append(sample)
-                nextAudio = audioOut.copyNextSampleBuffer()
+        switch exporter.status {
+        case .completed:
+            guard FileManager.default.fileExists(atPath: outputURL.path) else {
+                throw VideoRenderError.writerFailed("mux export completed but output file is missing")
             }
+            return
+        case .failed, .cancelled:
+            throw VideoRenderError.writerFailed(
+                exporter.error.map { String(describing: $0) }
+                    ?? "mux export \(String(describing: exporter.status))")
+        default:
+            throw VideoRenderError.writerFailed(
+                "mux export ended in unexpected status \(String(describing: exporter.status))")
         }
-        if videoReader.status == .failed {
-            throw VideoRenderError.readerFailed(
-                videoReader.error.map { String(describing: $0) } ?? "mux video reader failed")
+    }
+
+    private static func loadDuration(_ asset: AVURLAsset) throws -> CMTime {
+        let sem = DispatchSemaphore(value: 0)
+        var outcome: Result<CMTime, Error>!
+        Task {
+            do { outcome = .success(try await asset.load(.duration)) }
+            catch { outcome = .failure(error) }
+            sem.signal()
         }
-        if audioReader.status == .failed {
-            throw VideoRenderError.readerFailed(
-                audioReader.error.map { String(describing: $0) } ?? "mux audio reader failed")
-        }
-        videoIn.markAsFinished()
-        audioIn.markAsFinished()
-        try finishWriting(writer)
+        sem.wait()
+        return try outcome.get()
     }
 
     private static func uprightPoster(fromRenderMovieAt url: URL) throws -> CGImage {
