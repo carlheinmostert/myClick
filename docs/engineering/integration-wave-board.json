@@ -683,7 +683,8 @@
             {
               "id": "K5",
               "text": "Kill + relaunch — the restyled photo still shows its per-photo style; “App default” chip resets it.",
-              "status": "To test"
+              "status": "Pass",
+              "notes": ""
             },
             {
               "id": "K6",
@@ -911,7 +912,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "dfec979c",
+      "tip": "7421b9ba",
       "deviceBuild": null
     }
   ],
