@@ -624,6 +624,15 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 self?.lightTable?.updateVideoRenderProgress(id: id, progress: progress)
             }
         }
+        // Fail-loud out of `.rendering`: shred the sealed original and drop the strip placeholder so a
+        // mux/render failure never leaves a forever-"Rendering…" tile (O2 mic-on hang).
+        videoRenderWorker?.setOnRenderFailed { [weak self] id, error in
+            Task { @MainActor in
+                guard let self else { return }
+                self.lastError = "That video couldn't finish rendering. \(error.localizedDescription)"
+                try? self.lightTable?.confirmShred(id)
+            }
+        }
         // The teach -> live-roster-refresh hook (finding 9): the viewfinder + capture pipeline must see a
         // corrected template on the very next frame/shot. `refreshRoster()` is now async (it decrypts the
         // backend roster), lock-guarded, so firing it in a detached Task from the main-actor identify path
