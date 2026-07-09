@@ -64,6 +64,10 @@ final class VideoRenderWorkerTests: XCTestCase {
         // The original movie is STILL sealed and intact under the same content key (never destroyed by rendering).
         XCTAssertEqual(try store.decryptOriginalVideo(id), clip)
 
+        // #665: Pass-1 track timeline is persisted on the sidecar (empty-roster ⇒ obscure tracks).
+        XCTAssertNotNil(item.videoTracks, "Pass-1 timeline must be sealed with the render")
+        XCTAssertEqual(rendered.timeline.tracks.count, item.videoTracks?.tracks.count)
+
         // DEVELOP via a mock VideoSaving: it must receive the RENDER movie bytes, NEVER the original, and the
         // still-photo saver must not be touched (a video develops its movie, not its poster image).
         let videoSaver = SpyVideoSaver()

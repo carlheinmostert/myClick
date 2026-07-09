@@ -5,23 +5,25 @@ import Foundation
 import RecognitionKit
 import os
 
-/// The background render worker for the video / Live-Photo spine (Stage B).
+/// The background render worker for video / Live Photo (PROTOCOL §8.14–8.15, issue #665).
 ///
-/// It turns a `.rendering` video pocket item — whose UNOBSCURED original movie is sealed in the pocket — into an
-/// OBSCURED render movie, streaming FRAME BY FRAME so the whole movie is never held in memory. For every frame it
-/// detects faces (Vision) and obscures EVERY detected face (fail-closed "obscure all": the recognition roster is
-/// EMPTY here, so no face is kept — per-track recognition that keeps known faces is the NEXT slice, #665). The
-/// first obscured frame becomes the item's poster. It then calls `EncryptedPocketStore.setVideoRender(...)` to
-/// attach the render + poster and flip the item `.rendering -> .undecided`, and notifies the caller so the
-/// in-memory Light Table frame flips from the placeholder tile to the obscured poster (now reviewable/developable).
+/// Turns a `.rendering` video pocket item — whose UNOBSCURED original movie is sealed in the pocket — into an
+/// OBSCURED render movie via **two bounded streaming passes** (never a whole-clip decode in RAM):
 ///
-/// GOVERNANCE (this slice): SINGLE-FLIGHT (one item at a time) and SUSPEND-WHILE-RECORDING (the worker never runs
-/// while a capture recording is in progress — it would contend the camera + memory). Full thermal / charging /
-/// low-power governance (D13) is a NEXT-slice refinement — see the TODO in `kick()`.
+/// 1. **Pass 1 — analyse, track, decide.** Detect faces, associate person-tracks, match against the current
+///    roster, produce one keep-or-obscure verdict per track with provisional-obscure + backtrack correction.
+///    Writes only a compact `VideoTrackTimeline`.
+/// 2. **Pass 2 — render.** Re-stream frames, blur every box the timeline says to obscure, write the obscured
+///    movie + upright poster, seal via `setVideoRender` (`.rendering → .undecided`).
 ///
-/// `@unchecked Sendable`: the mutable scheduling state (`pending`, `isRendering`, `recordingInProgress`) is guarded
-/// by `lock`; the store is `Sendable`; the detector/obscurer are stateless value/`Sendable` collaborators; the
-/// shared `CIContext` (`sharedObscurerContext`) is thread-safe and REUSED (never a fresh `CIContext` per frame).
+/// Fail-closed: empty roster / never-resolved track / association ambiguity → obscure. A track is kept clear
+/// only when confidently recognised. Develop still only ever saves the RENDER movie — never the original.
+///
+/// GOVERNANCE: SINGLE-FLIGHT + SUSPEND-WHILE-RECORDING. Full thermal / charging / memory governance (D13) is
+/// a marked TODO in `kick()`.
+///
+/// `@unchecked Sendable`: mutable scheduling state is guarded by `lock`; the store is `Sendable`; the
+/// shared `CIContext` is thread-safe and REUSED.
 final class VideoRenderWorker: @unchecked Sendable {
     /// The render outcome the worker hands back so the caller can flip the in-memory Light Table frame from the
     /// `.rendering` placeholder to the obscured poster. The store is already updated by the time this fires.
@@ -29,6 +31,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         let id: UUID
         let poster: CGImage
         let faces: [FaceRecord]
+        let timeline: VideoTrackTimeline
     }
 
     enum VideoRenderError: Error, CustomStringConvertible {
@@ -47,52 +50,53 @@ final class VideoRenderWorker: @unchecked Sendable {
     }
 
     private let store: EncryptedPocketStore
-    private let detector: FaceDetecting
+    private let engine: RecognitionEngine
     private let obscurer: ImageObscuring
-    /// Fired on a background queue AFTER the store has the render, so the owner can flip the in-memory frame
-    /// (it hops to the main actor itself). Set once during setup (before any enqueue) via `setOnRendered` —
-    /// late-bound because the owner's closure captures `self`, which isn't available at the owner's `init` time
-    /// (mirrors the `CorrectionTeachRelay` pattern). Guarded by `lock` so the background read is race-free. nil in
-    /// a headless test that only drives `renderOne` directly.
+    /// Fresh roster at render time (PROTOCOL §8.16). Empty ⇒ obscure-all (fail-closed). Invoked on the
+    /// worker queue at the start of each `renderOne`. Default `{ [] }` keeps headless tests fail-closed.
+    /// Late-bound via `setRosterProvider` when the owner needs to capture `self` (same pattern as
+    /// `setOnRendered`). Guarded by `lock`.
+    private var _rosterProvider: @Sendable () -> [EnrolledPerson]
+    /// Fired on a background queue AFTER the store has the render. Late-bound via `setOnRendered`.
     private var _onRendered: (@Sendable (Rendered) -> Void)?
 
-    /// LOW-priority background queue (`.utility`) so rendering never competes with the live camera / UI. Serial,
-    /// so the `queue.async` bodies also give single-flight execution; `isRendering` is the belt to that braces.
     private let queue = DispatchQueue(label: "camera.myclick.videorender", qos: .utility)
     private let lock = NSLock()
-    private var pending: [UUID] = []          // FIFO of item ids awaiting a render
-    private var isRendering = false           // single-flight guard
-    private var recordingInProgress = false   // suspend gate: never render while the camera is recording
+    private var pending: [UUID] = []
+    private var isRendering = false
+    private var recordingInProgress = false
 
     private static let log = Logger(subsystem: "camera.myclick", category: "video-render")
 
     init(store: EncryptedPocketStore,
-         detector: FaceDetecting = FaceDetector(),
+         engine: RecognitionEngine = RecognitionEngine(
+             pipeline: DefaultRecognitionPipeline(threshold: Matcher.defaultThreshold)),
          obscurer: ImageObscuring = SegmentationObscurer(),
+         rosterProvider: @escaping @Sendable () -> [EnrolledPerson] = { [] },
          onRendered: (@Sendable (Rendered) -> Void)? = nil) {
         self.store = store
-        self.detector = detector
+        self.engine = engine
         self.obscurer = obscurer
+        self._rosterProvider = rosterProvider
         self._onRendered = onRendered
     }
 
-    /// Late-bind the render-complete callback (the owner's closure captures `self`, unavailable at its `init`).
-    /// Set once during setup before any `enqueue`; guarded by `lock` so the background completion reads it safely.
     func setOnRendered(_ handler: @escaping @Sendable (Rendered) -> Void) {
         lock.lock(); _onRendered = handler; lock.unlock()
     }
 
+    /// Late-bind the roster provider (owner's closure captures `self`, unavailable at its `init`).
+    func setRosterProvider(_ provider: @escaping @Sendable () -> [EnrolledPerson]) {
+        lock.lock(); _rosterProvider = provider; lock.unlock()
+    }
+
     // MARK: - Scheduling
 
-    /// Suspend / resume the worker around a capture recording. While recording, `kick()` is a no-op, so the
-    /// heavy render never contends the camera or the memory footprint; resuming re-kicks the pending queue.
     func setRecording(_ recording: Bool) {
         lock.lock(); recordingInProgress = recording; lock.unlock()
         if !recording { kick() }
     }
 
-    /// Enqueue one `.rendering` item for background rendering (idempotent — a re-enqueue of an id already queued
-    /// or in flight is dropped) and kick the single-flight loop.
     func enqueue(_ id: UUID) {
         lock.lock()
         if !pending.contains(id) { pending.append(id) }
@@ -100,8 +104,6 @@ final class VideoRenderWorker: @unchecked Sendable {
         kick()
     }
 
-    /// Drain a batch of pending ids — used on launch to pick up any `.rendering` items left by a previous run
-    /// (the reconcile keeps them; their render was never produced), and after a capture enqueues its placeholder.
     func enqueue(_ ids: [UUID]) {
         guard !ids.isEmpty else { return }
         lock.lock()
@@ -110,9 +112,7 @@ final class VideoRenderWorker: @unchecked Sendable {
         kick()
     }
 
-    /// Single-flight pump: start the next render if the worker is idle AND not suspended for recording. Each
-    /// completed render re-kicks so the queue drains one item at a time. TODO (#D13, next slice): also gate on
-    /// thermal state (`ProcessInfo.thermalState`), Low Power Mode, and available memory before starting.
+    /// Single-flight pump. TODO (#D13): also gate on thermal state, Low Power Mode, and available memory.
     private func kick() {
         lock.lock()
         guard !isRendering, !recordingInProgress, !pending.isEmpty else { lock.unlock(); return }
@@ -127,70 +127,60 @@ final class VideoRenderWorker: @unchecked Sendable {
                 self.lock.lock(); let handler = self._onRendered; self.lock.unlock()
                 handler?(rendered)
             } catch {
-                // FAIL-LOUD, NOT FATAL: the item stays `.rendering` on disk (its original movie is intact), so a
-                // later launch drain retries it. Never leak — nothing is developed for a failed render.
                 Self.log.error("video render failed for \(next.uuidString, privacy: .public): \(String(describing: error), privacy: .public)")
             }
             self.lock.lock(); self.isRendering = false; self.lock.unlock()
-            self.kick()   // process the next pending item, if any
+            self.kick()
         }
     }
 
     // MARK: - The render (exposed for the simulator test — synchronous, no scheduling)
 
-    /// Render ONE `.rendering` item to an obscured movie + poster, attach them to the pocket, and return the
-    /// outcome. Synchronous and self-contained (no scheduling), so the simulator test drives it directly.
-    ///
-    /// PRIVACY: the unobscured original is decrypted to an `NSFileProtectionComplete` temp `.mov`, read frame by
-    /// frame, and BOTH temp files are removed in a `defer` (the render movie is re-sealed into the pocket by
-    /// `setVideoRender`, so the plaintext temp is transient). Nothing unobscured is ever written to Apple Photos.
+    /// Render ONE `.rendering` item: Pass 1 timeline → Pass 2 obscured movie + poster → seal.
     @discardableResult
     func renderOne(id: UUID) throws -> Rendered {
         let movie = try store.decryptOriginalVideo(id)
+        lock.lock(); let roster = _rosterProvider(); lock.unlock()
 
         let tmpDir = FileManager.default.temporaryDirectory
         let inURL = tmpDir.appendingPathComponent("videorender-in-\(id).mov")
         let outURL = tmpDir.appendingPathComponent("videorender-out-\(id).mov")
-        // The plaintext original + the (still-plaintext) obscured render live on disk only for this render.
         try FileProtection.writeProtected(movie, to: inURL)
         defer {
             try? FileManager.default.removeItem(at: inURL)
             try? FileManager.default.removeItem(at: outURL)
         }
 
-        let (poster, faces) = try Self.obscureMovie(at: inURL, to: outURL,
-                                                    detector: detector, obscurer: obscurer)
+        let (poster, faces, timeline) = try Self.renderMovie(
+            at: inURL, to: outURL,
+            engine: engine, obscurer: obscurer, roster: roster)
         let renderData = try Data(contentsOf: outURL)
-        try store.setVideoRender(id: id, renderMovie: renderData, posterRender: poster, faces: faces)
-        return Rendered(id: id, poster: poster, faces: faces)
+        try store.setVideoRender(id: id, renderMovie: renderData, posterRender: poster,
+                                 faces: faces, videoTracks: timeline)
+        return Rendered(id: id, poster: poster, faces: faces, timeline: timeline)
     }
 
-    // MARK: - Streaming obscure (frame by frame)
+    // MARK: - Two streaming passes
 
-    /// Stream the movie at `inURL` through a per-frame detect->obscure->write and produce the obscured movie at
-    /// `outURL`. Returns the POSTER (first obscured frame) and the face records detected in it. Never holds more
-    /// than one frame at a time (autoreleasepool per frame); reuses `sharedObscurerContext` for every CoreImage
-    /// conversion (no new `CIContext`).
-    private static func obscureMovie(at inURL: URL, to outURL: URL,
-                                     detector: FaceDetecting, obscurer: ImageObscuring) throws -> (CGImage, [FaceRecord]) {
+    /// Pass 1 (analyse) then Pass 2 (render). Peak memory stays flat at one frame.
+    private static func renderMovie(at inURL: URL, to outURL: URL,
+                                    engine: RecognitionEngine, obscurer: ImageObscuring,
+                                    roster: [EnrolledPerson]) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         let asset = AVURLAsset(url: inURL)
         let track = try loadFirstVideoTrack(asset)
         let (naturalSize, transform) = try loadTrackGeometry(track)
 
-        // Even dimensions for the H.264 encoder; the transform preserves display orientation.
+        // --- Pass 1: analyse, track, decide ---
+        var analyser = VideoTrackAnalyser(engine: engine)
+        try streamFrames(asset: asset, track: track) { frame, _ in
+            analyser.ingest(frame: frame.image, roster: roster)
+        }
+        let timeline = analyser.finalize()
+
+        // --- Pass 2: apply verdicts, write obscured movie ---
         let width = max(2, Int(naturalSize.width.rounded()) & ~1)
         let height = max(2, Int(naturalSize.height.rounded()) & ~1)
 
-        // Reader: decode frames as 32BGRA (what CoreImage + the obscurer expect).
-        let reader = try AVAssetReader(asset: asset)
-        let readerOutput = AVAssetReaderTrackOutput(
-            track: track,
-            outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
-        readerOutput.alwaysCopiesSampleData = false
-        guard reader.canAdd(readerOutput) else { throw VideoRenderError.readerFailed("cannot add track output") }
-        reader.add(readerOutput)
-
-        // Writer: H.264 .mov, carrying the source track's transform so the render keeps its orientation.
         if FileManager.default.fileExists(atPath: outURL.path) { try FileManager.default.removeItem(at: outURL) }
         let writer = try AVAssetWriter(outputURL: outURL, fileType: .mov)
         let writerInput = AVAssetWriterInput(
@@ -206,73 +196,80 @@ final class VideoRenderWorker: @unchecked Sendable {
                                           kCVPixelBufferHeightKey as String: height])
         guard writer.canAdd(writerInput) else { throw VideoRenderError.writerFailed("cannot add video input") }
         writer.add(writerInput)
-
         guard writer.startWriting() else {
             throw VideoRenderError.writerFailed(writer.error.map { String(describing: $0) } ?? "startWriting returned false")
         }
         writer.startSession(atSourceTime: .zero)
+
+        let style = AppSettings.storedObscureStyle()
+        var wroteAny = false
+        try streamFrames(asset: asset, track: track) { frame, pts in
+            let blur = timeline.blurBoxes(onFrame: frame.frameIndex)
+            let obscured = obscurer.obscure(frame.image, blurring: blur, style: style, quality: .develop)
+                ?? frame.image
+
+            while !writerInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
+            guard let pool = adaptor.pixelBufferPool else { return }
+            var outPB: CVPixelBuffer?
+            guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outPB) == kCVReturnSuccess,
+                  let outBuffer = outPB else { return }
+            sharedObscurerContext.render(CIImage(cgImage: obscured), to: outBuffer)
+            adaptor.append(outBuffer, withPresentationTime: pts)
+            wroteAny = true
+            sharedObscurerContext.clearCaches()
+        }
+
+        writerInput.markAsFinished()
+        try finishWriting(writer)
+        guard wroteAny else { throw VideoRenderError.noFramesProduced }
+
+        let poster = try uprightPoster(fromRenderMovieAt: outURL)
+        let faces = timeline.posterFaces(nativeSize: naturalSize, transform: transform)
+        return (poster, faces, timeline)
+    }
+
+    // MARK: - Frame streaming
+
+    /// One decoded frame plus its Pass-1/2 frame index (0-based in decode order).
+    private struct FrameRef {
+        let image: CGImage
+        let frameIndex: Int
+    }
+
+    /// Decode every video sample as 32BGRA, convert via the shared CIContext, and invoke `body` once per
+    /// frame inside an autoreleasepool. Re-opens a fresh reader each call so Pass 1 and Pass 2 are independent.
+    private static func streamFrames(asset: AVURLAsset, track: AVAssetTrack,
+                                     body: (FrameRef, CMTime) throws -> Void) throws {
+        let reader = try AVAssetReader(asset: asset)
+        let readerOutput = AVAssetReaderTrackOutput(
+            track: track,
+            outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        readerOutput.alwaysCopiesSampleData = false
+        guard reader.canAdd(readerOutput) else { throw VideoRenderError.readerFailed("cannot add track output") }
+        reader.add(readerOutput)
         guard reader.startReading() else {
             throw VideoRenderError.readerFailed(reader.error.map { String(describing: $0) } ?? "startReading returned false")
         }
 
-        let style = AppSettings.storedObscureStyle()
-        var firstBoxes: [CGRect]?
-
+        var frameIndex = 0
         while reader.status == .reading, let sample = readerOutput.copyNextSampleBuffer() {
             try autoreleasepoolThrowing {
                 defer { CMSampleBufferInvalidate(sample) }
                 let pts = CMSampleBufferGetPresentationTimeStamp(sample)
                 guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { return }
-
-                // Pixel buffer -> CGImage (via the shared context — no new CIContext).
                 let sourceCI = CIImage(cvPixelBuffer: pixelBuffer)
                 guard let frameCG = sharedObscurerContext.createCGImage(sourceCI, from: sourceCI.extent) else { return }
-
-                // FAIL-CLOSED obscure-all: detect every face and blur ALL of them (empty roster => nothing kept).
-                // On a detection THROW we cannot decide, so we obscure the WHOLE frame; a genuine no-face frame
-                // returns no boxes and passes through unobscured (nothing to hide).
-                let boxes: [CGRect]
-                if let detected = try? detector.detectFaces(in: frameCG) {
-                    boxes = detected.map(\.rect)
-                } else {
-                    boxes = [CGRect(x: 0, y: 0, width: frameCG.width, height: frameCG.height)]
-                }
-                let obscured = obscurer.obscure(frameCG, blurring: boxes, style: style, quality: .develop) ?? frameCG
-
-                // Wait for the writer, then render the obscured CGImage into a pooled output pixel buffer.
-                while !writerInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.002) }
-                guard let pool = adaptor.pixelBufferPool else { return }
-                var outPB: CVPixelBuffer?
-                guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &outPB) == kCVReturnSuccess,
-                      let outBuffer = outPB else { return }
-                sharedObscurerContext.render(CIImage(cgImage: obscured), to: outBuffer)
-                adaptor.append(outBuffer, withPresentationTime: pts)
-
-                if firstBoxes == nil { firstBoxes = boxes }
-                // Drop the shared CoreImage GPU caches each frame so they can't ratchet up across a long clip.
-                sharedObscurerContext.clearCaches()
+                try body(FrameRef(image: frameCG, frameIndex: frameIndex), pts)
+                frameIndex += 1
             }
         }
-
         if reader.status == .failed {
             throw VideoRenderError.readerFailed(reader.error.map { String(describing: $0) } ?? "reader failed mid-stream")
         }
-        writerInput.markAsFinished()
-        try finishWriting(writer)
-        guard let firstBoxes else { throw VideoRenderError.noFramesProduced }
-        // The writer stored the source's preferred transform as MOVIE METADATA, so playback is upright — but a
-        // still CGImage cannot carry that. Generate the poster THROUGH the transform (appliesPreferredTrackTransform)
-        // so the display rotation is baked into the poster PIXELS and the Light Table thumbnail is upright too.
-        let poster = try uprightPoster(fromRenderMovieAt: outURL)
-        let posterFaces = orientFaces(firstBoxes, nativeSize: naturalSize, transform: transform)
-        return (poster, posterFaces)
     }
 
-    // MARK: - Synchronous AVFoundation helpers (semaphore-bridged async loads)
+    // MARK: - Synchronous AVFoundation helpers
 
-    /// Load the first video track synchronously (bridging the async `loadTracks`), so `renderOne` stays a plain
-    /// synchronous call the test can drive. The `Task` runs on the cooperative pool, never on `queue`, so the
-    /// `sem.wait()` here cannot deadlock the worker's serial queue.
     private static func loadFirstVideoTrack(_ asset: AVURLAsset) throws -> AVAssetTrack {
         let sem = DispatchSemaphore(value: 0)
         var outcome: Result<AVAssetTrack?, Error>!
@@ -286,8 +283,6 @@ final class VideoRenderWorker: @unchecked Sendable {
         return track
     }
 
-    /// The first frame of the finished render movie WITH its preferred transform applied, so the poster pixels are
-    /// display-upright (matching playback). A still CGImage can't carry the movie's transform metadata, so we bake it.
     private static func uprightPoster(fromRenderMovieAt url: URL) throws -> CGImage {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true
@@ -302,18 +297,6 @@ final class VideoRenderWorker: @unchecked Sendable {
         }
         sem.wait()
         return try outcome.get()
-    }
-
-    /// Map native-frame face boxes into the display-oriented poster space (same preferred transform the poster is
-    /// baked through), so stored face rects line up with the upright poster. Video manual face-fix is a follow-up
-    /// (#669 family) — these are stored, not yet surfaced.
-    private static func orientFaces(_ boxes: [CGRect], nativeSize: CGSize, transform: CGAffineTransform) -> [FaceRecord] {
-        let displayRect = CGRect(origin: .zero, size: nativeSize).applying(transform)
-        let normalize = CGAffineTransform(translationX: -displayRect.minX, y: -displayRect.minY)
-        return boxes.map { box in
-            let mapped = box.applying(transform).applying(normalize)
-            return FaceRecord(rect: mapped, isMatch: false, isHidden: true, source: "detected", shape: "rect")
-        }
     }
 
     private static func loadTrackGeometry(_ track: AVAssetTrack) throws -> (CGSize, CGAffineTransform) {
@@ -341,9 +324,6 @@ final class VideoRenderWorker: @unchecked Sendable {
     }
 }
 
-/// `autoreleasepool` that can rethrow — the standard `autoreleasepool` closure is non-throwing, but the per-frame
-/// body appends to the writer (which we want inside the pool so the frame's buffers drain each iteration) and can
-/// throw. This wraps the pool so a thrown error escapes while the pool still drains.
 private func autoreleasepoolThrowing(_ body: () throws -> Void) throws {
     var thrown: Error?
     autoreleasepool {

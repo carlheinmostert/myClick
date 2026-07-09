@@ -571,11 +571,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
                               correction: correction,
                               rosterMembers: { store.all().map { (id: $0.id, name: $0.name) } })
         }
-        // The background video render worker (video/Live-Photo spine, Stage B). Built over the SAME pocket store;
-        // its render-complete callback is late-bound after `super.init()` (it captures `self`). Nil when the
-        // pocket is unavailable, exactly like `lightTable`.
+        // The background video render worker (#665 / PROTOCOL §8.14). Built over the SAME pocket store.
+        // Roster provider + render-complete callback are late-bound after `super.init()` (they capture `self`).
         self.videoRenderWorker = openedStore.map { VideoRenderWorker(store: $0) }
         super.init()
+        // Fresh roster at render time (PROTOCOL §8.16 — frozen clickRefs, live roster). Empty ⇒ obscure-all.
+        videoRenderWorker?.setRosterProvider { [weak self] in self?.currentRoster() ?? [] }
         // Late-bind the render-complete hook: when a background render finishes, flip the in-memory Light Table
         // frame from the `.rendering` placeholder to the reviewable obscured poster (on the main actor).
         videoRenderWorker?.setOnRendered { [weak self] rendered in

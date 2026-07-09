@@ -112,6 +112,13 @@ struct PocketRecord: Codable, Equatable, Identifiable {
     /// sidecars decode unchanged.
     var renderVideoBlob: String? = nil
 
+    /// The Pass-1 per-track decision map for a VIDEO pocket item (#665 / PROTOCOL §8.15) — compact
+    /// observations + whole-clip keep/obscure verdicts, persisted so loupe corrections can target a whole
+    /// track and the attention badge can surface unresolved-hidden tracks. OPTIONAL (defaulted nil) so
+    /// legacy / still / pre-#665 video sidecars decode cleanly via `decodeIfPresent`. Privacy-inert review
+    /// metadata (opaque person ids + geometry, no embeddings) inside the already-encrypted sidecar.
+    var videoTracks: VideoTrackTimeline? = nil
+
     /// The record's effective position in the strip's total order: its persisted `displayOrder` if keyed, else
     /// its `createdAt` timestamp (the legacy fallback). Because new keys are minted in the SAME timestamp space
     /// (`PocketOrder`), keyed and unkeyed records sort in one consistent order with no misordering at the seam.

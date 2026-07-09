@@ -140,7 +140,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
                                   createdAt: record.createdAt, faces: record.faces,
                                   displayOrder: record.effectiveOrder, clickRefs: record.clickRefs,
                                   styleToken: record.styleToken,
-                                  isVideo: record.originalVideoBlob != nil)
+                                  isVideo: record.originalVideoBlob != nil,
+                                  videoTracks: record.videoTracks)
             }
     }
 
@@ -335,8 +336,10 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// the OBSCURED render MOVIE to `<id>.rendervid.enc`, the obscured POSTER to the item's render-image blob
     /// (`<id>.render.enc`, reusing the still image-seal machinery), and regenerates the thumbnail from that
     /// poster so the strip shows the obscured render instead of the placeholder tile. Re-uses the item's existing
-    /// per-item content key (the original movie stays sealed under the SAME key). Updates the face set.
-    func setVideoRender(id: UUID, renderMovie: Data, posterRender: CGImage, faces: [FaceRecord]) throws {
+    /// per-item content key (the original movie stays sealed under the SAME key). Updates the face set and,
+    /// when supplied, the Pass-1 per-track timeline (#665) so loupe corrections can target whole tracks.
+    func setVideoRender(id: UUID, renderMovie: Data, posterRender: CGImage, faces: [FaceRecord],
+                        videoTracks: VideoTrackTimeline? = nil) throws {
         guard var record = try journal.loadOne(id) else {     // O(1) — rewrite ONE sidecar
             throw StoreError.itemNotFound(id)
         }
@@ -351,6 +354,7 @@ final class EncryptedPocketStore: @unchecked Sendable {
         record.thumbnailBlob = thumbName
         record.renderVideoBlob = renderVideoName
         record.faces = faces
+        if let videoTracks { record.videoTracks = videoTracks }
         record.state = .undecided                             // render produced -> now reviewable
         try journal.upsert(record)
     }
@@ -537,4 +541,7 @@ struct PocketItem: Identifiable {
     /// render movie and to show the `.rendering` placeholder tile while its render is in flight (video/Live-Photo
     /// spine). `false` for every still and legacy item.
     var isVideo: Bool = false
+    /// Pass-1 per-track decision map for a video item (#665). Nil for stills, pre-#665 video, and `.rendering`
+    /// items that have not yet finished Pass 1. Surfaced so loupe corrections / attention badge can target tracks.
+    var videoTracks: VideoTrackTimeline? = nil
 }
