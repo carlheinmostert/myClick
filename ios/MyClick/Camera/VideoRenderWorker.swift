@@ -220,8 +220,13 @@ final class VideoRenderWorker: @unchecked Sendable {
                 // Re-render after Show-anyway / loupe correction (#669): the sidecar already holds the
                 // corrected Pass-1 timeline (editorialReveal, etc.). Re-running Pass 1 would wipe those
                 // editorial calls. First-time `.rendering` items have no usable override → Pass 1 as usual.
+                //
+                // Roster auto re-render (#668): `markVideoNeedsRerender` clears `videoTracks` but keeps the
+                // prior render blob as a recoverable fallback — so "render decrypts" alone must NOT skip
+                // Pass 1 (that would reuse a stale consent timeline). Require non-empty tracks.
                 let timelineOverride: VideoTrackTimeline?
                 if let tracks = try? self.store.videoTracks(for: next),
+                   !tracks.tracks.isEmpty,
                    (try? self.store.decryptRenderVideo(next)) != nil {
                     timelineOverride = tracks
                 } else {

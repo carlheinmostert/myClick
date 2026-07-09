@@ -573,18 +573,22 @@ final class EncryptedPocketStore: @unchecked Sendable {
     }
 
     /// Reset a rendered VIDEO item back to `.rendering` so the background worker re-runs Pass 1+2
-    /// against the live roster (PROTOCOL §8.16). Deletes the prior obscured render movie; the sealed
-    /// original movie is untouched. Raises `.consentChanged` and clears acknowledgement. Fail-loud
-    /// if the item is missing or is not a video.
+    /// against the live roster (PROTOCOL §8.16).
+    ///
+    /// The prior obscured render movie is **kept on disk** until the new seal lands (`setVideoRender`
+    /// overwrites the same blob name). Deleting it up-front raced with an in-flight show-anyway /
+    /// Pass-2 re-render (torn ciphertext → `StoreError.crypto`) and left nothing to restore when the
+    /// roster re-render failed — the failure path then crypto-shredded the sealed original. Clearing
+    /// `videoTracks` forces Pass 1 (never reuse a stale editorial timeline against a new roster).
+    /// The sealed original movie is untouched. Raises `.consentChanged` and clears acknowledgement.
+    /// Fail-loud if the item is missing or is not a video.
     func markVideoNeedsRerender(_ id: UUID) throws {
         guard var record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
         guard record.originalVideoBlob != nil else {
             throw StoreError.notAVideo(id)
         }
-        if let name = record.renderVideoBlob {
-            try blobs.delete(name: name)
-            record.renderVideoBlob = nil
-        }
+        // Keep `renderVideoBlob` name + bytes as a recoverable fallback. Worker kick must NOT treat
+        // "render present + tracks present" as a show-anyway Pass-2 override — tracks are cleared below.
         record.state = .rendering
         record.faces = []
         record.videoTracks = nil
@@ -592,6 +596,27 @@ final class EncryptedPocketStore: @unchecked Sendable {
         record.attentionAcknowledgedAt = nil
         record.attentionReasons = [.awaitingReview, .consentChanged]
         try journal.upsert(record)
+    }
+
+    /// After a roster-driven video re-render fails: if a prior obscured render is still sealed, flip
+    /// back to `.undecided` so the Light Table keeps a reviewable (stale-consent) movie instead of
+    /// shredding the original. Returns true when restored. Fail-loud only on missing item.
+    @discardableResult
+    func restoreVideoAfterFailedRerender(_ id: UUID) throws -> Bool {
+        guard var record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        guard record.originalVideoBlob != nil else { throw StoreError.notAVideo(id) }
+        guard let name = record.renderVideoBlob, blobs.exists(name: name) else { return false }
+        // Prior render is intact — leave it reviewable, keep consentChanged so develop stays gated.
+        record.state = .undecided
+        var reasons = record.attentionReasons ?? []
+        if !reasons.contains(.consentChanged) { reasons.append(.consentChanged) }
+        if !reasons.contains(.awaitingReview) { reasons.insert(.awaitingReview, at: 0) }
+        var seen = Set<AttentionReason>()
+        record.attentionReasons = reasons.filter { seen.insert($0).inserted }
+        record.attentionAcknowledgedAt = nil
+        // Stamp stays nil / stale so the next roster refresh retries the re-render.
+        try journal.upsert(record)
+        return true
     }
 
     /// Hard develop gate for one record (PROTOCOL §8.16). Throws `developBlocked` fail-closed.

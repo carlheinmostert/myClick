@@ -351,6 +351,37 @@ final class LightTableSession: ObservableObject {
         frames[i].renderProgress = progress
     }
 
+    /// Roster / worker re-render failed: restore the prior obscured render when still sealed, so the
+    /// strip keeps a reviewable movie (consentChanged stays raised). Returns true when restored.
+    /// Does NOT shred — destroying the sealed original on a transient re-render failure was the
+    /// StoreError-1 / empty-spinner failure mode on device.
+    @discardableResult
+    func restoreVideoAfterFailedRerender(_ id: UUID) -> Bool {
+        do {
+            guard try store.restoreVideoAfterFailedRerender(id) else { return false }
+            guard let i = frames.firstIndex(where: { $0.id == id }) else { return true }
+            frames[i].state = .undecided
+            frames[i].renderProgress = nil
+            if !frames[i].attentionReasons.contains(.consentChanged) {
+                frames[i].attentionReasons.append(.consentChanged)
+            }
+            if !frames[i].attentionReasons.contains(.awaitingReview) {
+                frames[i].attentionReasons.insert(.awaitingReview, at: 0)
+            }
+            frames[i].attentionAcknowledgedAt = nil
+            // Rehydrate poster from the preserved render blob when possible.
+            if let poster = try? store.decryptRender(id) {
+                frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: poster)
+                frames[i].render = poster
+            }
+            clampIndex()
+            return true
+        } catch {
+            print("[LightTable] restore after failed re-render failed for \(id): \(error)")
+            return false
+        }
+    }
+
     // MARK: - Attention badge + develop gate (#668)
 
     /// Consent-change evaluation BEFORE the OK sheet (design note §5): raise `.consentChanged` and
