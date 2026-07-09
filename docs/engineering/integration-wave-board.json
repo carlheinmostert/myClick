@@ -988,14 +988,14 @@
               "id": "T",
               "text": "",
               "status": "Fail",
-              "notes": "Fix ready @d6168a3a on feat/lt-attention-rollup-sync — peanut onTableCount→attentionCount; acknowledgeAttention publishes; 21 tests green. NOT on device; needs re-stack with U timer+layout when those land. Do NOT merge integ."
+              "notes": "Fix ready @d6168a3a on feat/lt-attention-rollup-sync — peanut onTableCount→attentionCount; acknowledgeAttention publishes; 21 tests green. NOT on device; needs re-stack with U timer @eed162bd + layout @914d8757 (both fix-ready). Do NOT merge integ."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Course-correct landed on feat/lt-attention-rollup-sync @ d6168a3a (worktree lt-attention-rollup-sync). Root cause: peanut used onTableCount; now uses attentionCount; acknowledgeAttention publishes. 21 tests green; NOT on device — needs re-stack with U timer+layout fixes when those land. intoInteg NOT Merged — do NOT merge to integ.",
+          "notes": "Course-correct landed on feat/lt-attention-rollup-sync @ d6168a3a (worktree lt-attention-rollup-sync). Root cause: peanut used onTableCount; now uses attentionCount; acknowledgeAttention publishes. 21 tests green; NOT on device — needs re-stack with U timer @eed162bd + layout @914d8757 (both now fix-ready). intoInteg NOT Merged — do NOT merge to integ; do NOT install.",
           "onDeviceBuild": "Not merged",
           "build": "1542"
         },
@@ -1103,7 +1103,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0e9cbfdb",
+      "tip": "47903108",
       "deviceBuild": null
     }
   ],
