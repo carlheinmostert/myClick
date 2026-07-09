@@ -897,7 +897,7 @@
           "featureBranch": "feat/video-live-photo-spine",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Pass retained; O2 course-correct on device @1552 Pending retest — unmerged; do NOT merge until Carl says go",
+          "intoInteg": "Pass retained; O2 audio Pass @1551 — unmerged; do NOT merge until Carl says go",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/admiring-poitras-63fa19",
           "tests": [
             {
@@ -909,8 +909,8 @@
             {
               "id": "O2",
               "text": "Video mic-on audible after develop; mic-off silent; Live smoke; provenance optional",
-              "status": "Pending",
-              "notes": "Fail @1551 mic-on stuck .rendering; course-correct on device @1552 @163ef7b6 (from feat/video-audio-o2 3169c2b9). Retest: mic-on video must finish rendering with audible audio; mic-off silent. NOT Merged."
+              "status": "Pass",
+              "notes": "Carl confirmed video with sound works @1551 @6c96a002. Pass; do not ask retest. D13 skipped. Integ tip 58d8fc7d ahead of phone tip 6c96a002 — device still build 1551. NOT Merged."
             }
           ],
           "stack": {
@@ -1138,7 +1138,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8147db3c",
+      "tip": "44e7c055",
       "deviceBuild": null
     }
   ],
