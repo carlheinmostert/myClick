@@ -1001,7 +1001,7 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Pass retained @1563 stack — do not ask retest. Do NOT merge integ. NOT Merged.",
+          "notes": "Pass retained @1563 stack — do not ask retest. Z Fail course-correct feat/lt-show-anyway-scrub (#679 day-one). Build still 1563 until new install. Do NOT merge integ. NOT Merged.",
           "onDeviceBuild": "Not merged",
           "build": "1562"
         },
@@ -1245,7 +1245,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "185c2e81",
+      "tip": "522ee2d0",
       "deviceBuild": null
     }
   ],
