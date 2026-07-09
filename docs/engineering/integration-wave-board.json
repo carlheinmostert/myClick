@@ -1126,13 +1126,13 @@
           "featureBranch": "feat/video-thermal-d13",
           "title": "D13 thermal / charging / memory render governance",
           "intoInteg": "Not Merged",
-          "notes": "D13 course-correct @1562 tip e5bb3b22 (feat c4112a33): hard-defer only at critical (was false-warm at serious+). Waiting copy: thermal: critical · defer at critical (no fake °C — iOS has no numeric temp). Pending retest. Do NOT merge integ.",
+          "notes": "false-positive .serious; tip e5bb3b22; PROTOCOL 16cf2f6; build 1562 installed CHM",
           "tests": [
             {
               "id": "Y1",
               "status": "Pending",
               "text": "Record/render under load — render defers rather than corrupting when hot/recording",
-              "notes": "Pending retest @1562 after critical-only course-correct (was false-warm at serious+)."
+              "notes": "build 1562 on CHM — critical-only thermal; retest short video should Analyse/Render not Waiting phone is warm"
             },
             {
               "id": "D13",
@@ -1207,7 +1207,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "927b8212",
+      "tip": "0c703e2f",
       "deviceBuild": null
     }
   ],
