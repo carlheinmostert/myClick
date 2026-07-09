@@ -168,9 +168,15 @@ final class VideoRenderWorker: @unchecked Sendable {
             engine: engine, obscurer: obscurer, roster: roster,
             onProgress: { progress in onProgress?(id, progress) })
         let renderData = try Data(contentsOf: outURL)
+        // Stamp against the item's frozen clickRefs (PROTOCOL §8.16) — context frozen at record time.
+        let clickRefs = try? store.clickRefs(of: id)
+        let stamp = RosterVersionStamp.make(roster: roster, clickRefs: clickRefs)
+        var stampedTimeline = timeline
+        stampedTimeline.rosterVersionStamp = stamp
         try store.setVideoRender(id: id, renderMovie: renderData, posterRender: poster,
-                                 faces: faces, videoTracks: timeline)
-        return Rendered(id: id, poster: poster, faces: faces, timeline: timeline)
+                                 faces: faces, videoTracks: stampedTimeline,
+                                 rosterVersionStamp: stamp)
+        return Rendered(id: id, poster: poster, faces: faces, timeline: stampedTimeline)
     }
 
     // MARK: - Two streaming passes

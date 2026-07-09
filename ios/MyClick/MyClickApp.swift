@@ -879,10 +879,11 @@ struct MyClickApp: App {
         #endif
     }
 
-    /// Recompute and write the app-icon badge (#362a). The total is the social owed count (admits +
-    /// approvals across admin Clicks, from a fresh `badgeCounts.load()`) PLUS the Light Table's unresolved-
-    /// capture count read live from the viewfinder. Local only — NO push (push is v2); this just sets the
-    /// app's own icon badge so a backgrounded app still surfaces what the user owes.
+    /// Recompute and write the app-icon badge (#362a + #668). The total is the social owed count (admits +
+    /// approvals across admin Clicks, from a fresh `badgeCounts.load()`) PLUS the Light Table's **attention**
+    /// count — items finished rendering that still need tap→read→OK (not the raw on-table count). Local only —
+    /// NO push (push is v2); this just sets the app's own icon badge so a backgrounded app still surfaces
+    /// what the user owes.
     ///
     /// We request LOCAL badge authorization (badge only — no alert, no sound) before the first write; if the
     /// user declines, `setBadgeCount` simply has no visible effect, so this stays fail-soft (no crash, no
@@ -893,7 +894,9 @@ struct MyClickApp: App {
         // Refresh the social counts first so the badge reflects the latest owed total (fail-soft: a failed
         // load keeps last-known, per the model's §9 contract).
         await badgeCounts.load()
-        let total = badgeCounts.totalActionable(lightTableCount: viewfinder.onTableCount)
+        // #668: roll up unattended Light Table items (attention badge), not every on-table frame.
+        let lightTableAttention = viewfinder.lightTable?.attentionCount ?? 0
+        let total = badgeCounts.totalActionable(lightTableCount: lightTableAttention)
 
         let center = UNUserNotificationCenter.current()
         // Badge-only authorization. Requested every time is fine — once granted the OS returns immediately

@@ -35,14 +35,23 @@ final class PocketCommitTests: XCTestCase {
         try EncryptedPocketStore(directory: dir, keyProvider: key)
     }
 
+    /// #668: seed tap→read→OK + a matching empty-roster stamp so develop is allowed in these
+    /// commit-shape tests (the gate itself is covered by AttentionDevelopGateTests).
+    private func unlockDevelop(_ s: EncryptedPocketStore, _ id: UUID, clickRefs: [UUID]? = nil) throws {
+        let stamp = RosterVersionStamp.make(roster: [], clickRefs: clickRefs)
+        try s.setRosterVersionStamp(id, stamp)
+        try s.acknowledgeAttention(id)
+    }
+
     func test_commit_savesStamped_keepsUndecided() async throws {
         let s = try store()
         let stamped = try s.putUndecided(original: solid(1), render: solid(2), faces: [])
         _ = try s.putUndecided(original: solid(3), render: solid(4), faces: [])   // undecided
+        try unlockDevelop(s, stamped)
         try s.stamp(stamped)
         let saver = SpySaver()
 
-        try await s.commit(using: saver)
+        try await s.commit(using: saver, liveRoster: [], rosterKnown: true)
 
         XCTAssertEqual(saver.saved.count, 1)                 // only the stamped one
         let remaining = try s.loadAll()
@@ -59,10 +68,11 @@ final class PocketCommitTests: XCTestCase {
         let id = try s.putUndecided(original: solid(1), render: solid(2),
                                     faces: [kept, hidden].map(FaceBridge.record),
                                     mode: "i", clickRefs: [click])
+        try unlockDevelop(s, id, clickRefs: [click])
         try s.stamp(id)
 
         let saver = SpySaver()
-        try await s.commit(using: saver)
+        try await s.commit(using: saver, liveRoster: [], rosterKnown: true)
         let stamp = try XCTUnwrap(saver.lastStamp, "commit must build a stamp and hand it to the saver")
         XCTAssertEqual(stamp.mode, .import)
         XCTAssertEqual(stamp.clickIDs, [click])
@@ -74,14 +84,15 @@ final class PocketCommitTests: XCTestCase {
         let s = try store()
         let a = try s.putUndecided(original: solid(1), render: solid(2), faces: [])
         let b = try s.putUndecided(original: solid(3), render: solid(4), faces: [])
+        try unlockDevelop(s, a); try unlockDevelop(s, b)
         try s.stamp(a); try s.stamp(b)
 
         let crashy = SpySaver(); crashy.failAfter = 1
-        await XCTAssertThrowsErrorAsync(try await s.commit(using: crashy))   // dies after 1 save
+        await XCTAssertThrowsErrorAsync(try await s.commit(using: crashy, liveRoster: [], rosterKnown: true))   // dies after 1 save
 
         // Re-run with a clean saver: the already-saved item must NOT be saved again.
         let resume = SpySaver()
-        try await s.commit(using: resume)
+        try await s.commit(using: resume, liveRoster: [], rosterKnown: true)
         XCTAssertEqual(resume.saved.count, 1)                // only the not-yet-saved one
         XCTAssertEqual(try s.loadAll().count, 0)             // both committed + shredded
     }

@@ -2,6 +2,7 @@ import Foundation
 import CryptoKit
 import CoreGraphics
 import os
+import RecognitionKit
 
 /// The encrypted pocket — the persistent backing store for undecided Light Table
 /// frames. Headless: no camera, no UI. Per ADR-0006 / PROTOCOL.md §8.8-8.9.
@@ -81,7 +82,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
     @discardableResult
     func putUndecided(original: CGImage, render: CGImage, faces: [FaceRecord],
                       mode: String? = nil, clickRefs: [UUID]? = nil,
-                      styleToken: String? = nil) throws -> UUID {
+                      styleToken: String? = nil,
+                      rosterVersionStamp: String? = nil) throws -> UUID {
         let id = UUID()
         let contentKey = SymmetricKey(size: .bits256)
         let originalName = "\(id).orig.enc"
@@ -102,12 +104,16 @@ final class EncryptedPocketStore: @unchecked Sendable {
         let now = Date()
         // The capture timestamp IS the append order — O(1), no scan of existing records (ADR-0008).
         let order = now.timeIntervalSince1970
+        // #668: a freshly rendered still needs tap→read→OK before develop.
         let record = PocketRecord(
             id: id, state: .undecided, createdAt: now, decidedAt: nil, savedToPhotos: false,
             wrappedContentKey: try BlobCrypto.wrap(contentKey, under: storeKey),
             originalBlob: originalName, renderBlob: renderName, thumbnailBlob: thumbName,
             faces: faces, displayOrder: order, mode: mode, clickRefs: clickRefs,
-            styleToken: styleToken)
+            styleToken: styleToken,
+            rosterVersionStamp: rosterVersionStamp,
+            attentionReasons: [.awaitingReview],
+            attentionAcknowledgedAt: nil)
         try journal.upsert(record)     // commit marker, written LAST
         return id
     }
@@ -141,7 +147,10 @@ final class EncryptedPocketStore: @unchecked Sendable {
                                   displayOrder: record.effectiveOrder, clickRefs: record.clickRefs,
                                   styleToken: record.styleToken,
                                   isVideo: record.originalVideoBlob != nil,
-                                  videoTracks: record.videoTracks)
+                                  videoTracks: record.videoTracks,
+                                  rosterVersionStamp: record.rosterVersionStamp,
+                                  attentionReasons: record.attentionReasons,
+                                  attentionAcknowledgedAt: record.attentionAcknowledgedAt)
             }
     }
 
@@ -339,7 +348,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// per-item content key (the original movie stays sealed under the SAME key). Updates the face set and,
     /// when supplied, the Pass-1 per-track timeline (#665) so loupe corrections can target whole tracks.
     func setVideoRender(id: UUID, renderMovie: Data, posterRender: CGImage, faces: [FaceRecord],
-                        videoTracks: VideoTrackTimeline? = nil) throws {
+                        videoTracks: VideoTrackTimeline? = nil,
+                        rosterVersionStamp: String? = nil) throws {
         guard var record = try journal.loadOne(id) else {     // O(1) — rewrite ONE sidecar
             throw StoreError.itemNotFound(id)
         }
@@ -355,8 +365,24 @@ final class EncryptedPocketStore: @unchecked Sendable {
         record.renderVideoBlob = renderVideoName
         record.faces = faces
         if let videoTracks { record.videoTracks = videoTracks }
+        // Prefer an explicit stamp; fall back to the timeline's stamp when the worker embeds it there.
+        let stamp = rosterVersionStamp ?? videoTracks?.rosterVersionStamp
+        record.rosterVersionStamp = stamp
+        // #668: render finished → attention badge until tap→read→OK. Unresolved tracks raise an extra reason.
+        var reasons: [AttentionReason] = [.awaitingReview]
+        if let tracks = videoTracks,
+           tracks.tracks.contains(where: { $0.verdict == .obscure && $0.personID == nil }) {
+            reasons.append(.unresolvedTrack)
+        }
+        record.attentionReasons = reasons
+        record.attentionAcknowledgedAt = nil
         record.state = .undecided                             // render produced -> now reviewable
         try journal.upsert(record)
+    }
+
+    /// The frozen record-time Click set for one item (PROTOCOL §8.16). O(1) sidecar read.
+    func clickRefs(of id: UUID) throws -> [UUID]? {
+        try journal.loadOne(id)?.clickRefs
     }
 
     /// Decrypt a video item's UNOBSCURED ORIGINAL MOVIE on demand (for re-review). Mirrors `decryptOriginal`;
@@ -397,6 +423,87 @@ final class EncryptedPocketStore: @unchecked Sendable {
         try await videoSaver.save(videoAt: tmp, stamp: nil)
     }
 
+    // MARK: - Attention badge + develop gate (#668)
+
+    /// How many pocket items currently need the photographer's eye — the Light Table rollup and the
+    /// app-icon badge's Light Table half (issue #668). Excludes `.rendering` (not yet reviewable).
+    func attentionCount() throws -> Int {
+        try journal.load().filter(\.needsAttention).count
+    }
+
+    /// Tap→read→OK: clear the attention badge for one item so develop may proceed (D11). Does NOT
+    /// develop — acknowledgement only. Fail-loud if the item is missing.
+    func acknowledgeAttention(_ id: UUID, at date: Date = Date()) throws {
+        guard var record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        record.attentionAcknowledgedAt = date
+        // Keep reasons for history in the sheet copy, but acknowledgement is what clears the badge.
+        // If reasons were nil (legacy), seed awaitingReview so the record is explicit.
+        if record.attentionReasons == nil || record.attentionReasons?.isEmpty == true {
+            record.attentionReasons = [.awaitingReview]
+        }
+        try journal.upsert(record)
+    }
+
+    /// Consent-change evaluation BEFORE the OK gate (PROTOCOL §8.16 / design note §5): compare the
+    /// cached roster stamp to the live roster. Raises `.consentChanged` and clears acknowledgement
+    /// when the roster moved, so the photographer reviews the re-consented render. Returns the
+    /// updated reasons. `rosterKnown == false` fail-closes (raises consentChanged).
+    @discardableResult
+    func evaluateConsent(
+        _ id: UUID,
+        liveRosterStamp: String?,
+        rosterKnown: Bool
+    ) throws -> [AttentionReason] {
+        guard var record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        let hasUnresolved = record.videoTracks?.tracks.contains {
+            $0.verdict == .obscure && $0.personID == nil
+        } ?? false
+        let result = AttentionGate.reasonsAfterConsentEvaluation(
+            previous: record.attentionReasons,
+            cachedRosterStamp: record.rosterVersionStamp,
+            liveRosterStamp: liveRosterStamp,
+            rosterKnown: rosterKnown,
+            hasUnresolvedTracks: hasUnresolved,
+            wasAcknowledged: record.attentionAcknowledgedAt != nil)
+        record.attentionReasons = result.reasons
+        if result.clearAcknowledgement {
+            record.attentionAcknowledgedAt = nil
+        }
+        try journal.upsert(record)
+        return result.reasons
+    }
+
+    /// Persist a new roster stamp after a re-render forced by consent change (still or video).
+    /// Does not clear attention — the caller re-evaluates / requires a fresh OK.
+    func setRosterVersionStamp(_ id: UUID, _ stamp: String) throws {
+        guard var record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
+        record.rosterVersionStamp = stamp
+        try journal.upsert(record)
+    }
+
+    /// Hard develop gate for one record (PROTOCOL §8.16). Throws `developBlocked` fail-closed.
+    /// Computes the live stamp from THIS record's frozen clickRefs against the provided roster.
+    private func assertDevelopAllowed(
+        _ record: PocketRecord,
+        liveRoster: [EnrolledPerson]?,
+        rosterKnown: Bool
+    ) throws {
+        let liveStamp: String? = {
+            guard rosterKnown, let liveRoster else { return nil }
+            return RosterVersionStamp.make(roster: liveRoster, clickRefs: record.clickRefs)
+        }()
+        let permission = AttentionGate.canDevelop(
+            state: record.state,
+            reasons: record.attentionReasons,
+            acknowledgedAt: record.attentionAcknowledgedAt,
+            cachedRosterStamp: record.rosterVersionStamp,
+            liveRosterStamp: liveStamp,
+            rosterKnown: rosterKnown)
+        if case .blocked(let reason) = permission {
+            throw StoreError.developBlocked(record.id, reason)
+        }
+    }
+
     /// Switch off the Light Table: write each stamped item's render to Photos and crypto-shred its original;
     /// leave undecided items in place. Enumerates all sidecars (`journal.load`), then journals per item — the
     /// per-item saved-to-Photos flag is persisted to that item's OWN sidecar (`upsert`) BEFORE the shred, so an
@@ -407,9 +514,15 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// its obscured render MOVIE via `videoSaver` (never the original — privacy invariant); a still develops its
     /// obscured render image via `saver`. `videoSaver` is optional so still-only callers are unchanged; a stamped
     /// video with no `videoSaver` fails loud (`videoSaverUnavailable`), never a silent skip.
-    func commit(using saver: PhotoSaving, videoSaver: VideoSaving? = nil) async throws {
+    ///
+    /// #668 develop gate: each item must be tap→read→OK'd and pass the hard roster re-check (per-item
+    /// stamp from frozen clickRefs). Pass `liveRoster` / `rosterKnown` from the current roster; omit only
+    /// in legacy tests that seed acknowledgement + matching stamps themselves (defaults fail-closed).
+    func commit(using saver: PhotoSaving, videoSaver: VideoSaving? = nil,
+                liveRoster: [EnrolledPerson]? = nil, rosterKnown: Bool = false) async throws {
         for record in try journal.load() where record.state == .stamped {
             if !record.savedToPhotos {
+                try assertDevelopAllowed(record, liveRoster: liveRoster, rosterKnown: rosterKnown)
                 if record.renderVideoBlob != nil {
                     // VIDEO: develop the obscured render movie (never the sealed original movie).
                     try await developRenderVideo(record, using: videoSaver)
@@ -438,9 +551,12 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// does NOT crypto-shred it — the photo stays on the Light Table (you may also Publish it into a Click).
     /// The identity-free provenance stamp is built from the full record exactly as `commit` does (ADR-0014).
     /// Idempotent: an already-saved item is a no-op (its sidecar's `savedToPhotos` is set). Fail-loud (throws).
-    func saveOneToPhotos(_ id: UUID, using saver: PhotoSaving, videoSaver: VideoSaving? = nil) async throws {
+    /// #668: hard attention + roster gate before the Photos write.
+    func saveOneToPhotos(_ id: UUID, using saver: PhotoSaving, videoSaver: VideoSaving? = nil,
+                         liveRoster: [EnrolledPerson]? = nil, rosterKnown: Bool = false) async throws {
         guard let record = try journal.loadOne(id) else { throw StoreError.itemNotFound(id) }
         guard !record.savedToPhotos else { return }
+        try assertDevelopAllowed(record, liveRoster: liveRoster, rosterKnown: rosterKnown)
         if record.renderVideoBlob != nil {
             // VIDEO: develop the obscured render MOVIE (never the sealed original) via the video saver.
             try await developRenderVideo(record, using: videoSaver)
@@ -544,4 +660,17 @@ struct PocketItem: Identifiable {
     /// Pass-1 per-track decision map for a video item (#665). Nil for stills, pre-#665 video, and `.rendering`
     /// items that have not yet finished Pass 1. Surfaced so loupe corrections / attention badge can target tracks.
     var videoTracks: VideoTrackTimeline? = nil
+    /// Roster-version stamp the current render was computed against (#668 / PROTOCOL §8.16).
+    var rosterVersionStamp: String? = nil
+    /// Active attention reasons for the Light Table badge (#668).
+    var attentionReasons: [AttentionReason]? = nil
+    /// When the photographer completed tap→read→OK (#668). Nil blocks develop.
+    var attentionAcknowledgedAt: Date? = nil
+
+    var needsAttention: Bool {
+        AttentionGate.needsAttention(
+            state: state,
+            reasons: attentionReasons,
+            acknowledgedAt: attentionAcknowledgedAt)
+    }
 }

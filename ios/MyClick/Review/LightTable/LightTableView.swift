@@ -171,6 +171,11 @@ struct LightTableView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
+    /// Frame whose attention sheet is open (#668 tap→read→OK). Nil when dismissed.
+    @State private var attentionSheetFrameID: UUID? = nil
+    /// Reasons shown in the open attention sheet (re-evaluated before presentation).
+    @State private var attentionSheetReasons: [AttentionReason] = [.awaitingReview]
+
     /// Shared matched-geometry namespace for the keep-and-hang fly AND the take-back rise: each negative's
     /// view is the source, each drying-line thumbnail the destination. A keep moves the frame negatives ->
     /// kept in one transaction and SwiftUI interpolates the shrink + fly from plate to clothesline slot; a
@@ -1222,6 +1227,21 @@ struct LightTableView: View {
             .sheet(item: $playingVideo) { video in
                 VideoPlaybackView(video: video)
             }
+            // #668 — tap→read→OK attention sheet. Consent was re-evaluated in `openAttentionSheet`.
+            .sheet(isPresented: Binding(
+                get: { attentionSheetFrameID != nil },
+                set: { if !$0 { attentionSheetFrameID = nil } }
+            )) {
+                AttentionAcknowledgeSheet(
+                    reasons: attentionSheetReasons,
+                    onOK: {
+                        if let id = attentionSheetFrameID {
+                            try? session.acknowledgeAttention(id)
+                        }
+                        attentionSheetFrameID = nil
+                    },
+                    onCancel: { attentionSheetFrameID = nil })
+            }
             // VIDEO — a play affordance over the CENTRED negative when it is a playable (rendered) video. Minimal
             // by design (a play glyph, not a scrubber). Only shown while the room is lit and a frame is centred.
             .overlay(alignment: .center) {
@@ -1921,16 +1941,23 @@ struct LightTableView: View {
             // through the identical fit-or-fill into picture space and draws a compact outline + the recognised
             // person's name. Gated on `session.showMarkers` (the Face Markers toggle), exactly like the loupe's
             // `markerLayer`; purely visual (never written into the saved photo).
-            //
+//
             // `.rendering` videos land immediately as a content-free placeholder with honest "Rendering…" chrome
             // (overlay only — never written into the saved movie). Keep / develop / play stay gated until the
             // worker flips the frame to `.undecided`.
-            ZStack {
+            // #668 — per-item attention badge (D10) sits top-trailing when the frame needs attention.
+            ZStack(alignment: .topTrailing) {
                 StripPicture(image: frame.displayRender,
                              faces: frame.faces,
                              showMarkers: session.showMarkers && !frame.isRendering)
                 if frame.isRendering {
                     renderingPlaceholderChrome(for: frame)
+                }
+                if frame.needsAttention {
+                    LightTableAttentionBadge(reasons: frame.attentionReasons) {
+                        openAttentionSheet(for: frame)
+                    }
+                    .padding(8)
                 }
             }
         }
@@ -1981,6 +2008,19 @@ struct LightTableView: View {
         .allowsHitTesting(false)
         .accessibilityIdentifier("lighttable.video.rendering.plate")
         .accessibilityValue(label)
+    }
+
+    /// #668: consent evaluation BEFORE the OK sheet so the photographer reviews the correct re-consented render.
+    private func openAttentionSheet(for frame: LightTableFrame) {
+        let reasons: [AttentionReason]
+        do {
+            reasons = try session.evaluateConsentBeforeOK(frame.id)
+        } catch {
+            reasons = frame.attentionReasons.isEmpty ? [.awaitingReview] : frame.attentionReasons
+            print("[LightTable] attention consent eval failed for \(frame.id): \(error)")
+        }
+        attentionSheetReasons = reasons
+        attentionSheetFrameID = frame.id
     }
 
     /// Rasterise the WHOLE centred plate — the `NegativeTrimFrame` (black rebate bands + punched sprocket

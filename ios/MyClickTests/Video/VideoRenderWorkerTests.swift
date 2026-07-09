@@ -70,9 +70,12 @@ final class VideoRenderWorkerTests: XCTestCase {
 
         // DEVELOP via a mock VideoSaving: it must receive the RENDER movie bytes, NEVER the original, and the
         // still-photo saver must not be touched (a video develops its movie, not its poster image).
+        // #668: worker stamped the empty-roster render; acknowledge before the leak-boundary write.
+        try store.acknowledgeAttention(id)
         let videoSaver = SpyVideoSaver()
         let photoSaver = SpyPhotoSaver()
-        try await store.saveOneToPhotos(id, using: photoSaver, videoSaver: videoSaver)
+        try await store.saveOneToPhotos(id, using: photoSaver, videoSaver: videoSaver,
+                                        liveRoster: [], rosterKnown: true)
         XCTAssertEqual(videoSaver.savedBytes, [renderMovie])
         XCTAssertNotEqual(videoSaver.savedBytes.first, clip)     // privacy invariant: never the original
         XCTAssertTrue(photoSaver.saved.isEmpty)

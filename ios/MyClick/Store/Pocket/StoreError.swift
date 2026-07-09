@@ -18,4 +18,7 @@ enum StoreError: Error, Equatable {
     /// conformer was supplied. Fail loud rather than silently skip the develop (no silent fallbacks). Carries
     /// the item id. Added for the video/Live-Photo spine (Stage A).
     case videoSaverUnavailable(UUID)
+    /// Develop was refused by the attention / roster gate (#668 / PROTOCOL §8.16). Fail loud — never
+    /// silently write to Apple Photos when acknowledgement is missing or the roster is uncertain.
+    case developBlocked(UUID, DevelopBlockReason)
 }

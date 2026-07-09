@@ -1,4 +1,5 @@
 import SwiftUI
+import RecognitionKit
 
 /// The Light Table's model: a persistent, pocket-backed session. No camera, no
 /// view chrome. Power on/off is view presentation; this owns the frames + decisions.
@@ -105,21 +106,47 @@ final class LightTableSession: ObservableObject {
     private let obscurer: any ImageObscuring
     private let manualCapture: ManualFaceCapture
 
+    /// Live roster for the #668 develop-time hard re-check (PROTOCOL §8.16). Returns nil when the
+    /// roster is uncertain (offline / decrypt failed) so the gate fail-closes. Late-bound via
+    /// `setLiveRosterProvider` when the owner needs to capture `self` (same pattern as the video
+    /// worker's `setRosterProvider`). Default empty-known roster keeps headless tests deterministic.
+    private var liveRosterProvider: () -> (roster: [EnrolledPerson], known: Bool)
+
     init(store: EncryptedPocketStore,
          correction: (any FaceCorrecting)? = nil,
          rosterMembers: @escaping () -> [(id: UUID, name: String)] = { [] },
          obscurer: any ImageObscuring = SegmentationObscurer(),
          manualCapture: ManualFaceCapture = ManualFaceCapture(),
-         defaults: UserDefaults = .standard) {
+         defaults: UserDefaults = .standard,
+         liveRoster: @escaping () -> (roster: [EnrolledPerson], known: Bool) = { ([], true) }) {
         self.store = store
         self.correction = correction
         self.rosterMembersProvider = rosterMembers
         self.obscurer = obscurer
         self.manualCapture = manualCapture
         self.settingsDefaults = defaults
+        self.liveRosterProvider = liveRoster
         // AH11 — seed the persisted toggle state so a relaunch restores what the user last left.
         self.manualObscureMode = AppSettings.storedManualObscureMode(defaults: defaults)
         self.showMarkers = AppSettings.storedShowMarkers(defaults: defaults)
+    }
+
+    /// Late-bind the live roster provider after the owner finishes `init` (captures `self` safely).
+    func setLiveRosterProvider(_ provider: @escaping () -> (roster: [EnrolledPerson], known: Bool)) {
+        liveRosterProvider = provider
+    }
+
+    /// Count of frames needing the attention badge (#668) — rolls up to the Light Table entry and app icon.
+    var attentionCount: Int { frames.filter(\.needsAttention).count }
+
+    /// Frames currently carrying an attention badge (excludes `.rendering`).
+    var attentionFrames: [LightTableFrame] { frames.filter(\.needsAttention) }
+
+    /// Live roster stamp for one frame's frozen clickRefs (PROTOCOL §8.16).
+    private func liveStamp(for frame: LightTableFrame) -> (stamp: String?, known: Bool) {
+        let live = liveRosterProvider()
+        guard live.known else { return (nil, false) }
+        return (RosterVersionStamp.make(roster: live.roster, clickRefs: frame.contributingClickIDs), true)
     }
 
     /// Frames the surface should show — excludes those mid-undo-window. This is the WHOLE table (undecided
@@ -260,21 +287,71 @@ final class LightTableSession: ObservableObject {
     /// (the store is already updated by `setVideoRender`). The frame adopts the obscured POSTER's thumbnail + the
     /// face set and enters the reviewable negatives strip; its full render + render movie are fetched on demand
     /// from the pocket. A no-op if the frame is gone (shredded while rendering). @MainActor: mutates `frames`.
-    func applyVideoRender(id: UUID, poster: CGImage, faces: [FaceRecord]) {
+    func applyVideoRender(id: UUID, poster: CGImage, faces: [FaceRecord],
+                          rosterVersionStamp: String? = nil,
+                          attentionReasons: [AttentionReason] = [.awaitingReview]) {
         guard let i = frames.firstIndex(where: { $0.id == id }) else { return }
         frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: poster)
         frames[i].faces = faces
         frames[i].state = .undecided
         frames[i].render = nil   // the full render + render movie hydrate on demand from the pocket
-        frames[i].renderProgress = nil
+frames[i].renderProgress = nil
+        frames[i].rosterVersionStamp = rosterVersionStamp
+        frames[i].attentionReasons = attentionReasons
+        frames[i].attentionAcknowledgedAt = nil
         clampIndex()
     }
 
-    /// Patch in-flight Pass 1/2 progress onto a `.rendering` strip placeholder (overlay UI only).
+/// Patch in-flight Pass 1/2 progress onto a `.rendering` strip placeholder (overlay UI only).
     /// A no-op if the frame is gone or no longer rendering.
     func updateVideoRenderProgress(id: UUID, progress: VideoRenderProgress) {
         guard let i = frames.firstIndex(where: { $0.id == id }), frames[i].isRendering else { return }
         frames[i].renderProgress = progress
+    }
+
+    // MARK: - Attention badge + develop gate (#668)
+
+    /// Consent-change evaluation BEFORE the OK sheet (design note §5): raise `.consentChanged` and
+    /// clear acknowledgement when the live roster no longer matches the cached stamp. Call this
+    /// when opening the attention sheet so the photographer reviews the correct re-consented render.
+    @discardableResult
+    func evaluateConsentBeforeOK(_ id: UUID) throws -> [AttentionReason] {
+        guard let frame = frames.first(where: { $0.id == id }) else {
+            throw StoreError.itemNotFound(id)
+        }
+        let live = liveStamp(for: frame)
+        let reasons = try store.evaluateConsent(
+            id, liveRosterStamp: live.stamp, rosterKnown: live.known)
+        if let i = frames.firstIndex(where: { $0.id == id }) {
+            frames[i].attentionReasons = reasons
+            // Mirror store: acknowledgement cleared when consent moved.
+            if reasons.contains(.consentChanged) {
+                frames[i].attentionAcknowledgedAt = nil
+            }
+        }
+        return reasons
+    }
+
+    /// Tap→read→OK — clears the attention badge so develop may proceed (D11). Does not develop.
+    func acknowledgeAttention(_ id: UUID) throws {
+        try store.acknowledgeAttention(id)
+        if let i = frames.firstIndex(where: { $0.id == id }) {
+            frames[i].attentionAcknowledgedAt = Date()
+        }
+    }
+
+    /// Whether develop is currently allowed for this frame (UI gate on the My Photos band).
+    func canDevelop(_ id: UUID) -> Bool {
+        guard let frame = frames.first(where: { $0.id == id }) else { return false }
+        let live = liveStamp(for: frame)
+        let permission = AttentionGate.canDevelop(
+            state: frame.state,
+            reasons: frame.attentionReasons,
+            acknowledgedAt: frame.attentionAcknowledgedAt,
+            cachedRosterStamp: frame.rosterVersionStamp,
+            liveRosterStamp: live.stamp,
+            rosterKnown: live.known)
+        return permission == .allowed
     }
 
     /// Decrypt a video frame's OBSCURED render movie to a temp `.mov` for playback (in-loupe AVPlayer). NEVER the
@@ -394,7 +471,12 @@ final class LightTableSession: ObservableObject {
     /// (the production `PhotoLibrarySaver` does), so existing call sites develop video without a signature change;
     /// a still-only saver (some tests) leaves it nil and any stamped video fails loud in the store (no silent skip).
     func develop(using saver: PhotoSaving, videoSaver: VideoSaving? = nil) async throws {
-        try await store.commit(using: saver, videoSaver: videoSaver ?? (saver as? VideoSaving))
+        // #668: hard roster re-check at develop — per-item stamp computed inside commit from each
+        // record's frozen clickRefs against the live roster (PROTOCOL §8.16).
+        let live = liveRosterProvider()
+        try await store.commit(using: saver, videoSaver: videoSaver ?? (saver as? VideoSaving),
+                               liveRoster: live.known ? live.roster : nil,
+                               rosterKnown: live.known)
         // Commit develops the stamped frames and shreds their originals; undecided frames stay — so
         // dropping the stamped frames from `frames` mirrors the store without a full reload.
         frames.removeAll { $0.state == .stamped }
@@ -405,10 +487,26 @@ final class LightTableSession: ObservableObject {
     /// of the old develop-to-Photos action). Unlike `develop`, the frame STAYS on the table (you may also
     /// Publish it into a Click). Returns true on a successful save, false on any failure (fail-loud via the
     /// returned bool; the caller surfaces the loud caption). The provenance stamp is written on-device.
+    /// #668: blocked until tap→read→OK and the hard roster re-check passes (fail-closed).
     func saveToMyPhotos(_ id: UUID, using saver: PhotoSaving, videoSaver: VideoSaving? = nil) async -> Bool {
+        let live = liveRosterProvider()
         do {
-            try await store.saveOneToPhotos(id, using: saver, videoSaver: videoSaver ?? (saver as? VideoSaving))
+            try await store.saveOneToPhotos(
+                id, using: saver, videoSaver: videoSaver ?? (saver as? VideoSaving),
+                liveRoster: live.known ? live.roster : nil,
+                rosterKnown: live.known)
             return true
+        } catch StoreError.developBlocked(_, let reason) {
+            switch reason {
+            case .attentionRequired:
+                lastError = "Review this item and tap OK before developing to Photos."
+            case .rosterUncertain, .rosterChanged:
+                lastError = "Couldn't confirm who's recognised right now — develop is blocked until consent is re-checked."
+            case .stillRendering:
+                lastError = "That video is still finishing. Develop is available once the render is ready."
+            }
+            print("[LightTable] My Photos develop blocked for \(id): \(reason)")
+            return false
         } catch {
             lastError = "Couldn't save that photo to My Photos. Nothing was written."
             print("[LightTable] My Photos save failed for \(id): \(error)")

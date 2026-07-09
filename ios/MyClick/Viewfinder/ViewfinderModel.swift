@@ -585,13 +585,25 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Roster provider + render-complete callback are late-bound after `super.init()` (they capture `self`).
         self.videoRenderWorker = openedStore.map { VideoRenderWorker(store: $0) }
         super.init()
+        // #668: late-bind live roster for the develop-time hard re-check (captures self safely).
+        lightTable?.setLiveRosterProvider { [weak self] in
+            guard let self else { return ([], false) }
+            return (self.currentRoster(), true)
+        }
         // Fresh roster at render time (PROTOCOL §8.16 — frozen clickRefs, live roster). Empty ⇒ obscure-all.
         videoRenderWorker?.setRosterProvider { [weak self] in self?.currentRoster() ?? [] }
         // Late-bind the render-complete hook: when a background render finishes, flip the in-memory Light Table
         // frame from the `.rendering` placeholder to the reviewable obscured poster (on the main actor).
         videoRenderWorker?.setOnRendered { [weak self] rendered in
             Task { @MainActor in
-                self?.lightTable?.applyVideoRender(id: rendered.id, poster: rendered.poster, faces: rendered.faces)
+                var reasons: [AttentionReason] = [.awaitingReview]
+                if rendered.timeline.tracks.contains(where: { $0.verdict == .obscure && $0.personID == nil }) {
+                    reasons.append(.unresolvedTrack)
+                }
+                self?.lightTable?.applyVideoRender(
+                    id: rendered.id, poster: rendered.poster, faces: rendered.faces,
+                    rosterVersionStamp: rendered.timeline.rosterVersionStamp,
+                    attentionReasons: reasons)
             }
         }
         // Strip-placeholder progress (Pass 1/2) — overlay UI only; never baked into the saved movie.
@@ -1807,6 +1819,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // Captured by VALUE here, off the main-actor `self`, BEFORE the detached task: the closure must not
         // touch main-actor state.
         let clickIDs = contributingClicks.map(\.clickID)
+        // Snapshot the live roster for the #668 roster-version stamp (PROTOCOL §8.16) BEFORE the
+        // detached write — the closure must not touch main-actor state.
+        let storeRosterSnapshot = currentRoster()
         // CONCURRENT, OFF-MAIN write (burst-perf optimisation #4). The heavy AES-seal + four-file write runs in a
         // `Task.detached`, so it (a) does NOT run on the main actor — the press-synchronous shutter stays free —
         // and (b) is NOT serialized behind a single actor — the in-flight burst's writes (cap 3) OVERLAP. This is
@@ -1832,9 +1847,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
         let writtenID: UUID? = await Task.detached(priority: .userInitiated) {
             defer { sharedObscurerContext.clearCaches() }
             do {
+                // #668: stamp the roster this still was rendered against so develop can skip
+                // needless re-render when consent is unchanged (PROTOCOL §8.16).
+                let stamp = RosterVersionStamp.make(roster: storeRosterSnapshot, clickRefs: clickIDs)
                 return try store.putUndecided(original: original, render: render, faces: faces,
                                               mode: ProvenanceStamp.Mode.capture.rawValue,
-                                              clickRefs: clickIDs, styleToken: styleToken)
+                                              clickRefs: clickIDs, styleToken: styleToken,
+                                              rosterVersionStamp: stamp)
             } catch {
                 os_log("failed to persist capture to the Light Table pocket: %{public}@",
                        log: .default, type: .error, String(describing: error))
