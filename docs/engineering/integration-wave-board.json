@@ -775,7 +775,7 @@
               "id": "F7",
               "text": "",
               "status": "To test",
-              "notes": "1570 filmstrip brush mounted - retest paint + removal handoff"
+              "notes": "1571 strip-native confirm/erase - stay on filmstrip, no auto-loupe"
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -909,7 +909,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ac2c673a",
+      "tip": "91084331",
       "deviceBuild": null
     }
   ],
