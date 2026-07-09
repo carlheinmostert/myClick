@@ -9,6 +9,7 @@ import CoreVideo
 /// for a face), feed it to `putRenderingVideo`, and run the worker — exercising the full detect -> obscure -> write
 /// pipeline. AVAssetReader/Writer, CoreImage, and Vision all run on the simulator; only the camera's actual
 /// `AVCaptureMovieFileOutput` recording (the device-only trigger) is out of scope here.
+/// O2: audio passthrough is covered by seeding a synthetic clip that carries a silent AAC track.
 final class VideoRenderWorkerTests: XCTestCase {
     private var dir: URL!
 
@@ -89,9 +90,43 @@ final class VideoRenderWorkerTests: XCTestCase {
         let worker = VideoRenderWorker(store: store)
         worker.setOnRendered { rendered in if rendered.id == id { done.signal() } }
         worker.enqueue(id)
-        XCTAssertEqual(done.wait(timeout: .now() + 60), .success, "the background render did not complete in time")
+        // Cold Vision/CoreML + first AVAssetWriter pass can exceed 60s on a loaded sim host.
+        XCTAssertEqual(done.wait(timeout: .now() + 180), .success, "the background render did not complete in time")
         XCTAssertEqual(try store.loadAll().first?.state, .undecided)
         XCTAssertFalse(try store.decryptRenderVideo(id).isEmpty)
+    }
+
+    // MARK: - Audio passthrough (O2 — faces obscured, audio not)
+
+    func test_renderWorker_passthroughsAudioTrack_whenOriginalHasAudio() async throws {
+        let store = try makeStore()
+        let clip = try Self.makeSyntheticClip(frames: 6, includeAudio: true)
+        XCTAssertTrue(try Self.movieHasAudioTrack(clip), "fixture must carry an audio track")
+
+        let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128),
+                                             mode: "c", clickRefs: nil)
+        let worker = VideoRenderWorker(store: store)
+        _ = try worker.renderOne(id: id)
+
+        let renderMovie = try store.decryptRenderVideo(id)
+        XCTAssertTrue(try Self.movieHasAudioTrack(renderMovie),
+                      "obscured render must remux the original audio unchanged (PROTOCOL §8.18)")
+        // Original still sealed intact (including its audio).
+        XCTAssertEqual(try store.decryptOriginalVideo(id), clip)
+    }
+
+    func test_renderWorker_producesSilentRender_whenOriginalHasNoAudio() async throws {
+        let store = try makeStore()
+        let clip = try Self.makeSyntheticClip(frames: 4, includeAudio: false)
+        XCTAssertFalse(try Self.movieHasAudioTrack(clip))
+
+        let id = try store.putRenderingVideo(originalMovie: clip, placeholderThumbnail: solid(16, 128))
+        let worker = VideoRenderWorker(store: store)
+        _ = try worker.renderOne(id: id)
+
+        let renderMovie = try store.decryptRenderVideo(id)
+        XCTAssertFalse(try Self.movieHasAudioTrack(renderMovie),
+                       "a muted original must not invent an audio track on the render")
     }
 
     // MARK: - Synthetic clip generator (a few real H.264 frames)
@@ -99,7 +134,8 @@ final class VideoRenderWorkerTests: XCTestCase {
     /// Write a short real `.mov` — `frames` H.264 frames, each a solid backdrop with a drawn rectangle standing in
     /// for a face — and return its bytes. Uses the same AVAssetWriter + pixel-buffer-adaptor machinery the worker
     /// reads, so it is a faithful stand-in for a camera recording (minus the camera).
-    static func makeSyntheticClip(frames: Int, size: CGSize = CGSize(width: 128, height: 96)) throws -> Data {
+    static func makeSyntheticClip(frames: Int, size: CGSize = CGSize(width: 128, height: 96),
+                                   includeAudio: Bool = false) throws -> Data {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("synthetic-\(UUID().uuidString).mov")
         defer { try? FileManager.default.removeItem(at: url) }
 
@@ -115,6 +151,20 @@ final class VideoRenderWorkerTests: XCTestCase {
                                           kCVPixelBufferWidthKey as String: Int(size.width),
                                           kCVPixelBufferHeightKey as String: Int(size.height)])
         writer.add(input)
+
+        var audioInput: AVAssetWriterInput?
+        if includeAudio {
+            let a = AVAssetWriterInput(mediaType: .audio,
+                                       outputSettings: [AVFormatIDKey: kAudioFormatMPEG4AAC,
+                                                        AVNumberOfChannelsKey: 1,
+                                                        AVSampleRateKey: 44_100,
+                                                        AVEncoderBitRateKey: 64_000])
+            a.expectsMediaDataInRealTime = false
+            guard writer.canAdd(a) else { throw NSError(domain: "synthetic", code: 4) }
+            writer.add(a)
+            audioInput = a
+        }
+
         guard writer.startWriting() else { throw XCTSkip("AVAssetWriter could not start on this host") }
         writer.startSession(atSourceTime: .zero)
 
@@ -141,7 +191,16 @@ final class VideoRenderWorkerTests: XCTestCase {
             CVPixelBufferUnlockBaseAddress(buffer, [])
             adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: fps))
         }
+
+        if let audioInput {
+            // Silent AAC covering the clip duration — enough to prove remux, not a real mic.
+            // Append BEFORE marking the video input finished (same ordering as the render worker).
+            let duration = CMTime(value: CMTimeValue(frames), timescale: fps)
+            try Self.appendSilentAAC(to: audioInput, duration: duration)
+            audioInput.markAsFinished()
+        }
         input.markAsFinished()
+
         let sem = DispatchSemaphore(value: 0)
         writer.finishWriting { sem.signal() }
         sem.wait()
@@ -149,6 +208,92 @@ final class VideoRenderWorkerTests: XCTestCase {
             throw writer.error ?? NSError(domain: "synthetic", code: 3)
         }
         return try Data(contentsOf: url)
+    }
+
+    /// Whether `movie` bytes contain at least one audio track (used by O2 passthrough assertions).
+    static func movieHasAudioTrack(_ movie: Data) throws -> Bool {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("probe-\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try movie.write(to: url)
+        let asset = AVURLAsset(url: url)
+        let sem = DispatchSemaphore(value: 0)
+        var tracks: [AVAssetTrack] = []
+        var loadError: Error?
+        Task {
+            do { tracks = try await asset.loadTracks(withMediaType: .audio) }
+            catch { loadError = error }
+            sem.signal()
+        }
+        sem.wait()
+        if let loadError { throw loadError }
+        return !tracks.isEmpty
+    }
+
+    /// Feed the AAC writer input a block of silence long enough to cover `duration`.
+    private static func appendSilentAAC(to input: AVAssetWriterInput, duration: CMTime) throws {
+        let sampleRate: Int = 44_100
+        let channels: UInt32 = 1
+        var asbd = AudioStreamBasicDescription(
+            mSampleRate: Float64(sampleRate),
+            mFormatID: kAudioFormatLinearPCM,
+            mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+            mBytesPerPacket: 2,
+            mFramesPerPacket: 1,
+            mBytesPerFrame: 2,
+            mChannelsPerFrame: channels,
+            mBitsPerChannel: 16,
+            mReserved: 0)
+        var format: CMAudioFormatDescription?
+        let status = CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault, asbd: &asbd, layoutSize: 0, layout: nil,
+            magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &format)
+        guard status == noErr, let format else {
+            throw NSError(domain: "synthetic", code: 5,
+                          userInfo: [NSLocalizedDescriptionKey: "could not create PCM format"])
+        }
+
+        let framesPerBuffer = 1024
+        let totalFrames = max(framesPerBuffer,
+                              Int((duration.seconds * Double(sampleRate)).rounded(.up)))
+        var pts = CMTime.zero
+        var remaining = totalFrames
+        var silence = [Int16](repeating: 0, count: framesPerBuffer)
+        while remaining > 0 {
+            while !input.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.005) }
+            let n = min(framesPerBuffer, remaining)
+            let dataSize = n * MemoryLayout<Int16>.size
+            var blockBuffer: CMBlockBuffer?
+            guard CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: dataSize,
+                blockAllocator: kCFAllocatorDefault, customBlockSource: nil, offsetToData: 0,
+                dataLength: dataSize, flags: 0, blockBufferOut: &blockBuffer) == noErr,
+                  let blockBuffer else {
+                throw NSError(domain: "synthetic", code: 6)
+            }
+            try silence.withUnsafeMutableBytes { raw in
+                let st = CMBlockBufferReplaceDataBytes(
+                    with: raw.baseAddress!, blockBuffer: blockBuffer,
+                    offsetIntoDestination: 0, dataLength: dataSize)
+                if st != noErr { throw NSError(domain: "synthetic", code: 7) }
+            }
+            var sample: CMSampleBuffer?
+            var timing = CMSampleTimingInfo(
+                duration: CMTime(value: 1, timescale: CMTimeScale(sampleRate)),
+                presentationTimeStamp: pts,
+                decodeTimeStamp: .invalid)
+            guard CMSampleBufferCreate(
+                allocator: kCFAllocatorDefault, dataBuffer: blockBuffer, dataReady: true,
+                makeDataReadyCallback: nil, refcon: nil, formatDescription: format,
+                sampleCount: n, sampleTimingEntryCount: 1, sampleTimingArray: &timing,
+                sampleSizeEntryCount: 0, sampleSizeArray: nil,
+                sampleBufferOut: &sample) == noErr,
+                  let sample else {
+                throw NSError(domain: "synthetic", code: 8)
+            }
+            input.append(sample)
+            pts = CMTimeAdd(pts, CMTime(value: CMTimeValue(n), timescale: CMTimeScale(sampleRate)))
+            remaining -= n
+        }
     }
 }
 

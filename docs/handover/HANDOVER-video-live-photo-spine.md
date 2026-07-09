@@ -136,7 +136,7 @@ e43b598f feat(video-spine): Light Table rendering banner + minimal in-loupe vide
 ### Stage B — render worker, Light Table, capture
 - `ios/MyClick/Camera/VideoRenderWorker.swift` **(new)** — the core. Low-priority, single-flight; for each `.rendering` item: `decryptOriginalVideo` → temp `.mov` → `AVAssetReader` frame-by-frame (never whole movie in memory; `autoreleasepool` per frame) → Vision `FaceDetector` → `SegmentationObscurer` obscures **every** face (empty roster = fail-closed obscure-all; a detection *throw* obscures the whole frame) → `AVAssetWriter` writes the obscured movie carrying the source transform → `setVideoRender(...)`. Reuses `sharedObscurerContext` (no new CIContext). The **poster** is generated from the finished render movie via `AVAssetImageGenerator(appliesPreferredTrackTransform: true)` so it is display-upright (the `7921cc24` fix). Single-flight + suspend-while-recording implemented; full thermal/charging/memory governance (D13) is a marked TODO.
 - `ios/MyClick/Review/LightTable/LightTableSession.swift`, `LightTableFrame.swift`, `LightTableView.swift`, `VideoPlaybackView.swift` **(new)** — `isVideo`/`isRendering`; a `.rendering` item is a content-free placeholder EXCLUDED from the interactive negatives/kept sets (can't be kept/developed/played) with a "finishing video" banner; on completion `applyVideoRender` flips it to a normal obscured negative. Minimal playback: a play glyph opens an `AVPlayer` fed by the **decrypted render** movie (never the original), deleted on dismiss.
-- `ios/MyClick/Camera/CameraSession.swift` — records via **`AVAssetWriter` fed by the existing `AVCaptureVideoDataOutput`** stream (see gotcha in §13 — `AVCaptureMovieFileOutput` does NOT coexist with the preview data output). `startVideoRecording(to:)`/`stopVideoRecording()`/`isRecording` + `cameraSession(_:didFinishRecordingTo:error:)` delegate. Orientation baked via `recordingTransform(for:)` → `AVAssetWriterInput.transform`. Video-only (no audio yet — TODO). SimRig/XCTest no-ops.
+- `ios/MyClick/Camera/CameraSession.swift` — records via **`AVAssetWriter` fed by the existing `AVCaptureVideoDataOutput`** stream (see gotcha in §13 — `AVCaptureMovieFileOutput` does NOT coexist with the preview data output). `startVideoRecording(to:)`/`stopVideoRecording()`/`isRecording` + `cameraSession(_:didFinishRecordingTo:error:)` delegate. Orientation baked via `recordingTransform(for:)` → `AVAssetWriterInput.transform`. **Audio (O2):** when the mic toggle is ON, also feeds `AVCaptureAudioDataOutput` into an AAC writer track; muted default stays video-only. SimRig/XCTest no-ops.
 - `ios/MyClick/Viewfinder/ViewfinderModel.swift` — owns the worker; `recordVideo()`/`stopVideoRecording()`/`processVideoCapture(url:)` (seal → append placeholder → enqueue worker); drains leftover `.rendering` items on launch.
 - `ios/MyClick/Viewfinder/ViewfinderView.swift` — **TEMP trigger**: the shutter is now a single `DragGesture(minimumDistance:0)` — quick tap = photo (`model.shutter()`), press-and-hold ~0.35s = start recording, release = stop (no double-fire). Shutter fills red while recording. Marked `// TODO: replace with the Photo/Video/Live mode selector (#666)`.
 - `ios/MyClickTests/Video/VideoRenderWorkerTests.swift` **(new)** — seeds a real synthetic H.264 clip and drives the worker (2 tests).
@@ -220,7 +220,7 @@ GitHub repo `carlheinmostert/myClick`. Issues filed this session:
 - **#664** — zoom via the same expanding-pill picker (design-consistency; parked).
 - Context: **#36** (Live Photo decision — resolved/scheduled), **#105** (pipeline — pulled forward), **#35** (video epic — repointed to the async pipeline).
 
-Recommended sequence: **spine (done) → #665 (with track persistence, via the bench) → #666/#667 (UI) → #668 → #669**. Plus deferred refinements marked TODO in code: **D13 thermal/charging/memory governance**, **audio recording**, **video provenance stamp** (QuickTime metadata differs from the still EXIF/XMP path — currently `stamp: nil`).
+Recommended sequence: **spine (done) → #665 (with track persistence, via the bench) → #666/#667 (UI) → #668 → #669**. Plus deferred refinements marked TODO in code: **D13 thermal/charging/memory governance**, **video provenance stamp** (QuickTime metadata differs from the still EXIF/XMP path — currently `stamp: nil`). **Audio recording (O2)** ships on `feat/video-audio-o2` (mic-on capture + render passthrough).
 
 ---
 
@@ -248,7 +248,7 @@ Recommended sequence: **spine (done) → #665 (with track persistence, via the b
 - **The simulator has no camera** — recording no-ops there; render/develop is testable by seeding a synthetic clip.
 - **The SwiftUI `Button` starves child gestures** — the shutter had to stop being a `Button` (its tap swallowed the long-press). It is now a single `DragGesture`.
 - **Pre-existing test flake:** `ViewfinderModelTests.test_surfaceDeactivation_cancelsTheRetryChain` occasionally races a 0.4s scheduled retry under the loaded full-suite run; passes clean in isolation; unrelated to this work.
-- Video **provenance** and **audio** are not yet implemented (marked TODO).
+- Video **provenance** is not yet implemented (marked TODO). **Audio (O2)** is implemented on `feat/video-audio-o2`.
 
 ---
 
