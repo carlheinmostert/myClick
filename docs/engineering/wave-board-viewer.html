@@ -1169,14 +1169,21 @@
           "featureBranch": "feat/light-table-attention-badge",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "In progress — #668 on feat/light-table-attention-badge (tip effd3a44); T stub COMPLETE on sibling feat/lt-roster-auto-rerender @ 38f497b2 (22 focused tests green, pushed); awaiting stack/device after 1540 ORTU feedback — do NOT merge to integ",
+          "intoInteg": "Fail @1540 — course-correct on feat/lt-attention-auto-ack (in progress); do NOT merge to integ",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/light-table-attention-badge",
-          "tests": [],
+          "tests": [
+            {
+              "id": "T",
+              "text": "",
+              "status": "Fail",
+              "notes": "build 1540 — badge does not auto-clear when front-and-centre in film strip mode (≥1s dwell). Course-correct on feat/lt-attention-auto-ack in progress. Do NOT merge integ."
+            }
+          ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Local ORTU stack on device for testing: branch stack/ortu-device-test at /Users/chm/dev/myClick/.claude/worktrees/ortu-device-test; tip c5a68cde; build 1540 on CHM (camera.myclick.ios.dev; reinstalled, prior 1539); merge order O→R→T→U local only — NOT merged to integ, NOT pushed; install/launch OK 2026-07-09; Carl testing with ORTU list; live=mosaic.square on R tip included. Sibling polish READY (not in ORTU 1540 stack): feat/lt-roster-auto-rerender @ 38f497b2, worktree /Users/chm/dev/myClick/.claude/worktrees/lt-roster-auto-rerender — completes T stub (auto pixel re-render on roster change); 22 focused tests green; no device install; related T/#668; ready to stack after device feedback on 1540 — do NOT merge to integ until stacked.",
+          "notes": "Local ORTU stack on device for testing: branch stack/ortu-device-test at /Users/chm/dev/myClick/.claude/worktrees/ortu-device-test; tip c5a68cde; build 1540 on CHM. 1540 feedback: Fail — attention badge does not auto-clear when front-and-centre in film strip mode (≥1s dwell). Course-correct on feat/lt-attention-auto-ack (worktree /Users/chm/dev/myClick/.claude/worktrees/lt-attention-auto-ack) in progress — do NOT merge to integ. Sibling polish still READY: feat/lt-roster-auto-rerender @ 38f497b2.",
           "onDeviceBuild": "Not merged"
         },
         {
@@ -1248,7 +1255,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "7d8cc797",
+      "tip": "fa0bf2f0",
       "deviceBuild": null
     }
   ],
