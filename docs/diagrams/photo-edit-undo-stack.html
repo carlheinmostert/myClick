@@ -1,0 +1,841 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myClick — the photo-edit undo stack and burn</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#161a21; --ink:#e7ebf0; --dim:#9aa4b2; --line:#2a313c;
+    --accent:#e6b34d; --node:#1b212b; --node-stroke:#3a4452;
+    --flow:#5b6675; --flowhead:#8a93a1;
+    /* ===== instructive colour layer: the ONE axis is reversibility ===== */
+    --safe:#5fbf8f;   /* green  — PRE-BURN / reversible / re-derivable (original untouched, on-device) */
+    --cache:#5aa9e6;  /* blue   — the checkpoint cache (a runtime accelerator for expensive ops) */
+    --walk:#b08ad9;   /* violet — undo/redo + persistence ACCESS edges (walk / persist the stack) */
+    --gate:#e6b34d;   /* gold   — the BURN gate = the leak boundary (the one-way commit) */
+    --leave:#d98a5b;  /* warm   — POST-BURN / irreversible / LEAVES the device */
+    --irrev:#d9654f;  /* red    — the irreversible cleanup (history collapsed, original shredded) */
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0}
+  body{background:var(--bg);color:var(--ink);
+    font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    padding:26px;-webkit-font-smoothing:antialiased}
+  .sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+    clip:rect(0 0 0 0);white-space:nowrap;border:0}
+  h1{font-size:22px;margin:0 0 2px;font-weight:650}
+  .sub{color:var(--dim);margin:0 0 16px;max-width:1000px}
+  .sub b{color:var(--ink)} .sub .gold{color:var(--accent);font-weight:600}
+  .status{display:inline-block;font:700 10.5px -apple-system,Segoe UI,Roboto,sans-serif;
+    letter-spacing:.09em;color:#0f1115;background:var(--accent);border-radius:5px;
+    padding:2px 7px;vertical-align:2px;margin-left:8px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .stage{position:relative}
+  svg{display:block;width:100%;height:auto}
+  .row{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:22px;align-items:start;margin-top:18px}
+  @media(max-width:1080px){.row{grid-template-columns:1fr}}
+  h2.h{font-size:12px;letter-spacing:.07em;text-transform:uppercase;color:var(--dim);margin:0 0 12px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  td{padding:6px 4px;border-bottom:1px solid var(--line);vertical-align:top}
+  tr:last-child td{border-bottom:0}
+  td:first-child{color:var(--dim);white-space:nowrap;padding-right:10px}
+  .was{color:var(--dim);text-decoration:line-through;margin-right:6px}
+  .now{color:var(--accent);font-weight:600}
+  .legend li{margin:7px 0;color:var(--dim);font-size:13px}
+  .legend b{color:var(--ink)} .legend .key{color:var(--accent);font-weight:700}
+  .foot{color:var(--dim);font-size:12px;margin-top:16px;max-width:1000px}
+  .foot b{color:var(--ink)} .foot code{color:#cdd5e0;background:#12161c;padding:1px 4px;border-radius:4px;font-size:11px}
+
+  /* ===== pan/zoom control cluster ===== */
+  .zoomctl{
+    position:absolute;top:14px;right:14px;z-index:30;
+    display:flex;flex-direction:column;gap:6px;align-items:stretch;
+    background:rgba(12,14,18,.82);border:1px solid var(--node-stroke);
+    border-radius:11px;padding:6px;backdrop-filter:blur(6px);
+    box-shadow:0 6px 20px rgba(0,0,0,.45)}
+  .zoomctl button{
+    appearance:none;cursor:pointer;font:600 15px -apple-system,Segoe UI,Roboto,sans-serif;
+    color:var(--ink);background:#1b212b;border:1px solid var(--node-stroke);
+    border-radius:8px;width:34px;height:30px;line-height:1;
+    display:flex;align-items:center;justify-content:center;
+    transition:background .12s ease,border-color .12s ease}
+  .zoomctl button:hover{background:#232c39;border-color:var(--accent)}
+  .zoomctl button:active{background:#2a3543}
+  .zoomctl button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  .zoomctl .reset{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;
+    width:34px;height:26px;color:var(--dim)}
+  .zoomctl .reset:hover{color:var(--ink)}
+  .zoomlevel{font:600 10px ui-monospace,Menlo,monospace;color:var(--dim);
+    text-align:center;padding:1px 0 2px;user-select:none}
+
+  /* drag affordance on the diagram surface */
+  #diagram{touch-action:none}
+  #diagram.grab{cursor:grab}
+  #diagram.grabbing{cursor:grabbing}
+
+  /* tooltip */
+  #tip{
+    position:fixed;z-index:50;max-width:360px;pointer-events:none;opacity:0;
+    transform:translateY(4px);transition:opacity .09s ease, transform .09s ease;
+    background:#0c0e12;color:var(--ink);border:1px solid var(--node-stroke);
+    border-left:3px solid var(--accent);border-radius:9px;
+    padding:11px 13px;font-size:12.5px;line-height:1.5;
+    box-shadow:0 10px 30px rgba(0,0,0,.55)}
+  #tip.show{opacity:1;transform:translateY(0)}
+  #tip .tt-title{font-weight:700;font-size:13px;margin:0 0 5px;color:var(--ink)}
+  #tip .tt-title .num{display:inline-block;min-width:18px;height:18px;line-height:18px;
+    text-align:center;border-radius:50%;background:var(--accent);color:#0f1115;
+    font-weight:800;font-size:11px;margin-right:7px}
+  #tip .tt-title .num.edge{border-radius:4px}
+  #tip .tt-body{color:#cfd6df}
+  #tip.kind-safe{border-left-color:var(--safe)}
+  #tip.kind-safe .tt-title .num{background:var(--safe)}
+  #tip.kind-cache{border-left-color:var(--cache)}
+  #tip.kind-cache .tt-title .num{background:var(--cache)}
+  #tip.kind-walk{border-left-color:var(--walk)}
+  #tip.kind-walk .tt-title .num{background:var(--walk)}
+  #tip.kind-gate{border-left-color:var(--gate)}
+  #tip.kind-gate .tt-title .num{background:var(--gate)}
+  #tip.kind-leave{border-left-color:var(--leave)}
+  #tip.kind-leave .tt-title .num{background:var(--leave)}
+  #tip.kind-irrev{border-left-color:var(--irrev)}
+  #tip.kind-irrev .tt-title .num{background:var(--irrev)}
+
+  /* svg interactive affordance */
+  .hit{cursor:default}
+  g.node-g{cursor:default}
+  g.node-g:hover .node-bg{stroke:var(--accent)}
+</style>
+</head>
+<body>
+  <h2 class="sr-only">This diagram traces myClick's proposed photo-edit undo model. A photo's edit state is the encrypted original, held untouched in the on-device pocket, plus one ordered list of reversible edit operations that came from many different tools — a depth-of-field toggle, a soften-blur brush stroke, a keep-sharp focus stroke, a remove-person inpaint, a style change. The visible picture is that operation list re-derived over the original, non-destructively. A single undo and redo pair walks the whole list across tools; an undo/redo controller reads and steps it. Expensive operations such as person removal write a snapshot into a runtime checkpoint cache so undo stays instant, while cheap operations are simply replayed; the operation list itself is persisted as an encrypted sidecar so the history survives an app relaunch. Everything above the leak boundary is reversible. Burn — which is the develop action — is the one-way commit: it bakes the current re-derived result into the final bytes, writes them to Apple Photos where they leave the device for iCloud and become irretrievable, writes the identity-free provenance stamp, and then collapses the history and crypto-shreds the original so nothing before the burn can ever be undone again. Colour encodes the single axis of reversibility: green is the pre-burn reversible space, blue is the checkpoint cache, violet is the undo and persistence access, gold is the burn gate that is the leak boundary, and warm and red mark the irreversible post-burn outputs that leave the device. The diagram can be zoomed, panned by dragging, and reset; every step carries a round number and every connector a square F or A badge.</h2>
+
+  <h1>myClick — the photo-edit undo stack, committed by burn<span class="status">PROPOSED</span></h1>
+  <p class="sub">A photo's edit state is <b style="color:var(--safe)">the encrypted original + an ordered list of reversible ops</b>; the picture you see is that list <b>re-derived</b> over the original. One <b style="color:var(--walk)">undo/redo</b> walks the whole list across every tool. Colour marks the one axis that matters: <b style="color:var(--safe)">green = reversible / pre-burn</b>, <b style="color:var(--cache)">blue = the checkpoint cache</b>, <b style="color:var(--walk)">violet = undo &amp; persistence access</b>, <b style="color:var(--gate)">gold = the burn gate (the leak boundary)</b>, <b style="color:var(--leave)">warm = leaves the device, irreversible</b>. <b>Burn = develop</b> is the one-way commit: everything above the boundary can be undone; nothing below it can. Numbers and solid-vs-dashed lines carry the diagram on their own — colour just reinforces it. Hover any node or edge; zoom top-right (or scroll / pinch), drag to pan, Reset returns to the start.</p>
+
+  <div class="card stage">
+    <!-- ===== floating zoom / pan controls ===== -->
+    <div class="zoomctl" role="group" aria-label="Diagram zoom and pan controls">
+      <button id="zoomIn"  type="button" aria-label="Zoom in"  title="Zoom in">+</button>
+      <div class="zoomlevel" id="zoomLevel" aria-hidden="true">100%</div>
+      <button id="zoomOut" type="button" aria-label="Zoom out" title="Zoom out">&minus;</button>
+      <button id="zoomReset" class="reset" type="button" aria-label="Reset zoom and pan to default" title="Reset view">Reset</button>
+    </div>
+
+    <svg id="diagram" viewBox="0 0 1200 900" role="img"
+         aria-label="Numbered photo-edit undo-stack model: encrypted original plus an ordered op list, re-derived into a live preview, walked by one undo/redo, committed by the burn gate that is the leak boundary. Zoomable and pannable.">
+      <defs>
+        <marker id="safehead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#5fbf8f"/></marker>
+        <marker id="warmhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#d98a5b"/></marker>
+        <marker id="walkhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#b08ad9"/></marker>
+        <marker id="flowhead" markerWidth="10" markerHeight="10" refX="7.5" refY="3" orient="auto" markerUnits="userSpaceOnUse">
+          <path d="M0,0 L7.5,3 L0,6 Z" fill="#8a93a1"/></marker>
+      </defs>
+      <style>
+        .node-bg{fill:#1b212b;stroke:#3a4452;stroke-width:1.4}
+        .pill-bg{fill:#222a36;stroke:#46546a;stroke-width:1.4}
+        /* ===== INSTRUCTIVE COLOUR LAYER — node tints (colour REINFORCES number+shape+label) ===== */
+        .safe-bg{fill:#12180f;stroke:var(--safe);stroke-width:1.8}     /* pre-burn reversible spine (1-4) */
+        .stack-bg{fill:#11160f;stroke:var(--safe);stroke-width:1.8}    /* the op-list container (2) */
+        .gate-bg{fill:#241f12;stroke:var(--gate);stroke-width:2.7}     /* the burn gate = leak boundary (5) */
+        .warm-bg{fill:#241a14;stroke:var(--leave);stroke-width:1.8}    /* post-burn, leaves the device (6-7) */
+        .irrev-bg{fill:#241417;stroke:var(--irrev);stroke-width:1.9}   /* the irreversible cleanup (8) */
+        .prov-bg{fill:#1c1a12;stroke:var(--gate);stroke-width:1.5}     /* provenance (9) — unchanged marker */
+        .walk-bg{fill:#1a1322;stroke:var(--walk);stroke-width:1.6}     /* undo/redo controller (object) */
+        .cache-bg{fill:#101722;stroke:var(--cache);stroke-width:1.7}   /* checkpoint cache (object) */
+        .sidecar-bg{fill:#11160f;stroke:var(--safe);stroke-width:1.5}  /* persisted op-list sidecar (object) */
+        /* op chips inside the stack */
+        .opchip{fill:#141b17;stroke:#3a5346;stroke-width:1}
+        .opchip-cp{fill:#101722;stroke:var(--cache);stroke-width:1.3}   /* checkpointed op (the removal) */
+        .opchip-latest{fill:#17241b;stroke:var(--safe);stroke-width:1.4}/* newest op */
+        g.node-g:hover .safe-bg,g.node-g:hover .stack-bg,g.node-g:hover .sidecar-bg{stroke:var(--safe)}
+        g.node-g:hover .gate-bg,g.node-g:hover .prov-bg{stroke:var(--gate)}
+        g.node-g:hover .warm-bg{stroke:var(--leave)}
+        g.node-g:hover .irrev-bg{stroke:var(--irrev)}
+        g.node-g:hover .walk-bg{stroke:var(--walk)}
+        g.node-g:hover .cache-bg{stroke:var(--cache)}
+
+        .t{fill:#e7ebf0;font:600 13.5px -apple-system,Segoe UI,Roboto,sans-serif}
+        .ts{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .tcode{fill:#cdd5e0;font:10.5px ui-monospace,Menlo,monospace}
+        .opl{fill:#d6e0d8;font:600 11.5px -apple-system,Segoe UI,Roboto,sans-serif}
+        .opl-cp{fill:#bcd6ef;font:600 11.5px -apple-system,Segoe UI,Roboto,sans-serif}
+        .fl{stroke:#5b6675;stroke-width:1.8;fill:none;stroke-linejoin:round;stroke-linecap:round}
+        .fl.safe{stroke:var(--safe);stroke-width:2}
+        .fl.warm{stroke:var(--leave);stroke-width:2}
+        .ac{stroke:#b08ad9;stroke-width:1.5;stroke-dasharray:5 4;fill:none;stroke-linejoin:round}
+        .nd{fill:#c5a6e6;font:700 11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .edgelbl{fill:#aab2bf;font:11px -apple-system,Segoe UI,Roboto,sans-serif}
+        .badge{fill:#e6b34d}
+        .badge-safe{fill:#5fbf8f}
+        .badge-gate{fill:#e6b34d}
+        .badge-warm{fill:#d98a5b}
+        .badge-irrev{fill:#d9654f}
+        .bt{fill:#0f1115;font:800 12px -apple-system,Segoe UI,Roboto,sans-serif}
+        .sectlbl{fill:#6f7886;font:700 10px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.12em}
+        /* the leak boundary — a styled line, not a flow edge */
+        .boundary{stroke:var(--gate);stroke-width:1.6;stroke-dasharray:7 5;fill:none;opacity:.85}
+        .boundary-lbl{fill:var(--gate);font:700 11px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.06em}
+        .zone-lbl{fill:#6f7886;font:700 10px -apple-system,Segoe UI,Roboto,sans-serif;letter-spacing:.1em}
+        /* connector reference badges (square, to read distinctly from round step badges) */
+        .ebadge-bg{fill:#0f1115;stroke-width:1.3}
+        .ebadge-flow{stroke:#8a93a1}
+        .ebadge-acc{stroke:#b08ad9}
+        .ebt{font:800 10px ui-monospace,Menlo,monospace}
+        .ebt-flow{fill:#c4ccd8}
+        .ebt-acc{fill:#d9c1ef}
+        g.edge-g{cursor:default}
+        g.edge-g:focus{outline:none}
+        g.edge-g:focus-visible .ebadge-bg{stroke:var(--accent);stroke-width:2}
+      </style>
+
+      <!-- ============================================================
+           VIEWPORT: every diagram element lives inside this single <g>.
+           Pan/zoom is transform="translate(tx,ty) scale(s)" on it.
+           ============================================================ -->
+      <g id="viewport">
+
+      <!-- ================= section + zone labels ================= -->
+      <text class="sectlbl" x="300" y="14" text-anchor="middle">EDIT SPACE — REVERSIBLE</text>
+      <text class="sectlbl" x="880" y="14" text-anchor="middle">SUPPORTING OBJECTS</text>
+
+      <!-- ===== the leak boundary line (drawn first, behind the flow) ===== -->
+      <path class="boundary" d="M40,558 L1160,558"/>
+      <text class="boundary-lbl" x="46" y="551">▲ THE LEAK BOUNDARY — above: reversible &amp; re-derivable · below: irretrievable ▼</text>
+      <text class="zone-lbl" x="1154" y="574" text-anchor="end">POST-BURN — LEAVES THE DEVICE</text>
+
+      <!-- ================= SOLID FLOW (orthogonal) ================= -->
+      <!-- pre-burn spine: green (safe / reversible) -->
+      <path class="fl safe flowedge" data-edge="F1" data-tip="F1" d="M300,82 L300,110" marker-end="url(#safehead)"/>
+      <path class="fl safe flowedge" data-edge="F2" data-tip="F2" d="M300,360 L300,388" marker-end="url(#safehead)"/>
+      <path class="fl safe flowedge" data-edge="F3" data-tip="F3" d="M300,446 L300,474" marker-end="url(#safehead)"/>
+      <path class="fl safe flowedge" data-edge="F4" data-tip="F4" d="M300,532 L300,580" marker-end="url(#safehead)"/>
+      <!-- post-burn: warm (irreversible / leaves) -->
+      <path class="fl warm flowedge" data-edge="F5" data-tip="F5" d="M300,636 L300,666" marker-end="url(#warmhead)"/>
+      <path class="fl warm flowedge" data-edge="F6" data-tip="F6" d="M300,718 L300,752" marker-end="url(#warmhead)"/>
+      <path class="fl warm flowedge" data-edge="F7" data-tip="F7" d="M450,692 L560,692" marker-end="url(#warmhead)"/>
+      <path class="fl warm flowedge" data-edge="F8" data-tip="F8" d="M480,608 L900,608 L900,752" marker-end="url(#warmhead)"/>
+
+      <!-- ================= DASHED ACCESS EDGES (violet) ================= -->
+      <path class="ac accedge" data-edge="A1" data-tip="A1" d="M480,180 L720,180" marker-end="url(#walkhead)"/>
+      <text class="nd" x="600" y="172" text-anchor="middle">position</text>
+      <path class="ac accedge" data-edge="A2" data-tip="A2" d="M720,200 L480,200" marker-end="url(#walkhead)"/>
+      <text class="nd" x="600" y="216" text-anchor="middle">step ← →</text>
+      <path class="ac accedge" data-edge="A3" data-tip="A3" d="M480,300 L600,300 L600,282 L720,282" marker-end="url(#walkhead)"/>
+      <text class="nd" x="600" y="318" text-anchor="middle">persist / restore</text>
+      <path class="ac accedge" data-edge="A4" data-tip="A4" d="M450,417 L720,417" marker-end="url(#walkhead)"/>
+      <text class="nd" x="585" y="409" text-anchor="middle">cache post-removal</text>
+      <path class="ac accedge" data-edge="A5" data-tip="A5" d="M720,436 L450,436" marker-end="url(#walkhead)"/>
+      <text class="nd" x="585" y="452" text-anchor="middle">read on undo</text>
+
+      <!-- ================= NODES ================= -->
+
+      <!-- 1 encrypted original (pill) — the untouched source -->
+      <g class="node-g" data-tip="t1" data-kind="node">
+        <rect class="pill-bg safe-bg" x="150" y="24" width="300" height="58" rx="14"/>
+        <text class="t" x="312" y="49" text-anchor="middle">encrypted original</text>
+        <text class="ts" x="312" y="67" text-anchor="middle">held in the pocket · never edited (ADR-0005)</text>
+        <circle class="badge-safe" cx="168" cy="45" r="11"/><text class="bt" x="168" y="49" text-anchor="middle">1</text>
+      </g>
+
+      <!-- 2 ordered edit-op stack (container) -->
+      <g class="node-g" data-tip="t2" data-kind="stack">
+        <rect class="stack-bg" x="120" y="110" width="360" height="250" rx="10"/>
+        <text class="t" x="300" y="133" text-anchor="middle">ordered edit-op stack — one per photo</text>
+        <circle class="badge-safe" cx="138" cy="131" r="11"/><text class="bt" x="138" y="135" text-anchor="middle">2</text>
+        <text class="ts" x="300" y="352" text-anchor="middle">bottom = most recent · undo/redo walk this list</text>
+      </g>
+      <!-- op chips (illustrative, from many tools; no round badge — like the right-column objects) -->
+      <g class="node-g" data-tip="opDoF" data-kind="node">
+        <rect class="opchip" x="150" y="146" width="300" height="30" rx="6"/>
+        <text class="opl" x="164" y="165">op 1 · Depth-of-field ON</text>
+      </g>
+      <g class="node-g" data-tip="opBlur" data-kind="node">
+        <rect class="opchip" x="150" y="182" width="300" height="30" rx="6"/>
+        <text class="opl" x="164" y="201">op 2 · Blur soften stroke</text>
+      </g>
+      <g class="node-g" data-tip="opFocus" data-kind="node">
+        <rect class="opchip" x="150" y="218" width="300" height="30" rx="6"/>
+        <text class="opl" x="164" y="237">op 3 · Focus keep-sharp stroke</text>
+      </g>
+      <g class="node-g" data-tip="opRemove" data-kind="cache">
+        <rect class="opchip-cp" x="150" y="254" width="300" height="30" rx="6"/>
+        <text class="opl-cp" x="164" y="273">op 4 · Remove person · inpaint ◇ checkpoint</text>
+      </g>
+      <g class="node-g" data-tip="opStyle" data-kind="node">
+        <rect class="opchip-latest" x="150" y="290" width="300" height="30" rx="6"/>
+        <text class="opl" x="164" y="309">op 5 · Style → watercolor   (latest)</text>
+      </g>
+
+      <!-- 3 re-derive -->
+      <g class="node-g" data-tip="t3" data-kind="node">
+        <rect class="node-bg safe-bg" x="150" y="388" width="300" height="58" rx="9"/>
+        <text class="t" x="300" y="413" text-anchor="middle">re-derive: original + ops</text>
+        <text class="ts" x="300" y="431" text-anchor="middle">non-destructive · replay cheap ops, cache costly</text>
+        <circle class="badge-safe" cx="168" cy="409" r="11"/><text class="bt" x="168" y="413" text-anchor="middle">3</text>
+      </g>
+
+      <!-- 4 live preview -->
+      <g class="node-g" data-tip="t4" data-kind="node">
+        <rect class="node-bg safe-bg" x="150" y="474" width="300" height="58" rx="9"/>
+        <text class="t" x="300" y="499" text-anchor="middle">live re-derived preview</text>
+        <text class="ts" x="300" y="517" text-anchor="middle">what you see on the Light Table</text>
+        <circle class="badge-safe" cx="168" cy="495" r="11"/><text class="bt" x="168" y="499" text-anchor="middle">4</text>
+      </g>
+
+      <!-- 5 BURN = develop (the gate = the leak boundary) -->
+      <g class="node-g" data-tip="t5" data-kind="gate">
+        <rect class="gate-bg" x="120" y="580" width="360" height="56" rx="10"/>
+        <text class="t" x="300" y="605" text-anchor="middle">BURN = develop — the one-way commit</text>
+        <text class="ts" x="300" y="623" text-anchor="middle" fill="#e0c187">deliberate · guarded · bakes the current result</text>
+        <circle class="badge-gate" cx="138" cy="601" r="11"/><text class="bt" x="138" y="605" text-anchor="middle">5</text>
+      </g>
+
+      <!-- 6 bake final bytes -->
+      <g class="node-g" data-tip="t6" data-kind="leave">
+        <rect class="warm-bg" x="150" y="666" width="300" height="52" rx="9"/>
+        <text class="t" x="300" y="690" text-anchor="middle">bake final bytes</text>
+        <text class="ts" x="300" y="708" text-anchor="middle" fill="#e0a987">the re-derived result → flat pixels</text>
+        <circle class="badge-warm" cx="168" cy="687" r="11"/><text class="bt" x="168" y="691" text-anchor="middle">6</text>
+      </g>
+
+      <!-- 7 Apple Photos (leaves) -->
+      <g class="node-g" data-tip="t7" data-kind="leave">
+        <rect class="warm-bg" x="150" y="752" width="300" height="58" rx="9"/>
+        <text class="t" x="300" y="777" text-anchor="middle">Apple Photos → iCloud</text>
+        <text class="ts" x="300" y="795" text-anchor="middle" fill="#e0a987">the only export · irretrievable</text>
+        <circle class="badge-warm" cx="168" cy="773" r="11"/><text class="bt" x="168" y="777" text-anchor="middle">7</text>
+      </g>
+
+      <!-- 8 collapse history + shred original (irreversible cleanup) -->
+      <g class="node-g" data-tip="t8" data-kind="irrev">
+        <rect class="irrev-bg" x="560" y="752" width="360" height="58" rx="9"/>
+        <text class="t" x="740" y="777" text-anchor="middle">history collapsed · original shredded</text>
+        <text class="ts" x="740" y="795" text-anchor="middle" fill="#e2a09a">nothing before burn is undoable</text>
+        <circle class="badge-irrev" cx="578" cy="773" r="11"/><text class="bt" x="578" y="777" text-anchor="middle">8</text>
+      </g>
+
+      <!-- 9 provenance stamp (unchanged) -->
+      <g class="node-g" data-tip="t9" data-kind="gate">
+        <rect class="prov-bg" x="560" y="666" width="300" height="52" rx="9"/>
+        <text class="t" x="710" y="690" text-anchor="middle">provenance stamp written</text>
+        <text class="ts" x="710" y="708" text-anchor="middle">identity-free · at develop · unchanged (ADR-0014)</text>
+        <circle class="badge-gate" cx="578" cy="687" r="11"/><text class="bt" x="578" y="691" text-anchor="middle">9</text>
+      </g>
+
+      <!-- ================= SUPPORTING OBJECTS (right column) ================= -->
+      <!-- undo/redo controller -->
+      <g class="node-g" data-tip="rUndo" data-kind="walk">
+        <rect class="walk-bg" x="720" y="150" width="320" height="72" rx="9"/>
+        <text class="t" x="880" y="181" text-anchor="middle">undo / redo controller</text>
+        <text class="ts" x="880" y="200" text-anchor="middle">walks the op stack · one pair on the Action Toolbar</text>
+      </g>
+      <!-- persisted op-list sidecar -->
+      <g class="node-g" data-tip="rSidecar" data-kind="safe">
+        <rect class="sidecar-bg" x="720" y="252" width="320" height="60" rx="9"/>
+        <text class="t" x="880" y="279" text-anchor="middle">persisted op-list sidecar</text>
+        <text class="ts" x="880" y="297" text-anchor="middle">encrypted · restores the stack after relaunch (ADR-0008)</text>
+      </g>
+      <!-- checkpoint cache -->
+      <g class="node-g" data-tip="rCache" data-kind="cache">
+        <rect class="cache-bg" x="720" y="392" width="320" height="72" rx="9"/>
+        <text class="t" x="880" y="423" text-anchor="middle">checkpoint cache</text>
+        <text class="ts" x="880" y="442" text-anchor="middle">post-removal image cached · runtime only · evictable</text>
+      </g>
+
+      <!-- connector reference badges are injected here by script, inside #viewport -->
+      <g id="edgeBadges"></g>
+
+      </g><!-- /#viewport -->
+    </svg>
+  </div>
+
+  <!-- ===================== READ PANELS ===================== -->
+  <div class="row">
+    <div class="card legend">
+      <h2 class="h">What the colours mean</h2>
+      <ul style="padding-left:18px;margin:0 0 14px">
+        <li><b style="color:var(--safe)">Green = reversible / pre-burn.</b> Steps 1–4 (edges F1–F4): the encrypted original, the ordered op stack, the re-derive, and the live preview. All of it is re-derivable from the untouched original, so every edit here can be undone — freely, up to burn.</li>
+        <li><b style="color:var(--cache)">Blue = the checkpoint cache.</b> A runtime accelerator: expensive ops (person removal / inpaint) cache their result image so undo stays instant instead of re-running the model. Cheap ops are just replayed. The cache is evictable and never persisted.</li>
+        <li><b style="color:var(--walk)">Violet = access.</b> The undo/redo controller walks the stack (A1, A2); the op list persists to and restores from an encrypted sidecar (A3); re-derive reads and writes the cache (A4, A5).</li>
+        <li><b style="color:var(--gate)">Gold = the burn gate (5) — the leak boundary.</b> Burn is develop: the one deliberate, guarded, one-way act. Above it everything is reversible; below it nothing is.</li>
+        <li><b style="color:var(--leave)">Warm = leaves the device (6, 7).</b> Baked bytes go to Apple Photos and, from there, iCloud — the only export, irretrievable.</li>
+        <li><b style="color:var(--irrev)">Red = the irreversible cleanup (8).</b> Burn collapses the history and crypto-shreds the original, so nothing before it can ever be undone again.</li>
+        <li><b>Greyscale-safe:</b> colour only reinforces — the numbers and the solid-vs-dashed lines carry the whole diagram with no colour at all.</li>
+      </ul>
+      <h2 class="h">How to read it</h2>
+      <ul style="padding-left:18px;margin:0">
+        <li><b>Numbered boxes</b> = the flow, steps 1–9. Reference them by number.</li>
+        <li><b>Connector badges</b> (square): <span class="key">F#</span> = a solid flow edge; <span style="color:var(--walk);font-weight:700">A#</span> = a dashed access edge. Round number = a step. Say "step 5" or "access A3".</li>
+        <li><b>The op chips inside 2</b> come from different tools (depth-of-field, blur, focus, removal, style) but land on <i>one</i> ordered list — undo/redo steps back through all of them regardless of tool.</li>
+        <li><b>The boundary line</b> is the split: above it is re-derivable, below it is gone. Only edge F4 crosses it — the burn.</li>
+        <li><b>Pan &amp; zoom:</b> +/− or scroll / pinch to zoom; drag the background to pan; <b>Reset</b> restores the view.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h2 class="h">What this proposal changes</h2>
+      <table>
+        <tr><td>Removal undo</td><td><span class="was">10-second countdown</span><span class="now">undo, up to burn</span></td></tr>
+        <tr><td>DoF cancel</td><td><span class="was">cancel-to-last-applied</span><span class="now">undo, up to burn</span></td></tr>
+        <tr><td>Style</td><td><span class="was">keep-last only</span><span class="now">step back through styles</span></td></tr>
+        <tr><td>Undo scope</td><td><span class="now">one stack per photo</span>, all tools</td></tr>
+        <tr><td>Commit</td><td><span class="now">burn = develop</span>, collapses history</td></tr>
+      </table>
+      <h2 class="h" style="margin-top:14px">Status</h2>
+      <table>
+        <tr><td>ADR-0035</td><td><span class="now">PROPOSED</span> — awaiting sign-off</td></tr>
+        <tr><td>Scope</td><td>stills at v1; video is a follow-on</td></tr>
+        <tr><td>Not this</td><td>the strip's shred-undo is separate</td></tr>
+      </table>
+    </div>
+  </div>
+
+  <p class="foot"><b>The model in one line:</b> a photo's edit state is the encrypted original plus an ordered, reversible op list; the visible picture is that list re-derived over the original; one undo/redo walks the list across every tool; and <b>burn = develop</b> is the one-way commit that bakes the result, sends it to Apple Photos, writes the identity-free provenance stamp, then collapses the history and crypto-shreds the original. The whole undo stack lives <b>entirely above the leak boundary</b> — the only space where everything is still re-derivable. See <code>docs/adr/0035-photo-edit-undo-stack-and-burn.md</code>.</p>
+
+  <div id="tip" role="status" aria-live="polite" aria-hidden="true"></div>
+
+<script>
+(function(){
+  "use strict";
+
+  /* ============================================================
+     1) TOOLTIP CONTENT — every tooltip is self-contained:
+        each acronym is expanded inline the first time it appears
+        within that tooltip.
+     ============================================================ */
+  var TIPS = {
+    t1: { n:"1", title:"encrypted original", kind:"safe", body:
+      "The photo as captured or imported, BEFORE myClick obscures or edits it. It is held encrypted in the on-device pocket (ADR-0005 — no recoverable cleartext original ever persists) and is NEVER edited in place. Every edit is derived over this untouched source, which is exactly what makes edits reversible: undo just re-derives from here. On burn (step 5) this original is crypto-shredded (its per-file key is discarded)." },
+
+    t2: { n:"2", title:"ordered edit-op stack — one per photo", kind:"safe", body:
+      "The heart of the model. Every edit action, from ANY tool, appends one operation to this single ordered list: a depth-of-field (DoF — the fake shallow-focus that melts the background) toggle, a soften-blur brush stroke, a keep-sharp focus stroke, a remove-person inpaint (ML background fill), a style change. Bottom = most recent. The picture you see is this list re-derived over the original (step 3). Because it is ONE list, undo/redo (the controller on the right) walk back through every op regardless of which tool made it. Scope is per-photo — each photo owns its own stack." },
+
+    opDoF: { title:"op 1 · Depth-of-field ON", kind:"safe", body:
+      "An example operation from the Depth-of-field tool: recognised people stay sharp, everything else melts into lens bokeh (the soft out-of-focus look). Cheap to re-derive on the GPU (Graphics Processing Unit — the chip that does image maths), so it carries NO checkpoint — undo just replays it." },
+    opBlur: { title:"op 2 · Blur soften stroke", kind:"safe", body:
+      "An example operation from the Blur tool: a brush stroke that softens a region. A cheap composite, re-derived on replay — no checkpoint needed." },
+    opFocus: { title:"op 3 · Focus keep-sharp stroke", kind:"safe", body:
+      "An example operation from the Focus tool: a brush stroke that forces a region to stay sharp against the melt. Cheap to replay; no checkpoint." },
+    opRemove: { title:"op 4 · Remove person · inpaint ◇ checkpoint", kind:"cache", body:
+      "An example operation from the Removal tool: a stranger is erased entirely and the gap is filled by on-device ML inpainting (LaMa — the model benched on wave-board row J). This is the EXPENSIVE op — re-running the model on every undo would lag — so it writes a CHECKPOINT into the cache (right): the post-removal image is stored, so stepping to or past this op is instant. The blue diamond marks it as checkpointed." },
+    opStyle: { title:"op 5 · Style → watercolor (latest)", kind:"safe", body:
+      "An example operation from the Styles tool: the stranger-obscuring style is switched to painterly watercolor. Cheap to re-derive. As the newest op it sits at the bottom of the stack; an undo removes it first." },
+
+    t3: { n:"3", title:"re-derive: original + ops", kind:"safe", body:
+      "The renderer. It reproduces the visible picture by applying the op stack to the encrypted original — NON-DESTRUCTIVELY (the original is never written). Cheap ops (DoF toggle, strokes, style) are simply replayed on the GPU; for an expensive op it reads the nearest CHECKPOINT from the cache (A5) and replays only the cheap ops above it, so undo stays instant. On an expensive op it also WRITES the fresh result into the cache (A4)." },
+
+    t4: { n:"4", title:"live re-derived preview", kind:"safe", body:
+      "What you actually see on the Light Table (the on-device review surface). It is the re-derived result, updated as ops are added or the stack is walked. It is not a baked file — nothing has left the reversible space yet." },
+
+    t5: { n:"5", title:"BURN = develop — the leak boundary", kind:"gate", body:
+      "The ONE irreversible act. Burn is the develop action: a deliberate, guarded commit (the same gate the product already guards for bulk develop-all). It bakes the current re-derived result into flat bytes (6), sends them to Apple Photos (7), writes the provenance stamp (9), and collapses the history + crypto-shreds the original (8). Everything ABOVE this gate is reversible; everything BELOW it is gone. This gate IS the privacy posture — 'develop is the leak boundary' — expressed as an interaction." },
+
+    t6: { n:"6", title:"bake final bytes", kind:"leave", body:
+      "The re-derived preview is flattened into a normal image file — the op list is 'printed' onto pixels. From here on there is no op list to walk; the edits are baked in." },
+
+    t7: { n:"7", title:"Apple Photos → iCloud", kind:"leave", body:
+      "The baked bytes are written to the user's Apple Photos library, which syncs to iCloud (Apple's cloud storage). This is the ONLY thing that ever leaves the device, and once it has, the app cannot reach into iCloud to un-bake or re-edit it — it is irretrievable. That is why nothing past the burn is undoable." },
+
+    t8: { n:"8", title:"history collapsed · original shredded", kind:"irrev", body:
+      "The cleanup that makes the boundary honest. On burn the op stack is cleared and its checkpoint cache dropped, and the encrypted original is CRYPTO-SHREDDED (its per-file key is discarded, so the bytes are unrecoverable — ADR-0005 / ADR-0034). With the source gone there is nothing left to re-derive from, so the photo has no editable history any more. Correct by construction: you cannot undo something that has already left the device." },
+
+    t9: { n:"9", title:"provenance stamp written", kind:"gate", body:
+      "The identity-free provenance stamp (ADR-0014) is written into the developed photo's own metadata at develop — obscuring style/options, the contributing Click UUIDs (Universally Unique Identifiers — opaque ids, no names), and kept/obscured face counts RECOMPUTED at develop. This ADR changes nothing here: burn is develop, which is exactly when provenance was already written, and it stamps the burned (post-undo, as-committed) result. No new stored data, no ledger — the stamp stays an on-device-only marker." },
+
+    rUndo: { title:"undo / redo controller", kind:"walk", body:
+      "Reads the current position in the op stack and steps it back (undo) or forward (redo). It is a SINGLE pair for the whole photo — proposed to live on the Light Table's floating Action Toolbar (the pill), NOT inside any one tool. It is distinct from each tool's own Accept/Cancel, which commit or abandon an in-progress tool interaction: accepting a tool action is what APPENDS an op to this stack." },
+    rSidecar: { title:"persisted op-list sidecar", kind:"safe", body:
+      "Where the op stack lives so it survives an app relaunch. The op list is tiny (a handful of small structs / mask references) and is persisted as part of the item's encrypted sidecar set (ADR-0008 — per-item sealed sidecars), under the same NSFileProtectionComplete (iOS file encryption that keeps data unreadable while the device is locked) + per-file key as the original. Re-opening the photo after a cold launch restores the full undo/redo stack. (Recommended in the ADR; the checkpoint cache is NOT persisted — only the op list.)" },
+    rCache: { title:"checkpoint cache", kind:"cache", body:
+      "A runtime accelerator, not storage. For expensive ops (person removal / inpaint) it holds the post-op image so undo/redo across that op is instant instead of re-running the ML (Machine Learning) model. It is keyed by op and EVICTABLE under memory pressure — a genuinely evicted checkpoint just falls back to re-running its op (correct, only slower). It is never persisted across relaunch; on a cold launch the needed checkpoint is rebuilt lazily by replaying up to it once." },
+
+    /* ---- connector reference edges: solid flow F#, dashed access A# ---- */
+    F1: { n:"F1", edge:true, title:"flow F1 · original → op stack", body:
+      "Solid flow edge (green — reversible). The untouched encrypted original is the base every op in the stack is derived over." },
+    F2: { n:"F2", edge:true, title:"flow F2 · op stack → re-derive", body:
+      "Solid flow edge (green). The current op list is handed to the renderer to reproduce the picture." },
+    F3: { n:"F3", edge:true, title:"flow F3 · re-derive → live preview", body:
+      "Solid flow edge (green). The re-derived result becomes what you see on the Light Table." },
+    F4: { n:"F4", edge:true, title:"flow F4 · preview → BURN (crosses the boundary)", body:
+      "Solid flow edge (green→the gate). The ONLY edge that crosses the leak boundary: developing the photo carries the current result over the one-way line. Above it, reversible; below it, gone." },
+    F5: { n:"F5", edge:true, title:"flow F5 · burn → bake final bytes", body:
+      "Solid flow edge (warm — irreversible). Burn flattens the re-derived result into a normal image file." },
+    F6: { n:"F6", edge:true, title:"flow F6 · bake → Apple Photos", body:
+      "Solid flow edge (warm). The baked bytes are written to Apple Photos → iCloud — the only export, irretrievable." },
+    F7: { n:"F7", edge:true, title:"flow F7 · bake → provenance stamp", body:
+      "Solid flow edge (warm). At develop, the identity-free provenance stamp (ADR-0014) is written into the developed photo's metadata — unchanged by this ADR." },
+    F8: { n:"F8", edge:true, title:"flow F8 · burn → collapse history + shred", body:
+      "Solid flow edge (warm). Burn also clears the op stack, drops the checkpoint cache, and crypto-shreds the original — so nothing before the burn can be undone again." },
+
+    A1: { n:"A1", edge:true, title:"access A1 · op stack → undo/redo (position)", body:
+      "Dashed access edge (violet). The controller reads the current position in the op stack." },
+    A2: { n:"A2", edge:true, title:"access A2 · undo/redo → op stack (step)", body:
+      "Dashed access edge (violet). Undo/redo steps the stack back or forward — one step per tap, across every tool's ops." },
+    A3: { n:"A3", edge:true, title:"access A3 · op stack ↔ persisted sidecar", body:
+      "Dashed access edge (violet). The op list is persisted to an encrypted sidecar and restored from it on relaunch — so the history survives an app kill (the op list, not the cache)." },
+    A4: { n:"A4", edge:true, title:"access A4 · re-derive → checkpoint cache (write)", body:
+      "Dashed access edge (violet). When an expensive op runs, its post-op image is written into the checkpoint cache so future undo/redo across it is instant." },
+    A5: { n:"A5", edge:true, title:"access A5 · checkpoint cache → re-derive (read)", body:
+      "Dashed access edge (violet). On undo across an expensive op, re-derive reads the nearest checkpoint from the cache and replays only the cheap ops above it — no ML re-inference." }
+  };
+
+  /* ============================================================
+     2) HOVER TOOLTIP SYSTEM — positioned HTML div (not SVG <title>)
+     ============================================================ */
+  var tip = document.getElementById('tip');
+  var current = null;
+
+  function showTip(key, evt){
+    var data = TIPS[key];
+    if(!data){ return; }
+    var numClass = 'num' + (data.edge ? ' edge' : '');
+    var numHtml = data.n ? '<span class="'+numClass+'">'+escapeHtml(data.n)+'</span>' : '';
+    var kindCls = data.kind ? ' kind-' + data.kind : '';
+    tip.className = 'show' + kindCls;
+    tip.innerHTML =
+      '<div class="tt-title">'+numHtml+escapeHtml(data.title)+'</div>'+
+      '<div class="tt-body">'+escapeHtml(data.body)+'</div>';
+    tip.setAttribute('aria-hidden','false');
+    positionTip(evt);
+  }
+  function hideTip(){
+    tip.className = '';
+    tip.setAttribute('aria-hidden','true');
+    current = null;
+  }
+  function positionTip(evt){
+    var pad = 16;
+    var tw = tip.offsetWidth, th = tip.offsetHeight;
+    var x = evt.clientX + 18;
+    var y = evt.clientY + 18;
+    if(x + tw + pad > window.innerWidth){ x = evt.clientX - tw - 18; }
+    if(x < pad){ x = pad; }
+    if(y + th + pad > window.innerHeight){ y = evt.clientY - th - 18; }
+    if(y < pad){ y = pad; }
+    tip.style.left = x + 'px';
+    tip.style.top  = y + 'px';
+  }
+  function escapeHtml(s){
+    return String(s).replace(/[&<>"']/g, function(c){
+      return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c];
+    });
+  }
+
+  function wireTip(el, key, role){
+    el.addEventListener('mouseenter', function(e){ current = key; showTip(key, e); });
+    el.addEventListener('mousemove',  function(e){ if(current === key){ positionTip(e); } });
+    el.addEventListener('mouseleave', hideTip);
+    el.setAttribute('tabindex','0');
+    el.setAttribute('role', role || 'img');
+    var d = TIPS[key];
+    if(d){ el.setAttribute('aria-label', (d.n? d.n+'. ':'') + d.title + '. ' + d.body); }
+    el.addEventListener('focus', function(){
+      var r = el.getBoundingClientRect();
+      showTip(key, { clientX:r.left + r.width/2, clientY:r.top + r.height/2 });
+    });
+    el.addEventListener('blur', hideTip);
+  }
+
+  var groups = document.querySelectorAll('#diagram g.node-g');
+  Array.prototype.forEach.call(groups, function(g){
+    wireTip(g, g.getAttribute('data-tip'), 'img');
+  });
+
+  /* ============================================================
+     3) CONNECTOR REFERENCE BADGES (square F#/A#), computed from the
+        ORIGINAL geometry BEFORE the line-jump pass rewrites "d".
+     ============================================================ */
+  var svg = document.getElementById('diagram');
+  var badgeLayer = document.getElementById('edgeBadges');
+
+  function parsePts(d){
+    var pts = [];
+    var re = /([ML])\s*(-?\d+(?:\.\d+)?)[ ,]+(-?\d+(?:\.\d+)?)/g, m;
+    while((m = re.exec(d))){ pts.push({x:parseFloat(m[2]), y:parseFloat(m[3])}); }
+    return pts;
+  }
+  function segsOf(pts){
+    var segs = [];
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      if(Math.abs(a.x-b.x) < 0.01 || Math.abs(a.y-b.y) < 0.01){
+        segs.push({a:a, b:b,
+          horiz: Math.abs(a.y-b.y) < 0.01,
+          vert:  Math.abs(a.x-b.x) < 0.01});
+      }
+    }
+    return segs;
+  }
+  function badgeAnchor(pts){
+    var segs = segsOf(pts);
+    if(!segs.length){
+      var a0 = pts[0], b0 = pts[pts.length-1];
+      return { x:(a0.x+b0.x)/2, y:(a0.y+b0.y)/2 };
+    }
+    var best = segs[0], bestLen = -1;
+    segs.forEach(function(s){
+      var len = s.horiz ? Math.abs(s.b.x-s.a.x) : Math.abs(s.b.y-s.a.y);
+      if(len > bestLen){ bestLen = len; best = s; }
+    });
+    return { x:(best.a.x+best.b.x)/2, y:(best.a.y+best.b.y)/2 };
+  }
+
+  var EDGE_W = 19, EDGE_H = 15;
+
+  function makeEdgeBadge(p, label, isFlow, tipKey){
+    var g = document.createElementNS('http://www.w3.org/2000/svg','g');
+    g.setAttribute('class','edge-g');
+    g.setAttribute('data-tip', tipKey);
+    var rect = document.createElementNS('http://www.w3.org/2000/svg','rect');
+    rect.setAttribute('x', (p.x - EDGE_W/2).toFixed(1));
+    rect.setAttribute('y', (p.y - EDGE_H/2).toFixed(1));
+    rect.setAttribute('width', EDGE_W);
+    rect.setAttribute('height', EDGE_H);
+    rect.setAttribute('rx', 3);
+    rect.setAttribute('class', 'ebadge-bg ' + (isFlow ? 'ebadge-flow' : 'ebadge-acc'));
+    var txt = document.createElementNS('http://www.w3.org/2000/svg','text');
+    txt.setAttribute('x', p.x.toFixed(1));
+    txt.setAttribute('y', (p.y + 3.5).toFixed(1));
+    txt.setAttribute('text-anchor', 'middle');
+    txt.setAttribute('class', 'ebt ' + (isFlow ? 'ebt-flow' : 'ebt-acc'));
+    txt.textContent = label;
+    g.appendChild(rect);
+    g.appendChild(txt);
+    return g;
+  }
+
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p){
+      var label = p.getAttribute('data-edge');
+      var tipKey = p.getAttribute('data-tip');
+      if(!label){ return; }
+      var isFlow = p.classList.contains('flowedge');
+      var pts = parsePts(p.getAttribute('d'));
+      var anchor = badgeAnchor(pts);
+      var badge = makeEdgeBadge(anchor, label, isFlow, tipKey);
+      badgeLayer.appendChild(badge);
+      wireTip(badge, tipKey, 'img');
+    });
+
+  /* ============================================================
+     4) LINE-JUMPS — hop a later connector over an earlier crossing.
+        Runs AFTER badges (it mutates each path's "d").
+     ============================================================ */
+  function crossHV(h, v){
+    var hx1 = Math.min(h.a.x, h.b.x), hx2 = Math.max(h.a.x, h.b.x);
+    var hy  = h.a.y;
+    var vy1 = Math.min(v.a.y, v.b.y), vy2 = Math.max(v.a.y, v.b.y);
+    var vx  = v.a.x;
+    var eps = 2;
+    var insideH = vx > hx1 + eps && vx < hx2 - eps;
+    var insideV = hy > vy1 + eps && hy < vy2 - eps;
+    if(insideH && insideV){ return {x:vx, y:hy}; }
+    return null;
+  }
+
+  var edges = [];
+  Array.prototype.forEach.call(
+    svg.querySelectorAll('path.flowedge, path.accedge'),
+    function(p, idx){
+      var d = p.getAttribute('d');
+      var pts = parsePts(d);
+      edges.push({ el:p, idx:idx, pts:pts, segs:segsOf(pts) });
+    });
+
+  var R = 7;
+
+  edges.forEach(function(later){
+    var hops = [];
+    later.segs.forEach(function(ls, si){
+      edges.forEach(function(earlier){
+        if(earlier.idx >= later.idx){ return; }
+        earlier.segs.forEach(function(es){
+          var cp = null;
+          if(ls.horiz && es.vert){ cp = crossHV(ls, es); }
+          else if(ls.vert && es.horiz){ cp = crossHV(es, ls); }
+          if(cp){
+            var onH = ls.horiz && Math.abs(cp.y - ls.a.y) < 0.5 &&
+                      cp.x > Math.min(ls.a.x,ls.b.x)+0.5 && cp.x < Math.max(ls.a.x,ls.b.x)-0.5;
+            var onV = ls.vert && Math.abs(cp.x - ls.a.x) < 0.5 &&
+                      cp.y > Math.min(ls.a.y,ls.b.y)+0.5 && cp.y < Math.max(ls.a.y,ls.b.y)-0.5;
+            if(onH || onV){ hops.push({segIndex:si, point:cp, horiz:ls.horiz}); }
+          }
+        });
+      });
+    });
+    if(hops.length){ rebuildWithHops(later, hops); }
+  });
+
+  function rebuildWithHops(edge, hops){
+    var pts = edge.pts;
+    var bySeg = {};
+    hops.forEach(function(h){
+      (bySeg[h.segIndex] = bySeg[h.segIndex] || []).push(h);
+    });
+
+    var d = 'M' + fmt(pts[0]);
+    for(var i=0;i<pts.length-1;i++){
+      var a = pts[i], b = pts[i+1];
+      var segHops = bySeg[i];
+      if(!segHops || !segHops.length){
+        d += ' L' + fmt(b);
+        continue;
+      }
+      var horiz = Math.abs(a.y-b.y) < 0.01;
+      var dir = horiz ? Math.sign(b.x-a.x) : Math.sign(b.y-a.y);
+      var seen = {};
+      segHops = segHops.filter(function(h){
+        var k = Math.round(h.point.x)+','+Math.round(h.point.y);
+        if(seen[k]) return false; seen[k]=1; return true;
+      }).sort(function(p,q){
+        return horiz ? (p.point.x-q.point.x)*dir : (p.point.y-q.point.y)*dir;
+      });
+      segHops.forEach(function(h){
+        if(horiz){
+          var preX = h.point.x - dir*R;
+          var postX = h.point.x + dir*R;
+          d += ' L' + fmt({x:preX, y:a.y});
+          var sweep = dir > 0 ? 1 : 0;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweep + ' ' + fmt({x:postX, y:a.y});
+        } else {
+          var preY = h.point.y - dir*R;
+          var postY = h.point.y + dir*R;
+          d += ' L' + fmt({x:a.x, y:preY});
+          var sweepV = dir > 0 ? 0 : 1;
+          d += ' A' + R + ' ' + R + ' 0 0 ' + sweepV + ' ' + fmt({x:a.x, y:postY});
+        }
+      });
+      d += ' L' + fmt(b);
+    }
+    edge.el.setAttribute('d', d);
+  }
+  function fmt(p){ return (Math.round(p.x*100)/100) + ',' + (Math.round(p.y*100)/100); }
+
+  /* ============================================================
+     5) PAN + ZOOM — one transform on #viewport.
+     ============================================================ */
+  var viewport = document.getElementById('viewport');
+  var zoomLevelEl = document.getElementById('zoomLevel');
+
+  var VB_W = 1200, VB_H = 900;
+  var MIN_S = 0.4, MAX_S = 4, STEP = 1.2;
+  var state = { s:1, tx:0, ty:0 };
+
+  function clamp(v, lo, hi){ return Math.max(lo, Math.min(hi, v)); }
+
+  function applyTransform(){
+    viewport.setAttribute('transform',
+      'translate(' + r2(state.tx) + ',' + r2(state.ty) + ') scale(' + r4(state.s) + ')');
+    zoomLevelEl.textContent = Math.round(state.s * 100) + '%';
+    svg.setAttribute('aria-label',
+      'Photo-edit undo-stack model. Zoom ' + Math.round(state.s*100) + ' percent.');
+  }
+  function r2(n){ return Math.round(n*100)/100; }
+  function r4(n){ return Math.round(n*10000)/10000; }
+
+  function clientToUser(clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    var ux = (clientX - rect.left) / rect.width  * VB_W;
+    var uy = (clientY - rect.top)  / rect.height * VB_H;
+    return { x:(ux - state.tx) / state.s, y:(uy - state.ty) / state.s };
+  }
+
+  function zoomBy(factor, clientX, clientY){
+    var rect = svg.getBoundingClientRect();
+    if(clientX == null){ clientX = rect.left + rect.width/2; }
+    if(clientY == null){ clientY = rect.top  + rect.height/2; }
+    var fx = (clientX - rect.left) / rect.width  * VB_W;
+    var fy = (clientY - rect.top)  / rect.height * VB_H;
+    var newS = clamp(state.s * factor, MIN_S, MAX_S);
+    if(newS === state.s){ return; }
+    var cx = (fx - state.tx) / state.s;
+    var cy = (fy - state.ty) / state.s;
+    state.tx = fx - cx * newS;
+    state.ty = fy - cy * newS;
+    state.s  = newS;
+    applyTransform();
+  }
+
+  function resetView(){
+    state.s = 1; state.tx = 0; state.ty = 0;
+    applyTransform();
+  }
+
+  document.getElementById('zoomIn').addEventListener('click', function(){ zoomBy(STEP); });
+  document.getElementById('zoomOut').addEventListener('click', function(){ zoomBy(1/STEP); });
+  document.getElementById('zoomReset').addEventListener('click', resetView);
+
+  svg.addEventListener('wheel', function(e){
+    e.preventDefault();
+    var factor = e.deltaY < 0 ? STEP : 1/STEP;
+    factor = Math.pow(factor, Math.min(1, Math.abs(e.deltaY)/100 + 0.25));
+    zoomBy(factor, e.clientX, e.clientY);
+  }, { passive:false });
+
+  /* ============================================================
+     6) DRAG-TO-PAN
+     ============================================================ */
+  var panning = false, panStart = null, moved = false;
+
+  svg.classList.add('grab');
+
+  function isInteractive(target){
+    return !!(target.closest && (target.closest('g.node-g') || target.closest('g.edge-g')));
+  }
+
+  svg.addEventListener('pointerdown', function(e){
+    if(e.button !== 0) return;
+    if(isInteractive(e.target)) return;
+    panning = true; moved = false;
+    panStart = { x:e.clientX, y:e.clientY, tx:state.tx, ty:state.ty };
+    svg.classList.add('grabbing');
+    svg.classList.remove('grab');
+    hideTip();
+    try { svg.setPointerCapture(e.pointerId); } catch(_){}
+  });
+
+  svg.addEventListener('pointermove', function(e){
+    if(!panning) return;
+    var rect = svg.getBoundingClientRect();
+    var dx = (e.clientX - panStart.x) / rect.width  * VB_W;
+    var dy = (e.clientY - panStart.y) / rect.height * VB_H;
+    if(Math.abs(e.clientX-panStart.x) + Math.abs(e.clientY-panStart.y) > 3){ moved = true; }
+    state.tx = panStart.tx + dx;
+    state.ty = panStart.ty + dy;
+    applyTransform();
+  });
+
+  function endPan(e){
+    if(!panning) return;
+    panning = false;
+    svg.classList.remove('grabbing');
+    svg.classList.add('grab');
+    try { svg.releasePointerCapture(e.pointerId); } catch(_){}
+  }
+  svg.addEventListener('pointerup', endPan);
+  svg.addEventListener('pointercancel', endPan);
+  svg.addEventListener('pointerleave', function(e){ if(panning) endPan(e); });
+
+  svg.setAttribute('tabindex','0');
+  svg.addEventListener('keydown', function(e){
+    var pan = 40;
+    if(e.key === '+' || e.key === '='){ zoomBy(STEP); e.preventDefault(); }
+    else if(e.key === '-' || e.key === '_'){ zoomBy(1/STEP); e.preventDefault(); }
+    else if(e.key === '0'){ resetView(); e.preventDefault(); }
+    else if(e.key === 'ArrowLeft'){ state.tx += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowRight'){ state.tx -= pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowUp'){ state.ty += pan; applyTransform(); e.preventDefault(); }
+    else if(e.key === 'ArrowDown'){ state.ty -= pan; applyTransform(); e.preventDefault(); }
+  });
+
+  applyTransform();
+
+})();
+</script>
+</body>
+</html>
