@@ -1210,21 +1210,21 @@
           "featureBranch": "feat/lt-show-anyway-scrub",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Pending retest @1565 — gesture fix on scrub-gesture branch; do NOT merge until Carl says go",
+          "intoInteg": "Fail @1565 — video not embedded; course-correct feat/lt-embedded-video-loupe; do NOT merge integ",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-show-anyway-scrub",
           "tests": [
             {
               "id": "AC1",
               "text": "",
-              "status": "Pending",
-              "notes": "Pending retest @1565 tip b6a435e0 (feat 9c253081). Scrub slider must drag without moving the photo; then scrub to ~2s + tap face → whole-clip Show anyway. Was Fail @1564 gesture steal. Do NOT merge integ."
+              "status": "Fail",
+              "notes": "Fail @1565 tip b6a435e0 — scrub moves face markers but video frame stays static poster; play opens separate player on top of loupe (same on film strip). Video not embedded. Course-correct: feat/lt-embedded-video-loupe. Do NOT merge integ."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Fail @1564 gesture steal → Pending @1565 tip b6a435e0 (feat 9c253081 on feat/lt-show-anyway-scrub-gesture). Retest: bottom scrubber drags without moving photo; then scrub ~2s + tap face → whole-clip Show anyway. Do NOT merge integ.",
+          "notes": "Fail @1565: scrub moves face markers but video frame stays static poster; play opens separate player on top of loupe (same on film strip). Video not embedded. Course-correct: feat/lt-embedded-video-loupe. Pass retained elsewhere. Do NOT merge integ.",
           "onDeviceBuild": "Not merged",
           "build": "1565"
         }
@@ -1245,7 +1245,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "d9dbd15b",
+      "tip": "0e2ece5f",
       "deviceBuild": null
     }
   ],
