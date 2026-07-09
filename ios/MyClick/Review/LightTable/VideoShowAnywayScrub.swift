@@ -27,11 +27,14 @@ struct VideoShowAnywayScrub: View {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white)
                 .accessibilityIdentifier("loupe.video-show-anyway-scrub.caption")
-            Slider(value: $scrubSeconds, in: 0...max(duration, 0.01)) { editing in
-                isEditing = editing
-                onScrub(scrubSeconds)
-            }
-            .tint(.white)
+            ExclusiveScrubSlider(
+                value: $scrubSeconds,
+                range: 0...max(duration, 0.01),
+                onEditingChanged: { editing in
+                    isEditing = editing
+                    onScrub(scrubSeconds)
+                })
+            .frame(height: 44)
             .accessibilityIdentifier("loupe.video-show-anyway-scrub")
             HStack {
                 Text("0s")
