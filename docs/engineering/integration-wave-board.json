@@ -817,6 +817,12 @@
               "text": "",
               "status": "Pending",
               "notes": "Develop: provenance report shows depth-guided vs segmentation wording; strangers remain anonymised under PROTOCOL 7.12."
+            },
+            {
+              "id": "Q7",
+              "text": "",
+              "status": "Pending",
+              "notes": "Discard/shred: .depth.enc gone with the item."
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -1041,7 +1047,7 @@
           "onDeviceBuild": "Not merged"
         }
       ],
-      "tip": "cd9234d8",
+      "tip": "fa149a00",
       "deviceBuild": null
     }
   ],
