@@ -843,7 +843,7 @@
           "featureBranch": "feat/video-live-photo-spine",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Spine device-proven on CHM build 1524 (record->pocket->render(obscure-all)->Light Table->develop; obscuring + playback correct). Fix 1525 committed+pushed (upright Light Table poster) but NOT deployed per Carl — verify in next batch. Unmerged.",
+          "intoInteg": "Handover",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/admiring-poitras-63fa19",
           "tests": [],
           "stack": {
@@ -852,7 +852,8 @@
           },
           "notes": "",
           "onDeviceBuild": "Not merged",
-          "build": "1524"
+          "build": "1524",
+          "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-live-photo-spine.md"
         },
         {
           "label": "P",
@@ -886,7 +887,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "77706b05",
+      "tip": "45831a6d",
       "deviceBuild": null
     }
   ],
