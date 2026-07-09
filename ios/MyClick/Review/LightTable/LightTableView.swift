@@ -1946,10 +1946,19 @@ struct LightTableView: View {
             // (overlay only — never written into the saved movie). Keep / develop / play stay gated until the
             // worker flips the frame to `.undecided`.
             // #668 — per-item attention badge (D10) sits top-trailing when the frame needs attention.
+            // Live Photo strip motion peek (#669): when a rendered Live item is centred, loop the
+            // obscured movie (muted) so scrolling onto it shows movement.
             ZStack(alignment: .topTrailing) {
-                StripPicture(image: frame.displayRender,
-                             faces: frame.faces,
-                             showMarkers: session.showMarkers && !frame.isRendering)
+                if frame.isLivePhoto && !frame.isRendering && index == session.currentIndex {
+                    LivePhotoStripPeek(frameID: frame.id,
+                                       poster: frame.displayRender,
+                                       session: session,
+                                       isActive: true)
+                } else {
+                    StripPicture(image: frame.displayRender,
+                                 faces: frame.faces,
+                                 showMarkers: session.showMarkers && !frame.isRendering)
+                }
                 if frame.isRendering {
                     renderingPlaceholderChrome(for: frame)
                 }

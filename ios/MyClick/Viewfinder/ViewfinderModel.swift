@@ -152,6 +152,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// press does. Defaults to Photo. Live records a short clip and seals it as a Live Photo (#669).
     @Published var captureMode: CaptureMode = .photo
 
+    /// Auto-stop work item for a Live Photo capture (~1.5 s). Cancelled if the user / system stops early.
+    private var livePhotoAutoStopWorkItem: DispatchWorkItem?
+    /// Full-res shutter still grabbed at Live press time; sealed onto the pocket item after the clip lands.
+    private var pendingLiveShutterStill: CGImage?
+
     /// THE SINGLE SOURCE OF TRUTH for "photos currently on the Light Table" (wave-lt-count). The persistent
     /// pocket count (`visibleFrames` — undecided + kept) PLUS any captured-but-still-processing placeholders
     /// (`processingCount`), so it includes in-flight shots the INSTANT they are fired (the badge jumps to the
@@ -890,15 +895,67 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// Flip between the rear (photograph others) and front (selfie) cameras.
     func flipCamera() { camera.switchCamera() }
 
-    // MARK: - Video capture (video/Live-Photo spine — mode-driven via #666)
+    // MARK: - Video / Live Photo capture (mode-routed via #666 + #669)
     //
-    // Capture mode lives on `captureMode` (Photo / Video / Live). Video + Live shutter presses
-    // start/stop recording; Live seals the clip as a Live Photo pocket item (#669).
+    // Capture mode lives on `captureMode` (Photo / Video / Live). Photo → still. Video → start/stop
+    // recording. Live → single-press ~1.5 s clip that auto-stops and seals as isLivePhoto
+    // (PROTOCOL §8.13 / #669). Live is NOT Video-with-a-label.
     // SIM-SAFE: `CameraSession.startVideoRecording` no-ops on the Simulator (no camera);
     // the synthetic-clip test exercises the render worker instead.
 
-    /// Start recording video (Video mode shutter press). Suspends the background render worker for the duration
-    /// (it must not contend the camera while recording), then records into an `NSFileProtectionComplete` temp file.
+    /// Mode-aware shutter press (Photo / Video / Live). Prefer this over calling `shutter()` / `recordVideo()`
+    /// directly from chrome so Live never falls through to Video start/stop.
+    @MainActor
+    func shutterPressed() {
+        switch CaptureModeRouting.shutterAction(forModeRawValue: captureMode.rawValue) {
+        case .takeStill:
+            shutter()
+        case .toggleVideoRecording:
+            if isRecordingVideo {
+                stopVideoRecording()
+            } else {
+                recordVideo()
+            }
+        case .captureLivePhoto:
+            captureLivePhoto()
+        }
+    }
+
+    /// Live Photo capture (#669): start a short clip immediately, seal the press-instant preview frame as
+    /// the key still (avoids `capturePhoto` contending with the in-flight recorder), auto-stop after
+    /// `CaptureModeRouting.livePhotoDuration`. A second press while recording stops early.
+    /// Fail-closed: if already recording, stop instead of stacking a second clip.
+    @MainActor
+    func captureLivePhoto() {
+        guard captureMode == .live else { return }
+        if isRecordingVideo {
+            stopVideoRecording()
+            return
+        }
+        // Key still = press-instant display frame (PROTOCOL §8.18 default). Optional — render falls back
+        // to a movie frame when nil. Do NOT call `capturePhoto` while the AVAssetWriter recorder is live
+        // (same sensor stream — contention / hitch).
+        pendingLiveShutterStill = displayImage
+        recordVideo()
+        scheduleLivePhotoAutoStop()
+    }
+
+    /// Schedule the Live Photo auto-stop (~1.5 s). Cancelled by `stopVideoRecording` / finish callback.
+    @MainActor
+    private func scheduleLivePhotoAutoStop() {
+        livePhotoAutoStopWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            Task { @MainActor in
+                guard let self, self.isRecordingVideo, self.captureMode == .live else { return }
+                self.stopVideoRecording()
+            }
+        }
+        livePhotoAutoStopWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + CaptureModeRouting.livePhotoDuration, execute: item)
+    }
+
+    /// Start recording a clip (Video toggle, or Live single-press). Suspends the background render worker
+    /// for the duration, then records into an `NSFileProtectionComplete` temp file.
     /// Plays a tasteful system begin-recording click (overlay only — never mixed into the saved movie).
     @MainActor
     func recordVideo() {
@@ -916,11 +973,13 @@ final class ViewfinderModel: NSObject, ObservableObject {
         camera.startVideoRecording(to: url)
     }
 
-    /// Stop the in-flight video recording (second shutter press in Video mode). The finished file arrives via
+    /// Stop the in-flight recording. The finished file arrives via
     /// `cameraSession(_:didFinishRecordingTo:error:)`. Idempotent — a no-op if not recording.
     /// Plays a tasteful system end-recording click (overlay only — never mixed into the saved movie).
     @MainActor
     func stopVideoRecording() {
+        livePhotoAutoStopWorkItem?.cancel()
+        livePhotoAutoStopWorkItem = nil
         guard isRecordingVideo else { return }
         isRecordingVideo = false
         recordingStartedAt = nil
@@ -937,62 +996,47 @@ final class ViewfinderModel: NSObject, ObservableObject {
         AudioServicesPlaySystemSound(SystemSoundID(starting ? 1113 : 1114))
     }
 
-    /// THE MODE-AWARE SHUTTER PRESS (#666). Photo / Live → still capture (`shutter()`); Video → start or stop
-    /// recording. Live currently falls through to a still (Live Photo capture path is #36 — stubbed here so the
-    /// selector is complete). Fail-closed: unknown mode takes a still.
-    @MainActor
-    func shutterPressed() {
-        switch captureMode {
-        case .photo:
-            shutter()
-        case .video:
-            if isRecordingVideo {
-                stopVideoRecording()
-            } else {
-                recordVideo()
-            }
-        case .live:
-            // Live Photo (#669): record a short clip (same start/stop as Video); seal marks isLivePhoto.
-            if isRecordingVideo {
-                stopVideoRecording()
-            } else {
-                recordVideo()
-            }
-        }
-    }
-
     /// Seal a just-recorded movie into the pocket as a `.rendering` video item and enqueue the background render
     /// worker (video/Live-Photo spine). Mirrors `persistToPocket` / `ModeBImporter.persist`: the UNOBSCURED
     /// original movie is sealed as ciphertext (never developed), a content-free placeholder frame is appended to
     /// the open Light Table, and the worker produces the obscured render off the main actor. The temp recording
     /// file is deleted once its bytes are sealed. Fail-loud: a read/seal failure logs and drops the clip (nothing
-    /// unobscured is ever written to Photos).
+    /// unobscured is ever written to Photos). Live mode also seals the press-time shutter still when present.
     @MainActor
     private func processVideoCapture(url: URL) async {
         defer { try? FileManager.default.removeItem(at: url) }
-        guard let store = pocketStore, let session = lightTable, let worker = videoRenderWorker else { return }
+        guard let store = pocketStore, let session = lightTable, let worker = videoRenderWorker else {
+            pendingLiveShutterStill = nil
+            return
+        }
         let movie: Data
         do {
             movie = try Data(contentsOf: url)
         } catch {
             os_log("video capture: could not read the recorded movie — dropping it: %{public}@",
                    log: .default, type: .error, String(describing: error))
+            pendingLiveShutterStill = nil
             return
         }
         // The content-free placeholder tile shown while the render is in flight (never a scene frame — no
         // unobscured pixels reach the strip). A small neutral grey tile.
         let placeholder = Self.neutralVideoPlaceholder()
         let clickIDs = contributingClicks.map(\.clickID)
-        // Live mode seals the clip as a Live Photo pocket item (#669).
-        let asLivePhoto = (captureMode == .live)
+        let asLivePhoto = CaptureModeRouting.sealsAsLivePhoto(modeRawValue: captureMode.rawValue)
+        let shutterStill = asLivePhoto ? pendingLiveShutterStill : nil
+        pendingLiveShutterStill = nil
         // Seal the original movie (off the main actor — AES + file write), then append the placeholder + enqueue.
         let id: UUID? = await Task.detached(priority: .userInitiated) {
             do {
-                return try store.putRenderingVideo(originalMovie: movie,
-                                                   placeholderThumbnail: placeholder,
-                                                   mode: ProvenanceStamp.Mode.capture.rawValue,
-                                                   clickRefs: clickIDs,
-                                                   isLivePhoto: asLivePhoto)
+                let sealed = try store.putRenderingVideo(originalMovie: movie,
+                                                         placeholderThumbnail: placeholder,
+                                                         mode: ProvenanceStamp.Mode.capture.rawValue,
+                                                         clickRefs: clickIDs,
+                                                         isLivePhoto: asLivePhoto)
+                if asLivePhoto, let shutterStill {
+                    try store.setLivePhotoShutterStill(id: sealed, shutterStill: shutterStill)
+                }
+                return sealed
             } catch {
                 os_log("video capture: failed to seal the recorded movie to the pocket — dropping it: %{public}@",
                        log: .default, type: .error, String(describing: error))
@@ -2172,10 +2216,13 @@ extension ViewfinderModel: CameraSessionDelegate {
         // on the file existing before sealing it. Either way, hop to the main actor for the pocket / Light Table.
         let usable = FileManager.default.fileExists(atPath: url.path)
         Task { @MainActor in
+            self.livePhotoAutoStopWorkItem?.cancel()
+            self.livePhotoAutoStopWorkItem = nil
             self.isRecordingVideo = false
             self.recordingStartedAt = nil
             self.videoRenderWorker?.setRecording(false)
             guard usable else {
+                self.pendingLiveShutterStill = nil
                 try? FileManager.default.removeItem(at: url)
                 if let error { self.lastError = "That video couldn't be saved. \(error.localizedDescription)" }
                 return

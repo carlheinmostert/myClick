@@ -249,9 +249,16 @@ struct ViewfinderView: View {
         // the synchronous-feedback contract from the event log. Inert in production (no behaviour attached).
         .accessibilityIdentifier("viewfinder.shutter")
         .accessibilityLabel(model.captureMode.accessibilityName)
-        .accessibilityHint(model.captureMode == .video
-                           ? (model.isRecordingVideo ? "Stops recording" : "Starts recording")
-                           : "Takes a photo")
+        .accessibilityHint({
+            switch model.captureMode {
+            case .live:
+                return model.isRecordingVideo ? "Stops Live Photo capture" : "Captures a Live Photo"
+            case .video:
+                return model.isRecordingVideo ? "Stops recording" : "Starts recording"
+            case .photo:
+                return "Takes a photo"
+            }
+        }())
     }
 
     /// Capture-mode chrome for the FloatingToolPill (#666) — always-on mode indicator + expanding selector.
