@@ -1170,9 +1170,9 @@
           "tests": [
             {
               "id": "AA1",
-              "status": "Fail",
+              "status": "Pending",
               "text": "Change roster (enrol/remove) → LT stills/videos with stale stamp re-render",
-              "notes": "@1559 — re-added self to roster; LT videos re-rendering but not completing after 2+ min (no error). Course-correct in progress. Do NOT merge integ."
+              "notes": "Build 1560 — retest roster re-enrol → videos complete or show Waiting… then resume; never silent 2+ min hang"
             },
             {
               "id": "AA2",
@@ -1201,7 +1201,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "984ad5cc",
+      "tip": "e6fa8dae",
       "deviceBuild": null
     }
   ],
