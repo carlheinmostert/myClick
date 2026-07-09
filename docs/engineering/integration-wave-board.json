@@ -981,21 +981,21 @@
           "featureBranch": "feat/light-table-attention-badge",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Course-correct in progress — feat/lt-attention-rollup-sync; do NOT merge integ",
-          "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-attention-auto-ack",
+          "intoInteg": "Fix ready @d6168a3a — awaiting re-stack/device (NOT Merged)",
+          "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-attention-rollup-sync",
           "tests": [
             {
               "id": "T",
               "text": "",
               "status": "Fail",
-              "notes": "build 1542 @ 8ade55e8 Partial — dwell clear works in LT; LT bean handle notification count stays stale when returning to camera. Course-correct feat/lt-attention-rollup-sync in progress. Do NOT merge integ."
+              "notes": "Fix ready @d6168a3a on feat/lt-attention-rollup-sync — peanut onTableCount→attentionCount; acknowledgeAttention publishes; 21 tests green. NOT on device; needs re-stack with U timer+layout when those land. Do NOT merge integ."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Build 1542 on CHM @ tip 8ade55e8 (stack/ortu-device-test). Carl feedback: Partial — dwell clear works in LT, but LT bean handle notification count stays stale when returning to camera. Course-correct feat/lt-attention-rollup-sync in progress. intoInteg NOT Merged — do NOT merge to integ. R/O Pass retained @1540 — do not ask retest.",
+          "notes": "Course-correct landed on feat/lt-attention-rollup-sync @ d6168a3a (worktree lt-attention-rollup-sync). Root cause: peanut used onTableCount; now uses attentionCount; acknowledgeAttention publishes. 21 tests green; NOT on device — needs re-stack with U timer+layout fixes when those land. intoInteg NOT Merged — do NOT merge to integ.",
           "onDeviceBuild": "Not merged",
           "build": "1542"
         },
@@ -1103,7 +1103,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "8767993b",
+      "tip": "86a558d3",
       "deviceBuild": null
     }
   ],
