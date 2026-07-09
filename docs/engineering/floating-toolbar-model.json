@@ -1,0 +1,569 @@
+{
+  "version": 1,
+  "title": "myClick floating toolbar model",
+  "updated": "2026-07-09",
+  "purpose": "Stable hierarchical map of the shared Floating Tool Pill — surfaces, contexts, L1 chips, and L2+ drill content. Discussion / redesign source of truth. Not a pixel inventory.",
+  "lockedDecisions": [
+    {
+      "id": "tree-shape",
+      "decision": "Hybrid: one shared pill at ring level with a durable cluster + a surface-aware branch that swaps children by active surface/context."
+    },
+    {
+      "id": "no-chevron-no-card",
+      "decision": "Chevron-down and the bottom action card are removed. The pill itself is the whole UI."
+    },
+    {
+      "id": "two-row-max",
+      "decision": "L1 always visible. At most one L2 row. Depth beyond L2 drills in-place on the L2 row (back arrow on the left). Untoggle the L1 parent to collapse."
+    },
+    {
+      "id": "exclusive-expand",
+      "decision": "Only one L1 branch may be open at a time."
+    },
+    {
+      "id": "chip-kinds",
+      "decision": "L1 chips are toggle | branch | action | navigate."
+    },
+    {
+      "id": "durable-anchors",
+      "decision": "myClick and Settings are durable navigate chips on every surface. They are not part of the exclusive expand group."
+    },
+    {
+      "id": "no-duplication",
+      "decision": "Anything already on L1 as its own chip must not reappear under Misc or any deeper bucket."
+    },
+    {
+      "id": "misc-orphans",
+      "decision": "A Misc L1 branch holds true orphans only (tools with no natural L1 home). Undo is NOT an orphan."
+    },
+    {
+      "id": "undo-l1",
+      "decision": "When the undo stack is non-empty, Undo appears on L1 with a stack-count badge. When empty, it leaves the bar."
+    },
+    {
+      "id": "light-table-contexts",
+      "decision": "One lightTable surface with context children (strip, loupeAtFit, loupeZoomed) that inherit shared defaults and may override/add/hide."
+    },
+    {
+      "id": "styles-in-tree",
+      "decision": "Styles is an L1 branch. L2 = families; Mosaic/Sticker drill the same L2 row into variants. StyleRackView as a sibling overlay goes away."
+    },
+    {
+      "id": "arm-confirm",
+      "decision": "Destructive actions keep ActionGate arm-confirm on the chip (first tap arms, second confirms within the window)."
+    }
+  ],
+  "conventions": {
+    "id": "Dot-path stable IDs (e.g. pill.surface.lightTable.context.strip.l1.styles). Cite these in tickets and discussion.",
+    "nodeRoles": {
+      "root": "The shared Floating Tool Pill.",
+      "cluster": "A grouping of chips that always compose onto L1 (durable) or a surface pack.",
+      "surface": "A host surface the pill mounts on (viewfinder, lightTable, stream).",
+      "context": "A subview within a surface (strip / loupeAtFit / loupeZoomed) that can delta the tool set.",
+      "row": "An L1 or L2 presentation row.",
+      "chip": "A single control on a row.",
+      "folder": "Children of a branch chip — shown on L2 (and drilled further in-place)."
+    },
+    "chipKinds": {
+      "toggle": "Tap flips state immediately. No L2.",
+      "branch": "Tap opens/replaces the exclusive L2 row with this chip's children. Untoggle to collapse.",
+      "action": "Tap fires (or arm-confirms) on this row. May be conditional (e.g. Undo only when stack > 0).",
+      "navigate": "Tap leaves/covers the current surface (hub, settings). Not part of exclusive expand."
+    },
+    "composition": "Effective L1 for a surface = durable.chips + surface.l1 (+ context.overrides). Misc never duplicates an L1 chip id.",
+    "status": "implemented = ships today in some form · partial = exists but wrong chrome · planned = redesign target · discuss = seeded for viewer debate, not locked"
+  },
+  "chipKinds": [
+    {
+      "id": "toggle",
+      "label": "Toggle",
+      "short": "toggle",
+      "color": "#5cb87a",
+      "semantics": "Instant on/off. No L2 expansion."
+    },
+    {
+      "id": "branch",
+      "label": "Branch",
+      "short": "branch",
+      "color": "#6b9bd1",
+      "semantics": "Opens the exclusive L2 row. Children may themselves be branches that drill in-place on L2."
+    },
+    {
+      "id": "action",
+      "label": "Action",
+      "short": "action",
+      "color": "#e6a23c",
+      "semantics": "Fires on tap, or arm-confirms if requiresConfirm. Conditional chips leave the bar when inactive."
+    },
+    {
+      "id": "navigate",
+      "label": "Navigate",
+      "short": "nav",
+      "color": "#c4a574",
+      "semantics": "Leaves or covers the current surface. Durable anchors. Outside exclusive expand."
+    }
+  ],
+  "tree": {
+    "id": "pill",
+    "label": "Floating Tool Pill",
+    "role": "root",
+    "status": "partial",
+    "notes": "One shared pill at ring level — sibling of Stream / Camera / Light Table, not nested under any surface. Chevron + bottom card are REMOVED in this redesign. Max two visible rows.",
+    "children": [
+      {
+        "id": "pill.durable",
+        "label": "Durable spine",
+        "role": "cluster",
+        "status": "planned",
+        "notes": "Present on every surface. Navigate chips are outside the exclusive L1 expand group.",
+        "children": [
+          {
+            "id": "pill.durable.myClick",
+            "label": "myClick",
+            "role": "chip",
+            "kind": "navigate",
+            "durable": true,
+            "status": "implemented",
+            "notes": "Opens My Clicks hub. Carries owed-action badge / offline indicator (see notification accumulation #14)."
+          },
+          {
+            "id": "pill.durable.settings",
+            "label": "Settings",
+            "role": "chip",
+            "kind": "navigate",
+            "durable": true,
+            "status": "implemented",
+            "notes": "Opens Settings."
+          }
+        ]
+      },
+      {
+        "id": "pill.surface",
+        "label": "By surface",
+        "role": "cluster",
+        "status": "planned",
+        "notes": "Only the active surface's pack composes onto L1 alongside the durable spine.",
+        "children": [
+          {
+            "id": "pill.surface.viewfinder",
+            "label": "Viewfinder",
+            "role": "surface",
+            "status": "partial",
+            "notes": "Today: durable anchors only on the bar; Mic was card-only. Redesign: Mic moves under Misc (orphan).",
+            "children": [
+              {
+                "id": "pill.surface.viewfinder.l1",
+                "label": "L1 tools",
+                "role": "row",
+                "status": "planned",
+                "children": [
+                  {
+                    "id": "pill.surface.viewfinder.l1.misc",
+                    "label": "Misc",
+                    "role": "chip",
+                    "kind": "branch",
+                    "status": "planned",
+                    "notes": "Orphans only. No duplication of L1 tools.",
+                    "children": [
+                      {
+                        "id": "pill.surface.viewfinder.l1.misc.mic",
+                        "label": "Microphone",
+                        "role": "chip",
+                        "kind": "toggle",
+                        "status": "partial",
+                        "notes": "Was card-only (showsBarChip: false). Capture-mute today; playback-mute split is a later TODO."
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "pill.surface.lightTable",
+            "label": "Light Table",
+            "role": "surface",
+            "status": "partial",
+            "notes": "Shared defaults below. Contexts may override/add/hide. Today all three LT surfaces vend the same tool array — contexts exist so loupe can diverge later.",
+            "children": [
+              {
+                "id": "pill.surface.lightTable.shared",
+                "label": "Shared defaults",
+                "role": "cluster",
+                "status": "planned",
+                "children": [
+                  {
+                    "id": "pill.surface.lightTable.shared.l1",
+                    "label": "L1 tools",
+                    "role": "row",
+                    "status": "planned",
+                    "children": [
+                      {
+                        "id": "pill.surface.lightTable.shared.l1.faceBlur",
+                        "label": "Face blur",
+                        "role": "chip",
+                        "kind": "toggle",
+                        "status": "implemented",
+                        "notes": "manualObscure mode. Instant toggle. Must NOT reappear under Misc."
+                      },
+                      {
+                        "id": "pill.surface.lightTable.shared.l1.faceMarkers",
+                        "label": "Face markers",
+                        "role": "chip",
+                        "kind": "toggle",
+                        "status": "implemented",
+                        "notes": "Footprint markers. Instant toggle."
+                      },
+                      {
+                        "id": "pill.surface.lightTable.shared.l1.styles",
+                        "label": "Styles",
+                        "role": "chip",
+                        "kind": "branch",
+                        "status": "planned",
+                        "notes": "Was a toggle that opened StyleRackView sibling panel. Now an L1 branch; rack overlay goes away.",
+                        "children": [
+                          {
+                            "id": "pill.surface.lightTable.shared.l1.styles.mosaic",
+                            "label": "Mosaic",
+                            "role": "chip",
+                            "kind": "branch",
+                            "status": "partial",
+                            "notes": "L2 family. Selecting drills the L2 row into mosaic variants (back arrow returns to families).",
+                            "children": [
+                              {
+                                "id": "pill.surface.lightTable.shared.l1.styles.mosaic.variants",
+                                "label": "Mosaic variants",
+                                "role": "folder",
+                                "status": "partial",
+                                "notes": "Variant chips — exact set follows ObscureStyle mosaic cases. Seeded as a folder for discussion."
+                              }
+                            ]
+                          },
+                          {
+                            "id": "pill.surface.lightTable.shared.l1.styles.watercolor",
+                            "label": "Watercolor",
+                            "role": "chip",
+                            "kind": "action",
+                            "status": "partial",
+                            "notes": "L2 family with no variant sub-strip today — selecting applies."
+                          },
+                          {
+                            "id": "pill.surface.lightTable.shared.l1.styles.dots",
+                            "label": "Dots",
+                            "role": "chip",
+                            "kind": "action",
+                            "status": "partial",
+                            "notes": "L2 family with no variant sub-strip today — selecting applies."
+                          },
+                          {
+                            "id": "pill.surface.lightTable.shared.l1.styles.sticker",
+                            "label": "Sticker",
+                            "role": "chip",
+                            "kind": "branch",
+                            "status": "partial",
+                            "notes": "L2 family. Selecting drills the L2 row into sticker glyphs.",
+                            "children": [
+                              {
+                                "id": "pill.surface.lightTable.shared.l1.styles.sticker.glyphs",
+                                "label": "Sticker glyphs",
+                                "role": "folder",
+                                "status": "partial",
+                                "notes": "Glyph chips — exact set follows ObscureStyle sticker cases."
+                              }
+                            ]
+                          },
+                          {
+                            "id": "pill.surface.lightTable.shared.l1.styles.appDefault",
+                            "label": "App default",
+                            "role": "chip",
+                            "kind": "action",
+                            "status": "partial",
+                            "notes": "Reset when a per-photo override is active. May be conditional on L2."
+                          }
+                        ]
+                      },
+                      {
+                        "id": "pill.surface.lightTable.shared.l1.undo",
+                        "label": "Undo",
+                        "role": "chip",
+                        "kind": "action",
+                        "durable": false,
+                        "conditional": "undoStackCount > 0",
+                        "badge": "undoStackCount",
+                        "requiresConfirm": false,
+                        "status": "planned",
+                        "notes": "L1 when relevant, with stack-count badge. NOT under Misc. Replaces today's transient undo chip + card Undo mirror."
+                      },
+                      {
+                        "id": "pill.surface.lightTable.shared.l1.misc",
+                        "label": "Misc",
+                        "role": "chip",
+                        "kind": "branch",
+                        "status": "planned",
+                        "notes": "True orphans only. No Face blur / Markers / Styles / Undo copies.",
+                        "children": [
+                          {
+                            "id": "pill.surface.lightTable.shared.l1.misc.mic",
+                            "label": "Microphone",
+                            "role": "chip",
+                            "kind": "toggle",
+                            "status": "partial",
+                            "notes": "Was card-only."
+                          },
+                          {
+                            "id": "pill.surface.lightTable.shared.l1.misc.shred",
+                            "label": "Shred all",
+                            "role": "chip",
+                            "kind": "action",
+                            "requiresConfirm": true,
+                            "status": "partial",
+                            "notes": "Was card action with ActionGate. Arm-confirm stays on the chip."
+                          },
+                          {
+                            "id": "pill.surface.lightTable.shared.l1.misc.import",
+                            "label": "Import",
+                            "role": "chip",
+                            "kind": "action",
+                            "requiresConfirm": false,
+                            "status": "partial",
+                            "notes": "Was card action, single-tap. Mode B import source picker."
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "id": "pill.surface.lightTable.context",
+                "label": "Contexts",
+                "role": "cluster",
+                "status": "planned",
+                "notes": "Inherit shared.l1. Override / add / hide per context. Today deltas are empty (same tools everywhere) — nodes exist so double-tap-into-photo can diverge.",
+                "children": [
+                  {
+                    "id": "pill.surface.lightTable.context.strip",
+                    "label": "Strip",
+                    "role": "context",
+                    "inherits": "pill.surface.lightTable.shared.l1",
+                    "status": "planned",
+                    "notes": "inspecting == nil. Persist key: table.<orientation>.",
+                    "overrides": [],
+                    "children": []
+                  },
+                  {
+                    "id": "pill.surface.lightTable.context.loupeAtFit",
+                    "label": "Loupe at fit",
+                    "role": "context",
+                    "inherits": "pill.surface.lightTable.shared.l1",
+                    "status": "planned",
+                    "notes": "Double-tap into photo, zoom ≤ fit. Persist key: loupeAtFit.<orientation>. Ready for action deltas.",
+                    "overrides": [],
+                    "children": []
+                  },
+                  {
+                    "id": "pill.surface.lightTable.context.loupeZoomed",
+                    "label": "Loupe zoomed",
+                    "role": "context",
+                    "inherits": "pill.surface.lightTable.shared.l1",
+                    "status": "planned",
+                    "notes": "Pinch past fit. Persist key: loupeZoomed.<orientation>. Ready for action deltas.",
+                    "overrides": [],
+                    "children": []
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "id": "pill.surface.stream",
+            "label": "Stream",
+            "role": "surface",
+            "status": "discuss",
+            "notes": "SEEDED from today's bar + card for viewer debate — not locked. Dense L1 today: Direction, Select, Heart, Show hidden, Unseen. Card orphans: Download / Retract / Batch download + Click filter list.",
+            "children": [
+              {
+                "id": "pill.surface.stream.l1",
+                "label": "L1 tools (seed — discuss)",
+                "role": "row",
+                "status": "discuss",
+                "children": [
+                  {
+                    "id": "pill.surface.stream.l1.direction",
+                    "label": "Direction",
+                    "role": "chip",
+                    "kind": "action",
+                    "status": "implemented",
+                    "notes": "Cycles Both → In → Out. High-frequency; candidate to stay on L1."
+                  },
+                  {
+                    "id": "pill.surface.stream.l1.select",
+                    "label": "Select",
+                    "role": "chip",
+                    "kind": "toggle",
+                    "status": "implemented",
+                    "notes": "Multi-select mode. Candidate to stay on L1."
+                  },
+                  {
+                    "id": "pill.surface.stream.l1.heart",
+                    "label": "Heart filter",
+                    "role": "chip",
+                    "kind": "toggle",
+                    "status": "implemented",
+                    "notes": "Show only hearted. Candidate to stay on L1."
+                  },
+                  {
+                    "id": "pill.surface.stream.l1.showHidden",
+                    "label": "Show hidden",
+                    "role": "chip",
+                    "kind": "toggle",
+                    "status": "implemented",
+                    "notes": "Reveal hidden photos dimmed. Candidate to stay on L1."
+                  },
+                  {
+                    "id": "pill.surface.stream.l1.unseen",
+                    "label": "Unseen filter",
+                    "role": "chip",
+                    "kind": "toggle",
+                    "badge": "unseenCount",
+                    "status": "implemented",
+                    "notes": "Notification accumulation #51. Count circle. Candidate to stay on L1."
+                  },
+                  {
+                    "id": "pill.surface.stream.l1.clicks",
+                    "label": "Clicks",
+                    "role": "chip",
+                    "kind": "branch",
+                    "status": "discuss",
+                    "notes": "PROPOSED home for per-Click display filters (today buried in the card as a horizontal scroll). Debate in viewer.",
+                    "children": [
+                      {
+                        "id": "pill.surface.stream.l1.clicks.filters",
+                        "label": "Click filter chips",
+                        "role": "folder",
+                        "status": "partial",
+                        "notes": "One chip per Click; toggle show/hide that Click's photos. Dynamic set."
+                      }
+                    ]
+                  },
+                  {
+                    "id": "pill.surface.stream.l1.misc",
+                    "label": "Misc",
+                    "role": "chip",
+                    "kind": "branch",
+                    "status": "discuss",
+                    "notes": "Transfer orphans from today's card. Debate whether any promote to L1.",
+                    "children": [
+                      {
+                        "id": "pill.surface.stream.l1.misc.download",
+                        "label": "Download",
+                        "role": "chip",
+                        "kind": "action",
+                        "requiresConfirm": true,
+                        "status": "partial",
+                        "notes": "Single selected photo → Photos. Arm-confirm (leak boundary)."
+                      },
+                      {
+                        "id": "pill.surface.stream.l1.misc.batchDownload",
+                        "label": "Batch download",
+                        "role": "chip",
+                        "kind": "action",
+                        "requiresConfirm": true,
+                        "status": "partial",
+                        "notes": "Selected set → Photos. Arm-confirm."
+                      },
+                      {
+                        "id": "pill.surface.stream.l1.misc.retract",
+                        "label": "Retract",
+                        "role": "chip",
+                        "kind": "action",
+                        "requiresConfirm": true,
+                        "status": "partial",
+                        "notes": "Pull back own outbound publish. Arm-confirm."
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "pill.removed",
+        "label": "Removed in this redesign",
+        "role": "cluster",
+        "status": "planned",
+        "notes": "Kept visible in the model so we don't accidentally resurrect them.",
+        "children": [
+          {
+            "id": "pill.removed.chevron",
+            "label": "Chevron-down card opener",
+            "role": "chip",
+            "status": "planned",
+            "notes": "GONE. Was the central overflow affordance."
+          },
+          {
+            "id": "pill.removed.toolCard",
+            "label": "Bottom ToolCard / StreamPillCard",
+            "role": "chip",
+            "status": "planned",
+            "notes": "GONE. Flat toggles+actions sheet. Replaced by L1/L2 rows on the pill."
+          },
+          {
+            "id": "pill.removed.styleRackOverlay",
+            "label": "StyleRackView sibling overlay",
+            "role": "chip",
+            "status": "planned",
+            "notes": "GONE as a separate panel. Styles hierarchy lives under pill.surface.lightTable.shared.l1.styles."
+          }
+        ]
+      }
+    ]
+  },
+  "compositionExamples": [
+    {
+      "id": "viewfinder-default",
+      "surface": "viewfinder",
+      "context": null,
+      "l1": [
+        "pill.durable.myClick",
+        "pill.durable.settings",
+        "pill.surface.viewfinder.l1.misc"
+      ],
+      "note": "Bare camera bar: anchors + Misc (Mic inside)."
+    },
+    {
+      "id": "lightTable-strip",
+      "surface": "lightTable",
+      "context": "strip",
+      "l1": [
+        "pill.durable.myClick",
+        "pill.durable.settings",
+        "pill.surface.lightTable.shared.l1.faceBlur",
+        "pill.surface.lightTable.shared.l1.faceMarkers",
+        "pill.surface.lightTable.shared.l1.styles",
+        "pill.surface.lightTable.shared.l1.undo",
+        "pill.surface.lightTable.shared.l1.misc"
+      ],
+      "note": "Undo only when undoStackCount > 0. Misc holds Mic / Shred / Import."
+    },
+    {
+      "id": "stream-seed",
+      "surface": "stream",
+      "context": null,
+      "l1": [
+        "pill.durable.myClick",
+        "pill.durable.settings",
+        "pill.surface.stream.l1.direction",
+        "pill.surface.stream.l1.select",
+        "pill.surface.stream.l1.heart",
+        "pill.surface.stream.l1.showHidden",
+        "pill.surface.stream.l1.unseen",
+        "pill.surface.stream.l1.clicks",
+        "pill.surface.stream.l1.misc"
+      ],
+      "note": "SEED for discussion — likely too crowded; reshape in the viewer."
+    }
+  ]
+}

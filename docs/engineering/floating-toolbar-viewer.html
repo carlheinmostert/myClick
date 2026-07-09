@@ -1,0 +1,680 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>myClick — floating toolbar model</title>
+  <style>
+    :root {
+      --bg: #0f1114;
+      --surface: #1a1d23;
+      --surface2: #22262e;
+      --border: #2a3038;
+      --text: #e8eaed;
+      --muted: #9aa3ad;
+      --accent: #6b9bd1;
+      --line: #3a424c;
+      --warn: #e6a23c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      padding: 16px 20px 12px;
+      border-bottom: 1px solid var(--border);
+      background: #14171c;
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    header h1 { margin: 0 0 4px; font-size: 18px; font-weight: 600; }
+    header .meta { color: var(--muted); font-size: 13px; }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+      align-items: center;
+    }
+    button, select {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    button:hover, select:hover { border-color: var(--accent); }
+    button.active { border-color: var(--accent); background: #1e2a3a; }
+    .layout {
+      display: grid;
+      grid-template-columns: 1fr 360px;
+      gap: 0;
+      min-height: calc(100vh - 110px);
+    }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; }
+      .detail {
+        border-left: none !important;
+        border-top: 1px solid var(--border);
+        max-height: 42vh;
+      }
+    }
+    .main { padding: 16px 20px 40px; overflow: auto; }
+    .detail {
+      border-left: 1px solid var(--border);
+      background: #14171c;
+      padding: 16px 18px;
+      overflow: auto;
+      position: sticky;
+      top: 110px;
+      height: calc(100vh - 110px);
+    }
+    .detail.empty { color: var(--muted); }
+    .detail h2 { margin: 0 0 8px; font-size: 16px; }
+    .detail .id {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: var(--accent);
+      margin-bottom: 12px;
+      word-break: break-all;
+    }
+    .detail dl {
+      margin: 0;
+      display: grid;
+      grid-template-columns: 100px 1fr;
+      gap: 6px 10px;
+      font-size: 13px;
+    }
+    .detail dt { color: var(--muted); }
+    .detail dd { margin: 0; }
+    .detail .notes {
+      margin-top: 14px;
+      padding: 10px 12px;
+      background: var(--surface);
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      font-size: 13px;
+      color: #c8ced6;
+    }
+    .howto, .locked {
+      margin-bottom: 16px;
+      padding: 12px 14px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 13px;
+      color: #c8ced6;
+    }
+    .howto code, .locked code, .detail code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 12px;
+      color: var(--accent);
+    }
+    .locked summary {
+      cursor: pointer;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .locked ul { margin: 10px 0 0; padding-left: 18px; }
+    .locked li { margin: 4px 0; }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      margin-bottom: 16px;
+      padding: 10px 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+    .legend-item.off { opacity: 0.35; }
+    .legend-item:hover { color: var(--text); }
+    .swatch {
+      width: 14px;
+      height: 14px;
+      border-radius: 4px;
+      flex-shrink: 0;
+    }
+    .section-title {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      margin: 20px 0 8px;
+    }
+    .surface-map {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    @media (max-width: 700px) {
+      .surface-map { grid-template-columns: 1fr; }
+    }
+    .surface-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .surface-card:hover { border-color: var(--accent); }
+    .surface-card.selected {
+      border-color: var(--accent);
+      background: #1e2a3a;
+    }
+    .surface-card.discuss { border-color: #5a4a18; }
+    .surface-card .name { font-weight: 600; font-size: 15px; }
+    .surface-card .sub { color: var(--muted); font-size: 12px; margin-top: 4px; }
+    .tree { list-style: none; margin: 0; padding: 0; }
+    .tree ul { list-style: none; margin: 0; padding: 0 0 0 18px; border-left: 1px solid var(--line); }
+    .node { margin: 2px 0; }
+    .node-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .node-row:hover { background: var(--surface2); }
+    .node-row.selected {
+      background: #1e2a3a;
+      border-color: #3a5a80;
+    }
+    .node-row.dim { opacity: 0.28; }
+    .twist {
+      width: 18px;
+      height: 18px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      font-size: 10px;
+      flex-shrink: 0;
+    }
+    .twist.empty { visibility: hidden; }
+    .role {
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      background: #12151a;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 1px 5px;
+      flex-shrink: 0;
+    }
+    .kind-pill {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 999px;
+      border: 1px solid;
+      line-height: 1.4;
+      flex-shrink: 0;
+    }
+    .flag {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      flex-shrink: 0;
+    }
+    .flag.durable { color: #c4a574; border-color: #5a4a28; }
+    .flag.conditional { color: var(--warn); border-color: #5a4a18; }
+    .flag.confirm { color: #e07070; border-color: #5a3030; }
+    .flag.discuss { color: #f0c14a; border-color: #5a4a18; background: #2a2410; }
+    .label { font-weight: 500; }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      margin-left: auto;
+    }
+    .status-dot.implemented { background: #5cb87a; }
+    .status-dot.partial { background: #e6a23c; }
+    .status-dot.planned { background: #6b9bd1; }
+    .status-dot.discuss { background: #f0c14a; }
+    .comp-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .comp-table th, .comp-table td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    .comp-table th {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      background: #12151a;
+    }
+    .comp-table tr:last-child td { border-bottom: none; }
+    .comp-table tr.clickable { cursor: pointer; }
+    .comp-table tr.clickable:hover td { background: var(--surface2); }
+    .breadcrumb {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 10px;
+      word-break: break-all;
+    }
+    .breadcrumb span { color: var(--text); }
+    .bar-preview {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .bar-chip {
+      font-size: 11px;
+      padding: 4px 8px;
+      border-radius: 999px;
+      background: #12151a;
+      border: 1px solid var(--border);
+      color: var(--text);
+      cursor: pointer;
+    }
+    .bar-chip:hover { border-color: var(--accent); }
+    .bar-chip.nav { border-color: #5a4a28; color: #c4a574; }
+    .bar-chip.branch { border-color: #3a5a80; color: #6b9bd1; }
+    .bar-chip.toggle { border-color: #2a5a3a; color: #5cb87a; }
+    .bar-chip.action { border-color: #5a4a18; color: #e6a23c; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Floating toolbar model</h1>
+    <div class="meta" id="meta">Loading…</div>
+    <div class="toolbar">
+      <button type="button" id="btnExpand">Expand all</button>
+      <button type="button" id="btnCollapse">Collapse to surfaces</button>
+      <button type="button" id="btnFocus" class="active">Focus: all kinds</button>
+      <label style="color:var(--muted);font-size:13px;display:flex;gap:6px;align-items:center;">
+        Jump
+        <select id="jump"></select>
+      </label>
+    </div>
+  </header>
+
+  <div class="layout">
+    <div class="main">
+      <div class="howto">
+        <strong>Two-row pill.</strong>
+        L1 always visible. At most one L2 row (exclusive). Deeper levels drill in-place on L2 with a back arrow.
+        Untoggle the L1 parent to collapse. Chevron + bottom card are gone.
+        Cite nodes by stable <code>dot.path</code> id. Yellow <span class="flag discuss">discuss</span> = seeded for debate, not locked.
+      </div>
+
+      <details class="locked" open>
+        <summary>Locked decisions</summary>
+        <ul id="lockedList"></ul>
+      </details>
+
+      <div class="legend" id="legend"></div>
+
+      <div class="section-title">Surfaces</div>
+      <div class="surface-map" id="surfaceMap"></div>
+
+      <div class="section-title">Hierarchy</div>
+      <div id="treeRoot"></div>
+
+      <div class="section-title">Composition examples (effective L1)</div>
+      <table class="comp-table" id="compTable">
+        <thead>
+          <tr><th>Example</th><th>Surface</th><th>L1 chips</th><th>Note</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+
+    <aside class="detail empty" id="detail">
+      Select a node to inspect kind, durability, confirm rules, and notes.
+    </aside>
+  </div>
+
+  <script>
+    const MODEL_URL = "floating-toolbar-model.json";
+
+    let model = null;
+    let selectedId = null;
+    let kindFilter = null;
+    const expanded = new Set();
+    const nodeIndex = new Map();
+    const parentIndex = new Map();
+
+    function kindById(id) {
+      return (model.chipKinds || []).find(k => k.id === id);
+    }
+
+    function escapeAttr(s) {
+      return String(s || "")
+        .replace(/&/g, "&amp;")
+        .replace(/"/g, "&quot;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;");
+    }
+
+    function kindPill(kindId) {
+      const k = kindById(kindId);
+      if (!k) return "";
+      return `<span class="kind-pill" style="border-color:${k.color};color:${k.color}" title="${escapeAttr(k.semantics)}">${k.short}</span>`;
+    }
+
+    function flagsHtml(node) {
+      const bits = [];
+      if (node.durable) bits.push(`<span class="flag durable">durable</span>`);
+      if (node.conditional) bits.push(`<span class="flag conditional" title="${escapeAttr(node.conditional)}">conditional</span>`);
+      if (node.requiresConfirm) bits.push(`<span class="flag confirm">arm-confirm</span>`);
+      if (node.badge) bits.push(`<span class="flag" title="badge: ${escapeAttr(node.badge)}">badge</span>`);
+      if (node.status === "discuss") bits.push(`<span class="flag discuss">discuss</span>`);
+      if (node.inherits) bits.push(`<span class="flag" title="inherits ${escapeAttr(node.inherits)}">inherits</span>`);
+      return bits.join("");
+    }
+
+    function indexTree(node, parentId = null) {
+      nodeIndex.set(node.id, node);
+      parentIndex.set(node.id, parentId);
+      (node.children || []).forEach(c => indexTree(c, node.id));
+    }
+
+    function pathToRoot(id) {
+      const parts = [];
+      let cur = id;
+      while (cur) {
+        parts.unshift(cur);
+        cur = parentIndex.get(cur);
+      }
+      return parts;
+    }
+
+    function nodeMatchesFilter(node) {
+      if (!kindFilter) return true;
+      if (node.kind === kindFilter) return true;
+      return (node.children || []).some(nodeMatchesFilter);
+    }
+
+    function defaultExpand() {
+      expanded.clear();
+      [
+        "pill",
+        "pill.durable",
+        "pill.surface",
+        "pill.surface.viewfinder",
+        "pill.surface.lightTable",
+        "pill.surface.lightTable.shared",
+        "pill.surface.lightTable.shared.l1",
+        "pill.surface.lightTable.context",
+        "pill.surface.stream",
+        "pill.surface.stream.l1",
+        "pill.removed"
+      ].forEach(id => {
+        if (nodeIndex.has(id)) expanded.add(id);
+      });
+    }
+
+    function expandAll() {
+      for (const id of nodeIndex.keys()) expanded.add(id);
+      renderTree();
+    }
+
+    function collapseToSurfaces() {
+      defaultExpand();
+      renderTree();
+    }
+
+    function selectNode(id) {
+      selectedId = id;
+      pathToRoot(id).forEach(p => expanded.add(p));
+      renderTree();
+      renderDetail();
+      renderSurfaceMap();
+    }
+
+    function renderLocked() {
+      const el = document.getElementById("lockedList");
+      el.innerHTML = (model.lockedDecisions || []).map(d =>
+        `<li><code>${d.id}</code> — ${d.decision}</li>`
+      ).join("");
+    }
+
+    function renderLegend() {
+      const el = document.getElementById("legend");
+      el.innerHTML = (model.chipKinds || []).map(k => {
+        const off = kindFilter && kindFilter !== k.id ? " off" : "";
+        return `<label class="legend-item${off}" data-kind="${k.id}" title="${escapeAttr(k.label + "\n\n" + k.semantics)}">
+          <span class="swatch" style="background:${k.color}"></span>
+          <span>${k.label}</span>
+        </label>`;
+      }).join("");
+      el.querySelectorAll(".legend-item[data-kind]").forEach(item => {
+        item.addEventListener("click", () => {
+          const id = item.dataset.kind;
+          kindFilter = kindFilter === id ? null : id;
+          document.getElementById("btnFocus").textContent =
+            kindFilter ? `Focus: ${kindById(kindFilter).short}` : "Focus: all kinds";
+          document.getElementById("btnFocus").classList.toggle("active", !kindFilter);
+          renderLegend();
+          renderTree();
+        });
+      });
+    }
+
+    function renderSurfaceMap() {
+      const surfaces = [
+        { id: "pill.surface.viewfinder", name: "Viewfinder", sub: "Anchors + Misc (Mic)" },
+        { id: "pill.surface.lightTable", name: "Light Table", sub: "Shared + 3 contexts" },
+        { id: "pill.surface.stream", name: "Stream", sub: "Seed — reshape here", discuss: true }
+      ];
+      const el = document.getElementById("surfaceMap");
+      el.innerHTML = surfaces.map(s => {
+        const node = nodeIndex.get(s.id);
+        const sel = selectedId === s.id || pathToRoot(selectedId || "").includes(s.id) ? " selected" : "";
+        const disc = s.discuss ? " discuss" : "";
+        return `<div class="surface-card${disc}${sel}" data-id="${s.id}">
+          <div class="name">${s.name}${s.discuss ? ' <span class="flag discuss">discuss</span>' : ""}</div>
+          <div class="sub">${s.sub}</div>
+          <div style="margin-top:8px;font-size:11px;color:var(--muted)">${node ? (node.status || "") : ""}</div>
+        </div>`;
+      }).join("");
+      el.querySelectorAll(".surface-card").forEach(card => {
+        card.addEventListener("click", () => selectNode(card.dataset.id));
+      });
+    }
+
+    function renderNode(node) {
+      const hasKids = (node.children || []).length > 0;
+      const isOpen = expanded.has(node.id);
+      const match = nodeMatchesFilter(node);
+      const dim = kindFilter && !match ? " dim" : "";
+      const sel = selectedId === node.id ? " selected" : "";
+      const twist = hasKids
+        ? `<span class="twist">${isOpen ? "▼" : "▶"}</span>`
+        : `<span class="twist empty">▶</span>`;
+      const kind = node.kind ? kindPill(node.kind) : "";
+
+      let html = `<li class="node" data-id="${node.id}">
+        <div class="node-row${sel}${dim}">
+          ${twist}
+          <span class="role">${node.role || "node"}</span>
+          <span class="label">${node.label}</span>
+          ${kind}
+          ${flagsHtml(node)}
+          <span class="status-dot ${node.status || "planned"}" title="${node.status || "planned"}"></span>
+        </div>`;
+      if (hasKids && isOpen) {
+        html += `<ul>${node.children.map(renderNode).join("")}</ul>`;
+      }
+      html += `</li>`;
+      return html;
+    }
+
+    function renderTree() {
+      const root = document.getElementById("treeRoot");
+      root.innerHTML = `<ul class="tree">${renderNode(model.tree)}</ul>`;
+      root.querySelectorAll(".node-row").forEach(row => {
+        const li = row.closest(".node");
+        const id = li.dataset.id;
+        row.addEventListener("click", (e) => {
+          const twist = e.target.closest(".twist");
+          if (twist && !twist.classList.contains("empty")) {
+            if (expanded.has(id)) expanded.delete(id);
+            else expanded.add(id);
+            renderTree();
+            return;
+          }
+          selectNode(id);
+        });
+      });
+    }
+
+    function renderDetail() {
+      const el = document.getElementById("detail");
+      if (!selectedId) {
+        el.className = "detail empty";
+        el.textContent = "Select a node to inspect kind, durability, confirm rules, and notes.";
+        return;
+      }
+      const node = nodeIndex.get(selectedId);
+      if (!node) return;
+      const path = pathToRoot(selectedId);
+      const crumbs = path.map(id => nodeIndex.get(id).label).join(" › ");
+      const k = node.kind ? kindById(node.kind) : null;
+      el.className = "detail";
+      el.innerHTML = `
+        <div class="breadcrumb">${crumbs}</div>
+        <h2>${node.label}</h2>
+        <div class="id">${node.id}</div>
+        <dl>
+          <dt>Role</dt><dd>${node.role || "—"}</dd>
+          <dt>Kind</dt><dd>${node.kind ? kindPill(node.kind) + " " + (k ? k.label : "") : "—"}</dd>
+          <dt>Status</dt><dd>${node.status || "planned"}</dd>
+          <dt>Durable</dt><dd>${node.durable ? "yes" : "no"}</dd>
+          <dt>Conditional</dt><dd>${node.conditional ? `<code>${node.conditional}</code>` : "—"}</dd>
+          <dt>Badge</dt><dd>${node.badge ? `<code>${node.badge}</code>` : "—"}</dd>
+          <dt>Arm-confirm</dt><dd>${node.requiresConfirm ? "yes" : "no"}</dd>
+          <dt>Inherits</dt><dd>${node.inherits ? `<code>${node.inherits}</code>` : "—"}</dd>
+        </dl>
+        ${node.notes ? `<div class="notes"><strong>Note:</strong> ${node.notes}</div>` : `<div class="notes" style="color:var(--muted)">No note on this node.</div>`}
+        <div class="notes" style="margin-top:10px">
+          Cite: <code style="color:#f0c14a">${node.id}</code>
+        </div>
+      `;
+    }
+
+    function chipClass(id) {
+      const n = nodeIndex.get(id);
+      if (!n || !n.kind) return "bar-chip";
+      return `bar-chip ${n.kind === "navigate" ? "nav" : n.kind}`;
+    }
+
+    function renderCompTable() {
+      const tbody = document.querySelector("#compTable tbody");
+      tbody.innerHTML = (model.compositionExamples || []).map(ex => {
+        const chips = (ex.l1 || []).map(id => {
+          const n = nodeIndex.get(id);
+          const label = n ? n.label : id;
+          return `<span class="${chipClass(id)}" data-id="${id}">${label}</span>`;
+        }).join("");
+        return `<tr class="clickable" data-id="${ex.surface ? "pill.surface." + ex.surface : ""}">
+          <td><code>${ex.id}</code></td>
+          <td>${ex.surface}${ex.context ? " · " + ex.context : ""}</td>
+          <td><div class="bar-preview">${chips}</div></td>
+          <td style="color:var(--muted);font-size:12px">${ex.note || ""}</td>
+        </tr>`;
+      }).join("");
+      tbody.querySelectorAll(".bar-chip").forEach(chip => {
+        chip.addEventListener("click", (e) => {
+          e.stopPropagation();
+          selectNode(chip.dataset.id);
+        });
+      });
+      tbody.querySelectorAll("tr.clickable").forEach(tr => {
+        tr.addEventListener("click", () => {
+          if (tr.dataset.id) selectNode(tr.dataset.id);
+        });
+      });
+    }
+
+    function fillJump() {
+      const sel = document.getElementById("jump");
+      const ids = [
+        "pill.durable",
+        "pill.surface.viewfinder",
+        "pill.surface.lightTable",
+        "pill.surface.lightTable.shared.l1.styles",
+        "pill.surface.lightTable.shared.l1.misc",
+        "pill.surface.lightTable.context",
+        "pill.surface.stream",
+        "pill.surface.stream.l1.misc",
+        "pill.removed"
+      ];
+      sel.innerHTML = `<option value="">—</option>` + ids.map(id => {
+        const n = nodeIndex.get(id);
+        return n ? `<option value="${id}">${n.label}</option>` : "";
+      }).join("");
+      sel.addEventListener("change", () => {
+        if (sel.value) selectNode(sel.value);
+      });
+    }
+
+    async function boot() {
+      const res = await fetch(MODEL_URL);
+      model = await res.json();
+      document.getElementById("meta").textContent =
+        `${model.title} · v${model.version} · updated ${model.updated}`;
+      indexTree(model.tree);
+      defaultExpand();
+      renderLocked();
+      renderLegend();
+      renderSurfaceMap();
+      renderTree();
+      renderCompTable();
+      fillJump();
+
+      document.getElementById("btnExpand").addEventListener("click", expandAll);
+      document.getElementById("btnCollapse").addEventListener("click", collapseToSurfaces);
+      document.getElementById("btnFocus").addEventListener("click", () => {
+        kindFilter = null;
+        document.getElementById("btnFocus").textContent = "Focus: all kinds";
+        document.getElementById("btnFocus").classList.add("active");
+        renderLegend();
+        renderTree();
+      });
+    }
+
+    boot().catch(err => {
+      document.getElementById("meta").textContent = "Failed to load model JSON: " + err.message;
+    });
+  </script>
+</body>
+</html>
