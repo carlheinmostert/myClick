@@ -944,7 +944,7 @@
           "featureBranch": "feat/capture-mode-pill",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Device 1531: 1-6+8 PASS; R7/#667 FAIL pulled+reverted. Timer+LT placeholder+DI-safe banner+tighter corners landed @1532 — redeployed for retest.",
+          "intoInteg": "On device — course-correct #667 in-pill Styles + strip progress @1533; awaiting Carl retest",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/capture-mode-pill",
           "tests": [
             {
@@ -960,7 +960,7 @@
           },
           "notes": "Device 2026-07-09: build+install+launch OK (build 1531). Awaiting Carl test list A.",
           "onDeviceBuild": "Not merged",
-          "build": "1532"
+          "build": "1533"
         },
         {
           "label": "T",
@@ -1047,7 +1047,7 @@
           "onDeviceBuild": "Not merged"
         }
       ],
-      "tip": "cda58153",
+      "tip": "838e0297",
       "deviceBuild": null
     }
   ],
