@@ -1341,9 +1341,9 @@
           "tests": [
             {
               "id": "Z1",
-              "status": "Fail",
+              "status": "Pending",
               "text": "Video loupe: tap face → “Who is this in the clip?” Show anyway / Blur again",
-              "notes": "Fail @1566 — mid-clip Show-anyway blocked: scrub max 1.0s and scrub does not seek embedded frame. Retest after duration+seek+strip fix."
+              "notes": "Retest @1567 — scrub end = real duration; scrub seeks visible frame; Show anyway mid-clip."
             },
             {
               "id": "Z2",
@@ -1462,7 +1462,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "40705325",
+      "tip": "4244fc04",
       "deviceBuild": null
     }
   ],
