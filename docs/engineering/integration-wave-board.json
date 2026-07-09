@@ -899,12 +899,19 @@
           "mergeTarget": "integ/light-table-wave-july",
           "intoInteg": "#665 engine device-PASS @1527; Show-anyway=A (stills parity, Stream consent hard); unmerged — do NOT merge until Carl says go; next streams R=#666+#667 T=#668 U=#669; parked polish (no impl): D13 thermal, audio, video provenance",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/admiring-poitras-63fa19",
-          "tests": [],
+          "tests": [
+            {
+              "id": "O",
+              "text": "",
+              "status": "Pass",
+              "notes": "build 1540 feedback — already Pass; leave Pass, do not ask retest"
+            }
+          ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Local ORTU stack on device for testing: branch stack/ortu-device-test at /Users/chm/dev/myClick/.claude/worktrees/ortu-device-test; tip c5a68cde; build 1540 on CHM (camera.myclick.ios.dev; reinstalled, prior 1539); merge order O→R→T→U local only — NOT merged to integ, NOT pushed; install/launch OK 2026-07-09; Carl testing with ORTU list; live=mosaic.square on R tip included.",
+          "notes": "Local ORTU stack on device for testing: branch stack/ortu-device-test at /Users/chm/dev/myClick/.claude/worktrees/ortu-device-test; tip c5a68cde; build 1540 on CHM (camera.myclick.ios.dev; reinstalled, prior 1539); merge order O→R→T→U local only — NOT merged to integ, NOT pushed; install/launch OK 2026-07-09; Carl testing with ORTU list; live=mosaic.square on R tip included. 1540 feedback: Pass retained (already Pass — do not ask retest).",
           "onDeviceBuild": "Not merged",
           "build": "1527",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-live-photo-spine.md"
@@ -1047,7 +1054,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "1fc49367",
+      "tip": "24494215",
       "deviceBuild": null
     }
   ],
