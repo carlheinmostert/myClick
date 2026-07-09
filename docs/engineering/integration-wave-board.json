@@ -904,16 +904,16 @@
               "id": "O",
               "text": "",
               "status": "Pass",
-              "notes": "build 1540 feedback — already Pass; leave Pass, do not ask retest (still on 1545 stack)"
+              "notes": "build 1540 feedback — already Pass; leave Pass, do not ask retest (still on 1546 stack)"
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "feat/video-audio-o2 DONE and pushed @ 7447698c; worktree /Users/chm/dev/myClick/.claude/worktrees/video-audio-o2; Mic ON → AAC with video; muted stays silent; Pass 2 muxes original audio into obscured render (PROTOCOL §8.18); sim tests green; on ORTU 1545 local stack for T/U retest only; do NOT merge integ. O Pass retained.",
+          "notes": "feat/video-audio-o2 DONE and pushed @ 7447698c; on ORTU 1546 local stack (tip ca839f31) for U shutter-parity retest only; do NOT merge integ. O Pass retained.",
           "onDeviceBuild": "Not merged",
-          "build": "1545",
+          "build": "1546",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-live-photo-spine.md"
         },
         {
@@ -1109,7 +1109,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "f6406ec7",
+      "tip": "48b3c946",
       "deviceBuild": null
     }
   ],
