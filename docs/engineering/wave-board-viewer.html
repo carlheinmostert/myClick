@@ -1341,9 +1341,9 @@
           "tests": [
             {
               "id": "Z1",
-              "status": "Fail",
+              "status": "Pending",
               "text": "Video loupe: tap face → “Who is this in the clip?” Show anyway / Blur again",
-              "notes": "Fail @1565 tip b6a435e0 — scrub moves face markers but video frame stays static poster; play opens separate player on top of loupe (same on film strip). Video not embedded. Course-correct: feat/lt-embedded-video-loupe. Do NOT merge integ."
+              "notes": "Retest @1566 — tap face in loupe → Who is this / Show anyway on embedded video surface (no modal player). Was Fail @1565 detached VideoPlayer."
             },
             {
               "id": "Z2",
@@ -1456,7 +1456,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "0b81fece",
+      "tip": "d2cf8dcb",
       "deviceBuild": null
     }
   ],
