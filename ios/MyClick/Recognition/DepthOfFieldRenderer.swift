@@ -1,38 +1,39 @@
 import CoreImage
 import CoreGraphics
 import Foundation
+import os
 
-/// The fake DEPTH-OF-FIELD option renderer (Obscure Styles spec section 4.1 / section 8):
+/// Outcome of a DoF render: the image plus which quality tier actually burned
+/// (Mode A depth-guided vs segmentation). Provenance reads `tier` for `dofTier`.
+struct DoFRenderOutcome {
+    let image: CGImage
+    let tier: CaptureDepthMap.Tier
+}
+
+/// The fake DEPTH-OF-FIELD option renderer (Obscure Styles spec section 4.1 / section 8 +
+/// Mode A depth-guided tier addendum 2026-07-09):
 /// recognised (kept) people tack sharp via person-INSTANCE segmentation, everything else melted
-/// into a lens-bokeh blur, and STRANGER HEADS obscured CONDITIONALLY — the founder-approved
-/// conditional-anonymity rule (PROTOCOL.md section 7.12, superseding 7.10's "regardless of scene
-/// blur radius"):
+/// into a lens-bokeh blur, and STRANGER HEADS obscured CONDITIONALLY — PROTOCOL.md section 7.12.
 ///
-///   1. A stranger head whose LOCAL DoF blur already meets the per-head anonymity floor (deep
-///      bokeh) is NOT style-obscured — it melts into the lens blur. A crisp style patch over an
-///      already-dissolved face looks wrong and defeats the depth-of-field.
-///   2. A stranger head too close to the focal/sharp plane (or too large for the blur to anonymise)
-///      is still obscured, but BLENDED into the bokeh: the head is obscured on the CLEAN original
-///      BEFORE the scene blur, so the same local blur carries over it and it sits softly in the
-///      bokeh — never a crisp patch floating in soft blur. (PROTOCOL.md 7.12's "obscure before the
-///      scene blur so the blur carries over it" arm.)
-///   3. FAIL-CLOSED: a head is only melted on POSITIVE confirmation that the blur meets the floor
-///      AND the head is off the sharp plane. Any head not confirmed melt-safe is obscured.
+/// Quality tiers:
+///   - **Depth-guided** (Mode A): validated `CaptureDepthMap` drives variable blur amount outside
+///     the kept-instance mask. Instance mask still answers who is sharp; depth never expands it.
+///   - **Segmentation** (default / Mode B / fail-closed): flat Gaussian outside the kept mask.
 ///
-/// "Local DoF blur" in this flat-bokeh renderer: the scene Gaussian radius is uniform, so a stranger
-/// head sitting in the blurred region is blurred by exactly that radius; only proximity to a kept
-/// (sharp) subject can leave it partly sharp. The floor test is therefore `sceneRadius >= floor(faceWidth)`
-/// and the sharp-plane test is geometric proximity to a kept FACE rect (see `classifyStrangerHeads`).
-///
-/// FAIL-CLOSED: any failure — no kept faces, instance segmentation failed, a CoreImage render
-/// failure, or the pre-blur obscure pass failing — returns nil, and the caller treats the option as
-/// UNAVAILABLE for this photo (nothing rendered, nothing persisted, never a leak).
+/// FAIL-CLOSED: no kept faces, instance segmentation failed, or pre-blur obscure failure → nil
+/// (option unavailable). Missing/bad depth → segmentation tier (never a half-broken hybrid).
 protocol DepthOfFieldRendering {
-    /// Render `original` with the depth-of-field treatment for this face set: faces with
-    /// `isHidden == false` anchor the sharp region; faces with `isHidden == true` are the
-    /// stranger heads obscured at anonymity grade in `style` on top. nil on any failure.
+    /// Render with optional Mode A capture depth. `depthMap` nil / invalid → segmentation tier.
     func render(original: CGImage, faces: [FaceRecord], style: ObscureStyle,
-                quality: StyleFill.Quality) -> CGImage?
+                quality: StyleFill.Quality, depthMap: CaptureDepthMap?) -> DoFRenderOutcome?
+}
+
+extension DepthOfFieldRendering {
+    /// Convenience for callers that ignore tier (tests / legacy).
+    func render(original: CGImage, faces: [FaceRecord], style: ObscureStyle,
+                quality: StyleFill.Quality) -> CGImage? {
+        render(original: original, faces: faces, style: style, quality: quality, depthMap: nil)?.image
+    }
 }
 
 struct DepthOfFieldRenderer: DepthOfFieldRendering {
@@ -44,6 +45,8 @@ struct DepthOfFieldRenderer: DepthOfFieldRendering {
         self.masker = masker
         self.obscurer = obscurer
     }
+
+    private static let log = Logger(subsystem: "camera.myclick", category: "DepthOfFieldRenderer")
 
     /// The scene (bokeh) blur radius, scaled with resolution so a 12 MP still and a small test
     /// image both read as a fast lens: ~42 px on a 4032-px photo, floored at 12. A NAMED tuning
@@ -77,6 +80,15 @@ struct DepthOfFieldRenderer: DepthOfFieldRendering {
     /// knockout below is the hard guarantee, this only keeps the growth gentle).
     static let keptMaskDilateFraction: Double = 0.06
     static let minKeptMaskDilateRadius: Double = 3
+
+    /// Pure tier selection (design §5 / §7). Depth-guided only when the map is valid AND matches
+    /// the upright original size. Otherwise segmentation — never a hybrid.
+    static func selectTier(depthMap: CaptureDepthMap?, imageSize: CGSize) -> CaptureDepthMap.Tier {
+        guard let depthMap, depthMap.isValid, depthMap.matchesImageSize(imageSize) else {
+            return .segmentation
+        }
+        return .depthGuided
+    }
 
     /// Complete the kept-subject sharp mask so a recognised person renders ALL-sharp, never half, and
     /// GUARANTEE no stranger renders sharp. A morphological CLOSE (dilate-then-erode) fills interior
@@ -119,15 +131,29 @@ struct DepthOfFieldRenderer: DepthOfFieldRendering {
     /// still be obscured because the blur is too weak for the head's size OR the head sits on the
     /// focal/sharp plane. PURE (no image work) and FAIL-CLOSED: a head melts only on positive
     /// confirmation of BOTH conditions; anything else lands in `obscure`.
+    ///
+    /// When `localRadii` is provided (depth-guided tier), each head uses its own depth-derived radius
+    /// instead of the flat `sceneBlurRadius`. A missing local radius fails closed to obscure.
     static func classifyStrangerHeads(_ hidden: [CGRect], keptFaceRects: [CGRect],
                                       sceneBlurRadius radius: Double,
-                                      focusRampRadius ramp: Double)
+                                      focusRampRadius ramp: Double,
+                                      localRadii: [Double?]? = nil)
         -> (melt: [CGRect], obscure: [CGRect]) {
         var melt: [CGRect] = []
         var obscure: [CGRect] = []
-        for head in hidden {
+        for (i, head) in hidden.enumerated() {
             let floor = StyleFill.dofAnonymityFloorRadius(faceWidth: Double(head.width))
-            let blurMeetsFloor = radius >= floor
+            // Depth-guided: missing local radius fails closed to obscure. Segmentation: flat radius.
+            let blurMeetsFloor: Bool
+            if let localRadii {
+                guard i < localRadii.count, let local = localRadii[i] else {
+                    obscure.append(head)
+                    continue
+                }
+                blurMeetsFloor = local >= floor
+            } else {
+                blurMeetsFloor = radius >= floor
+            }
             let onSharpPlane = keptFaceRects.contains { kept in
                 let margin = ramp + Double(kept.width) * focalPlaneMarginFraction
                 return head.intersects(kept.insetBy(dx: -margin, dy: -margin))
@@ -142,25 +168,31 @@ struct DepthOfFieldRenderer: DepthOfFieldRendering {
     }
 
     func render(original: CGImage, faces: [FaceRecord], style: ObscureStyle,
-                quality: StyleFill.Quality) -> CGImage? {
+                quality: StyleFill.Quality, depthMap: CaptureDepthMap?) -> DoFRenderOutcome? {
         let keptRects = faces.filter { !$0.isHidden }.map(\.rect)
         guard !keptRects.isEmpty else { return nil }   // no recognised subject — nothing to focus on
         guard let mask = masker.keptUnionMask(in: original, keptFaceRects: keptRects) else {
             return nil                                 // segmentation failed — option unavailable
         }
-        let extent = CGRect(x: 0, y: 0, width: original.width, height: original.height)
+        let imageSize = CGSize(width: original.width, height: original.height)
+        let extent = CGRect(origin: .zero, size: imageSize)
         let base = CIImage(cgImage: original)          // CLEAN original — the sharp kept-subject source
         let radius = Self.sceneBlurRadius(forLongestSide: max(original.width, original.height))
         let ramp = Self.focusRampRadius(sceneBlurRadius: radius)
-
-        // Conditional-obscure decision (PROTOCOL.md 7.12). Only stranger heads the bokeh cannot
-        // anonymise on their own are obscured; they are obscured on the CLEAN original BEFORE the
-        // scene blur, so the same lens blur carries over them (blended, depth-matched — never a crisp
-        // patch in soft bokeh). Heads with deep-enough local blur are left to melt into the bokeh.
-        // FAIL-CLOSED: a nil obscure aborts the whole render (option unavailable, no clear leak).
         let hiddenRects = faces.filter { $0.isHidden }.map(\.rect)
+
+        var tier = Self.selectTier(depthMap: depthMap, imageSize: imageSize)
+        var localRadii: [Double?]? = nil
+        if tier == .depthGuided, let depthMap {
+            localRadii = hiddenRects.map {
+                depthMap.localBlurRadius(at: $0, focalRects: keptRects, maxRadius: radius)
+            }
+        }
+
+        // Conditional-obscure decision (PROTOCOL.md 7.12). Depth-guided uses per-head local radii.
         let (_, obscureRects) = Self.classifyStrangerHeads(
-            hiddenRects, keptFaceRects: keptRects, sceneBlurRadius: radius, focusRampRadius: ramp)
+            hiddenRects, keptFaceRects: keptRects, sceneBlurRadius: radius, focusRampRadius: ramp,
+            localRadii: localRadii)
         let sceneSourceCG: CGImage
         if obscureRects.isEmpty {
             sceneSourceCG = original
@@ -172,52 +204,61 @@ struct DepthOfFieldRenderer: DepthOfFieldRendering {
             sceneSourceCG = preObscured
         }
 
-        // The lens look: a clamped-extent Gaussian of the scene source (clamp first so the blur
-        // does not darken at the image border, then crop back — the featherOutward recipe). Where a
-        // stranger head was pre-obscured above, the fill was destroyed BEFORE this blur, so it now
-        // sits softly in the bokeh.
-        let blurred = CIImage(cgImage: sceneSourceCG).clampedToExtent()
-            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
-            .cropped(to: extent)
+        // Scene blur: depth-guided variable blur, or flat Gaussian. Depth path failure → seg tier.
+        let blurred: CIImage
+        if tier == .depthGuided, let depthMap,
+           let depthBlur = Self.depthGuidedBlur(sceneSource: CIImage(cgImage: sceneSourceCG),
+                                                depthMap: depthMap, keptRects: keptRects,
+                                                maxRadius: radius, extent: extent) {
+            blurred = depthBlur
+        } else {
+            if tier == .depthGuided {
+                Self.log.error("depth-guided blur failed — falling back to segmentation DoF")
+                tier = .segmentation
+            }
+            blurred = CIImage(cgImage: sceneSourceCG).clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+                .cropped(to: extent)
+        }
 
-        // Normalise the mask onto an opaque black full-extent canvas BEFORE feathering. The real
-        // masker already returns full extent, but the protocol admits any implementation and a
-        // partial-extent mask fed to `clampedToExtent()` would smear its edge colour (white!)
-        // across the whole canvas — everything sharp, nothing blurred. Max-compositing over black
-        // makes the fail mode impossible regardless of the masker (defensive, not decorative).
+        // Normalise the mask onto an opaque black full-extent canvas BEFORE feathering.
         let blackCanvas = CIImage(color: CIColor.black).cropped(to: extent)
         let fullMask = mask
             .applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: blackCanvas])
             .cropped(to: extent)
 
-        // Complete the kept mask: a recognised person renders ALL-sharp (interior holes from a
-        // seatbelt / hand / arm are filled, small edge gaps bridged), and every stranger head region
-        // is knocked back to blurred so a ragged or over-grown sharp mask can never leak a sharp
-        // stranger face (fail-closed privacy — PROTOCOL.md 7.12). Knockout is expanded by the focus
-        // ramp so the feather below cannot bleed sharp pixels back into a stranger's face core.
+        // Complete the kept mask (PROTOCOL.md 7.12) — instance mask wins; depth never expands sharp set.
         let completedMask = Self.completeKeptMask(
             fullMask, keptFaceRects: keptRects, strangerRects: hiddenRects,
             knockoutMargin: ramp, extent: extent, imageHeight: CGFloat(original.height))
 
-        // Soften the subject mask's edge into a short focus ramp (the same `ramp` width the
-        // classification uses as its sharp-plane band). AESTHETIC only — a soft edge on the KEPT
-        // subjects is never a privacy hole (strangers' anonymity comes from the conditional obscure
-        // baked into the scene source above, not from this mask), so `featherOutward`'s hard-core
-        // machinery is deliberately NOT used: DoF wants a symmetric soft ramp, not an outward-only
-        // coverage ramp.
         let feathered = completedMask.clampedToExtent()
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: ramp])
             .cropped(to: extent)
 
-        // Sharp subjects over the blurred scene — the same CIBlendWithMask composite the existing
-        // obscurers use (white mask = foreground/sharp). Rendered through the shared heap-copy
-        // helper so the burst-memory IOSurface discipline is inherited. Stranger heads that had to be
-        // obscured were destroyed in the scene source BEFORE the blur, so they arrive here already
-        // soft in the bokeh; heads with deep-enough local blur were never obscured and melt.
         let composite = base.applyingFilter("CIBlendWithMask", parameters: [
             kCIInputBackgroundImageKey: blurred,
             kCIInputMaskImageKey: feathered,
         ])
-        return renderObscured(composite, from: extent)
+        guard let image = renderObscured(composite, from: extent) else { return nil }
+        return DoFRenderOutcome(image: image, tier: tier)
+    }
+
+    /// Variable blur from depth via `CIMaskedVariableBlur`. Greyscale mask = blur amount (white =
+    /// max radius). Kept-subject sharpness still comes from the instance-mask composite above —
+    /// this only grades the melted region. nil on any failure (caller falls back to flat Gaussian).
+    static func depthGuidedBlur(sceneSource: CIImage, depthMap: CaptureDepthMap,
+                                keptRects: [CGRect], maxRadius: Double,
+                                extent: CGRect) -> CIImage? {
+        guard let blurMask = depthMap.blurMaskCIImage(focalRects: keptRects, extent: extent) else {
+            return nil
+        }
+        let blurred = sceneSource.clampedToExtent()
+            .applyingFilter("CIMaskedVariableBlur", parameters: [
+                kCIInputRadiusKey: maxRadius,
+                "inputMask": blurMask,
+            ])
+            .cropped(to: extent)
+        return blurred
     }
 }

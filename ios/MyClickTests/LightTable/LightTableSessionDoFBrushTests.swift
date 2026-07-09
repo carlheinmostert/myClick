@@ -18,9 +18,9 @@ final class LightTableSessionDoFBrushTests: XCTestCase {
         var seenFaces: [[FaceRecord]] = []
         var result: CGImage?
         func render(original: CGImage, faces: [FaceRecord], style: ObscureStyle,
-                    quality: StyleFill.Quality) -> CGImage? {
+                    quality: StyleFill.Quality, depthMap: CaptureDepthMap?) -> DoFRenderOutcome? {
             seenFaces.append(faces)
-            return result
+            return result.map { DoFRenderOutcome(image: $0, tier: .segmentation) }
         }
     }
     private final class PassObscurer: ImageObscuring {

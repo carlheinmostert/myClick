@@ -493,6 +493,12 @@ final class CameraSession: NSObject {
                 photoOutput.isFastCapturePrioritizationEnabled = true
             }
         }
+        // Mode A depth-guided DoF: enable depth delivery when the active photo format supports it.
+        // Absence is normal (single-camera / unsupported format) — shutter still works; DoF falls back
+        // to segmentation. Never blocks configure.
+        if photoOutput.isDepthDataDeliverySupported {
+            photoOutput.isDepthDataDeliveryEnabled = true
+        }
     }
 
     /// Notification handler for device-orientation changes. Posted on the main thread.
@@ -896,7 +902,7 @@ final class CameraSession: NSObject {
             let seeded = self.seededStill
             self.seededStillLock.unlock()
             if let seeded {
-                completion(.seeded(cgImage: seeded))
+                completion(.seeded(cgImage: seeded, depthPayload: nil))
                 return
             }
             // FAIL-LOUD, NOT FAIL-CRASH (issue #153 item 55 revert): `AVCapturePhotoOutput.capturePhoto` throws an
@@ -923,6 +929,11 @@ final class CameraSession: NSObject {
             // The output's ceiling is already set to `.speed` in `configureResponsiveCapture()`, so this never asks
             // for more than the output reserves.
             settings.photoQualityPrioritization = .speed
+            // Opportunistic depth for Mode A depth-guided DoF. Only when the output still reports support
+            // (format can change); never fails the shutter if depth is unavailable.
+            if self.photoOutput.isDepthDataDeliverySupported {
+                settings.isDepthDataDeliveryEnabled = true
+            }
             // Guard the completions-map INSERT: written on `captureQueue` here, read/removed on AVFoundation's
             // internal delegate queue. The lock makes that cross-queue access safe.
             self.photoCompletionsLock.lock()
@@ -1315,10 +1326,10 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
     /// Build a COMPRESSED-HOLD `CapturedFrame` from the finished photo — the output's `fileDataRepresentation()`
     /// bytes (JPEG/HEIC, ~3-5MB) plus the upright orientation to apply at decode-time. NO 12MP decode happens
     /// here (rapid-fire burst MEMORY fix): the bytes are held until the consumer decodes on demand and frees the
-    /// decode immediately. Returns nil on a capture error or a missing data representation, which the caller
-    /// surfaces the same fail-closed "couldn't take the photo" way a nil capture already takes. The orientation
-    /// is captured on the preview queue by the caller, so the eventual decode is deterministic and needs no live
-    /// camera state. Privacy: the bytes live ONLY in RAM and are never written to disk.
+    /// decode immediately. When `photo.depthData` is present, converts it to a `CaptureDepthMap` envelope
+    /// (RAM-only until pocket seal). Depth conversion failure is loud-logged and non-fatal — the still still
+    /// lands; DoF falls back to segmentation. Returns nil on a capture error or a missing data representation.
+    /// Privacy: the bytes live ONLY in RAM and are never written to disk in the clear.
     private func capturedFrame(from photo: AVCapturePhoto, error: Error?,
                                orientation: CGImagePropertyOrientation) -> CapturedFrame? {
         guard error == nil else { return nil }
@@ -1326,6 +1337,14 @@ extension CameraSession: AVCapturePhotoCaptureDelegate {
             log.error("camera: capturePhoto produced no fileDataRepresentation — returning nil")
             return nil
         }
-        return .compressed(data: data, orientation: orientation)
+        var depthPayload: Data? = nil
+        if let depth = photo.depthData {
+            if let map = CaptureDepthMap.from(depthData: depth, orientation: orientation) {
+                depthPayload = map.encode()
+            } else {
+                log.error("camera: AVDepthData present but CaptureDepthMap conversion failed — continuing without depth")
+            }
+        }
+        return .compressed(data: data, orientation: orientation, depthPayload: depthPayload)
     }
 }

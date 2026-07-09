@@ -80,7 +80,7 @@ final class CapturedFrameTests: XCTestCase {
 
     func test_compressed_upRoundTrip_preservesDimensions() throws {
         let original = marked(width: 64, height: 48, markerOriginX: 0, markerOriginY: 0)  // non-square
-        let frame = CapturedFrame.compressed(data: jpegData(original), orientation: .up)
+        let frame = CapturedFrame.compressed(data: jpegData(original), orientation: .up, depthPayload: nil)
         let decoded = try XCTUnwrap(frame.decode(), "decode of a valid .up representation must not be nil")
         XCTAssertEqual(decoded.width, 64)   // .up is identity
         XCTAssertEqual(decoded.height, 48)
@@ -91,7 +91,7 @@ final class CapturedFrameTests: XCTestCase {
         // Applying it must SWAP width<->height — proving decode() bakes the orientation in rather than handing
         // back the raw landscape buffer.
         let original = marked(width: 64, height: 48, markerOriginX: 0, markerOriginY: 0)
-        let frame = CapturedFrame.compressed(data: jpegData(original), orientation: .right)
+        let frame = CapturedFrame.compressed(data: jpegData(original), orientation: .right, depthPayload: nil)
         let decoded = try XCTUnwrap(frame.decode())
         XCTAssertEqual(decoded.width, 48, "a 90deg orientation must swap width->height")
         XCTAssertEqual(decoded.height, 64, "a 90deg orientation must swap height->width")
@@ -104,7 +104,7 @@ final class CapturedFrameTests: XCTestCase {
         // CGImage lands it there) and must STAY there. This guards the pixel-fidelity half of the contract — the
         // decode reproduces the frame, not a blank/garbled image.
         let original = marked(width: 64, height: 48, markerOriginX: 0, markerOriginY: 0)
-        let frame = CapturedFrame.compressed(data: jpegData(original), orientation: .up)
+        let frame = CapturedFrame.compressed(data: jpegData(original), orientation: .up, depthPayload: nil)
         let decoded = try XCTUnwrap(frame.decode())
         let marker = cornerLuma(of: decoded, .upperLeft)
         let opposite = cornerLuma(of: decoded, .lowerRight)
@@ -119,7 +119,7 @@ final class CapturedFrameTests: XCTestCase {
         // decode() dropped the orientation it would stay upper-left AND keep the 64x48 size; this catches that by
         // pixel, not just by size.
         let original = marked(width: 64, height: 48, markerOriginX: 0, markerOriginY: 0)
-        let frame = CapturedFrame.compressed(data: jpegData(original), orientation: .right)
+        let frame = CapturedFrame.compressed(data: jpegData(original), orientation: .right, depthPayload: nil)
         let decoded = try XCTUnwrap(frame.decode())
         XCTAssertEqual(decoded.width, 48)
         XCTAssertEqual(decoded.height, 64)
@@ -133,12 +133,12 @@ final class CapturedFrameTests: XCTestCase {
     // MARK: Corrupt / empty representation -> nil (fail-closed)
 
     func test_compressed_garbageBytes_decodesToNil() {
-        let frame = CapturedFrame.compressed(data: Data([0x00, 0x01, 0x02, 0x03]), orientation: .up)
+        let frame = CapturedFrame.compressed(data: Data([0x00, 0x01, 0x02, 0x03]), orientation: .up, depthPayload: nil)
         XCTAssertNil(frame.decode(), "a non-image byte run must fail-closed to nil, not crash or return blank")
     }
 
     func test_compressed_emptyData_decodesToNil() {
-        let frame = CapturedFrame.compressed(data: Data(), orientation: .up)
+        let frame = CapturedFrame.compressed(data: Data(), orientation: .up, depthPayload: nil)
         XCTAssertNil(frame.decode(), "an empty representation must fail-closed to nil")
     }
 
@@ -146,7 +146,7 @@ final class CapturedFrameTests: XCTestCase {
 
     func test_seeded_decodeReturnsSameImageDimensions() throws {
         let seed = marked(width: 40, height: 72, markerOriginX: 0, markerOriginY: 0)
-        let frame = CapturedFrame.seeded(cgImage: seed)
+        let frame = CapturedFrame.seeded(cgImage: seed, depthPayload: nil)
         let decoded = try XCTUnwrap(frame.decode(), ".seeded must always decode to its backing image")
         XCTAssertEqual(decoded.width, 40)
         XCTAssertEqual(decoded.height, 72)
@@ -159,7 +159,7 @@ final class CapturedFrameTests: XCTestCase {
         // orientation so its aspect matches the final upright card. A .right proxy of a 64x48 landscape source is
         // a portrait (taller-than-wide) thumbnail.
         let original = marked(width: 64, height: 48, markerOriginX: 0, markerOriginY: 0)
-        let frame = CapturedFrame.compressed(data: jpegData(original), orientation: .right)
+        let frame = CapturedFrame.compressed(data: jpegData(original), orientation: .right, depthPayload: nil)
         let proxy = try XCTUnwrap(frame.placeholderProxy(), "proxy of a valid representation must not be nil")
         XCTAssertGreaterThan(proxy.height, proxy.width, "the .right proxy must be upright (portrait) like the card")
         XCTAssertLessThanOrEqual(max(proxy.width, proxy.height), 256, "proxy longest side is capped small")
@@ -167,7 +167,7 @@ final class CapturedFrameTests: XCTestCase {
 
     func test_seeded_placeholderProxy_returnsSeededImage() throws {
         let seed = marked(width: 30, height: 30, markerOriginX: 0, markerOriginY: 0)
-        let frame = CapturedFrame.seeded(cgImage: seed)
+        let frame = CapturedFrame.seeded(cgImage: seed, depthPayload: nil)
         let proxy = try XCTUnwrap(frame.placeholderProxy())
         XCTAssertEqual(proxy.width, 30)
         XCTAssertEqual(proxy.height, 30)
