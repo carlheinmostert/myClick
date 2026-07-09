@@ -1148,14 +1148,14 @@
           "label": "Z",
           "featureBranch": "feat/show-anyway-video-loupe",
           "title": "Show-anyway video loupe (Who is this in the clip?)",
-          "intoInteg": "Pending retest @1564 — mid-clip scrub (#679); do NOT merge until Carl says go",
-          "notes": "Pending retest @1564 tip b263b51b (feat ecc198e8 on feat/lt-show-anyway-scrub). Course-correct: scrub loupe to ~2s, tap face marker, Show anyway (whole-clip). #679 day-one mid-clip scrub installed. Install OK; unlock to launch. AA/Y/D13/R/T/U/O2 Pass retained. Do NOT merge integ.",
+          "intoInteg": "Fail @1564 — course-correct feat/lt-show-anyway-scrub-gesture; do NOT merge integ",
+          "notes": "Fail @1564 tip b263b51b — bottom scrubber drag stolen by photo pan gesture (blocks mid-clip Show anyway). Course-correct: feat/lt-show-anyway-scrub-gesture. AA/Y/D13/R/T/U/O2 Pass retained. Do NOT merge integ.",
           "tests": [
             {
               "id": "Z1",
-              "status": "Pending",
+              "status": "Fail",
               "text": "Video loupe: tap face → “Who is this in the clip?” Show anyway / Blur again",
-              "notes": "Pending retest @1564 tip b263b51b (feat ecc198e8). Scrub loupe to ~2s, tap face marker, Show anyway (whole-clip). Unblocks mid-clip case from Fail @1563. #679. Do NOT merge integ."
+              "notes": "Fail @1564: bottom scrubber drag stolen by photo pan gesture. Course-correct feat/lt-show-anyway-scrub-gesture. Do NOT merge integ."
             },
             {
               "id": "Z2",
@@ -1245,7 +1245,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "a9d3a575",
+      "tip": "e739b9e6",
       "deviceBuild": null
     }
   ],
