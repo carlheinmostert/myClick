@@ -981,23 +981,23 @@
           "featureBranch": "feat/light-table-attention-badge",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Fix ready @d6168a3a — awaiting re-stack/device (NOT Merged)",
+          "intoInteg": "On device @1545 — Pending open retest (NOT Merged)",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-attention-rollup-sync",
           "tests": [
             {
               "id": "T",
               "text": "",
-              "status": "Fail",
-              "notes": "Fix ready @d6168a3a on feat/lt-attention-rollup-sync — peanut onTableCount→attentionCount; acknowledgeAttention publishes; 21 tests green. NOT on device; needs re-stack with U timer @eed162bd + layout @914d8757 (both fix-ready). Do NOT merge integ."
+              "status": "Pending",
+              "notes": "build 1545 @5091bbbe on CHM — open retest: (1) photos→bean builds (2) LT dwell≥1s→badges clear (3) camera→bean drops. NOT Merged."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Course-correct landed on feat/lt-attention-rollup-sync @ d6168a3a (worktree lt-attention-rollup-sync). Root cause: peanut used onTableCount; now uses attentionCount; acknowledgeAttention publishes. 21 tests green; NOT on device — needs re-stack with U timer @eed162bd + layout @914d8757 (both now fix-ready). intoInteg NOT Merged — do NOT merge to integ; do NOT install.",
+          "notes": "On local ORTU stack build 1545 @ 5091bbbe (CHM). Course-correct feat/lt-attention-rollup-sync @ d6168a3a cherry-picked onto stack/ortu-device-test. Peanut uses attentionCount; acknowledgeAttention publishes. Awaiting Carl open retest only (bean count / dwell clear / camera drop). Do NOT mark Merged. R/O Pass retained.",
           "onDeviceBuild": "Not merged",
-          "build": "1542"
+          "build": "1545"
         },
         {
           "label": "U",
@@ -1103,7 +1103,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "55de037d",
+      "tip": "ac7e0ffd",
       "deviceBuild": null
     }
   ],
