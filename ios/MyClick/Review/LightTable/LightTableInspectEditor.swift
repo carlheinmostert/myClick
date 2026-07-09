@@ -1247,6 +1247,25 @@ struct LightTableInspectEditor: View {
                 .accessibilityIdentifier("remove.spinner")
             }
 
+            // FAIL-LOUD REFUSAL IN THE LOUPE (build 1568 F3 follow-up). A Confirm that refuse-closed used to set
+            // `session.lastError` under the full-screen inspect overlay — Carl saw "nothing happened". Surface it
+            // here too (tap to dismiss). The host banner is also remounted above the loupe as belt-and-braces.
+            if let message = session.lastError, !flow.isRemoving, pendingRemoval == nil {
+                Text(message)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16).padding(.vertical, 11)
+                    .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .stroke(.white.opacity(0.2), lineWidth: 1))
+                    .padding(.horizontal, 28)
+                    .position(x: screen.width / 2, y: topY)
+                    .transition(.opacity)
+                    .onTapGesture { session.lastError = nil }
+                    .accessibilityIdentifier("remove.refusal")
+            }
+
             // (d/e) QUICK-UNDO — a floating Undo button on the photo with a depleting countdown ring over ~10s.
             // The SAME undo also lives on the host toolbar (both call `performRemovalUndo`); this is the on-photo
             // half. The ring reads `undoProgress` (1 -> 0); when the window expires the button fades out.
@@ -1306,6 +1325,7 @@ struct LightTableInspectEditor: View {
     /// appears. An empty / no-op brush is cleared. Entanglement still refuses at erase time.
     private func resolveRemovalBrush(_ brush: PersonBrushMask) {
         session.removalRejectionNotice = nil
+        session.lastError = nil
         let candidates = session.removalCandidates(from: editFaces)
         switch RemovalBrushResolver.resolve(brush: brush, candidates: candidates, imageSize: displayedImageSize) {
         case .targetFace(let id):
