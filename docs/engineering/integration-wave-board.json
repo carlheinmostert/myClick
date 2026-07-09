@@ -731,8 +731,8 @@
             {
               "id": "R1",
               "text": "",
-              "status": "To test",
-              "notes": "Remove sub-menu brush - whole-body trace + centre confirm"
+              "status": "Pass",
+              "notes": ""
             },
             {
               "id": "R5",
@@ -914,7 +914,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "5cbfecc3",
+      "tip": "a925c711",
       "deviceBuild": null
     }
   ],
