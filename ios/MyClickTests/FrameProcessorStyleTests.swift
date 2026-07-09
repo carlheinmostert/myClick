@@ -42,4 +42,16 @@ final class FrameProcessorStyleTests: XCTestCase {
         XCTAssertEqual(recorder.seen[0].style, .mosaic(.hex))
         XCTAssertEqual(recorder.seen[0].quality, .live)
     }
+
+    /// Production live (nil override) is always square mosaic — Settings Strangers is ignored on
+    /// the viewfinder path so watercolor/sticker/etc. never show as stand-ins.
+    func test_productionLive_alwaysSquareMosaic_ignoresSettings() {
+        let recorder = RecordingObscurer()
+        let processor = FrameProcessor(pipeline: NoFacePipeline(), obscurer: recorder)
+        XCTAssertEqual(processor.liveStyle, .mosaic(.square))
+        _ = processor.obscureOnly(blank(32), blurring: [CGRect(x: 4, y: 4, width: 8, height: 8)])
+        XCTAssertEqual(recorder.seen.count, 1)
+        XCTAssertEqual(recorder.seen[0].style, .mosaic(.square))
+        XCTAssertEqual(recorder.seen[0].quality, .live)
+    }
 }
