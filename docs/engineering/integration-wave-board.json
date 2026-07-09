@@ -1004,14 +1004,14 @@
           "featureBranch": "feat/live-photo-output",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Fix ready @eed162bd + @914d8757 — awaiting re-stack/device (NOT Merged)",
+          "intoInteg": "On device @1545 — Pending open retest (NOT Merged)",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-live-photo-layout",
           "tests": [
             {
               "id": "U",
               "text": "",
-              "status": "Fail",
-              "notes": "Both course-corrects fix ready — layout @914d8757 + timer @eed162bd; NOT on device; awaiting re-stack with T @d6168a3a. Do NOT merge integ."
+              "status": "Pending",
+              "notes": "build 1545 @5091bbbe on CHM — open retest: Live one-tap ~1.5s no timer/white shutter; LT centre Live STREAMS intact muted peek; Develop→Photos Live; Video still timer+red. NOT Merged."
             },
             {
               "id": "U5",
@@ -1030,9 +1030,9 @@
             "count": 0,
             "building": 0
           },
-          "notes": "Both 1542 course-corrects fix-ready: feat/lt-live-photo-layout @ 914d8757 (U7 LT film-strip/STREAMS layout) + feat/lt-live-photo-timer @ eed162bd (Live hides Video-style timer/red stop; Video unchanged; Live is press-forward only ~1.5s after shutter). Honest: NO pre-shutter buffer yet. NOT on device — needs re-stack with T rollup @d6168a3a; intoInteg NOT Merged — do NOT merge integ; do NOT install.",
+          "notes": "On local ORTU stack build 1545 @ 5091bbbe (CHM). Course-corrects stacked: feat/lt-live-photo-timer @ eed162bd (Live hides timer/red stop; Video unchanged) + feat/lt-live-photo-layout @ 914d8757 (contained Live strip peek, no big play). Honest: Live is press-forward only (~1.5s after shutter) — no pre-shutter buffer yet (not a pass criterion). Awaiting Carl open retest only. Do NOT mark Merged.",
           "onDeviceBuild": "Not merged",
-          "build": "1542"
+          "build": "1545"
         },
         {
           "label": "V",
@@ -1103,7 +1103,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "ac7e0ffd",
+      "tip": "965a03b4",
       "deviceBuild": null
     }
   ],
