@@ -1398,23 +1398,23 @@
           "featureBranch": "feat/lt-show-anyway-scrub",
           "base": "integ/light-table-wave-july",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Fail @1566 — scrub 1s + no seek on embedded player. Do NOT merge integ.",
+          "intoInteg": "Pending @1567 — retest mid-clip scrub. Tip 102350fa. Do NOT merge integ.",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/lt-show-anyway-scrub",
           "tests": [
             {
               "id": "AC1",
               "text": "",
-              "status": "Fail",
-              "notes": "Fail @1566 — cannot scrub to mid-clip face (~15s conceptually); duration capped at 1.0s and scrub does not seek. Day-one #679 blocked."
+              "status": "Pending",
+              "notes": "Retest @1567 — scrub to mid-clip face (~real duration) + tap → whole-clip Show anyway; video frame updates with scrub."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Fail @1566 (CHM): scrubber end shows 1.0s while playhead/centre can show ~5.9s; within 1s range scrub does not update visible video. Root cause likely duration race (temp shredded before async load / synchronous CMTime before ready) + seek binding. Do NOT merge integ.",
+          "notes": "Course-correct @1567: async duration + onValueChanged seek + strip embed. Was Fail @1566 1s scrub / no seek. Do NOT merge integ.",
           "onDeviceBuild": "Not merged",
-          "build": "1566"
+          "build": "1567"
         },
         {
           "label": "AD",
@@ -1462,7 +1462,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "22d7f400",
+      "tip": "f82f3b94",
       "deviceBuild": null
     }
   ],
