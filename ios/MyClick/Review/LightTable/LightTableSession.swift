@@ -621,33 +621,32 @@ final class LightTableSession: ObservableObject {
         try editHistory.burn(photoID: photoID, persist: persistEditOps)
     }
 
-    /// Photo-level Undo: pop one Applied op and re-derive / restore the prior picture. Returns true when an
-    /// op was undone. Fail-closed on re-derive / persist failure (op stays popped from the in-memory stack
-    /// only if persist of the truncated list succeeded — `editHistory.undo` already persisted).
+    /// Photo-level Undo: restore the prior picture, then truncate the stack. Fail-closed: if the
+    /// inverse re-derive / persist fails, the op-list and checkpoint stay intact (nothing was changed).
     @discardableResult
     func undoEdit(on photoID: UUID) -> Bool {
-        let op: EditOp
-        do {
-            guard let popped = try editHistory.undo(photoID: photoID, persist: persistEditOps) else {
-                return false
-            }
-            op = popped
-        } catch {
-            lastError = "Couldn't undo that edit. Nothing was changed."
-            print("[LightTable] edit-undo persist failed for \(photoID): \(error).")
-            return false
-        }
+        guard let peeked = editHistory.peekUndo(for: photoID) else { return false }
         // Retire the removal 10s countdown as the take-back path: stack undo is the authority now.
         removalFlow.clearUndo()
         removalUndoPayload = nil
-        let ok = applyInverse(of: op, on: photoID)
-        if ok { Haptics.tap() }
-        return ok
+        let ok = applyInverse(of: peeked.op, on: photoID, checkpoint: peeked.checkpoint)
+        guard ok else { return false }
+        do {
+            _ = try editHistory.commitUndo(photoID: photoID, persist: persistEditOps)
+            Haptics.tap()
+            return true
+        } catch {
+            // Pixels were restored but the truncated list failed to persist — loud. The in-memory
+            // stack still holds the op until a later successful commit; next undo would re-apply.
+            lastError = "Couldn't save the undo history. The picture was restored."
+            print("[LightTable] edit-undo persist failed for \(photoID): \(error).")
+            return true
+        }
     }
 
     /// Re-derive the picture as it stood before `op` was Applied. Removal uses the pre-op checkpoint when
     /// present; otherwise re-renders from the encrypted original with the face un-removed.
-    private func applyInverse(of op: EditOp, on photoID: UUID) -> Bool {
+    private func applyInverse(of op: EditOp, on photoID: UUID, checkpoint: CGImage?) -> Bool {
         switch op {
         case .doF(_, let enabled):
             // Undo flips DoF back. Use the internal path WITHOUT recording a new stack op.
@@ -658,7 +657,7 @@ final class LightTableSession: ObservableObject {
             let previous = previousStyleToken.flatMap(ObscureStyle.init(token:))
             return setStyleOverride(previous, for: photoID, recordHistory: false)
         case .removal(_, let faceID):
-            return undoRemoval(faceID: faceID, on: photoID, checkpointOpID: op.id)
+            return undoRemoval(faceID: faceID, on: photoID, checkpoint: checkpoint)
         case .lensTweak:
             // Phase 2 does not yet emit lens tweaks; a restored legacy op is a no-op (loud).
             lastError = "That edit can't be undone yet."
@@ -700,9 +699,9 @@ final class LightTableSession: ObservableObject {
         }
     }
 
-    private func undoRemoval(faceID: UUID, on photoID: UUID, checkpointOpID: UUID) -> Bool {
+    private func undoRemoval(faceID: UUID, on photoID: UUID, checkpoint: CGImage?) -> Bool {
         // Instant path: restore the pre-removal checkpoint when still in memory.
-        if let cached = editHistory.checkpoint(for: photoID, opID: checkpointOpID) {
+        if let cached = checkpoint {
             var faces = (frames.first(where: { $0.id == photoID })?.faces ?? []).map(FaceBridge.face)
             if let i = faces.firstIndex(where: { $0.id == faceID }) {
                 faces[i].isRemoved = false

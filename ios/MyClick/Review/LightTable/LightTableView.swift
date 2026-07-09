@@ -2118,10 +2118,10 @@ struct LightTableView: View {
                 dofOnThisPhoto: session.isDepthOfField(frame.id),
                 removeMode: session.removeMode,
                 removeBrushMode: session.removeBrushMode)
-            // Hide the brush while a confirm / erase owns the strip, or while edit undo is the focus.
+            // Hide the brush while a confirm / erase owns the strip (same as the loupe).
+            // Do NOT gate on edit-stack depth — Applied edits must not disable the brush.
             let brushIdle = session.stripPendingRemoval == nil
                 && !session.removalFlow.isRemoving
-                && !session.isEditUndoAvailable(for: frame.id)
             if index == session.currentIndex, brushOn, brushIdle, inspecting == nil {
                 let img = frame.render ?? frame.displayRender
                 let imageSize = CGSize(width: img.width, height: img.height)

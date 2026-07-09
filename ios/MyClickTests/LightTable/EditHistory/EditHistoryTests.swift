@@ -135,4 +135,52 @@ final class EditHistoryTests: XCTestCase {
         XCTAssertFalse(EditOp.focusStroke(id: UUID(), brush: PersonBrushMask(),
                                            previous: nil).isExpensive)
     }
+
+    // MARK: - two-phase undo (peek then commit) — fail-closed + checkpoint survives restore
+
+    @MainActor
+    func test_peekUndo_exposesCheckpoint_withoutEvicting() throws {
+        let store = PhotoEditHistoryStore()
+        let photoID = UUID()
+        let opID = UUID()
+        let pre = blank(8)
+        var persisted: [EditOp] = []
+        try store.append(.removal(id: opID, faceID: UUID()), for: photoID,
+                         checkpointRender: pre, persist: { _, ops in persisted = ops })
+        let peeked = store.peekUndo(for: photoID)
+        XCTAssertEqual(peeked?.op.id, opID)
+        XCTAssertNotNil(peeked?.checkpoint)
+        // Still available after peek — commit has not run yet.
+        XCTAssertNotNil(store.checkpoint(for: photoID, opID: opID))
+        XCTAssertEqual(store.depth(for: photoID), 1)
+        XCTAssertEqual(persisted.count, 1)
+    }
+
+    @MainActor
+    func test_commitUndo_afterPeek_evictsCheckpoint_andTruncates() throws {
+        let store = PhotoEditHistoryStore()
+        let photoID = UUID()
+        let opID = UUID()
+        var persisted: [EditOp] = []
+        try store.append(.removal(id: opID, faceID: UUID()), for: photoID,
+                         checkpointRender: blank(8), persist: { _, ops in persisted = ops })
+        _ = store.peekUndo(for: photoID)
+        let popped = try store.commitUndo(photoID: photoID, persist: { _, ops in persisted = ops })
+        XCTAssertEqual(popped?.id, opID)
+        XCTAssertEqual(store.depth(for: photoID), 0)
+        XCTAssertNil(store.checkpoint(for: photoID, opID: opID))
+        XCTAssertTrue(persisted.isEmpty)
+    }
+
+    @MainActor
+    func test_peekWithoutCommit_leavesStackIntact() throws {
+        // Simulates a failed inverse: caller peeks, restore fails, never commits.
+        let store = PhotoEditHistoryStore()
+        let photoID = UUID()
+        try store.append(.doF(id: UUID(), enabled: true), for: photoID,
+                         persist: { _, _ in })
+        XCTAssertNotNil(store.peekUndo(for: photoID))
+        XCTAssertEqual(store.depth(for: photoID), 1)
+        XCTAssertNotNil(store.peekUndo(for: photoID))
+    }
 }

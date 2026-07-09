@@ -6,6 +6,11 @@ import Foundation
 /// Owns the in-memory `EditHistory` map + the runtime `EditCheckpointCache` map. Persistence of the
 /// op-list (not checkpoints) goes through `EncryptedPocketStore.updateEditOps`. Burn / shred clear
 /// both. The session calls into this after a successful Apply and when the photo-level Undo fires.
+///
+/// Undo is two-phase (fail-closed): `peekUndo` exposes the top op + its checkpoint WITHOUT mutating;
+/// `commitUndo` truncates + persists ONLY after the caller has successfully restored pixels. That
+/// way a failed re-derive never drops history while leaving the picture unchanged, and the
+/// expensive-op checkpoint is still available during the restore.
 @MainActor
 final class PhotoEditHistoryStore: ObservableObject {
     /// Per-photo ordered histories. Absent key = empty (depth 0).
@@ -53,10 +58,17 @@ final class PhotoEditHistoryStore: ObservableObject {
         try persist(photoID, history.ops)
     }
 
-    /// Pop the most recent op, drop its checkpoint, persist the truncated list. Returns the popped
-    /// op (nil when empty). Caller is responsible for re-deriving / restoring pixels from the op.
+    /// Peek the top Applied op and its runtime checkpoint WITHOUT mutating. nil when empty.
+    /// The checkpoint (if any) stays cached until `commitUndo` so the caller can restore from it.
+    func peekUndo(for photoID: UUID) -> (op: EditOp, checkpoint: CGImage?)? {
+        guard let op = histories[photoID]?.top else { return nil }
+        return (op, checkpoints[photoID]?.image(forOpID: op.id))
+    }
+
+    /// Commit a successful undo: pop the top op, drop its checkpoint, persist the truncated list.
+    /// Call ONLY after pixels have been restored. Returns the popped op (nil when empty).
     @discardableResult
-    func undo(photoID: UUID, persist: (UUID, [EditOp]) throws -> Void) throws -> EditOp? {
+    func commitUndo(photoID: UUID, persist: (UUID, [EditOp]) throws -> Void) throws -> EditOp? {
         guard var history = histories[photoID], let op = history.undo() else { return nil }
         histories[photoID] = history.isEmpty ? nil : history
         checkpoints[photoID]?.remove(opID: op.id)
