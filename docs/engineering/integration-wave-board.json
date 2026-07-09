@@ -1022,8 +1022,8 @@
             {
               "id": "U7",
               "text": "",
-              "status": "Fail",
-              "notes": "Fix ready @914d8757 on feat/lt-live-photo-layout — VideoPlayer chrome clipped to plate; 3 tests green. NOT on device; awaiting re-stack with timer+T. Do NOT merge integ."
+              "status": "Pending",
+              "notes": "build 1545 on CHM — centre Live on LT → STREAMS/film strip intact; muted motion peek; no big play button."
             }
           ],
           "stack": {
@@ -1103,7 +1103,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4ce54438",
+      "tip": "584c6841",
       "deviceBuild": null
     }
   ],
