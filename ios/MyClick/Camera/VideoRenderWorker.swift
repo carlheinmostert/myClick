@@ -12,9 +12,10 @@ import os
 ///
 /// 1. **Pass 1 — analyse, track, decide.** Detect faces, associate person-tracks, match against the current
 ///    roster, produce one keep-or-obscure verdict per track with provisional-obscure + backtrack correction.
-///    Writes only a compact `VideoTrackTimeline`.
-/// 2. **Pass 2 — render.** Re-stream frames, blur every box the timeline says to obscure, write the obscured
-///    movie + upright poster, seal via `setVideoRender` (`.rendering → .undecided`).
+///    Writes only a compact `VideoTrackTimeline`. Analysis runs at a **downscaled** resolution via the live
+///    recognition path (boxes scaled back to full-res) — fail-closed: detector failure still obscures.
+/// 2. **Pass 2 — render.** Re-stream frames at **full resolution**, blur every box the timeline says to obscure,
+///    write the obscured movie + upright poster, seal via `setVideoRender` (`.rendering → .undecided`).
 ///
 /// Fail-closed: empty roster / never-resolved track / association ambiguity → obscure. A track is kept clear
 /// only when confidently recognised. Develop still only ever saves the RENDER movie — never the original.
@@ -25,6 +26,10 @@ import os
 /// `@unchecked Sendable`: mutable scheduling state is guarded by `lock`; the store is `Sendable`; the
 /// shared `CIContext` is thread-safe and REUSED.
 final class VideoRenderWorker: @unchecked Sendable {
+    /// Longest side (px) Pass 1 analysis is downscaled to. Face detect + embed still run on Neural Engine;
+    /// the win is fewer pixels into Vision / Core Image before matching. Pass 2 stays full-res.
+    static let analysisMaxLongestSide: CGFloat = 960
+
     /// The render outcome the worker hands back so the caller can flip the in-memory Light Table frame from the
     /// `.rendering` placeholder to the obscured poster. The store is already updated by the time this fires.
     struct Rendered: Sendable {
@@ -59,6 +64,9 @@ final class VideoRenderWorker: @unchecked Sendable {
     private var _rosterProvider: @Sendable () -> [EnrolledPerson]
     /// Fired on a background queue AFTER the store has the render. Late-bound via `setOnRendered`.
     private var _onRendered: (@Sendable (Rendered) -> Void)?
+    /// Fired periodically during Pass 1/2 so the Light Table strip placeholder can show percent / frame N of M.
+    /// Overlay UI only — never baked into the saved movie. Late-bound via `setOnProgress`.
+    private var _onProgress: (@Sendable (UUID, VideoRenderProgress) -> Void)?
 
     private let queue = DispatchQueue(label: "camera.myclick.videorender", qos: .utility)
     private let lock = NSLock()
@@ -83,6 +91,10 @@ final class VideoRenderWorker: @unchecked Sendable {
 
     func setOnRendered(_ handler: @escaping @Sendable (Rendered) -> Void) {
         lock.lock(); _onRendered = handler; lock.unlock()
+    }
+
+    func setOnProgress(_ handler: @escaping @Sendable (UUID, VideoRenderProgress) -> Void) {
+        lock.lock(); _onProgress = handler; lock.unlock()
     }
 
     /// Late-bind the roster provider (owner's closure captures `self`, unavailable at its `init`).
@@ -140,7 +152,7 @@ final class VideoRenderWorker: @unchecked Sendable {
     @discardableResult
     func renderOne(id: UUID) throws -> Rendered {
         let movie = try store.decryptOriginalVideo(id)
-        lock.lock(); let roster = _rosterProvider(); lock.unlock()
+        lock.lock(); let roster = _rosterProvider(); let onProgress = _onProgress; lock.unlock()
 
         let tmpDir = FileManager.default.temporaryDirectory
         let inURL = tmpDir.appendingPathComponent("videorender-in-\(id).mov")
@@ -153,7 +165,8 @@ final class VideoRenderWorker: @unchecked Sendable {
 
         let (poster, faces, timeline) = try Self.renderMovie(
             at: inURL, to: outURL,
-            engine: engine, obscurer: obscurer, roster: roster)
+            engine: engine, obscurer: obscurer, roster: roster,
+            onProgress: { progress in onProgress?(id, progress) })
         let renderData = try Data(contentsOf: outURL)
         try store.setVideoRender(id: id, renderMovie: renderData, posterRender: poster,
                                  faces: faces, videoTracks: timeline)
@@ -162,22 +175,36 @@ final class VideoRenderWorker: @unchecked Sendable {
 
     // MARK: - Two streaming passes
 
-    /// Pass 1 (analyse) then Pass 2 (render). Peak memory stays flat at one frame.
+    /// Pass 1 (analyse at analysis resolution) then Pass 2 (full-res render). Peak memory stays flat at one frame.
     private static func renderMovie(at inURL: URL, to outURL: URL,
                                     engine: RecognitionEngine, obscurer: ImageObscuring,
-                                    roster: [EnrolledPerson]) throws -> (CGImage, [FaceRecord], VideoTrackTimeline) {
+                                    roster: [EnrolledPerson],
+                                    onProgress: ((VideoRenderProgress) -> Void)?) throws
+    -> (CGImage, [FaceRecord], VideoTrackTimeline) {
         let asset = AVURLAsset(url: inURL)
         let track = try loadFirstVideoTrack(asset)
         let (naturalSize, transform) = try loadTrackGeometry(track)
+        let estimatedFrames = estimateFrameCount(asset: asset, track: track)
 
-        // --- Pass 1: analyse, track, decide ---
-        var analyser = VideoTrackAnalyser(engine: engine)
-        try streamFrames(asset: asset, track: track) { frame, _ in
-            analyser.ingest(frame: frame.image, roster: roster)
+        // --- Pass 1: analyse, track, decide (downscaled + live recognition path) ---
+        var analyser = VideoTrackAnalyser(
+            recognizer: AnalysisRecognizer(engine: engine, fullSize: naturalSize))
+        var pass1Count = 0
+        try streamFrames(asset: asset, track: track, maxLongestSide: analysisMaxLongestSide) { frame, _ in
+            analyser.ingest(frame: frame.image, roster: roster, fullFrameSize: naturalSize)
+            pass1Count += 1
+            // Throttle UI updates (~every 4 frames) so MainActor isn't flooded on long clips.
+            if pass1Count == 1 || pass1Count % 4 == 0 || pass1Count == estimatedFrames {
+                onProgress?(VideoRenderProgress(phase: .analysing,
+                                                completedFrames: pass1Count,
+                                                totalFrames: estimatedFrames > 0 ? estimatedFrames : nil))
+            }
         }
         let timeline = analyser.finalize()
+        let totalFrames = max(pass1Count, estimatedFrames)
+        onProgress?(VideoRenderProgress(phase: .analysing, completedFrames: pass1Count, totalFrames: totalFrames))
 
-        // --- Pass 2: apply verdicts, write obscured movie ---
+        // --- Pass 2: apply verdicts, write obscured movie at FULL resolution ---
         let width = max(2, Int(naturalSize.width.rounded()) & ~1)
         let height = max(2, Int(naturalSize.height.rounded()) & ~1)
 
@@ -203,7 +230,8 @@ final class VideoRenderWorker: @unchecked Sendable {
 
         let style = AppSettings.storedObscureStyle()
         var wroteAny = false
-        try streamFrames(asset: asset, track: track) { frame, pts in
+        var pass2Count = 0
+        try streamFrames(asset: asset, track: track, maxLongestSide: nil) { frame, pts in
             let blur = timeline.blurBoxes(onFrame: frame.frameIndex)
             let obscured = obscurer.obscure(frame.image, blurring: blur, style: style, quality: .develop)
                 ?? frame.image
@@ -216,12 +244,22 @@ final class VideoRenderWorker: @unchecked Sendable {
             sharedObscurerContext.render(CIImage(cgImage: obscured), to: outBuffer)
             adaptor.append(outBuffer, withPresentationTime: pts)
             wroteAny = true
-            sharedObscurerContext.clearCaches()
+            pass2Count += 1
+            if pass2Count == 1 || pass2Count % 4 == 0 || pass2Count == totalFrames {
+                onProgress?(VideoRenderProgress(phase: .rendering,
+                                                completedFrames: pass2Count,
+                                                totalFrames: totalFrames > 0 ? totalFrames : nil))
+            }
         }
+        // One cache clear at end of Pass 2 (not per-frame) — avoids CIContext thrash; peak memory still
+        // bounded by the single-frame autoreleasepool in `streamFrames`.
+        sharedObscurerContext.clearCaches()
 
         writerInput.markAsFinished()
         try finishWriting(writer)
         guard wroteAny else { throw VideoRenderError.noFramesProduced }
+
+        onProgress?(VideoRenderProgress(phase: .rendering, completedFrames: pass2Count, totalFrames: totalFrames))
 
         let poster = try uprightPoster(fromRenderMovieAt: outURL)
         let faces = timeline.posterFaces(nativeSize: naturalSize, transform: transform)
@@ -230,15 +268,19 @@ final class VideoRenderWorker: @unchecked Sendable {
 
     // MARK: - Frame streaming
 
-    /// One decoded frame plus its Pass-1/2 frame index (0-based in decode order).
+    /// One decoded frame plus its Pass-1/2 frame index (0-based in decode order). When Pass 1 downscales,
+    /// `image` is the analysis-sized frame and boxes from recognition are already in that space — the
+    /// `AnalysisRecognizer` scales them back to full-res before the analyser stores them.
     private struct FrameRef {
         let image: CGImage
         let frameIndex: Int
     }
 
-    /// Decode every video sample as 32BGRA, convert via the shared CIContext, and invoke `body` once per
-    /// frame inside an autoreleasepool. Re-opens a fresh reader each call so Pass 1 and Pass 2 are independent.
+    /// Decode every video sample as 32BGRA. When `maxLongestSide` is set, downscale before handing the
+    /// frame to `body` (Pass 1). Pass 2 passes nil and keeps full resolution. Re-opens a fresh reader
+    /// each call so Pass 1 and Pass 2 are independent.
     private static func streamFrames(asset: AVURLAsset, track: AVAssetTrack,
+                                     maxLongestSide: CGFloat?,
                                      body: (FrameRef, CMTime) throws -> Void) throws {
         let reader = try AVAssetReader(asset: asset)
         let readerOutput = AVAssetReaderTrackOutput(
@@ -257,7 +299,14 @@ final class VideoRenderWorker: @unchecked Sendable {
                 defer { CMSampleBufferInvalidate(sample) }
                 let pts = CMSampleBufferGetPresentationTimeStamp(sample)
                 guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample) else { return }
-                let sourceCI = CIImage(cvPixelBuffer: pixelBuffer)
+                var sourceCI = CIImage(cvPixelBuffer: pixelBuffer)
+                if let maxSide = maxLongestSide {
+                    let longest = max(sourceCI.extent.width, sourceCI.extent.height)
+                    if longest > maxSide {
+                        let scale = maxSide / longest
+                        sourceCI = sourceCI.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                    }
+                }
                 guard let frameCG = sharedObscurerContext.createCGImage(sourceCI, from: sourceCI.extent) else { return }
                 try body(FrameRef(image: frameCG, frameIndex: frameIndex), pts)
                 frameIndex += 1
@@ -269,6 +318,23 @@ final class VideoRenderWorker: @unchecked Sendable {
     }
 
     // MARK: - Synchronous AVFoundation helpers
+
+    private static func estimateFrameCount(asset: AVURLAsset, track: AVAssetTrack) -> Int {
+        let sem = DispatchSemaphore(value: 0)
+        var frames = 0
+        Task {
+            defer { sem.signal() }
+            do {
+                let duration = try await asset.load(.duration)
+                let rate = try await track.load(.nominalFrameRate)
+                if rate > 0, duration.isNumeric, duration.seconds > 0 {
+                    frames = max(1, Int((duration.seconds * Double(rate)).rounded()))
+                }
+            } catch { /* leave 0 — progress shows without a denominator */ }
+        }
+        sem.wait()
+        return frames
+    }
 
     private static func loadFirstVideoTrack(_ asset: AVURLAsset) throws -> AVAssetTrack {
         let sem = DispatchSemaphore(value: 0)
@@ -320,6 +386,38 @@ final class VideoRenderWorker: @unchecked Sendable {
         sem.wait()
         if writer.status != .completed {
             throw VideoRenderError.writerFailed(writer.error.map { String(describing: $0) } ?? "writer did not complete")
+        }
+    }
+}
+
+/// Pass-1 recognizer: runs the FAST live path on the (possibly downscaled) analysis frame, then scales
+/// face boxes back to the source movie's full resolution so Pass 2 blur boxes land correctly.
+/// Fail-closed: `nil` from `recognizeLive` propagates (analyser synthesises whole-frame obscure).
+private struct AnalysisRecognizer: VideoFrameRecognizing {
+    let engine: RecognitionEngine
+    /// Full-res natural size of the movie track — boxes are scaled from analysis pixels into this space.
+    let fullSize: CGSize
+
+    func recognize(in image: CGImage, against roster: [EnrolledPerson]) -> [RecognizedFace]? {
+        guard let faces = engine.recognizeLive(in: image, orientation: .up, against: roster) else {
+            return nil
+        }
+        let aw = CGFloat(image.width), ah = CGFloat(image.height)
+        guard fullSize.width > 0, fullSize.height > 0, aw > 0, ah > 0 else { return faces }
+        let sx = fullSize.width / aw, sy = fullSize.height / ah
+        if abs(sx - 1) < 0.001, abs(sy - 1) < 0.001 { return faces }
+        return faces.map { face in
+            RecognizedFace(
+                rect: CGRect(x: face.rect.origin.x * sx, y: face.rect.origin.y * sy,
+                             width: face.rect.width * sx, height: face.rect.height * sy),
+                isMatch: face.isMatch,
+                personName: face.personName,
+                similarity: face.similarity,
+                embedFailed: face.embedFailed,
+                bestPersonName: face.bestPersonName,
+                bestScore: face.bestScore,
+                eyesAligned: face.eyesAligned,
+                personID: face.personID)
         }
     }
 }

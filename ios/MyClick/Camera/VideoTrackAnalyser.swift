@@ -51,15 +51,19 @@ struct VideoTrackAnalyser {
 
     /// Ingest one upright frame. Fail-closed: a detector throw (`nil`) records a whole-frame obscure
     /// observation on a synthetic track so Pass 2 blurs the entire frame.
-    mutating func ingest(frame: CGImage, roster: [EnrolledPerson]) {
+    /// - Parameter fullFrameSize: when Pass 1 analyses a downscaled frame, pass the movie's full-res
+    ///   natural size so the fail-closed whole-frame rect covers the Pass 2 frame (not the analysis tile).
+    mutating func ingest(frame: CGImage, roster: [EnrolledPerson], fullFrameSize: CGSize? = nil) {
         let frameIndex = nextFrameIndex
         nextFrameIndex += 1
 
         guard let recognized = recognizer.recognize(in: frame, against: roster) else {
+            let w = fullFrameSize?.width ?? CGFloat(frame.width)
+            let h = fullFrameSize?.height ?? CGFloat(frame.height)
             var synthetic = MutableTrack(id: UUID())
             synthetic.observations.append(VideoTrackObservation(
                 frameIndex: frameIndex,
-                rect: CGRect(x: 0, y: 0, width: frame.width, height: frame.height),
+                rect: CGRect(x: 0, y: 0, width: w, height: h),
                 isMatch: false,
                 similarity: -1,
                 personID: nil,

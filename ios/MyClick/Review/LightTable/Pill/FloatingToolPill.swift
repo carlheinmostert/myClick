@@ -141,8 +141,12 @@ struct FloatingToolPill: View {
 
     /// CAPTURE MODE chrome (#666 / D14) — the always-on mode indicator + the expanding Photo/Video/Live row.
     /// nil on Light Table / Stream (mode is a viewfinder concern). When non-nil the primary row shows a
-    /// shutter-miniature chip and tapping it grows the three-way selector as an in-place row under the bar.
+    /// shutter-miniature chip and tapping it grows the three-way selector as an in-place capsule row (#667).
     var captureModeChrome: CaptureModeChrome? = nil
+
+    /// STYLES rack chrome (#667 / D16) — when non-nil, the Styles toggle grows an in-place rack row inside
+    /// this capsule instead of a detached bottom slab. nil on the viewfinder (no Styles there).
+    var styleRackChrome: StyleRackChrome? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -202,8 +206,8 @@ struct FloatingToolPill: View {
     /// just occurred" — both read from `tool.stateMeaning`, so the two copies can never drift.
     @State private var barTransient: BarTransientHint?
 
-    /// THE MODE SELECTOR ROW (#666) — in-place Photo/Video/Live row under the primary bar. nil = primary only.
-    /// Styles stay a detached bottom slab (founder device feedback — #667 pulled).
+    /// THE SELF-EXPANDING ROW (#667 / D16) — at most one in-place row grown inside the capsule. nil = primary
+    /// row only. Opening mode collapses styles (and vice versa); the out-handle never develops a second slab.
     @State private var expandedRow: PillExpandedRow?
 
     /// The toggles the BAR renders as chips — the card's toggles MINUS any card-only tool (the mic, this wave).
@@ -213,8 +217,21 @@ struct FloatingToolPill: View {
     /// Whether the always-on capture-mode chip is mounted (viewfinder with `captureModeChrome`).
     private var showsCaptureModeChip: Bool { captureModeChrome != nil }
 
-    /// Whether the capture-mode selector row is currently grown under the primary bar.
-    private var hasExpandedRow: Bool { expandedRow == .captureMode }
+    /// Whether an expanded content row is currently grown inside the capsule.
+    /// Styles follows the Styles toggle's live `isOn` (so a card tap and a bar tap agree); mode uses
+    /// `expandedRow`. At most one — mode wins if both somehow lit (opening mode turns Styles off).
+    private var activeExpandedRow: PillExpandedRow? {
+        if expandedRow == .captureMode { return .captureMode }
+        if styleRackChrome != nil,
+           let styles = tools.first(where: { $0.id == ToggleSpec.styles.id }),
+           styles.isOn() {
+            return .styles
+        }
+        return expandedRow
+    }
+
+    /// Whether an expanded content row is currently grown inside the capsule.
+    private var hasExpandedRow: Bool { activeExpandedRow != nil }
 
     /// The CURRENT device orientation, derived purely from the device-true `safeFrame` shape.
     private var orientation: PillOrientation { PillOrientation.from(safeFrame: safeFrame) }
@@ -276,20 +293,36 @@ struct FloatingToolPill: View {
     /// The always-on capture-mode chip's drawn width (matches a toggle chip), 0 when absent.
     private var captureModeChipWidth: CGFloat { showsCaptureModeChip ? toggleChip : 0 }
 
-    /// Approximate width of the expanded capture-mode selector row. Used so clamping / free-float measure the
-    /// taller/wider footprint while the row is open. Grows LEFT of the fixed right zone.
+    /// Approximate width of an expanded content row (mode selector or styles rack). Used so clamping /
+    /// free-float measure the taller/wider footprint while a row is open. Grows LEFT of the fixed right zone.
     private var expandedRowWidth: CGFloat {
-        guard hasExpandedRow else { return 0 }
-        // Three mini-shutters + gaps + pad.
-        return 3 * toggleChip + 2 * barSpacing + hPad * 2
+        switch activeExpandedRow {
+        case .captureMode:
+            // Three mini-shutters + gaps + pad.
+            return 3 * toggleChip + 2 * barSpacing + hPad * 2
+        case .styles:
+            // Family swatch chips + optional App-default; give the capsule room to grow left.
+            return 300
+        case .keyPhoto, .zoom:
+            return 220
+        case nil:
+            return 0
+        }
     }
 
-    /// Height of the expanded capture-mode row (0 when collapsed). The primary row stays `barHeight`.
-    private var expandedRowHeight: CGFloat { hasExpandedRow ? barHeight : 0 }
+    /// Height of the expanded content row (0 when collapsed). The primary row stays `barHeight`.
+    private var expandedRowHeight: CGFloat {
+        switch activeExpandedRow {
+        case .captureMode: return barHeight
+        case .styles:      return 96   // family swatch row + optional sub-strip
+        case .keyPhoto, .zoom: return barHeight
+        case nil:          return 0
+        }
+    }
 
     /// The bar's on-screen size — its width grows with the number of bar toggle chips and the temporary undo
     /// chip in the LEFT zone, plus the nav cluster in the fixed RIGHT zone, so snapping/clamping measure the real
-    /// footprint. When the mode selector is open (#666), width is at least the expanded content and height grows
+    /// footprint. When an expanded row is open (#667), width is at least the expanded content and height grows
     /// by the row. The composition mirrors the `toolbarBar` HStack exactly, in render order:
     ///   leading pad + mode chip + toggles + undo + divider + nav + tool button + tight corner tuck, then the grip OUTSIDE.
     /// The single `HStack(spacing: barSpacing)` puts ONE `barSpacing` BETWEEN each adjacent pair of children and
@@ -541,17 +574,18 @@ struct FloatingToolPill: View {
 
     private var toolbarBar: some View {
         HStack(spacing: gripGap) {
-            // THE PILL CHROME — primary row on top; optional capture-mode selector row below with an
-            // internal seam (#666). Fixed corner radius (not Capsule) so expanded height does not round
-            // the corners further. Styles stay a detached bottom slab (not in-pill).
+            // THE CAPSULE — one continuous rounded outline that grows rows in place (#667 / D16). Primary
+            // row on top; an optional expanded content row below with an internal seam. Fixed right zone
+            // (nav / system / chevron); left zone grows leftward. Never a detached slab.
             VStack(spacing: 0) {
                 primaryRow
-                if hasExpandedRow {
+                if let row = activeExpandedRow {
+                    // INTERNAL SEAM — hairline between primary and expanded row; the outline stays one capsule.
                     Rectangle()
                         .fill(.white.opacity(0.18))
                         .frame(height: 1)
                         .padding(.horizontal, 10)
-                    captureModeExpandedRow
+                    expandedRowContent(row)
                         .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
@@ -564,7 +598,7 @@ struct FloatingToolPill: View {
                     )
             )
             .animation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.32, dampingFraction: 0.86),
-                       value: expandedRow)
+                       value: activeExpandedRow)
 
             // THE GRIP — OUTSIDE the capsule, transparent (no fill behind it), its two arcs concentric with the
             // capsule's rounded right cap (AH12). Drawn at full bar height so the arcs wrap from the flat top to
@@ -621,29 +655,46 @@ struct FloatingToolPill: View {
         .frame(height: barHeight)
     }
 
-    /// The Photo/Video/Live selector row grown under the primary bar (#666).
+    /// Content of the currently expanded in-place row (#667).
     @ViewBuilder
-    private var captureModeExpandedRow: some View {
-        if let chrome = captureModeChrome {
-            CaptureModeSelectorRow(
-                selected: chrome.mode,
-                isRecording: chrome.isRecording,
-                chipSize: toggleChip
-            ) { tapped in
-                let result = CaptureModeSelection.resolveTap(current: chrome.mode, tapped: tapped)
-                Haptics.tap()
-                chrome.onSelect(result.mode)
-                withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.32, dampingFraction: 0.86)) {
-                    if !result.keepExpanded { expandedRow = nil }
+    private func expandedRowContent(_ row: PillExpandedRow) -> some View {
+        switch row {
+        case .captureMode:
+            if let chrome = captureModeChrome {
+                CaptureModeSelectorRow(
+                    selected: chrome.mode,
+                    isRecording: chrome.isRecording,
+                    chipSize: toggleChip
+                ) { tapped in
+                    let result = CaptureModeSelection.resolveTap(current: chrome.mode, tapped: tapped)
+                    Haptics.tap()
+                    chrome.onSelect(result.mode)
+                    withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.32, dampingFraction: 0.86)) {
+                        if !result.keepExpanded { expandedRow = nil }
+                    }
                 }
+                .padding(.horizontal, hPad)
+                .padding(.vertical, 6)
+                .frame(minHeight: expandedRowHeight)
             }
-            .padding(.horizontal, hPad)
-            .padding(.vertical, 6)
-            .frame(minHeight: expandedRowHeight)
+        case .styles:
+            if let rack = styleRackChrome {
+                StyleRackView(
+                    selected: rack.selected,
+                    isOverridden: rack.isOverridden,
+                    onSelect: rack.onSelect,
+                    onClear: rack.onClear,
+                    embeddedInPill: true
+                )
+                .frame(minHeight: expandedRowHeight)
+            }
+        case .keyPhoto, .zoom:
+            // Reserved — not wired this slice (#668 / #664).
+            EmptyView()
         }
     }
 
-    /// Toggle the capture-mode row open/closed.
+    /// Toggle an expanded row open/closed. Opening one collapses any other (single-expand).
     private func toggleExpandedRow(_ row: PillExpandedRow) {
         setExpandedRow(expandedRow == row ? nil : row)
     }
@@ -727,19 +778,34 @@ struct FloatingToolPill: View {
     // MARK: tool dispatch
 
     /// A BAR toggle chip was tapped: flip it in place with a light haptic. Does NOT open the card (the chip IS
-    /// the shortcut). Disarms nothing — no card is open.
+    /// the shortcut). Disarms nothing — no card is open. Styles (#667): when `styleRackChrome` is wired, the
+    /// Styles chip grows/collapses an in-place capsule row instead of a detached slab — same grammar as mode.
     private func handleBarToggle(_ tool: PillTool) {
         guard PillTapDispatch.activatesOnTap(kind: tool.kind) else { return }
+        if tool.id == ToggleSpec.styles.id, styleRackChrome != nil {
+            setExpandedRow(activeExpandedRow == .styles ? nil : .styles)
+            showBarTransient(for: tool)
+            return
+        }
         Haptics.tap()
         tool.activate()
         showBarTransient(for: tool)   // K38 — mirror the card's flip-time explanation to the direct bar tap
     }
 
-    /// Set the expanded capture-mode row (collapses when nil / another open).
+    /// Set the expanded in-place row, keeping the Styles toggle's host `isOn` in sync when Styles chrome is wired.
     private func setExpandedRow(_ row: PillExpandedRow?) {
         Haptics.tap()
+        let wasStyles = activeExpandedRow == .styles
+        let willStyles = row == .styles
         withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.32, dampingFraction: 0.86)) {
-            expandedRow = (row == .captureMode) ? row : nil
+            // Opening mode (or collapsing) clears the local expanded marker; Styles open/close is owned by
+            // the Styles toggle's `isOn` (see `activeExpandedRow`).
+            expandedRow = (row == .styles) ? nil : row
+        }
+        if wasStyles != willStyles, styleRackChrome != nil,
+           let styles = tools.first(where: { $0.id == ToggleSpec.styles.id }),
+           styles.isOn() != willStyles {
+            styles.activate()
         }
     }
 
@@ -771,9 +837,20 @@ struct FloatingToolPill: View {
     }
 
     /// A CARD toggle tile was tapped: flip it LIVE and DISARM any armed action (the card stays open).
+    /// Styles (#667): flipping Styles from the card also grows/collapses the in-place capsule row and
+    /// closes the card so the photographer sees the rack (the card would cover it).
     private func handleCardToggleTap(_ tool: PillTool) {
         guard PillTapDispatch.activatesOnTap(kind: tool.kind) else { return }
         disarm()
+        if tool.id == ToggleSpec.styles.id, styleRackChrome != nil {
+            let opening = !tool.isOn()
+            tool.activate()
+            withAnimation(reduceMotion ? .easeOut(duration: 0.12) : .spring(response: 0.32, dampingFraction: 0.86)) {
+                expandedRow = opening ? .styles : nil
+            }
+            if opening { closeCard() }
+            return
+        }
         tool.activate()
     }
 

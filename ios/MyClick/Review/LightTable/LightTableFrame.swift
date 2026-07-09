@@ -40,6 +40,9 @@ struct LightTableFrame: Identifiable {
     /// Whether this frame is a VIDEO (video/Live-Photo spine). Drives the in-loupe playback affordance and, with
     /// `isRendering`, the `.rendering` placeholder tile. `false` for stills.
     var isVideo: Bool
+    /// Live Pass 1/2 progress while `isRendering` (nil once flipped to `.undecided`, or before the worker
+    /// reports). Overlay UI only — never persisted, never baked into the saved movie.
+    var renderProgress: VideoRenderProgress?
 
     /// A video whose obscured render movie is still being produced in the background: NOT reviewable, NOT
     /// developable, NOT playable — it shows a content-free placeholder tile until the worker flips it to
@@ -52,6 +55,7 @@ struct LightTableFrame: Identifiable {
         contributingClickIDs = item.clickRefs ?? []
         styleToken = item.styleToken
         isVideo = item.isVideo
+        renderProgress = nil
     }
 
     #if DEBUG
@@ -63,6 +67,7 @@ struct LightTableFrame: Identifiable {
         self.contributingClickIDs = contributingClickIDs
         self.styleToken = nil
         self.isVideo = false
+        self.renderProgress = nil
     }
     #endif
 

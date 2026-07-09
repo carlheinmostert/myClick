@@ -1214,17 +1214,9 @@ struct LightTableView: View {
                 case .files:  FilesImportPicker(onPicked: runImport)
                 }
             }
-            // VIDEO (video/Live-Photo spine, Stage B) — a "finishing video" banner while one or more captured
-            // videos are still being obscured. `.rendering` items ALSO sit on the strip as placeholders (honest
-            // immediate feedback); keep/develop/play stay gated until the worker flips them to `.undecided`.
-            // Banner clears the Dynamic Island via the host-threaded `deviceSafeArea` (this surface's own
-            // GeometryReader reports `.zero` insets on device — same lie the loupe already works around).
-            .overlay(alignment: .top) {
-                if session.hasRenderingVideos {
-                    renderingVideoBanner(count: session.renderingVideoFrames.count)
-                        .padding(.top, max(deviceSafeArea.top, 12) + 8)
-                }
-            }
+            // VIDEO (video/Live-Photo spine, Stage B) — `.rendering` items sit on the strip as in-place
+            // placeholders with frame/percent progress. That strip chrome is the ONLY busy feedback (no top
+            // banner — it clashed with the Dynamic Island). Keep/develop/play stay gated until `.undecided`.
             // VIDEO — minimal in-loupe/centred playback of the OBSCURED render movie so a human can confirm faces
             // are obscured in motion (never the sealed original). Present the player over the decrypted temp file.
             .sheet(item: $playingVideo) { video in
@@ -1511,7 +1503,9 @@ struct LightTableView: View {
                         onUndo: { performUndo() },
                         // K36b: the myClick (Clicks-hub) + Settings controls ride the toolbar on THIS surface too,
                         // so they are reachable independent of surface. nil on non-host callers (harness/previews).
-                        systemControls: systemControls
+                        systemControls: systemControls,
+                        // #667 / D16 — Styles grows as an in-place capsule row (not a detached bottom slab).
+                        styleRackChrome: styleRackChromeForPill
                     )
                     .id(currentPillSurface)
                     // The device-true layout frame: the pill positions + drags inside THIS, not the inflated `geo`.
@@ -1522,22 +1516,7 @@ struct LightTableView: View {
                     .coordinateSpace(name: Self.tablePillSpace)
                 }
             }
-            // THE STYLE RACK (Obscure Styles v2) — grown from the pill's Styles toggle, overlaying the
-            // whole surface bottom-anchored, clear of the drying-line band. Restyles the CURRENT photo.
-            // (#667 in-pill migration reverted per founder device feedback on build 1531.)
-            .overlay(alignment: .bottom) {
-                if stylesRackOpen, let targetID = styleTargetFrameID {
-                    StyleRackView(
-                        selected: session.effectiveStyle(for: targetID),
-                        isOverridden: session.styleOverrides[targetID] != nil,
-                        onSelect: { style in _ = session.setStyleOverride(style, for: targetID) },
-                        onClear: { _ = session.setStyleOverride(nil, for: targetID) }
-                    )
-                    .padding(.bottom, 96)   // clear of the drying-line band; tune on device
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                }
-            }
-            .animation(.spring(response: 0.32, dampingFraction: 0.86), value: stylesRackOpen)
+            // Style rack migrated into FloatingToolPill's self-expanding capsule (#667) — no detached slab.
         }
     }
 
@@ -1927,23 +1906,6 @@ struct LightTableView: View {
         }
     }
 
-    /// The "finishing video" banner shown while one or more captured videos are still being obscured in the
-    /// background (video/Live-Photo spine). Non-interactive; auto-clears when rendering completes. Overlay UI
-    /// only — never baked into a saved render. Top inset is applied by the caller using `deviceSafeArea.top`
-    /// so the capsule clears the Dynamic Island (this surface's nested GeometryReader reports zero insets).
-    private func renderingVideoBanner(count: Int) -> some View {
-        HStack(spacing: 8) {
-            ProgressView().tint(.white)
-            Text(count == 1 ? "Finishing 1 video…" : "Finishing \(count) videos…")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.white)
-        }
-        .padding(.horizontal, 14).padding(.vertical, 8)
-        .background(.ultraThinMaterial, in: Capsule())
-        .allowsHitTesting(false)
-        .accessibilityIdentifier("lighttable.video.rendering")
-    }
-
     private func plate(_ frame: LightTableFrame, at index: Int) -> some View {
         NegativeTrimFrame(frameNumber: positionTop(at: index),
                           positionLabel: positionBottom(at: index)) {
@@ -1968,7 +1930,7 @@ struct LightTableView: View {
                              faces: frame.faces,
                              showMarkers: session.showMarkers && !frame.isRendering)
                 if frame.isRendering {
-                    renderingPlaceholderChrome
+                    renderingPlaceholderChrome(for: frame)
                 }
             }
         }
@@ -1983,19 +1945,42 @@ struct LightTableView: View {
         .allowsHitTesting(!frame.isRendering)
     }
 
-    /// Honest "still finishing" chrome over a `.rendering` strip placeholder. Overlay UI only.
-    private var renderingPlaceholderChrome: some View {
-        ZStack {
+    /// Honest in-place "still finishing" chrome over a `.rendering` strip placeholder — the ONLY busy
+    /// feedback (no top banner). Shows Pass 1/2 progress when the worker reports it. Overlay UI only —
+    /// never written into the saved movie.
+    private func renderingPlaceholderChrome(for frame: LightTableFrame) -> some View {
+        let progress = frame.renderProgress
+        let fraction = progress?.overallFraction ?? progress?.fractionCompleted
+        let label: String = {
+            guard let progress else { return "Rendering…" }
+            if let total = progress.totalFrames, total > 0 {
+                return "\(progress.phaseLabel)… \(progress.completedFrames)/\(total)"
+            }
+            if let pct = progress.percent {
+                return "\(progress.phaseLabel)… \(pct)%"
+            }
+            return "\(progress.phaseLabel)…"
+        }()
+        return ZStack {
             Color.black.opacity(0.45)
             VStack(spacing: 8) {
-                ProgressView().tint(.white)
-                Text("Rendering…")
+                if let fraction {
+                    ProgressView(value: fraction)
+                        .tint(.white)
+                        .frame(maxWidth: 96)
+                } else {
+                    ProgressView().tint(.white)
+                }
+                Text(label)
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 8)
             }
         }
         .allowsHitTesting(false)
         .accessibilityIdentifier("lighttable.video.rendering.plate")
+        .accessibilityValue(label)
     }
 
     /// Rasterise the WHOLE centred plate — the `NegativeTrimFrame` (black rebate bands + punched sprocket
@@ -2383,6 +2368,19 @@ struct LightTableView: View {
         let negatives = session.negativeFrames
         guard negatives.indices.contains(session.currentIndex) else { return negatives.first?.id }
         return negatives[session.currentIndex].id
+    }
+
+    /// Styles chrome for the FloatingToolPill's in-place expanding row (#667). nil when there is no
+    /// target photo (empty table) — the Styles toggle still flips `stylesRackOpen`, but the pill has
+    /// nothing to grow a rack for until a frame exists.
+    private var styleRackChromeForPill: StyleRackChrome? {
+        guard let targetID = styleTargetFrameID else { return nil }
+        return StyleRackChrome(
+            selected: session.effectiveStyle(for: targetID),
+            isOverridden: session.styleOverrides[targetID] != nil,
+            onSelect: { style in _ = session.setStyleOverride(style, for: targetID) },
+            onClear: { _ = session.setStyleOverride(nil, for: targetID) }
+        )
     }
 
     /// THE DRILL-OUT HANDLE state for the bar (part 3). Built from the current surface: the depth lights the

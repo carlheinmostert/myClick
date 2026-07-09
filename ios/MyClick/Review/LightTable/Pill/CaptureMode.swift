@@ -33,12 +33,10 @@ enum CaptureMode: String, CaseIterable, Equatable, Codable {
     }
 }
 
-/// Which in-place row the FloatingToolPill currently has grown for the capture-mode selector (#666).
-/// Styles stay a detached bottom slab (founder device feedback on build 1531 — #667 requirement pulled).
-/// `nil` = primary row only. Reserved cases kept for future loupe / zoom expand work.
+/// Which in-place row the FloatingToolPill capsule currently has grown (#667 / D16). At most one row is
+/// expanded at a time — opening another collapses the previous. `nil` = capsule is the single primary row.
 enum PillExpandedRow: Equatable {
     case captureMode
-    /// Reserved — Styles no longer expands in-pill (#667 pulled).
     case styles
     /// Reserved for the loupe Live-Photo key-photo scrub (#668 / D15) — not wired this slice.
     case keyPhoto
@@ -58,6 +56,16 @@ struct CaptureModeChrome {
     var onSelect: (CaptureMode) -> Void
 }
 
+/// Light Table Styles chrome handed to `FloatingToolPill` so the Styles toggle grows an in-place rack row
+/// instead of a detached slab (#667). The rack content itself stays in `StyleRackView`; this is just the
+/// host wiring.
+struct StyleRackChrome {
+    var selected: ObscureStyle
+    var isOverridden: Bool
+    var onSelect: (ObscureStyle) -> Void
+    var onClear: () -> Void
+}
+
 /// Pure helpers for the capture-mode selector — unit-testable with no SwiftUI host.
 enum CaptureModeSelection {
     /// Tapping an already-selected mode collapses the row; tapping a different mode selects it AND collapses.
@@ -67,9 +75,15 @@ enum CaptureModeSelection {
         return (tapped, false)
     }
 
-    /// Opening the mode row (single-expand for the mode selector).
+    /// Opening the mode row collapses any other expanded row (single-expand invariant).
     static func expandMode(collapsing other: PillExpandedRow?) -> PillExpandedRow {
         _ = other
         return .captureMode
+    }
+
+    /// Opening Styles collapses any other expanded row.
+    static func expandStyles(collapsing other: PillExpandedRow?) -> PillExpandedRow {
+        _ = other
+        return .styles
     }
 }

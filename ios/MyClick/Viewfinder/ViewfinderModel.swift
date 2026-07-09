@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import AudioToolbox
 import CoreGraphics
 import QuartzCore
 import UIKit
@@ -593,6 +594,12 @@ final class ViewfinderModel: NSObject, ObservableObject {
                 self?.lightTable?.applyVideoRender(id: rendered.id, poster: rendered.poster, faces: rendered.faces)
             }
         }
+        // Strip-placeholder progress (Pass 1/2) — overlay UI only; never baked into the saved movie.
+        videoRenderWorker?.setOnProgress { [weak self] id, progress in
+            Task { @MainActor in
+                self?.lightTable?.updateVideoRenderProgress(id: id, progress: progress)
+            }
+        }
         // The teach -> live-roster-refresh hook (finding 9): the viewfinder + capture pipeline must see a
         // corrected template on the very next frame/shot. `refreshRoster()` is now async (it decrypts the
         // backend roster), lock-guarded, so firing it in a detached Task from the main-actor identify path
@@ -730,11 +737,11 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// it can run from `start()` on whatever thread `.onAppear` delivers.
     private static func buildPipelines(threshold: Double, minFaceRatio: Double) -> (FrameProcessor, CapturePipeline) {
         let pipeline = DefaultRecognitionPipeline(threshold: threshold)
-        let processor = FrameProcessor(pipeline: pipeline, obscurer: EllipseObscurer(),
-                                       liveStyle: AppSettings.storedObscureStyle())
+        let processor = FrameProcessor(pipeline: pipeline, obscurer: EllipseObscurer())
         // STILL (capture) path only. The recall lever lands here and NOT on the live viewfinder's
         // `FrameProcessor` (which stays the fast single-pass path): the tiled first pass uses the
         // (dev-tunable) small-face floor `minFaceRatio` (#130 / #51).
+        // Live style is read from Settings on every frame inside FrameProcessor (not snapshotted here).
         let capture = CapturePipeline(
             processor: CaptureProcessor(detector: TiledFaceDetector(minFaceRatioInTile: minFaceRatio),
                                         pipeline: pipeline))
@@ -880,6 +887,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
     /// Start recording video (Video mode shutter press). Suspends the background render worker for the duration
     /// (it must not contend the camera while recording), then records into an `NSFileProtectionComplete` temp file.
+    /// Plays a tasteful system begin-recording click (overlay only — never mixed into the saved movie).
     @MainActor
     func recordVideo() {
         guard !isRecordingVideo else { return }
@@ -889,20 +897,30 @@ final class ViewfinderModel: NSObject, ObservableObject {
         }
         isRecordingVideo = true
         recordingStartedAt = Date()
+        Self.playRecordingCue(starting: true)
         videoRenderWorker?.setRecording(true)   // never render while the camera is recording
         camera.startVideoRecording(to: url)
     }
 
     /// Stop the in-flight video recording (second shutter press in Video mode). The finished file arrives via
     /// `cameraSession(_:didFinishRecordingTo:error:)`. Idempotent — a no-op if not recording.
+    /// Plays a tasteful system end-recording click (overlay only — never mixed into the saved movie).
     @MainActor
     func stopVideoRecording() {
         guard isRecordingVideo else { return }
         isRecordingVideo = false
         recordingStartedAt = nil
+        Self.playRecordingCue(starting: false)
         camera.stopVideoRecording()
         // Resume the worker; `didFinishRecordingTo` will enqueue the just-recorded clip once it lands.
         videoRenderWorker?.setRecording(false)
+    }
+
+    /// System begin/end video-recording cues (AudioServices 1113 / 1114). Overlay UI only — these play through
+    /// the system sound channel and are NEVER mixed into the AVAssetWriter / sealed movie.
+    private static func playRecordingCue(starting: Bool) {
+        // 1113 = begin_video_recording, 1114 = end_video_recording (Apple Camera–adjacent system sounds).
+        AudioServicesPlaySystemSound(SystemSoundID(starting ? 1113 : 1114))
     }
 
     /// THE MODE-AWARE SHUTTER PRESS (#666). Photo / Live → still capture (`shutter()`); Video → start or stop

@@ -32,20 +32,26 @@ struct FrameResult {
 struct FrameProcessor {
     let pipeline: RecognitionPipeline
     let obscurer: ImageObscuring
-    /// The style the LIVE preview renders (Obscure Styles v2) — the stored app default, re-sourced at
-    /// camera open exactly like the match threshold (`buildPipelines`). Rendered at `.live` quality:
-    /// square/hex mosaic native; crystal/painterly/sticker degrade to deterministic same-cost
-    /// stand-ins (see StyleFill.Quality). The SAVED photo always renders the true style at `.develop`.
-    let liveStyle: ObscureStyle
+    /// Optional override for tests. Production leaves this nil and reads
+    /// `AppSettings.storedObscureStyle()` on every frame so the live preview tracks the Settings
+    /// default immediately (no camera reopen required). Rendered at `.live` quality: square/hex
+    /// mosaic native; crystal/painterly/sticker degrade to deterministic same-cost stand-ins
+    /// (see StyleFill.Quality). The SAVED photo always renders the true style at `.develop`.
+    let liveStyleOverride: ObscureStyle?
     /// The shared recognition engine, composed from this processor's pipeline so the live path runs
     /// the identical detect -> crop -> embed -> match kernel the still path and the bench share.
     private let engine: RecognitionEngine
 
+    /// The style the LIVE preview renders right now — Settings default unless a test override is set.
+    var liveStyle: ObscureStyle {
+        liveStyleOverride ?? AppSettings.storedObscureStyle()
+    }
+
     init(pipeline: RecognitionPipeline, obscurer: ImageObscuring,
-         liveStyle: ObscureStyle = .factoryDefault) {
+         liveStyle: ObscureStyle? = nil) {
         self.pipeline = pipeline
         self.obscurer = obscurer
-        self.liveStyle = liveStyle
+        self.liveStyleOverride = liveStyle
         self.engine = RecognitionEngine(pipeline: pipeline)
     }
 

@@ -266,7 +266,15 @@ final class LightTableSession: ObservableObject {
         frames[i].faces = faces
         frames[i].state = .undecided
         frames[i].render = nil   // the full render + render movie hydrate on demand from the pocket
+        frames[i].renderProgress = nil
         clampIndex()
+    }
+
+    /// Patch in-flight Pass 1/2 progress onto a `.rendering` strip placeholder (overlay UI only).
+    /// A no-op if the frame is gone or no longer rendering.
+    func updateVideoRenderProgress(id: UUID, progress: VideoRenderProgress) {
+        guard let i = frames.firstIndex(where: { $0.id == id }), frames[i].isRendering else { return }
+        frames[i].renderProgress = progress
     }
 
     /// Decrypt a video frame's OBSCURED render movie to a temp `.mov` for playback (in-loupe AVPlayer). NEVER the
