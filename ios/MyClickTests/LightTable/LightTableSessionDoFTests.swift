@@ -21,9 +21,9 @@ final class LightTableSessionDoFTests: XCTestCase {
         var seenStyles: [ObscureStyle] = []
         var result: CGImage?
         func render(original: CGImage, faces: [FaceRecord], style: ObscureStyle,
-                    quality: StyleFill.Quality) -> CGImage? {
+                    quality: StyleFill.Quality, depthMap: CaptureDepthMap?) -> DoFRenderOutcome? {
             seenStyles.append(style)
-            return result
+            return result.map { DoFRenderOutcome(image: $0, tier: .segmentation) }
         }
     }
 

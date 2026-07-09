@@ -375,11 +375,11 @@ final class CaptureBurstProbeDriver: NSObject, ObservableObject {
         // empty array is recorded as a failed run by `run()` rather than fabricating a result.
         if CaptureBurstProbeDriver.distinctFrames {
             self.seededFrames = (0..<count).compactMap { v in
-                BurstFaceFixture.makeCompressed(variant: v).map { CapturedFrame.compressed(data: $0, orientation: .up) }
+                BurstFaceFixture.makeCompressed(variant: v).map { CapturedFrame.compressed(data: $0, orientation: .up, depthPayload: nil) }
             }
         } else {
             self.seededFrames = BurstFaceFixture.makeCompressed().map {
-                [CapturedFrame.compressed(data: $0, orientation: .up)]
+                [CapturedFrame.compressed(data: $0, orientation: .up, depthPayload: nil)]
             } ?? []
         }
         super.init()

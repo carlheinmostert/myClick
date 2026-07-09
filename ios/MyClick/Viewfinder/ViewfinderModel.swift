@@ -1386,8 +1386,9 @@ final class ViewfinderModel: NSObject, ObservableObject {
 
             // (4b) Deferred obscure pass on the serial actor, then obscure-once, then resolve + persist. Each
             // terminal branch releases the permit exactly once (fail branches via `failAndRelease`; success via
-            // `resolveAndPersist`).
-            await self.runObscurePass(id: captureID, original: original, roster: roster)
+            // `resolveAndPersist`). Mode A capture-depth rides with the compressed frame until pocket seal.
+            await self.runObscurePass(id: captureID, original: original, roster: roster,
+                                      depthPayload: captured.depthPayload)
         }
     }
 
@@ -1424,7 +1425,8 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// `resolveAndPersist`. No exception-driven control flow: the obscure-nil case is an `ASK`, not a trap.
     ///
     /// Called only after a backpressure permit has been acquired; every path out of it releases that permit.
-    private func runObscurePass(id captureID: UUID, original: CGImage, roster: [EnrolledPerson]) async {
+    private func runObscurePass(id captureID: UUID, original: CGImage, roster: [EnrolledPerson],
+                                depthPayload: Data?) async {
         do {
             let (item, ms) = try await self.currentCapturePipeline().run(original: original, roster: roster)
             // The async obscure pass finished — this is the background work (#232). The rig log records it so
@@ -1467,7 +1469,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
             // original. nil leaves the previous thumbnail in place rather than clearing to a glyph.
             let thumb = self.makeThumbnail(from: item, render: render)
             await self.resolveAndPersist(id: captureID, item: item, ms: ms, render: render, thumb: thumb,
-                                         styleToken: captureStyle.token)
+                                         styleToken: captureStyle.token, depthPayload: depthPayload)
         } catch {
             // One generic, calm signal in the tray (the failed card carries the user-facing copy);
             // the engineering signal — WHICH stage — lives in the log, readable from a sysdiagnose
@@ -1520,7 +1522,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
     /// `persistToPocket` only after the write SUCCEEDS; if the pocket is unavailable or the write fails it does
     /// NOT release, so the fallback can still render/save the original.
     private func resolveAndPersist(id captureID: UUID, item: ReviewItem, ms: Int, render: CGImage,
-                                   thumb: CGImage?, styleToken: String) async {
+                                   thumb: CGImage?, styleToken: String, depthPayload: Data?) async {
         await MainActor.run {
             // NOTE: `processingCount -= 1` deliberately does NOT happen here (#256). On the success
             // path the badge is the SUM `lightTable.onTableCount + processingCount`, and the Light
@@ -1539,7 +1541,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
             #endif
         }
         await self.persistToPocket(item, render: render, releasingTrayOriginalFor: captureID,
-                                   styleToken: styleToken)
+                                   styleToken: styleToken, depthPayload: depthPayload)
         // MONOTONE-BADGE HAND-OFF (#256): decrement the in-flight count ONLY NOW — after `persistToPocket`
         // has run, so on the common success path `appendPersisted` has ALREADY bumped the Light Table
         // count. The badge sum is `onTableCount + processingCount`, so doing on-table +1 (in persist)
@@ -1624,7 +1626,7 @@ final class ViewfinderModel: NSObject, ObservableObject {
     @MainActor
     private func persistToPocket(_ item: ReviewItem, render: CGImage,
                                  releasingTrayOriginalFor captureID: UUID,
-                                 styleToken: String) async {
+                                 styleToken: String, depthPayload: Data? = nil) async {
         guard let session = lightTable, let store = pocketStore else { return }
         guard item.status == .ready, let original = item.original else { return }
         let faces = item.faces.map(FaceBridge.record)
@@ -1655,12 +1657,14 @@ final class ViewfinderModel: NSObject, ObservableObject {
         // FAIL-CLOSED on a write failure: the detached task returns nil (logged loud, never a silent drop), we do
         // NOT release the original (so the tray fallback can still render/save it, and reconcile can recover), and
         // the caller's permit is released exactly once on its own path regardless — no permit leak.
+        // Optional Mode A depthPayload seals as `<id>.depth.enc` under the same content key (PROTOCOL §8.8).
         let writtenID: UUID? = await Task.detached(priority: .userInitiated) {
             defer { sharedObscurerContext.clearCaches() }
             do {
                 return try store.putUndecided(original: original, render: render, faces: faces,
                                               mode: ProvenanceStamp.Mode.capture.rawValue,
-                                              clickRefs: clickIDs, styleToken: styleToken)
+                                              clickRefs: clickIDs, styleToken: styleToken,
+                                              depthPayload: depthPayload)
             } catch {
                 os_log("failed to persist capture to the Light Table pocket: %{public}@",
                        log: .default, type: .error, String(describing: error))

@@ -81,7 +81,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
     @discardableResult
     func putUndecided(original: CGImage, render: CGImage, faces: [FaceRecord],
                       mode: String? = nil, clickRefs: [UUID]? = nil,
-                      styleToken: String? = nil) throws -> UUID {
+                      styleToken: String? = nil,
+                      depthPayload: Data? = nil) throws -> UUID {
         let id = UUID()
         let contentKey = SymmetricKey(size: .bits256)
         let originalName = "\(id).orig.enc"
@@ -99,6 +100,17 @@ final class EncryptedPocketStore: @unchecked Sendable {
         let thumb = Self.thumbnail(of: render)
         try blobs.write(try BlobCrypto.seal(ImageCodec.encodeJPEG(thumb), with: contentKey),
                         name: thumbName)
+        // Optional Mode A capture-depth (PROTOCOL §8.8). Validated before seal; invalid payload is
+        // dropped loud (nil depthBlob) — never a clear write, never blocks the pocket item.
+        var depthName: String? = nil
+        if let depthPayload {
+            if CaptureDepthMap.decode(depthPayload) != nil {
+                depthName = "\(id).depth.enc"
+                try blobs.write(try BlobCrypto.seal(depthPayload, with: contentKey), name: depthName!)
+            } else {
+                Self.log.error("pocket putUndecided: depthPayload failed CaptureDepthMap.decode — sealing without depth")
+            }
+        }
         let now = Date()
         // The capture timestamp IS the append order — O(1), no scan of existing records (ADR-0008).
         let order = now.timeIntervalSince1970
@@ -107,7 +119,7 @@ final class EncryptedPocketStore: @unchecked Sendable {
             wrappedContentKey: try BlobCrypto.wrap(contentKey, under: storeKey),
             originalBlob: originalName, renderBlob: renderName, thumbnailBlob: thumbName,
             faces: faces, displayOrder: order, mode: mode, clickRefs: clickRefs,
-            styleToken: styleToken)
+            styleToken: styleToken, depthBlob: depthName)
         try journal.upsert(record)     // commit marker, written LAST
         return id
     }
@@ -140,6 +152,8 @@ final class EncryptedPocketStore: @unchecked Sendable {
                                   createdAt: record.createdAt, faces: record.faces,
                                   displayOrder: record.effectiveOrder, clickRefs: record.clickRefs,
                                   styleToken: record.styleToken, dof: record.dof ?? false,
+                                  hasDepth: record.depthBlob != nil,
+                                  dofTier: record.dofTier,
                                   editOps: record.editOps ?? [])
             }
     }
@@ -202,6 +216,7 @@ final class EncryptedPocketStore: @unchecked Sendable {
         try blobs.delete(name: record.originalBlob)
         try blobs.delete(name: record.renderBlob)
         if let thumbBlob = record.thumbnailBlob { try blobs.delete(name: thumbBlob) }
+        if let depthBlob = record.depthBlob { try blobs.delete(name: depthBlob) }
     }
 
     private func setState(_ id: UUID, _ state: PocketState, decidedAt: Date?) throws {
@@ -218,7 +233,7 @@ final class EncryptedPocketStore: @unchecked Sendable {
     /// the strip plate reflects the fix even when the frame is dehydrated (wave-lazy-render). A legacy record
     /// with no thumbnail blob gains one here (lazy migration on its first face-fix write).
     func update(_ id: UUID, render: CGImage, faces: [FaceRecord], styleToken: String? = nil,
-                dof: Bool? = nil, editOps: [EditOp]? = nil) throws {
+                dof: Bool? = nil, dofTier: String? = nil, editOps: [EditOp]? = nil) throws {
         guard var record = try journal.loadOne(id) else {     // O(1) — rewrite ONE sidecar
             throw StoreError.itemNotFound(id)
         }
@@ -230,7 +245,11 @@ final class EncryptedPocketStore: @unchecked Sendable {
         record.thumbnailBlob = thumbName
         record.faces = faces
         if let styleToken { record.styleToken = styleToken }   // nil = leave the recorded style unchanged
-        if let dof { record.dof = dof }                        // nil = leave the recorded option unchanged
+        if let dof {
+            record.dof = dof                        // nil arg = leave the recorded option unchanged
+            if !dof { record.dofTier = nil }        // DoF off clears tier
+        }
+        if let dofTier { record.dofTier = dofTier } // explicit tier from depth-guided / seg render
         if let editOps { record.editOps = editOps.isEmpty ? nil : editOps }  // empty -> omit (legacy-shaped)
         try journal.upsert(record)
     }
@@ -293,6 +312,22 @@ final class EncryptedPocketStore: @unchecked Sendable {
         }
         let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
         return try ImageCodec.decode(try BlobCrypto.open(try blobs.read(name: record.originalBlob), with: key))
+    }
+
+    /// Decrypt the optional Mode A capture-depth map. Returns nil when absent, undecryptable, or
+    /// invalid (fail closed → segmentation DoF). Never throws for "no depth" — only for a missing item.
+    func decryptDepthMap(_ id: UUID) throws -> CaptureDepthMap? {
+        guard let record = try journal.loadOne(id) else {
+            throw StoreError.itemNotFound(id)
+        }
+        guard let depthBlob = record.depthBlob, blobs.exists(name: depthBlob) else { return nil }
+        let key = try BlobCrypto.unwrap(record.wrappedContentKey, under: storeKey)
+        let payload = try BlobCrypto.open(try blobs.read(name: depthBlob), with: key)
+        guard let map = CaptureDepthMap.decode(payload) else {
+            Self.log.error("pocket decryptDepthMap: blob present but decode failed for \(id.uuidString, privacy: .public)")
+            return nil
+        }
+        return map
     }
 
     /// Switch off the Light Table: write each stamped item's render to Photos and crypto-shred its original;
@@ -362,13 +397,18 @@ final class EncryptedPocketStore: @unchecked Sendable {
                 try blobs.delete(name: record.originalBlob)
                 try blobs.delete(name: record.renderBlob)
                 if let thumbBlob = record.thumbnailBlob { try blobs.delete(name: thumbBlob) }
+                if let depthBlob = record.depthBlob { try blobs.delete(name: depthBlob) }
                 try journal.remove(record.id)     // drop the dangling sidecar
             }
         }
 
         // Orphan blobs: any `*.enc` that is NOT a metadata sidecar (`*.meta.enc`) and is referenced by no kept
         // record — a torn write that wrote blobs but never its commit-marker sidecar (ADR-0008 §Atomicity).
-        let referenced = Set(kept.flatMap { [$0.originalBlob, $0.renderBlob] + ($0.thumbnailBlob.map { [$0] } ?? []) })
+        let referenced = Set(kept.flatMap {
+            [$0.originalBlob, $0.renderBlob]
+                + ($0.thumbnailBlob.map { [$0] } ?? [])
+                + ($0.depthBlob.map { [$0] } ?? [])
+        })
         // Log, don't silently swallow (issue #554): a `try?` here turned a `contentsOfDirectory` failure
         // (transient I/O, a permission change, the directory momentarily unavailable) into a zero-iteration
         // sweep with no signal, so torn-write blobs accumulated across every subsequent launch unnoticed.
@@ -421,6 +461,10 @@ struct PocketItem: Identifiable {
     /// Whether the persisted render carries the DEPTH-OF-FIELD option (nil-safe surfaced from the
     /// sidecar's `dof`), so the session seeds its per-photo DoF set across relaunches.
     var dof: Bool = false
+    /// Whether a Mode A capture-depth blob is named on the sidecar (presence only — decrypt separately).
+    var hasDepth: Bool = false
+    /// Provenance DoF tier token when DoF is on (`"depth"` / `"seg"`); nil when off or pre-tier.
+    var dofTier: String? = nil
     /// The durable pre-develop edit op-list (ADR-0035 / PROTOCOL §8.9), surfaced from the sidecar so
     /// the session restores undo depth across relaunches. Empty for legacy / pre-stack records.
     var editOps: [EditOp] = []

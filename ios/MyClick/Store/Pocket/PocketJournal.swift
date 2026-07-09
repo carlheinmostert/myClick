@@ -112,6 +112,17 @@ struct PocketRecord: Codable, Equatable, Identifiable {
     /// Privacy-inert (a look, not a person), riding inside the already-encrypted sidecar.
     var dof: Bool? = nil
 
+    /// Optional Mode A capture-depth blob name (`<id>.depth.enc`) sealed under the same content key
+    /// as the original (PROTOCOL §8.8 / Mode A depth-guided DoF design). nil on legacy records and
+    /// every Mode B import. Not load-bearing for pocket presence — missing/bad depth fails closed
+    /// to segmentation DoF. Sensitive capture residue, not a stranger biometric.
+    var depthBlob: String? = nil
+
+    /// Which DoF quality tier the CURRENT render used when `dof == true`: `"depth"` (Mode A
+    /// depth-guided) or `"seg"` (segmentation / flat Gaussian). OPTIONAL additive provenance field
+    /// (`dofTier`); nil = pre-tier or DoF off. Identity-free.
+    var dofTier: String? = nil
+
     /// The durable pre-develop edit op-list (ADR-0035 / PROTOCOL §8.9). Ordered Applied edits re-derived
     /// over the encrypted original at display time. OPTIONAL so legacy sidecars decode cleanly: nil /
     /// missing key = empty history (pre-undo-stack record). Checkpoints are NEVER stored here — runtime

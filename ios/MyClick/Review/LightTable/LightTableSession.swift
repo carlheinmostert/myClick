@@ -554,7 +554,7 @@ final class LightTableSession: ObservableObject {
     /// currently in-window (wave-lazy-render). A face-fix is always performed on the inspected frame, which is
     /// in-window, so the full render is normally patched too.
     func applyFaceFix(id: UUID, render: CGImage, faces: [ReviewFace], styleToken: String? = nil,
-                      dof: Bool? = nil) throws {
+                      dof: Bool? = nil, dofTier: String? = nil) throws {
         // DURABLE IDENTITY (build-1518 lens ledger fix): a face-set rewrite must never silently drop a
         // recognised face's `personID`. Inherit the id a previous record for the SAME face carried (exact
         // identity continuation only), then fill any still-missing ids from the roster — the same two
@@ -566,7 +566,7 @@ final class LightTableSession: ObservableObject {
         let records = FaceIdentityHydration.hydrated(merged, roster: rosterMembersProvider()).faces
         try store.update(id, render: render, faces: records,
                          styleToken: styleToken ?? effectiveStyle(for: id).token,
-                         dof: dof)
+                         dof: dof, dofTier: dofTier)
         if let i = frames.firstIndex(where: { $0.id == id }) {
             frames[i].thumbnail = EncryptedPocketStore.thumbnail(of: render)
             frames[i].faces = records
@@ -681,15 +681,17 @@ final class LightTableSession: ObservableObject {
             dofBrush.removeValue(forKey: photoID)
         }
         let dofOn = isDepthOfField(photoID) || brush != nil
-        guard let render = rerender(original: original, faces: faces,
-                                    style: effectiveStyle(for: photoID), dof: dofOn,
-                                    brush: brush) else {
+        let depth = dofOn ? (try? store.decryptDepthMap(photoID)) : nil
+        guard let outcome = rerender(original: original, faces: faces,
+                                     style: effectiveStyle(for: photoID), dof: dofOn,
+                                     brush: brush, depthMap: depth) else {
             dofBrush[photoID] = previousBrush
             lastError = "Couldn't undo that edit. Nothing was changed."
             return false
         }
         do {
-            try applyFaceFix(id: photoID, render: render, faces: faces, dof: dofOn)
+            try applyFaceFix(id: photoID, render: outcome.image, faces: faces, dof: dofOn,
+                             dofTier: dofOn ? outcome.dofTier : nil)
             if dofOn { dofPhotos.insert(photoID) }
             return true
         } catch {
@@ -768,19 +770,24 @@ final class LightTableSession: ObservableObject {
     ///
     /// SYNCHRONOUS entry — fine for cheap restyles / DoF toggles. The LaMa erase path MUST use
     /// `rerenderOffMain` so the main actor stays free to paint the "Removing…" spinner (build 1568 F2).
+    /// Decrypts Mode A capture-depth when DoF is on (fail closed to segmentation if absent/bad).
     func rerender(original: CGImage, faces: [ReviewFace], style: ObscureStyle,
                   for id: UUID, traceErase: (mask: CIImage, keptUnion: CIImage?)? = nil) -> CGImage? {
-        rerender(original: original, faces: faces, style: style,
-                 dof: isDepthOfField(id), brush: dofBrush[id], traceErase: traceErase)
+        let depth = isDepthOfField(id) ? (try? store.decryptDepthMap(id)) : nil
+        return rerender(original: original, faces: faces, style: style,
+                        dof: isDepthOfField(id), brush: dofBrush[id],
+                        traceErase: traceErase, depthMap: depth)?.image
     }
 
     /// Internal sync entry with an explicit DoF flag / brush (used by `setDepthOfField` / `applyDoFBrush`
     /// before the session's published state has flipped). Same pipeline as the public router.
+    /// Returns the image and (when DoF) the quality tier that burned for provenance `dofTier`.
     private func rerender(original: CGImage, faces: [ReviewFace], style: ObscureStyle,
                           dof: Bool, brush: PersonBrushMask? = nil,
-                          traceErase: (mask: CIImage, keptUnion: CIImage?)? = nil) -> CGImage? {
+                          traceErase: (mask: CIImage, keptUnion: CIImage?)? = nil,
+                          depthMap: CaptureDepthMap? = nil) -> (image: CGImage, dofTier: String?)? {
         Self.renderPipeline(original: original, faces: faces, style: style,
-                            dof: dof, brush: brush, traceErase: traceErase,
+                            dof: dof, brush: brush, traceErase: traceErase, depthMap: depthMap,
                             remover: remover, obscurer: obscurer, dofRenderer: dofRenderer)
     }
 
@@ -792,25 +799,28 @@ final class LightTableSession: ObservableObject {
                          for id: UUID, traceErase: (mask: CIImage, keptUnion: CIImage?)? = nil) async -> CGImage? {
         let dof = isDepthOfField(id)
         let brush = dofBrush[id]
+        let depth = dof ? (try? store.decryptDepthMap(id)) : nil
         let remover = self.remover
         let obscurer = self.obscurer
         let dofRenderer = self.dofRenderer
         return await Task.detached(priority: .userInitiated) {
             Self.renderPipeline(original: original, faces: faces, style: style,
-                                dof: dof, brush: brush, traceErase: traceErase,
-                                remover: remover, obscurer: obscurer, dofRenderer: dofRenderer)
+                                dof: dof, brush: brush, traceErase: traceErase, depthMap: depth,
+                                remover: remover, obscurer: obscurer, dofRenderer: dofRenderer)?.image
         }.value
     }
 
     /// THE SHARED RENDER PIPELINE both the sync and off-main entries funnel through. Pure over its
     /// injected collaborators — no session / MainActor state — so `Task.detached` can run it safely.
+    /// When DoF is on, `dofTier` is `"depth"` or `"seg"` for provenance; otherwise nil.
     nonisolated private static func renderPipeline(
         original: CGImage, faces: [ReviewFace], style: ObscureStyle,
         dof: Bool, brush: PersonBrushMask?,
         traceErase: (mask: CIImage, keptUnion: CIImage?)?,
+        depthMap: CaptureDepthMap?,
         remover: any PersonRemoving, obscurer: any ImageObscuring,
         dofRenderer: any DepthOfFieldRendering
-    ) -> CGImage? {
+    ) -> (image: CGImage, dofTier: String?)? {
         // 1. REMOVAL (spec section 4.2): erase each removed stranger from the base FIRST, inpainting from the
         //    immutable original. Fail-closed: a removal that can no longer be honoured (segmentation now fails,
         //    too entangled, the model is gone) returns nil so the caller keeps the PRIOR render — an erased
@@ -860,11 +870,17 @@ final class LightTableSession: ObservableObject {
             } else {
                 dofFaces = remaining
             }
-            return dofRenderer.render(original: base, faces: dofFaces.map(FaceBridge.record),
-                                      style: style, quality: .develop)
+            guard let outcome = dofRenderer.render(original: base, faces: dofFaces.map(FaceBridge.record),
+                                                   style: style, quality: .develop, depthMap: depthMap) else {
+                return nil
+            }
+            return (outcome.image, outcome.tier.rawValue)
         }
         let hiddenRects = remaining.filter { $0.isHidden }.map(\.rect)
-        return obscurer.obscure(base, blurring: hiddenRects, style: style, quality: .develop)
+        guard let image = obscurer.obscure(base, blurring: hiddenRects, style: style, quality: .develop) else {
+            return nil
+        }
+        return (image, nil)
     }
 
     /// Turn the fake depth-of-field OPTION on/off for ONE photo (spec section 4.1): decrypt the
@@ -895,15 +911,18 @@ final class LightTableSession: ObservableObject {
             return false
         }
         let faces = (frames.first(where: { $0.id == id })?.faces ?? []).map(FaceBridge.face)
-        guard let render = rerender(original: original, faces: faces,
-                                    style: effectiveStyle(for: id), dof: on) else {
+        let depth = on ? (try? store.decryptDepthMap(id)) : nil
+        guard let outcome = rerender(original: original, faces: faces,
+                                     style: effectiveStyle(for: id), dof: on,
+                                     depthMap: depth) else {
             lastError = on ? "Depth of field isn't available for this photo."
                            : "Couldn't re-render that photo. Nothing was changed."
             print("[LightTable] dof: re-render failed for \(id) (on=\(on)). No change (fail-closed).")
             return false
         }
         do {
-            try applyFaceFix(id: id, render: render, faces: faces, dof: on)
+            try applyFaceFix(id: id, render: outcome.image, faces: faces, dof: on,
+                             dofTier: on ? outcome.dofTier : nil)
             if on {
                 dofPhotos.insert(id)
             } else {
@@ -1050,15 +1069,19 @@ final class LightTableSession: ObservableObject {
         // Pin the brush so `rerender` keeps exactly this set, then render + persist through the ONE router.
         let previousBrush = dofBrush[id]
         dofBrush[id] = brush
-        guard let render = rerender(original: original, faces: faces,
-                                    style: effectiveStyle(for: id), dof: true, brush: brush) else {
+        let depth = try? store.decryptDepthMap(id)
+        guard let outcome = rerender(original: original, faces: faces,
+                                     style: effectiveStyle(for: id), dof: true, brush: brush,
+                                     depthMap: depth) else {
             dofBrush[id] = previousBrush   // roll back the pin — nothing was persisted (fail-closed)
             lastError = "Depth of field isn't available for this photo."
             print("[LightTable] dof-brush: re-render failed for \(id). No change (fail-closed).")
             return false
         }
+        let render = outcome.image
         do {
-            try applyFaceFix(id: id, render: render, faces: faces, dof: true)
+            try applyFaceFix(id: id, render: render, faces: faces, dof: true,
+                             dofTier: outcome.dofTier)
             dofPhotos.insert(id)
             recordAppliedEdit(
                 .focusStroke(id: UUID(), brush: brush, previous: previousBrush),
