@@ -951,7 +951,7 @@
           "featureBranch": "feat/capture-mode-pill",
           "base": "feat/video-live-photo-spine",
           "mergeTarget": "integ/light-table-wave-july",
-          "intoInteg": "Pass @1540 retained (already Pass — do not ask retest); unmerged — do NOT merge to integ until Carl says go",
+          "intoInteg": "Pass @1546 — unmerged; do NOT merge until Carl says go",
           "worktree": "/Users/chm/dev/myClick/.claude/worktrees/capture-mode-pill",
           "tests": [
             {
@@ -964,14 +964,14 @@
               "id": "R",
               "text": "",
               "status": "Pass",
-              "notes": "build 1540 feedback — already Pass; leave Pass, do not ask retest (still on 1545 stack)"
+              "notes": "Pass retained @1546 — do not ask retest. NOT Merged."
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "Local ORTU stack on device for testing: branch stack/ortu-device-test at /Users/chm/dev/myClick/.claude/worktrees/ortu-device-test; tip ca839f31; build 1546 on CHM (camera.myclick.ios.dev); merge order O→R→T→U + Live shutter parity (bc8eaaec→ca839f31) local only — NOT merged to integ, NOT pushed; install/launch OK. R Pass retained — do not ask retest.",
+          "notes": "Local ORTU stack: stack/ortu-device-test tip ca839f31; build 1546 on CHM. R Pass retained — do not ask retest. U shutter parity Pass (Carl pre-approved). Do NOT merge integ.",
           "onDeviceBuild": "Not merged",
           "build": "1546",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_capture-mode-pill.md"
@@ -1109,7 +1109,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "e99e353b",
+      "tip": "55c64082",
       "deviceBuild": null
     }
   ],
