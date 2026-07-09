@@ -1126,7 +1126,7 @@
           "featureBranch": "feat/video-thermal-d13",
           "title": "D13 thermal / charging / memory render governance",
           "intoInteg": "Not Merged",
-          "notes": "D13 Pass @1562 tip e5bb3b22 — Carl: they are rendering now (critical-only defer). Do NOT ask retest of warm-waiting. AA/Z still Pending. R/T/U/O2 Pass retained. Do NOT merge integ.",
+          "notes": "Y/D13 Pass retained @1562 tip e5bb3b22. AA Pass @1562 (leave/return quirk OK — do not retest unless he complains). Z Fail @1562 — course-correct feat/lt-show-anyway-video-unblur. R/T/U/O2 Pass retained. Do NOT merge integ.",
           "tests": [
             {
               "id": "Y1",
@@ -1207,7 +1207,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "b1db1daa",
+      "tip": "4f2960da",
       "deviceBuild": null
     }
   ],
