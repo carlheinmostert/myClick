@@ -1189,6 +1189,21 @@
           ],
           "onDeviceBuild": "Not merged",
           "build": "1562"
+        },
+        {
+          "label": "AB",
+          "featureBranch": "feat/mobile-web-friendly-product-guide",
+          "base": "integ/light-table-wave-july",
+          "mergeTarget": "integ/light-table-wave-july",
+          "intoInteg": "In progress",
+          "worktree": "/Users/chm/dev/myclick-mobile-web-friendly-product-guide",
+          "tests": [],
+          "stack": {
+            "count": 0,
+            "building": 0
+          },
+          "notes": "",
+          "onDeviceBuild": "Not merged"
         }
       ]
     },
@@ -1207,7 +1222,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "4f2960da",
+      "tip": "b87e0f6b",
       "deviceBuild": null
     }
   ],
