@@ -775,7 +775,7 @@
               "id": "F7",
               "text": "",
               "status": "Fail",
-              "notes": "filmstrip - armed brush does not paint (overlay only on loupe)"
+              "notes": "filmstrip brush missing - parked #676"
             }
           ],
           "onDeviceBuild": "Not merged",
@@ -894,7 +894,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "3ad9d3d7",
+      "tip": "8ade4d0d",
       "deviceBuild": null
     }
   ],
