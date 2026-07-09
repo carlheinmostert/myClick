@@ -289,7 +289,8 @@ struct ViewfinderView: View {
 
     // The viewfinder's Light Table entry COUNT lived here (`reviewCount` -> the drill-IN handle's badge). Both
     // were REMOVED in #12 — the Light Table entry + its count now live solely on RingNavShell's right-edge
-    // PeanutHandle, fed by the SAME `model.onTableCount`. Nothing on the viewfinder bar reads the count any more.
+    // PeanutHandle, fed by `model.attentionCount` (#668 attention rollup — not `onTableCount`). Nothing on the
+    // viewfinder bar reads the count any more.
     // Model B note: there is no longer any thumbnail/count glyph here to counter-rotate — the UI auto-rotates.
 
     // MARK: - soft-gate nudge card (Slice 4)

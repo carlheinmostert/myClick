@@ -761,11 +761,13 @@ struct RingNavShell: View {
     /// prototype stubs a small non-zero value to exercise the RED-numeral state on the Stream-bound handles.
     private var inboundUnseenCount: Int { 3 }
 
-    /// Frames awaiting review on the REAL Light Table — the SAME `onTableCount` the camera badge shows (pocket
-    /// count + in-flight captures). Drives the count on the Light-Table-bound handles, so a real capture bumps
-    /// the handle's numeral the instant the shutter fires, exactly like the viewfinder pill. `@MainActor`-safe:
-    /// the body reads it on the main actor.
-    private var lightTableReviewCount: Int { model.onTableCount }
+    /// Items still needing the photographer's eye on the REAL Light Table (#668 attention rollup) — the SAME
+    /// `attentionCount` the app-icon badge's Light Table half uses. Drives the numeral on Light-Table-bound
+    /// peanut handles. Bumps when a render lands needing review; decrements on tap→OK or film-strip dwell
+    /// auto-ack (not on mere presence on the table — that is `onTableCount` / the plate `/ total`).
+    /// `@MainActor`-safe: the body reads it on the main actor; `ViewfinderModel` forwards the session's
+    /// `objectWillChange` so an ack re-renders the handle immediately (and when returning to camera).
+    private var lightTableReviewCount: Int { model.attentionCount }
 }
 
 // MARK: - PeanutHandle — the edge handle (replaces EdgeHandle for this prototype)
