@@ -478,6 +478,11 @@
      "desc": "The live registry of every active line of work. Integration waves plus two standing lanes (staging, main) hold rows — worklines — each with an explicit base and merge target, status, PRs, per-test verdicts, and pointers to the session's stack and handover. Documents the read/write protocol (git-show reads, serialized ephemeral-worktree writes via scripts/waveboard.py, never the working-tree copy), the wb-* session skill family, the registration guard, and how the registry is pruned live. A polished diagram is a separate follow-up."
     },
     {
+     "file": "docs/engineering/wave-board-git-map.md",
+     "title": "Wave board — Git map (Map mode)",
+     "desc": "Design contract for Map mode on the wave board: a windowed vertical git commit graph of full branch reality (origin + local-only + worktrees), with the workline registry as an overlay — not a filter. Worktree color halos on unique fork→tip paths, Attention vs Show all, conservative auto-stamps (safe cull / stale / investigate), protected trunks, click popovers for marks (cull/keep/investigate/note) into a local inbox, extended local server, and wb-map-inbox (list/show/clear/act propose-only). Spec only; implementation is a follow-up."
+    },
+    {
      "file": "docs/superpowers/specs/2026-05-28-recognition-spike-design.md",
      "title": "Spec — Recognition spike",
      "desc": "Slice 1: the local on-device recognition spike design."

@@ -1,0 +1,768 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PROTOTYPE — wave board Map (commit graph)</title>
+  <style>
+    :root {
+      --bg: #0f1114;
+      --surface: #1a1d23;
+      --border: #2a3038;
+      --text: #e8eaed;
+      --muted: #9aa3ad;
+      --accent: #6b9bd1;
+      --spine: #3d4654;
+      --ok: #5cb87a;
+      --warn: #e6a23c;
+      --bad: #e07070;
+      --wt1: #34d399;
+      --wt2: #60a5fa;
+      --wt3: #fbbf24;
+      --wt4: #f472b6;
+      --stamp-cull: #fbbf24;
+      --stamp-stale: #c4b5fd;
+      --stamp-inv: #fca5a5;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .proto-banner {
+      background: #3d2e14;
+      color: #fde68a;
+      padding: 8px 16px;
+      font-size: 12px;
+      border-bottom: 1px solid #5c4a1f;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 16px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    .modes {
+      display: flex;
+      gap: 4px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 3px;
+    }
+    .modes button {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 6px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .modes button.active {
+      background: #243044;
+      color: var(--text);
+      font-weight: 600;
+    }
+    .toolbar {
+      margin-left: auto;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .toolbar button, .pop-actions button {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 11px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .toolbar button:hover, .pop-actions button:hover { border-color: var(--accent); }
+    .toolbar button.primary { border-color: var(--accent); color: #dbeafe; }
+    .filter-chip {
+      color: var(--muted);
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .filter-chip select {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 5px 8px;
+    }
+    .meta {
+      width: 100%;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .status-stub {
+      padding: 40px 20px;
+      color: var(--muted);
+      text-align: center;
+    }
+    .shell {
+      display: grid;
+      grid-template-columns: 200px 1fr;
+      min-height: calc(100vh - 120px);
+    }
+    .legend-panel {
+      border-right: 1px solid var(--border);
+      padding: 14px 12px;
+      background: #12151a;
+      font-size: 12px;
+    }
+    .legend-panel h2 {
+      margin: 0 0 10px;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .wt-row {
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+      margin: 0 0 10px;
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      cursor: default;
+    }
+    .wt-row .swatch {
+      width: 10px;
+      height: 28px;
+      border-radius: 4px;
+      flex-shrink: 0;
+      box-shadow: 0 0 10px currentColor;
+    }
+    .wt-row .label { color: var(--text); font-weight: 500; }
+    .wt-row .path {
+      color: var(--muted);
+      font-size: 11px;
+      font-family: ui-monospace, Menlo, monospace;
+      word-break: break-all;
+    }
+    .stamp-key { margin-top: 18px; }
+    .stamp-key .chip {
+      display: inline-block;
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      margin: 0 4px 4px 0;
+      border: 1px solid var(--border);
+    }
+    .chip.cull { color: var(--stamp-cull); border-color: #92400e; background: #3d2a14; }
+    .chip.stale { color: var(--stamp-stale); border-color: #5b21b6; background: #2a2438; }
+    .chip.inv { color: var(--stamp-inv); border-color: #7f1d1d; background: #3d1f1f; }
+    .chip.board { color: #bfdbfe; border-color: #1e3a5f; background: #0f172a; }
+    .chip.local { color: #fde68a; border-color: #78350f; background: #1c1408; }
+    .graph-wrap {
+      position: relative;
+      overflow: auto;
+      padding: 12px 8px 48px 8px;
+      background:
+        radial-gradient(ellipse at top, #151922 0%, var(--bg) 55%);
+    }
+    svg.graph { display: block; min-width: 720px; }
+    .edge {
+      fill: none;
+      stroke: var(--spine);
+      stroke-width: 2;
+    }
+    .edge.halo {
+      stroke-width: 10;
+      stroke-linecap: round;
+      opacity: 0.28;
+      filter: blur(0.5px);
+    }
+    .commit {
+      cursor: pointer;
+    }
+    .commit circle.dot {
+      fill: var(--bg);
+      stroke: #8b95a5;
+      stroke-width: 2.5;
+    }
+    .commit.trunk circle.dot { stroke: #6ee7b7; }
+    .commit.tip circle.dot { stroke-width: 3; }
+    .commit.selected circle.dot {
+      stroke: #fff;
+      stroke-width: 3;
+      filter: drop-shadow(0 0 4px rgba(255,255,255,0.5));
+    }
+    .commit.dim { opacity: 0.22; pointer-events: none; }
+    .commit.dim .tip-label { opacity: 0; }
+    .pin {
+      fill: none;
+      stroke-width: 2.5;
+      opacity: 0.95;
+    }
+    .tip-label {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      fill: var(--text);
+      font-weight: 600;
+    }
+    .tip-sub {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 10px;
+      fill: var(--muted);
+    }
+    .msg {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 11px;
+      fill: #7a8491;
+    }
+    .badge {
+      font-family: -apple-system, sans-serif;
+      font-size: 9px;
+      font-weight: 700;
+    }
+    .popover {
+      position: absolute;
+      width: 300px;
+      background: #151922;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      box-shadow: 0 12px 40px rgba(0,0,0,0.55);
+      padding: 12px;
+      z-index: 5;
+      display: none;
+    }
+    .popover.open { display: block; }
+    .popover h3 {
+      margin: 0 0 2px;
+      font-size: 13px;
+      font-family: ui-monospace, Menlo, monospace;
+      word-break: break-all;
+    }
+    .popover .sub { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+    .popover .kv {
+      display: grid;
+      grid-template-columns: 78px 1fr;
+      gap: 4px 8px;
+      font-size: 12px;
+      margin-bottom: 10px;
+    }
+    .popover .kv dt { color: var(--muted); }
+    .popover .kv dd { margin: 0; word-break: break-all; }
+    .pop-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    .pop-actions button.active-cull { background: #3d2a14; border-color: #92400e; color: var(--stamp-cull); }
+    .pop-actions button.active-keep { background: #052e16; border-color: #14532d; color: #a7f3d0; }
+    .pop-actions button.active-investigate { background: #3d1f1f; border-color: #7f1d1d; color: var(--stamp-inv); }
+    .note-box {
+      width: 100%;
+      min-height: 52px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 7px;
+      font: inherit;
+      resize: vertical;
+    }
+    .pop-close {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 16px;
+      line-height: 1;
+    }
+    .inbox-strip {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .inbox-strip strong { color: var(--text); }
+  </style>
+</head>
+<body>
+  <div class="proto-banner">
+    PROTOTYPE v2 — vertical commit graph (not the card swimlanes). Fake history.
+    Worktree = colored halo on unique fork→tip path. Tip labels always on; click a node for the card.
+  </div>
+
+  <header>
+    <h1>Integration wave board</h1>
+    <div class="modes" role="tablist">
+      <button type="button" data-mode="status">Status</button>
+      <button type="button" class="active" data-mode="map">Map</button>
+    </div>
+    <div class="toolbar" id="map-toolbar">
+      <label class="filter-chip">
+        View
+        <select id="view-filter">
+          <option value="attention" selected>Attention</option>
+          <option value="all">Show all</option>
+        </select>
+      </label>
+      <button type="button" id="btn-refresh">Refresh</button>
+      <button type="button" id="btn-fetch">Fetch remotes</button>
+      <button type="button" id="btn-prs" class="primary">Load PRs</button>
+    </div>
+    <div class="meta" id="meta">Map · commit graph mock · tips-first envelope · PRs not loaded</div>
+  </header>
+
+  <div id="status-view" class="status-stub" hidden>
+    Status mode = today’s workline table. This prototype only sketches <strong>Map</strong> as a commit graph.
+  </div>
+
+  <div id="map-view" class="shell">
+    <aside class="legend-panel">
+      <h2>Worktree halos</h2>
+      <div id="wt-legend"></div>
+      <div class="stamp-key">
+        <h2>Stamps / chips</h2>
+        <span class="chip cull">safe cull</span>
+        <span class="chip stale">probably stale</span>
+        <span class="chip inv">investigate</span>
+        <span class="chip board">on board</span>
+        <span class="chip local">local only</span>
+      </div>
+      <p style="color:var(--muted);font-size:11px;margin-top:16px;line-height:1.4">
+        Shared trunk stays neutral. Halo only on the unique stretch after the fork.
+        Orphan / unclear tips sit on a far column.
+      </p>
+    </aside>
+    <div class="graph-wrap" id="graph-wrap">
+      <svg class="graph" id="svg" xmlns="http://www.w3.org/2000/svg"></svg>
+      <div class="popover" id="popover" role="dialog">
+        <button type="button" class="pop-close" id="pop-close" aria-label="Close">×</button>
+        <div id="pop-body"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    /**
+     * PROTOTYPE layout model:
+     * - rows: time, newest at top (row 0)
+     * - cols: lane columns (0 = main spine … far right = gutter)
+     * Edges connect parent → child (drawn parent below child in screen space).
+     */
+
+    const WT = {
+      general2: { id: "general2", color: "var(--wt1)", css: "#34d399", path: "/Users/chm/dev/WT_General2", branch: "feat/general2", state: "dirty" },
+      vh:       { id: "vh", color: "var(--wt2)", css: "#60a5fa", path: "/Users/chm/dev/myclick-version-history", branch: "feat/version-history-page", state: "clean" },
+      map:      { id: "map", color: "var(--wt3)", css: "#fbbf24", path: "/Users/chm/dev/myclick-waveboard-git-visualization", branch: "chore/waveboard-git-visualization", state: "clean" },
+      scratch:  { id: "scratch", color: "var(--wt4)", css: "#f472b6", path: "/Users/chm/dev/myclick-scratch-camera", branch: "feat/scratch-camera-bench", state: "dirty" }
+    };
+
+    // Column assignment
+    const COL = { main: 0, staging: 1, integ: 2, general2: 3, vh: 4, chore: 5, merged: 6, drift: 7, gutter: 9 };
+
+    // Commits: id, parents[], col, row, msg, branches[] (labels if tip), flags
+    const COMMITS = [
+      // row 0 newest
+      { id: "g3", parents: ["g2"], col: COL.general2, row: 0, msg: "fix: attention badge", branches: ["feat/general2"], tip: true, attention: true,
+        board: { handle: "K-feat/general2", base: "integ/light-table-wave-july", mergeTarget: "integ/light-table-wave-july" },
+        worktree: "general2", pr: 612 },
+      { id: "v2", parents: ["v1"], col: COL.vh, row: 0, msg: "feat: history page shell", branches: ["feat/version-history-page"], tip: true, attention: true,
+        board: { handle: "L-feat/version-history-page", base: "integ/light-table-wave-july", mergeTarget: "integ/light-table-wave-july" },
+        worktree: "vh", pr: 620 },
+      { id: "c1", parents: ["m4"], col: COL.chore, row: 0, msg: "chore: git map session", branches: ["chore/waveboard-git-visualization"], tip: true, attention: true, localOnly: true,
+        board: { handle: "A-chore/waveboard-git-visualization", base: "main", mergeTarget: "main" },
+        worktree: "map" },
+      { id: "d2", parents: ["d1"], col: COL.drift, row: 0, msg: "hub polish leftover", branches: ["feat/click-hub-redsign"], tip: true, attention: true,
+        board: { handle: "C-feat/click-hub-redsign", base: "integ/light-table-wave-july", mergeTarget: "integ/light-table-wave-july" },
+        worktreeMissing: "/Users/chm/dev/myclick-click-hub", stamps: ["investigate"], pr: 575 },
+      { id: "x2", parents: ["x1"], col: COL.gutter, row: 0, msg: "scratch camera bench", branches: ["feat/scratch-camera-bench"], tip: true, attention: true, localOnly: true,
+        worktree: "scratch", stamps: [], orphan: true },
+      { id: "y1", parents: ["m1"], col: COL.gutter, row: 1, msg: "old streaming experiment", branches: ["feat/old-streaming-experiment"], tip: true, attention: true,
+        stamps: ["probably-stale"], ageDays: 47, orphan: true },
+
+      { id: "g2", parents: ["g1"], col: COL.general2, row: 1, msg: "wip: general2", attention: true, worktree: "general2" },
+      { id: "v1", parents: ["i2"], col: COL.vh, row: 1, msg: "branch: version history", attention: true, worktree: "vh" },
+      { id: "d1", parents: ["i1"], col: COL.drift, row: 1, msg: "hub redesign tip", attention: true },
+      { id: "x1", parents: [], col: COL.gutter, row: 1, msg: "orphan root", attention: true, worktree: "scratch", orphan: true },
+
+      { id: "g1", parents: ["i2"], col: COL.general2, row: 2, msg: "branch: general2", attention: true, worktree: "general2" },
+      { id: "i3", parents: ["i2"], col: COL.integ, row: 2, msg: "integ: wave tip", branches: ["integ/light-table-wave-july"], tip: true, trunk: true, attention: true },
+
+      { id: "i2", parents: ["i1", "o2"], col: COL.integ, row: 3, msg: "merge: layout-ratios", attention: true, trunk: true },
+      { id: "o2", parents: ["o1"], col: COL.merged, row: 3, msg: "ratios polish", attention: true },
+
+      { id: "i1", parents: ["s2"], col: COL.integ, row: 4, msg: "integ: open wave", attention: true, trunk: true },
+      { id: "o1", parents: ["i1"], col: COL.merged, row: 4, msg: "feat: layout ratios", branches: ["feat/light-table-layout-ratios"], tip: true, attention: true,
+        board: { handle: "A-feat/light-table-layout-ratios", base: "integ/light-table-wave-july", mergeTarget: "integ/light-table-wave-july" },
+        stamps: ["safe-cull"], pr: 572, mergedAway: true },
+
+      { id: "s3", parents: ["s2"], col: COL.staging, row: 3, msg: "staging tip", branches: ["staging"], tip: true, trunk: true, attention: true },
+      { id: "s2", parents: ["s1"], col: COL.staging, row: 5, msg: "staging: promote", attention: true, trunk: true },
+      { id: "s1", parents: ["m3"], col: COL.staging, row: 6, msg: "branch: staging", attention: true, trunk: true },
+
+      { id: "m4", parents: ["m3"], col: COL.main, row: 2, msg: "docs: wave board row", branches: ["main"], tip: true, trunk: true, attention: true },
+      { id: "m3", parents: ["m2"], col: COL.main, row: 5, msg: "docs: library", attention: false, trunk: true },
+      { id: "m2", parents: ["m1"], col: COL.main, row: 7, msg: "chore: scripts", attention: false, trunk: true },
+      { id: "m1", parents: [], col: COL.main, row: 8, msg: "root", attention: false, trunk: true },
+
+      // quiet branch — only in Show all
+      { id: "q1", parents: ["s2"], col: COL.staging, row: 4, msg: "tiny copy tweak", branches: ["feat/tiny-copy-tweak"], tip: true, attention: false }
+    ];
+
+    // Halo paths: list of commit ids from fork child → tip (unique stretch)
+    const HALOS = [
+      { wt: "general2", path: ["g1", "g2", "g3"] },
+      { wt: "vh", path: ["v1", "v2"] },
+      { wt: "map", path: ["c1"] },
+      { wt: "scratch", path: ["x1", "x2"] }
+    ];
+
+    const state = {
+      mode: "map",
+      filter: "attention",
+      selected: null,
+      prsLoaded: false,
+      marks: {},
+      refreshedAt: new Date()
+    };
+
+    const X0 = 36, Y0 = 36, DX = 70, DY = 56;
+
+    function xy(col, row) {
+      return { x: X0 + col * DX, y: Y0 + row * DY };
+    }
+
+    function byId(id) {
+      return COMMITS.find(c => c.id === id);
+    }
+
+    function isVisible(c) {
+      if (state.filter === "all") return true;
+      if (c.attention) return true;
+      // keep ancestors of visible tips so lines don't float
+      return false;
+    }
+
+    // For attention mode, also show ancestors of attention tips
+    function visibleSet() {
+      if (state.filter === "all") return new Set(COMMITS.map(c => c.id));
+      const keep = new Set();
+      const tips = COMMITS.filter(c => c.attention);
+      const stack = tips.map(c => c.id);
+      while (stack.length) {
+        const id = stack.pop();
+        if (keep.has(id)) continue;
+        keep.add(id);
+        const c = byId(id);
+        (c.parents || []).forEach(p => stack.push(p));
+      }
+      // always keep main spine roots that parents point at
+      return keep;
+    }
+
+    function renderLegend() {
+      document.getElementById("wt-legend").innerHTML = Object.values(WT).map(w => `
+        <div class="wt-row">
+          <div class="swatch" style="background:${w.css};color:${w.css}"></div>
+          <div>
+            <div class="label">${w.branch}</div>
+            <div class="path">${w.path.split("/").slice(-1)[0]} · ${w.state}</div>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function edgePath(a, b) {
+      // a = child (upper/newer), b = parent (lower/older) in our row scheme... 
+      // Actually parents have higher row numbers (older = lower on screen).
+      const child = a, parent = b;
+      const c = xy(child.col, child.row);
+      const p = xy(parent.col, parent.row);
+      if (child.col === parent.col) {
+        return `M ${c.x} ${c.y} L ${p.x} ${p.y}`;
+      }
+      // elbow: vertical from child toward parent row, then horizontal, then into parent
+      const midY = p.y - DY * 0.35;
+      return `M ${c.x} ${c.y} L ${c.x} ${midY} L ${p.x} ${midY} L ${p.x} ${p.y}`;
+    }
+
+    function renderGraph() {
+      const svg = document.getElementById("svg");
+      const vis = visibleSet();
+      const maxRow = Math.max(...COMMITS.map(c => c.row));
+      const maxCol = Math.max(...COMMITS.map(c => c.col));
+      const W = X0 + maxCol * DX + 420;
+      const H = Y0 + maxRow * DY + 80;
+      svg.setAttribute("width", W);
+      svg.setAttribute("height", H);
+      svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+
+      let edges = "";
+      let halos = "";
+
+      // Halo underlays first
+      HALOS.forEach(h => {
+        const color = WT[h.wt].css;
+        for (let i = 0; i < h.path.length; i++) {
+          const cid = h.path[i];
+          if (!vis.has(cid)) continue;
+          const child = byId(cid);
+          // segment to parent if parent also on halo path, else to first parent
+          const prev = i > 0 ? h.path[i - 1] : null;
+          // draw along consecutive halo commits; also connect first to its parent lightly? only unique stretch
+          if (i === 0) {
+            // from fork parent into first halo commit — short halo on child only via edge to parent
+            (child.parents || []).forEach(pid => {
+              if (!vis.has(pid)) return;
+              const parent = byId(pid);
+              // only halo the part on the child column: draw child→parent edge in halo color
+              // but recommendation was unique stretch only — so halo edges between halo nodes,
+              // plus the edge from first halo node down to its parent (the fork edge)
+              halos += `<path class="edge halo" stroke="${color}" d="${edgePath(child, parent)}" />`;
+            });
+          } else {
+            const older = byId(prev); // prev is newer? path is fork→tip so path[0]=fork child, path[end]=tip
+            // path ordered fork→tip; edges between path[i] and path[i-1] where path[i-1] is parent toward fork... 
+            // g1,g2,g3: g2 parent g1, g3 parent g2. So for i>=1, child=path[i], parent=path[i-1]
+            const parent = byId(h.path[i - 1]);
+            const ch = byId(h.path[i]);
+            if (!vis.has(parent.id) || !vis.has(ch.id)) continue;
+            halos += `<path class="edge halo" stroke="${color}" d="${edgePath(ch, parent)}" />`;
+          }
+        }
+      });
+
+      // Normal edges
+      COMMITS.forEach(child => {
+        if (!vis.has(child.id)) return;
+        (child.parents || []).forEach(pid => {
+          if (!vis.has(pid)) return;
+          const parent = byId(pid);
+          edges += `<path class="edge" d="${edgePath(child, parent)}" />`;
+        });
+      });
+
+      let nodes = "";
+      COMMITS.forEach(c => {
+        if (!vis.has(c.id)) return;
+        const { x, y } = xy(c.col, c.row);
+        const cls = [
+          "commit",
+          c.trunk ? "trunk" : "",
+          c.tip ? "tip" : "",
+          state.selected === c.id ? "selected" : ""
+        ].filter(Boolean).join(" ");
+
+        let pin = "";
+        if (c.worktree && WT[c.worktree]) {
+          const col = WT[c.worktree].css;
+          pin = `<circle class="pin" cx="${x}" cy="${y}" r="11" stroke="${col}" />`;
+        }
+        if (c.worktreeMissing) {
+          pin = `<circle class="pin" cx="${x}" cy="${y}" r="11" stroke="#fca5a5" stroke-dasharray="3 2" />`;
+        }
+
+        let label = "";
+        if (c.tip && c.branches && c.branches.length) {
+          const name = c.branches[0];
+          let badges = "";
+          if (c.localOnly) badges += `<tspan fill="#fde68a">  local</tspan>`;
+          if (c.board) badges += `<tspan fill="#93c5fd">  ${c.board.handle}</tspan>`;
+          if (c.stamps && c.stamps.includes("safe-cull")) badges += `<tspan fill="#fbbf24">  safe cull</tspan>`;
+          if (c.stamps && c.stamps.includes("probably-stale")) badges += `<tspan fill="#c4b5fd">  stale</tspan>`;
+          if (c.stamps && c.stamps.includes("investigate")) badges += `<tspan fill="#fca5a5">  investigate</tspan>`;
+          if (state.prsLoaded && c.pr) badges += `<tspan fill="#ddd6fe">  #${c.pr}</tspan>`;
+          const mark = state.marks[c.id];
+          if (mark && mark.mark) badges += `<tspan fill="#93c5fd">  ★ ${mark.mark}</tspan>`;
+
+          label = `
+            <text class="tip-label" x="${x + 16}" y="${y - 4}">${name}${badges}</text>
+            <text class="tip-sub" x="${x + 16}" y="${y + 10}">${c.id} · ${c.msg}</text>
+          `;
+        } else {
+          label = `<text class="msg" x="${x + 14}" y="${y + 4}">${c.msg}</text>`;
+        }
+
+        nodes += `<g class="${cls}" data-id="${c.id}" transform="translate(0,0)">
+          ${pin}
+          <circle class="dot" cx="${x}" cy="${y}" r="6" />
+          ${label}
+        </g>`;
+      });
+
+      // Column headers
+      const headers = [
+        [COL.main, "main"],
+        [COL.staging, "staging"],
+        [COL.integ, "integ/…"],
+        [COL.general2, "features"],
+        [COL.gutter, "unplaced"]
+      ].map(([col, text]) => {
+        const { x } = xy(col, 0);
+        return `<text x="${x}" y="14" text-anchor="middle" fill="#6b7280" font-size="10" font-family="ui-monospace,Menlo,monospace">${text}</text>`;
+      }).join("");
+
+      svg.innerHTML = headers + halos + edges + nodes;
+
+      svg.querySelectorAll(".commit").forEach(g => {
+        g.addEventListener("click", (e) => {
+          e.stopPropagation();
+          state.selected = g.getAttribute("data-id");
+          render();
+        });
+      });
+    }
+
+    function renderPopover() {
+      const pop = document.getElementById("popover");
+      const body = document.getElementById("pop-body");
+      const c = byId(state.selected);
+      if (!c) {
+        pop.classList.remove("open");
+        return;
+      }
+      const { x, y } = xy(c.col, c.row);
+      const wrap = document.getElementById("graph-wrap");
+      pop.classList.add("open");
+      // position near node inside scroll container
+      const left = Math.min(x + 28, wrap.clientWidth - 320 + wrap.scrollLeft);
+      const top = Math.max(8, y - 10 + wrap.scrollTop);
+      pop.style.left = `${left}px`;
+      pop.style.top = `${top}px`;
+
+      const mark = state.marks[c.id] || { mark: null, note: "" };
+      const wt = c.worktree ? WT[c.worktree] : null;
+
+      body.innerHTML = `
+        <h3>${(c.branches && c.branches[0]) || c.id}</h3>
+        <div class="sub"><code>${c.id}</code> · ${c.msg}</div>
+        <dl class="kv">
+          <dt>Worktree</dt>
+          <dd>${wt ? `${wt.path} (${wt.state})` : (c.worktreeMissing ? `<span style="color:var(--stamp-inv)">missing: ${c.worktreeMissing}</span>` : "—")}</dd>
+          <dt>Board</dt>
+          <dd>${c.board ? `${c.board.handle}<br><code>${c.board.base}</code> → <code>${c.board.mergeTarget}</code>` : "not registered"}</dd>
+          <dt>PR</dt>
+          <dd>${state.prsLoaded ? (c.pr ? "#" + c.pr : "none") : "not loaded"}</dd>
+          <dt>Auto</dt>
+          <dd>${(c.stamps && c.stamps.length) ? c.stamps.join(", ") : "—"}</dd>
+        </dl>
+        <div class="pop-actions">
+          <button type="button" data-mark="cull" class="${mark.mark === "cull" ? "active-cull" : ""}">cull</button>
+          <button type="button" data-mark="keep" class="${mark.mark === "keep" ? "active-keep" : ""}">keep</button>
+          <button type="button" data-mark="investigate" class="${mark.mark === "investigate" ? "active-investigate" : ""}">investigate</button>
+          <button type="button" data-mark="">clear</button>
+        </div>
+        <textarea class="note-box" id="note" placeholder="Optional note…">${mark.note || ""}</textarea>
+        <div class="pop-actions" style="margin-top:8px">
+          <button type="button" id="save-note">Save note</button>
+        </div>
+        <div class="inbox-strip" id="inbox-strip"></div>
+      `;
+
+      body.querySelectorAll("[data-mark]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const m = btn.getAttribute("data-mark");
+          if (!m) delete state.marks[c.id];
+          else {
+            state.marks[c.id] = {
+              mark: m,
+              note: (state.marks[c.id] && state.marks[c.id].note) || "",
+              tipAtMark: c.id
+            };
+          }
+          render();
+        });
+      });
+      body.querySelector("#save-note").addEventListener("click", () => {
+        const note = body.querySelector("#note").value;
+        const prev = state.marks[c.id] || { mark: "note" };
+        state.marks[c.id] = {
+          mark: prev.mark && prev.mark !== "note" ? prev.mark : "note",
+          note,
+          tipAtMark: c.id
+        };
+        render();
+      });
+
+      const entries = Object.entries(state.marks);
+      document.getElementById("inbox-strip").innerHTML = entries.length
+        ? "Inbox: " + entries.map(([id, m]) => {
+            const n = byId(id);
+            const label = (n && n.branches && n.branches[0]) || id;
+            return `<strong>${m.mark}</strong> ${label}`;
+          }).join(" · ")
+        : "Inbox empty";
+    }
+
+    function renderMeta() {
+      const n = Object.keys(state.marks).length;
+      document.getElementById("meta").textContent =
+        `Map · graph mock ${state.refreshedAt.toLocaleTimeString()} · ${state.prsLoaded ? "PRs on" : "PRs off"} · ${n} mark(s) · Attention hides quiet tips but keeps their ancestors`;
+    }
+
+    function render() {
+      const mapView = document.getElementById("map-view");
+      const statusView = document.getElementById("status-view");
+      document.querySelectorAll(".modes button").forEach(b => {
+        b.classList.toggle("active", b.dataset.mode === state.mode);
+      });
+      if (state.mode === "status") {
+        mapView.hidden = true;
+        statusView.hidden = false;
+        document.getElementById("map-toolbar").hidden = true;
+        return;
+      }
+      mapView.hidden = false;
+      statusView.hidden = true;
+      document.getElementById("map-toolbar").hidden = false;
+      renderLegend();
+      renderGraph();
+      renderPopover();
+      renderMeta();
+    }
+
+    document.querySelectorAll(".modes button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.mode = btn.dataset.mode;
+        render();
+      });
+    });
+    document.getElementById("view-filter").addEventListener("change", e => {
+      state.filter = e.target.value;
+      render();
+    });
+    document.getElementById("btn-refresh").addEventListener("click", () => {
+      state.refreshedAt = new Date();
+      render();
+    });
+    document.getElementById("btn-fetch").addEventListener("click", () => {
+      alert("PROTOTYPE: git fetch --prune, then rebuild tips-first envelope.");
+    });
+    document.getElementById("btn-prs").addEventListener("click", () => {
+      state.prsLoaded = true;
+      render();
+    });
+    document.getElementById("pop-close").addEventListener("click", () => {
+      state.selected = null;
+      render();
+    });
+    document.getElementById("graph-wrap").addEventListener("click", () => {
+      state.selected = null;
+      render();
+    });
+    document.getElementById("popover").addEventListener("click", e => e.stopPropagation());
+
+    render();
+  </script>
+</body>
+</html>

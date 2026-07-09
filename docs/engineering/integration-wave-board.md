@@ -237,6 +237,11 @@ of this doc's history for launchd details. Manual rebuild after any change:
 python3 scripts/build-wave-board.py
 ```
 
+**Map mode** (git commit graph of full branch/worktree reality, board as
+overlay) is specified in
+[wave-board-git-map.md](wave-board-git-map.md). Same opener/port when
+implemented; Status mode remains this registry table.
+
 ## Legacy fields (integration waves)
 
 The integration-wave machinery is unchanged. In brief:

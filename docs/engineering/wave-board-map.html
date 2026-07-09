@@ -1,0 +1,2388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>myClick — integration wave board (Map)</title>
+  <style>
+    :root {
+      --bg: #0f1114;
+      --surface: #1a1d23;
+      --border: #2a3038;
+      --text: #e8eaed;
+      --muted: #9aa3ad;
+      --accent: #6b9bd1;
+      --spine: #3d4654;
+      --ok: #5cb87a;
+      --warn: #e6a23c;
+      --bad: #e07070;
+      --stamp-cull: #fbbf24;
+      --stamp-stale: #c4b5fd;
+      --stamp-inv: #fca5a5;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 16px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    .modes {
+      display: flex;
+      gap: 4px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 3px;
+    }
+    .modes a, .modes button {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 6px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+      text-decoration: none;
+      display: inline-block;
+    }
+    .modes a:hover { color: var(--text); }
+    .modes .active {
+      background: #243044;
+      color: var(--text);
+      font-weight: 600;
+    }
+    .toolbar {
+      margin-left: auto;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .toolbar button, .pop-actions button {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 11px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .toolbar button:hover:not(:disabled), .pop-actions button:hover:not(:disabled) {
+      border-color: var(--accent);
+    }
+    .toolbar button:disabled { opacity: 0.45; cursor: default; }
+    .toolbar button.primary { border-color: var(--accent); color: #dbeafe; }
+    .filter-chip {
+      color: var(--muted);
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .filter-chip select {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 5px 8px;
+    }
+    .branch-panel-tools {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin: 0 0 8px;
+    }
+    .branch-panel-tools button {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 5px;
+      padding: 3px 7px;
+      font-size: 10px;
+      cursor: pointer;
+    }
+    .branch-panel-tools button:hover { border-color: var(--accent); color: var(--text); }
+    .branch-panel-filter {
+      width: 100%;
+      box-sizing: border-box;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-size: 11px;
+      margin-bottom: 8px;
+      font-family: ui-monospace, Menlo, monospace;
+    }
+    .branch-panel-filter:focus { outline: none; border-color: var(--accent); }
+    .search-focus-banner {
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin: 0 0 8px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: 1px solid rgba(107, 155, 209, 0.35);
+      background: rgba(36, 48, 68, 0.55);
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1.35;
+    }
+    .search-focus-banner.open { display: flex; }
+    .search-focus-banner strong { color: var(--text); font-weight: 600; }
+    .search-focus-banner button {
+      flex-shrink: 0;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 5px;
+      padding: 3px 8px;
+      font-size: 10px;
+      cursor: pointer;
+    }
+    .search-focus-banner button:hover { border-color: var(--accent); }
+    .branch-list {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      max-height: min(52vh, 520px);
+      overflow: auto;
+      margin: 0 0 12px;
+      padding-right: 2px;
+    }
+    .branch-row {
+      display: grid;
+      grid-template-columns: 18px 22px 1fr;
+      gap: 4px;
+      align-items: start;
+      padding: 5px 4px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+    }
+    .branch-row:hover { background: rgba(255,255,255,0.03); }
+    .branch-row.highlighted {
+      border-color: rgba(107, 155, 209, 0.55);
+      background: rgba(36, 48, 68, 0.55);
+    }
+    .branch-row.hidden-branch { opacity: 0.45; }
+    .branch-row input[type="checkbox"] {
+      margin: 3px 0 0;
+      cursor: pointer;
+    }
+    .branch-row .collapse-btn {
+      width: 22px;
+      height: 22px;
+      padding: 0;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1;
+      cursor: pointer;
+    }
+    .branch-row .collapse-btn:hover:not(:disabled) { border-color: var(--accent); color: var(--text); }
+    .branch-row .collapse-btn:disabled { opacity: 0.3; cursor: default; }
+    .branch-row .collapse-btn.active { color: #fde68a; border-color: #92400e; }
+    .branch-row .b-main { min-width: 0; }
+    .branch-row .b-name {
+      font-family: ui-monospace, Menlo, monospace;
+      font-size: 10px;
+      color: var(--text);
+      word-break: break-all;
+      line-height: 1.3;
+    }
+    .branch-row .b-meta {
+      color: var(--muted);
+      font-size: 10px;
+      margin-top: 1px;
+    }
+    .branch-row .swatch-inline {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      margin-right: 4px;
+      vertical-align: middle;
+      box-shadow: 0 0 6px currentColor;
+    }
+
+    .edge.policy-link {
+      stroke: #86efac;
+      stroke-width: 1.75;
+      stroke-dasharray: 4 5;
+      opacity: 0.55;
+      fill: none;
+    }
+    .edge.policy-link.conflict {
+      stroke: #fcd34d;
+      opacity: 0.65;
+      stroke-dasharray: 3 4;
+    }
+    .edge.collapsed-link {
+      stroke: #93c5fd;
+      stroke-width: 2;
+      stroke-dasharray: 5 4;
+      opacity: 0.85;
+    }
+    .pop-actions button.focus-btn {
+      border-color: var(--accent);
+      color: #dbeafe;
+    }
+    .filter-chip.muted-note {
+      color: var(--muted);
+      font-size: 11px;
+    }
+    .branch-search {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .branch-search input {
+      width: 220px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-family: ui-monospace, Menlo, monospace;
+    }
+    .branch-search input:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+    .branch-search input::placeholder { color: var(--muted); }
+    .branch-search .search-clear {
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      font-size: 14px;
+      line-height: 1;
+    }
+    .search-results {
+      position: absolute;
+      top: calc(100% + 4px);
+      left: 0;
+      right: 0;
+      max-height: 240px;
+      overflow: auto;
+      background: #151922;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.45);
+      z-index: 20;
+      display: none;
+    }
+    .search-results.open { display: block; }
+    .search-results button {
+      display: block;
+      width: 100%;
+      text-align: left;
+      background: transparent;
+      border: 0;
+      border-bottom: 1px solid var(--border);
+      color: var(--text);
+      padding: 8px 10px;
+      cursor: pointer;
+      font-size: 12px;
+      font-family: ui-monospace, Menlo, monospace;
+      border-radius: 0;
+    }
+    .search-results button:last-child { border-bottom: 0; }
+    .search-results button:hover,
+    .search-results button.active {
+      background: #243044;
+    }
+    .search-results .meta-line {
+      display: block;
+      color: var(--muted);
+      font-size: 10px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      margin-top: 2px;
+    }
+    .search-results .empty {
+      padding: 10px;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .meta {
+      width: 100%;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .error-banner {
+      margin: 12px 16px 0;
+      background: #3d1f1f;
+      border: 1px solid var(--bad);
+      padding: 12px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+    }
+    .error-banner code {
+      font-family: ui-monospace, Menlo, monospace;
+      font-size: 12px;
+      background: rgba(255,255,255,0.06);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    .shell {
+      display: grid;
+      grid-template-columns: 280px 1fr;
+      height: calc(100vh - 100px);
+      min-height: 420px;
+    }
+    .legend-panel {
+      border-right: 1px solid var(--border);
+      padding: 14px 12px;
+      background: #12151a;
+      font-size: 12px;
+      overflow: auto;
+    }
+    .legend-panel h2 {
+      margin: 0 0 10px;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      font-weight: 600;
+    }
+    .wt-row {
+      display: flex;
+      gap: 8px;
+      align-items: flex-start;
+      margin: 0 0 10px;
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+    }
+    .wt-row .swatch {
+      width: 10px;
+      height: 28px;
+      border-radius: 4px;
+      flex-shrink: 0;
+      box-shadow: 0 0 10px currentColor;
+    }
+    .wt-row .label { color: var(--text); font-weight: 500; }
+    .wt-row .path {
+      color: var(--muted);
+      font-size: 11px;
+      font-family: ui-monospace, Menlo, monospace;
+      word-break: break-all;
+    }
+    .stamp-key { margin-top: 18px; }
+    .stamp-key .chip {
+      display: inline-block;
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      margin: 0 4px 4px 0;
+      border: 1px solid var(--border);
+    }
+    .chip.cull { color: var(--stamp-cull); border-color: #92400e; background: #3d2a14; }
+    .chip.stale { color: var(--stamp-stale); border-color: #5b21b6; background: #2a2438; }
+    .chip.inv { color: var(--stamp-inv); border-color: #7f1d1d; background: #3d1f1f; }
+    .chip.board { color: #bfdbfe; border-color: #1e3a5f; background: #0f172a; }
+    .chip.local { color: #fde68a; border-color: #78350f; background: #1c1408; }
+    .graph-wrap {
+      position: relative;
+      overflow: hidden;
+      background: radial-gradient(ellipse at top, #151922 0%, var(--bg) 55%);
+      min-height: 0;
+      touch-action: none;
+      cursor: grab;
+      user-select: none;
+    }
+    .graph-wrap.panning { cursor: grabbing; }
+    .zoom-controls {
+      position: absolute;
+      top: 12px;
+      right: 12px;
+      z-index: 6;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      background: rgba(18, 21, 26, 0.92);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.35);
+    }
+    .zoom-controls button {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      width: 32px;
+      height: 28px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 14px;
+      line-height: 1;
+      padding: 0;
+    }
+    .zoom-controls button.wide {
+      width: auto;
+      padding: 0 10px;
+      font-size: 12px;
+    }
+    .zoom-controls button:hover { border-color: var(--accent); }
+    .zoom-controls .zoom-label {
+      min-width: 44px;
+      text-align: center;
+      font-size: 12px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .loading-overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(15, 17, 20, 0.82);
+      z-index: 4;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .loading-overlay.hidden { display: none; }
+    svg.graph {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    .edge {
+      fill: none;
+      stroke: var(--spine);
+      stroke-width: 2;
+    }
+    .edge.halo {
+      stroke-width: 10;
+      stroke-linecap: round;
+      opacity: 0.28;
+      filter: blur(0.5px);
+    }
+    .commit { cursor: pointer; }
+    .commit circle.dot {
+      fill: var(--bg);
+      stroke: #8b95a5;
+      stroke-width: 2.5;
+    }
+    .commit.trunk circle.dot { stroke: #6ee7b7; }
+    .commit.tip circle.dot { stroke-width: 3; }
+    .commit.selected circle.dot {
+      stroke: #fff;
+      stroke-width: 3;
+      filter: drop-shadow(0 0 4px rgba(255,255,255,0.5));
+    }
+    .commit.search-hit circle.dot {
+      stroke: #fbbf24;
+      stroke-width: 3.5;
+      filter: drop-shadow(0 0 6px rgba(251, 191, 36, 0.85));
+    }
+    .commit.search-path circle.dot {
+      stroke: #fcd34d;
+      stroke-width: 3;
+    }
+    .commit.dimmed {
+      opacity: 0.22;
+    }
+    .edge.search-path {
+      stroke: #fbbf24;
+      stroke-width: 3;
+      opacity: 0.9;
+    }
+    .search-halo {
+      fill: rgba(251, 191, 36, 0.12);
+      stroke: rgba(251, 191, 36, 0.45);
+      stroke-width: 1.5;
+      stroke-dasharray: 4 3;
+    }
+    .pin {
+      fill: none;
+      stroke-width: 2.5;
+      opacity: 0.95;
+    }
+    .tip-label {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      fill: var(--text);
+      font-weight: 600;
+    }
+    .tip-sub {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 10px;
+      fill: var(--muted);
+    }
+    .msg {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 11px;
+      fill: #7a8491;
+    }
+    .popover {
+      position: absolute;
+      width: 320px;
+      background: #151922;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      box-shadow: 0 12px 40px rgba(0,0,0,0.55);
+      padding: 12px;
+      z-index: 5;
+      display: none;
+    }
+    .popover.open { display: block; }
+    .popover h3 {
+      margin: 0 0 2px;
+      font-size: 13px;
+      font-family: ui-monospace, Menlo, monospace;
+      word-break: break-all;
+      padding-right: 20px;
+    }
+    .popover .sub { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+    .popover .kv {
+      display: grid;
+      grid-template-columns: 78px 1fr;
+      gap: 4px 8px;
+      font-size: 12px;
+      margin-bottom: 10px;
+    }
+    .popover .kv dt { color: var(--muted); }
+    .popover .kv dd { margin: 0; word-break: break-all; }
+    .pop-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    .pop-actions button.active-cull { background: #3d2a14; border-color: #92400e; color: var(--stamp-cull); }
+    .pop-actions button.active-keep { background: #052e16; border-color: #14532d; color: #a7f3d0; }
+    .pop-actions button.active-investigate { background: #3d1f1f; border-color: #7f1d1d; color: var(--stamp-inv); }
+    .note-box {
+      width: 100%;
+      min-height: 52px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 7px;
+      font: inherit;
+      resize: vertical;
+    }
+    .pop-close {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 16px;
+      line-height: 1;
+    }
+    .tip-moved-warn {
+      background: #3d2e14;
+      border: 1px solid #92400e;
+      color: #fde68a;
+      font-size: 11px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      margin-bottom: 10px;
+    }
+    .inbox-strip {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .inbox-strip strong { color: var(--text); }
+
+    .stub-spur {
+      fill: none;
+      stroke: #7dd3fc;
+      stroke-width: 1.75;
+      opacity: 0.9;
+    }
+    .stub-hit { cursor: pointer; }
+    .stub-hit:hover .stub-spur { stroke: #fbbf24; stroke-width: 2.25; }
+    .stub-hit:hover .stub-label { fill: #fde68a; }
+    .stub-dot {
+      fill: #0f1114;
+      stroke: #7dd3fc;
+      stroke-width: 2;
+    }
+    .stub-hit:hover .stub-dot { stroke: #fbbf24; }
+    .stub-label {
+      fill: #bae6fd;
+      font-size: 10px;
+      font-family: ui-monospace, Menlo, monospace;
+    }
+    .stub-more {
+      fill: #9aa3ad;
+      font-size: 10px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .legend-empty { color: var(--muted); font-size: 11px; font-style: italic; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Integration wave board</h1>
+    <nav class="modes" role="tablist" aria-label="Board mode">
+      <a href="wave-board-viewer.html">Status</a>
+      <span class="active" role="tab" aria-selected="true">Map</span>
+    </nav>
+    <div class="toolbar" id="map-toolbar">
+      <label class="filter-chip">
+        View
+        <select id="view-filter">
+          <option value="attention">Attention</option>
+          <option value="all">Show all</option>
+        </select>
+      </label>
+      <div class="branch-search" id="branch-search">
+        <input type="search" id="branch-search-input" placeholder="Search branch…" autocomplete="off" spellcheck="false" />
+        <button type="button" class="search-clear" id="btn-search-clear" title="Clear search" hidden>×</button>
+        <div class="search-results" id="search-results" role="listbox"></div>
+      </div>
+      <button type="button" id="btn-refresh">Refresh</button>
+      <button type="button" id="btn-fetch">Fetch remotes</button>
+      <button type="button" id="btn-prs" class="primary">Load PRs</button>
+    </div>
+    <div class="meta" id="meta">Map · loading…</div>
+  </header>
+
+  <div id="error" class="error-banner" hidden></div>
+
+  <div id="map-view" class="shell">
+    <aside class="legend-panel">
+      <h2>Branches</h2>
+      <div class="branch-panel-tools">
+        <button type="button" id="btn-branches-show-all" title="Show all branches">Show all</button>
+        <button type="button" id="btn-branches-hide-all" title="Hide all non-trunk branches">Hide feats</button>
+        <button type="button" id="btn-branches-expand-all" title="Expand all">Expand</button>
+        <button type="button" id="btn-branches-collapse-all" title="Collapse all features">Collapse</button>
+        <button type="button" id="btn-branches-reset" title="Reset visibility and collapse">Reset</button>
+      </div>
+      <input type="search" class="branch-panel-filter" id="branch-panel-filter" placeholder="Filter list…" autocomplete="off" spellcheck="false" />
+      <div class="search-focus-banner" id="search-focus-banner" hidden>
+        <span id="search-focus-banner-text"></span>
+        <button type="button" id="btn-exit-search-focus" title="Show all branches and exit focus">Show all</button>
+      </div>
+      <div class="branch-list" id="branch-list"></div>
+      <h2>Worktree halos</h2>
+      <div id="wt-legend"></div>
+      <div class="stamp-key">
+        <h2>Stamps / chips</h2>
+        <span class="chip cull">safe cull</span>
+        <span class="chip stale">probably stale</span>
+        <span class="chip inv">investigate</span>
+        <span class="chip board">on board</span>
+        <span class="chip local">local only</span>
+      </div>
+      <p style="color:var(--muted);font-size:11px;margin-top:16px;line-height:1.4">
+        Search selects a branch into focus mode (panel lists only what’s on). Stubs pull offshoots back in. Show all exits focus.
+      </p>
+    </aside>
+    <div class="graph-wrap" id="graph-wrap">
+      <div class="zoom-controls" id="zoom-controls">
+        <button type="button" id="btn-zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
+        <span class="zoom-label" id="zoom-label">100%</span>
+        <button type="button" id="btn-zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+        <button type="button" class="wide" id="btn-zoom-reset" title="Reset zoom and pan">Reset Zoom</button>
+      </div>
+      <div class="loading-overlay hidden" id="loading">Building git map…</div>
+      <svg class="graph" id="svg" xmlns="http://www.w3.org/2000/svg"></svg>
+      <div class="popover" id="popover" role="dialog" aria-label="Commit details">
+        <button type="button" class="pop-close" id="pop-close" aria-label="Close">×</button>
+        <div id="pop-body"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const X0 = 36, Y0 = 36, DX = 70, DY = 52;
+    const ZOOM_MIN = 0.15;
+    const ZOOM_MAX = 3;
+    const ZOOM_STEP = 1.25;
+    const BRANCH_WALK_MAX = 80;
+    const STUB_CAP = 3;
+    const FILTER_STORAGE_KEY = "wave-board-map-branch-filters-v1";
+
+    const state = {
+      view: "attention",
+      snapshot: null,
+      loading: false,
+      error: null,
+      prsLoaded: false,
+      selectedSha: null,
+      maps: null,
+      contentW: 800,
+      contentH: 600,
+      camera: { x: 0, y: 0, scale: 1 },
+      pan: null,
+      searchBranch: null,
+      searchHitShas: null,
+      searchActiveIndex: 0,
+      searchFocus: false,
+      branchHidden: {},
+      branchCollapsed: {},
+      panelFilter: "",
+      panelHighlight: null,
+      filterLayout: null,
+      collapsedLinks: [],
+      policyLinks: [],
+      stubs: [],
+    };
+
+    function commitLayout(sha) {
+      if (state.filterLayout && state.filterLayout.has(sha)) {
+        return state.filterLayout.get(sha);
+      }
+      return state.maps && state.maps.commitBySha.get(sha);
+    }
+
+    function xy(col, row) {
+      return { x: X0 + col * DX, y: Y0 + row * DY };
+    }
+
+    function basename(p) {
+      if (!p) return "—";
+      const parts = p.replace(/\/$/, "").split("/");
+      return parts[parts.length - 1] || p;
+    }
+
+    function parseViewFromHash() {
+      const h = (location.hash || "").replace(/^#/, "").toLowerCase();
+      return h === "all" ? "all" : "attention";
+    }
+
+    function setViewHash(view) {
+      const target = view === "all" ? "#all" : "#attention";
+      if (location.hash !== target) history.replaceState(null, "", target);
+    }
+
+    function loadFilterPrefs() {
+      try {
+        const raw = sessionStorage.getItem(FILTER_STORAGE_KEY);
+        if (!raw) return;
+        const data = JSON.parse(raw);
+        if (data && typeof data === "object") {
+          state.branchHidden = data.hidden || {};
+          state.branchCollapsed = data.collapsed || {};
+          state.searchFocus = !!data.searchFocus;
+        }
+      } catch (_) {}
+    }
+
+    function saveFilterPrefs() {
+      try {
+        sessionStorage.setItem(FILTER_STORAGE_KEY, JSON.stringify({
+          hidden: state.branchHidden,
+          collapsed: state.branchCollapsed,
+          searchFocus: state.searchFocus,
+        }));
+      } catch (_) {}
+    }
+
+    function isBranchVisible(name) {
+      return !state.branchHidden[name];
+    }
+
+    function isBranchCollapsed(name) {
+      return !!state.branchCollapsed[name];
+    }
+
+    function setBranchVisible(name, visible) {
+      if (visible) delete state.branchHidden[name];
+      else state.branchHidden[name] = true;
+      saveFilterPrefs();
+    }
+
+    function setBranchCollapsed(name, collapsed) {
+      if (collapsed) state.branchCollapsed[name] = true;
+      else delete state.branchCollapsed[name];
+      saveFilterPrefs();
+    }
+
+    function buildMaps(snapshot) {
+      const commitBySha = new Map();
+      const commitByShortSha = new Map();
+      for (const c of snapshot.commits || []) {
+        commitBySha.set(c.sha, c);
+        commitByShortSha.set(c.shortSha, c);
+        if (c.sha.length >= 8) commitByShortSha.set(c.sha.slice(0, 8), c);
+      }
+      const tipsByBranch = new Map();
+      const tipsBySha = new Map();
+      for (const t of snapshot.tips || []) {
+        tipsByBranch.set(t.name, t);
+        if (!tipsBySha.has(t.sha)) tipsBySha.set(t.sha, []);
+        tipsBySha.get(t.sha).push(t);
+      }
+      const marksByBranch = new Map();
+      for (const e of (snapshot.inbox && snapshot.inbox.entries) || []) {
+        marksByBranch.set(e.branch, e);
+      }
+      const haloColorByBranch = new Map();
+      for (const h of snapshot.halos || []) {
+        haloColorByBranch.set(h.branch, h.color);
+      }
+      return { commitBySha, commitByShortSha, tipsByBranch, tipsBySha, marksByBranch, haloColorByBranch };
+    }
+
+    function applyInboxToTips(snapshot) {
+      const marksByBranch = new Map();
+      for (const e of (snapshot.inbox && snapshot.inbox.entries) || []) {
+        marksByBranch.set(e.branch, e);
+      }
+      for (const t of snapshot.tips || []) {
+        t.mark = marksByBranch.get(t.name) || null;
+      }
+      if (state.maps) state.maps.marksByBranch = marksByBranch;
+    }
+
+    function tipMoved(mark, tip) {
+      if (!mark || !mark.tipAtMark || !tip) return false;
+      const a = mark.tipAtMark;
+      const b = tip.sha;
+      return b !== a && b.slice(0, 8) !== a.slice(0, 8);
+    }
+
+    function stampLabel(stamp, tip) {
+      if (stamp === "safe-cull") return "safe cull";
+      if (stamp === "probably-stale") {
+        return tip && tip.stalePrUnknown ? "stale (PR unknown)" : "stale";
+      }
+      if (stamp === "investigate") return "investigate";
+      return stamp;
+    }
+
+    function stampColor(stamp) {
+      if (stamp === "safe-cull") return "#fbbf24";
+      if (stamp === "probably-stale") return "#c4b5fd";
+      if (stamp === "investigate") return "#fca5a5";
+      return "#9aa3ad";
+    }
+
+    function primaryTipForCommit(commit) {
+      const tips = state.maps.tipsBySha.get(commit.sha) || [];
+      if (tips.length) {
+        const vis = tips.find(t => isBranchVisible(t.name));
+        return vis || tips[0];
+      }
+      const branches = commit.branches || [];
+      for (const b of branches) {
+        const t = state.maps.tipsByBranch.get(b);
+        if (t) return t;
+      }
+      return null;
+    }
+
+    function worktreePin(commit, tip) {
+      if (tip && tip.worktree && tip.worktree.color) {
+        return { color: tip.worktree.color, dashed: false };
+      }
+      if (tip && tip.board && tip.board.worktree && !tip.worktree) {
+        return { color: "#fca5a5", dashed: true };
+      }
+      const branches = commit.branches || [];
+      for (const b of branches) {
+        if (!isBranchVisible(b)) continue;
+        const col = state.maps.haloColorByBranch.get(b);
+        if (col) return { color: col, dashed: false };
+      }
+      return null;
+    }
+
+    function edgePath(child, parent) {
+      const c = xy(child.col, child.row);
+      const p = xy(parent.col, parent.row);
+      if (child.col === parent.col) {
+        return `M ${c.x} ${c.y} L ${p.x} ${p.y}`;
+      }
+      const midY = p.y - DY * 0.35;
+      return `M ${c.x} ${c.y} L ${c.x} ${midY} L ${p.x} ${midY} L ${p.x} ${p.y}`;
+    }
+
+    function escapeXml(s) {
+      return String(s)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function shortBranch(name) {
+      if (!name) return "?";
+      if (name.length <= 22) return name;
+      const leaf = name.split("/").pop();
+      return leaf.length <= 18 ? "…/" + leaf : name.slice(0, 20) + "…";
+    }
+
+    /** Ancestry fork parent (reality) — placement / first-parent join, NOT merge intent. */
+    function ancestryForkFrom(tip) {
+      if (!tip || !state.maps) return null;
+      const info = branchPathInfo(tip.name);
+      if (info.joinSha) {
+        const jc = state.maps.commitBySha.get(info.joinSha);
+        if (jc && (jc.branches || []).length) {
+          const trunk = (jc.branches || []).find(b => {
+            const t = state.maps.tipsByBranch.get(b);
+            return t && t.protected;
+          });
+          if (trunk) return trunk;
+        }
+      }
+      const place = tip.placement || {};
+      if (place.parent) return place.parent;
+      if (place.lane && place.lane !== "gutter") return place.lane;
+      return info.trunkName || null;
+    }
+
+    /** Merge intent: open PR base > board mergeTarget > unknown. Never placement alone. */
+    function mergeIntent(tip) {
+      if (!tip) return { target: null, source: "unknown", prNumber: null, conflict: false, forkFrom: null };
+      const forkFrom = ancestryForkFrom(tip);
+      const details = tip.openPrDetails || [];
+      if (state.prsLoaded && details.length) {
+        const withBase = details.find(p => p && p.base);
+        const first = withBase || details[0];
+        if (first && first.base) {
+          const conflict = !!(forkFrom && first.base !== forkFrom);
+          return {
+            target: first.base,
+            source: "pr",
+            prNumber: first.number || (tip.openPrs && tip.openPrs[0]) || null,
+            conflict,
+            forkFrom,
+          };
+        }
+      }
+      if (state.prsLoaded && (tip.openPrs || []).length && tip.board && tip.board.mergeTarget) {
+        // PR numbers without base — fall through to board for target, note PR
+        const conflict = !!(forkFrom && tip.board.mergeTarget !== forkFrom);
+        return {
+          target: tip.board.mergeTarget,
+          source: "pr-board",
+          prNumber: tip.openPrs[0],
+          conflict,
+          forkFrom,
+        };
+      }
+      if (tip.board && tip.board.mergeTarget) {
+        const conflict = !!(forkFrom && tip.board.mergeTarget !== forkFrom);
+        return {
+          target: tip.board.mergeTarget,
+          source: "board",
+          prNumber: null,
+          conflict,
+          forkFrom,
+        };
+      }
+      if (tip.board && tip.board.base && !tip.board.mergeTarget) {
+        const conflict = !!(forkFrom && tip.board.base !== forkFrom);
+        return {
+          target: tip.board.base,
+          source: "board",
+          prNumber: null,
+          conflict,
+          forkFrom,
+        };
+      }
+      return { target: null, source: "unknown", prNumber: null, conflict: false, forkFrom };
+    }
+
+    function intentChipText(intent) {
+      if (!intent || intent.source === "unknown" || !intent.target) {
+        return { arrow: "→ ?", hint: "unknown" };
+      }
+      let hint = "board";
+      if (intent.source === "pr") hint = intent.prNumber != null ? `PR #${intent.prNumber}` : "PR";
+      else if (intent.source === "pr-board") hint = intent.prNumber != null ? `PR #${intent.prNumber}` : "PR";
+      return { arrow: `→ ${shortBranch(intent.target)}`, hint };
+    }
+
+    function tipBadges(commit, tip) {
+      let badges = "";
+      if (tip && tip.localOnly) badges += `<tspan fill="#fde68a">  local</tspan>`;
+      if (tip && tip.board && tip.board.handle) {
+        badges += `<tspan fill="#93c5fd">  ${escapeXml(tip.board.handle)}</tspan>`;
+      }
+      for (const s of (tip && tip.stamps) || []) {
+        badges += `<tspan fill="${stampColor(s)}">  ${escapeXml(stampLabel(s, tip))}</tspan>`;
+      }
+      const prs = (tip && tip.openPrs) || [];
+      const boardPr = tip && tip.board && (tip.board.pr || (tip.board.prs && tip.board.prs[0]));
+      if (state.prsLoaded && prs.length) {
+        badges += `<tspan fill="#ddd6fe">  #${prs[0]}</tspan>`;
+      } else if (boardPr) {
+        badges += `<tspan fill="#a5b4fc">  #${boardPr}</tspan>`;
+      }
+      const mark = tip && tip.mark;
+      if (mark && mark.mark) {
+        badges += `<tspan fill="#93c5fd">  ★ ${escapeXml(mark.mark)}</tspan>`;
+      }
+      if (tip && !tip.protected) {
+        const intent = mergeIntent(tip);
+        const chip = intentChipText(intent);
+        const col = intent.source === "unknown" ? "#6b7280" : (intent.conflict ? "#fcd34d" : "#86efac");
+        badges += `<tspan fill="${col}">  ${escapeXml(chip.arrow)}</tspan>`;
+        badges += `<tspan fill="#6b7280"> ${escapeXml(chip.hint)}</tspan>`;
+        if (intent.conflict && intent.forkFrom) {
+          badges += `<tspan fill="#a8a29e">  forked ${escapeXml(shortBranch(intent.forkFrom))}</tspan>`;
+        }
+      }
+      return badges;
+    }
+
+    function walkFirstParentShas(startSha, { stopAtTrunk = true, max = BRANCH_WALK_MAX } = {}) {
+      const { commitBySha } = state.maps;
+      const shas = [];
+      let cur = startSha;
+      for (let i = 0; i < max; i++) {
+        if (!cur || !commitBySha.has(cur)) break;
+        shas.push(cur);
+        const c = commitBySha.get(cur);
+        if (stopAtTrunk && c.onTrunk && i > 0) break;
+        const parents = c.parents || [];
+        if (!parents.length) break;
+        const parent = parents[0];
+        if (stopAtTrunk && commitBySha.has(parent) && commitBySha.get(parent).onTrunk) {
+          shas.push(parent);
+          break;
+        }
+        cur = parent;
+      }
+      return shas;
+    }
+
+    function branchPathInfo(branchName) {
+      const tip = state.maps && state.maps.tipsByBranch.get(branchName);
+      if (!tip) return { tip: null, path: [], joinSha: null, trunkName: null };
+      const path = walkFirstParentShas(tip.sha, { stopAtTrunk: true });
+      let joinSha = null;
+      let trunkName = null;
+      for (const sha of path) {
+        const c = state.maps.commitBySha.get(sha);
+        if (c && c.onTrunk) {
+          joinSha = sha;
+          const tb = (c.branches || []).find(b => {
+            const t = state.maps.tipsByBranch.get(b);
+            return t && t.protected;
+          });
+          trunkName = tb || null;
+          break;
+        }
+      }
+      if (!joinSha && path.length) {
+        const last = path[path.length - 1];
+        const c = state.maps.commitBySha.get(last);
+        const parents = (c && c.parents) || [];
+        if (parents[0] && state.maps.commitBySha.has(parents[0]) && state.maps.commitBySha.get(parents[0]).onTrunk) {
+          joinSha = parents[0];
+        }
+      }
+      if (!trunkName) {
+        const place = tip.placement || {};
+        trunkName = place.parent || (place.lane !== "gutter" ? place.lane : null) || null;
+      }
+      return { tip, path, joinSha, trunkName };
+    }
+
+    function panelTips() {
+      if (!state.snapshot) return [];
+      const tips = (state.snapshot.tips || []).filter(t => t.inGraph || t.worktree || t.board || t.attention);
+      const q = (state.panelFilter || "").trim().toLowerCase();
+      let list = q ? tips.filter(t => (t.name || "").toLowerCase().includes(q)) : tips;
+      // Search-focus mode: only show rows that are currently visible on the graph
+      // (selected branch + trunks + anything revealed via stubs). Hidden tips stay
+      // discoverable as stubs, not as dimmed panel rows.
+      if (state.searchFocus) {
+        list = list.filter(t => isBranchVisible(t.name));
+      }
+      list = [...list].sort((a, b) => {
+        const ap = a.protected ? 0 : 1;
+        const bp = b.protected ? 0 : 1;
+        if (ap !== bp) return ap - bp;
+        const aw = a.worktree ? 0 : 1;
+        const bw = b.worktree ? 0 : 1;
+        if (aw !== bw) return aw - bw;
+        return a.name.localeCompare(b.name);
+      });
+      return list;
+    }
+
+    function updateSearchFocusBanner() {
+      const banner = document.getElementById("search-focus-banner");
+      const text = document.getElementById("search-focus-banner-text");
+      if (!banner || !text) return;
+      if (!state.searchFocus) {
+        banner.hidden = true;
+        banner.classList.remove("open");
+        return;
+      }
+      const hiddenN = Object.keys(state.branchHidden).length;
+      const focusName = state.searchBranch || state.panelHighlight || "branch";
+      text.innerHTML = `Focus <strong>${escapeXml(focusName)}</strong>` +
+        (hiddenN ? ` · ${hiddenN} hidden (stubs)` : "");
+      banner.hidden = false;
+      banner.classList.add("open");
+    }
+
+    function renderLegend() {
+      const el = document.getElementById("wt-legend");
+      const wts = (state.snapshot && state.snapshot.worktrees) || [];
+      const withBranch = wts.filter(w => w.branch && isBranchVisible(w.branch));
+      if (!withBranch.length) {
+        el.innerHTML = '<p class="legend-empty">No visible worktrees</p>';
+        return;
+      }
+      el.innerHTML = withBranch.map(w => `
+        <div class="wt-row">
+          <div class="swatch" style="background:${escapeXml(w.color || "#6b9bd1")};color:${escapeXml(w.color || "#6b9bd1")}"></div>
+          <div>
+            <div class="label">${escapeXml(w.branch)}</div>
+            <div class="path">${escapeXml(basename(w.path))} · ${escapeXml(w.state || "—")}</div>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    function renderBranchPanel() {
+      const el = document.getElementById("branch-list");
+      if (!el) return;
+      if (!state.snapshot || !state.maps) {
+        el.innerHTML = '<p class="legend-empty">Loading…</p>';
+        return;
+      }
+      const tips = panelTips();
+      if (!tips.length) {
+        const hiddenN = state.searchFocus ? Object.keys(state.branchHidden).length : 0;
+        el.innerHTML = state.searchFocus
+          ? `<p class="legend-empty">Focus mode · ${hiddenN} hidden — use stubs or Show all</p>`
+          : '<p class="legend-empty">No branches match</p>';
+        return;
+      }
+      el.innerHTML = tips.map(t => {
+        const visible = isBranchVisible(t.name);
+        const collapsed = isBranchCollapsed(t.name);
+        const pathLen = branchPathInfo(t.name).path.length;
+        const canCollapse = !t.protected && pathLen > 2;
+        const intent = mergeIntent(t);
+        const chip = intentChipText(intent);
+        const bits = [];
+        if (t.protected) bits.push("trunk");
+        if (t.worktree) bits.push("wt");
+        if (t.board && t.board.handle) bits.push(t.board.handle);
+        bits.push(chip.arrow);
+        if (collapsed) bits.push("collapsed");
+        if (!visible) bits.push("hidden");
+        const color = (t.worktree && t.worktree.color) || state.maps.haloColorByBranch.get(t.name);
+        const swatch = color
+          ? `<span class="swatch-inline" style="background:${escapeXml(color)};color:${escapeXml(color)}"></span>`
+          : "";
+        const hl = state.panelHighlight === t.name ? " highlighted" : "";
+        const hid = visible ? "" : " hidden-branch";
+        return `<div class="branch-row${hl}${hid}" data-branch-row="${escapeXml(t.name)}">
+          <input type="checkbox" data-vis="${escapeXml(t.name)}" ${visible ? "checked" : ""} title="Show on map" />
+          <button type="button" class="collapse-btn${collapsed ? " active" : ""}" data-collapse="${escapeXml(t.name)}"
+            title="${collapsed ? "Expand commits" : "Collapse to tip + join"}" ${canCollapse ? "" : "disabled"}>
+            ${collapsed ? "+" : "−"}
+          </button>
+          <div class="b-main">
+            <div class="b-name">${swatch}${escapeXml(t.name)}</div>
+            <div class="b-meta">${escapeXml(bits.join(" · "))}</div>
+          </div>
+        </div>`;
+      }).join("");
+
+      el.querySelectorAll("input[data-vis]").forEach(inp => {
+        inp.addEventListener("change", () => {
+          setBranchVisible(inp.getAttribute("data-vis"), inp.checked);
+          refreshFilteredView();
+        });
+      });
+      el.querySelectorAll("button[data-collapse]").forEach(btn => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const name = btn.getAttribute("data-collapse");
+          setBranchCollapsed(name, !isBranchCollapsed(name));
+          if (!isBranchVisible(name)) setBranchVisible(name, true);
+          refreshFilteredView();
+        });
+      });
+      el.querySelectorAll("[data-branch-row]").forEach(row => {
+        row.addEventListener("dblclick", () => {
+          focusBranch(row.getAttribute("data-branch-row"));
+        });
+      });
+
+      if (state.panelHighlight) {
+        try {
+          const row = el.querySelector(`[data-branch-row="${CSS.escape(state.panelHighlight)}"]`);
+          if (row) row.scrollIntoView({ block: "nearest" });
+        } catch (_) {}
+      }
+    }
+
+    function computeStubs(visiblePathShas) {
+      // Hidden tips whose first-parent join sits on a visible lineage path.
+      const stubsByJoin = new Map();
+      for (const tip of state.snapshot.tips || []) {
+        if (tip.protected) continue;
+        if (isBranchVisible(tip.name)) continue;
+        if (!tip.inGraph) continue;
+        const info = branchPathInfo(tip.name);
+        let join = info.joinSha;
+        if (!join && info.path.length) {
+          // deepest commit on path that is in visible set
+          for (let i = info.path.length - 1; i >= 0; i--) {
+            if (visiblePathShas.has(info.path[i])) {
+              join = info.path[i];
+              break;
+            }
+          }
+        }
+        if (!join || !visiblePathShas.has(join)) continue;
+        if (!stubsByJoin.has(join)) stubsByJoin.set(join, []);
+        stubsByJoin.get(join).push(tip);
+      }
+      const stubs = [];
+      for (const [joinSha, tips] of stubsByJoin) {
+        tips.sort((a, b) => {
+          const aw = a.worktree ? 0 : 1;
+          const bw = b.worktree ? 0 : 1;
+          if (aw !== bw) return aw - bw;
+          return a.name.localeCompare(b.name);
+        });
+        const shown = tips.slice(0, STUB_CAP);
+        const overflow = tips.length - shown.length;
+        shown.forEach((t, i) => {
+          stubs.push({ joinSha, branch: t.name, index: i, overflow: 0, tip: t });
+        });
+        if (overflow > 0) {
+          stubs.push({ joinSha, branch: null, index: shown.length, overflow, tip: null });
+        }
+      }
+      return stubs;
+    }
+
+    function computeFilteredGraph() {
+      const allCommits = state.snapshot.commits || [];
+      const allHalos = state.snapshot.halos || [];
+      const tips = state.snapshot.tips || [];
+      const visibleTips = tips.filter(t => isBranchVisible(t.name));
+      const hiddenNames = new Set(tips.filter(t => !isBranchVisible(t.name)).map(t => t.name));
+
+      const keepShas = new Set();
+      const collapsedLinks = [];
+      const policyLinks = [];
+
+      for (const c of allCommits) {
+        if (c.onTrunk) keepShas.add(c.sha);
+      }
+
+      const visiblePathShas = new Set();
+      for (const tip of visibleTips) {
+        const info = branchPathInfo(tip.name);
+        const path = info.path.length ? info.path : [tip.sha];
+        if (isBranchCollapsed(tip.name) && !tip.protected) {
+          keepShas.add(tip.sha);
+          visiblePathShas.add(tip.sha);
+          let join = info.joinSha;
+          if (join) {
+            keepShas.add(join);
+            visiblePathShas.add(join);
+          } else if (info.trunkName) {
+            const tTip = state.maps.tipsByBranch.get(info.trunkName);
+            if (tTip && tTip.inGraph) {
+              join = tTip.sha;
+              keepShas.add(join);
+              visiblePathShas.add(join);
+            }
+          }
+          for (const sha of path) {
+            // keep join + tip only for collapse, but track full path for stub detection
+            visiblePathShas.add(sha);
+          }
+          if (join && join !== tip.sha) {
+            collapsedLinks.push({ from: tip.sha, to: join, branch: tip.name });
+          }
+        } else {
+          for (const sha of path) {
+            keepShas.add(sha);
+            visiblePathShas.add(sha);
+          }
+          keepShas.add(tip.sha);
+          visiblePathShas.add(tip.sha);
+        }
+
+        // Policy edge: merge intent toward target tip when visible and differs from ancestry join
+        if (!tip.protected) {
+          const intent = mergeIntent(tip);
+          if (intent.target && intent.source !== "unknown") {
+            const targetTip = state.maps.tipsByBranch.get(intent.target);
+            if (targetTip && isBranchVisible(intent.target) && targetTip.inGraph) {
+              keepShas.add(targetTip.sha);
+              if (targetTip.sha !== tip.sha) {
+                policyLinks.push({
+                  from: tip.sha,
+                  to: targetTip.sha,
+                  conflict: intent.conflict,
+                  source: intent.source,
+                  branch: tip.name,
+                });
+              }
+            }
+          }
+        }
+      }
+
+      const commits = allCommits.filter(c => {
+        if (keepShas.has(c.sha)) return true;
+        const branches = c.branches || [];
+        if (branches.some(b => isBranchVisible(b))) return true;
+        if (c.tipOnly || c.tip) {
+          if (branches.length && branches.every(b => hiddenNames.has(b))) return false;
+        }
+        return false;
+      });
+
+      const ordered = [...commits].sort((a, b) => (a.row - b.row) || (a.col - b.col) || a.sha.localeCompare(b.sha));
+      const rowMap = new Map();
+      ordered.forEach((c, i) => rowMap.set(c.sha, i));
+      const laid = ordered.map(c => ({ ...c, row: rowMap.get(c.sha) }));
+      const layoutMap = new Map(laid.map(c => [c.sha, c]));
+
+      state.filterLayout = layoutMap;
+      state.collapsedLinks = collapsedLinks.filter(l => layoutMap.has(l.from) && layoutMap.has(l.to));
+      state.policyLinks = policyLinks.filter(l => layoutMap.has(l.from) && layoutMap.has(l.to));
+      state.stubs = computeStubs(visiblePathShas).filter(s => layoutMap.has(s.joinSha));
+
+      const halos = allHalos.filter(h => isBranchVisible(h.branch)).map(h => {
+        if (!isBranchCollapsed(h.branch)) return h;
+        const tip = state.maps.tipsByBranch.get(h.branch);
+        if (!tip) return h;
+        return { ...h, path: [tip.shortSha || tip.sha.slice(0, 8)] };
+      });
+
+      return {
+        commits: laid,
+        halos,
+        collapsedLinks: state.collapsedLinks,
+        policyLinks: state.policyLinks,
+        stubs: state.stubs,
+        commitByShaLocal: layoutMap,
+      };
+    }
+
+    function refreshFilteredView() {
+      updateSearchFocusBanner();
+      renderBranchPanel();
+      renderLegend();
+      renderGraph();
+      renderPopover();
+      renderMeta();
+    }
+
+    function renderStubs(stubs, layoutOf) {
+      let svg = "";
+      const byJoin = new Map();
+      for (const s of stubs) {
+        if (!byJoin.has(s.joinSha)) byJoin.set(s.joinSha, []);
+        byJoin.get(s.joinSha).push(s);
+      }
+      for (const [joinSha, list] of byJoin) {
+        const join = layoutOf(joinSha);
+        if (!join) continue;
+        const { x, y } = xy(join.col, join.row);
+        list.forEach((s, i) => {
+          const spurLen = 28;
+          const yOff = (i - (list.length - 1) / 2) * 14;
+          const x2 = x + spurLen + 8;
+          const y2 = y + yOff;
+          if (s.overflow) {
+            svg += `<g class="stub-hit" data-stub-overflow="${escapeXml(joinSha)}" data-count="${s.overflow}">
+              <line class="stub-spur" x1="${x + 8}" y1="${y}" x2="${x2}" y2="${y2}" />
+              <text class="stub-more" x="${x2 + 4}" y="${y2 + 3}">+${s.overflow} more</text>
+            </g>`;
+            return;
+          }
+          const leaf = shortBranch(s.branch);
+          svg += `<g class="stub-hit" data-stub-branch="${escapeXml(s.branch)}" role="button" tabindex="0">
+            <line class="stub-spur" x1="${x + 8}" y1="${y}" x2="${x2}" y2="${y2}" />
+            <circle class="stub-dot" cx="${x2}" cy="${y2}" r="4" />
+            <text class="stub-label" x="${x2 + 8}" y="${y2 + 3}">${escapeXml(leaf)}</text>
+            <title>Show ${escapeXml(s.branch)}</title>
+          </g>`;
+        });
+      }
+      return svg;
+    }
+
+    function renderGraph() {
+      const svg = document.getElementById("svg");
+      if (!state.snapshot || !state.maps) {
+        svg.innerHTML = "";
+        return;
+      }
+      const model = computeFilteredGraph();
+      const commits = model.commits;
+      const halos = model.halos;
+      const { commitBySha, commitByShortSha } = state.maps;
+      const layoutOf = (sha) => model.commitByShaLocal.get(sha) || commitBySha.get(sha);
+
+      if (!commits.length) {
+        state.contentW = 400;
+        state.contentH = 200;
+        svg.innerHTML = `<g id="viewport"><text x="40" y="60" fill="#6b7280" font-size="13">No visible commits — show branches in the left panel</text></g>`;
+        applyCamera();
+        return;
+      }
+
+      const maxRow = Math.max(...commits.map(c => c.row || 0));
+      const maxCol = Math.max(...commits.map(c => c.col || 0));
+      state.contentW = X0 + maxCol * DX + 480;
+      state.contentH = Y0 + maxRow * DY + 80;
+
+      let haloEdges = "";
+      for (const h of halos) {
+        if (isBranchCollapsed(h.branch)) continue;
+        const color = h.color || "#6b9bd1";
+        const path = h.path || [];
+        for (let i = 0; i < path.length; i++) {
+          const childRaw = commitByShortSha.get(path[i]);
+          if (!childRaw || !layoutOf(childRaw.sha)) continue;
+          const child = layoutOf(childRaw.sha);
+          if (i === 0) {
+            for (const pid of childRaw.parents || []) {
+              const parent = layoutOf(pid);
+              if (!parent) continue;
+              haloEdges += `<path class="edge halo" stroke="${escapeXml(color)}" d="${edgePath(child, parent)}" />`;
+            }
+          } else {
+            const parentRaw = commitByShortSha.get(path[i - 1]);
+            if (!parentRaw) continue;
+            const parent = layoutOf(parentRaw.sha);
+            if (!parent) continue;
+            haloEdges += `<path class="edge halo" stroke="${escapeXml(color)}" d="${edgePath(child, parent)}" />`;
+          }
+        }
+      }
+
+      let edges = "";
+      for (const child of commits) {
+        for (const pid of child.parents || []) {
+          const parent = layoutOf(pid);
+          if (!parent) continue;
+          edges += `<path class="edge" d="${edgePath(child, parent)}" />`;
+        }
+      }
+
+      let collapsedEdges = "";
+      for (const link of model.collapsedLinks || []) {
+        const child = layoutOf(link.from);
+        const parent = layoutOf(link.to);
+        if (!child || !parent) continue;
+        collapsedEdges += `<path class="edge collapsed-link" d="${edgePath(child, parent)}" />`;
+      }
+
+      let policyEdges = "";
+      for (const link of model.policyLinks || []) {
+        const child = layoutOf(link.from);
+        const parent = layoutOf(link.to);
+        if (!child || !parent) continue;
+        const cls = link.conflict ? "edge policy-link conflict" : "edge policy-link";
+        policyEdges += `<path class="${cls}" d="${edgePath(child, parent)}" />`;
+      }
+
+      const stubSvg = renderStubs(model.stubs || [], layoutOf);
+
+      let nodes = "";
+      const hitSet = state.searchHitShas;
+      const searching = !!(state.searchBranch && hitSet && hitSet.size);
+      for (const c of commits) {
+        const { x, y } = xy(c.col, c.row);
+        const tip = primaryTipForCommit(c);
+        const isTrunk = c.onTrunk || (c.branches || []).some(b => {
+          const t = state.maps.tipsByBranch.get(b);
+          return t && t.protected;
+        });
+        const isHit = searching && hitSet.has(c.sha);
+        const isTipHit = searching && state.searchBranch && (c.branches || []).includes(state.searchBranch);
+        const cls = [
+          "commit",
+          isTrunk ? "trunk" : "",
+          c.tip ? "tip" : "",
+          state.selectedSha === c.sha ? "selected" : "",
+          isTipHit ? "search-hit" : (isHit ? "search-path" : ""),
+          searching && !isHit ? "dimmed" : "",
+        ].filter(Boolean).join(" ");
+
+        const pinInfo = tip && isBranchVisible(tip.name) ? worktreePin(c, tip) : null;
+        let pin = "";
+        if (pinInfo) {
+          const dash = pinInfo.dashed ? ' stroke-dasharray="3 2"' : "";
+          pin = `<circle class="pin" cx="${x}" cy="${y}" r="11" stroke="${escapeXml(pinInfo.color)}"${dash} />`;
+        }
+
+        let label = "";
+        if (c.branches && c.branches.length) {
+          const visibleNames = c.branches.filter(b => isBranchVisible(b));
+          const name = visibleNames[0] || (isTrunk ? c.branches[0] : null);
+          if (name && (isBranchVisible(name) || isTrunk)) {
+            const labelTip = state.maps.tipsByBranch.get(name) || tip;
+            const badges = tipBadges(c, labelTip);
+            label = `
+              <text class="tip-label" x="${x + 16}" y="${y - 4}">${escapeXml(name)}${badges}</text>
+              <text class="tip-sub" x="${x + 16}" y="${y + 10}">${escapeXml(c.shortSha)} · ${escapeXml(c.subject || "")}</text>
+            `;
+          }
+        } else if (!c.tipOnly) {
+          label = `<text class="msg" x="${x + 14}" y="${y + 4}">${escapeXml(c.subject || c.shortSha)}</text>`;
+        }
+
+        nodes += `<g class="${cls}" data-sha="${escapeXml(c.sha)}">
+          ${pin}
+          <circle class="dot" cx="${x}" cy="${y}" r="6" />
+          ${label}
+        </g>`;
+      }
+
+      let searchHalo = "";
+      let searchEdges = "";
+      if (searching) {
+        const hitCommits = commits.filter(c => hitSet.has(c.sha));
+        if (hitCommits.length) {
+          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+          for (const c of hitCommits) {
+            const p = xy(c.col, c.row);
+            minX = Math.min(minX, p.x);
+            minY = Math.min(minY, p.y);
+            maxX = Math.max(maxX, p.x);
+            maxY = Math.max(maxY, p.y);
+          }
+          const pad = 36;
+          searchHalo = `<rect class="search-halo" x="${minX - pad}" y="${minY - pad}" width="${maxX - minX + pad * 2 + 200}" height="${maxY - minY + pad * 2}" rx="10" />`;
+        }
+        for (const child of commits) {
+          if (!hitSet.has(child.sha)) continue;
+          for (const pid of child.parents || []) {
+            if (!hitSet.has(pid)) continue;
+            const parent = layoutOf(pid);
+            if (!parent) continue;
+            searchEdges += `<path class="edge search-path" d="${edgePath(child, parent)}" />`;
+          }
+        }
+      }
+
+      const trunks = (state.snapshot.trunks || []).slice(0, 4);
+      const headers = trunks.map((name, i) => {
+        const { x } = xy(i, 0);
+        const short = name.length > 12 ? name.slice(0, 10) + "…" : name;
+        return `<text x="${x}" y="14" text-anchor="middle" fill="#6b7280" font-size="10" font-family="ui-monospace,Menlo,monospace">${escapeXml(short)}</text>`;
+      }).join("");
+
+      svg.innerHTML = `<g id="viewport">${searchHalo}${headers}${haloEdges}${edges}${collapsedEdges}${policyEdges}${stubSvg}${searchEdges}${nodes}</g>`;
+      applyCamera();
+
+      svg.querySelectorAll(".commit").forEach(g => {
+        g.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (state.pan && state.pan.moved) return;
+          state.selectedSha = g.getAttribute("data-sha");
+          renderPopover();
+          renderGraph();
+        });
+      });
+
+      svg.querySelectorAll("[data-stub-branch]").forEach(g => {
+        g.addEventListener("click", (e) => {
+          e.stopPropagation();
+          revealStubBranch(g.getAttribute("data-stub-branch"));
+        });
+      });
+      svg.querySelectorAll("[data-stub-overflow]").forEach(g => {
+        g.addEventListener("click", (e) => {
+          e.stopPropagation();
+          // Reveal first overflow tip at this join by filtering panel to join's stubs
+          const joinSha = g.getAttribute("data-stub-overflow");
+          const more = (state.stubs || []).filter(s => s.joinSha === joinSha && s.branch);
+          // Also find hidden tips at join not in stub list (overflow)
+          for (const tip of state.snapshot.tips || []) {
+            if (isBranchVisible(tip.name) || tip.protected) continue;
+            const info = branchPathInfo(tip.name);
+            if (info.joinSha === joinSha || (info.path || []).includes(joinSha)) {
+              setBranchVisible(tip.name, true);
+            }
+          }
+          saveFilterPrefs();
+          refreshFilteredView();
+        });
+      });
+    }
+
+    function revealStubBranch(branchName) {
+      if (!branchName) return;
+      setBranchVisible(branchName, true);
+      state.panelHighlight = branchName;
+      refreshFilteredView();
+      const shas = branchPathShas(branchName);
+      zoomToFitShas(shas);
+      const tip = state.maps.tipsByBranch.get(branchName);
+      if (tip) {
+        state.selectedSha = tip.sha;
+        renderPopover();
+      }
+    }
+
+    function applyCamera() {
+      const viewport = document.getElementById("viewport");
+      const label = document.getElementById("zoom-label");
+      if (viewport) {
+        const { x, y, scale } = state.camera;
+        viewport.setAttribute("transform", `translate(${x} ${y}) scale(${scale})`);
+      }
+      if (label) label.textContent = `${Math.round(state.camera.scale * 100)}%`;
+    }
+
+    function clampZoom(s) {
+      return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, s));
+    }
+
+    function zoomAt(clientX, clientY, nextScale) {
+      const wrap = document.getElementById("graph-wrap");
+      const rect = wrap.getBoundingClientRect();
+      const mx = clientX - rect.left;
+      const my = clientY - rect.top;
+      const { x, y, scale } = state.camera;
+      const worldX = (mx - x) / scale;
+      const worldY = (my - y) / scale;
+      const s = clampZoom(nextScale);
+      state.camera.scale = s;
+      state.camera.x = mx - worldX * s;
+      state.camera.y = my - worldY * s;
+      applyCamera();
+      if (state.selectedSha) renderPopover();
+    }
+
+    function zoomBy(factor) {
+      const wrap = document.getElementById("graph-wrap");
+      const rect = wrap.getBoundingClientRect();
+      zoomAt(rect.left + rect.width / 2, rect.top + rect.height / 2, state.camera.scale * factor);
+    }
+
+    function resetCamera() {
+      state.camera = { x: 24, y: 24, scale: 1 };
+      applyCamera();
+      if (state.selectedSha) renderPopover();
+    }
+
+    function contentToScreen(cx, cy) {
+      const { x, y, scale } = state.camera;
+      return { x: x + cx * scale, y: y + cy * scale };
+    }
+
+    function branchPathShas(branchName) {
+      const info = branchPathInfo(branchName);
+      const shas = new Set(info.path);
+      if (info.tip) shas.add(info.tip.sha);
+      if (info.joinSha) shas.add(info.joinSha);
+      return shas;
+    }
+
+    function zoomToFitShas(shaSet) {
+      if (!shaSet || !shaSet.size || !state.maps) return;
+      const wrap = document.getElementById("graph-wrap");
+      const rect = wrap.getBoundingClientRect();
+      const pad = 48;
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      let found = false;
+      for (const sha of shaSet) {
+        const c = commitLayout(sha);
+        if (!c) continue;
+        found = true;
+        const p = xy(c.col, c.row);
+        const labelW = (c.branches && c.branches.length) ? 240 : 40;
+        minX = Math.min(minX, p.x - 20);
+        minY = Math.min(minY, p.y - 20);
+        maxX = Math.max(maxX, p.x + labelW);
+        maxY = Math.max(maxY, p.y + 20);
+      }
+      if (!found) return;
+      const bw = Math.max(80, maxX - minX);
+      const bh = Math.max(80, maxY - minY);
+      const scale = clampZoom(Math.min((rect.width - pad * 2) / bw, (rect.height - pad * 2) / bh, 1.8));
+      const cx = (minX + maxX) / 2;
+      const cy = (minY + maxY) / 2;
+      state.camera.scale = scale;
+      state.camera.x = rect.width / 2 - cx * scale;
+      state.camera.y = rect.height / 2 - cy * scale;
+      applyCamera();
+      if (state.selectedSha) renderPopover();
+    }
+
+    function clearSearch({ restoreAll = false } = {}) {
+      state.searchBranch = null;
+      state.searchHitShas = null;
+      state.searchActiveIndex = 0;
+      state.panelHighlight = null;
+      if (restoreAll || state.searchFocus) {
+        state.searchFocus = false;
+        state.branchHidden = {};
+        saveFilterPrefs();
+      }
+      const input = document.getElementById("branch-search-input");
+      const clearBtn = document.getElementById("btn-search-clear");
+      const results = document.getElementById("search-results");
+      if (input && document.activeElement !== input) input.value = "";
+      if (clearBtn) clearBtn.hidden = !(input && input.value);
+      if (results) {
+        results.classList.remove("open");
+        results.innerHTML = "";
+      }
+      refreshFilteredView();
+    }
+
+    function applyFocusVisibility(branchName) {
+      if (!state.snapshot) return;
+      for (const t of state.snapshot.tips || []) {
+        if (t.protected) {
+          delete state.branchHidden[t.name];
+        } else {
+          state.branchHidden[t.name] = t.name !== branchName;
+        }
+      }
+      delete state.branchHidden[branchName];
+      state.searchFocus = true;
+      saveFilterPrefs();
+    }
+
+    function focusOnlyBranch(branchName) {
+      if (!state.snapshot || !branchName) return;
+      applyFocusVisibility(branchName);
+      focusBranch(branchName, { alreadyFocused: true });
+    }
+
+    function showAllBranches() {
+      const wasFocus = state.searchFocus;
+      state.searchFocus = false;
+      state.branchHidden = {};
+      if (wasFocus) {
+        // Full exit from search-focus: clear the search chrome so he isn't trapped.
+        state.searchBranch = null;
+        state.searchHitShas = null;
+        state.panelHighlight = null;
+        const input = document.getElementById("branch-search-input");
+        const clearBtn = document.getElementById("btn-search-clear");
+        if (input) input.value = "";
+        if (clearBtn) clearBtn.hidden = true;
+      }
+      saveFilterPrefs();
+      refreshFilteredView();
+    }
+
+    function exitSearchFocus() {
+      state.searchFocus = false;
+      state.branchHidden = {};
+      state.searchBranch = null;
+      state.searchHitShas = null;
+      state.panelHighlight = null;
+      const input = document.getElementById("branch-search-input");
+      const clearBtn = document.getElementById("btn-search-clear");
+      if (input) input.value = "";
+      if (clearBtn) clearBtn.hidden = true;
+      saveFilterPrefs();
+      refreshFilteredView();
+    }
+
+    function hideFeatureBranches() {
+      if (!state.snapshot) return;
+      for (const t of state.snapshot.tips || []) {
+        if (!t.protected) state.branchHidden[t.name] = true;
+        else delete state.branchHidden[t.name];
+      }
+      // Keep search-focus list filtering if already in that mode (panel shows trunks only).
+      saveFilterPrefs();
+      refreshFilteredView();
+    }
+
+    function expandAllBranches() {
+      state.branchCollapsed = {};
+      saveFilterPrefs();
+      refreshFilteredView();
+    }
+
+    function collapseFeatureBranches() {
+      if (!state.snapshot) return;
+      for (const t of state.snapshot.tips || []) {
+        if (t.protected) continue;
+        const info = branchPathInfo(t.name);
+        if (info.path.length > 2 && isBranchVisible(t.name)) {
+          state.branchCollapsed[t.name] = true;
+        }
+      }
+      saveFilterPrefs();
+      refreshFilteredView();
+    }
+
+    function resetBranchFilters() {
+      state.branchHidden = {};
+      state.branchCollapsed = {};
+      state.searchFocus = false;
+      state.panelFilter = "";
+      state.panelHighlight = null;
+      const pf = document.getElementById("branch-panel-filter");
+      if (pf) pf.value = "";
+      saveFilterPrefs();
+      refreshFilteredView();
+      resetCamera();
+    }
+
+    function rankBranchMatches(query) {
+      if (!state.snapshot || !query) return [];
+      const q = query.trim().toLowerCase();
+      if (!q) return [];
+      const scored = [];
+      for (const t of state.snapshot.tips || []) {
+        const name = t.name || "";
+        const lower = name.toLowerCase();
+        let score = -1;
+        if (lower === q) score = 1000;
+        else if (lower.startsWith(q)) score = 800;
+        else if (lower.includes("/" + q)) score = 700;
+        else if (lower.includes(q)) score = 500;
+        else {
+          const leaf = lower.split("/").pop() || "";
+          if (leaf.startsWith(q)) score = 650;
+          else if (leaf.includes(q)) score = 400;
+        }
+        if (score < 0) continue;
+        if (t.attention) score += 20;
+        if (t.worktree) score += 15;
+        if (t.inGraph) score += 10;
+        scored.push({ tip: t, score });
+      }
+      scored.sort((a, b) => b.score - a.score || a.tip.name.localeCompare(b.tip.name));
+      return scored.slice(0, 12).map(s => s.tip);
+    }
+
+    function renderSearchResults(matches) {
+      const results = document.getElementById("search-results");
+      if (!results) return;
+      if (!matches.length) {
+        results.innerHTML = `<div class="empty">No branches match</div>`;
+        results.classList.add("open");
+        return;
+      }
+      results.innerHTML = matches.map((t, i) => {
+        const bits = [];
+        if (t.localOnly) bits.push("local");
+        if (t.worktree) bits.push("worktree");
+        if (t.board && t.board.handle) bits.push(t.board.handle);
+        const intent = mergeIntent(t);
+        bits.push(intentChipText(intent).arrow);
+        if (!t.inGraph) bits.push("not in graph — try Show all");
+        if (!isBranchVisible(t.name)) bits.push("hidden in panel");
+        const meta = bits.length ? `<span class="meta-line">${escapeXml(bits.join(" · "))}</span>` : "";
+        return `<button type="button" role="option" data-branch="${escapeXml(t.name)}" class="${i === state.searchActiveIndex ? "active" : ""}">${escapeXml(t.name)}${meta}</button>`;
+      }).join("");
+      results.classList.add("open");
+      results.querySelectorAll("button[data-branch]").forEach(btn => {
+        btn.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          focusBranch(btn.getAttribute("data-branch"));
+        });
+      });
+    }
+
+    function focusBranch(branchName, { alreadyFocused = false } = {}) {
+      if (!branchName || !state.snapshot) return;
+      const tip = state.maps && state.maps.tipsByBranch.get(branchName);
+      const input = document.getElementById("branch-search-input");
+      const clearBtn = document.getElementById("btn-search-clear");
+      const results = document.getElementById("search-results");
+      if (input) input.value = branchName;
+      if (clearBtn) clearBtn.hidden = false;
+      if (results) results.classList.remove("open");
+
+      if (tip && !tip.inGraph && state.view !== "all") {
+        state._pendingFocusBranch = branchName;
+        state.view = "all";
+        document.getElementById("view-filter").value = "all";
+        setViewHash("all");
+        loadSnapshot({ refresh: true });
+        return;
+      }
+
+      if (!alreadyFocused) {
+        applyFocusVisibility(branchName);
+      } else {
+        setBranchVisible(branchName, true);
+      }
+      state.panelHighlight = branchName;
+      state.panelFilter = "";
+      const pf = document.getElementById("branch-panel-filter");
+      if (pf) pf.value = "";
+
+      state.searchBranch = branchName;
+      state.searchHitShas = branchPathShas(branchName);
+      if (tip) state.selectedSha = tip.sha;
+      refreshFilteredView();
+      zoomToFitShas(state.searchHitShas);
+      renderPopover();
+    }
+
+    function renderPopover() {
+      const pop = document.getElementById("popover");
+      const body = document.getElementById("pop-body");
+      if (!state.selectedSha || !state.maps) {
+        pop.classList.remove("open");
+        return;
+      }
+      const commit = state.maps.commitBySha.get(state.selectedSha);
+      if (!commit) {
+        pop.classList.remove("open");
+        return;
+      }
+      const laid = commitLayout(commit.sha);
+      if (!laid) {
+        pop.classList.remove("open");
+        return;
+      }
+
+      const tip = primaryTipForCommit(commit);
+      const branch = (tip && tip.name) || (commit.branches && commit.branches[0]) || null;
+      const mark = tip && tip.mark;
+      const { x, y } = xy(laid.col, laid.row);
+      const screen = contentToScreen(x, y);
+      const wrap = document.getElementById("graph-wrap");
+      pop.classList.add("open");
+      pop.style.left = `${Math.min(screen.x + 28, Math.max(8, wrap.clientWidth - 330))}px`;
+      pop.style.top = `${Math.min(Math.max(8, screen.y - 10), Math.max(8, wrap.clientHeight - 120))}px`;
+
+      const moved = tipMoved(mark, tip);
+      const wtPath = tip && tip.worktree ? tip.worktree.path : null;
+      const wtState = tip && tip.worktree ? tip.worktree.state : null;
+      const boardWt = tip && tip.board && tip.board.worktree;
+      let worktreeLine = "—";
+      if (wtPath) worktreeLine = `${wtPath} (${wtState || "—"})`;
+      else if (boardWt) worktreeLine = `<span style="color:var(--stamp-inv)">missing: ${escapeXml(boardWt)}</span>`;
+      else if (tip && tip.drift) {
+        worktreeLine = `<span style="color:var(--stamp-inv)">drift: board ${escapeXml(tip.drift.boardWorktree || "")} ≠ ${escapeXml(tip.drift.actualWorktree || "")}</span>`;
+      }
+
+      const boardLine = tip && tip.board
+        ? `${escapeXml(tip.board.handle || "")}<br><code>${escapeXml(tip.board.base || "")}</code> → <code>${escapeXml(tip.board.mergeTarget || "")}</code>`
+        : "not registered";
+
+      let prLine = "not loaded";
+      if (state.prsLoaded) {
+        const details = (tip && tip.openPrDetails) || [];
+        if (details.length) {
+          prLine = details.map(p => `#${p.number}${p.base ? " → " + p.base : ""}`).join(", ");
+        } else {
+          const prs = (tip && tip.openPrs) || [];
+          prLine = prs.length ? "#" + prs.join(", #") : "none open";
+        }
+      } else if (tip && tip.board && (tip.board.pr || (tip.board.prs && tip.board.prs.length))) {
+        prLine = `#${tip.board.pr || tip.board.prs[0]} (board)`;
+      }
+
+      const stamps = (tip && tip.stamps) || [];
+      const stampLine = stamps.length ? stamps.map(s => stampLabel(s, tip)).join(", ") : "—";
+      const intent = tip ? mergeIntent(tip) : null;
+      const chip = intentChipText(intent);
+      const forkFrom = intent && intent.forkFrom;
+      let intentLine = `${escapeXml(chip.arrow)} <span style="color:var(--muted)">(${escapeXml(chip.hint)})</span>`;
+      if (intent && intent.conflict && forkFrom) {
+        intentLine += `<br><span style="color:#a8a29e">forked from ${escapeXml(forkFrom)} — intent differs</span>`;
+      } else if (forkFrom) {
+        intentLine += `<br><span style="color:var(--muted)">forked from ${escapeXml(forkFrom)}</span>`;
+      }
+
+      const title = branch || commit.shortSha;
+      const collapsed = branch && isBranchCollapsed(branch);
+
+      body.innerHTML = `
+        ${moved ? `<div class="tip-moved-warn">Tip moved since mark (${escapeXml((mark.tipAtMark || "").slice(0, 8))} → ${escapeXml(commit.shortSha)})</div>` : ""}
+        <h3>${escapeXml(title)}</h3>
+        <div class="sub"><code>${escapeXml(commit.shortSha)}</code> · ${escapeXml(commit.subject || "")}</div>
+        <dl class="kv">
+          <dt>Worktree</dt><dd>${worktreeLine}</dd>
+          <dt>Board</dt><dd>${boardLine}</dd>
+          <dt>PR</dt><dd>${prLine}</dd>
+          <dt>Merge</dt><dd>${intentLine}</dd>
+          <dt>Auto</dt><dd>${escapeXml(stampLine)}</dd>
+          ${tip && tip.ageDays != null ? `<dt>Age</dt><dd>${tip.ageDays} days</dd>` : ""}
+        </dl>
+        <div class="pop-actions">
+          ${branch && tip && !tip.protected ? `
+            <button type="button" class="focus-btn" id="btn-pop-focus" data-branch="${escapeXml(branch)}">Focus this branch</button>
+            <button type="button" id="btn-pop-collapse" data-branch="${escapeXml(branch)}">${collapsed ? "Expand branch" : "Collapse branch"}</button>
+          ` : ""}
+          <button type="button" data-mark="cull" class="${mark && mark.mark === "cull" ? "active-cull" : ""}" ${branch ? "" : "disabled"}>cull</button>
+          <button type="button" data-mark="keep" class="${mark && mark.mark === "keep" ? "active-keep" : ""}" ${branch ? "" : "disabled"}>keep</button>
+          <button type="button" data-mark="investigate" class="${mark && mark.mark === "investigate" ? "active-investigate" : ""}" ${branch ? "" : "disabled"}>investigate</button>
+          <button type="button" data-mark="clear" ${branch ? "" : "disabled"}>clear</button>
+        </div>
+        <textarea class="note-box" id="note" placeholder="Optional note…" ${branch ? "" : "disabled"}></textarea>
+        <div class="pop-actions" style="margin-top:8px">
+          <button type="button" id="save-note" ${branch ? "" : "disabled"}>Save note</button>
+        </div>
+        <div class="inbox-strip" id="inbox-strip"></div>
+      `;
+
+      const inboxEntries = (state.snapshot.inbox && state.snapshot.inbox.entries) || [];
+      document.getElementById("inbox-strip").innerHTML = inboxEntries.length
+        ? "Inbox: " + inboxEntries.map(e => `<strong>${escapeXml(e.mark || "note")}</strong> ${escapeXml(e.branch)}`).join(" · ")
+        : "Inbox empty";
+
+      const noteEl = body.querySelector("#note");
+      if (noteEl && mark && mark.note) noteEl.value = mark.note;
+
+      const popFocus = body.querySelector("#btn-pop-focus");
+      if (popFocus) {
+        popFocus.addEventListener("click", (e) => {
+          e.stopPropagation();
+          focusOnlyBranch(popFocus.getAttribute("data-branch"));
+        });
+      }
+      const popCollapse = body.querySelector("#btn-pop-collapse");
+      if (popCollapse) {
+        popCollapse.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const name = popCollapse.getAttribute("data-branch");
+          setBranchCollapsed(name, !isBranchCollapsed(name));
+          setBranchVisible(name, true);
+          refreshFilteredView();
+        });
+      }
+
+      if (!branch || !tip) return;
+
+      body.querySelectorAll("[data-mark]").forEach(btn => {
+        btn.addEventListener("click", async () => {
+          const m = btn.getAttribute("data-mark");
+          const noteEl = body.querySelector("#note");
+          const note = noteEl ? noteEl.value : "";
+          if (m === "clear") await postInbox({ action: "clear", branch, kind: tip.kind });
+          else await postInbox({ action: "set", branch, kind: tip.kind, mark: m, note, tip: tip.sha });
+        });
+      });
+
+      body.querySelector("#save-note").addEventListener("click", async () => {
+        const note = body.querySelector("#note").value;
+        const prevMark = (mark && mark.mark) || "note";
+        await postInbox({
+          action: "set",
+          branch,
+          kind: tip.kind,
+          mark: prevMark === "note" ? "note" : prevMark,
+          note,
+          tip: tip.sha,
+        });
+      });
+    }
+
+    async function postInbox(payload) {
+      try {
+        const res = await window.fetch("/api/inbox", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.error || `HTTP ${res.status}`);
+        }
+        const inbox = await res.json();
+        state.snapshot.inbox = inbox;
+        applyInboxToTips(state.snapshot);
+        renderGraph();
+        renderPopover();
+        renderMeta();
+      } catch (e) {
+        showError(`Inbox save failed: ${e.message}`);
+      }
+    }
+
+    function renderMeta() {
+      const el = document.getElementById("meta");
+      if (state.loading) { el.textContent = "Map · building git map…"; return; }
+      if (state.error) { el.textContent = "Map · snapshot unavailable"; return; }
+      const m = state.snapshot && state.snapshot.meta;
+      if (!m) { el.textContent = "Map · no data"; return; }
+      const built = m.builtAt ? new Date(m.builtAt).toLocaleTimeString() : "—";
+      const inboxN = ((state.snapshot.inbox && state.snapshot.inbox.entries) || []).length;
+      const hiddenN = Object.keys(state.branchHidden).length;
+      const collapsedN = Object.keys(state.branchCollapsed).length;
+      const stubN = (state.stubs || []).filter(s => s.branch).length;
+      const parts = [
+        "Map",
+        `built ${built}`,
+        m.view === "all" ? "show all" : "attention",
+        `${m.commitCount || 0} commits`,
+        `${m.graphTipCount || 0}/${m.tipCount || 0} tips`,
+      ];
+      if (hiddenN) parts.push(`${hiddenN} hidden`);
+      if (state.searchFocus) parts.push("search focus");
+      if (collapsedN) parts.push(`${collapsedN} collapsed`);
+      if (stubN) parts.push(`${stubN} stubs`);
+      parts.push(state.prsLoaded || m.prsLoaded ? "PRs on" : "PRs off");
+      parts.push(`${inboxN} mark(s)`);
+      if (m.fetched) parts.push("fetched");
+      el.textContent = parts.join(" · ");
+    }
+
+    function showError(msg) {
+      const el = document.getElementById("error");
+      el.hidden = false;
+      el.innerHTML = `${escapeXml(msg)} — run <code>./scripts/open-wave-board.sh</code> from repo root, then open <code>http://127.0.0.1:8792/wave-board-map.html</code>.`;
+    }
+
+    function clearError() {
+      const el = document.getElementById("error");
+      el.hidden = true;
+      el.textContent = "";
+    }
+
+    function setLoading(on) {
+      state.loading = on;
+      document.getElementById("loading").classList.toggle("hidden", !on);
+      document.getElementById("btn-refresh").disabled = on;
+      document.getElementById("btn-fetch").disabled = on;
+      document.getElementById("btn-prs").disabled = on;
+      renderMeta();
+    }
+
+    async function loadSnapshot({ refresh = false, fetchRemotes = false, prs = null } = {}) {
+      if (prs !== null) state.prsLoaded = prs;
+      const usePrs = state.prsLoaded;
+      const params = new URLSearchParams({
+        view: state.view,
+        refresh: refresh ? "1" : "0",
+        fetch: fetchRemotes ? "1" : "0",
+        prs: usePrs ? "1" : "0",
+      });
+      setLoading(true);
+      clearError();
+      try {
+        const res = await window.fetch(`/api/git-map?${params}`);
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.error || `HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        state.snapshot = data;
+        state.maps = buildMaps(data);
+        if (data.meta && data.meta.prsLoaded) state.prsLoaded = true;
+        applyInboxToTips(state.snapshot);
+        resetCamera();
+        if (state.selectedSha && !state.maps.commitBySha.has(state.selectedSha)) {
+          state.selectedSha = null;
+        }
+        if (state._pendingFocusBranch) {
+          const pending = state._pendingFocusBranch;
+          state._pendingFocusBranch = null;
+          focusBranch(pending);
+        } else if (state.searchBranch) {
+          state.searchHitShas = branchPathShas(state.searchBranch);
+          state.panelHighlight = state.searchBranch;
+          refreshFilteredView();
+          zoomToFitShas(state.searchHitShas);
+        } else {
+          refreshFilteredView();
+        }
+        renderPopover();
+        renderMeta();
+      } catch (e) {
+        state.error = e.message;
+        state.snapshot = null;
+        state.maps = null;
+        showError(`Could not load git map: ${e.message}`);
+        document.getElementById("svg").innerHTML = "";
+        document.getElementById("wt-legend").innerHTML = "";
+        const bl = document.getElementById("branch-list");
+        if (bl) bl.innerHTML = "";
+        renderMeta();
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    document.getElementById("view-filter").addEventListener("change", (e) => {
+      state.view = e.target.value;
+      setViewHash(state.view);
+      loadSnapshot({ refresh: true });
+    });
+    document.getElementById("btn-refresh").addEventListener("click", () => loadSnapshot({ refresh: true }));
+    document.getElementById("btn-fetch").addEventListener("click", () => loadSnapshot({ refresh: true, fetchRemotes: true }));
+    document.getElementById("btn-prs").addEventListener("click", () => loadSnapshot({ refresh: true, prs: true }));
+
+    document.getElementById("btn-branches-show-all").addEventListener("click", showAllBranches);
+    document.getElementById("btn-branches-hide-all").addEventListener("click", hideFeatureBranches);
+    document.getElementById("btn-branches-expand-all").addEventListener("click", expandAllBranches);
+    document.getElementById("btn-branches-collapse-all").addEventListener("click", collapseFeatureBranches);
+    document.getElementById("btn-branches-reset").addEventListener("click", resetBranchFilters);
+    document.getElementById("btn-exit-search-focus").addEventListener("click", (e) => {
+      e.stopPropagation();
+      exitSearchFocus();
+    });
+    document.getElementById("branch-panel-filter").addEventListener("input", (e) => {
+      state.panelFilter = e.target.value;
+      renderBranchPanel();
+    });
+
+    const searchInput = document.getElementById("branch-search-input");
+    const searchClear = document.getElementById("btn-search-clear");
+    const searchResults = document.getElementById("search-results");
+
+    function updateSearchDropdown() {
+      const q = searchInput.value.trim();
+      searchClear.hidden = !q;
+      if (!q) {
+        searchResults.classList.remove("open");
+        searchResults.innerHTML = "";
+        return;
+      }
+      state.searchActiveIndex = 0;
+      renderSearchResults(rankBranchMatches(q));
+    }
+
+    searchInput.addEventListener("input", updateSearchDropdown);
+    searchInput.addEventListener("focus", updateSearchDropdown);
+    searchInput.addEventListener("keydown", (e) => {
+      const buttons = [...searchResults.querySelectorAll("button[data-branch]")];
+      if (e.key === "ArrowDown" && buttons.length) {
+        e.preventDefault();
+        state.searchActiveIndex = Math.min(buttons.length - 1, state.searchActiveIndex + 1);
+        buttons.forEach((b, i) => b.classList.toggle("active", i === state.searchActiveIndex));
+        buttons[state.searchActiveIndex].scrollIntoView({ block: "nearest" });
+      } else if (e.key === "ArrowUp" && buttons.length) {
+        e.preventDefault();
+        state.searchActiveIndex = Math.max(0, state.searchActiveIndex - 1);
+        buttons.forEach((b, i) => b.classList.toggle("active", i === state.searchActiveIndex));
+        buttons[state.searchActiveIndex].scrollIntoView({ block: "nearest" });
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const q = searchInput.value.trim();
+        if (buttons.length) {
+          const idx = Math.min(state.searchActiveIndex, buttons.length - 1);
+          focusBranch(buttons[idx].getAttribute("data-branch"));
+        } else if (q) {
+          const matches = rankBranchMatches(q);
+          if (matches.length) focusBranch(matches[0].name);
+        }
+      } else if (e.key === "Escape") {
+        if (searchResults.classList.contains("open")) searchResults.classList.remove("open");
+        else if (state.searchFocus || state.searchBranch) {
+          exitSearchFocus();
+          searchInput.blur();
+        } else searchInput.blur();
+      }
+    });
+    searchClear.addEventListener("click", (e) => {
+      e.stopPropagation();
+      searchInput.value = "";
+      if (state.searchFocus) exitSearchFocus();
+      else clearSearch();
+      searchInput.focus();
+    });
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest("#branch-search")) searchResults.classList.remove("open");
+    });
+
+    document.getElementById("btn-zoom-in").addEventListener("click", (e) => { e.stopPropagation(); zoomBy(ZOOM_STEP); });
+    document.getElementById("btn-zoom-out").addEventListener("click", (e) => { e.stopPropagation(); zoomBy(1 / ZOOM_STEP); });
+    document.getElementById("btn-zoom-reset").addEventListener("click", (e) => { e.stopPropagation(); resetCamera(); });
+    document.getElementById("zoom-controls").addEventListener("mousedown", (e) => e.stopPropagation());
+    document.getElementById("zoom-controls").addEventListener("click", (e) => e.stopPropagation());
+
+    document.getElementById("pop-close").addEventListener("click", () => {
+      state.selectedSha = null;
+      renderGraph();
+      renderPopover();
+    });
+
+    const wrap = document.getElementById("graph-wrap");
+    wrap.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const fine = Math.abs(e.deltaY) < 40;
+      const f = fine ? (e.deltaY < 0 ? 1.08 : 1 / 1.08) : (e.deltaY < 0 ? ZOOM_STEP : 1 / ZOOM_STEP);
+      zoomAt(e.clientX, e.clientY, state.camera.scale * f);
+    }, { passive: false });
+
+    wrap.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      if (e.target.closest && e.target.closest(".popover, .zoom-controls, button, a, select, textarea, input")) return;
+      wrap.setPointerCapture(e.pointerId);
+      state.pan = {
+        startX: e.clientX, startY: e.clientY,
+        origX: state.camera.x, origY: state.camera.y,
+        moved: false, pointerId: e.pointerId,
+      };
+      wrap.classList.add("panning");
+    });
+
+    wrap.addEventListener("pointermove", (e) => {
+      if (!state.pan || state.pan.pointerId !== e.pointerId) return;
+      const dx = e.clientX - state.pan.startX;
+      const dy = e.clientY - state.pan.startY;
+      if (Math.abs(dx) > 3 || Math.abs(dy) > 3) state.pan.moved = true;
+      state.camera.x = state.pan.origX + dx;
+      state.camera.y = state.pan.origY + dy;
+      applyCamera();
+      if (state.selectedSha) renderPopover();
+    });
+
+    function endPan(e) {
+      if (!state.pan || (e && state.pan.pointerId !== e.pointerId)) return;
+      const moved = state.pan.moved;
+      state.pan = null;
+      wrap.classList.remove("panning");
+      if (moved) {
+        state._suppressClick = true;
+        setTimeout(() => { state._suppressClick = false; }, 0);
+      }
+    }
+    wrap.addEventListener("pointerup", endPan);
+    wrap.addEventListener("pointercancel", endPan);
+    wrap.addEventListener("click", () => {
+      if (state._suppressClick) return;
+      state.selectedSha = null;
+      renderGraph();
+      renderPopover();
+    });
+
+    document.getElementById("popover").addEventListener("click", (e) => e.stopPropagation());
+    document.getElementById("popover").addEventListener("pointerdown", (e) => e.stopPropagation());
+
+    window.addEventListener("hashchange", () => {
+      const v = parseViewFromHash();
+      if (v !== state.view) {
+        state.view = v;
+        document.getElementById("view-filter").value = v;
+        loadSnapshot({ refresh: true });
+      }
+    });
+
+    loadFilterPrefs();
+    state.view = parseViewFromHash();
+    document.getElementById("view-filter").value = state.view;
+    setViewHash(state.view);
+    applyCamera();
+    loadSnapshot();
+
+  </script>
+</body>
+</html>

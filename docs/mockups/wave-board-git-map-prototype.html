@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PROTOTYPE — wave board Map mode</title>
+  <style>
+    :root {
+      --bg: #0f1114;
+      --surface: #1a1d23;
+      --border: #2a3038;
+      --text: #e8eaed;
+      --muted: #9aa3ad;
+      --wave: #1e293b;
+      --lane: #14312a;
+      --ok: #5cb87a;
+      --warn: #e6a23c;
+      --bad: #e07070;
+      --pending: #9aa3ad;
+      --accent: #6b9bd1;
+      --stamp-cull: #3d2a14;
+      --stamp-cull-ink: #fbbf24;
+      --stamp-stale: #2a2438;
+      --stamp-stale-ink: #c4b5fd;
+      --stamp-inv: #3d1f1f;
+      --stamp-inv-ink: #fca5a5;
+      --mark: #1e3a5f;
+      --mark-ink: #93c5fd;
+      --gutter: #14171c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+    }
+    .proto-banner {
+      background: #3d2e14;
+      color: #fde68a;
+      padding: 8px 16px;
+      font-size: 12px;
+      border-bottom: 1px solid #5c4a1f;
+    }
+    .proto-banner code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      background: rgba(0,0,0,0.25);
+      padding: 1px 5px;
+      border-radius: 3px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 16px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+    }
+    h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    .modes {
+      display: flex;
+      gap: 4px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 3px;
+    }
+    .modes button {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 6px 14px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 13px;
+    }
+    .modes button.active {
+      background: #243044;
+      color: var(--text);
+      font-weight: 600;
+    }
+    .toolbar {
+      margin-left: auto;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .toolbar button, .drawer-actions button, .mark-btn {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 6px 11px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .toolbar button:hover, .drawer-actions button:hover, .mark-btn:hover {
+      border-color: var(--accent);
+    }
+    .toolbar button.primary {
+      border-color: var(--accent);
+      color: #dbeafe;
+    }
+    .filter-chip {
+      color: var(--muted);
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .filter-chip select {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 5px 8px;
+    }
+    .meta {
+      width: 100%;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .layout {
+      display: grid;
+      grid-template-columns: 1fr 320px;
+      min-height: calc(100vh - 110px);
+    }
+    .layout.no-drawer { grid-template-columns: 1fr; }
+    .map {
+      padding: 14px 16px 40px;
+      overflow: auto;
+    }
+    .lane {
+      margin-bottom: 18px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+      background: var(--surface);
+    }
+    .lane-head {
+      padding: 10px 14px;
+      font-weight: 600;
+      font-size: 13px;
+      display: flex;
+      gap: 10px;
+      align-items: baseline;
+      flex-wrap: wrap;
+    }
+    .lane.trunk .lane-head { background: var(--lane); color: #d6f5e6; }
+    .lane.wave .lane-head { background: var(--wave); color: #f8fafc; }
+    .lane.gutter .lane-head { background: #2a1f1f; color: #fecaca; }
+    .lane-head .sub {
+      font-weight: 400;
+      font-size: 12px;
+      opacity: 0.8;
+    }
+    .lane-body {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 12px;
+      align-items: flex-start;
+    }
+    .node {
+      width: 220px;
+      background: #12151a;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      cursor: pointer;
+      text-align: left;
+      color: inherit;
+      font: inherit;
+    }
+    .node:hover { border-color: var(--accent); }
+    .node.selected {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent);
+    }
+    .node.dim { opacity: 0.35; }
+    .node-name {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      font-weight: 600;
+      word-break: break-all;
+    }
+    .node-meta {
+      margin-top: 4px;
+      color: var(--muted);
+      font-size: 11px;
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    .chips {
+      margin-top: 6px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .chip {
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .chip.wt { color: #a7f3d0; border-color: #14532d; background: #052e16; }
+    .chip.wt-missing { color: var(--stamp-inv-ink); border-color: #7f1d1d; background: var(--stamp-inv); }
+    .chip.board { color: #bfdbfe; border-color: #1e3a5f; background: #0f172a; }
+    .chip.local { color: #fde68a; border-color: #78350f; background: #1c1408; }
+    .chip.cull { color: var(--stamp-cull-ink); border-color: #92400e; background: var(--stamp-cull); }
+    .chip.stale { color: var(--stamp-stale-ink); border-color: #5b21b6; background: var(--stamp-stale); }
+    .chip.inv { color: var(--stamp-inv-ink); border-color: #7f1d1d; background: var(--stamp-inv); }
+    .chip.mark { color: var(--mark-ink); border-color: #1d4ed8; background: var(--mark); }
+    .chip.pr { color: #ddd6fe; }
+    .policy {
+      margin-top: 5px;
+      font-size: 10px;
+      color: var(--muted);
+    }
+    .policy.drift { color: var(--stamp-inv-ink); }
+    .drawer {
+      border-left: 1px solid var(--border);
+      background: #12151a;
+      padding: 14px;
+      overflow: auto;
+    }
+    .drawer h2 {
+      margin: 0 0 4px;
+      font-size: 14px;
+      font-family: ui-monospace, Menlo, monospace;
+      word-break: break-all;
+    }
+    .drawer .muted { color: var(--muted); font-size: 12px; margin-bottom: 12px; }
+    .kv { display: grid; grid-template-columns: 88px 1fr; gap: 6px 8px; font-size: 12px; margin-bottom: 14px; }
+    .kv dt { color: var(--muted); }
+    .kv dd { margin: 0; word-break: break-all; }
+    .drawer-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-bottom: 10px;
+    }
+    .mark-btn.active-cull { background: var(--stamp-cull); border-color: #92400e; color: var(--stamp-cull-ink); }
+    .mark-btn.active-keep { background: #052e16; border-color: #14532d; color: #a7f3d0; }
+    .mark-btn.active-investigate { background: var(--stamp-inv); border-color: #7f1d1d; color: var(--stamp-inv-ink); }
+    .note-box {
+      width: 100%;
+      min-height: 64px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 6px;
+      padding: 8px;
+      font: inherit;
+      resize: vertical;
+    }
+    .inbox {
+      margin-top: 16px;
+      padding-top: 12px;
+      border-top: 1px solid var(--border);
+    }
+    .inbox h3 { margin: 0 0 8px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .inbox li { margin: 4px 0; font-size: 12px; }
+    .status-stub {
+      padding: 40px 20px;
+      color: var(--muted);
+      text-align: center;
+    }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 12px;
+      align-items: center;
+    }
+    .legend span { font-size: 11px; color: var(--muted); margin-right: 4px; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      background: rgba(255,255,255,0.06);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    .empty-drawer {
+      color: var(--muted);
+      padding: 24px 8px;
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <div class="proto-banner">
+    PROTOTYPE — throwaway Map-mode feel. Not wired to git. Fake sample branches.
+    Locked grill decisions only. Open questions welcome.
+  </div>
+
+  <header>
+    <h1>Integration wave board</h1>
+    <div class="modes" role="tablist">
+      <button type="button" id="mode-status" data-mode="status">Status</button>
+      <button type="button" id="mode-map" class="active" data-mode="map">Map</button>
+    </div>
+    <div class="toolbar" id="map-toolbar">
+      <label class="filter-chip">
+        View
+        <select id="view-filter">
+          <option value="attention" selected>Attention</option>
+          <option value="all">Show all</option>
+          <option value="stamps">Stamps only</option>
+          <option value="marked">My marks only</option>
+        </select>
+      </label>
+      <button type="button" id="btn-refresh" title="Rebuild from local refs (mock)">Refresh</button>
+      <button type="button" id="btn-fetch" title="git fetch --prune (mock)">Fetch remotes</button>
+      <button type="button" id="btn-prs" class="primary" title="gh pr list enrichment (mock)">Load PRs</button>
+    </div>
+    <div class="meta" id="meta">Map · local snapshot (mock) · PRs not loaded · inbox in memory only</div>
+  </header>
+
+  <div id="status-view" class="status-stub" hidden>
+    Status mode stays today’s workline table (device builds, tests, PRs).
+    This prototype only sketches <strong>Map</strong>.
+  </div>
+
+  <div id="map-view" class="layout">
+    <div class="map">
+      <div class="legend">
+        <span>Stamps:</span>
+        <span class="chip cull">safe cull</span>
+        <span class="chip stale">probably stale</span>
+        <span class="chip inv">investigate</span>
+        <span class="chip mark">your mark</span>
+        <span class="chip wt">worktree</span>
+        <span class="chip board">on board</span>
+        <span class="chip local">local only</span>
+      </div>
+      <div id="lanes"></div>
+    </div>
+    <aside class="drawer" id="drawer">
+      <div class="empty-drawer" id="drawer-empty">Select a branch chip to see detail, policy edges, and mark buttons.</div>
+      <div id="drawer-body" hidden></div>
+    </aside>
+  </div>
+
+  <script>
+    // PROTOTYPE sample universe — illustrative, not live git.
+    const NODES = [
+      {
+        id: "main", name: "main", kind: "remote", lane: "main", trunk: true,
+        tip: "d93b3f9c", ageDays: 0, attention: true,
+        worktree: null, board: null, pr: null,
+        stamps: [], policy: null
+      },
+      {
+        id: "staging", name: "staging", kind: "remote", lane: "staging", trunk: true,
+        tip: "3644fc43", ageDays: 2, attention: true,
+        worktree: null, board: null, pr: null,
+        stamps: [], policy: null
+      },
+      {
+        id: "integ-lt", name: "integ/light-table-wave-july", kind: "remote", lane: "integ-lt", trunk: true,
+        tip: "6a989c42", ageDays: 1, attention: true,
+        worktree: null, board: null, pr: null,
+        stamps: [], policy: null
+      },
+      {
+        id: "feat-general2", name: "feat/general2", kind: "remote", lane: "integ-lt",
+        tip: "a1b2c3d4", ageDays: 0, attention: true,
+        worktree: { path: "/Users/chm/dev/WT_General2", state: "dirty" },
+        board: { handle: "K-feat/general2", base: "integ/light-table-wave-july", mergeTarget: "integ/light-table-wave-july" },
+        pr: 612, stamps: [], policy: { ok: true, text: "base → mergeTarget: integ/light-table-wave-july" }
+      },
+      {
+        id: "feat-vh", name: "feat/version-history-page", kind: "remote", lane: "integ-lt",
+        tip: "b2c3d4e5", ageDays: 3, attention: true,
+        worktree: { path: "/Users/chm/dev/myclick-version-history", state: "clean" },
+        board: { handle: "L-feat/version-history-page", base: "integ/light-table-wave-july", mergeTarget: "integ/light-table-wave-july" },
+        pr: 620, stamps: [], policy: { ok: true, text: "base → mergeTarget: integ/light-table-wave-july" }
+      },
+      {
+        id: "feat-wb-map", name: "chore/waveboard-git-visualization", kind: "local", lane: "main",
+        tip: "d93b3f9c", ageDays: 0, attention: true,
+        worktree: { path: "/Users/chm/dev/myclick-waveboard-git-visualization", state: "clean" },
+        board: { handle: "A-chore/waveboard-git-visualization", base: "main", mergeTarget: "main" },
+        pr: null, stamps: [], policy: { ok: true, text: "base → mergeTarget: main (lane)" }
+      },
+      {
+        id: "feat-old-merged", name: "feat/light-table-layout-ratios", kind: "remote", lane: "integ-lt",
+        tip: "ebf8158e", ageDays: 12, attention: true,
+        worktree: null,
+        board: { handle: "A-feat/light-table-layout-ratios", base: "integ/light-table-wave-july", mergeTarget: "integ/light-table-wave-july" },
+        pr: 572, stamps: ["safe-cull"],
+        policy: { ok: true, text: "merged into integ · no worktree" }
+      },
+      {
+        id: "feat-drift", name: "feat/click-hub-redsign", kind: "remote", lane: "integ-lt",
+        tip: "99887766", ageDays: 8, attention: true,
+        worktree: { path: "/Users/chm/dev/myclick-click-hub", state: "missing" },
+        board: { handle: "C-feat/click-hub-redsign", base: "integ/light-table-wave-july", mergeTarget: "integ/light-table-wave-july" },
+        pr: 575, stamps: ["investigate"],
+        policy: { ok: false, text: "board worktree path missing on disk" }
+      },
+      {
+        id: "feat-orphan-local", name: "feat/scratch-camera-bench", kind: "local", lane: "gutter",
+        tip: "11223344", ageDays: 4, attention: true,
+        worktree: { path: "/Users/chm/dev/myclick-scratch-camera", state: "dirty" },
+        board: null, pr: null, stamps: [],
+        policy: { ok: false, text: "no clear parent · not on board" }
+      },
+      {
+        id: "feat-stale", name: "feat/old-streaming-experiment", kind: "remote", lane: "gutter",
+        tip: "55667788", ageDays: 47, attention: true,
+        worktree: null, board: null, pr: null,
+        stamps: ["probably-stale"],
+        policy: { ok: false, text: "age 47d · no PR · not on board" }
+      },
+      {
+        id: "feat-quiet", name: "feat/tiny-copy-tweak", kind: "remote", lane: "staging",
+        tip: "99aabbcc", ageDays: 5, attention: false,
+        worktree: null, board: null, pr: null, stamps: [],
+        policy: { ok: true, text: "inferred under staging (merge-base)" }
+      },
+      {
+        id: "feat-quiet2", name: "docs/old-handover-notes", kind: "remote", lane: "main",
+        tip: "ccddeeff", ageDays: 20, attention: false,
+        worktree: null, board: null, pr: null, stamps: [],
+        policy: { ok: true, text: "inferred under main" }
+      }
+    ];
+
+    const LANES = [
+      { id: "main", title: "main", sub: "standing lane · docs / bench", cls: "trunk" },
+      { id: "staging", title: "staging", sub: "standing lane · app code", cls: "trunk" },
+      { id: "integ-lt", title: "integ/light-table-wave-july", sub: "integration wave", cls: "wave" },
+      { id: "gutter", title: "Unplaced / unclear", sub: "orphan gutter — no confident parent", cls: "gutter" }
+    ];
+
+    const state = {
+      mode: "map",
+      filter: "attention",
+      selected: null,
+      prsLoaded: false,
+      marks: {}, // id -> { mark, note, tipAtMark }
+      refreshedAt: new Date()
+    };
+
+    function stampChip(s) {
+      if (s === "safe-cull") return '<span class="chip cull">safe cull</span>';
+      if (s === "probably-stale") return '<span class="chip stale">probably stale</span>';
+      if (s === "investigate") return '<span class="chip inv">investigate</span>';
+      return "";
+    }
+
+    function visible(node) {
+      const mark = state.marks[node.id];
+      if (state.filter === "all") return true;
+      if (state.filter === "stamps") return node.stamps.length > 0 || (mark && mark.mark);
+      if (state.filter === "marked") return !!(mark && mark.mark);
+      // attention
+      return node.attention || node.stamps.length > 0 || !!(mark && mark.mark) ||
+        !!node.board || !!node.worktree || (state.prsLoaded && node.pr);
+    }
+
+    function renderLanes() {
+      const root = document.getElementById("lanes");
+      root.innerHTML = LANES.map(lane => {
+        const nodes = NODES.filter(n => n.lane === lane.id);
+        const cards = nodes.map(n => {
+          const show = visible(n);
+          const mark = state.marks[n.id];
+          const selected = state.selected === n.id ? " selected" : "";
+          const dim = show ? "" : " dim";
+          let chips = "";
+          if (n.kind === "local") chips += '<span class="chip local">local only</span>';
+          if (n.board) chips += `<span class="chip board">${n.board.handle}</span>`;
+          if (n.worktree) {
+            chips += n.worktree.state === "missing"
+              ? '<span class="chip wt-missing">worktree missing</span>'
+              : `<span class="chip wt">${n.worktree.state} · …/${n.worktree.path.split("/").pop()}</span>`;
+          }
+          n.stamps.forEach(s => { chips += stampChip(s); });
+          if (mark && mark.mark) chips += `<span class="chip mark">${mark.mark}</span>`;
+          if (state.prsLoaded && n.pr) chips += `<span class="chip pr">PR #${n.pr}</span>`;
+
+          const policy = n.policy
+            ? `<div class="policy${n.policy.ok ? "" : " drift"}">${n.policy.text}</div>`
+            : "";
+
+          return `<button type="button" class="node${selected}${dim}" data-id="${n.id}" ${show ? "" : 'title="Hidden by Attention — switch to Show all"'}>
+            <div class="node-name">${n.name}</div>
+            <div class="node-meta"><span>${n.tip.slice(0, 8)}</span><span>·</span><span>${n.ageDays}d</span>${n.trunk ? "<span>· trunk</span>" : ""}</div>
+            <div class="chips">${chips}</div>
+            ${policy}
+          </button>`;
+        }).join("");
+
+        const hiddenCount = nodes.filter(n => !visible(n)).length;
+        const sub = hiddenCount && state.filter === "attention"
+          ? `${lane.sub} · ${hiddenCount} quiet hidden`
+          : lane.sub;
+
+        return `<section class="lane ${lane.cls}">
+          <div class="lane-head">${lane.title}<span class="sub">${sub}</span></div>
+          <div class="lane-body">${cards || '<span class="chip">empty</span>'}</div>
+        </section>`;
+      }).join("");
+
+      root.querySelectorAll(".node").forEach(btn => {
+        btn.addEventListener("click", () => {
+          state.selected = btn.dataset.id;
+          render();
+        });
+      });
+    }
+
+    function renderDrawer() {
+      const empty = document.getElementById("drawer-empty");
+      const body = document.getElementById("drawer-body");
+      const node = NODES.find(n => n.id === state.selected);
+      if (!node) {
+        empty.hidden = false;
+        body.hidden = true;
+        return;
+      }
+      empty.hidden = true;
+      body.hidden = false;
+      const mark = state.marks[node.id] || { mark: null, note: "" };
+      const tipMoved = mark.tipAtMark && mark.tipAtMark !== node.tip;
+
+      body.innerHTML = `
+        <h2>${node.name}</h2>
+        <div class="muted">${node.kind} · tip <code>${node.tip}</code>${tipMoved ? ' · <span style="color:var(--stamp-inv-ink)">tip moved since mark</span>' : ""}</div>
+        <dl class="kv">
+          <dt>Lane</dt><dd>${node.lane}</dd>
+          <dt>Worktree</dt><dd>${node.worktree ? `${node.worktree.path} (${node.worktree.state})` : "—"}</dd>
+          <dt>Board</dt><dd>${node.board ? `${node.board.handle}<br><code>${node.board.base}</code> → <code>${node.board.mergeTarget}</code>` : "not registered"}</dd>
+          <dt>PR</dt><dd>${state.prsLoaded ? (node.pr ? "#" + node.pr : "none") : "not loaded — use Load PRs"}</dd>
+          <dt>Auto</dt><dd>${node.stamps.length ? node.stamps.join(", ") : "—"}</dd>
+        </dl>
+        <div class="drawer-actions">
+          <button type="button" class="mark-btn ${mark.mark === "cull" ? "active-cull" : ""}" data-mark="cull">cull</button>
+          <button type="button" class="mark-btn ${mark.mark === "keep" ? "active-keep" : ""}" data-mark="keep">keep</button>
+          <button type="button" class="mark-btn ${mark.mark === "investigate" ? "active-investigate" : ""}" data-mark="investigate">investigate</button>
+          <button type="button" class="mark-btn" data-mark="">clear mark</button>
+        </div>
+        <label class="muted" for="note">note</label>
+        <textarea class="note-box" id="note" placeholder="Optional note for the inbox…">${mark.note || ""}</textarea>
+        <div class="drawer-actions" style="margin-top:8px">
+          <button type="button" id="save-note">Save note to inbox</button>
+        </div>
+        <div class="inbox">
+          <h3>Inbox (session memory)</h3>
+          <ul id="inbox-list"></ul>
+        </div>
+      `;
+
+      body.querySelectorAll("[data-mark]").forEach(btn => {
+        btn.addEventListener("click", () => {
+          const m = btn.dataset.mark;
+          if (!m) {
+            delete state.marks[node.id];
+          } else {
+            state.marks[node.id] = {
+              mark: m,
+              note: (state.marks[node.id] && state.marks[node.id].note) || "",
+              tipAtMark: node.tip
+            };
+          }
+          render();
+        });
+      });
+      body.querySelector("#save-note").addEventListener("click", () => {
+        const note = body.querySelector("#note").value;
+        const prev = state.marks[node.id] || { mark: "note", tipAtMark: node.tip };
+        state.marks[node.id] = {
+          mark: prev.mark && prev.mark !== "note" ? prev.mark : "note",
+          note,
+          tipAtMark: prev.tipAtMark || node.tip
+        };
+        render();
+      });
+
+      const list = body.querySelector("#inbox-list");
+      const entries = Object.entries(state.marks);
+      list.innerHTML = entries.length
+        ? entries.map(([id, m]) => {
+            const n = NODES.find(x => x.id === id);
+            return `<li><code>${n ? n.name : id}</code> · <strong>${m.mark}</strong>${m.note ? " — " + m.note : ""}</li>`;
+          }).join("")
+        : "<li class='muted'>Empty — mark a node</li>";
+    }
+
+    function renderMeta() {
+      const nMark = Object.keys(state.marks).length;
+      const prs = state.prsLoaded ? "PRs loaded" : "PRs not loaded";
+      document.getElementById("meta").textContent =
+        `Map · mock snapshot ${state.refreshedAt.toLocaleTimeString()} · ${prs} · ${nMark} inbox mark(s) · Fetch/Refresh are fake`;
+    }
+
+    function render() {
+      const mapView = document.getElementById("map-view");
+      const statusView = document.getElementById("status-view");
+      const mapToolbar = document.getElementById("map-toolbar");
+      document.getElementById("mode-status").classList.toggle("active", state.mode === "status");
+      document.getElementById("mode-map").classList.toggle("active", state.mode === "map");
+      if (state.mode === "status") {
+        mapView.hidden = true;
+        statusView.hidden = false;
+        mapToolbar.hidden = true;
+        return;
+      }
+      mapView.hidden = false;
+      statusView.hidden = true;
+      mapToolbar.hidden = false;
+      mapView.classList.toggle("no-drawer", false);
+      renderLanes();
+      renderDrawer();
+      renderMeta();
+    }
+
+    document.querySelectorAll(".modes button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        state.mode = btn.dataset.mode;
+        render();
+      });
+    });
+    document.getElementById("view-filter").addEventListener("change", e => {
+      state.filter = e.target.value;
+      render();
+    });
+    document.getElementById("btn-refresh").addEventListener("click", () => {
+      state.refreshedAt = new Date();
+      render();
+    });
+    document.getElementById("btn-fetch").addEventListener("click", () => {
+      state.refreshedAt = new Date();
+      alert("PROTOTYPE: would run git fetch --prune, then rebuild snapshot.");
+      render();
+    });
+    document.getElementById("btn-prs").addEventListener("click", () => {
+      state.prsLoaded = true;
+      render();
+    });
+
+    render();
+  </script>
+</body>
+</html>
