@@ -41,6 +41,9 @@ struct LightTableFrame: Identifiable {
     /// Surfaced from the sidecar so the session's per-photo DoF set survives a relaunch;
     /// patched by `applyFaceFix` when the option flips.
     var dofApplied: Bool
+    /// The durable pre-develop edit op-list (ADR-0035), seeded from the sidecar on load so undo
+    /// depth survives relaunch. Runtime checkpoints are NOT held on the frame.
+    var editOps: [EditOp]
 
     init(_ item: PocketItem) {
         id = item.id; thumbnail = item.thumbnail; render = nil; state = item.state
@@ -48,6 +51,7 @@ struct LightTableFrame: Identifiable {
         contributingClickIDs = item.clickRefs ?? []
         styleToken = item.styleToken
         dofApplied = item.dof
+        editOps = item.editOps
     }
 
     #if DEBUG
@@ -59,6 +63,7 @@ struct LightTableFrame: Identifiable {
         self.contributingClickIDs = contributingClickIDs
         self.styleToken = nil
         self.dofApplied = false
+        self.editOps = []
     }
     #endif
 

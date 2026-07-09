@@ -13,12 +13,12 @@ import Foundation
 /// fraction of the image's LONGEST side, so a stroke keeps the same on-screen thickness whatever the
 /// photo's resolution. Pure value type: no CoreImage, no Vision, fully unit-testable off-device (the
 /// camera-less simulator can't segment synthetic images, but this geometry proves the LOGIC).
-struct PersonBrushMask: Equatable {
+struct PersonBrushMask: Equatable, Codable {
 
     /// One continuous drag — an ordered list of normalised sample points plus the brush radius that
     /// was active while it was drawn. Rendered/hit-tested as the union of discs of `radius` centred on
     /// each point (a "capsule" chain), so a fast flick still reads as a continuous stroke.
-    struct Stroke: Equatable {
+    struct Stroke: Equatable, Codable {
         var points: [CGPoint]     // normalised [0,1], top-left origin
         var radius: CGFloat       // normalised fraction of the image's longest side (> 0)
 

@@ -119,14 +119,17 @@ struct FloatingToolPill: View {
     /// had wrongly been using as the bar's depth indicator.
     var depth: PillNavDepth? = nil
 
-    /// Whether a temporary UNDO chip is shown on the bar right now (part 4) — true while a just-shredded batch
-    /// can be taken back, false the instant there is nothing to undo. (Undo covers SHREDS only — develop is the
-    /// one-way leak boundary and is never undoable.) The chip wears a dashed ring (the transient member of the
+    /// Whether a temporary UNDO chip is shown on the bar right now — true while a shred can be taken
+    /// back OR the centred photo has Applied edits on its undo stack (ADR-0035). Develop is the one-way
+    /// leak boundary and is never undoable. The chip wears a dashed ring (the transient member of the
     /// cluster). nil-safe: a surface that never offers undo leaves this false.
     var undoAvailable: Bool = false
-    /// Take back the pending shred (part 4). Wired by the host to its existing undo logic; the bar's temporary
-    /// chip and the card's gated Undo action BOTH call this (the same state backs them). Shreds only — a
-    /// developed print has left the device and cannot be reached.
+    /// Badge on the Undo chip = photo-level edit-stack depth (ADR-0035 §5.3). 0 hides the badge (shred-only
+    /// undo, or empty edit stack). Distinct from shred-undo, which has no count.
+    var editUndoDepth: Int = 0
+    /// Take back the pending shred OR one Applied edit (part 4 + ADR-0035). Wired by the host; the bar's
+    /// temporary chip and the card's gated Undo action BOTH call this. Shreds and edits only — a developed
+    /// print has left the device and cannot be reached.
     var onUndo: () -> Void = {}
 
     /// THE ANCHOR SYSTEM CONTROLS (K36 / K36c) — the myClick (Clicks-hub) button + the Settings button. As of K36c
@@ -597,7 +600,7 @@ struct FloatingToolPill: View {
                 // it disappears the instant there's nothing to undo. Tap-only, like the toggles. It is the
                 // trailing member of the left zone, butted against the divider.
                 if undoAvailable {
-                    UndoChip(size: undoChipSize) { handleBarUndo() }
+                    UndoChip(size: undoChipSize, badge: editUndoDepth) { handleBarUndo() }
                 }
                 // THE DIVIDER SEAM — shown ONLY when the LEFT zone has content (bar toggles OR the undo chip).
                 // When the left zone is empty (the bare viewfinder: the in-handle is the nav, the mic is
@@ -944,26 +947,41 @@ private struct DepthBreadcrumbView: View {
 /// Upright via UI auto-rotation (Model B refactor).
 private struct UndoChip: View {
     let size: CGFloat
+    var badge: Int = 0
     let onTap: () -> Void
 
     var body: some View {
         Button(action: onTap) {
-            ZStack {
-                Circle()
-                    .fill(.white.opacity(0.12))
-                    .overlay(
-                        Circle().stroke(.white.opacity(0.7),
-                                        style: StrokeStyle(lineWidth: 1.2, dash: [3, 2]))
-                    )
-                Image(systemName: "arrow.uturn.backward")
-                    .font(.system(size: size * 0.46, weight: .semibold))
-                    .foregroundStyle(.white)
+            ZStack(alignment: .topTrailing) {
+                ZStack {
+                    Circle()
+                        .fill(.white.opacity(0.12))
+                        .overlay(
+                            Circle().stroke(.white.opacity(0.7),
+                                            style: StrokeStyle(lineWidth: 1.2, dash: [3, 2]))
+                        )
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: size * 0.46, weight: .semibold))
+                        .foregroundStyle(.white)
+                }
+                .frame(width: size, height: size)
+                if badge > 0 {
+                    Text("\(min(badge, 99))")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, badge > 9 ? 4 : 5)
+                        .padding(.vertical, 2)
+                        .background(Capsule().fill(.white))
+                        .offset(x: 4, y: -4)
+                        .accessibilityIdentifier("pill.undo.badge")
+                }
             }
-            .frame(width: size, height: size)
+            .accessibilityLabel(badge > 0 ? "Undo, \(badge) edits" : "Undo")
+            .accessibilityIdentifier("pill.undo")
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("toolbar.undo")
-        .accessibilityLabel("Undo")
+        .accessibilityLabel(badge > 0 ? "Undo, \(badge) edits" : "Undo")
     }
 }
 

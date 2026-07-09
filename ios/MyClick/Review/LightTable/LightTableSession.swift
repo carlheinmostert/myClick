@@ -202,6 +202,11 @@ final class LightTableSession: ObservableObject {
     /// session` views (the loupe editor + the host) refresh when only the flow's state changes.
     private var removalFlowForwarder: AnyCancellable?
 
+    /// Per-photo edit undo stack (ADR-0035 Phase 2). Op-list persists on the pocket sidecar; checkpoints
+    /// are runtime-only. Photo-level Undo on the pill reads `editUndoDepth` / `undoEdit`.
+    let editHistory = PhotoEditHistoryStore()
+    private var editHistoryForwarder: AnyCancellable?
+
     /// PER-PHOTO removal OPTION set (Obscure Styles spec section 4.2): the photos that carry at least one erased
     /// stranger. DERIVED from the persisted per-face `isRemoved` flags (removal is inherently per-face, so it
     /// rides the faces sidecar — no separate pocket field), seeded on `load()` and patched on every
@@ -272,6 +277,9 @@ final class LightTableSession: ObservableObject {
         // Forward the removal-flow's change notifications up so `@ObservedObject session` surfaces refresh when
         // the guarded remove choreography (selection / undo window / countdown) changes state.
         self.removalFlowForwarder = removalFlow.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        self.editHistoryForwarder = editHistory.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
         }
     }
@@ -353,6 +361,9 @@ final class LightTableSession: ObservableObject {
         // Seed the per-photo removal set from the persisted per-face `isRemoved` flags (spec section 4.2), so an
         // erased stranger — and the fact this photo carries a removal — survives a relaunch.
         removedPhotos = Set(frames.filter { $0.faces.contains { $0.isRemoved == true } }.map(\.id))
+        // Seed the per-photo edit op-list from the sidecar (ADR-0035 / PROTOCOL §8.9) so undo depth
+        // survives relaunch. Checkpoints are runtime-only and stay empty until the next expensive Apply.
+        editHistory.restoreAll(from: frames)
         // `clampIndex()` re-reconciles the hydration window: frames load thumbnail-only above (no full renders
         // decoded on load, even for an 800-photo table); when the surface is active the window then hydrates a
         // bounded ±radius set around the current index asynchronously.
@@ -490,16 +501,21 @@ final class LightTableSession: ObservableObject {
         pendingShred.remove(id)
         try store.shred(id)
         frames.removeAll { $0.id == id }
+        editHistory.drop(photoID: id)
         clampIndex()
     }
 
     /// Develop: print the grease-penciled keepers to Apple Photos (the store's commit).
     /// Keepers leave the table (originals shredded); undecided frames stay.
+    /// Burn collapses each developed item's edit history (ADR-0035) — the store shreds the sidecar,
+    /// so we only drop the in-memory maps here.
     func develop(using saver: PhotoSaving) async throws {
+        let burned = frames.filter { $0.state == .stamped }.map(\.id)
         try await store.commit(using: saver)
         // Commit develops the stamped frames and shreds their originals; undecided frames stay — so
         // dropping the stamped frames from `frames` mirrors the store without a full reload.
         frames.removeAll { $0.state == .stamped }
+        for id in burned { editHistory.drop(photoID: id) }
         clampIndex()
     }
 
@@ -507,6 +523,8 @@ final class LightTableSession: ObservableObject {
     /// of the old develop-to-Photos action). Unlike `develop`, the frame STAYS on the table (you may also
     /// Publish it into a Click). Returns true on a successful save, false on any failure (fail-loud via the
     /// returned bool; the caller surfaces the loud caption). The provenance stamp is written on-device.
+    /// Edit history is NOT cleared here — the encrypted original remains, so further pre-shred undo is
+    /// still honest. History collapses on `develop` (stamped commit + shred) and on discard shred.
     func saveToMyPhotos(_ id: UUID, using saver: PhotoSaving) async -> Bool {
         do {
             try await store.saveOneToPhotos(id, using: saver)
@@ -561,6 +579,174 @@ final class LightTableSession: ObservableObject {
         // true, whatever path erased (or un-erased) a stranger (the loupe editor's persist-on-close, the
         // session's `removeStranger`). Removal rides the per-face `isRemoved` flag, so this derives it.
         if records.contains(where: { $0.isRemoved == true }) { removedPhotos.insert(id) } else { removedPhotos.remove(id) }
+    }
+
+    // MARK: - Per-photo edit undo stack (ADR-0035 Phase 2)
+
+    /// Stack depth for the centred / inspected photo — drives the pill Undo badge. 0 => hidden.
+    func editUndoDepth(for photoID: UUID) -> Int { editHistory.depth(for: photoID) }
+
+    /// Whether photo-level edit Undo is available for this photo (distinct from shred-undo).
+    func isEditUndoAvailable(for photoID: UUID) -> Bool { editHistory.isUndoAvailable(for: photoID) }
+
+    private func persistEditOps(_ photoID: UUID, _ ops: [EditOp]) throws {
+        try store.updateEditOps(photoID, editOps: ops)
+        if let i = frames.firstIndex(where: { $0.id == photoID }) {
+            frames[i].editOps = ops
+        }
+    }
+
+    /// Record one Applied edit after a successful persist. Failures here surface `lastError` but do not
+    /// roll back the already-persisted render (the pixels are correct; only history is incomplete — loud).
+    private func recordAppliedEdit(_ op: EditOp, for photoID: UUID, checkpointRender: CGImage? = nil) {
+        do {
+            try editHistory.append(op, for: photoID, checkpointRender: checkpointRender,
+                                   persist: persistEditOps)
+        } catch {
+            lastError = "Couldn't save the undo history for that edit. The change itself is kept."
+            print("[LightTable] edit-history append failed for \(photoID): \(error).")
+        }
+    }
+
+    /// Loupe-owned removal commit (ADR-0035): push a Removal op + pre-op checkpoint. Called after the
+    /// loupe has already persisted the erased render via `applyFaceFix`.
+    func recordLoupeRemoval(faceID: UUID, on photoID: UUID, checkpointRender: CGImage?) {
+        recordAppliedEdit(.removal(id: UUID(), faceID: faceID), for: photoID,
+                          checkpointRender: checkpointRender)
+        removalUndoPayload = nil
+    }
+
+    /// Clear op-list + checkpoints for one photo and persist the empty list (burn while the sidecar still exists).
+    private func burnEditHistory(for photoID: UUID) throws {
+        try editHistory.burn(photoID: photoID, persist: persistEditOps)
+    }
+
+    /// Photo-level Undo: pop one Applied op and re-derive / restore the prior picture. Returns true when an
+    /// op was undone. Fail-closed on re-derive / persist failure (op stays popped from the in-memory stack
+    /// only if persist of the truncated list succeeded — `editHistory.undo` already persisted).
+    @discardableResult
+    func undoEdit(on photoID: UUID) -> Bool {
+        let op: EditOp
+        do {
+            guard let popped = try editHistory.undo(photoID: photoID, persist: persistEditOps) else {
+                return false
+            }
+            op = popped
+        } catch {
+            lastError = "Couldn't undo that edit. Nothing was changed."
+            print("[LightTable] edit-undo persist failed for \(photoID): \(error).")
+            return false
+        }
+        // Retire the removal 10s countdown as the take-back path: stack undo is the authority now.
+        removalFlow.clearUndo()
+        removalUndoPayload = nil
+        let ok = applyInverse(of: op, on: photoID)
+        if ok { Haptics.tap() }
+        return ok
+    }
+
+    /// Re-derive the picture as it stood before `op` was Applied. Removal uses the pre-op checkpoint when
+    /// present; otherwise re-renders from the encrypted original with the face un-removed.
+    private func applyInverse(of op: EditOp, on photoID: UUID) -> Bool {
+        switch op {
+        case .doF(_, let enabled):
+            // Undo flips DoF back. Use the internal path WITHOUT recording a new stack op.
+            return setDepthOfField(!enabled, for: photoID, recordHistory: false)
+        case .focusStroke(_, _, let previous), .blurStroke(_, _, let previous):
+            return restoreDoFBrush(previous, for: photoID)
+        case .style(_, _, let previousStyleToken):
+            let previous = previousStyleToken.flatMap(ObscureStyle.init(token:))
+            return setStyleOverride(previous, for: photoID, recordHistory: false)
+        case .removal(_, let faceID):
+            return undoRemoval(faceID: faceID, on: photoID, checkpointOpID: op.id)
+        case .lensTweak:
+            // Phase 2 does not yet emit lens tweaks; a restored legacy op is a no-op (loud).
+            lastError = "That edit can't be undone yet."
+            return false
+        }
+    }
+
+    private func restoreDoFBrush(_ brush: PersonBrushMask?, for photoID: UUID) -> Bool {
+        guard frames.contains(where: { $0.id == photoID }) else { return false }
+        let original: CGImage
+        do { original = try store.decryptOriginal(photoID) }
+        catch {
+            lastError = "Couldn't undo that edit. Nothing was changed."
+            return false
+        }
+        let faces = (frames.first(where: { $0.id == photoID })?.faces ?? []).map(FaceBridge.face)
+        let previousBrush = dofBrush[photoID]
+        if let brush {
+            dofBrush[photoID] = brush
+        } else {
+            dofBrush.removeValue(forKey: photoID)
+        }
+        let dofOn = isDepthOfField(photoID) || brush != nil
+        guard let render = rerender(original: original, faces: faces,
+                                    style: effectiveStyle(for: photoID), dof: dofOn,
+                                    brush: brush) else {
+            dofBrush[photoID] = previousBrush
+            lastError = "Couldn't undo that edit. Nothing was changed."
+            return false
+        }
+        do {
+            try applyFaceFix(id: photoID, render: render, faces: faces, dof: dofOn)
+            if dofOn { dofPhotos.insert(photoID) }
+            return true
+        } catch {
+            dofBrush[photoID] = previousBrush
+            lastError = "Couldn't undo that edit. Nothing was changed."
+            return false
+        }
+    }
+
+    private func undoRemoval(faceID: UUID, on photoID: UUID, checkpointOpID: UUID) -> Bool {
+        // Instant path: restore the pre-removal checkpoint when still in memory.
+        if let cached = editHistory.checkpoint(for: photoID, opID: checkpointOpID) {
+            var faces = (frames.first(where: { $0.id == photoID })?.faces ?? []).map(FaceBridge.face)
+            if let i = faces.firstIndex(where: { $0.id == faceID }) {
+                faces[i].isRemoved = false
+                faces[i].isHidden = true
+                faces[i].isMatch = false
+            } else {
+                faces.removeAll { $0.id == faceID }
+            }
+            do {
+                try applyFaceFix(id: photoID, render: cached, faces: faces)
+                return true
+            } catch {
+                lastError = "Couldn't undo that removal. Nothing was changed."
+                return false
+            }
+        }
+        // Cold-launch / evicted checkpoint: re-derive from the encrypted original (correct, slower).
+        guard frames.contains(where: { $0.id == photoID }) else { return false }
+        let original: CGImage
+        do { original = try store.decryptOriginal(photoID) }
+        catch {
+            lastError = "Couldn't undo that removal. Nothing was changed."
+            return false
+        }
+        var faces = (frames.first(where: { $0.id == photoID })?.faces ?? []).map(FaceBridge.face)
+        if let i = faces.firstIndex(where: { $0.id == faceID }) {
+            faces[i].isRemoved = false
+            faces[i].isHidden = true
+            faces[i].isMatch = false
+        } else {
+            faces.removeAll { $0.id == faceID }
+        }
+        guard let render = rerender(original: original, faces: faces,
+                                    style: effectiveStyle(for: photoID), for: photoID) else {
+            lastError = "Couldn't undo that removal. Nothing was changed."
+            return false
+        }
+        do {
+            try applyFaceFix(id: photoID, render: render, faces: faces)
+            return true
+        } catch {
+            lastError = "Couldn't undo that removal. Nothing was changed."
+            return false
+        }
     }
 
     // MARK: - Per-photo obscure style (Obscure Styles v2, spec section 5 layer 4)
@@ -692,6 +878,13 @@ final class LightTableSession: ObservableObject {
     /// under-blurred or leaky render. Returns true on a successful persist (or a same-state no-op).
     @discardableResult
     func setDepthOfField(_ on: Bool, for id: UUID) -> Bool {
+        setDepthOfField(on, for: id, recordHistory: true)
+    }
+
+    /// Internal DoF toggle. `recordHistory:false` is used by photo-level Undo so inverting a DoF op
+    /// does not push a new stack entry.
+    @discardableResult
+    func setDepthOfField(_ on: Bool, for id: UUID, recordHistory: Bool) -> Bool {
         guard frames.contains(where: { $0.id == id }) else { return false }
         guard on != isDepthOfField(id) else { return true }
         let original: CGImage
@@ -718,6 +911,9 @@ final class LightTableSession: ObservableObject {
                 dofPhotos.remove(id)
                 // Turning DoF off drops any brush correction — it only means anything while DoF is on.
                 dofBrush.removeValue(forKey: id)
+            }
+            if recordHistory {
+                recordAppliedEdit(.doF(id: UUID(), enabled: on), for: id)
             }
             return true
         } catch {
@@ -865,6 +1061,9 @@ final class LightTableSession: ObservableObject {
         do {
             try applyFaceFix(id: id, render: render, faces: faces, dof: true)
             dofPhotos.insert(id)
+            recordAppliedEdit(
+                .focusStroke(id: UUID(), brush: brush, previous: previousBrush),
+                for: id)
             return true
         } catch {
             dofBrush[id] = previousBrush
@@ -985,10 +1184,12 @@ final class LightTableSession: ObservableObject {
         }
         do {
             try applyFaceFix(id: photoID, render: out, faces: faces)
-            if let pre = preRender {
-                removalUndoPayload = RemovalUndoPayload(photoID: photoID, faces: snapshotFaces, render: pre)
-                removalFlow.armUndo(for: faceID)
-            }
+            // ADR-0035: removal is a stack op; take-back is photo-level Undo (no 10s countdown).
+            let opID = UUID()
+            recordAppliedEdit(.removal(id: opID, faceID: faceID), for: photoID,
+                              checkpointRender: preRender)
+            removalUndoPayload = nil
+            removalFlow.clearUndo()
             Haptics.shutter()
         } catch {
             lastError = "Couldn't save that change. Nothing was changed."
@@ -1009,7 +1210,6 @@ final class LightTableSession: ObservableObject {
         let faces = (frames.first(where: { $0.id == photoID })?.faces ?? []).map(FaceBridge.face)
         let preRender = frames.first(where: { $0.id == photoID })?.render
             ?? frames.first(where: { $0.id == photoID })?.displayRender
-        let snapshotFaces = faces
         let recognisedRects = faces.filter { !$0.isHidden && !$0.isRemoved }.map(\.rect)
         let keptUnion = recognisedBodyMask(in: original, recognisedRects: recognisedRects)
         guard let out = await rerenderOffMain(original: original, faces: faces,
@@ -1022,10 +1222,11 @@ final class LightTableSession: ObservableObject {
                                source: .manual, isRemoved: true)
         do {
             try applyFaceFix(id: photoID, render: out, faces: faces + [synth])
-            if let pre = preRender {
-                removalUndoPayload = RemovalUndoPayload(photoID: photoID, faces: snapshotFaces, render: pre)
-                removalFlow.armUndo(for: synth.id)
-            }
+            let opID = UUID()
+            recordAppliedEdit(.removal(id: opID, faceID: synth.id), for: photoID,
+                              checkpointRender: preRender)
+            removalUndoPayload = nil
+            removalFlow.clearUndo()
             Haptics.shutter()
         } catch {
             lastError = "Couldn't save that change. Nothing was changed."
@@ -1061,6 +1262,9 @@ final class LightTableSession: ObservableObject {
             lastError = "Couldn't find that person to remove. Nothing was changed."
             return false
         }
+        let faceID = faces[i].id
+        let preRender = frames.first(where: { $0.id == id })?.render
+            ?? frames.first(where: { $0.id == id })?.displayRender
         faces[i].isRemoved = true
         faces[i].isHidden = false   // gone, not obscured — the router drops it from the obscure set
         guard let render = rerender(original: original, faces: faces,
@@ -1074,6 +1278,10 @@ final class LightTableSession: ObservableObject {
         do {
             try applyFaceFix(id: id, render: render, faces: faces)
             removedPhotos.insert(id)
+            recordAppliedEdit(.removal(id: UUID(), faceID: faceID), for: id,
+                              checkpointRender: preRender)
+            removalUndoPayload = nil
+            removalFlow.clearUndo()
             return true
         } catch {
             lastError = "Couldn't save that change. Nothing was changed."
@@ -1089,7 +1297,13 @@ final class LightTableSession: ObservableObject {
     /// and surfaces `lastError`. Returns true on a successful persist.
     @discardableResult
     func setStyleOverride(_ style: ObscureStyle?, for id: UUID) -> Bool {
+        setStyleOverride(style, for: id, recordHistory: true)
+    }
+
+    @discardableResult
+    func setStyleOverride(_ style: ObscureStyle?, for id: UUID, recordHistory: Bool) -> Bool {
         guard frames.contains(where: { $0.id == id }) else { return false }
+        let previousToken = styleOverrides[id]?.token
         let effective = style ?? AppSettings.storedObscureStyle(defaults: settingsDefaults)
         let original: CGImage
         do {
@@ -1111,6 +1325,11 @@ final class LightTableSession: ObservableObject {
                 styleOverrides[id] = style
             } else {
                 styleOverrides[id] = nil
+            }
+            if recordHistory {
+                recordAppliedEdit(
+                    .style(id: UUID(), styleToken: style?.token, previousStyleToken: previousToken),
+                    for: id)
             }
             return true
         } catch {
