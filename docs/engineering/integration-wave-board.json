@@ -904,14 +904,14 @@
               "id": "O",
               "text": "",
               "status": "Pass",
-              "notes": "build 1540 feedback — already Pass; leave Pass, do not ask retest (still on 1542 stack)"
+              "notes": "build 1540 feedback — already Pass; leave Pass, do not ask retest (still on 1545 stack)"
             }
           ],
           "stack": {
             "count": 0,
             "building": 0
           },
-          "notes": "feat/video-audio-o2 DONE and pushed @ 7447698c; worktree /Users/chm/dev/myClick/.claude/worktrees/video-audio-o2; Mic ON → AAC with video; muted stays silent; Pass 2 muxes original audio into obscured render (PROTOCOL §8.18); sim tests green; NOT on ORTU 1542; no device install; do NOT merge integ. Related to O / parked O2 audio. feat/video-provenance DONE and pushed @ 86ac1b4c; worktree /Users/chm/dev/myClick/.claude/worktrees/video-provenance; ADR-0014 identity-free stamp on developed movies; 17 tests green; NOT on ORTU 1542; no device install; awaiting stack/device — do NOT merge integ. feat/video-thermal-d13 DONE and pushed @ 9afdeb42; worktree /Users/chm/dev/myClick/.claude/worktrees/video-thermal-d13; render worker defers on capture-live, thermal, LPM-on-battery, 80 MiB memory floor; fail-loud; 11 tests green; NOT on ORTU 1542; no device install; do NOT merge integ. Related to O / parked D13. Local ORTU stack on device for testing: branch stack/ortu-device-test at /Users/chm/dev/myClick/.claude/worktrees/ortu-device-test; tip 8ade55e8; build 1542 on CHM (camera.myclick.ios.dev) — awaiting T/U open retest; merge order O→R→T→U local only — NOT merged to integ, NOT pushed; T course-correct 25145a58 + U course-correct e069f6fb cherry-picked onto prior c5a68cde; install/launch OK 2026-07-09. O Pass retained @1540 — do not ask retest. Roster auto-rerender 38f497b2 skipped (conflicts).",
+          "notes": "feat/video-audio-o2 DONE and pushed @ 7447698c; worktree /Users/chm/dev/myClick/.claude/worktrees/video-audio-o2; Mic ON → AAC with video; muted stays silent; Pass 2 muxes original audio into obscured render (PROTOCOL §8.18); sim tests green; on ORTU 1545 local stack for T/U retest only; do NOT merge integ. O Pass retained.",
           "onDeviceBuild": "Not merged",
           "build": "1542",
           "handover": "/Users/chm/.claude/projects/-Users-chm-dev-myClick/handovers/feat_video-live-photo-spine.md"
@@ -1103,7 +1103,7 @@
       "integrationBranch": "main",
       "waveStatus": "Standing lane",
       "rows": [],
-      "tip": "584c6841",
+      "tip": "2253cebb",
       "deviceBuild": null
     }
   ],
